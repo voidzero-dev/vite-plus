@@ -17,7 +17,7 @@ describe('vp dotenv scan', () => {
   let graph: LoadedEnvGraph;
 
   beforeEach(() => {
-    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-scan-')));
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-scan-')));
     // A Git hook that runs these tests sets variables for its own repository.
     for (const name of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_PREFIX']) {
       vi.stubEnv(name, undefined);
@@ -101,6 +101,27 @@ describe('vp dotenv scan', () => {
       expect(leaks({ targets: ['.env.local'] })).toEqual(['.env.local']);
     });
 
+    it('asks Git about each directory that the user names', () => {
+      for (const name of ['.env', '.env.example', 'config.ts']) {
+        write(`packages/other/${name}`, `API_KEY=${SECRET}\n`);
+      }
+      write('packages/other/.env.local', `API_KEY=${SECRET}\n`);
+      const cwd = path.join(dir, 'src');
+      expect(leaks({ cwd, targets: ['../packages/other'] })).toEqual([
+        'packages/other/.env',
+        'packages/other/.env.example',
+        'packages/other/config.ts',
+      ]);
+    });
+
+    it('finds an env file in a directory that Git ignores: it is a copy', () => {
+      write('dist/.env', `API_KEY=${SECRET}\n`);
+      write('dist/server/.env.production', `API_KEY=${SECRET}\n`);
+      const files = ['dist/.env', 'dist/app.js', 'dist/server/.env.production'];
+      expect(leaks({ targets: ['dist'] })).toEqual(files);
+      expect(leaks({ targets: ['.'] })).toEqual([...files, 'src/a.ts']);
+    });
+
     it('scans the paths and globs that the user names', () => {
       write('src/[slug].ts', SECRET);
       expect(leaks({ targets: ['dist'] })).toEqual(['dist/app.js']);
@@ -110,6 +131,14 @@ describe('vp dotenv scan', () => {
       expect(() => scan({ targets: ['dits/*.js'] })).toThrow(
         'No file or directory matches dits/*.js',
       );
+    });
+
+    it('lists the files of a package in a hook of a linked worktree', () => {
+      write('packages/app/a.ts', SECRET);
+      write('packages/app/.env.local', `API_KEY=${SECRET}\n`);
+      write('packages/app/dist/app.js', SECRET);
+      vi.stubEnv('GIT_DIR', path.join(dir, '.git'));
+      expect(leaks({ cwd: path.join(dir, 'packages/app') })).toEqual(['packages/app/a.ts']);
     });
 
     it('finds a value that only the index has', () => {
@@ -186,8 +215,26 @@ describe('vp dotenv scan', () => {
       expect(reportScan(options(), { ...graph, config, errors: { configItems } })).toBe(0);
       const output = error.mock.calls.flat().join('\n');
       expect(output).toContain('The scan does not look for TOKEN, because');
+      expect(output).toContain('The scan does not look for OPTIONAL: no value here.');
       expect(output).toContain('The scan does not look for PIN: ');
-      expect(info.mock.calls.flat().join('\n')).toContain('0 sensitive values (scanned 4 files)');
+      // Not `pass`: the scan checked nothing.
+      expect(output).toContain('The scan had no value to look for.');
+      expect(info).not.toHaveBeenCalled();
+    });
+
+    it('fails when it cannot read a file that it should scan', () => {
+      const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
+      vi.spyOn(fs, 'openSync').mockImplementation(() => {
+        throw new Error('EACCES');
+      });
+      expect(reportScan(options({ targets: ['src/clean.ts'] }), graph)).toBe(1);
+      expect(error.mock.calls.flat().join('\n')).toContain('could not read src/clean.ts');
+    });
+
+    it('decodes a staged UTF-16 file', () => {
+      write('prod.txt', Buffer.from(`\uFEFFAPI_KEY=${SECRET}`, 'utf16le'));
+      git('add', 'prod.txt');
+      expect(leaks({ staged: true })).toEqual(['prod.txt']);
     });
   });
 

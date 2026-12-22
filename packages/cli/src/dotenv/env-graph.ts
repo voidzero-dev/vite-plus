@@ -78,6 +78,19 @@ export function itemsWithWarnings(graph: LoadedEnvGraph, summary: string): Array
 }
 
 /**
+ * The warning of `varlock run` for the sensitive numbers of `graph`: it masks
+ * only text in the output of the command. It says nothing for a graph that it gets.
+ */
+export function unmaskedNumbersWarning(graph: LoadedEnvGraph): string | undefined {
+  const keys = Object.entries(graph.config).flatMap(([key, item]) =>
+    item.isSensitive && typeof item.value === 'number' ? [key] : [],
+  );
+  return keys.length === 0
+    ? undefined
+    : `The output of the command can show ${keys.join(', ')}, because varlock does not mask a number. Set \`@type=string\`, or mark the item \`@public\`.`;
+}
+
+/**
  * The variables that make `varlock run` use `graph` and not load the env
  * itself: it has no `--env` option.
  */
@@ -95,25 +108,29 @@ export function injectedEnv(graph: LoadedEnvGraph): NodeJS.ProcessEnv {
   };
 }
 
-/** Values that every reader of env files and every shell takes as they are. */
-const SAFE_VALUE = /^[\w@%+=:,./-]*$/;
-
 /**
- * Quote `value` as `varlock load --format env` does, except that a safe value
- * has no quotes: `docker run --env-file` keeps them. Single quotes are literal
- * in env files, without expansion of `$` and without escapes.
+ * The notation of `value` in an env file, or `undefined` when varlock reads
+ * none back. A value without a special character has no quotes, because
+ * `docker run --env-file` keeps them. Single quotes are literal, line breaks
+ * included, but varlock does not end them after a backslash. In double quotes,
+ * `\n` is a line break, and a backslash has no escape.
  */
-function quoteEnvValue(value: string): string {
-  if (SAFE_VALUE.test(value)) {
+function envNotation(value: string): string | undefined {
+  if (/^[\w@%+=:,./-]*$/.test(value)) {
     return value;
   }
-  return /['\n]/.test(value)
-    ? `"${value.replaceAll(/["$]/g, String.raw`\$&`).replaceAll('\n', String.raw`\n`)}"`
-    : `'${value}'`;
+  if (!/['\r]|\\$/.test(value)) {
+    return `'${value}'`;
+  }
+  if (!/\\n|\\$/.test(value)) {
+    return `"${value.replaceAll(/["$]/g, String.raw`\$&`).replaceAll('\n', String.raw`\n`)}"`;
+  }
+  return /^[^\s'"`#$()][^'"`#$()\r\n]*$/.test(value) ? value : undefined;
 }
 
+// Always with quotes: zsh replaces `=ls` with the path of the command.
 function quoteShellValue(value: string): string {
-  return SAFE_VALUE.test(value) ? value : `'${value.replaceAll("'", String.raw`'\''`)}'`;
+  return `'${value.replaceAll("'", String.raw`'\''`)}'`;
 }
 
 /**
@@ -125,6 +142,18 @@ function printedText(item: LoadedEnvItem, isMasked: boolean): string | undefined
     return loadedText(item);
   }
   return typeof item.value === 'string' ? item.value : '[REDACTED]';
+}
+
+/** The lines of an env file with `items`. Throws for a value without a notation. */
+function renderEnvFile(items: ReadonlyArray<[string, string | undefined]>): string {
+  const lines = items.map(([key, text = '']) => ({ key, notation: envNotation(text) }));
+  const failed = lines.flatMap(({ key, notation }) => (notation === undefined ? [key] : []));
+  if (failed.length > 0) {
+    throw new Error(
+      `An env file has no notation for the value of ${failed.join(', ')}. Use \`--format json\`.`,
+    );
+  }
+  return lines.map(({ key, notation }) => `${key}=${notation}`).join('\n');
 }
 
 /**
@@ -144,18 +173,19 @@ export function renderValues(
       2,
     );
   }
+  const texts = items.map(([key, item]): [string, string | undefined] => [
+    key,
+    printedText(item, isMasked),
+  ]);
+  if (format === 'env') {
+    return renderEnvFile(texts);
+  }
   // An `export` of an empty value would set the variable, which varlock does
   // only for `@injectUndefinedAsEmpty`.
   const exportsEmpty = graph.settings?.injectUndefinedAsEmpty === true;
-  return items
-    .flatMap(([key, item]) => {
-      const text = printedText(item, isMasked);
-      if (format === 'env') {
-        return [`${key}=${quoteEnvValue(text ?? '')}`];
-      }
-      return text !== undefined || exportsEmpty
-        ? [`export ${key}=${quoteShellValue(text ?? '')}`]
-        : [];
-    })
+  return texts
+    .flatMap(([key, text]) =>
+      text !== undefined || exportsEmpty ? [`export ${key}=${quoteShellValue(text ?? '')}`] : [],
+    )
     .join('\n');
 }

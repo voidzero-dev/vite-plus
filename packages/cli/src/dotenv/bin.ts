@@ -10,6 +10,7 @@ import { parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunInteractiveCommandOptions } from '../utils/command.ts';
 import { runCommand, runCommandCapturingStdout, runCommandSilently } from '../utils/command.ts';
+import { errorMessage } from '../utils/error.ts';
 import { prependLocalBins } from '../utils/local-bins.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, noteMsg, warnMsg } from '../utils/terminal.ts';
@@ -19,6 +20,7 @@ import {
   loadedFiles,
   parseEnvGraph,
   renderValues,
+  unmaskedNumbersWarning,
   unmatchedEnvWarning,
 } from './env-graph.ts';
 import { runInit } from './init.ts';
@@ -79,8 +81,8 @@ function isEnvOptionIgnored(
  */
 function isRequestedGraph(context: CommandContext, graph: LoadedEnvGraph): boolean {
   const files = loadedPaths(graph);
-  // varlock exits with code 0 when it loads no file, such as from a
-  // `varlock.loadPath` directory without a schema or env file.
+  // `varlock load --format json-full` exits with code 0 when it loads no file,
+  // such as from a `varlock.loadPath` directory without a schema or env file.
   if (files.length === 0) {
     errorMsg(
       'varlock loaded no .env.schema or env file. Point `varlock.loadPath` in package.json at the directory of the schema.',
@@ -141,13 +143,33 @@ async function runPrint(context: CommandContext): Promise<number> {
   if (graph === undefined || exitCode !== 0) {
     return exitCode;
   }
-  const rendered = renderValues(graph, args.format, !args.reveal);
+  let rendered: string;
+  try {
+    rendered = renderValues(graph, args.format, !args.reveal);
+  } catch (error) {
+    errorMsg(errorMessage(error));
+    return 1;
+  }
   if (rendered !== '') {
     // `log` goes through console, which ignores a closed pipe
     // (`vp dotenv print | head -n 1`); a raw stdout write throws EPIPE.
     log(rendered);
   }
   return 0;
+}
+
+async function runExplain(context: CommandContext): Promise<number> {
+  const { args, varlock } = context;
+  if (args.env) {
+    // varlock says nothing when the schema ignores `--env`, or for a typo.
+    const { stdout } = await runCommandSilently(varlock(loadGraphArgs(args.env)));
+    const graph = parseEnvGraph(stdout.toString('utf8'));
+    const isReadable = graph !== undefined && graph.errors?.root === undefined;
+    if (isReadable && !isRequestedGraph(context, graph)) {
+      return 1;
+    }
+  }
+  return (await runCommand(varlock(varlockArgs(args)))).exitCode;
 }
 
 async function runExec(context: CommandContext): Promise<number> {
@@ -167,6 +189,10 @@ async function runExec(context: CommandContext): Promise<number> {
     const { exitCode, graph } = await loadGraph(context, argv);
     if (graph === undefined || exitCode !== 0) {
       return exitCode;
+    }
+    const warning = args.redact ? unmaskedNumbersWarning(graph) : undefined;
+    if (warning !== undefined) {
+      warnMsg(warning);
     }
     envs = injectedEnv(graph);
   }
@@ -245,6 +271,8 @@ async function main(): Promise<number> {
       return runCheck(context);
     case 'print':
       return runPrint(context);
+    case 'explain':
+      return runExplain(context);
     case 'exec':
       return runExec(context);
     case 'scan':

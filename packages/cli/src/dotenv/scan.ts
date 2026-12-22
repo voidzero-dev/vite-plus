@@ -13,17 +13,11 @@ import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, noteMsg, passMsg, warnMsg } from '../utils/terminal.ts';
+import { ENV_FILE } from './env-files.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedPaths } from './integration.ts';
 import type { Leak, SensitiveItem } from './leak-scan.ts';
-import {
-  findLeaks,
-  isBinary,
-  leakLines,
-  MIN_LENGTH,
-  readText,
-  sensitiveItems,
-} from './leak-scan.ts';
+import { findLeaks, leakLines, readText, sensitiveItems, textOf } from './leak-scan.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
 export interface ScanOptions {
@@ -50,11 +44,15 @@ interface TextFile {
   content: Buffer;
 }
 
-function git(cwd: string, args: ReadonlyArray<string>, input?: string): Buffer {
+function git(
+  cwd: string,
+  args: ReadonlyArray<string>,
+  options: { input?: string; env?: NodeJS.ProcessEnv } = {},
+): Buffer {
   const { error, status, stderr, stdout } = spawnSync('git', args, {
     cwd,
-    input,
     maxBuffer: Number.POSITIVE_INFINITY,
+    ...options,
   });
   if (error !== undefined || status !== 0) {
     throw new Error(`Git failed: ${error?.message ?? stderr.toString().trim()}`);
@@ -63,8 +61,12 @@ function git(cwd: string, args: ReadonlyArray<string>, input?: string): Buffer {
 }
 
 /** The entries of a list that Git separates with NUL characters. */
-function gitList(cwd: string, args: ReadonlyArray<string>): Array<string> {
-  return git(cwd, args).toString('utf8').split('\0').filter(Boolean);
+function gitList(
+  cwd: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv = process.env,
+): Array<string> {
+  return git(cwd, args, { env }).toString('utf8').split('\0').filter(Boolean);
 }
 
 interface StagedFile {
@@ -113,7 +115,8 @@ function* readStagedFiles(cwd: string): Generator<TextFile> {
   const files = stagedFiles(cwd);
   for (let start = 0; start < files.length; start += BATCH_SIZE) {
     const batch = files.slice(start, start + BATCH_SIZE);
-    const output = git(cwd, ['cat-file', '--batch'], batch.map(({ id }) => `${id}\n`).join(''));
+    const input = batch.map(({ id }) => `${id}\n`).join('');
+    const output = git(cwd, ['cat-file', '--batch'], { input });
     let offset = 0;
     for (const { file } of batch) {
       // `<id> blob <size>`, a line break, the content, and a line break.
@@ -125,29 +128,31 @@ function* readStagedFiles(cwd: string): Generator<TextFile> {
       const contentStart = lineEnd + 1;
       const content = output.subarray(contentStart, contentStart + Number(size));
       offset = contentStart + content.length + 1;
-      if (!isBinary(content)) {
-        yield { file, content };
+      const text = textOf(content);
+      if (text !== undefined) {
+        yield { file, content: text };
       }
     }
   }
 }
 
 /** The files below `directory` that Git tracks or would add. */
-function filesOfGit(directory: string): Array<string> {
-  const names = gitList(directory, [
-    'ls-files',
-    '--cached',
-    '--others',
-    '--exclude-standard',
-    '-z',
-  ]);
-  return (
+function filesOfGit(directory: string): ReadonlySet<string> {
+  const { GIT_DIR, GIT_WORK_TREE } = process.env;
+  const names = gitList(
+    directory,
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    // A hook in a linked worktree has a `GIT_DIR` and no root of the working
+    // tree. Git would take `directory` as the root, without the `.gitignore`
+    // files above it.
+    { ...process.env, GIT_DIR: GIT_WORK_TREE === undefined ? undefined : GIT_DIR },
+  );
+  return new Set(
     names
       .values()
       .map((name) => path.join(directory, name))
       // Not a deleted file, a symbolic link, whose text is a path, or a submodule.
-      .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile())
-      .toArray()
+      .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()),
   );
 }
 
@@ -184,38 +189,49 @@ function targetPaths(cwd: string, target: string): Array<string> {
   return matches.map((match) => path.resolve(cwd, match));
 }
 
-const ENV_FILE = /^\.env(?:\.|$)/;
+/** The directories of `files`, and the ones above them. */
+function directoriesOf(files: ReadonlySet<string>): ReadonlySet<string> {
+  const directories = new Set<string>();
+  for (const file of files) {
+    let directory = path.dirname(file);
+    while (!directories.has(directory)) {
+      directories.add(directory);
+      directory = path.dirname(directory);
+    }
+  }
+  return directories;
+}
 
 /**
- * Whether `file` is an env file that stays on this machine. It is the place of
- * its values, and not a copy. `ofGit` has the files that Git does not ignore.
+ * The files below `directory`, without the env files that stay on this machine:
+ * they are the place of their values, and not a copy. `loaded` has the files
+ * that varlock loaded. Git ignores the other ones, next to files that it has.
+ * An env file in the output of a build is a copy: Git has no file there.
  */
-function isLocalEnvFile(
-  file: string,
-  loaded: ReadonlySet<string>,
-  ofGit: ReadonlySet<string> | undefined,
-): boolean {
-  const name = path.basename(file);
-  return ofGit === undefined
-    ? loaded.has(file) && name !== DOTENV_SCHEMA_FILE
-    : !ofGit.has(file) && (loaded.has(file) || ENV_FILE.test(name));
+function filesIn(directory: string, loaded: ReadonlySet<string>): Array<string> {
+  const ofGit = findGitRoot(directory) === null ? new Set<string>() : filesOfGit(directory);
+  const directories = directoriesOf(ofGit);
+  return filesBelow(directory).filter((file) => {
+    const name = path.basename(file);
+    const isLocal = loaded.has(file)
+      ? name !== DOTENV_SCHEMA_FILE
+      : ENV_FILE.test(name) && directories.has(path.dirname(file));
+    return ofGit.has(file) || !isLocal;
+  });
 }
 
 /** The files to scan, without `--staged`. */
 function filesToScan(options: ScanOptions, graph: LoadedEnvGraph): ReadonlySet<string> {
   const { cwd, targets, includeIgnored } = options;
-  const ofGit = findGitRoot(cwd) === null ? undefined : new Set(filesOfGit(cwd));
-  if (ofGit !== undefined && targets.length === 0 && !includeIgnored) {
-    return ofGit;
+  if (targets.length === 0 && !includeIgnored && findGitRoot(cwd) !== null) {
+    return filesOfGit(cwd);
   }
   const loaded = new Set(loadedPaths(graph));
   const paths =
     targets.length === 0 ? [cwd] : targets.flatMap((target) => targetPaths(cwd, target));
   return new Set(
     paths.flatMap((file) =>
-      fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()
-        ? filesBelow(file).filter((entry) => !isLocalEnvFile(entry, loaded, ofGit))
-        : [file],
+      fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ? filesIn(file, loaded) : [file],
     ),
   );
 }
@@ -274,10 +290,16 @@ function reportSkippedItems(graph: LoadedEnvGraph, items: ReadonlyArray<Sensitiv
       `The scan does not look for ${unresolved.join(', ')}, because varlock could not resolve the value. Run \`vp dotenv check\` to see why.`,
     );
   }
+  const empty = skipped.flatMap(([key, item]) =>
+    item.value === undefined && !Object.hasOwn(errors, key) ? [key] : [],
+  );
+  if (empty.length > 0) {
+    noteMsg(`The scan does not look for ${empty.join(', ')}: no value here.`);
+  }
   const short = skipped.flatMap(([key, item]) => (item.value === undefined ? [] : [key]));
   if (short.length > 0) {
     noteMsg(
-      `The scan does not look for ${short.join(', ')}: a value with fewer than ${MIN_LENGTH} characters also occurs by accident.`,
+      `The scan does not look for ${short.join(', ')}: a short value, such as a port or \`false\`, also occurs by accident.`,
     );
   }
 }
@@ -305,7 +327,7 @@ export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number 
   // Git gives the paths of staged files from the root of the repository.
   const displayPath = (file: string) => (staged ? file : displayRelative(file, cwd) || '.');
   if (unreadable.length > 0) {
-    warnMsg(`The scan could not read ${unreadable.map(displayPath).join(', ')}.`);
+    errorMsg(`The scan could not read ${unreadable.map(displayPath).join(', ')}.`);
   }
   if (frozen.length > 0) {
     errorMsg(
@@ -321,10 +343,12 @@ export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number 
       ].join('\n'),
     );
   }
-  if (frozen.length > 0 || leaks.length > 0) {
+  if (frozen.length > 0 || leaks.length > 0 || unreadable.length > 0) {
     return 1;
   }
-  if (scanned > 0) {
+  if (items.length === 0) {
+    warnMsg('The scan had no value to look for.');
+  } else if (scanned > 0) {
     passMsg(
       `Found no plaintext copies of ${count(items.length, 'sensitive value')} (scanned ${count(scanned, 'file')})`,
     );
