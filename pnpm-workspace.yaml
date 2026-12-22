@@ -29,6 +29,8 @@ catalog:
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2
   '@typescript/native-preview': 7.0.0-dev.20260707.2
+  # Bundled into vite-plus: the CI detection that varlock has in its bundle.
+  '@varlock/ci-env-info': 0.1.2
   # Bundled into vite-plus; its varlock imports resolve to the project's varlock.
   '@varlock/vite-integration': 1.5.7
   '@vitest/browser': 5.1.2
@@ -106,6 +108,7 @@ minimumReleaseAgeExclude:
   - '@tsdown/*'
   - '@tsrs/*'
   - '@types/*'
+  - '@varlock/*'
   - '@vitejs/*'
   - '@vitest/*'
   - '@void/*'
@@ -127,6 +130,7 @@ minimumReleaseAgeExclude:
   - tsrs
   - tsx
   - unrun
+  - varlock
   - verkit
   - vitest
   - '@rolldown/binding-*'

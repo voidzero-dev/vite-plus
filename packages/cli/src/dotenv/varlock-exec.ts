@@ -12,35 +12,57 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 
 import { errorMessage } from '../utils/error.ts';
 import { pkgRoot } from '../utils/path.ts';
+import { parseEnvGraph } from './env-graph.ts';
 import { currentLoadRequest } from './load-request.ts';
 import { variablesHiddenFrom } from './task-env.ts';
-import { parseLoadOutput, withVarlockDefaults } from './varlock.ts';
+import { withVarlockDefaults } from './varlock.ts';
 
 export { VarlockExecError };
 
 type ExecOptions = NonNullable<Parameters<typeof execSync>[1]> & { fullResult: true };
 
+/** `stdout` without the lines that a plugin of the schema prints, because the integration parses all of it. */
+function onlyGraph(stdout: string): string {
+  const graph = parseEnvGraph(stdout);
+  return graph === undefined ? stdout : JSON.stringify(graph);
+}
+
+/** Run varlock. The output of a load that passes or fails has only the graph. */
+function runVarlock(command: string, options: ExecOptions): ExecVarlockResult {
+  try {
+    const result = execSync(command, options);
+    return { ...result, stdout: onlyGraph(result.stdout) };
+  } catch (error) {
+    if (error instanceof VarlockExecError) {
+      error.stdout = onlyGraph(error.stdout);
+    }
+    throw error;
+  }
+}
+
 /**
- * Run `load`, and run it again when a cached `vp run` task hid variables that
- * the graph declares. The first graph names them also when its load failed,
- * for example because a required value is missing.
+ * Run varlock with `env`, and run it again when a cached `vp run` task hid
+ * variables that the load needs. The first graph names them also when its load
+ * failed, for example because a required value is missing.
  */
-function loadWithHiddenVariables(
-  load: (hidden: Record<string, string>) => ExecVarlockResult,
+function runWithHiddenVariables(
+  command: string,
+  options: ExecOptions,
+  env: NodeJS.ProcessEnv,
 ): ExecVarlockResult {
   let result: ExecVarlockResult | undefined;
   let failure: unknown;
   try {
-    result = load({});
+    result = runVarlock(command, { ...options, env });
   } catch (error) {
     failure = error;
   }
   const stdout =
     result?.stdout ?? (failure instanceof VarlockExecError ? failure.stdout : undefined);
-  const graph = stdout === undefined ? undefined : parseLoadOutput(stdout);
-  const hidden = graph === undefined ? {} : variablesHiddenFrom(graph);
+  const graph = stdout === undefined ? undefined : parseEnvGraph(stdout);
+  const hidden = graph === undefined ? {} : variablesHiddenFrom(graph, env);
   if (Object.keys(hidden).length > 0) {
-    return load(hidden);
+    return runVarlock(command, { ...options, env: { ...env, ...hidden } });
   }
   if (result === undefined) {
     throw failure;
@@ -60,13 +82,11 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
   const env = withVarlockDefaults(options.env ?? process.env);
   const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';
   try {
-    return loadWithHiddenVariables((hidden) =>
-      execSync(`${command} --env ${request.environment}${deferred}`, {
-        ...options,
-        // Like `findVarlockPackage`: the project first, then vite-plus.
-        callerDir: pkgRoot,
-        env: { ...env, ...hidden },
-      }),
+    return runWithHiddenVariables(
+      `${command} --env ${request.environment}${deferred}`,
+      // Like `findVarlockPackage`: the project first, then vite-plus.
+      { ...options, callerDir: pkgRoot },
+      env,
     );
   } catch (error) {
     // Without this class, the integration would not print the reason.

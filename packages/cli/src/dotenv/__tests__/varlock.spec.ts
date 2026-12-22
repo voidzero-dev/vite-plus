@@ -15,7 +15,6 @@ import {
   missingVarlockMessage,
   moveVarlockToDependencies,
   otherLoadPaths,
-  parseLoadOutput,
   schemaEntryFiles,
   supportedVarlockRange,
   varlockArgs,
@@ -107,25 +106,6 @@ describe('varlockArgs', () => {
       'keychain',
       ...keychainArgs,
     ]);
-  });
-});
-
-describe('parseLoadOutput', () => {
-  it('accepts a JSON object only', () => {
-    expect(parseLoadOutput('{"A":"1"}')).toEqual({ A: '1' });
-    expect(parseLoadOutput('[1]')).toBeUndefined();
-    expect(parseLoadOutput('not json')).toBeUndefined();
-  });
-
-  it('skips lines that varlock prints before the JSON object', () => {
-    expect(parseLoadOutput('warning: plugin is outdated\n{\n  "A": "1"\n}\n')).toEqual({ A: '1' });
-  });
-
-  it('skips lines that varlock prints after the JSON object', () => {
-    expect(parseLoadOutput('{\n  "A": "1"\n}\nA new varlock version is available\n')).toEqual({
-      A: '1',
-    });
-    expect(parseLoadOutput('note: cached\n{"A":"1"}\ndone\n')).toEqual({ A: '1' });
   });
 });
 

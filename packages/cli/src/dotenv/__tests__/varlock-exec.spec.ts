@@ -20,7 +20,7 @@ const cli = vi.hoisted(() => ({
 class VarlockExecError extends Error {
   constructor(
     message: string,
-    readonly stdout: string,
+    public stdout: string,
     readonly stderr: string,
     readonly exitCode: number,
   ) {
@@ -98,6 +98,22 @@ describe('execSyncVarlock', () => {
     expect(cli.runs.map(({ command }) => command)).toEqual([
       'load --format json-full --env production --defer-boot-required',
     ]);
+  });
+
+  it.each([
+    ['a load that passes', (graph: string) => graph],
+    ['a load that fails', (graph: string) => new VarlockExecError('invalid', graph, '', 1)],
+  ])('gives the integration only the graph, after %s', (_, result) => {
+    request();
+    const graph = '{"config":{"A":{"value":"{"}}}';
+    cli.results = [result(`{"level":"info"}\n${graph}\nplugin: done\n`)];
+    let stdout: string | undefined;
+    try {
+      ({ stdout } = load());
+    } catch (error) {
+      stdout = error instanceof VarlockExecError ? error.stdout : undefined;
+    }
+    expect(stdout).toBe(graph);
   });
 
   it.each([

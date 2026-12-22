@@ -3,23 +3,36 @@
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
-import type { JsonObject } from '../utils/json-value.ts';
-import { isObjectValue } from '../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../utils/json-value.ts';
+import { isObjectValue, parseJsonValue } from '../utils/json-value.ts';
 import { displayRelative } from '../utils/path.ts';
 import type { LoadedEnvGraph, LoadedEnvItem } from './integration.ts';
 import { loadedPaths, loadedText } from './integration.ts';
-import { parseLoadOutput } from './varlock.ts';
 
 export type DotenvFormat = 'env' | 'json' | 'shell';
 
-function isEnvGraph(output: JsonObject): output is JsonObject & LoadedEnvGraph {
-  return isObjectValue(output.config);
+function isEnvGraph(output: JsonValue): output is JsonObject & LoadedEnvGraph {
+  return isObjectValue(output) && isObjectValue(output.config);
 }
 
-/** The graph that `varlock load --format json-full` printed, or `undefined`. */
+/**
+ * The graph that `varlock load --format json-full --compact` printed, or
+ * `undefined`. It is one line. A plugin of the schema can print other lines.
+ */
 export function parseEnvGraph(stdout: string): LoadedEnvGraph | undefined {
-  const output = parseLoadOutput(stdout);
-  return output !== undefined && isEnvGraph(output) ? output : undefined;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('{')) {
+      try {
+        const output = parseJsonValue(line);
+        if (isEnvGraph(output)) {
+          return output;
+        }
+      } catch {
+        // Not JSON.
+      }
+    }
+  }
+  return undefined;
 }
 
 /**

@@ -7,7 +7,7 @@ import { isRangeSubset, normalizeRange, satisfies } from 'verkit';
 import type { DotenvArgs } from '../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
-import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { pkgRoot } from '../utils/path.ts';
 import { setsCurrentEnv } from './schema-header.ts';
 
@@ -96,10 +96,18 @@ export function schemaEntryFiles(root: string): Array<string> {
   return schemaEntries(root).map(({ file }) => file);
 }
 
-/** A schema file whose header selects the environment with `@currentEnv`. */
-export interface EnvironmentSelector {
+/** A file that varlock loads, with its text. */
+export interface SchemaText {
   file: string;
   schema: string;
+}
+
+/** The text of each of `files` that exists. */
+export function readSchemas(files: ReadonlyArray<string>): IteratorObject<SchemaText> {
+  return files
+    .values()
+    .filter((file) => fs.existsSync(file))
+    .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }));
 }
 
 /**
@@ -107,12 +115,8 @@ export interface EnvironmentSelector {
  * for the whole schema, also when an imported file has it, and varlock then
  * ignores `--env`.
  */
-export function environmentSelector(files: ReadonlyArray<string>): EnvironmentSelector | undefined {
-  return files
-    .values()
-    .filter((file) => fs.existsSync(file))
-    .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }))
-    .find(({ schema }) => setsCurrentEnv(schema));
+export function environmentSelector(files: ReadonlyArray<string>): SchemaText | undefined {
+  return readSchemas(files).find(({ schema }) => setsCurrentEnv(schema));
 }
 
 /**
@@ -179,38 +183,6 @@ export function varlockArgs(args: VarlockCommandArgs): Array<string> {
       throw new Error(`Unknown dotenv command: ${String(command)}`);
     }
   }
-}
-
-function tryParseJsonObject(text: string): JsonObject | undefined {
-  try {
-    const parsed = parseJsonValue(text);
-    return isObjectValue(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Parse the JSON object that `varlock load` prints. varlock may write other
- * lines (such as plugin warnings) to stdout before or after it.
- */
-export function parseLoadOutput(stdout: string): JsonObject | undefined {
-  const whole = tryParseJsonObject(stdout);
-  if (whole) {
-    return whole;
-  }
-  const lines = stdout.split(/\r?\n/);
-  const first = lines.findIndex((line) => line.startsWith('{'));
-  if (first === -1) {
-    return undefined;
-  }
-  for (let end = lines.length; end > first; end--) {
-    const parsed = tryParseJsonObject(lines.slice(first, end).join('\n'));
-    if (parsed) {
-      return parsed;
-    }
-  }
-  return undefined;
 }
 
 /** Walk up from `start` to the directory whose `package.json` has `name`. */

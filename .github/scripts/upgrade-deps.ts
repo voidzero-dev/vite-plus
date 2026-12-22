@@ -59,6 +59,7 @@ type PnpmWorkspaceVersions = {
   oxlint: string;
   tsrs: string;
   oxcParser: string;
+  varlockCiEnvInfo: string;
   varlockIntegration: string;
   varlock: string;
 };
@@ -449,6 +450,12 @@ function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
       newVersion: versions.oxcParser,
     },
     {
+      name: '@varlock/ci-env-info',
+      pattern: /'@varlock\/ci-env-info': ([\d.]+(?:-[\w.]+)?)/,
+      replacement: `'@varlock/ci-env-info': ${versions.varlockCiEnvInfo}`,
+      newVersion: versions.varlockCiEnvInfo,
+    },
+    {
       name: '@varlock/vite-integration',
       pattern: /'@varlock\/vite-integration': ([\d.]+(?:-[\w.]+)?)/,
       replacement: `'@varlock/vite-integration': ${versions.varlockIntegration}`,
@@ -759,6 +766,7 @@ async function upgradeDependencies(): Promise<void> {
     tsrsVersion,
     oxcParserVersion,
     typescriptDistTags,
+    varlockCiEnvInfoVersion,
     varlockVersions,
   ] = await Promise.all([
     getLatestNodeVersion(SUPPORTED_NODE_MAJOR),
@@ -775,6 +783,7 @@ async function upgradeDependencies(): Promise<void> {
     getNpmVersion('tsrs'),
     getNpmVersion('oxc-parser'),
     getNpmDistTags('typescript'),
+    getNpmVersion('@varlock/ci-env-info'),
     getVarlockVersions(),
   ]);
 
@@ -791,6 +800,7 @@ async function upgradeDependencies(): Promise<void> {
   console.log(`@oxlint/plugins (from oxlint): ${oxlintVersion}`);
   console.log(`tsrs: ${tsrsVersion}`);
   console.log(`oxc-parser: ${oxcParserVersion}`);
+  console.log(`@varlock/ci-env-info: ${varlockCiEnvInfoVersion}`);
   console.log(`@varlock/vite-integration: ${varlockVersions.integration}`);
   console.log(`varlock (from @varlock/vite-integration): ${varlockVersions.varlock}`);
 
@@ -813,6 +823,7 @@ async function upgradeDependencies(): Promise<void> {
     oxlint: oxlintVersion,
     tsrs: tsrsVersion,
     oxcParser: oxcParserVersion,
+    varlockCiEnvInfo: varlockCiEnvInfoVersion,
     varlockIntegration: varlockVersions.integration,
     varlock: varlockVersions.varlock,
   });

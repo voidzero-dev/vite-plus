@@ -227,6 +227,9 @@ catalogs:
     '@typescript/native-preview':
       specifier: 7.0.0-dev.20260707.2
       version: 7.0.0-dev.20260707.2
+    '@varlock/ci-env-info':
+      specifier: 0.1.2
+      version: 0.1.2
     '@varlock/vite-integration':
       specifier: 1.5.7
       version: 1.5.7
@@ -535,6 +538,9 @@ importers:
       '@types/validate-npm-package-name':
         specifier: 'catalog:'
         version: 4.0.2
+      '@varlock/ci-env-info':
+        specifier: 'catalog:'
+        version: 0.1.2
       '@varlock/vite-integration':
         specifier: 'catalog:'
         version: 1.5.7(varlock@1.26.0)(vite@packages+core)
@@ -4141,6 +4147,10 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@varlock/ci-env-info@0.1.2':
+    resolution: {integrity: sha512-QhPwa97s/kqYtHLYCTdEbi1Wr0Kk3+fCdzC7rav0s1K4P48/JtwwM9qr04366jeGpmjjM/lt5uDb9D+yPhKfqg==}
+    engines: {node: '>=22'}
 
   '@varlock/native-helper-darwin@1.24.1':
     resolution: {integrity: sha512-0Xuil7/3Zbv8ZoC0QsUIbQY0oO5LqBggAqq+6ElC9rzQT0yevpTCxhoQYkCRiFlOvaWBegu99wBYTOc4kyDf+Q==}
@@ -9851,6 +9861,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
+
+  '@varlock/ci-env-info@0.1.2': {}
 
   '@varlock/native-helper-darwin@1.24.1':
     optional: true

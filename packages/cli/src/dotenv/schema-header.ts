@@ -1,6 +1,8 @@
 // Text helpers for the `.env.schema` header: the comment blocks with the root
 // decorators before the first item.
 
+import { closingBracket, references } from './schema-items.ts';
+
 // An env-spec divider, such as `# ---` or `# ======`.
 const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
 const BLANK_LINE = /^[ \t]*\r?$/;
@@ -141,30 +143,10 @@ export interface GeneratedOutput {
   path: string | undefined;
 }
 
-/**
- * The offset of the `)` that closes the argument list that starts at `start`,
- * after nested calls and quoted values, or `undefined` without one.
- */
-function argumentsEnd(text: string, start: number): number | undefined {
-  let depth = 1;
-  let quote: string | undefined;
-  for (let at = start; at < text.length; at++) {
-    const char = text[at];
-    if (quote !== undefined) {
-      if (char === '\\') {
-        at++;
-      } else if (char === quote) {
-        quote = undefined;
-      }
-    } else if (char === '"' || char === "'" || char === '`') {
-      quote = char;
-    } else if (char === '(') {
-      depth++;
-    } else if (char === ')' && --depth === 0) {
-      return at;
-    }
-  }
-  return undefined;
+/** The offset of the `)` that closes the argument list that starts at `start`. */
+function argumentsEnd(header: string, start: number): number | undefined {
+  // The `#` at the start of each line is not a comment in the call.
+  return closingBracket(header.replaceAll('\n#', '\n '), start - 1);
 }
 
 /** The `path` in the arguments of a decorator, when it is a plain value. */
@@ -259,6 +241,21 @@ export function isPublicByDefault(schema: string): boolean {
 export function currentEnvVariable(schema: string): string | undefined {
   const header = schemaHeader(schema);
   return header === undefined ? undefined : CURRENT_ENV_DECORATOR.exec(header)?.[1];
+}
+
+/** The names that the value of `@currentEnv` in the header refers to. */
+export function currentEnvReferences(schema: string): Array<string> {
+  const header = schemaHeader(schema) ?? '';
+  const match = ANY_CURRENT_ENV_DECORATOR.exec(header);
+  if (match === null) {
+    return [];
+  }
+  const start = match.index + match[0].length;
+  const [line] = header.slice(start).split('\n', 1);
+  // A call can have line breaks.
+  const call = line.indexOf('(');
+  const end = call === -1 ? undefined : argumentsEnd(header, start + call + 1);
+  return references(header.slice(start, Math.max(start + line.length, end ?? 0)));
 }
 
 /**

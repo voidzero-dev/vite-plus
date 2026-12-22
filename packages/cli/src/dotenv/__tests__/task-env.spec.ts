@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LoadedEnvGraph } from '../integration.ts';
+
 // The variables of the shell, which a cached task does not have.
 const runner = vi.hoisted(() => ({
   env: {} as Record<string, string>,
@@ -80,12 +82,65 @@ describe('addHiddenVariables', () => {
   });
 });
 
+/** The variables of a workflow run in GitHub Actions that varlock reads. */
+const GITHUB_ACTIONS = {
+  CI: 'true',
+  GITHUB_ACTIONS: 'true',
+  GITHUB_ACTOR: 'octocat',
+  GITHUB_EVENT_NAME: 'push',
+  GITHUB_REF: 'refs/heads/main',
+  GITHUB_REF_NAME: 'main',
+  GITHUB_REPOSITORY: 'acme/app',
+  GITHUB_RUN_ID: '42',
+  GITHUB_SERVER_URL: 'https://github.com',
+  GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567',
+  GITHUB_WORKFLOW: 'Deploy',
+};
+
+/** The variables of `GITHUB_ACTIONS` that are the same in each run for a branch. */
+const GITHUB_BRANCH = [
+  'CI',
+  'GITHUB_ACTIONS',
+  'GITHUB_REF',
+  'GITHUB_REF_NAME',
+  'GITHUB_REPOSITORY',
+  'GITHUB_SERVER_URL',
+];
+
+/** Write `files` to the project, and return the graph of a load that read them. */
+function graphOf(
+  files: Record<string, string>,
+  config: LoadedEnvGraph['config'] = {},
+): LoadedEnvGraph {
+  for (const [name, text] of Object.entries(files)) {
+    fs.writeFileSync(path.join(root, name), text);
+  }
+  const sources = Object.keys(files).map((name) => ({ path: name }));
+  return { basePath: root, sources, config };
+}
+
 describe('variablesHiddenFrom', () => {
-  it('lists the declared variables that the load did not get', () => {
+  it('lists the variables of the items that the load did not get', () => {
     runner.env = { TOKEN: 'shell', KNOWN: 'shell', OTHER: 'x' };
     const graph = { config: { TOKEN: {}, KNOWN: {}, MISSING: {} }, overrideKeys: ['KNOWN'] };
-    expect(task.variablesHiddenFrom(graph)).toEqual({ TOKEN: 'shell' });
-    expect(task.variablesHiddenFrom({})).toEqual({});
+    expect(task.variablesHiddenFrom(graph, { KNOWN: 'shell' })).toEqual({ TOKEN: 'shell' });
+  });
+
+  it('lists an item that the graph leaves out, such as an `@internal` one', () => {
+    runner.env = { VAULT_TOKEN: 'shell', KNOWN_TOKEN: 'shell' };
+    const graph = graphOf({
+      '.env.shared': '# @internal\nVAULT_TOKEN=\n# @internal\nKNOWN_TOKEN=\n',
+    });
+    const hidden = task.variablesHiddenFrom(graph, { KNOWN_TOKEN: 'task' });
+    expect(hidden).toEqual({ VAULT_TOKEN: 'shell' });
+  });
+
+  it('lists the variables of the CI platform for a built-in variable of varlock', () => {
+    runner.env = GITHUB_ACTIONS;
+    const { CI, ...hidden } = GITHUB_ACTIONS;
+    // The runner gives `CI` to every task.
+    expect(task.variablesHiddenFrom({ config: { VARLOCK_ENV: {} } }, { CI })).toEqual(hidden);
+    expect(task.variablesHiddenFrom({ config: { VARLOCK_OS: {}, API: {} } }, { CI })).toEqual({});
   });
 });
 
@@ -126,5 +181,53 @@ describe('trackVariables', () => {
       { secrets: false, userEnv: { VP_TEST_ADDED: 'shell' } },
     );
     expect(runner.tracked).toEqual(['VP_TEST_ADDED']);
+  });
+
+  it('tracks each variable that selects the env files, also without `@public`', () => {
+    const selecting = graphOf(
+      {
+        '.env.schema': [
+          '# @currentEnv=$APP_ENV',
+          '# ---',
+          'APP_ENV=fallback($DEPLOY_ENV, development)',
+          'TOKEN=$DEPLOY_ENV',
+        ].join('\n'),
+        '.env.shared': 'DEPLOY_ENV=${STAGE}\nSTAGE=ref("APP_ENV")\n',
+      },
+      { APP_ENV: { isSensitive: true }, TOKEN: { isSensitive: true } },
+    );
+    task.trackVariables(selecting, { secrets: false, userEnv: { STAGE: 'b' } });
+    // The config of the task decides about a variable that it names.
+    expect(runner.tracked).toEqual(['APP_ENV', 'DEPLOY_ENV']);
+  });
+
+  it('tracks the CI platform without the data of one run', () => {
+    runner.env = GITHUB_ACTIONS;
+    const { CI } = GITHUB_ACTIONS;
+    const track = (...items: Array<string>) => {
+      runner.tracked = [];
+      const config = Object.fromEntries(items.map((name) => [name, { value: 'a' }]));
+      task.trackVariables({ config }, { secrets: false, userEnv: { CI } });
+      return runner.tracked.filter((name) => Object.hasOwn(GITHUB_ACTIONS, name)).toSorted();
+    };
+    expect(track('API')).toEqual([]);
+    expect(track('VARLOCK_ENV')).toEqual(GITHUB_BRANCH);
+    expect(track('VARLOCK_ENV', 'VARLOCK_COMMIT_SHA_SHORT')).toEqual([
+      ...GITHUB_BRANCH,
+      'GITHUB_SHA',
+    ]);
+    expect(track('VARLOCK_BUILD_URL')).toEqual([...GITHUB_BRANCH, 'GITHUB_RUN_ID'].toSorted());
+    // Another branch gives another value, also when it has the name of the user.
+    runner.env = { ...GITHUB_ACTIONS, GITHUB_REF_NAME: 'octocat' };
+    expect(track('VARLOCK_ENV')).toContain('GITHUB_REF_NAME');
+  });
+
+  it('tracks a CI marker that the shell does not have', () => {
+    const config = { VARLOCK_ENV: { value: 'development' } };
+    runner.env = { NODE: '/usr/bin/node' };
+    task.trackVariables({ config }, { secrets: false, userEnv: {} });
+    expect(runner.tracked).toEqual(expect.arrayContaining(['CI', 'GITHUB_ACTIONS', 'VERCEL']));
+    // npm sets `NODE` for a script.
+    expect(runner.tracked).not.toContain('NODE');
   });
 });

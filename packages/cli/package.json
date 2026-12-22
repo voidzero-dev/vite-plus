@@ -380,6 +380,7 @@
     "@nkzw/safe-word-list": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
+    "@varlock/ci-env-info": "catalog:",
     "@varlock/vite-integration": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "catalog:",

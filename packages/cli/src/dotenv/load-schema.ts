@@ -1,7 +1,6 @@
 import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
-import type { VarlockIntegration } from './integration.ts';
 import { environmentFiles, loadedEnvironment } from './integration.ts';
 import { currentLoadRequest, requestLoad } from './load-request.ts';
 import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
@@ -28,7 +27,11 @@ export interface LoadOptions {
 }
 
 /** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
-function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: string): void {
+function loadFirst(
+  { integration, userEnv }: VarlockModules,
+  schemaRoot: string,
+  mode: string,
+): void {
   // The integration adopts the env that `varlock/auto-load` loaded. That load
   // knows neither the Vite mode nor the variables that a cached task hides.
   const adopted = integration.varlockLoadedEnv;
@@ -47,7 +50,7 @@ function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: st
       `vite.config.ts loads the env with \`varlock/auto-load\`, which does not know the Vite mode "${mode}", so the config did not see the values of ${names}. \`ENV\` and \`import.meta.env\` have them. To load the same files in both places, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`,
     );
   }
-  if (files.length > 0 || Object.keys(variablesHiddenFrom(adopted)).length > 0) {
+  if (files.length > 0 || Object.keys(variablesHiddenFrom(adopted, userEnv())).length > 0) {
     integration.refreshVarlockEnv(schemaRoot);
   } else {
     integration.ensureVarlockEnvFresh(schemaRoot);
@@ -70,10 +73,11 @@ function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: st
  * keeps the loaded env unless a file changed.
  */
 function resolveEnv(
-  integration: VarlockIntegration,
+  varlock: VarlockModules,
   schemaRoot: string,
   { mode, isProvisional = false, isBuild, outputHasSecrets }: LoadOptions,
 ): void {
+  const { integration } = varlock;
   const previous = currentLoadRequest();
   // A framework can start a dev server in a build. It uses the env of the build.
   const allowsMissingBootValues =
@@ -96,7 +100,7 @@ function resolveEnv(
   }
   requestLoad({ environment: mode, allowsMissingBootValues, isProvisional });
   if (previous === undefined) {
-    loadFirst(integration, schemaRoot, mode);
+    loadFirst(varlock, schemaRoot, mode);
   } else {
     integration.refreshVarlockEnv(schemaRoot);
   }
@@ -109,7 +113,7 @@ export function loadSchema(
   options: LoadOptions,
 ): void {
   const { integration, userEnv } = varlock;
-  resolveEnv(integration, schemaRoot, options);
+  resolveEnv(varlock, schemaRoot, options);
   recordLoadedSchema(schemaRoot, varlock);
   const graph = integration.varlockLoadedEnv;
   if (graph !== undefined) {

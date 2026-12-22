@@ -125,3 +125,84 @@ the build has the value of .env.staging
 ```
 dist/assets/index.js: found "https://staging.example.com"
 ```
+
+## `vpt write-file .env.schema '# @defaultSensitive=inferFromPrefix('\''VITE_'\'')
+# @currentEnv=$VARLOCK_ENV
+# ---
+
+# @type=url
+VITE_API_URL=https://api.example.com
+'`
+
+
+## `vpt write-file .env.production 'VITE_API_URL=https://production.example.com
+'`
+
+
+## `GITHUB_ACTIONS=true GITHUB_REF=refs/heads/main GITHUB_RUN_ID=1 vp run build`
+
+varlock finds `$VARLOCK_ENV` in the variables of the CI platform
+
+```
+$ vp build ○ cache miss: env 'APP_ENV' removed, executing
+transforming...
+✓ 9 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vpt grep-file dist/assets/index.js https://production.example.com`
+
+the main branch is the production environment
+
+```
+dist/assets/index.js: found "https://production.example.com"
+```
+
+## `GITHUB_ACTIONS=true GITHUB_REF=refs/heads/main GITHUB_RUN_ID=2 vp run build`
+
+the next CI run of the branch: a cache hit
+
+```
+$ vp build ◉ cache hit, replaying
+transforming...
+✓ 9 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `GITHUB_ACTIONS=true GITHUB_REF=refs/heads/staging GITHUB_RUN_ID=3 vp run build`
+
+another branch runs the task again
+
+```
+$ vp build ○ cache miss: env 'GITHUB_REF' changed, executing
+The Vite mode is "production", but varlock does not load .env.production, because `@currentEnv=$VARLOCK_ENV` selects "staging". To select "production", run `VARLOCK_ENV=production vp build`.
+transforming...
+✓ 9 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vpt grep-file dist/assets/index.js https://staging.example.com`
+
+the build has the value of .env.staging again
+
+```
+dist/assets/index.js: found "https://staging.example.com"
+```
