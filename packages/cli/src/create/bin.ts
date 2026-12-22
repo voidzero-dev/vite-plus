@@ -1185,7 +1185,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   } else {
     updateCreateProgress('Generating project');
-    result = await executeRemoteTemplate(workspaceInfo, templateInfo, { silent: compactOutput });
+    result = await executeRemoteTemplate(workspaceInfo, templateInfo, {
+      silent: compactOutput,
+      interactive: options.interactive,
+    });
   }
 
   if (result.exitCode !== 0) {
@@ -1488,6 +1491,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     formatPaths,
     installDir,
     ...summaryCommands,
+    node: result.node,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,

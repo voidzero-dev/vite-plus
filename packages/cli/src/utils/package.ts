@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { VITE_PLUS_NAME } from './constants.ts';
 import type { JsonObject } from './json-value.ts';
+import { isJsonObject, isObjectValue } from './json-value.ts';
 import { readJsonFile } from './json.ts';
 import { fetchNpmResource, getNpmRegistry } from './npm-config.ts';
 
@@ -160,5 +161,27 @@ export async function checkNpmPackageExists(packageName: string): Promise<boolea
     return response.status !== 404;
   } catch {
     return true; // Network error or timeout - let the package manager handle it
+  }
+}
+
+/**
+ * Read `engines.node` of a published package version from its resolved registry.
+ * Returns `undefined` when the package declares no range, or when the registry gives no answer.
+ * Registries serve the metadata of one version or tag, not of a range such as `create-app@^1`.
+ */
+export async function fetchPublishedNodeRange(specifier: string): Promise<string | undefined> {
+  const { name, version } = splitPackageSpecifier(specifier);
+  const registry = getNpmRegistry(getScopeFromPackageName(name));
+  try {
+    const response = await fetchNpmResource(
+      `${registry}/${name}/${encodeURIComponent(version || 'latest')}`,
+      { headers: { accept: 'application/json' }, timeoutMs: 3000 },
+    );
+    const manifest: unknown = response.ok ? await response.json() : undefined;
+    const engines = isJsonObject(manifest) ? manifest.engines : undefined;
+    const range = isObjectValue(engines) ? engines.node : undefined;
+    return typeof range === 'string' ? range : undefined;
+  } catch {
+    return undefined;
   }
 }

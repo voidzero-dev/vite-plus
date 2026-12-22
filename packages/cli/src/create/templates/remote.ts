@@ -12,7 +12,11 @@ import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/c
 import { errorMessage } from '../../utils/error.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
-import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
+import {
+  checkNpmPackageExists,
+  fetchPublishedNodeRange,
+  splitPackageSpecifier,
+} from '../../utils/package.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
 import { accent } from '../../utils/terminal.ts';
 import { CREATE_DLX } from '../../utils/user-agent.ts';
@@ -21,6 +25,13 @@ import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
+import type { TemplateNode } from '../template-node.ts';
+import {
+  applyTemplateNode,
+  isFallbackNode,
+  resolveProjectNode,
+  selectTemplateNode,
+} from '../template-node.ts';
 import { ensureGitignoreFolder } from '../utils.ts';
 import type { TemplateInfo } from './types.ts';
 import { TemplateType } from './types.ts';
@@ -31,7 +42,7 @@ const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltD
 export async function executeRemoteTemplate(
   workspaceInfo: WorkspaceInfo,
   templateInfo: TemplateInfo,
-  options?: { silent?: boolean },
+  options?: { silent?: boolean; interactive?: boolean },
 ): Promise<ExecutionWithProjectDir> {
   const silent = options?.silent ?? false;
   if (!silent) {
@@ -50,6 +61,7 @@ export async function executeRemoteTemplate(
   };
 
   const isDegitTemplate = templateInfo.command === 'degit';
+  let templateNode: TemplateNode | undefined;
   let result: ExecutionWithProjectDir;
   if (templateInfo.command === 'node') {
     // Template found locally - execute directly
@@ -69,7 +81,13 @@ export async function executeRemoteTemplate(
     // Template not found - use package manager runner (npx/pnpm dlx/etc.)
     if (!isDegitTemplate) {
       // templateInfo.command is the npm package name (e.g. "create-vite", "@tanstack/cli")
-      const packageExists = await checkNpmPackageExists(templateInfo.command);
+      const template = templateInfo.command;
+      // A new package uses the Node.js version of its workspace, so only a new project can differ.
+      const canSelectNode = isFallbackNode() && !workspaceInfo.isMonorepo;
+      const [packageExists, nodeRange] = await Promise.all([
+        checkNpmPackageExists(template),
+        canSelectNode ? fetchPublishedNodeRange(template) : undefined,
+      ]);
       if (!packageExists) {
         if (!silent) {
           log.error(
@@ -78,8 +96,16 @@ export async function executeRemoteTemplate(
         }
         return { exitCode: 1 };
       }
+      if (nodeRange) {
+        const cwd = workspaceInfo.rootDir;
+        templateNode = await selectTemplateNode({ ...options, template, range: nodeRange, cwd });
+      }
     }
-    logDefaultNode();
+    if (templateNode) {
+      applyTemplateNode(templateNode, templateInfo.envs);
+    } else {
+      logDefaultNode();
+    }
     result = await runRemoteTemplateCommand(
       workspaceInfo,
       workspaceInfo.rootDir,
@@ -100,7 +126,7 @@ export async function executeRemoteTemplate(
     log.info(`  ${gray('•')} Make sure the repository exists`);
     log.info(`  ${gray('•')} Check your internet connection`);
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
-  } else if (defaultNode && exitCode !== 0) {
+  } else if (defaultNode && !templateNode && exitCode !== 0) {
     log.info(
       [
         `The template ran on ${defaultNode}.`,
@@ -108,6 +134,10 @@ export async function executeRemoteTemplate(
         `${gray('•')} Run ${accent('vp env current')} to see which version Vite+ uses and why`,
       ].join('\n'),
     );
+  }
+  if (templateNode && exitCode === 0 && result.projectDir) {
+    const projectPath = path.join(workspaceInfo.rootDir, result.projectDir);
+    result.node = await resolveProjectNode(projectPath, templateNode);
   }
   return result;
 }

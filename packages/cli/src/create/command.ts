@@ -3,11 +3,14 @@ import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
 import type { ExecutionResult, RunCommandOptions } from '../utils/command.ts';
+import type { ProjectNode } from './template-node.ts';
 
 /** Set by `runCommandAndDetectProjectDir` and the template executors
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
+  /** Set by `executeRemoteTemplate` when the template did not run on the current Node.js. */
+  node?: ProjectNode;
 }
 
 export async function runCommandAndDetectProjectDir(
@@ -75,7 +78,16 @@ export async function runCommandAndDetectProjectDir(
   };
 }
 
-export function prependToPathToEnvs(extraPath: string, envs: NodeJS.ProcessEnv) {
+/**
+ * Add a directory to the front of PATH. A listed directory keeps its position,
+ * because the directory of a system package manager can also contain a Node.js,
+ * which must not replace the selected one. `moveToFront` moves it.
+ */
+export function prependToPathToEnvs(
+  extraPath: string,
+  envs: NodeJS.ProcessEnv,
+  options?: { moveToFront?: boolean },
+) {
   const delimiter = path.delimiter;
   const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
 
@@ -85,6 +97,9 @@ export function prependToPathToEnvs(extraPath: string, envs: NodeJS.ProcessEnv) 
   const parts = current.split(delimiter).filter(Boolean);
   if (!parts.includes(extraPath)) {
     envs[pathKey] = extraPath + (current ? delimiter + current : '');
+  } else if (options?.moveToFront) {
+    const others = parts.filter((part) => part !== extraPath);
+    envs[pathKey] = [extraPath, ...others].join(delimiter);
   }
   return envs;
 }

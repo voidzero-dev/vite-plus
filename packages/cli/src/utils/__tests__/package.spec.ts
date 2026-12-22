@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkNpmPackageExists,
   detectPackageMetadata,
+  fetchPublishedNodeRange,
   hasPackageManagerDeclaration,
 } from '../package.ts';
 
@@ -153,5 +154,41 @@ describe('hasPackageManagerDeclaration', () => {
   it('treats an existing field as a declaration even when its value is malformed', () => {
     expect(hasPackageManagerDeclaration({ packageManager: null })).toBe(true);
     expect(hasPackageManagerDeclaration({ devEngines: { packageManager: null } })).toBe(true);
+  });
+});
+
+describe('fetchPublishedNodeRange', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['create-app', 'create-app/latest'],
+    ['create-app@next', 'create-app/next'],
+    ['@scope/create@1.2.0', '@scope/create/1.2.0'],
+  ])('reads engines.node of %s', async (specifier, url) => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ engines: { node: '>=24' } }));
+
+    expect(await fetchPublishedNodeRange(specifier)).toBe('>=24');
+    expect(fetch.mock.calls.map(([input]) => input)).toEqual([`https://registry.npmjs.org/${url}`]);
+  });
+
+  it.each([
+    ['the package declares no range', async () => Response.json({ name: 'create-app' })],
+    ['the range is not a string', async () => Response.json({ engines: { node: 24 } })],
+    ['the registry has no such version', async () => Response.json('not found', { status: 404 })],
+    ['the answer is not JSON', async () => new Response('<html>')],
+    [
+      'the request fails',
+      async () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+  ])('returns undefined when %s', async (_, answer) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(answer);
+
+    expect(await fetchPublishedNodeRange('create-app@^1')).toBeUndefined();
   });
 });

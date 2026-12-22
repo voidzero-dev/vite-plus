@@ -360,6 +360,107 @@ describe('executeRemoteTemplate', () => {
   });
 });
 
+async function generateWithRange(range: string, exitCode: number, workspace = {}) {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    Response.json({ engines: { node: range } }),
+  );
+  vi.mocked(runCommandAndDetectProjectDir).mockResolvedValueOnce({
+    exitCode,
+    projectDir: exitCode === 0 ? 'app' : undefined,
+  });
+  const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+  const result = await executeRemoteTemplate(
+    { ...makeWorkspaceInfo('/workspace'), isMonorepo: false, ...workspace },
+    {
+      command: 'create-app@1.0.0',
+      args: [],
+      envs: { PATH: path.resolve('/24/bin'), VP_RESOLVE_SOURCE: 'default' },
+      type: 'remote',
+    },
+  );
+  return {
+    result,
+    envs: vi.mocked(runCommandAndDetectProjectDir).mock.lastCall?.[0].envs,
+    messages: info.mock.calls.map(([message]) => stripVTControlCharacters(message)),
+  };
+}
+
+describe('executeRemoteTemplate with a Node.js range', () => {
+  const installed = JSON.stringify({
+    node: [{ version: '90.1.0', lts: 'Lithium', installed: true }],
+  });
+  const vpEnv: Record<string, string> = {
+    'list-remote node --all --json': installed,
+    'exec --node 90.1.0 node -p process.execPath': path.resolve('/90/bin/node'),
+    'current node --json': JSON.stringify({
+      node: { version: '90.2.0', source: 'engines.node', installed: true },
+    }),
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('VP_CLI_BIN', '/vite-plus/bin/vp');
+    vi.stubEnv('VP_RESOLVE_SOURCE', 'default');
+    vi.spyOn(log, 'step').mockImplementation(() => {});
+    vi.mocked(runCommandSilently).mockImplementation(async ({ args }) => {
+      const stdout = vpEnv[args.slice(1).join(' ')];
+      return {
+        exitCode: stdout ? 0 : 1,
+        stdout: Buffer.from(stdout ?? ''),
+        stderr: Buffer.from(''),
+      };
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('runs the template on a release that it supports', async () => {
+    const { result, envs, messages } = await generateWithRange('90', 0);
+
+    expect(envs?.PATH?.split(path.delimiter)).toEqual(
+      ['/90/bin', '/24/bin'].map((dir) => path.resolve(dir)),
+    );
+    expect(envs?.VP_NODE_VERSION).toBe('90.1.0');
+    expect(envs).not.toHaveProperty('VP_RESOLVE_SOURCE');
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app', node: { version: '90.2.0' } });
+    expect(messages).toEqual([
+      `Using Node.js 90.1.0 because create-app requires 90\nYour Vite+ global default stays ${process.versions.node}`,
+      'Running: vp dlx -- create-app@1.0.0',
+    ]);
+  });
+
+  it('does not suggest a new default after the template failed on that release', async () => {
+    const { result, messages } = await generateWithRange('90', 1);
+
+    expect(result).toEqual({ exitCode: 1 });
+    expect(messages.join('\n')).not.toContain('vp env default');
+  });
+
+  it.each([
+    ['the global default matches', `>=${process.versions.node}`, {}],
+    ['no release matches', '91', {}],
+    ['the template adds a package to a workspace', '90', { isMonorepo: true }],
+  ])('keeps the global default when %s', async (_, range, workspace) => {
+    const { result, envs, messages } = await generateWithRange(range, 0, workspace);
+
+    expect(envs).toMatchObject({ PATH: path.resolve('/24/bin'), VP_RESOLVE_SOURCE: 'default' });
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app' });
+    expect(messages[0]).toBe(
+      `Using Node.js ${process.versions.node} from your Vite+ global default`,
+    );
+  });
+
+  it('requests no range when the session or a project selects Node.js', async () => {
+    vi.stubEnv('VP_RESOLVE_SOURCE', undefined);
+    const { result } = await generateWithRange('90', 0);
+
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app' });
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method)).toEqual(['HEAD']);
+  });
+});
+
 describe('runRemoteTemplateCommand', () => {
   // `vp dlx` resolves the selected package manager itself, so a Vite+ shim earlier on PATH cannot replace it.
   // An older global `vp` in VP_CLI_BIN must not run it, so this package's CLI runs on the current Node.js.

@@ -2,6 +2,7 @@ import { styleText } from 'node:util';
 
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { accent, formatDuration, log } from '../utils/terminal.ts';
+import type { ProjectNode } from './template-node.ts';
 
 export function getNextCommand(dir: string, command: string) {
   if (!dir || dir === '.') {
@@ -60,6 +61,8 @@ export function showCreateSummary(options: {
    * directory. With an empty list, the retry has no format step.
    */
   formatPaths?: Array<string>;
+  /** Node.js version of the project. The default is the version that runs `vp create`. */
+  node?: ProjectNode;
   packageManager: string;
   packageManagerVersion: string;
   projectDir: string;
@@ -72,6 +75,7 @@ export function showCreateSummary(options: {
     runCommand,
     installCommand,
     formatCommand,
+    node = { version: process.versions.node },
     packageManager,
     packageManagerVersion,
     projectDir,
@@ -82,21 +86,25 @@ export function showCreateSummary(options: {
   const formatStep = [formatCommand, ...(formatPaths ?? []).map(formatPathArgument)].join(' ');
   const retryCommand =
     formatPaths?.length === 0 ? installCommand : `${installCommand} && ${formatStep}`;
+  const pinStep = node.undeclared ? `vp env pin ${node.version} && ` : '';
   const nextCommand = installFailed
-    ? getNextCommand(installDir, retryCommand)
-    : getNextCommand(projectDir, runCommand);
+    ? getNextCommand(installDir, `${pinStep}${retryCommand}`)
+    : getNextCommand(projectDir, `${pinStep}${runCommand}`);
 
   log(
     `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${
       description ? ` with ${description}` : ''
     }`,
   );
-  log(
-    `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
-  );
+  log(`${styleText('gray', '•')} Node ${node.version}  ${packageManager} ${packageManagerVersion}`);
   logInstallResult(installSummary);
   if (!installFailed && fmtSummary?.status === 'failed') {
     log(`${styleText('yellow', '!')} Code was not formatted`);
+  }
+  if (node.undeclared) {
+    log(
+      `${styleText('yellow', '!')} The project declares no Node.js version, so Vite+ would run it on ${process.versions.node}`,
+    );
   }
   if (gitInitialized) {
     const git =

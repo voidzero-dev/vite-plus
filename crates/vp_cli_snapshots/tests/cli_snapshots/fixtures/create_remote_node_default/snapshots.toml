@@ -8,3 +8,15 @@ steps = [
   { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "names the global default that selects Node.js, and suggests the latest LTS when the generator fails", continue-on-failure = true },
   { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "does not name the default when the session selects Node.js" },
 ]
+
+# The fake `create-vp-test-node-range` CLI declares `~24.22.0` in `engines.node`.
+[[case]]
+name = "create_remote_node_range"
+vp = "global"
+env = { VP_PACKAGE_MANAGER = "pnpm@10.18.0" }
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], comment = "runs the generator on Node.js 24.22 in place of the global default, and suggests that version for the project" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-with-engines", "--engines"], comment = "suggests no version for a project that declares one" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-with-session"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "keeps the version that the session selects" },
+]
