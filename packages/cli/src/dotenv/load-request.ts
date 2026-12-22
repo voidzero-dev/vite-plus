@@ -2,6 +2,8 @@
 export interface LoadRequest {
   /** The environment for a schema without `@currentEnv`: the Vite mode. */
   environment: string;
+  /** The directory from which the project reaches varlock. */
+  varlockDirectory: string;
   /**
    * Whether a required item with `@dynamic=boot` can be without a value. The
    * schema says that the server gets it when it starts.

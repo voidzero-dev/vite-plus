@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { pkgRoot } from '../../utils/path.ts';
 import type { LoadRequest, requestLoad as RequestLoad } from '../load-request.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
 
@@ -56,6 +55,7 @@ beforeEach(async () => {
 const request = (changes: Partial<LoadRequest> = {}) =>
   requestLoad({
     environment: 'production',
+    varlockDirectory: '/app',
     allowsMissingBootValues: false,
     isProvisional: false,
     ...changes,
@@ -85,7 +85,7 @@ describe('execSyncVarlock', () => {
       {
         command: 'load --format json-full --env staging',
         options: expect.objectContaining({
-          callerDir: pkgRoot,
+          callerDir: '/app',
           env: expect.objectContaining({ A: '1' }),
         }),
       },

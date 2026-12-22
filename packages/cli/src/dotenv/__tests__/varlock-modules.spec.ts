@@ -1,6 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { importVarlock as ImportVarlock } from '../varlock-modules.ts';
+import { varlockResolver } from '../varlock-modules.ts';
 import { supportedVarlockRange } from '../varlock.ts';
 
 const VARLOCK = '/app/node_modules/varlock';
@@ -13,7 +19,12 @@ beforeEach(async () => {
   version = supportedVarlockRange().replace('^', '');
   vi.doMock(import('../varlock.ts'), async (importOriginal) => ({
     ...(await importOriginal()),
-    findVarlockPackage: () => ({ root: VARLOCK, cli: `${VARLOCK}/bin/cli.js`, version }),
+    findVarlockPackage: (directory) => ({
+      root: VARLOCK,
+      cli: `${VARLOCK}/bin/cli.js`,
+      version,
+      directory,
+    }),
   }));
   vi.doMock('@varlock/vite-integration', () => ({ varlockVitePlugin: () => [] }));
   ({ importVarlock } = await import('../varlock-modules.ts'));
@@ -32,28 +43,74 @@ describe('importVarlock', () => {
       delete process.env.NODE_ENV;
       return { getPreInjectionProcessEnv: () => ({ A: '1' }) };
     });
-    const { userEnv } = await importVarlock('/app');
+    const { userEnv, directory } = await importVarlock('/app', '/env');
     expect(process.env.NODE_ENV).toBe('production');
     expect(userEnv()).toEqual({ A: '1' });
+    expect(directory).toBe('/app');
   });
 
   it('names the version when varlock does not load, and tries again', async () => {
     vi.doMock('varlock/env', () => {
       throw new Error('no such file');
     });
-    await expect(importVarlock('/app')).rejects.toThrow(
+    await expect(importVarlock('/app', '/env')).rejects.toThrow(
       `Could not load varlock ${version} from ${VARLOCK}`,
     );
     vi.doMock('varlock/env', () => ({ getPreInjectionProcessEnv: () => ({}) }));
-    expect((await importVarlock('/app')).userEnv()).toEqual({});
+    expect((await importVarlock('/app', '/env')).userEnv()).toEqual({});
   });
 
   it('warns once about a version that Vite+ does not support', async () => {
     version = '0.1.0';
     vi.doMock('varlock/env', () => ({ getPreInjectionProcessEnv: () => ({}) }));
     const warn = vi.spyOn(console, 'warn').mockReturnValue();
-    await importVarlock('/app');
-    await importVarlock('/app');
+    await importVarlock('/app', '/env');
+    await importVarlock('/app', '/env');
     expect(warn.mock.calls).toEqual([[expect.stringContaining('varlock 0.1.0')]]);
+  });
+});
+
+/** The next resolve hook, which tells what it got. */
+const next = (specifier: string, context?: { parentURL?: string | undefined }) => ({
+  url: `${specifier} from ${context?.parentURL}`,
+});
+
+describe('varlockResolver', () => {
+  let varlock: string;
+
+  beforeEach(() => {
+    varlock = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-varlock-')));
+    const exports = { './env': { require: './env.cjs', import: './env.mjs' } };
+    fs.writeFileSync(
+      path.join(varlock, 'package.json'),
+      JSON.stringify({ name: 'varlock', exports }),
+    );
+    fs.writeFileSync(path.join(varlock, 'env.cjs'), '');
+  });
+
+  afterEach(() => {
+    fs.rmSync(varlock, { recursive: true, force: true });
+  });
+
+  const parentURL = 'file:///app/node_modules/vite-plus/dist/index.cjs';
+
+  it('resolves `varlock` from the package of the project', () => {
+    const resolve = varlockResolver(varlock);
+    const from = pathToFileURL(path.join(varlock, 'package.json')).href;
+    const context = { conditions: ['node', 'import'], importAttributes: {}, parentURL };
+    expect(resolve('varlock/env', context, next)).toEqual({ url: `varlock/env from ${from}` });
+    expect(resolve('varlock-other', context, next)).toEqual({
+      url: `varlock-other from ${parentURL}`,
+    });
+  });
+
+  it('does so for a `require()` in the CommonJS build', () => {
+    const resolve = varlockResolver(varlock);
+    const context = { conditions: ['node', 'require'], importAttributes: {}, parentURL };
+    // Node.js ignores the `parentURL` of a hook for `require()`.
+    expect(resolve('varlock/env', context, next)).toEqual({
+      url: pathToFileURL(path.join(varlock, 'env.cjs')).href,
+      shortCircuit: true,
+    });
   });
 });

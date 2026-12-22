@@ -11,7 +11,6 @@ import type { ExecVarlockResult } from 'varlock/exec-sync-varlock';
 import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync-varlock';
 
 import { errorMessage } from '../utils/error.ts';
-import { pkgRoot } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { currentLoadRequest } from './load-request.ts';
 import { variablesHiddenFrom } from './task-env.ts';
@@ -84,8 +83,8 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
   try {
     return runWithHiddenVariables(
       `${command} --env ${request.environment}${deferred}`,
-      // Like `findVarlockPackage`: the project first, then vite-plus.
-      { ...options, callerDir: pkgRoot },
+      // varlock looks for its command in the directory of the schema, then here.
+      { ...options, callerDir: request.varlockDirectory },
       env,
     );
   } catch (error) {

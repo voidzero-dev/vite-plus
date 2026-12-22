@@ -20,7 +20,7 @@ beforeEach(async () => {
   const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
   const { loadSchema }: { loadSchema: typeof LoadSchema } = await import('../load-schema.ts');
-  const modules = { integration: varlock.integration, userEnv: () => ({}) };
+  const modules = { integration: varlock.integration, userEnv: () => ({}), directory: root };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
 });

@@ -15,6 +15,7 @@ import { loadFailed } from './integration.ts';
 import { loadSchema } from './load-schema.ts';
 import {
   checkFinalRoot,
+  configRoot,
   directoryToLoad,
   flattenPlugins,
   isTestProject,
@@ -52,7 +53,7 @@ export async function applySchema(
   config: UserConfig,
   env: ConfigEnv,
 ): Promise<UserConfig> {
-  const varlock = await importVarlock(root);
+  const varlock = await importVarlock(configRoot(context, config, env), root);
   const { integration } = varlock;
   const isVitest = isVitestConfig(config);
   const isBuild = env.command === 'build';

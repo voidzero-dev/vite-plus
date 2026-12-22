@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { isRangeSubset, normalizeRange, satisfies } from 'verkit';
@@ -185,36 +184,17 @@ export function varlockArgs(args: VarlockCommandArgs): Array<string> {
   }
 }
 
-/** Walk up from `start` to the directory whose `package.json` has `name`. */
-export function findPackageRoot(start: string, name: string): string | undefined {
-  let dir = path.dirname(start);
-  while (true) {
-    const manifest = path.join(dir, 'package.json');
-    if (fs.existsSync(manifest)) {
-      try {
-        if (readJsonObject(manifest).name === name) {
-          return dir;
-        }
-      } catch {
-        // Not a readable manifest; keep walking.
-      }
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return undefined;
-    }
-    dir = parent;
-  }
-}
-
-/** The varlock package that a project uses: its root, its CLI script, and its version. */
+/** The varlock package that a project uses. */
 export interface VarlockPackage {
   root: string;
+  /** The script of its command. */
   cli: string;
   version: string;
+  /** The directory from which the project reaches it. */
+  directory: string;
 }
 
-function readVarlockPackage(root: string): VarlockPackage {
+function readVarlockPackage(root: string, directory: string): VarlockPackage {
   const manifest = readJsonObject(path.join(root, 'package.json'));
   const bins = manifest.bin;
   const bin = typeof bins === 'string' ? bins : isObjectValue(bins) ? bins.varlock : undefined;
@@ -222,7 +202,7 @@ function readVarlockPackage(root: string): VarlockPackage {
     throw new Error(`Could not find the 'varlock' bin entry in ${root}/package.json`);
   }
   const version = typeof manifest.version === 'string' ? manifest.version : 'unknown';
-  return { root, cli: path.join(root, bin), version };
+  return { root, cli: path.join(root, bin), version, directory };
 }
 
 /** `dir` and the directories above it, the nearest first. */
@@ -236,7 +216,12 @@ function* directoriesFrom(dir: string): Generator<string> {
   }
 }
 
-/** The root of the varlock package that a module in `dir` gets, or none. */
+/**
+ * The root of the varlock package that a module in `dir` gets, or none. This
+ * does not use `require.resolve()`: Node.js keeps a failed result for the whole
+ * process, which then would not find the package that `vp dotenv init` or the
+ * user installs next.
+ */
 function varlockRoot(dir: string): string | undefined {
   for (const parent of directoriesFrom(dir)) {
     const root = path.join(parent, 'node_modules', 'varlock');
@@ -244,35 +229,26 @@ function varlockRoot(dir: string): string | undefined {
       return realPath(root);
     }
   }
-  // Yarn Plug'n'Play has no `node_modules`. Elsewhere, a failed `resolve` has a
-  // cost: Node.js keeps it for the whole process, so this process would not
-  // find the package that `vp dotenv init` or the user installs next.
-  if (process.versions.pnp === undefined) {
-    return undefined;
-  }
-  try {
-    // varlock does not export `./package.json`, so resolve a public entry.
-    const entry = createRequire(path.join(path.resolve(dir), 'package.json')).resolve(
-      'varlock/env',
-    );
-    return findPackageRoot(entry, 'varlock');
-  } catch {
-    return undefined;
-  }
+  return undefined;
 }
 
 /**
- * The varlock package of the project in `projectDir`, or `undefined` when the
- * project does not depend on it.
+ * The varlock package that the first of `directories` reaches, or `undefined`
+ * when the project does not depend on it.
  *
  * varlock is a dependency of the project and an optional peer dependency of
- * vite-plus, so both get the same copy. The project is searched first, like
- * the varlock Vite integration searches `node_modules/.bin` from the project
- * root.
+ * vite-plus, so both get the same copy. vite-plus is the last place to look.
  */
-export function findVarlockPackage(projectDir: string): VarlockPackage | undefined {
-  const root = varlockRoot(projectDir) ?? varlockRoot(pkgRoot);
-  return root === undefined ? undefined : readVarlockPackage(root);
+export function findVarlockPackage(
+  ...directories: ReadonlyArray<string>
+): VarlockPackage | undefined {
+  for (const directory of [...directories, pkgRoot]) {
+    const root = varlockRoot(directory);
+    if (root !== undefined) {
+      return readVarlockPackage(root, directory);
+    }
+  }
+  return undefined;
 }
 
 /** The varlock versions that this vite-plus supports: its peer dependency range. */
@@ -332,9 +308,14 @@ export function addVarlockArgs(projectDir: string, workspace?: AddWorkspace): Ar
   return refusesRoot && atWorkspaceRoot ? ['add', '-w', dependency] : ['add', dependency];
 }
 
+/** A `vp` command for messages. cmd.exe and some zsh setups change a `^` without quotes. */
+export function vpCommandLine(args: ReadonlyArray<string>): string {
+  return ['vp', ...args.map((arg) => (arg.includes('^') ? `"${arg}"` : arg))].join(' ');
+}
+
 /** The command that adds varlock to the package of `projectDir`, for messages. */
 export function addVarlockCommand(projectDir: string, workspace?: AddWorkspace): string {
-  return `vp ${addVarlockArgs(projectDir, workspace).join(' ')}`;
+  return vpCommandLine(addVarlockArgs(projectDir, workspace));
 }
 
 /**
@@ -348,7 +329,8 @@ export function addVarlockCommand(projectDir: string, workspace?: AddWorkspace):
  * binding, give the exact command.
  */
 export function addVarlockHint(): string {
-  return `\`vp add varlock@${supportedVarlockRange()}\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
+  const command = vpCommandLine(['add', `varlock@${supportedVarlockRange()}`]);
+  return `\`${command}\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
 }
 
 export const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
