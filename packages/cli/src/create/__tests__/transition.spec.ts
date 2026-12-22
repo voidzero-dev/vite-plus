@@ -571,6 +571,39 @@ describe('tree snapshots', () => {
     }
   });
 
+  it('uses a relative core.excludesFile from before the run', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-excludes-file-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      gitIn(dir, ['config', 'core.excludesFile', '.localignore']);
+      const ignore = path.join(dir, '.localignore');
+      fs.writeFileSync(ignore, '*.secret\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.appendFileSync(ignore, 'generated.txt\n');
+        fs.writeFileSync(path.join(dir, 'generated.txt'), 'generated\n');
+        fs.writeFileSync(path.join(dir, 'new.secret'), 'secret\n');
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'M', path: '.localignore' },
+          { status: 'A', path: 'generated.txt', newlyIgnored: true },
+        ]);
+        await restoreChanges(dir, snapshot.before, changes);
+        expect(fs.existsSync(path.join(dir, 'generated.txt'))).toBe(false);
+        expect(fs.readFileSync(path.join(dir, 'new.secret'), 'utf8')).toBe('secret\n');
+        expect(fs.readFileSync(ignore, 'utf8')).toBe('*.secret\n');
+      } finally {
+        snapshot.dispose();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('compare a new file in a directory that holds only ignored files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-ignored-dir-'));
     try {

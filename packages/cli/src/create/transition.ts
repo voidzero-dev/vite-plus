@@ -249,12 +249,19 @@ function dropUnignoredDirectories(gitRoot: string, entries: Array<string>) {
 function checkIgnoredPaths(
   gitRoot: string,
   files: Array<string>,
-  { before, workTree }: { before?: string; workTree?: string } = {},
+  {
+    before,
+    workTree,
+    excludesFile,
+  }: { before?: string; workTree?: string; excludesFile?: string } = {},
 ) {
   if (files.length === 0) {
     return new Set<string>();
   }
   const args = workTree ? [`--work-tree=${workTree}`] : [];
+  if (excludesFile) {
+    args.push('-c', `core.excludesFile=${excludesFile}`);
+  }
   const result = spawnSync('git', [...args, 'check-ignore', '--no-index', '--stdin', '-z'], {
     cwd: gitRoot,
     encoding: 'utf8',
@@ -350,6 +357,18 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         fs.copyFileSync(source, dest);
       }
     }
+    // Git resolves a relative core.excludesFile from the work tree, and the generator can edit the file.
+    const configuredExcludes = (
+      await git(gitRoot, ['config', '--type=path', '--get', 'core.excludesFile'])
+    ).stdout.trim();
+    const excludesFile = configuredExcludes ? path.join(tempDir, 'excludes-file') : undefined;
+    if (excludesFile) {
+      const source = path.resolve(gitRoot, configuredExcludes);
+      // Git reads no rules from a missing file or /dev/null, and none from a missing copy.
+      if (fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
+        fs.copyFileSync(source, excludesFile);
+      }
+    }
     const newFilesFile = path.join(tempDir, 'new-files');
     const before = await writeTree(gitRoot, envs);
     const afterRun = { envs, before };
@@ -369,6 +388,7 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         const ignoredBefore = checkIgnoredPaths(gitRoot, candidates, {
           before,
           workTree: ignoreRoot,
+          excludesFile,
         });
         const additions = candidates.filter((file) => !ignoredBefore.has(file));
         // Never force-add newly ignored files. Their contents would remain in the object database.
