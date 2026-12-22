@@ -67,6 +67,19 @@ VITE_SAME="a b" # note
     expect(await changedItems(dir, loaded)).toEqual([]);
   });
 
+  it('compares nothing when a value refers to itself, because Vite never ends then', async () => {
+    write({
+      '.env': 'VITE_API_URL=http://localhost:3000\n',
+      '.env.production': 'HOST=${HOST}\nVITE_API_URL=https://${HOST}/v1\n',
+      // For varlock, these are texts, so it has no error.
+      '.env.staging': "VITE_API_URL='https://$A/v1'\nA='$B/a'\nB='${A:-b}'\n",
+    });
+    const loaded = graph({ VITE_API_URL: 'https:///v1' });
+    expect(await changedItems(dir, loaded, 'production')).toEqual([]);
+    expect(await changedItems(dir, loaded, 'staging')).toEqual([]);
+    expect(await changedItems(dir, loaded, 'development')).toEqual(['VITE_API_URL']);
+  });
+
   it('takes the variables of the shell as both do, and changes none', async () => {
     vi.stubEnv('VITE_CHANGED_ITEMS', 'shell');
     vi.stubEnv('BROWSER', undefined);
