@@ -23,61 +23,21 @@ const PUBLIC_BY_DEFAULT = onDecoratorLine(/@defaultSensitive=false\b/);
 const CURRENT_ENV_DECORATOR = onDecoratorLine(/@currentEnv=\$([A-Za-z_]\w*)\b/);
 const ANY_CURRENT_ENV_DECORATOR = onDecoratorLine(/@(?:currentEnv|envFlag)\b/);
 
-interface HeaderRange {
-  /** The end of the last comment line in the last header block. */
-  commentsEnd: number;
-  /** The end of the last header block, after its divider line if it has one. */
-  end: number;
-}
-
 /**
- * Find the header as env-spec does: the comment blocks before the first item.
- * A blank line, a divider, or the end of the file closes a comment block. The
- * comment lines directly above an item document that item, so they are not
- * part of the header. Offsets point before the line break.
+ * The header as env-spec finds it: the comment blocks before the first item. The
+ * comment lines directly above an item document that item, so they are not part
+ * of the header.
  */
-function findHeader(schema: string): HeaderRange | undefined {
+function schemaHeader(schema: string): string {
   const lines = schema.split('\n');
-  let header: HeaderRange | undefined;
-  let offset = 0;
-  let index = 0;
-  const skipLine = () => {
-    offset += lines[index].length + 1;
-    index++;
-  };
-  while (index < lines.length) {
-    const line = lines[index];
-    if (BLANK_LINE.test(line) || DIVIDER_LINE.test(line)) {
-      skipLine();
-      continue;
-    }
-    if (!line.startsWith('#')) {
-      break;
-    }
-    let commentsEnd = offset;
-    while (
-      index < lines.length &&
-      lines[index].startsWith('#') &&
-      !DIVIDER_LINE.test(lines[index])
-    ) {
-      commentsEnd = offset + lines[index].length;
-      skipLine();
-    }
-    if (index === lines.length || BLANK_LINE.test(lines[index])) {
-      header = { commentsEnd, end: commentsEnd };
-    } else if (DIVIDER_LINE.test(lines[index])) {
-      header = { commentsEnd, end: offset + lines[index].length };
-      skipLine();
-    } else {
-      break;
-    }
+  const item = lines.findIndex((line) => !line.startsWith('#') && !BLANK_LINE.test(line));
+  if (item === -1) {
+    return schema;
   }
-  return header;
-}
-
-function schemaHeader(schema: string): string | undefined {
-  const header = findHeader(schema);
-  return header === undefined ? undefined : schema.slice(0, header.end);
+  const last = lines
+    .slice(0, item)
+    .findLastIndex((line) => BLANK_LINE.test(line) || DIVIDER_LINE.test(line));
+  return lines.slice(0, last + 1).join('\n');
 }
 
 /**
@@ -116,7 +76,7 @@ const VITE_DECORATOR = onDecoratorLine(
 
 /** `schema` without the root decorators of `viteSchemaHeader`, of which varlock takes only one. */
 export function withoutViteDecorators(schema: string): string {
-  const header = schemaHeader(schema) ?? '';
+  const header = schemaHeader(schema);
   let marked = '';
   let next = 0;
   for (const { 0: decorator, index } of header.matchAll(VITE_DECORATOR)) {
@@ -174,9 +134,6 @@ function plainPathArgument(args: string): string | undefined {
  */
 export function generatedOutputs(schema: string): Array<GeneratedOutput> {
   const header = schemaHeader(schema);
-  if (header === undefined) {
-    return [];
-  }
   const outputs: Array<GeneratedOutput> = [];
   for (const match of header.matchAll(GENERATOR_DECORATOR)) {
     const start = match.index + match[0].length;
@@ -202,7 +159,7 @@ const WHOLE_IMPORT =
 
 /** Whether the header has an `@import`, which can bring items from another file. */
 export function importsSchema(schema: string): boolean {
-  return (schemaHeader(schema) ?? '').search(IMPORT_DECORATOR) !== -1;
+  return schemaHeader(schema).search(IMPORT_DECORATOR) !== -1;
 }
 
 /**
@@ -210,7 +167,7 @@ export function importsSchema(schema: string): boolean {
  * schema. A path that ends with `/` is a directory.
  */
 export function wholeImports(schema: string): Array<string> {
-  const header = schemaHeader(schema) ?? '';
+  const header = schemaHeader(schema);
   return [...header.matchAll(IMPORT_DECORATOR)].flatMap((match) => {
     const start = match.index + match[0].length;
     // The call can have line breaks, each with the `#` of the next line.
@@ -222,8 +179,7 @@ export function wholeImports(schema: string): Array<string> {
 
 /** Whether the header makes items public unless they are marked `@sensitive`. */
 export function isPublicByDefault(schema: string): boolean {
-  const header = schemaHeader(schema);
-  return header !== undefined && PUBLIC_BY_DEFAULT.test(header);
+  return PUBLIC_BY_DEFAULT.test(schemaHeader(schema));
 }
 
 /**
@@ -231,13 +187,12 @@ export function isPublicByDefault(schema: string): boolean {
  * when the header has no `@currentEnv` or computes it with a function.
  */
 export function currentEnvVariable(schema: string): string | undefined {
-  const header = schemaHeader(schema);
-  return header === undefined ? undefined : CURRENT_ENV_DECORATOR.exec(header)?.[1];
+  return CURRENT_ENV_DECORATOR.exec(schemaHeader(schema))?.[1];
 }
 
 /** The names that the value of `@currentEnv` in the header refers to. */
 export function currentEnvReferences(schema: string): Array<string> {
-  const header = schemaHeader(schema) ?? '';
+  const header = schemaHeader(schema);
   const match = ANY_CURRENT_ENV_DECORATOR.exec(header);
   if (match === null) {
     return [];
@@ -259,8 +214,7 @@ export function currentEnvReferences(schema: string): Array<string> {
  * `@envFlag`). varlock then ignores its `--env` option.
  */
 export function setsCurrentEnv(schema: string): boolean {
-  const header = schemaHeader(schema);
-  return header !== undefined && ANY_CURRENT_ENV_DECORATOR.test(header);
+  return ANY_CURRENT_ENV_DECORATOR.test(schemaHeader(schema));
 }
 
 export interface ModeCheck {

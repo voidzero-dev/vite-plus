@@ -11,6 +11,7 @@ import type {
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { hookError } from '../utils/error.ts';
+import { realPath } from '../utils/path.ts';
 import { restoreClientEnv, unloadUnusedSchema } from './own-env.ts';
 import {
   checkFinalRoot,
@@ -26,7 +27,7 @@ import {
   startEnvironment,
 } from './process-schema.ts';
 import type { DotenvPlugins } from './schema-plugins.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath, schemaEntryFiles } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, schemaEntryFiles } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 // The import of this module runs before the code of vite.config.ts.

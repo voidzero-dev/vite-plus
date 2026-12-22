@@ -6,10 +6,10 @@ import { parseEnv } from 'node:util';
 
 import type { UserConfig } from 'vite';
 
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { absentPaths, loadedPaths } from './integration.ts';
-import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
 /** The options that select the env files. A resolved config has them too. */
 export interface EnvFileOptions {

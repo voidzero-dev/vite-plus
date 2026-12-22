@@ -7,7 +7,7 @@ import type { DotenvArgs } from '../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
-import { pkgRoot } from '../utils/path.ts';
+import { pkgRoot, realPath } from '../utils/path.ts';
 import { setsCurrentEnv } from './schema-header.ts';
 
 // This module is part of the config graph that `defineConfig` loads, so it
@@ -50,7 +50,7 @@ export function varlockLoadPaths(root: string): Array<string> | undefined {
 /**
  * The `varlock.loadPath` entries of `root` when they name another path than
  * `root` or its `.env.schema`, so that varlock would not load the schema that
- * `varlock init` writes in `root`. `undefined` when it would.
+ * `vp dotenv init` writes in `root`. `undefined` when it would.
  */
 export function otherLoadPaths(root: string): Array<string> | undefined {
   const loadPaths = varlockLoadPaths(root);
@@ -275,19 +275,6 @@ export function packageDirectory(dir: string): string {
 }
 
 /**
- * `file` without symbolic links, or its absolute path when it does not exist.
- * It has the spelling on disk, as the root of Vite does. On Windows, the user
- * can type another letter case or a short name, such as `RUNNER~1`.
- */
-export function realPath(file: string): string {
-  try {
-    return fs.realpathSync.native(file);
-  } catch {
-    return path.resolve(file);
-  }
-}
-
-/**
  * The arguments of the `vp` command that adds varlock to the package of
  * `projectDir`, at the range that this vite-plus supports.
  *
@@ -336,11 +323,7 @@ export function addVarlockHint(): string {
 export const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
 export type InstallField = (typeof INSTALL_FIELDS)[number];
 
-/**
- * The `package.json` field that lists varlock, `dependencies` first.
- * `varlock init` checks only `dependencies`, and otherwise adds varlock
- * itself, without the range that Vite+ supports.
- */
+/** The `package.json` field that lists varlock, `dependencies` first. */
 export function varlockDependencyField(packageJson: JsonObject): InstallField | undefined {
   return INSTALL_FIELDS.find((field) => {
     const dependencies = packageJson[field];

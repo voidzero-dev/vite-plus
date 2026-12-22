@@ -6,32 +6,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type {
-  ImportDeclarationSpecifier,
-  Node,
-  ObjectExpression,
-  Program,
-} from '@oxc-project/types';
+import type { Node, ObjectExpression } from '@oxc-project/types';
 
 import {
   isBoolean,
   isString,
   lookupProperty,
   memberName,
-  parseSource,
   propertyName,
   unwrapTypeExpression,
 } from '../migration/ast-utils.ts';
-import { walk } from '../utils/ast.ts';
+import { SourceEditor } from '../migration/vitest-v5/ast.ts';
 import { displayRelative } from '../utils/path.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
-import {
-  FUNCTIONS,
-  isConfigHelper,
-  isOtherConfigModule,
-  parseConfig,
-  propertyValues,
-} from './config-edit.ts';
+import { isConfigHelper, isOtherConfigModule, parseConfig, propertyValues } from './config-edit.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from './varlock.ts';
 
 /** What a Vite config exports by default. */
@@ -43,20 +31,10 @@ export type ConfigExport =
   /** A form that `configExport` cannot read, such as `mergeConfig(...)` or a CommonJS config. */
   | { kind: 'unknown' };
 
-/** The value of the top-level variable `name`. */
-function variableValue(body: Program['body'], name: string): Node | undefined {
-  const variable = body
-    .flatMap((statement) =>
-      statement.type === 'VariableDeclaration' ? statement.declarations : [],
-    )
-    .find(({ id }) => id.type === 'Identifier' && id.name === name);
-  return variable?.init ? unwrapTypeExpression(variable.init) : undefined;
-}
-
 /** The expression that a file exports by default, or the value of the variable that it names. */
-function defaultExport(body: Program['body']): Node | undefined {
+function defaultExport(editor: SourceEditor): Node | undefined {
   let exported: Node | undefined;
-  for (const statement of body) {
+  for (const statement of editor.ast.body) {
     if (statement.type === 'ExportDefaultDeclaration') {
       exported = unwrapTypeExpression(statement.declaration);
     } else if (statement.type === 'ExportNamedDeclaration' && statement.source === null) {
@@ -66,33 +44,32 @@ function defaultExport(body: Program['body']): Node | undefined {
       )?.local;
     }
   }
-  return exported?.type === 'Identifier' ? variableValue(body, exported.name) : exported;
+  if (exported?.type !== 'Identifier') {
+    return exported;
+  }
+  const variable = editor.binding(exported)?.declaration;
+  return variable?.type === 'VariableDeclarator' && variable.init
+    ? unwrapTypeExpression(variable.init)
+    : undefined;
 }
 
-/** The value of the only `return` in the function body `block`. */
-function onlyReturnValue(block: Node): Node | undefined {
-  const parents = new Map<Node, Node | undefined>();
+/** The value of the only `return` of the function `callback`. */
+function onlyReturnValue(editor: SourceEditor, callback: Node): Node | undefined {
   const returned: Array<Node | null> = [];
-  walk(block, (node, parent) => {
-    parents.set(node, parent);
-    if (node.type !== 'ReturnStatement') {
-      return;
-    }
-    let outer = parent;
-    while (outer !== undefined && !FUNCTIONS.has(outer.type)) {
-      outer = parents.get(outer);
-    }
-    // A `return` of a nested function returns no config.
-    if (outer === undefined) {
-      returned.push(node.argument);
-    }
+  editor.visit({
+    ReturnStatement(node) {
+      // A `return` of a nested function returns no config.
+      if (editor.functionParent(node) === callback) {
+        returned.push(node.argument);
+      }
+    },
   });
   const [value] = returned;
   return returned.length === 1 && value ? unwrapTypeExpression(value) : undefined;
 }
 
 /** The config that `exported` gives Vite: the return value of a function, or `exported` itself. */
-function exportedConfig(exported: Node | undefined): Node | undefined {
+function exportedConfig(editor: SourceEditor, exported: Node | undefined): Node | undefined {
   switch (exported?.type) {
     case 'ArrowFunctionExpression':
     case 'FunctionExpression':
@@ -101,43 +78,30 @@ function exportedConfig(exported: Node | undefined): Node | undefined {
       if (!body) {
         return undefined;
       }
-      return body.type === 'BlockStatement' ? onlyReturnValue(body) : unwrapTypeExpression(body);
+      return body.type === 'BlockStatement'
+        ? onlyReturnValue(editor, exported)
+        : unwrapTypeExpression(body);
     }
     default:
       return exported;
   }
 }
 
-/** Whether `callee` is the config helper that `specifier` imports: `defineConfig` or `vite.defineConfig`. */
-function importsCallee(specifier: ImportDeclarationSpecifier, callee: Node): boolean {
-  if (callee.type === 'Identifier') {
-    return (
-      specifier.type === 'ImportSpecifier' &&
-      specifier.local.name === callee.name &&
-      isConfigHelper(propertyName(specifier.imported))
-    );
+/** The module that the config helper `callee` comes from: `defineConfig` or `vite.defineConfig`. */
+function calleeModule(editor: SourceEditor, callee: Node): string | undefined {
+  const isMember = callee.type === 'MemberExpression';
+  const specifier = editor.binding(isMember ? callee.object : callee)?.declaration;
+  const statement = specifier && editor.parent(specifier);
+  if (statement?.type !== 'ImportDeclaration' || statement.importKind === 'type') {
+    return undefined;
   }
-  return (
-    callee.type === 'MemberExpression' &&
-    callee.object.type === 'Identifier' &&
-    specifier.type === 'ImportNamespaceSpecifier' &&
-    specifier.local.name === callee.object.name &&
-    isConfigHelper(memberName(callee))
-  );
-}
-
-/** The module that the config helper `callee` comes from. */
-function calleeModule(body: Program['body'], callee: Node): string | undefined {
-  for (const statement of body) {
-    if (
-      statement.type === 'ImportDeclaration' &&
-      statement.importKind !== 'type' &&
-      statement.specifiers.some((specifier) => importsCallee(specifier, callee))
-    ) {
-      return statement.source.value;
-    }
+  let name: string | undefined;
+  if (isMember && specifier?.type === 'ImportNamespaceSpecifier') {
+    name = memberName(callee);
+  } else if (specifier?.type === 'ImportSpecifier') {
+    name = propertyName(specifier.imported);
   }
-  return undefined;
+  return isConfigHelper(name) ? statement.source.value : undefined;
 }
 
 /**
@@ -145,13 +109,13 @@ function calleeModule(body: Program['body'], callee: Node): string | undefined {
  * `defineProject` from `vite-plus` add the varlock integration.
  */
 export function configExport(file: string, source: string): ConfigExport {
-  const { body } = parseSource(file, source).program;
-  const exported = exportedConfig(defaultExport(body));
+  const editor = new SourceEditor(file, source);
+  const exported = exportedConfig(editor, defaultExport(editor));
   if (exported?.type === 'ObjectExpression') {
     return { kind: 'plain' };
   }
   const module =
-    exported?.type === 'CallExpression' ? calleeModule(body, exported.callee) : undefined;
+    exported?.type === 'CallExpression' ? calleeModule(editor, exported.callee) : undefined;
   return module === undefined ? { kind: 'unknown' } : { kind: 'define-config', module };
 }
 

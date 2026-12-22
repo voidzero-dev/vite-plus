@@ -5,6 +5,7 @@
 import type { ResolvedConfig } from 'vite';
 import { loadEnv as viteLoadEnv } from 'vite';
 
+import { realPath } from '../utils/path.ts';
 import { loadedText } from './integration.ts';
 import { currentLoadRequest } from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
@@ -16,7 +17,6 @@ import {
   usedSchemas,
 } from './process-schema.ts';
 import type { VarlockModules } from './varlock-modules.ts';
-import { realPath } from './varlock.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 
 /** The environment of this process without the values that `varlock` added. */

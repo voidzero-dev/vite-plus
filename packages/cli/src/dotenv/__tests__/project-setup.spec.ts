@@ -11,7 +11,6 @@ import {
   ignoresFile,
   includeCovers,
   includeInTsconfig,
-  isOutsideRoot,
   isUserFile,
   sourceOfTypesFile,
   typesFileState,
@@ -614,22 +613,6 @@ describe('addFmtIgnorePattern', () => {
         'export default defineConfig(({ mode }) => {\n  if (mode) return { plugins: [] };\n  return {};\n});\n',
       ),
     ).toBeUndefined();
-  });
-});
-
-describe('isOutsideRoot', () => {
-  it('tells a path that leaves the root', () => {
-    expect(isOutsideRoot('..')).toBe(true);
-    expect(isOutsideRoot('../shared/env.d.ts')).toBe(true);
-    expect(isOutsideRoot('..env.d.ts')).toBe(false);
-    expect(isOutsideRoot('..types/env.d.ts')).toBe(false);
-    expect(isOutsideRoot('apps/web/env.d.ts')).toBe(false);
-  });
-
-  it('counts another drive on Windows as outside', () => {
-    expect(isOutsideRoot('D:/shared/env.d.ts', path.win32)).toBe(true);
-    expect(isOutsideRoot('//server/share/env.d.ts', path.win32)).toBe(true);
-    expect(isOutsideRoot('apps/web/env.d.ts', path.win32)).toBe(false);
   });
 });
 

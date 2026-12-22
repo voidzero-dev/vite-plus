@@ -93,20 +93,6 @@ function pluginUse(editor: SourceEditor): PluginUse {
   return use;
 }
 
-/** The one config object of the file, or `undefined` when there are more, such as the returns of two branches. */
-function configObject(editor: SourceEditor): ObjectExpression | undefined {
-  const { objects } = parseConfig(editor.file, editor.source);
-  const found: Array<ObjectExpression> = [];
-  editor.visit({
-    ObjectExpression(object) {
-      if (objects.length === 1 && object.start === objects[0].start) {
-        found.push(object);
-      }
-    },
-  });
-  return found[0];
-}
-
 /** The plugin list of `config`: an array, or the one in `lazyPlugins(() => [...])`, which `vp migrate` writes. */
 function pluginList(editor: SourceEditor, config: ObjectExpression): ArrayExpression | undefined {
   const property = objectProperty(config, 'plugins');
@@ -369,14 +355,14 @@ export function migrateViteConfig(
     return keep(reason);
   }
 
-  const config = configObject(editor);
-  const list = config && pluginList(editor, config);
+  // `vitePlusIntegration` cannot read a file with another number of config objects.
+  const [config] = parseConfig(file, source, editor).objects;
+  const list = pluginList(editor, config);
   const items = calls.map((call) => editor.withType(call));
   const options = new Set(calls.map((call) => dotenvOptions(editor, call)));
   const [dotenv] = options;
   if (
     other ||
-    config === undefined ||
     list === undefined ||
     options.size !== 1 ||
     dotenv === undefined ||

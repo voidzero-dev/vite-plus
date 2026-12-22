@@ -15,15 +15,14 @@ import { errorCode } from '../utils/error.ts';
 import type { JsonValue } from '../utils/json-value.ts';
 import { isObjectValue } from '../utils/json-value.ts';
 import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, isInside } from '../utils/path.ts';
 import type { TsconfigSetting } from '../utils/tsconfig.ts';
 import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { ConfigSource } from './config-edit.ts';
 import {
   afterTrailingComment,
-  insertFirstElement,
-  insertFirstProperty,
+  insertFirstEntry,
   isOtherConfigModule,
   newLineAt,
   parseConfig,
@@ -512,7 +511,7 @@ function withFmtIgnorePattern(
     // A spread can bring its own `fmt`, which would replace the new key.
     return objects.length === 1 &&
       objects[0].properties.every((property) => property.type !== 'SpreadElement')
-      ? insertFirstProperty(source, objects[0], `fmt: { ignorePatterns: [${literal}] }`, comments)
+      ? insertFirstEntry(source, objects[0], `fmt: { ignorePatterns: [${literal}] }`, comments)
       : undefined;
   }
   const [fmt] = fmtValues;
@@ -527,7 +526,7 @@ function withFmtIgnorePattern(
     // A spread can bring its own `ignorePatterns`, which a new key would replace.
     return fmt.properties.some((property) => property.type === 'SpreadElement')
       ? undefined
-      : insertFirstProperty(source, fmt, `ignorePatterns: [${literal}]`, comments);
+      : insertFirstEntry(source, fmt, `ignorePatterns: [${literal}]`, comments);
   }
   const array = ignorePatterns.value;
   if (array.type !== 'ArrayExpression') {
@@ -541,7 +540,7 @@ function withFmtIgnorePattern(
     source.slice(0, offset) + text + source.slice(offset);
   const last = array.elements.at(-1);
   if (!last) {
-    return insertFirstElement(source, array, literal, comments);
+    return insertFirstEntry(source, array, literal, comments);
   }
   const afterLast = source.slice(last.end, array.end - 1);
   const trailingComma = /^\s*,/.exec(afterLast);
@@ -577,15 +576,6 @@ export type FormatterIgnoreResult =
   | { status: 'outside-root' };
 
 /**
- * Whether `pattern`, a path from the workspace root with `/` separators,
- * leaves the root: through `..`, or on Windows to another drive, for which
- * `path.relative` returns an absolute path.
- */
-export function isOutsideRoot(pattern: string, platformPath: path.PlatformPath = path): boolean {
-  return pattern === '..' || pattern.startsWith('../') || platformPath.isAbsolute(pattern);
-}
-
-/**
  * Add `typesFile`, a path from `cwd`, to `fmt.ignorePatterns` in the Vite
  * config of `projectDir`.
  *
@@ -608,7 +598,7 @@ export function ignoreInFormatter(
   const configFile = path.relative(cwd, configPath ?? path.join(root, 'vite.config.ts'));
   const pattern = path.relative(root, path.resolve(cwd, typesFile)).split(path.sep).join('/');
   // The formatter rejects `..` in `ignorePatterns`.
-  if (isOutsideRoot(pattern)) {
+  if (!isInside(root, path.resolve(cwd, typesFile))) {
     return { status: 'outside-root' };
   }
   if (configPath === undefined) {

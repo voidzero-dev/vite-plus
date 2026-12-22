@@ -11,16 +11,11 @@ import type { ConfigEnv, ConfigPluginContext, Plugin, ResolvedConfig, UserConfig
 import type { TestProject } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
+import { realPath } from '../utils/path.ts';
 import { wholeImports } from './schema-header.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import type { SchemaEntry } from './varlock.ts';
-import {
-  DOTENV_SCHEMA_FILE,
-  hasDotenvSchema,
-  realPath,
-  schemaEntries,
-  schemaEntry,
-} from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, schemaEntries, schemaEntry } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 /** The schema that this process has. */
