@@ -14,7 +14,7 @@ Options:
 
 Commands:
   init      Create .env.schema from the existing .env files
-  check     Validate the .env files against .env.schema without printing values
+  check     Validate the .env files against .env.schema
   print     Print the resolved values, with sensitive values masked
   explain   Show how config items resolve, with sensitive values masked
   scan      Find plaintext copies of sensitive values in files
@@ -66,7 +66,7 @@ Options:
 
 Commands:
   init      Create .env.schema from the existing .env files
-  check     Validate the .env files against .env.schema without printing values
+  check     Validate the .env files against .env.schema
   print     Print the resolved values, with sensitive values masked
   explain   Show how config items resolve, with sensitive values masked
   scan      Find plaintext copies of sensitive values in files

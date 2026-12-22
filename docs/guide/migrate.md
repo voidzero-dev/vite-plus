@@ -79,7 +79,7 @@ vp migrate my-app
 - `--hooks` sets up pre-commit hooks
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
-- `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
+- `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, varlock, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
 
 ## Migration Flow
 

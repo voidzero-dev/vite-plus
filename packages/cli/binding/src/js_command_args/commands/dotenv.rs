@@ -18,7 +18,7 @@ enum DotenvSubcommand {
     /// Create .env.schema from the existing .env files
     #[command(disable_help_flag = true)]
     Init(InitArgs),
-    /// Validate the .env files against .env.schema without printing values
+    /// Validate the .env files against .env.schema
     #[command(disable_help_flag = true)]
     Check(CheckArgs),
     /// Print the resolved values, with sensitive values masked
@@ -153,7 +153,7 @@ struct EncryptArgs {
         long,
         value_name = "file",
         value_parser = NonEmptyStringValueParser::new(),
-        help = "Encrypt the sensitive plaintext values in this env file in place"
+        help = "Ask which sensitive plaintext values in this env file to encrypt in place"
     )]
     file: Option<String>,
 

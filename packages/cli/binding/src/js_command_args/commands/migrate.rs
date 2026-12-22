@@ -110,7 +110,7 @@ struct MigrateCliArgs {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Also run full setup (ESLint, Prettier, tsup, tsx, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
+        help = "Also run full setup (ESLint, Prettier, tsup, tsx, varlock, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
     )]
     full: bool,
 }
