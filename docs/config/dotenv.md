@@ -33,7 +33,7 @@ These are the defaults.
 Controls whether the schema loads:
 
 - `'auto'`: load it when the root of the app, or else Vite's `envDir`, has `.env.schema` or a `package.json` that sets `varlock.loadPath`.
-- `true`: require it. The command fails when there is no schema, or when varlock loads no file. Use this in a project that must never run without validation.
+- `true`: require it. The command fails when there is no schema, or when varlock loads no file. Use this in a project that must never run without validation, for example when `.dockerignore` can leave the schema out of a container build.
 - `false`: never load it. Vite reads the `.env` files itself, and Vite+ does not look for secrets in `import.meta.env` and in the build output.
 
 The root of the app is the `root` of the final config, which the command line can set, as in `vp build apps/web`. See [Where the schema is](/guide/dotenv#where-the-schema-is).

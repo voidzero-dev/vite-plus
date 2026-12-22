@@ -147,6 +147,8 @@ export default defineConfig({
 
 With `'auto'`, Vite+ loads the schema when the root or `envDir` has `.env.schema`, or a `package.json` that sets `varlock.loadPath`. `vp run`, `vp lint`, and other commands also evaluate the config to read their settings. They set `VP_RESOLVING_CONFIG_METADATA`, and then nothing loads, so an invalid env does not break them.
 
+Without a schema, each value of `ENV` is `undefined` in a browser, without an error. This happens in a container build when `.dockerignore` has `.env*`. So `vp dev` and `vp build` warn when client code imports `varlock/env` and no schema loads.
+
 A config without `defineConfig` from `vite-plus` has no entry, and a schema next to it validates nothing. `vp dotenv init` warns about it.
 
 #### Plugins
@@ -222,7 +224,7 @@ The scan runs after each client bundle, before a plugin can upload it, and again
 - The run has one mode: the one of the root config when a project has it, or else the one of the first project. A warning names the env files of a project with another mode.
 - The variables of `test.env` count as variables of the shell, because Vitest gives them to its workers in that way. So varlock validates them, and `ENV` has them. When the projects of a run set an item to different values, the first project wins, with a warning.
 - A global setup can call `build()` or `createServer()`, which loads the env of another mode into this process. So Vite+ adds one more global setup after those of the user. It loads the env of the tests again before the workers start.
-- A project without a schema uses the one of the root config. `schema: false` in the root config counts for each project that does not set `true`. A project that uses no schema gets its own `import.meta.env`, without the values of the other projects.
+- A project without a schema uses the one of the root config. `schema: false` in the root config counts for each project that does not set `true`. A project that uses no schema gets the values of its own env files in `import.meta.env`.
 
 The integration sets up `ENV` in the first module that Vitest transforms. Each test file runs in an environment of its own, so Vite+ marks every test file and setup file as an entry. A test with jsdom or happy-dom is client code for Vite, but it runs in Node.js. Its entry therefore gets the setup for server code, which masks secrets in `console`.
 
@@ -353,6 +355,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 | 26  | Keep the build phase for each instance of the integration, not in `process.env`. A server in a build ends the phase, and it stays after `build()`       | A limit of the guide, and a correction in `vp dotenv exec`                               |
 | 27  | The ID of the run for CodeBuild, Codefresh, and Codemagic in `@varlock/ci-env-info`                                                                     | A cache miss in each run of these platforms                                              |
 | 28  | Reset only the variables that the runtime injected. Now it sets every variable of the process back to its first value                                   | A copy of the variables outside the schema around each load                              |
+| 29  | Mask an object such as a `Map` or a class instance, and `console.dir`, also when a tool replaced the global console, as Vitest does in its workers      | A limit in the guide                                                                     |
 
 ## Open questions
 

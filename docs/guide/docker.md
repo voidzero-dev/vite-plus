@@ -122,7 +122,7 @@ COPY --from=build --chown=nobody /app/.env.schema /app/env.d.ts ./
 CMD ["node", "node_modules/varlock/bin/cli.js", "run", "--", "node", "dist/server.js"]
 ```
 
-The build stage does not have the secrets of the server. Mark them `@dynamic=boot` in the schema, and `vp build` accepts that they are missing. List the env files that Git ignores in `.dockerignore` too, so that the values of your machine do not reach the build stage: `.env*.local`, and in a project from `vp create` also `.env`, `.env.*`, and `!.env.schema`.
+The build stage does not have the secrets of the server. Mark them `@dynamic=boot` in the schema, and `vp build` accepts that they are missing. List the env files that Git ignores in `.dockerignore` too, so that the values of your machine do not reach the build stage: `.env*.local`, and in a project from `vp create` also `.env`, `.env.*`, and `!.env.schema`. The build stage needs `.env.schema`: without it, `vp build` validates nothing. Set [`dotenv.schema: true`](/config/dotenv#schema) in `vite.config.ts` to make such a build fail.
 :::
 
 ## Production: static SPA / SSG
