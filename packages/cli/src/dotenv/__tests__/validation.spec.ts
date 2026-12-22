@@ -132,8 +132,10 @@ describe('`dotenv.schema: true`', () => {
     const config: InlineConfig = { dotenv: { schema: true } };
     const disabled = graphFor(undefined, { sources: [{ path: '.env.schema', enabled: false }] });
     for (const graph of [undefined, graphFor(undefined), disabled]) {
+      // On Windows, varlock has a path with backslashes, and Vite has one with slashes.
+      const directory = graph?.basePath ?? normalizePath(root);
       await expect(buildWarnings('production', graph, config)).rejects.toThrow(
-        `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${normalizePath(root)}, so no value has validation.`,
+        `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${directory}, so no value has validation.`,
       );
     }
     // An env file without a schema gives varlock values to check.
