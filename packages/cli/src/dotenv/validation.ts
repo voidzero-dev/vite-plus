@@ -1,6 +1,8 @@
 // The checks of the loaded env in `vp dev`, `vp build`, `vp preview`, and `vp test`.
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { parseEnv } from 'node:util';
 
 import type { ConfigEnv, ResolvedConfig } from 'vite';
 
@@ -106,9 +108,10 @@ export function checkLoadedEnv(
 
 /**
  * Fail when `dotenv.schema` is `true` and varlock loaded no file. A directory
- * with `varlock.loadPath` in its package.json counts as a schema, but varlock
- * exits with code 0 when that path has no `.env.schema` and no env file, so
- * nothing has validation. `vp dotenv check` fails for the same load.
+ * with `varlock.loadPath` in its package.json counts as a schema, but
+ * `varlock load --format json-full` exits with code 0 when that path has no
+ * `.env.schema` and no env file, so nothing has validation. `vp dotenv check`
+ * fails for the same load.
  */
 function requireLoadedFiles(graph: LoadedEnvGraph | undefined, config: ResolvedConfig): void {
   if (graph === undefined || loadedPaths(graph).length === 0) {
@@ -138,6 +141,16 @@ function buildsServer(config: ResolvedConfig, command: VpCommand): boolean {
   );
 }
 
+/** The items that `files` set, and that server code reads at run time. */
+function runtimeItems(graph: LoadedEnvGraph, files: ReadonlyArray<string>): Array<string> {
+  const keys = new Set(
+    files.flatMap((file) => Object.keys(parseEnv(fs.readFileSync(file, 'utf8')))),
+  );
+  return [...keys].filter(
+    (key) => Object.hasOwn(graph.config, key) && !isInlined(graph.config[key]),
+  );
+}
+
 /**
  * Report env files that one part of the app has and another has not.
  *
@@ -146,39 +159,46 @@ function buildsServer(config: ResolvedConfig, command: VpCommand): boolean {
  * for this run or neither environment has files. A build with a `--mode` of
  * its own stops, because its env files do not count.
  *
- * Without `@currentEnv`, varlock loads the files of the mode. A server that
- * starts with `vp dotenv exec` knows no mode, so it runs without them.
+ * Without `@currentEnv`, varlock loads the files of the mode. A server knows no
+ * mode, so it starts without the values that the build did not inline.
  */
 function checkEnvironment(graph: LoadedEnvGraph, config: ResolvedConfig, command: VpCommand): void {
   const { mode } = config;
   const loaded = loadedPaths(graph);
   const selector = environmentSelector(loaded);
-  if (selector === undefined) {
-    const names = new Set([`.env.${mode}`, `.env.${mode}.local`]);
-    const files = loaded.map((file) => path.basename(file)).filter((name) => names.has(name));
-    if (
-      files.length > 0 &&
-      buildsServer(config, command) &&
-      config.dotenv?.ssrInjectMode !== 'resolved-env'
-    ) {
-      warnOnce(
-        config,
-        `This build loads ${files.join(' and ')} for the Vite mode "${mode}". A server that starts with \`vp dotenv exec\` loads ${files.length === 1 ? 'it' : 'them'} only with \`--env ${mode}\`, or when ${DOTENV_SCHEMA_FILE} selects the environment with \`@currentEnv\`.`,
-      );
-    }
-    return;
-  }
   const environment = loadedEnvironment(graph);
-  const variable = currentEnvVariable(selector.schema);
-  const isChosen = variable !== undefined && graph.overrideKeys?.includes(variable) === true;
-  if (environment === mode || isChosen) {
-    return;
-  }
   const directories = new Set([...loaded, ...absentPaths(graph)].map((file) => path.dirname(file)));
   const filesOf = (name: string) => [
     ...new Set([...directories].flatMap((directory) => environmentFiles(directory, name))),
   ];
   const modeFiles = filesOf(mode);
+  if (selector === undefined) {
+    if (command === 'test' && environment !== mode && modeFiles.length > 0) {
+      warnOnce(
+        config,
+        `A project of this test run has the Vite mode "${mode}", but varlock does not load ${modeFiles.join(' and ')}. The projects of a run share one env, and its mode is "${environment}". To test with the files of "${mode}", run the project alone: \`vp test --project <name>\`.`,
+      );
+    }
+    if (buildsServer(config, command) && config.dotenv?.ssrInjectMode !== 'resolved-env') {
+      const names = new Set([`.env.${mode}`, `.env.${mode}.local`]);
+      const files = loaded.filter((file) => names.has(path.basename(file)));
+      const items = runtimeItems(graph, files);
+      if (items.length > 0) {
+        const list = files.map((file) => path.basename(file)).join(' and ');
+        const [sets, file] = files.length === 1 ? ['sets', 'that file'] : ['set', 'those files'];
+        warnOnce(
+          config,
+          `${list} ${sets} ${items.join(', ')}, which server code reads at run time. A server loads ${file} only when it starts with \`vp dotenv exec --env ${mode}\`, or when ${DOTENV_SCHEMA_FILE} selects the environment with \`@currentEnv\`.`,
+        );
+      }
+    }
+    return;
+  }
+  const variable = currentEnvVariable(selector.schema);
+  const isChosen = variable !== undefined && graph.overrideKeys?.includes(variable) === true;
+  if (environment === mode || isChosen) {
+    return;
+  }
   const files = environment === undefined ? [] : filesOf(environment);
   if (modeFiles.length === 0 && files.length === 0) {
     return;

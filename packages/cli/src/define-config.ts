@@ -1089,6 +1089,10 @@ const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:auto-inline-matcher-deps',
   'vite-plus:coverage-version-guard',
   'vite-plus:vitest-cache-paths',
+  // Of several entries in one config, the first one has the hooks.
+  'vite-plus:dotenv',
+  'vite-plus:dotenv-integration',
+  'vite-plus:dotenv-scan-build-output',
 ]);
 
 function withoutVitePlusTestPlugins(plugin: PluginOption): PluginOption {
@@ -1151,22 +1155,21 @@ function injectPluginIntoProject(project: TestProjectConfiguration): TestProject
   if (typeof project === 'string') {
     return project;
   }
-  const inject = injectIndependentProject;
   if (typeof project === 'function') {
     const wrapped: UserProjectConfigFn = (env: ConfigEnv) => {
       const result = project(env);
       if (types.isPromise(result)) {
-        return result.then(inject);
+        return result.then(injectIndependentProject);
       }
-      return inject(result);
+      return injectIndependentProject(result);
     };
     return wrapped;
   }
   if (types.isPromise(project)) {
-    return project.then(inject);
+    return project.then(injectIndependentProject);
   }
   if (typeof project === 'object' && project !== null) {
-    return inject(project);
+    return injectIndependentProject(project);
   }
   return project;
 }

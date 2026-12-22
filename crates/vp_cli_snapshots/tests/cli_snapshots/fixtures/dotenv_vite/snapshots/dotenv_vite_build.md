@@ -15,7 +15,7 @@ STRIPE_SECRET_KEY=sk_test_1234567890abcdef
 the sensitive VITE_SECRET_TOKEN is removed from import.meta.env, with a warning
 
 ```
-Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 9 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
@@ -62,7 +62,7 @@ a sensitive value in the client output fails the build
 **Exit code:** 1
 
 ```
-Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 4 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
@@ -205,14 +205,14 @@ HTML that reads a removed sensitive key fails the build
 **Exit code:** 1
 
 ```
-Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 1 modules transformed.
 ✗ Build failed in <duration>
 error during build:
   Build failed with 1 error:
 
   [plugin vite:build-html] <workspace>/index.html
-  Error: /index.html has %VITE_SECRET_TOKEN%, but varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
+  Error: /index.html has %VITE_SECRET_TOKEN%, but varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema. Read a secret in server code only, through `ENV` from varlock/env.
     errors: [Getter/Setter]
   }
 ```

@@ -165,13 +165,13 @@ Two hooks of the integration change. An id that it leaves out of a bundle goes t
 
 #### Environments
 
-|                                                         | Schema without `@currentEnv`                                            | Schema with `@currentEnv=$APP_ENV`                                         |
-| ------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| The Vite commands load                                  | `.env`, `.env.local`, `.env.[mode]`, `.env.[mode].local`, as Vite does  | The same files, with the value of `APP_ENV` as the environment             |
-| `vp build --mode <name>`, when `.env.<name>` exists     | Loads `.env.<name>`                                                     | Stops when `APP_ENV` is another environment, unless the run sets `APP_ENV` |
-| Another difference between the mode and the environment | None: the mode is the environment                                       | A warning when one of the two has env files, unless the run sets `APP_ENV` |
-| `vp dotenv check --env <name>`                          | Loads `.env.<name>`                                                     | Fails and names `APP_ENV`                                                  |
-| `varlock run` on a server                               | Loads no file of an environment. `vp build` says so for a server build. | Loads the files that `APP_ENV` selects                                     |
+|                                                         | Schema without `@currentEnv`                                                            | Schema with `@currentEnv=$APP_ENV`                                         |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| The Vite commands load                                  | `.env`, `.env.local`, `.env.[mode]`, `.env.[mode].local`, as Vite does                  | The same files, with the value of `APP_ENV` as the environment             |
+| `vp build --mode <name>`, when `.env.<name>` exists     | Loads `.env.<name>`                                                                     | Stops when `APP_ENV` is another environment, unless the run sets `APP_ENV` |
+| Another difference between the mode and the environment | None: the mode is the environment                                                       | A warning when one of the two has env files, unless the run sets `APP_ENV` |
+| `vp dotenv check --env <name>`                          | Loads `.env.<name>`                                                                     | Fails and names `APP_ENV`                                                  |
+| `varlock run` on a server                               | Loads no file of an environment. `vp build` names the values that a server misses then. | Loads the files that `APP_ENV` selects                                     |
 
 A schema with `APP_ENV=fallback($NODE_ENV, development)` follows the Vite commands, because Vite sets `NODE_ENV`. It also follows a server with `NODE_ENV=production`, and each variable of the platform can take its place. The guide shows this schema. `vp dotenv init` does not write it, because the mode is enough for most projects.
 
@@ -311,6 +311,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 | 21  | Parse a schema that starts with a byte order mark                                                                                                       |                                                         |
 | 22  | Start with a warning when a generated file cannot be written, as in a read-only container. Now the server does not start                                | The types file in the Docker guide                      |
 | 23  | Publish without source maps, which are more than half of the package                                                                                    |                                                         |
+| 24  | Types of `import.meta.env` for the public items with the env prefix only                                                                                | `importMetaEnv=none` in a new schema                    |
 
 ## Open questions
 

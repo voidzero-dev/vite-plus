@@ -19,11 +19,10 @@ import {
   flattenPlugins,
   isTestProject,
   isVitestConfig,
-  loadedSchemaRoot,
   ownSchemaRoot,
 } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
-import { testHooks } from './test-run.ts';
+import { schemaForProject, testHooks } from './test-run.ts';
 import {
   checkLoadedEnv,
   stopInvalidBuild,
@@ -63,13 +62,15 @@ export async function applySchema(
     ssrInjectMode: isVitest ? 'init-only' : config.dotenv?.ssrInjectMode,
     ssrEntryModuleIds: [],
   };
-  // The projects of a test run can have different schemas. That is an error
-  // only when they run (`test-run.ts`).
-  const schemaRoot = isTestProject(config) ? (loadedSchemaRoot() ?? root) : directoryToLoad(root);
+  const isProject = isTestProject(config);
+  // The configs of a test run can have different schemas. That is an error only
+  // when their tests run (`test-run.ts`).
+  const configSchema = isVitest ? root : directoryToLoad(root);
+  const schemaRoot = isProject ? schemaForProject(root) : configSchema;
   const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
   loadSchema(varlock, schemaRoot, {
     mode: env.mode,
-    isTestRun: isVitest,
+    isProvisional: isProject,
     isBuild,
     outputHasSecrets,
   });
@@ -86,7 +87,10 @@ export async function applySchema(
     config,
     env,
   );
-  const hooks = integrationHooks(integrationPlugins, isBuild ? externals : []);
+  const hooks = integrationHooks(integrationPlugins, {
+    externals: isBuild ? externals : [],
+    serverInitHasSecrets: outputHasSecrets,
+  });
   const { transformIndexHtml } = hooks;
 
   let removed: ReadonlyArray<RemovedKeys> = [];
@@ -109,9 +113,11 @@ export async function applySchema(
   };
 
   if (isVitest) {
+    const { main, adaptTransform } = testHooks(varlock, options, applyEnv);
     // The HTML page of a browser test is not a page of the app.
     delete hooks.transformIndexHtml;
-    Object.assign(plugins.main, testHooks(varlock, options, applyEnv));
+    hooks.transform = adaptTransform(hooks.transform);
+    Object.assign(plugins.main, main);
   } else {
     plugins.main.configResolved = {
       // Before a plugin that copies `config.env`.
@@ -141,10 +147,10 @@ export async function applySchema(
 
   /** A build bundles a web worker with the plugins in `worker.plugins` only. */
   const createWorkerPlugin = (): Plugin => {
-    const { resolveId, load, transform, renderChunk } = integrationHooks(
-      createIntegration(),
+    const { resolveId, load, transform, renderChunk } = integrationHooks(createIntegration(), {
       externals,
-    );
+      serverInitHasSecrets: outputHasSecrets,
+    });
     return {
       name: 'vite-plus:dotenv-worker',
       enforce: 'post',

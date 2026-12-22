@@ -19,7 +19,7 @@ let root: string;
 
 beforeEach(() => {
   // The path is in most messages, so each test has its own warnings.
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-validation-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-validation-')));
 });
 
 afterEach(() => {
@@ -68,6 +68,13 @@ async function buildWarnings(
 ): Promise<Array<string>> {
   const { resolved, warnings } = await resolveFor('build', mode, config);
   checkLoadedEnv(loaded(graph), resolved, 'build');
+  return warnings;
+}
+
+/** The warnings of a test project with `mode` for `graph`. */
+async function testWarnings(mode: string, graph: LoadedEnvGraph): Promise<Array<string>> {
+  const { resolved, warnings } = await resolveFor('serve', mode);
+  checkLoadedEnv(loaded(graph), resolved, 'test');
   return warnings;
 }
 
@@ -173,17 +180,39 @@ describe('the environment of a schema with `@currentEnv`', () => {
   });
 });
 
-describe('a server build', () => {
-  it('says how the server gets the env files of the mode', async () => {
+describe('a test project with another mode than the loaded env', () => {
+  it('names the files that its tests do not get', async () => {
     fs.writeFileSync(path.join(root, '.env.schema'), 'A=1\n');
-    expect(await buildWarnings('production', graphFor('production'), SERVER)).toEqual([]);
-    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
-    const graph = graphFor('production');
+    expect(await testWarnings('staging', graphFor('test'))).toEqual([]);
+    fs.writeFileSync(path.join(root, '.env.staging'), 'A=2\n');
+    expect(await testWarnings('staging', graphFor('staging'))).toEqual([]);
+    expect(await testWarnings('staging', graphFor('test'))).toEqual([
+      'A project of this test run has the Vite mode "staging", but varlock does not load .env.staging. The projects of a run share one env, and its mode is "test". To test with the files of "staging", run the project alone: `vp test --project <name>`.',
+    ]);
+  });
+});
+
+describe('a server build', () => {
+  it('names the values that a server does not get from the env files of the mode', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), 'A=1\n');
+    const config = {
+      VITE_URL: { value: 'https://a.example.com', isSensitive: false, isDynamic: false },
+      PORT: { value: 2, isSensitive: false, isDynamic: true },
+      TOKEN: { value: 'secret', isSensitive: true },
+    };
+    expect(await buildWarnings('production', graphFor('production', { config }), SERVER)).toEqual(
+      [],
+    );
+    // The build writes a public value into the server code.
+    fs.writeFileSync(path.join(root, '.env.production'), 'VITE_URL=https://a.example.com\n');
+    const graph = graphFor('production', { config });
+    expect(await buildWarnings('production', graph, SERVER)).toEqual([]);
+    fs.writeFileSync(path.join(root, '.env.production'), 'TOKEN=secret\nPORT=2\n');
     expect(await buildWarnings('production', graph)).toEqual([]);
     const embedded: InlineConfig = { ...SERVER, dotenv: { ssrInjectMode: 'resolved-env' } };
     expect(await buildWarnings('production', graph, embedded)).toEqual([]);
     expect(await buildWarnings('production', graph, SERVER)).toEqual([
-      'This build loads .env.production for the Vite mode "production". A server that starts with `vp dotenv exec` loads it only with `--env production`, or when .env.schema selects the environment with `@currentEnv`.',
+      '.env.production sets PORT, TOKEN, which server code reads at run time. A server loads that file only when it starts with `vp dotenv exec --env production`, or when .env.schema selects the environment with `@currentEnv`.',
     ]);
   });
 

@@ -9,7 +9,7 @@ import type { Node } from '@oxc-project/types';
 
 import { ResolverFactory } from '../../../binding/index.js';
 import { itemNames } from '../../dotenv/schema-items.ts';
-import { varlockLoadPaths } from '../../dotenv/varlock.ts';
+import { realPath, varlockLoadPaths } from '../../dotenv/varlock.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { isString, memberName, propertyName } from '../ast-utils.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
@@ -195,7 +195,7 @@ export function configEnvUse(
   const files = new Set([config.file]);
   let unsure: string | undefined;
   for (const file of files) {
-    const name = file === config.file ? 'it' : displayRelative(file);
+    const name = file === config.file ? 'it' : displayRelative(file, realPath(process.cwd()));
     let editor = config;
     if (file !== config.file) {
       try {

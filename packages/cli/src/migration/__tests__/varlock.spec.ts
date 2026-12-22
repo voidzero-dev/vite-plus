@@ -126,7 +126,7 @@ describe('migrateVarlockToVitePlus', () => {
   }
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'vp-migrate-varlock-'));
+    dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'vp-migrate-varlock-'));
     // `vp migrate` runs in the project, and its warnings name files relative to it.
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
     packageJson();

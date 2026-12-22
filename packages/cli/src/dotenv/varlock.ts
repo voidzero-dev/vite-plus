@@ -62,21 +62,38 @@ export function otherLoadPaths(root: string): Array<string> | undefined {
   return loadsRoot ? undefined : loadPaths;
 }
 
+/** What varlock loads first in a directory, before the schemas that it imports. */
+export interface SchemaEntry {
+  /** The schema file. It may not exist. */
+  file: string;
+  /** The directory of the file, when varlock loads the env files there too. */
+  directory?: string;
+}
+
+/** The entry for `target`, a directory or a single file. */
+export function schemaEntry(target: string, isDirectory: boolean): SchemaEntry {
+  return isDirectory
+    ? { file: path.join(target, DOTENV_SCHEMA_FILE), directory: target }
+    : { file: target };
+}
+
 /**
- * The files whose header configures the schema that varlock loads in `root`:
- * `.env.schema` of each directory in `varlock.loadPath` and each file it
- * names, or `root/.env.schema` without a `loadPath`. A file may not exist.
+ * What varlock loads in `root`: each directory and file in `varlock.loadPath`,
+ * or `root` without a `loadPath`.
  */
-export function schemaEntryFiles(root: string): Array<string> {
+export function schemaEntries(root: string): Array<SchemaEntry> {
   const loadPaths = varlockLoadPaths(root);
   if (loadPaths === undefined) {
-    return [path.join(root, DOTENV_SCHEMA_FILE)];
+    return [schemaEntry(root, true)];
   }
-  return loadPaths.map((entry) =>
-    fs.statSync(entry, { throwIfNoEntry: false })?.isDirectory()
-      ? path.join(entry, DOTENV_SCHEMA_FILE)
-      : entry,
+  return loadPaths.map((target) =>
+    schemaEntry(target, fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true),
   );
+}
+
+/** The files whose header configures the schema that varlock loads in `root`. */
+export function schemaEntryFiles(root: string): Array<string> {
+  return schemaEntries(root).map(({ file }) => file);
 }
 
 /** A schema file whose header selects the environment with `@currentEnv`. */
@@ -309,10 +326,14 @@ export function packageDirectory(dir: string): string {
   return path.resolve(dir);
 }
 
-/** `file` without symbolic links, or its absolute path when it does not exist. */
+/**
+ * `file` without symbolic links, or its absolute path when it does not exist.
+ * It has the spelling on disk, as the root of Vite does. On Windows, the user
+ * can type another letter case or a short name, such as `RUNNER~1`.
+ */
 export function realPath(file: string): string {
   try {
-    return fs.realpathSync(file);
+    return fs.realpathSync.native(file);
   } catch {
     return path.resolve(file);
   }

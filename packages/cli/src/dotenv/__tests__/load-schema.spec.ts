@@ -43,10 +43,14 @@ describe('loadSchema', () => {
     ]);
   });
 
-  it('keeps the first mode of a test run, whose projects share the env', () => {
-    load('test', { isTestRun: true });
-    load('staging', { isTestRun: true });
-    expect(varlock.loads).toEqual([{ root, environment: 'test' }]);
+  it('keeps the first mode for the test projects, until the final load', () => {
+    load('test', { isProvisional: true });
+    load('staging', { isProvisional: true });
+    expect(varlock.loads).toEqual([{ root, environment: 'test', isProvisional: true }]);
+    load('test');
+    expect(varlock.loads).toHaveLength(1);
+    load('staging');
+    expect(varlock.loads.at(-1)).toEqual({ root, environment: 'staging' });
   });
 
   it('accepts a missing boot value in a build, unless the output has the values', () => {

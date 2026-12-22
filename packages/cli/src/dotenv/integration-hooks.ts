@@ -39,6 +39,13 @@ export async function callConfigHooks(
 
 const SERVER_INIT_MODULE = '\0varlock-ssr-init';
 
+export interface HookOptions {
+  /** The ids that stay out of a bundle. */
+  externals: ReadonlyArray<unknown>;
+  /** Whether the module that sets up `ENV` in server code has the resolved secrets. */
+  serverInitHasSecrets: boolean;
+}
+
 /**
  * The hooks of `plugins` besides `config`, with two changes.
  *
@@ -46,12 +53,11 @@ const SERVER_INIT_MODULE = '\0varlock-ssr-init';
  *   `external` option to an array. Vite merges that with a function `external`
  *   of the user, at the top level or in an environment, into an array that
  *   Rolldown rejects.
- * - `load` keeps the module that sets up `ENV` in server code out of the
- *   browser, because it can have resolved secrets.
+ * - `load` keeps the server init module out of the browser when it has secrets.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
-  externals: ReadonlyArray<unknown>,
+  { externals, serverInitHasSecrets }: HookOptions,
 ): Partial<Plugin> {
   // Only one plugin of the integration has other hooks than `config`.
   const merged: Partial<Plugin> = {};
@@ -69,9 +75,13 @@ export function integrationHooks(
         : resolveId?.call(this, id, importer, options);
     },
     load(id, options) {
-      if (id === SERVER_INIT_MODULE && this.environment.config.consumer === 'client') {
+      if (
+        serverInitHasSecrets &&
+        id === SERVER_INIT_MODULE &&
+        this.environment.config.consumer === 'client'
+      ) {
         throw hookError(
-          'The browser cannot load the server init module of varlock, which can have resolved secrets.',
+          'The browser cannot load the server init module of varlock, which has the resolved secrets.',
         );
       }
       return load?.call(this, id, options);
