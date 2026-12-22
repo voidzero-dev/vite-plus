@@ -173,9 +173,9 @@ test('clock', () => { vi.setSystemTime(0); });`,
           [field]: { '@cloudflare/vitest-plugin': '^1.6.1' },
         }),
       });
-      const [blocker] = planProject(root).findings.filter(({ severity }) => severity === 'block');
-      expect(blocker.message).toContain('remove the old package by hand');
-      expect(blocker.message).not.toContain('npx @cloudflare/codemods');
+      const blocker = planProject(root).findings.find(({ severity }) => severity === 'block');
+      expect(blocker?.message).toContain('remove the old package by hand');
+      expect(blocker?.message).not.toContain('npx @cloudflare/codemods');
     },
   );
 
