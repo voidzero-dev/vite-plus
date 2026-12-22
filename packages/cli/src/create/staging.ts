@@ -2,19 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DOTENV_SCHEMA_FILE } from '../dotenv/varlock.ts';
 import { hasExistingViteHooksPolicy } from '../migration/migrator/git-hooks.ts';
 import { LINT_STAGED_JSON_CONFIG_FILES } from '../migration/migrator/shared.ts';
 import { hasStagedConfigInViteConfig } from '../migration/migrator/vite-config.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { displayRelative } from '../utils/path.ts';
 import { replaceConfigReferences } from './config-references.ts';
-import { appendMissingGitignorePatterns, TRACKED_ENV_FILES, VSCODE_CONFIG_PATHS } from './utils.ts';
+import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
 
-const DEFAULT_EXCEPTION_PATHS = new Set<string>([
-  ...TRACKED_ENV_FILES,
-  '.vscode/',
-  ...VSCODE_CONFIG_PATHS,
-]);
+const DEFAULT_EXCEPTION_PATHS = new Set(['.env.example', '.vscode/', ...VSCODE_CONFIG_PATHS]);
 
 /** Operating system metadata files that do not make a directory a project. */
 const IGNORABLE_TARGET_ENTRIES = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
@@ -104,7 +101,8 @@ export interface MergeResult {
  * Copy the scaffolded project at `sourceDir` into `targetDir` and never replace
  * an entry that `targetDir` already has. Directories on both sides are merged.
  * An existing `.gitignore` gets the template patterns that it does not have,
- * except negations that would re-include an entry that the target already had.
+ * except negations that would re-include an entry that the target already had,
+ * other than a `.env.schema`.
  * Next to an existing Vite config, the template's config gets a name that Vite
  * does not load, and new tsconfig files, scripts, and imports refer to the
  * existing config instead.
@@ -185,6 +183,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
         if (isNew && !DEFAULT_EXCEPTION_PATHS.has(name)) {
           return line;
         }
+        // A schema has no local values, so Git can also have one that the target had.
+        if (path.posix.basename(name) === DOTENV_SCHEMA_FILE) {
+          return line;
+        }
         if (name.startsWith('.vscode/')) {
           const parent = fs.lstatSync(path.join(targetDir, gitignoreDir, '.vscode'), {
             throwIfNoEntry: false,
@@ -198,12 +200,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
           isCreated(relative) ||
           fs.lstatSync(path.join(targetDir, relative), { throwIfNoEntry: false }) === undefined;
         // Git matches a bare name at every depth, even with a trailing slash.
-        if (TRACKED_ENV_FILES.some((file) => pattern === `!${file}`)) {
-          const exceptions = nestedExceptions(path.dirname(targetPath), name, createdFiles);
-          if (available) {
-            exceptions.unshift(`!/${name}`);
-          }
-          return line.endsWith('\r') ? exceptions.map((entry) => `${entry}\r`) : exceptions;
+        if (pattern === '!.env.example') {
+          const nested = nestedExampleExceptions(path.dirname(targetPath), createdFiles);
+          const examples = available ? ['!/.env.example'].concat(nested) : nested;
+          return line.endsWith('\r') ? examples.map((example) => `${example}\r`) : examples;
         }
         if (!available) {
           return [];
@@ -260,16 +260,11 @@ export function findKeptLintStagedConfig(
   );
 }
 
-/** The exceptions for the files `name` in `createdFiles` that are below `dir`. */
-function nestedExceptions(
-  dir: string,
-  name: string,
-  createdFiles: ReadonlyArray<string>,
-): Array<string> {
+function nestedExampleExceptions(dir: string, createdFiles: ReadonlyArray<string>): Array<string> {
   const exceptions: Array<string> = [];
-  for (const file of createdFiles) {
+  for (const file of createdFiles.filter((file) => path.basename(file) === '.env.example')) {
     const relative = path.relative(dir, file).replaceAll(path.sep, '/');
-    if (!relative.endsWith(`/${name}`) || relative.startsWith('../') || /[\r\n]/.test(relative)) {
+    if (relative === '.env.example' || relative.startsWith('../') || /[\r\n]/.test(relative)) {
       continue;
     }
     // A generated directory name like `[app]` must not become a Git pattern.

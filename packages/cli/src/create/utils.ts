@@ -6,6 +6,7 @@ import { parseDocument } from 'yaml';
 
 import type { PackageManagerOverride } from '../../binding/index.js';
 import { effectivePackageManagerVersion } from '../../binding/index.js';
+import { DOTENV_SCHEMA_FILE } from '../dotenv/varlock.ts';
 import { loadUserConfig } from '../load-user-config.ts';
 import { declaresPackageManager } from '../migration/migrator/setup.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
@@ -307,14 +308,12 @@ export function renameFiles(projectDir: string): void {
   }
 }
 
-/** The env files without values of the machine, which Git tracks although it ignores the others. */
-export const TRACKED_ENV_FILES = ['.env.example', '.env.schema'] as const;
-
 const DOTENV_GITIGNORE_LINES = [
   '# dotenv environment variable files',
   '.env',
   '.env.*',
-  ...TRACKED_ENV_FILES.map((name) => `!${name}`),
+  '!.env.example',
+  `!${DOTENV_SCHEMA_FILE}`,
 ];
 
 /**
@@ -347,7 +346,7 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
       lines.push('');
     }
     lines.push(...missingDotenvLines);
-    if (missingDotenvLines.includes('.env.*')) {
+    if (missingDotenvLines.some(isEnvFileRule)) {
       lines.push(...envFileExceptions(content));
     }
   }
@@ -385,13 +384,17 @@ function isNodeModulesRule(line: string): boolean {
   return /^(?:\*\*\/)?node_modules\/?$/.test(line);
 }
 
+function isEnvFileRule(line: string): boolean {
+  return line === '.env' || line === '.env.*';
+}
+
 /**
  * The exceptions for env files in a `.gitignore`, such as `!.env.example`. The
- * last matching pattern decides, so a new `.env.*` needs them after it.
+ * last matching pattern decides, so a new `.env` or `.env.*` needs them after it.
  */
 function envFileExceptions(content: string): Set<string> {
   const lines = content.split(/\r?\n/).map((entry) => entry.trim());
-  return new Set(lines.filter((line) => /^!(?:.*\/)?\.env\./.test(line)));
+  return new Set(lines.filter((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line)));
 }
 
 function appendGitignoreLines(
@@ -408,7 +411,7 @@ function appendGitignoreLines(
 
 /**
  * Append missing template patterns, and repeat the exceptions for env files
- * when a new `.env.*` rule would override them.
+ * when a new `.env` or `.env.*` rule would override them.
  *
  * Returns the appended patterns.
  */
@@ -437,7 +440,7 @@ export function appendMissingGitignorePatterns(
       missing.add(line);
     }
   }
-  if (missing.has('.env.*')) {
+  if ([...missing].some(isEnvFileRule)) {
     for (const line of envFileExceptions(content)) {
       missing.add(line);
     }
