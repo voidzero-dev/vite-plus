@@ -164,6 +164,21 @@ test('clock', () => { vi.setSystemTime(0); });`,
     },
   );
 
+  it.each(['devDependencies', 'peerDependencies'])(
+    'does not suggest the codemod when the new Cloudflare package is in %s too',
+    (field) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          dependencies: { '@cloudflare/vitest-pool-workers': '^0.18.0' },
+          [field]: { '@cloudflare/vitest-plugin': '^1.6.1' },
+        }),
+      });
+      const [blocker] = planProject(root).findings.filter(({ severity }) => severity === 'block');
+      expect(blocker.message).toContain('remove the old package by hand');
+      expect(blocker.message).not.toContain('npx @cloudflare/codemods');
+    },
+  );
+
   it.each(['export default { plugins: [] };', 'export default { test: { clearMocks: false } };'])(
     'resolves Vue-style globals with base %s',
     (baseConfig) => {

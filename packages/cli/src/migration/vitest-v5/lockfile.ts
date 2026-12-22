@@ -40,7 +40,12 @@ export function createLockfileReader() {
 export type LockfileReader = ReturnType<typeof createLockfileReader>;
 
 // The packages whose modern Yarn entries a preflight looks up.
-const YARN_PACKAGES = ['vite-plus', 'vitest', '@cloudflare/vitest-plugin'];
+const YARN_PACKAGES = [
+  'vite-plus',
+  'vitest',
+  '@cloudflare/vitest-plugin',
+  '@cloudflare/vitest-pool-workers',
+];
 
 function parseYarnLockfile(text: string) {
   if (/^__metadata:/m.test(text)) {
@@ -87,9 +92,10 @@ function resolveYarnNpmEntry(
   name: string,
   range: string,
   spec = range,
+  packageName = name,
 ): { version: string; dependencies: YamlMapping | undefined } | undefined {
   // Yarn 3 omits npm: in dependency values but keeps it in lockfile keys.
-  const prefix = `${name}@npm:`;
+  const prefix = `${packageName}@npm:`;
   let entry: YamlMapping | undefined;
   for (const key of [`${name}@${spec}`, `${prefix}${range}`]) {
     if (!entries.has(key)) {
@@ -201,7 +207,8 @@ export function lockedPnpmVersion(
 
 /** Read the locked version of a direct dependency without installing or changing a lockfile.
  * Unsupported protocols, ambiguous layouts and stale entries remain unknown.
- * In particular, never infer a version from an unrelated transitive package. */
+ * In particular, never infer a version from an unrelated transitive package.
+ * `packageName` is the package that an `npm:` alias in `spec` may name. */
 export function lockedDependencyVersion(
   root: string,
   directory: string,
@@ -209,8 +216,9 @@ export function lockedDependencyVersion(
   name: string,
   spec: string,
   readLockfile: LockfileReader,
+  packageName = name,
 ): string | undefined {
-  const alias = `npm:${name}@`;
+  const alias = `npm:${packageName}@`;
   const range = spec.startsWith(alias) ? spec.slice(alias.length) : spec;
   const validRange = normalizeRange(range);
   if (!validRange && !/^[\w.-]+$/.test(range)) {
@@ -248,7 +256,7 @@ export function lockedDependencyVersion(
       while (true) {
         const entry = record(packages[path.posix.join(owner, 'node_modules', name)]);
         if (entry) {
-          return !entry.link && (!entry.name || entry.name === name)
+          return !entry.link && (entry.name ?? name) === packageName
             ? valid(entry.version)
             : undefined;
         }
@@ -265,7 +273,7 @@ export function lockedDependencyVersion(
         return undefined;
       }
       if (lock.modern) {
-        return resolveYarnNpmEntry(lock.entries, name, range, spec)?.version;
+        return resolveYarnNpmEntry(lock.entries, name, range, spec, packageName)?.version;
       }
       const matches: Array<string> = [];
       for (const { keys, version } of lock.entries) {
@@ -292,11 +300,11 @@ export function lockedDependencyVersion(
       if (
         !Array.isArray(direct) ||
         typeof direct[0] !== 'string' ||
-        !direct[0].startsWith(`${name}@`)
+        !direct[0].startsWith(`${packageName}@`)
       ) {
         return undefined;
       }
-      const directVersion = valid(direct[0].slice(name.length + 1));
+      const directVersion = valid(direct[0].slice(packageName.length + 1));
       if (!directVersion) {
         return undefined;
       }
@@ -308,11 +316,11 @@ export function lockedDependencyVersion(
         if (
           !Array.isArray(entry) ||
           typeof entry[0] !== 'string' ||
-          !entry[0].startsWith(`${name}@`)
+          !entry[0].startsWith(`${packageName}@`)
         ) {
           continue;
         }
-        const version = valid(entry[0].slice(name.length + 1));
+        const version = valid(entry[0].slice(packageName.length + 1));
         if (version) {
           versions.add(version);
         }

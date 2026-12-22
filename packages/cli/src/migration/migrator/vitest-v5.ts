@@ -735,7 +735,10 @@ function cloudflareVitest5Blocker(
   const installed = detectPackageMetadata(directory, declared);
   const name = installed?.name ?? alias?.[1] ?? declared;
   if (name === '@cloudflare/vitest-pool-workers') {
-    return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `'@cloudflare/vitest-plugin': ^1.4.3`, install dependencies, then re-run migration.";
+    if (dependency(pkg, '@cloudflare/vitest-plugin')) {
+      return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Cloudflare's codemod fails when one package.json has this package and `@cloudflare/vitest-plugin`, so change any remaining imports to `@cloudflare/vitest-plugin` and remove the old package by hand, install dependencies, then re-run migration.";
+    }
+    return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `'@cloudflare/vitest-plugin': ^1.6.1`, install dependencies, then re-run migration.";
   }
   if (!vitestVersion) {
     return undefined;
@@ -745,7 +748,15 @@ function cloudflareVitest5Blocker(
     manager === PackageManager.pnpm
       ? lockedPnpmVersion(root, directory, declared, spec, readLockfile)
       : resolvedSpec &&
-        lockedDependencyVersion(root, directory, manager, declared, resolvedSpec, readLockfile);
+        lockedDependencyVersion(
+          root,
+          directory,
+          manager,
+          declared,
+          resolvedSpec,
+          readLockfile,
+          alias?.[1],
+        );
   const version = locked ?? installed?.version;
   const range = alias ? alias[2] : resolvedSpec;
   // 1.4.0 accepts Vitest 5, but its tests fail with Vitest's default module cache.
@@ -753,7 +764,7 @@ function cloudflareVitest5Blocker(
     ? !isGreaterThanOrEqual(version, '1.4.3')
     : range && normalizeRange(range) && isRangeSubset(range, '<1.4.3', { includePrerelease: true });
   return tooOld
-    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, and this project uses ${version ?? range}. Update it, install dependencies, then re-run migration.`
+    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, or 1.6.1 or later for \`vi.mock()\` factories, and this project uses ${version ?? range}. Update it, install dependencies, then re-run migration.`
     : undefined;
 }
 
