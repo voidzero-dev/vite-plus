@@ -82,7 +82,8 @@ impl CommandHandler for VitePlusCommandHandler {
                 return Ok(HandledCommand::Verbatim);
             };
             let mut cache_config = cache_config_for(&subcmd);
-            let target_dir = command.cwd.join(dir).clean();
+            let joined = command.cwd.join(dir);
+            let target_dir = joined.clean().unwrap_or(joined);
             let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
             rebase_package_inputs(&mut cache_config, target.as_ref().map(|path| path.as_str()));
             let package_cli = self.resolver.package_cli(&target_dir);
