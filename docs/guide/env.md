@@ -225,7 +225,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 
   If Vite+ cannot confirm the older installation, it downloads and verifies the package manager. To prepare for offline use, run `vp env install pm` in the project while online.
 
-- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
+- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. A selector resolves to the newest published match, not to an installed version, so prefer an exact version. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
 - `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
 - `vp env exec` runs a command in the resolved environment. Use `--node` and `--package-manager`; `--npm` is an alias for `--package-manager npm@…`.
 - `vp node` uses the resolved Node.js runtime and exposes the selected package-manager path to child processes. It runs Node.js as is, so TypeScript files get Node.js type stripping only; [`vpx <file>`](/guide/vpx#running-scripts) runs them on the same runtime with full TypeScript support.

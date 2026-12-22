@@ -54,7 +54,7 @@ Usage: vp env unpin [OPTIONS] [SCOPE]
 Remove Node.js pins locally and package-manager pins at the workspace root
 
 Arguments:
-  [SCOPE]  Limit removal to node, pm, or a package-manager family
+  [SCOPE]  Limit removal to node, pm, npm, pnpm, yarn, or bun
 
 Options:
   --target <TARGET>  Explicitly choose which pin source to remove
