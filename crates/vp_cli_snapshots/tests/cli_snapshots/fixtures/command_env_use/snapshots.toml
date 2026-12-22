@@ -28,6 +28,7 @@ name = "command_env_use_unset_rejects_unknown_scope"
 vp = "global"
 skip-platforms = ["windows"]
 seed-runtime = false
+prewarm-package-managers = false
 steps = [
   { argv = ["vp", "env", "use", "22.19.0", "pnpm@10.19.0", "--no-install"], snapshot = false },
   { argv = ["vp", "env", "use", "--unset", "pnmp"], comment = "a misspelled package manager must not unset the Node.js version", continue-on-failure = true },
