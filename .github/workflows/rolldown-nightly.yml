@@ -461,6 +461,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # failed steps of this run, and the workflow runs of the previous nightly
+      checks: read # annotations of a cancelled job
       issues: write
     steps:
       - name: Update the tracking issue
@@ -561,24 +562,40 @@ jobs:
                 head_sha: previousHead,
                 per_page: 100,
               });
-              // A new label cancels the runs in progress, and a label that a workflow does not
-              // handle skips it. Those runs have no result.
-              const newestFirst = runs
-                .filter((run) => !(run.status === 'completed' && ['cancelled', 'skipped'].includes(run.conclusion)))
-                .sort((a, b) => b.run_number - a.run_number);
+              // A new label or commit cancels the runs in progress, and a label that a workflow does
+              // not handle skips it. Those runs have no result. GitHub also ends a run as cancelled
+              // when a job exceeds its time limit. That is a failure, and only an annotation of the
+              // job tells the two apart.
+              const exceededTimeLimit = async (run) => {
+                for (const job of await listJobs(run.id)) {
+                  if (job.conclusion !== 'cancelled') continue;
+                  const { data } = await github.rest.checks.listAnnotations({ owner, repo, check_run_id: job.id });
+                  if (data.some((item) => item.message?.startsWith('The job has exceeded the maximum execution time'))) {
+                    return true;
+                  }
+                }
+                return false;
+              };
+              const newestFirst = [];
+              for (const run of runs.sort((a, b) => b.run_number - a.run_number)) {
+                if (!workflows.includes(run.path) || run.conclusion === 'skipped') continue;
+                if (run.conclusion === 'cancelled' && !(await exceededTimeLimit(run))) continue;
+                newestFirst.push(run);
+              }
               // The issue closes only after the newest run of the tests passed.
               previousTests = newestFirst.find((run) => run.path === tests);
               // A failure of the newest completed run is a problem, also while a later run is in
               // progress. This workflow run starts one when it requests a preview of the same commit.
+              const notPassed = ['failure', 'timed_out', 'cancelled'];
               const failedRuns = [];
               for (const path of workflows) {
                 const run = newestFirst.find((item) => item.path === path && item.status === 'completed');
-                if (!['failure', 'timed_out'].includes(run?.conclusion)) {
+                if (!notPassed.includes(run?.conclusion)) {
                   continue;
                 }
                 const jobs = await listJobs(run.id);
                 const names = jobs
-                  .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
+                  .filter((job) => notPassed.includes(job.conclusion))
                   .map((job) => `[${job.name}](${job.html_url})`);
                 failedRuns.push(`- [${run.name}](${run.html_url})${names.length > 0 ? `: ${names.join(', ')}` : ''}`);
               }
@@ -640,5 +657,6 @@ jobs:
               repo,
               title: 'Rolldown nightly build failed',
               labels: [label],
+              assignees: ['hyfdev'], // triages the issue, see the RFC
               body,
             });
