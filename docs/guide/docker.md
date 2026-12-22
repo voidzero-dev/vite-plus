@@ -112,6 +112,18 @@ The toolchain image includes `libatomic.so.1`, so the build stage can supply it.
 
 :::
 
+::: tip Env files with a schema
+When the project has a [`.env.schema`](/guide/dotenv#server-side-rendering), start the server through varlock, which checks the variables of the container. Add the schema and its types to the runtime stage, and change the command:
+
+```dockerfile [Dockerfile]
+# Without env.d.ts, varlock writes it again, which `nobody` has no permission to do.
+COPY --from=build /app/.env.schema /app/env.d.ts ./
+CMD ["node", "node_modules/varlock/bin/cli.js", "run", "--", "node", "dist/server.js"]
+```
+
+The build stage does not have the secrets of the server. Mark them `@dynamic=boot` in the schema, and `vp build` accepts that they are missing. List `.env*.local` in `.dockerignore`, so that the values of your machine do not reach the build stage.
+:::
+
 ## Production: static SPA / SSG
 
 A static site needs no Node.js at runtime; serve the build output with any static server:

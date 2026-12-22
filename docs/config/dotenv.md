@@ -4,9 +4,7 @@
 The `dotenv` config and the `.env.schema` support are experimental and may change. See [Env Files](/guide/dotenv).
 :::
 
-`vp dev`, `vp build`, `vp preview`, and `vp test` load and validate `.env` files against `.env.schema` when the file exists and `vite.config.ts` exports `defineConfig(...)` from `vite-plus`. The `dotenv` block in `vite.config.ts` controls that loading. See [Env Files](/guide/dotenv).
-
-The defaults suit a project with `.env.schema` at its root. Most projects do not need this block.
+The `dotenv` block in `vite.config.ts` controls how `vp dev`, `vp build`, `vp preview`, and `vp test` load `.env.schema`. The config must export `defineConfig(...)` from `vite-plus`. The defaults suit most projects.
 
 ## Example
 
@@ -15,17 +13,17 @@ import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
   dotenv: {
-    // Load and validate `.env.schema`. Defaults to `'auto'`: on when the
-    // project root has `.env.schema`, off otherwise.
+    // Load the schema when the project has one.
     schema: 'auto',
-    // Fail `vp build` when a sensitive value appears in the client output.
-    // Defaults to true.
+    // Fail `vp build` when the client output has the value of a secret.
     scanBuildOutput: true,
-    // How built server code gets its env. Defaults to `'init-only'`.
+    // Built server code reads the env that `varlock run` gives to its process.
     ssrInjectMode: 'init-only',
   },
 });
 ```
+
+These are the defaults.
 
 ## `schema`
 
@@ -34,32 +32,38 @@ export default defineConfig({
 
 Controls whether the schema loads:
 
-- `'auto'`: load the schema when the project root has `.env.schema`, or when its `package.json` sets `varlock.loadPath`.
-- `true`: require a schema. The command fails when neither exists, and when varlock loads no `.env.schema` or env file, for example from a `varlock.loadPath` directory that has none. A test project with `true` fails when its own root has no schema and no other config loaded one. Use this in a project that must never run without validation.
-- `false`: never load a schema, even when the file exists. Vite's own `.env` handling applies. Set it in a config that `defineConfig` receives, not in a `mergeConfig` around a `defineConfig` result (see [Disabling](/guide/dotenv#disabling)).
+- `'auto'`: load it when the root of the app, or else Vite's `envDir`, has `.env.schema` or a `package.json` that sets `varlock.loadPath`.
+- `true`: require it. The command fails when there is no schema, or when varlock loads no file. Use this in a project that must never run without validation.
+- `false`: never load it. Vite reads the `.env` files itself, and Vite+ does not look for secrets in `import.meta.env` and in the build output.
 
-The project root is the `root` option of the config, or the working directory. To keep the schema files in another directory, set [`varlock.loadPath`](https://varlock.dev/reference/cli-commands/) in `package.json`. `vp dotenv` and the build use the same setting. Vite's `envDir` option is not supported while a schema is active.
+The root of the app is the `root` of the final config, which the command line can set, as in `vp build apps/web`. See [Where the schema is](/guide/dotenv#where-the-schema-is).
+
+In a test run, `false` in the root config also applies to its projects, unless a project sets `true`. See [Test projects](/guide/dotenv#test-projects).
 
 ## `scanBuildOutput`
 
 - **Type:** `boolean`
 - **Default:** `true`
 
-After `vp build` writes the client output, scan every emitted file for a plaintext copy of a sensitive value. On a match, the build fails and the scan output lists each match. Server output is not scanned. Set the option to `false` when every value is allowed in the output, or run [`vp dotenv scan`](/guide/dotenv#vp-dotenv-scan) yourself at another point in the pipeline.
+Fail `vp build` when a file of the client output has the value of a sensitive item. The error names the item and the position. See [The scan of the build output](/guide/dotenv#the-scan-of-the-build-output) for what it finds.
+
+To allow the value of one item, set `@sensitive={preventLeaks=false}` on it in the schema, which also turns off the check of HTTP responses for it. The scan does not read server output, and it does not run when `build.write` is `false`.
 
 ## `ssrInjectMode`
 
 - **Type:** `'init-only' | 'auto-load' | 'resolved-env'`
 - **Default:** `'init-only'`
 
-Controls how the server code that `vp build` writes gets the resolved env. Vite+ passes this option to varlock's Vite integration, as `varlockVitePlugin({ ssrInjectMode })` would:
+Controls how the server code that `vp build` writes gets the env:
 
-- `'init-only'`: the server reads the env that `varlock run` resolves. Start it with `varlock run -- node dist/server.js`.
-- `'auto-load'`: the server loads `.env.schema` when it starts, so start it with `node` as usual. The schema and the env files, or the variables that they read, must be present where the server runs.
-- `'resolved-env'`: the build writes the resolved values into the server output. The server needs no env at run time, but the output then holds each value, secrets included. See [encrypted deployments](https://varlock.dev/guides/encrypted-deployments/) in the varlock documentation to encrypt them.
+- `'init-only'`: the server reads the env that `varlock run` gives to its process. Start it with a script such as `"start": "varlock run -- node dist/server/entry.js"`, or with `vp dotenv exec --` in a terminal.
+- `'auto-load'`: the server loads `.env.schema` when it starts, so start it with `node`. The schema, the env files, and the variables that they read must be there. To start without the files, write a [frozen env](https://varlock.dev/guides/frozen-env/) with `vp exec varlock freeze`.
+- `'resolved-env'`: the build writes the values into the server output, secrets included, so the build needs all of them. To encrypt them, see [encrypted deployments](https://varlock.dev/guides/encrypted-deployments/). The cache of `vp run` stores this output, also in a remote cache, so set `cache: false` for the build task or encrypt the values.
 
-In each mode, the server code imports `varlock` at run time, so keep it in `dependencies`, where `vp dotenv init` adds it. Client output is not affected: it gets only public values in every mode. See [Server-side rendering](/guide/dotenv#server-side-rendering).
+In each mode, the build also writes the values of public items into the server code, unless they are `@dynamic`. See [Build time and run time](/guide/dotenv#build-time-and-run-time).
+
+The server code imports `varlock` at run time in each mode, so keep it in `dependencies`. Client output has only public values. `vp test` always uses `'init-only'`. See [Server-side rendering](/guide/dotenv#server-side-rendering).
 
 ## Redaction
 
-Log redaction and the HTTP response guard are configured in the schema, not in `vite.config.ts`. Use the `@redact` root decorator, or `@sensitive={redact=false}` on one variable. See the [varlock documentation](https://varlock.dev).
+The schema controls how varlock masks secrets in logs and checks HTTP responses. Use `@redact=false` or `@preventLeaks=false` in its header, or `@sensitive={redact=false}` on one item. See the [root decorators](https://varlock.dev/reference/root-decorators/) and the [item decorators](https://varlock.dev/reference/item-decorators/) of varlock.

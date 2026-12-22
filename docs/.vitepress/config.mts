@@ -374,6 +374,8 @@ export default extendConfig(
         ];
       },
       markdown: {
+        // The highlighter has no grammar for the schema of `vp dotenv`.
+        languageAlias: { env: 'dotenv', 'env-spec': 'dotenv' },
         config(md) {
           md.use(groupIconMdPlugin);
           if (siteOrigin) {
