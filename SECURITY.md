@@ -2,6 +2,8 @@
 
 ## Reporting a Vulnerability
 
+Before submitting a report, check the [published security advisories](https://github.com/voidzero-dev/vite-plus/security/advisories) to avoid duplicates.
+
 Please [report security vulnerabilities privately](https://github.com/voidzero-dev/vite-plus/security/advisories/new). Include the affected version, reproduction steps, and security impact.
 
 ## Threat Model and Scope
