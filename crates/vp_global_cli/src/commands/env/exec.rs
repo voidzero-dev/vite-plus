@@ -9,7 +9,7 @@
 
 use std::process::ExitStatus;
 
-use vp_js_runtime::{JsRuntime, NodeProvider};
+use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{
     PackageManagerType, download_package_manager_for_cwd, resolve_package_manager_version_for_cwd,
 };
@@ -282,7 +282,7 @@ async fn execute_with_version(
         child_env.prepend(dir, &tools, PrependOptions { dedupe_anywhere: already_selected })?;
     }
     if let Some(runtime) = &managed_runtime {
-        keep_selected_node_first(&mut child_env, runtime, cwd)?;
+        crate::shim::dispatch::keep_selected_node_first(&mut child_env, runtime, cwd)?;
     }
 
     // 5. Execute command
@@ -316,30 +316,6 @@ async fn execute_with_version(
     let status = child.status().await?;
 
     Ok(status)
-}
-
-/// Keep the `node` of `runtime` first on the child PATH.
-///
-/// The directory of a system package manager can also contain `node`. The bin
-/// directory of `runtime` before it would replace the system npm too, so only
-/// `node` goes first.
-fn keep_selected_node_first(
-    child_env: &mut ToolPathEnv,
-    runtime: &JsRuntime,
-    cwd: &AbsolutePath,
-) -> Result<(), Error> {
-    let bin_dir = runtime.get_bin_prefix();
-    if vp_command::resolve_bin("node", Some(child_env.path()), cwd)
-        .is_ok_and(|node| node.parent() == Some(bin_dir.as_absolute_path()))
-    {
-        return Ok(());
-    }
-    let node_dir = runtime.create_binary_only_dir().unwrap_or_else(|error| {
-        tracing::debug!("Failed to link the selected Node.js: {error}");
-        bin_dir
-    });
-    child_env.prepend(node_dir, &["node"], PrependOptions::default())?;
-    Ok(())
 }
 
 #[cfg(test)]
