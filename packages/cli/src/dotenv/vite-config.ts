@@ -158,35 +158,68 @@ function turnsSchemaOff(object: ObjectExpression): boolean | undefined {
   return isBoolean(schema) ? !schema.value : undefined;
 }
 
-/** Whether `node` is `import.meta.dirname` or `__dirname`. */
-function isConfigDirectory(node: Node): boolean {
-  if (node.type === 'Identifier') {
-    return node.name === '__dirname';
-  }
+/** Whether `node` is `import.meta.<name>`. */
+function isImportMeta(node: Node | undefined, name: string): boolean {
   return (
-    node.type === 'MemberExpression' &&
-    memberName(node) === 'dirname' &&
+    node?.type === 'MemberExpression' &&
+    memberName(node) === name &&
     node.object.type === 'MetaProperty' &&
     node.object.meta.name === 'import'
   );
 }
 
+/** The path of the file URL `node`: `import.meta.url` of the config `file`, or `new URL('..', import.meta.url)`. */
+function fileUrlPath(node: Node | undefined, file: string): string | undefined {
+  if (isImportMeta(node, 'url')) {
+    return file;
+  }
+  if (node?.type !== 'NewExpression' || propertyName(node.callee) !== 'URL') {
+    return undefined;
+  }
+  const [text, base] = node.arguments;
+  return isString(text) && isImportMeta(base, 'url')
+    ? path.resolve(path.dirname(file), text.value)
+    : undefined;
+}
+
 /**
- * The directory that the option `value` of the config `file` names, relative
- * to `base`, or `undefined` when it cannot be read. `base` for no value.
+ * The path that `node` names in the config `file`, which runs in `cwd`: a text,
+ * `import.meta.dirname`, or a call with such paths, as in
+ * `resolve(import.meta.dirname, '..')`. `undefined` for another expression.
  */
-function directoryOption(
-  value: Node | null | undefined,
-  file: string,
-  base: string,
-): string | undefined {
-  if (value === null) {
-    return base;
+function staticPath(node: Node, file: string, cwd: string): string | undefined {
+  if (isString(node)) {
+    return node.value;
   }
-  if (isString(value)) {
-    return path.resolve(base, value.value);
+  if (isImportMeta(node, 'dirname') || (node.type === 'Identifier' && node.name === '__dirname')) {
+    return path.dirname(file);
   }
-  return value !== undefined && isConfigDirectory(value) ? path.dirname(file) : undefined;
+  if (node.type !== 'CallExpression') {
+    return undefined;
+  }
+  // `resolve` and `path.resolve`
+  const name = memberName(node.callee) ?? propertyName(node.callee);
+  if (name === 'fileURLToPath') {
+    return fileUrlPath(node.arguments[0], file);
+  }
+  const parts: Array<string> = [];
+  for (const argument of node.arguments) {
+    const part = staticPath(argument, file, cwd);
+    if (part === undefined) {
+      return undefined;
+    }
+    parts.push(part);
+  }
+  switch (name) {
+    case 'resolve':
+      return path.resolve(cwd, ...parts);
+    case 'join':
+      return path.join(...parts);
+    case 'dirname':
+      return parts.length === 1 ? path.dirname(parts[0]) : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -209,7 +242,15 @@ export function vitePlusIntegration(
   if (objects.length !== 1 || off[0] === undefined) {
     return { state: 'unknown', option: 'dotenv' };
   }
-  const root = directoryOption(staticProperty(object, 'root'), file, dir);
+  /** The directory in the option `value`, relative to `base`, which is the one without a value. */
+  const directoryOf = (value: Node | null | undefined, base: string): string | undefined => {
+    if (value === null) {
+      return base;
+    }
+    const directory = value === undefined ? undefined : staticPath(value, file, dir);
+    return directory === undefined ? undefined : path.resolve(base, directory);
+  };
+  const root = directoryOf(staticProperty(object, 'root'), dir);
   if (root === undefined) {
     return { state: 'unknown', option: 'root' };
   }
@@ -218,7 +259,7 @@ export function vitePlusIntegration(
   }
   const envDir = staticProperty(object, 'envDir');
   // Vite reads no env files with `envDir: false`.
-  const envDirectory = isBoolean(envDir) ? root : directoryOption(envDir, file, root);
+  const envDirectory = isBoolean(envDir) ? root : directoryOf(envDir, root);
   if (envDirectory === undefined) {
     return { state: 'unknown', option: 'envDir' };
   }
