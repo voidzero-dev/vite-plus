@@ -35,6 +35,14 @@ describe('parseEnvGraph', () => {
     expect(parseEnvGraph('{"level":"info"}\n{"config":{}}\r\nupdate available')).toEqual({
       config: {},
     });
+    const other = '{"config":{"level":"info"}}';
+    expect(parseEnvGraph(`${other}\n{"config":{"A":{}}}\n{"level":"info"}`)).toEqual({
+      config: { A: {} },
+    });
+    // Also text without a line break.
+    expect(parseEnvGraph('{ 10% }\r{ 100% }\r{"config":{"A":{}}}\n')).toEqual({
+      config: { A: {} },
+    });
     for (const output of ['{"A":"1"}', '[1]', '{', '']) {
       expect(parseEnvGraph(output)).toBeUndefined();
     }

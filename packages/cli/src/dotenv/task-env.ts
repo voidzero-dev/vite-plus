@@ -13,7 +13,7 @@ import { getEnv, getEnvs } from '@voidzero-dev/vite-task-client';
 import type { LoadedEnvGraph } from './integration.ts';
 import { isInlined, loadedPaths } from './integration.ts';
 import { currentEnvReferences } from './schema-header.ts';
-import { itemNames, itemReferences } from './schema-items.ts';
+import { itemNames, itemValues, references } from './schema-items.ts';
 import { readSchemas, schemaEntryFiles } from './varlock.ts';
 
 /** The variables that Vite+ added to this process. */
@@ -59,10 +59,18 @@ export function addHiddenVariables(schemaRoot: string): void {
 
 /**
  * The built-in variables of varlock that the schema uses and that come from
- * the CI platform, such as `VARLOCK_ENV`. Each one is an item of the graph.
+ * the CI platform, such as `VARLOCK_ENV`. Each one is an item of the graph,
+ * unless `varlock.filter` leaves it out, so the text of the files counts too.
  */
-function platformItems({ config }: LoadedEnvGraph): Set<string> {
-  return new Set(Object.keys(config).filter((name) => /^VARLOCK_(?!OS$|RUNTIME$)/.test(name)));
+function platformItems(graph: LoadedEnvGraph): Set<string> {
+  const inFiles = readSchemas(loadedPaths(graph)).flatMap(
+    ({ schema }) => schema.match(/\bVARLOCK_[A-Z_]+/g) ?? [],
+  );
+  return new Set(
+    [...Object.keys(graph.config), ...inFiles].filter((name) =>
+      /^VARLOCK_(?!OS$|RUNTIME$|ENV_KEY$)/.test(name),
+    ),
+  );
 }
 
 /** What varlock finds about the CI platform, and each variable that it reads for that. */
@@ -104,7 +112,7 @@ export function variablesHiddenFrom(
   const hidden: Record<string, string> = {};
   for (const name of new Set([...items, ...unset])) {
     const value = hiddenVariable(name);
-    if (value !== undefined) {
+    if (value !== undefined && value !== env[name]) {
       hidden[name] = value;
     }
   }
@@ -119,9 +127,10 @@ export function variablesHiddenFrom(
 function selectingVariables(graph: LoadedEnvGraph): Set<string> {
   const files = [...readSchemas(loadedPaths(graph))];
   const names = new Set(files.flatMap(({ schema }) => currentEnvReferences(schema)));
+  const values = files.map(({ schema }) => itemValues(schema));
   // The loop also visits the names that it adds.
   for (const name of names) {
-    for (const reference of files.flatMap(({ schema }) => itemReferences(schema, name))) {
+    for (const reference of values.flatMap((items) => references(items.get(name) ?? ''))) {
       names.add(reference);
     }
   }
@@ -150,7 +159,7 @@ function valuesOfRun(info: CiEnvInfo, items: ReadonlySet<string>): Set<string | 
   return values;
 }
 
-/** The variables of the CI platform that the built-in variables in `graph` depend on. */
+/** The built-in variables that `graph` uses, and those of the CI platform that they depend on. */
 function platformVariables(graph: LoadedEnvGraph, env: NodeJS.ProcessEnv): Array<string> {
   const items = platformItems(graph);
   if (items.size === 0) {
@@ -158,10 +167,17 @@ function platformVariables(graph: LoadedEnvGraph, env: NodeJS.ProcessEnv): Array
   }
   const { info, variables } = detectPlatform(env);
   const ofRun = valuesOfRun(info, items);
-  // npm sets `NODE` for a script. It counts only on Heroku.
-  return [...variables].flatMap(([name, value]) =>
-    name === 'NODE' || ofRun.has(value) ? [] : [name],
+  const ofPlatform = [...variables].flatMap(([name, value]) =>
+    // npm sets `NODE` for a script. It counts only on Heroku.
+    name === 'NODE' ||
+    // `JENKINS_URL` says that this is a CI run. On another platform, only the
+    // number of the build can say so.
+    (name === 'BUILD_ID' && info.name === 'Jenkins') ||
+    ofRun.has(value)
+      ? []
+      : [name],
   );
+  return [...items, ...ofPlatform];
 }
 
 /**

@@ -13,7 +13,7 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { currentLoadRequest, recordAppliedGraph, requestLoad } from './load-request.ts';
-import { variablesHiddenFrom } from './task-env.ts';
+import { hiddenVariable, variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
 
 export { VarlockExecError };
@@ -40,9 +40,10 @@ function runVarlock(command: string, options: ExecOptions): ExecVarlockResult {
 }
 
 /**
- * Run varlock with `env`, and run it again when a cached `vp run` task hid
- * variables that the load needs. The first graph names them also when its load
- * failed, for example because a required value is missing.
+ * Run varlock with `env`, and run it again as long as a cached `vp run` task
+ * hides variables that the load needs. A graph names them also when its load
+ * failed, for example because a required value is missing. With another value,
+ * the schema can load a file that names more of them.
  */
 function runWithHiddenVariables(
   command: string,
@@ -61,7 +62,7 @@ function runWithHiddenVariables(
   const graph = stdout === undefined ? undefined : parseEnvGraph(stdout);
   const hidden = graph === undefined ? {} : variablesHiddenFrom(graph, env);
   if (Object.keys(hidden).length > 0) {
-    return runVarlock(command, { ...options, env: { ...env, ...hidden } });
+    return runWithHiddenVariables(command, options, { ...env, ...hidden });
   }
   if (result === undefined) {
     throw failure;
@@ -85,7 +86,17 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     recordAppliedGraph(knownGraph);
     return { stdout: JSON.stringify(knownGraph), stderr: '' };
   }
-  const env = withVarlockDefaults({ ...(options.env ?? process.env), ...request.variables });
+  const env = withVarlockDefaults({
+    ...(options.env ?? process.env),
+    ...request.variables,
+    ...request.testEnv,
+  });
+  // The keys of varlock are in this directory. Only varlock gets it, so the
+  // rest of a cached task sees no variable that its config does not name.
+  const configHome = env.XDG_CONFIG_HOME ?? hiddenVariable('XDG_CONFIG_HOME');
+  if (configHome !== undefined) {
+    env.XDG_CONFIG_HOME = configHome;
+  }
   const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';
   try {
     const result = runWithHiddenVariables(

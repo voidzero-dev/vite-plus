@@ -99,17 +99,24 @@ function writtenForms(text: string): Array<string> {
 }
 
 /**
- * The sensitive items of `config` that have a text to look for.
- * `@sensitive={preventLeaks=false}` turns the scan off for one item.
+ * The sensitive items of `config` that have a text to look for, with the values
+ * that `otherValues` has for them. `@sensitive={preventLeaks=false}` turns the
+ * scan off for one item.
  */
-export function sensitiveItems(config: LoadedEnvGraph['config']): Array<SensitiveItem> {
+export function sensitiveItems(
+  config: LoadedEnvGraph['config'],
+  otherValues: ReadonlyArray<ReadonlyMap<string, string>> = [],
+): Array<SensitiveItem> {
   return Object.entries(config)
     .filter(([, item]) => item.isSensitive && item.preventLeaks !== false)
     .map(([key, item]) => {
-      // A value from a file can end with a line break, which a copy does not have.
-      const text = (loadedText(item) ?? '').trim();
+      const values = [loadedText(item), ...otherValues.map((variables) => variables.get(key))];
       const texts = [
-        ...(isLongEnough(text) ? [text] : []),
+        ...values.flatMap((value = '') => {
+          // A value from a file can end with a line break, which a copy does not have.
+          const text = value.trim();
+          return isLongEnough(text) ? [text] : [];
+        }),
         ...entryStrings(item.value).filter((entry) => entry.length >= MIN_COMMON_LENGTH),
       ];
       const forms = new Set(texts.flatMap(writtenForms));
