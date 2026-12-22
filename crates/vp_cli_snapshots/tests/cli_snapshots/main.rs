@@ -898,12 +898,12 @@ fn baseline_env(case_home: &CaseHome, install: &CaseInstall) -> BTreeMap<String,
 
 /// Wakes line-mode console reads that missed their input, until the child exits.
 ///
-/// In the conhost of Windows Server 2022, `ReadConsoleW` finds no input,
-/// releases the console lock, and only then registers itself as a waiter. Input
-/// that arrives between those two actions wakes nobody. The read sleeps while
-/// the line is in the buffer, and the step times out.
-/// <https://github.com/microsoft/terminal/pull/18816> fixed this for later
-/// versions of conhost.
+/// In the conhost of Windows Server 2022 and 2025, `ReadConsoleW` finds no
+/// input, releases the console lock, and only then registers itself as a
+/// waiter. Input that arrives between those two actions wakes nobody. The read
+/// sleeps while the line is in the buffer, and the step times out.
+/// <https://github.com/microsoft/terminal/pull/18816> fixed this in Windows
+/// Terminal. No released Windows build had the fix in December 2026.
 ///
 /// Each new input event wakes the read, which then finds the line. This thread
 /// sends the release of the Shift key, which programs ignore, in the
