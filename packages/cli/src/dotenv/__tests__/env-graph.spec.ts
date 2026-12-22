@@ -31,8 +31,13 @@ describe('parseEnvGraph', () => {
     expect(parseEnvGraph('note: cached\n{"config":{"A":{"value":1}}}\n')).toEqual({
       config: { A: { value: 1 } },
     });
-    expect(parseEnvGraph('{"A":"1"}')).toBeUndefined();
-    expect(parseEnvGraph('')).toBeUndefined();
+    // A plugin of the schema can print JSON too.
+    expect(parseEnvGraph('{"level":"info"}\n{"config":{}}\r\nupdate available')).toEqual({
+      config: {},
+    });
+    for (const output of ['{"A":"1"}', '[1]', '{', '']) {
+      expect(parseEnvGraph(output)).toBeUndefined();
+    }
   });
 });
 

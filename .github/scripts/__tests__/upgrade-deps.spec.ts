@@ -273,6 +273,7 @@ test.each([false, true])(
     expect(versions['@oxlint/plugins'].new).toBe('1.88.0');
     expect(versions['@oxlint/plugins'].new).toBe(versions.oxlint.new);
     expect(versions.tsrs.new).toBe('7.1.0-beta.tsrs3');
+    expect(versions['@varlock/ci-env-info'].new).toBe('1.2.3');
     expect(versions['@varlock/vite-integration'].new).toBe('1.6.0');
     expect(versions.varlock.new).toBe('1.27.4');
     expect(versions['varlock (peer range)'].new).toBe('^1.27.0');

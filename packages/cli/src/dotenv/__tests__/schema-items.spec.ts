@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ItemEdit } from '../schema-items.ts';
-import { editItems, itemDecorators, itemNames } from '../schema-items.ts';
+import { editItems, itemDecorators, itemNames, itemReferences } from '../schema-items.ts';
 
 const SCHEMA = `# @defaultSensitive=false
 # ---
@@ -35,8 +35,28 @@ describe('itemNames', () => {
     expect(itemNames('A="a \\" quote"\nB=1\n')).toEqual(['A', 'B']);
   });
 
+  it('takes no line of a call, an object, or a list for an item', () => {
+    const call = 'A=remap(\n  $B, # with (\n  # one "\n  main="a)",\n  dev=if($C, x)\n)\nB=1\n';
+    expect(itemNames(call)).toEqual(['A', 'B']);
+    expect(itemNames('A={\n  x=1,\n}\nB=[\n  y=2\n]\nC=1\n')).toEqual(['A', 'B', 'C']);
+    // Without a second bracket, it is a text.
+    expect(itemNames('A=text(open\nB=1\n')).toEqual(['A', 'B']);
+  });
+
   it('reads a schema with CRLF line endings', () => {
     expect(itemNames('# @public\r\nA=1\r\nB=\r\n')).toEqual(['A', 'B']);
+  });
+});
+
+describe('itemReferences', () => {
+  it('reads the names in the value of an item', () => {
+    const schema = 'A=fallback(\n  $B,\n  ref(C)\n)\nD=${E}-$A\nF="$G"\nH=plain\n';
+    expect(itemReferences(schema, 'A')).toEqual(['B', 'C']);
+    expect(itemReferences(schema, 'D')).toEqual(['E', 'A']);
+    expect(itemReferences(schema, 'F')).toEqual(['G']);
+    expect(itemReferences(schema, 'H')).toEqual([]);
+    expect(itemReferences(schema, 'MISSING')).toEqual([]);
+    expect(itemReferences('A=b # not $C\n', 'A')).toEqual([]);
   });
 });
 
@@ -68,6 +88,9 @@ describe('itemDecorators', () => {
     expect(item.value('type')).toBe('string(minLength=2)');
   });
 });
+
+/** The schema with one item `A` after `editItems` removed its value. */
+const clear = (line: string) => editItems(`${line}\n`, new Map([['A', { clear: true }]]));
 
 describe('editItems', () => {
   it('changes only the lines that an edit names', () => {
@@ -105,6 +128,18 @@ export DB_PASSWORD=
     expect(editItems('# note\nA=1\nB=2\n', new Map([['A', 'drop']]))).toBe('B=2\n');
     // One blank line stays between the items around it.
     expect(editItems('A=\n\nB=\n\nC=\n', new Map([['B', 'drop']]))).toBe('A=\n\nC=\n');
+  });
+
+  it('keeps the comment behind a value that it removes', () => {
+    expect(clear('A=re_xxx # Get it at https://example.com/#keys')).toBe(
+      'A= # Get it at https://example.com/#keys\n',
+    );
+    expect(clear('A="a # b" # text')).toBe('A= # text\n');
+    expect(clear('A=a#b')).toBe('A=\n');
+    expect(clear('A=concat(\n  "a",\n  $B\n) # text')).toBe('A= # text\n');
+    expect(clear('A=http(s)://b # text')).toBe('A= # text\n');
+    expect(clear('A = # text')).toBe('A= # text\n');
+    expect(clear('A=1\r')).toBe('A=\r\n');
   });
 
   it('separates an item from the one above it', () => {

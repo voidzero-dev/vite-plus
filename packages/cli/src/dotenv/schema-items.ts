@@ -8,8 +8,11 @@ interface SchemaItem {
   first: number;
   /** The line with the key. */
   line: number;
-  /** The last line of the value. A quoted value can span lines. */
+  value: string;
+  /** The last line of the value. */
   last: number;
+  /** The text behind the value on that line, such as ` # A comment`. */
+  rest: string;
 }
 
 interface SchemaLines {
@@ -17,28 +20,59 @@ interface SchemaLines {
   items: Array<SchemaItem>;
 }
 
-const ITEM = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*/;
+const ITEM = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=/;
 const COMMENT = /^[ \t]*#/;
 /** A line such as `# ---`, which separates the comments above it from an item below. */
 const DIVIDER = /^[ \t]*#[ \t]*[-=*#]{3,}/;
-const OPEN_QUOTE = /^(?:"""|```|["'`])/;
+/** A quoted value. A quote after `\` does not end it. */
+const QUOTED = /^[ \t]*("""|```|["'`])(?:\\[\s\S]|(?!\1)[\s\S])*(?:\1|$)/;
+/** The start of a call, an object, or a list. */
+const OPEN_BRACKET = /^[ \t]*(?:[A-Za-z_]\w*\(|[[{])/;
+/** A line without the comment at its end. */
+const PLAIN = /^.*?(?=[ \t]+#|[ \t]*$)/m;
+const ONLY_COMMENT = /^[ \t]*(?:#.*)?(?:\r?\n|$)/;
+/** A bracket, or a text in which brackets do not count: a quoted value or a comment. */
+const BRACKETS = /[()[\]{}]|(["'`])(?:\\[\s\S]|(?!\1)[\s\S])*\1|(?<=\s)#.*/g;
 
-/** Whether `text` has the end of a value in `quote`. A quote after `\` does not end it. */
-function closesQuote(text: string, quote: string): boolean {
-  return text.replaceAll(/\\./g, '').includes(quote);
+/** The offset of the bracket that closes the one at `open`, or `undefined` without one. */
+export function closingBracket(text: string, open: number): number | undefined {
+  let depth = 0;
+  for (const { 0: token, index } of text.slice(open).matchAll(BRACKETS)) {
+    if ('([{'.includes(token)) {
+      depth++;
+    } else if (')]}'.includes(token) && --depth === 0) {
+      return open + index;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The value in `text`, which starts behind the `=` of an item. As in varlock,
+ * a quoted value, a call, an object, and a list can span lines.
+ */
+function valueAt(text: string): string {
+  const quoted = QUOTED.exec(text)?.[0];
+  if (quoted !== undefined) {
+    return quoted;
+  }
+  const open = OPEN_BRACKET.exec(text)?.[0];
+  const close = open === undefined ? undefined : closingBracket(text, open.length - 1);
+  if (close !== undefined && ONLY_COMMENT.test(text.slice(close + 1))) {
+    return text.slice(0, close + 1);
+  }
+  return PLAIN.exec(text)?.[0] ?? '';
 }
 
 function readLines(schema: string): SchemaLines {
   const lines = schema.split('\n');
   const items: Array<SchemaItem> = [];
   let first: number | undefined;
-  let open: { item: SchemaItem; quote: string } | undefined;
+  let offset = 0;
   for (const [index, line] of lines.entries()) {
-    if (open !== undefined) {
-      open.item.last = index;
-      if (closesQuote(line, open.quote)) {
-        open = undefined;
-      }
+    const start = offset;
+    offset += line.length + 1;
+    if (index <= (items.at(-1)?.last ?? -1)) {
       continue;
     }
     if (COMMENT.test(line) && !DIVIDER.test(line)) {
@@ -47,14 +81,16 @@ function readLines(schema: string): SchemaLines {
     }
     const match = ITEM.exec(line);
     if (match !== null) {
-      const [start, key] = match;
-      const item = { key, first: first ?? index, line: index, last: index };
-      items.push(item);
-      const value = line.slice(start.length);
-      const quote = OPEN_QUOTE.exec(value)?.[0];
-      if (quote !== undefined && !closesQuote(value.slice(quote.length), quote)) {
-        open = { item, quote };
-      }
+      const text = schema.slice(start + match[0].length);
+      const value = valueAt(text);
+      items.push({
+        key: match[1],
+        first: first ?? index,
+        line: index,
+        value,
+        last: index + value.split('\n').length - 1,
+        rest: text.slice(value.length).split('\n', 1)[0],
+      });
     }
     first = undefined;
   }
@@ -64,6 +100,21 @@ function readLines(schema: string): SchemaLines {
 /** The names of the items in `schema`. */
 export function itemNames(schema: string): Array<string> {
   return readLines(schema).items.map((item) => item.key);
+}
+
+/** The names that `value` refers to: `$NAME`, `${NAME}`, and `ref(NAME)`. */
+export function references(value: string): Array<string> {
+  return Array.from(
+    value.matchAll(/\$\{?([A-Za-z_]\w*)|\bref\(\s*["']?([A-Za-z_]\w*)/g),
+    ([, variable, argument]) => variable ?? argument,
+  );
+}
+
+/** The names that the value of `key` in `schema` refers to. */
+export function itemReferences(schema: string, key: string): Array<string> {
+  return readLines(schema).items.flatMap((item) =>
+    item.key === key ? references(item.value) : [],
+  );
 }
 
 /**
@@ -109,7 +160,7 @@ export interface ItemEdit {
   remove?: ReadonlyArray<string>;
   /** The decorators to add on the line above the item, such as `@public`. */
   add?: ReadonlyArray<string>;
-  /** Whether the item loses its value. */
+  /** Whether the item loses its value. A comment behind it stays. */
   clear?: boolean;
   /** Whether a blank line goes above the item and its comments. */
   separate?: boolean;
@@ -137,7 +188,7 @@ export function editItems(schema: string, edits: ReadonlyMap<string, ItemEdit | 
   const { lines, items } = readLines(schema);
   const edited: Array<string> = [];
   let next = 0;
-  for (const { key, first, line, last } of items) {
+  for (const { key, first, line, last, rest } of items) {
     edited.push(...lines.slice(next, first));
     next = last + 1;
     const edit = edits.get(key) ?? {};
@@ -153,7 +204,7 @@ export function editItems(schema: string, edits: ReadonlyMap<string, ItemEdit | 
     edited.push(
       ...withoutDecorators(lines.slice(first, line), remove),
       ...(add.length > 0 ? [`# ${add.join(' ')}`] : []),
-      ...(edit.clear ? [`${key}=`] : lines.slice(line, last + 1)),
+      ...(edit.clear ? [`${key}=${rest}`] : lines.slice(line, last + 1)),
     );
   }
   return [...edited, ...lines.slice(next)].join('\n');

@@ -92,7 +92,7 @@
         "@oxlint/plugins",
         "@tsdown/css",
         "@tsdown/exe",
-        "@varlock/vite-integration",
+        "@varlock/*",
         "@vitejs/devtools",
         "@vitest/browser",
         "@vitest/browser-playwright",

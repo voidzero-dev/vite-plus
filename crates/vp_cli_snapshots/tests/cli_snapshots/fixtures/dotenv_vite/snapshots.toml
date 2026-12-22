@@ -73,6 +73,13 @@ steps = [
   { argv = ["vp", "run", "build"], envs = [["STRIPE_SECRET_KEY", "sk_test_1234567890abcdef"]], comment = "the same values: a cache hit" },
   { argv = ["vp", "run", "build"], envs = [["STRIPE_SECRET_KEY", "sk_test_1234567890abcdef"], ["APP_ENV", "staging"]], comment = "another APP_ENV runs the task again" },
   { argv = ["vpt", "grep-file", "dist/assets/index.js", "https://staging.example.com"], comment = "the build has the value of .env.staging" },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=inferFromPrefix('VITE_')\n# @currentEnv=$VARLOCK_ENV\n# ---\n\n# @type=url\nVITE_API_URL=https://api.example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production", "VITE_API_URL=https://production.example.com\n"], snapshot = false },
+  { argv = ["vp", "run", "build"], envs = [["GITHUB_ACTIONS", "true"], ["GITHUB_REF", "refs/heads/main"], ["GITHUB_RUN_ID", "1"]], comment = "varlock finds `$VARLOCK_ENV` in the variables of the CI platform" },
+  { argv = ["vpt", "grep-file", "dist/assets/index.js", "https://production.example.com"], comment = "the main branch is the production environment" },
+  { argv = ["vp", "run", "build"], envs = [["GITHUB_ACTIONS", "true"], ["GITHUB_REF", "refs/heads/main"], ["GITHUB_RUN_ID", "2"]], comment = "the next CI run of the branch: a cache hit" },
+  { argv = ["vp", "run", "build"], envs = [["GITHUB_ACTIONS", "true"], ["GITHUB_REF", "refs/heads/staging"], ["GITHUB_RUN_ID", "3"]], comment = "another branch runs the task again" },
+  { argv = ["vpt", "grep-file", "dist/assets/index.js", "https://staging.example.com"], comment = "the build has the value of .env.staging again" },
 ]
 
 [[case]]

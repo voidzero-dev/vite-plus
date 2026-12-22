@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ModeCheck } from '../schema-header.ts';
 import {
   adoptViteSchemaHeader,
+  currentEnvReferences,
   currentEnvVariable,
   generatedOutputs,
   isPublicByDefault,
@@ -209,6 +210,26 @@ describe('currentEnvVariable', () => {
     expect(currentEnvVariable('# @currentEnv=$APP_ENV\nAPP_ENV=development\n')).toBeUndefined();
     expect(currentEnvVariable('# @defaultSensitive=false\n# ---\n')).toBeUndefined();
     expect(currentEnvVariable('# @currentEnv=fallback($VERCEL_ENV, dev)\n# ---\n')).toBeUndefined();
+  });
+});
+
+describe('currentEnvReferences', () => {
+  it('reads the names in the value of `@currentEnv`', () => {
+    expect(currentEnvReferences('# @currentEnv=$APP_ENV @defaultRequired=infer\n# ---\n')).toEqual([
+      'APP_ENV',
+    ]);
+    expect(currentEnvReferences('# @envFlag=ref("APP_ENV")\n# ---\n')).toEqual(['APP_ENV']);
+    const call =
+      '# @currentEnv=if(eq(${CI_KIND}, "a)"), ref(A_ENV), $B_ENV) @public=$OTHER\n# ---\n';
+    expect(currentEnvReferences(call)).toEqual(['CI_KIND', 'A_ENV', 'B_ENV', 'OTHER']);
+    expect(currentEnvReferences('# @currentEnv=production\n# ---\n')).toEqual([]);
+    expect(currentEnvReferences('# ---\nA=$B\n')).toEqual([]);
+  });
+
+  it('reads a call with line breaks', () => {
+    const header =
+      '# @currentEnv=fallback(\n#   $APP_ENV,\n#   $VARLOCK_ENV,\n# )\n# @x=$OTHER\n# ---\n';
+    expect(currentEnvReferences(header)).toEqual(['APP_ENV', 'VARLOCK_ENV']);
   });
 });
 

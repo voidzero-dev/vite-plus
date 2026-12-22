@@ -6,14 +6,15 @@
 // variables that the app needs, so Vite+ asks the runner for those. Outside a
 // cached task the process has all variables, and the runner returns none.
 
-import fs from 'node:fs';
-
+import type { CiEnvInfo } from '@varlock/ci-env-info';
+import { getCiEnv } from '@varlock/ci-env-info';
 import { getEnv, getEnvs } from '@voidzero-dev/vite-task-client';
 
 import type { LoadedEnvGraph } from './integration.ts';
-import { isInlined } from './integration.ts';
-import { itemNames } from './schema-items.ts';
-import { schemaEntryFiles } from './varlock.ts';
+import { isInlined, loadedPaths } from './integration.ts';
+import { currentEnvReferences } from './schema-header.ts';
+import { itemNames, itemReferences } from './schema-items.ts';
+import { readSchemas, schemaEntryFiles } from './varlock.ts';
 
 /** The variables that Vite+ added to this process. */
 const added = new Set<string>();
@@ -27,6 +28,11 @@ function fromRunner<T>(ask: () => T): T | undefined {
   }
 }
 
+/** Run the task again when the variable `name` of the shell changes. */
+function track(name: string): void {
+  fromRunner(() => getEnv(name));
+}
+
 /** The variable `name` of the shell, when a cached task hides it. */
 export function hiddenVariable(name: string): string | undefined {
   // Not tracked: only a load can tell whether the value is a secret.
@@ -38,9 +44,9 @@ export function hiddenVariable(name: string): string | undefined {
  * configure varlock, such as `_VARLOCK_ENV_KEY`, to this process.
  */
 export function addHiddenVariables(schemaRoot: string): void {
-  const declared = schemaEntryFiles(schemaRoot)
-    .filter((file) => fs.existsSync(file))
-    .flatMap((file) => itemNames(fs.readFileSync(file, 'utf8')));
+  const declared = readSchemas(schemaEntryFiles(schemaRoot)).flatMap(({ schema }) =>
+    itemNames(schema),
+  );
   const ofVarlock = Object.keys(fromRunner(() => getEnvs('*VARLOCK_*', { tracked: false })) ?? {});
   for (const name of [...declared, ...ofVarlock]) {
     const value = process.env[name] === undefined ? hiddenVariable(name) : undefined;
@@ -52,26 +58,110 @@ export function addHiddenVariables(schemaRoot: string): void {
 }
 
 /**
- * The variables that `graph` declares and that its load did not get, such as
- * those of an imported schema, which `addHiddenVariables` does not read.
+ * The built-in variables of varlock that the schema uses and that come from
+ * the CI platform, such as `VARLOCK_ENV`. Each one is an item of the graph.
  */
-export function variablesHiddenFrom({
-  config,
-  overrideKeys,
-}: {
-  config?: unknown;
-  overrideKeys?: unknown;
-}): Record<string, string> {
-  const names = typeof config === 'object' && config !== null ? Object.keys(config) : [];
-  const known = new Set<unknown>(Array.isArray(overrideKeys) ? overrideKeys : []);
+function platformItems({ config }: LoadedEnvGraph): Set<string> {
+  return new Set(Object.keys(config).filter((name) => /^VARLOCK_(?!OS$|RUNTIME$)/.test(name)));
+}
+
+/** What varlock finds about the CI platform, and each variable that it reads for that. */
+function detectPlatform(env: NodeJS.ProcessEnv): {
+  info: CiEnvInfo;
+  variables: ReadonlyMap<string, string | undefined>;
+} {
+  const variables = new Map<string, string | undefined>();
+  const recorder = new Proxy(env, {
+    get(_, name) {
+      if (typeof name === 'symbol') {
+        return undefined;
+      }
+      const value = env[name] ?? hiddenVariable(name);
+      variables.set(name, value);
+      return value;
+    },
+  });
+  return { info: getCiEnv(recorder), variables };
+}
+
+/**
+ * The variables of the shell that the load of `graph` with `env` needs and did
+ * not get: those of an imported schema, which `addHiddenVariables` does not
+ * read, and those of the CI platform.
+ */
+export function variablesHiddenFrom(
+  graph: LoadedEnvGraph,
+  env: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const { config, overrideKeys = [] } = graph;
+  const items = Object.keys(config).filter((name) => !overrideKeys.includes(name));
+  // The graph has no `@internal` items.
+  const others = readSchemas(loadedPaths(graph))
+    .flatMap(({ schema }) => itemNames(schema))
+    .filter((name) => !Object.hasOwn(config, name));
+  const ofPlatform = platformItems(graph).size === 0 ? [] : detectPlatform(env).variables.keys();
+  const unset = [...others, ...ofPlatform].filter((name) => env[name] === undefined);
   const hidden: Record<string, string> = {};
-  for (const name of names) {
-    const value = known.has(name) ? undefined : hiddenVariable(name);
+  for (const name of new Set([...items, ...unset])) {
+    const value = hiddenVariable(name);
     if (value !== undefined) {
       hidden[name] = value;
     }
   }
   return hidden;
+}
+
+/**
+ * The variables that select the env files: the one of `@currentEnv`, and those
+ * that its value comes from. An item without a mark is sensitive, but the name
+ * of an environment is no secret.
+ */
+function selectingVariables(graph: LoadedEnvGraph): Set<string> {
+  const files = [...readSchemas(loadedPaths(graph))];
+  const names = new Set(files.flatMap(({ schema }) => currentEnvReferences(schema)));
+  // The loop also visits the names that it adds.
+  for (const name of names) {
+    for (const reference of files.flatMap(({ schema }) => itemReferences(schema, name))) {
+      names.add(reference);
+    }
+  }
+  return names;
+}
+
+/** The values that are new in each CI run, unless one of `items` has them. */
+function valuesOfRun(info: CiEnvInfo, items: ReadonlySet<string>): Set<string | undefined> {
+  const { buildUrl, commitSha } = info;
+  const values = new Set([
+    info.actor,
+    info.eventName,
+    info.workflowName,
+    // Vercel has the address without the protocol.
+    ...(items.has('VARLOCK_BUILD_URL')
+      ? []
+      : [info.runId, buildUrl, buildUrl?.replace('https://', '')]),
+    ...(items.has('VARLOCK_COMMIT_SHA') || items.has('VARLOCK_COMMIT_SHA_SHORT')
+      ? []
+      : [commitSha]),
+  ]);
+  // A branch can have the name of the user who pushed it.
+  for (const value of [info.branch, info.environment, info.prNumber?.toString(), undefined]) {
+    values.delete(value);
+  }
+  return values;
+}
+
+/** The variables of the CI platform that the built-in variables in `graph` depend on. */
+function platformVariables(graph: LoadedEnvGraph, env: NodeJS.ProcessEnv): Array<string> {
+  const items = platformItems(graph);
+  if (items.size === 0) {
+    return [];
+  }
+  const { info, variables } = detectPlatform(env);
+  const ofRun = valuesOfRun(info, items);
+  // npm sets `NODE` for a script. It counts only on Heroku.
+  return [...variables].flatMap(([name, value]) =>
+    name === 'NODE' || ofRun.has(value) ? [] : [name],
+  );
 }
 
 /**
@@ -87,12 +177,19 @@ export function trackVariables(
   graph: LoadedEnvGraph,
   { secrets, userEnv }: { secrets: boolean; userEnv: NodeJS.ProcessEnv },
 ): void {
-  const names = Object.entries(graph.config)
+  const ofOutput = Object.entries(graph.config)
     .filter(([, item]) => secrets || !item.isSensitive || isInlined(item))
     .map(([name]) => name);
-  for (const name of secrets ? [...names, '_VARLOCK_ENV_KEY', 'VARLOCK_ENV_KEY'] : names) {
-    if (userEnv[name] === undefined || added.has(name)) {
-      fromRunner(() => getEnv(name));
+  const names = new Set([
+    ...ofOutput,
+    ...(secrets ? ['_VARLOCK_ENV_KEY', 'VARLOCK_ENV_KEY'] : []),
+    ...selectingVariables(graph),
+    ...platformVariables(graph, userEnv),
+  ]);
+  for (const name of names) {
+    // The runner gives `CI` to every task and does not track it.
+    if (userEnv[name] === undefined || added.has(name) || name === 'CI') {
+      track(name);
     }
   }
 }
