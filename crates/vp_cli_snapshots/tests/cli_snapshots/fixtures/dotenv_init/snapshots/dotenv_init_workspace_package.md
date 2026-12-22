@@ -1,6 +1,6 @@
 # dotenv_init_workspace_package
 
-vp dotenv init in a workspace package with a schema: the fmt setting belongs in the root config, so init prints it instead of editing a config.
+vp dotenv init in a workspace package with a schema: the formatter reads the root config, so init adds the types file there.
 
 ## `vp install --ignore-scripts`
 
@@ -9,8 +9,7 @@ vp dotenv init in a workspace package with a schema: the fmt setting belongs in 
 
 ```
 pass: Kept .env.schema, and set up the project for its types
-  changed          env.d.ts, tsconfig.json
-warn: Add 'apps/web/env.d.ts' to `fmt.ignorePatterns` in ../../vite.config.ts, because varlock writes that file in its own format.
+  changed          env.d.ts, tsconfig.json, ../../vite.config.ts
 Run `vp dotenv check` to validate the values.
 ```
 
@@ -24,13 +23,11 @@ Run `vp dotenv check` to validate the values.
 
 ## `vpt print-file vite.config.ts`
 
-unchanged
-
 ```
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
-  fmt: { singleQuote: true },
+  fmt: { ignorePatterns: ['apps/web/env.d.ts'], singleQuote: true },
 });
 ```
 
@@ -45,14 +42,6 @@ export default defineConfig({
   plugins: [],
 });
 ```
-
-## `vpt write-file vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
-
-export default defineConfig({
-  fmt: { singleQuote: true, ignorePatterns: ['\''apps/web/env.d.ts'\''] },
-});
-'`
-
 
 ## `vp fmt --check`
 
@@ -96,7 +85,18 @@ a schema that has only the items of another one
 
 ```
 pass: Kept .env.schema, and set up the project for its types
-  changed          env.shared.d.ts, tsconfig.json
-warn: Add 'apps/web/env.shared.d.ts' to `fmt.ignorePatterns` in ../../vite.config.ts, because varlock writes that file in its own format.
+  changed          env.shared.d.ts, tsconfig.json, ../../vite.config.ts
 Run `vp dotenv check` to validate the values.
+```
+
+## `vpt print-file vite.config.ts`
+
+the new types file is in the root config too
+
+```
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  fmt: { ignorePatterns: ['apps/web/env.d.ts', 'apps/web/env.shared.d.ts'], singleQuote: true },
+});
 ```
