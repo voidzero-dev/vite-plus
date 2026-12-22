@@ -86,14 +86,11 @@ export function showCreateSummary(options: {
   const formatStep = [formatCommand, ...(formatPaths ?? []).map(formatPathArgument)].join(' ');
   const retryCommand =
     formatPaths?.length === 0 ? installCommand : `${installCommand} && ${formatStep}`;
-  // pnpm locks a version that `vp env pin` declares, so an install must follow it.
-  const pinStep = node.undeclared ? `vp env pin ${node.version} && ` : '';
+  // pnpm locks a runtime from `package.json`. A pin in `.node-version` keeps the new lockfile valid.
+  const pinStep = node.undeclared ? `vp env pin ${node.version} --target node-version && ` : '';
   const nextCommand = installFailed
     ? getNextCommand(installDir, `${pinStep}${retryCommand}`)
-    : getNextCommand(
-        projectDir,
-        node.undeclared ? `${pinStep}${installCommand} && ${runCommand}` : runCommand,
-      );
+    : getNextCommand(projectDir, `${pinStep}${runCommand}`);
 
   log(
     `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${

@@ -1484,8 +1484,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   const { node } = result;
-  if (node && !node.undeclared && installSummary?.status === 'installed') {
-    // The install used the version that the project declares.
+  if (node && !node.undeclared && installSummary?.status !== 'skipped') {
+    // The install ran on the version that the project declares, also when it failed.
     node.version = (await readProjectNodeVersion(fullPath)) ?? node.version;
   }
 

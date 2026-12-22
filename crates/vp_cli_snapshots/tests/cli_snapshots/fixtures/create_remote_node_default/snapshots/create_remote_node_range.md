@@ -24,7 +24,7 @@ create-vp-test-node-range: Created my-app with Node.js 24.
 ◇ Scaffolded my-app
 • Node <version>  pnpm <version>
 ! The project declares no Node.js version, so Vite+ would run it on 22.23.4
-→ Next: cd my-app && vp env pin 24.22.1 && vp install && vp run
+→ Next: cd my-app && vp env pin 24.22.1 --target node-version && vp run
 ```
 
 ## `vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-engines --engines`
