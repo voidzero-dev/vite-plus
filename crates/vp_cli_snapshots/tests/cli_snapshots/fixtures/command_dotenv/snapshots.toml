@@ -42,11 +42,16 @@ steps = [
   { argv = ["vpt", "write-file", "print-env.mjs", "console.log(process.env.API_URL, process.env.STRIPE_SECRET_KEY);\n"], snapshot = false },
   { argv = ["vp", "dotenv", "check", "--env", "production"], continue-on-failure = true },
   { argv = ["vp", "dotenv", "check", "--env", "prod"], comment = "no env file has this name, and the secret has no value", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "explain", "API_URL", "--env", "prod"], comment = "the same warning, before the value of another environment", continue-on-failure = true },
   { argv = ["vp", "dotenv", "exec", "--", "node", "print-env.mjs"], comment = "the command does not run with an invalid config", continue-on-failure = true },
   { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], tty = false, comment = "varlock masks the secret in piped output", continue-on-failure = true },
   { argv = ["vp", "dotenv", "exec", "--env", "production", "--no-redact", "--", "node", "print-env.mjs"], tty = false, comment = "--no-redact leaves the output as it is", continue-on-failure = true },
   { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"filter\": \"API_*\" } }\n"], snapshot = false },
   { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], comment = "varlock cannot filter the env that it gets", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultRequired=infer\n# ---\n\n# @public @type=url\nAPI_URL=http://localhost:3000\n\n# @required\nSTRIPE_SECRET_KEY=\n\nDOOR_CODE=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production.local", "DOOR_CODE=482913\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], tty = false, comment = "varlock masks no number", continue-on-failure = true },
 ]
 
 [[case]]
@@ -71,6 +76,11 @@ steps = [
   { argv = ["vp", "dotenv", "scan", "--staged"], comment = "the next commit still has the value", continue-on-failure = true },
   { argv = ["git", "add", "packages"], snapshot = false },
   { argv = ["vp", "dotenv", "scan", "--staged"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultRequired=infer\n# ---\n\nDOOR_CODE=482913\n\nDEPLOY_TOKEN=\n"], snapshot = false },
+  { argv = ["vpt", "rm", ".env.local"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "without a value to look for, there is no `pass` line", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".varlock-frozen-env", "{ \"config\": {} }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "a file of `varlock freeze` has every value, unless it is encrypted", continue-on-failure = true },
 ]
 
 [[case]]

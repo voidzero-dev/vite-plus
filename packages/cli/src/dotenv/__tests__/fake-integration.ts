@@ -3,7 +3,7 @@
 import type { Plugin } from 'vite';
 
 import type { LoadedEnvGraph, VarlockIntegration, VarlockPluginOptions } from '../integration.ts';
-import { currentLoadRequest } from '../load-request.ts';
+import { currentLoadRequest, recordAppliedGraph } from '../load-request.ts';
 
 const INIT_MODULES = new Map([
   ['\0varlock-ssr-init', 'the resolved env'],
@@ -18,6 +18,8 @@ export interface FakeLoad {
   allowsMissingBootValues?: true;
   /** Set when the load prints no errors, because its test project can be left out. */
   isProvisional?: true;
+  /** The variables that a config set after an earlier load, if any. */
+  variables?: Readonly<Record<string, string>>;
 }
 
 export interface FakeVarlock {
@@ -45,9 +47,13 @@ export function createFakeVarlock(): FakeVarlock {
       environment: request?.environment,
       ...(request?.allowsMissingBootValues && { allowsMissingBootValues: true }),
       ...(request?.isProvisional && { isProvisional: true }),
+      ...(Object.keys(request?.variables ?? {}).length > 0 && { variables: request?.variables }),
     });
     fake.integration.varlockLoadedEnv = fake.graph;
     fake.integration.varlockLastError = fake.error;
+    if (fake.error === undefined) {
+      recordAppliedGraph(fake.graph);
+    }
   };
   const varlockVitePlugin = (options?: VarlockPluginOptions) => {
     fake.options.push(options);

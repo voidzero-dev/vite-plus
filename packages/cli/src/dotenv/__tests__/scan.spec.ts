@@ -208,15 +208,21 @@ describe('vp dotenv scan', () => {
         TOKEN: { isSensitive: true },
         OPTIONAL: { isSensitive: true },
         PIN: { value: '1234', isSensitive: true },
+        // varlock reports an error, and still has the value.
+        DOOR_CODE: { value: 482_913, isSensitive: true },
         ALLOWED: { value: '1234', isSensitive: true, preventLeaks: false },
         PORT: {},
       };
-      const configItems = { TOKEN: 'Value is required', PORT: 'Value is required' };
+      const configItems = {
+        TOKEN: 'Value is required',
+        PORT: 'Value is required',
+        DOOR_CODE: 'a number value cannot be sensitive',
+      };
       expect(reportScan(options(), { ...graph, config, errors: { configItems } })).toBe(0);
       const output = error.mock.calls.flat().join('\n');
       expect(output).toContain('The scan does not look for TOKEN, because');
       expect(output).toContain('The scan does not look for OPTIONAL: no value here.');
-      expect(output).toContain('The scan does not look for PIN: ');
+      expect(output).toContain('The scan does not look for PIN, DOOR_CODE: ');
       // Not `pass`: the scan checked nothing.
       expect(output).toContain('The scan had no value to look for.');
       expect(info).not.toHaveBeenCalled();
