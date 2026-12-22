@@ -198,6 +198,20 @@ DATABASE_URL=
     expect(defaults).toEqual(['VITE_API_URL']);
   });
 
+  it.each([
+    {
+      value: String.raw`C:\Users\me\.ssh`,
+      comment: String.raw`# @sensitive @example='C:\Users\me\.ssh'`,
+      removed: [],
+    },
+    // varlock reads `\'` as a quote in the text, not as the end of it.
+    { value: 'C:\\Users\\me\\.ssh\\', comment: '# @sensitive', removed: ['SSH_PRIVATE_KEY'] },
+  ])('writes only an `@example` that varlock can read for $value', (example) => {
+    const created = schemaOf({ example: `SSH_PRIVATE_KEY=${example.value}\n` });
+    expect(item('SSH_PRIVATE_KEY', created)).toBe(`${example.comment}\nSSH_PRIVATE_KEY=`);
+    expect(created.removed).toEqual(example.removed);
+  });
+
   it('reads an example file with CRLF line endings', () => {
     const { schema } = schemaOf({ example: '# The port\r\nPORT=3000\r\nVITE_A=\r\n' });
     expect(schema).toBe(
