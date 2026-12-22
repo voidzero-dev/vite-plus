@@ -11,6 +11,7 @@ import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
+import { detectWorkspace } from '../../utils/workspace.ts';
 import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
@@ -333,7 +334,10 @@ function rewritePrettierLintStagedConfigFiles(projectPath: string, report?: Migr
   rewriteToolLintStagedConfigFiles(projectPath, rewritePrettier, 'prettier', report);
 }
 
-export function warnPackageLevelPrettier() {
+export function warnPackageLevelPrettier(rootDir: string, packages?: Array<WorkspacePackage>) {
+  if (!packages?.some((pkg) => detectConfigs(path.join(rootDir, pkg.path)).prettierConfig)) {
+    return;
+  }
   promptLog.warn(
     'Prettier detected in workspace packages but no root config found. Package-level Prettier must be migrated manually.',
   );
@@ -366,7 +370,10 @@ export async function promptPrettierMigration(
   }
   if (!prettierProject.configFile) {
     // Packages have prettier but no root config → warn and skip
-    warnPackageLevelPrettier();
+    warnPackageLevelPrettier(
+      projectPath,
+      packages ?? (await detectWorkspace(projectPath)).packages,
+    );
     return false;
   }
   const confirmed = await confirmPrettierMigration(interactive);

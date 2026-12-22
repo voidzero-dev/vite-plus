@@ -18,6 +18,7 @@ import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
+import { detectWorkspace } from '../../utils/workspace.ts';
 import {
   isString,
   lookupProperty,
@@ -110,11 +111,13 @@ export function detectEslintProject(projectPath: string, packages?: Array<Worksp
   const pkg = readJsonFile(packageJsonPath) as {
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
+    eslintConfig?: unknown;
   };
   let hasDependency = !!(pkg.devDependencies?.eslint || pkg.dependencies?.eslint);
   const configs = detectConfigs(projectPath);
   const configFile = configs.eslintConfig;
-  const legacyConfigFile = configs.eslintLegacyConfig;
+  const legacyConfigFile =
+    configs.eslintLegacyConfig ?? (pkg.eslintConfig ? 'package.json' : undefined);
 
   // If root doesn't have eslint dependency, check workspace packages
   if (!hasDependency && packages) {
@@ -1034,7 +1037,14 @@ export function sanitizeMigratedOxlintConfig(
   }
 }
 
-export function warnPackageLevelEslint() {
+export function warnPackageLevelEslint(rootDir: string, packages?: Array<WorkspacePackage>) {
+  const hasPackageConfig = packages?.some((pkg) => {
+    const { configFile, legacyConfigFile } = detectEslintProject(path.join(rootDir, pkg.path));
+    return configFile || legacyConfigFile;
+  });
+  if (!hasPackageConfig) {
+    return;
+  }
   promptLog.warn(
     'ESLint detected in workspace packages but no root config found. Package-level ESLint must be migrated manually.',
   );
@@ -1136,7 +1146,7 @@ export async function promptEslintMigration(
   }
   if (!eslintProject.configFile) {
     // Packages have eslint but no root config → warn and skip
-    warnPackageLevelEslint();
+    warnPackageLevelEslint(projectPath, packages ?? (await detectWorkspace(projectPath)).packages);
     return false;
   }
   const confirmed = await confirmEslintMigration(interactive);
