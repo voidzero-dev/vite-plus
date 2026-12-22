@@ -180,26 +180,34 @@ cli
       // In workspace mode, each package reads the `pack` block of its own vite
       // config, where tsdown reads the package's tsdown config. A glob that
       // selects the root package, as in `['.', 'packages/*']`, finds the root
-      // config again. Its block is already the base of the merge, and a second
-      // merge would add every root plugin twice.
-      async function loadPackageConfigs(packageDir: string): Promise<Array<UserConfig>> {
+      // config again. Its block is already the base of the merge. Like tsdown,
+      // only call a config function again, because it can return other settings
+      // for `rootConfig`.
+      async function loadPackageConfigs(
+        packageDir: string,
+        rootConfig?: UserConfig,
+      ): Promise<Array<UserConfig>> {
         const packageConfigFile = flags.config === false ? undefined : findViteConfig(packageDir);
-        if (
-          packageConfigFile === undefined ||
-          (loaded !== undefined && path.resolve(packageConfigFile) === path.resolve(loaded.path))
-        ) {
+        if (packageConfigFile === undefined) {
           return [];
         }
-        const packageConfig = await loadUserConfig({
-          cwd: packageDir,
-          configFile: packageConfigFile,
-          fields: ['pack'],
-        });
+        const isRootFile =
+          loaded !== undefined && path.resolve(packageConfigFile) === path.resolve(loaded.path);
+        if (isRootFile && typeof loaded.config.pack !== 'function') {
+          return [];
+        }
+        const packageConfig = isRootFile
+          ? loaded
+          : await loadUserConfig({
+              cwd: packageDir,
+              configFile: packageConfigFile,
+              fields: ['pack'],
+            });
         packageConfig?.dependencies.forEach((dependency) => configDeps.add(dependency));
         const packageBlock = await resolvePackFunction(
           packageConfig?.config.pack,
           { ...flags, cwd: packageDir },
-          context,
+          { ...context, rootConfig },
         );
         if (packageBlock === undefined) {
           return [];
