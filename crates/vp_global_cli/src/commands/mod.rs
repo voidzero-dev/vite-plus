@@ -19,7 +19,7 @@
 use std::{collections::HashMap, io::BufReader};
 
 use vp_pm_cli::{PackageManager, PackageManagerType};
-use vp_shared::{PrependOptions, output, prepend_tools_to_path_env};
+use vp_shared::{PrependOptions, ToolPathEnv, output, prepend_tools_to_path_env};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{error::Error, js_executor::JsExecutor, shim::dispatch};
@@ -161,12 +161,14 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
         _ => None,
     };
 
-    let (node_bin_prefix, system_runtime) = if config.node_shim_mode
-        == env::config::ShimMode::SystemFirst
+    let mut path_env = ToolPathEnv::from_env();
+    if config.node_shim_mode == env::config::ShimMode::SystemFirst
         && let Some(system_node) = dispatch::find_system_tool("node")
         && let Some(bin_dir) = system_node.parent()
     {
-        (bin_dir.to_absolute_path_buf(), true)
+        // A system directory keeps its position because it can also contain
+        // unrelated tools.
+        path_env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
     } else {
         let mut executor = JsExecutor::new(None);
         let runtime = if uses_project_runtime(project_path) {
@@ -174,17 +176,15 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
         } else {
             executor.ensure_cli_runtime().await?
         };
-        (runtime.get_bin_prefix(), false)
-    };
-
-    // A later PATH entry for the selected runtime does not make it win the
-    // `node` lookup, so move it to the front. A system directory keeps its
-    // position because it can also contain unrelated tools.
-    prepend_tools_to_path_env(
-        &node_bin_prefix,
-        &["node"],
-        PrependOptions { dedupe_anywhere: system_runtime },
-    )?;
+        if dispatch::find_system_first_npm(&config, path_env.path(), project_path).is_some() {
+            dispatch::keep_selected_node_first(&mut path_env, runtime, project_path)?;
+        } else {
+            // A later PATH entry for the selected runtime does not make it win
+            // the `node` lookup, so move it to the front.
+            path_env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions::default())?;
+        }
+    }
+    path_env.apply_to_process();
     let spec = spec?;
     if let Some(manager) = &system_first
         && let Some(system_path) = manager.executable_on_process_path()

@@ -817,10 +817,7 @@ async fn prepare_js_child_path(
     }
     // Look npm up before the bin directory of Node.js, and its bundled npm, is added.
     let has_system_npm =
-        config::load_config().await?.package_manager_shim_mode_for(PackageManagerType::Npm)
-            == ShimMode::SystemFirst
-            && find_system_tool_on_path_in("npm", env.path(), cwd)
-                .is_some_and(|path| is_outside_vite_plus(&path));
+        find_system_first_npm(&config::load_config().await?, env.path(), cwd).is_some();
     if has_system_npm && let Some(version) = managed_version {
         let runtime =
             vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version);
@@ -851,6 +848,23 @@ async fn prepare_js_child_path(
         env.prepend(node_bin_dir, &tools, node_options)?;
     }
     Ok(env)
+}
+
+/// Find the npm on `path` that keeps its position there: npm is system-first,
+/// and the first npm on `path` is from outside Vite+.
+///
+/// It wins over the npm bundled with a managed Node.js and over the npm that
+/// the project pins, whichever package manager the project selects. Call this
+/// before the bin directory of a managed Node.js is added to `path`.
+pub(crate) fn find_system_first_npm(
+    config: &config::Config,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
+    if config.package_manager_shim_mode_for(PackageManagerType::Npm) != ShimMode::SystemFirst {
+        return None;
+    }
+    find_system_tool_on_path_in("npm", path, cwd).filter(|path| is_outside_vite_plus(path))
 }
 
 /// Keep the `node` of `runtime` first on the child PATH.
