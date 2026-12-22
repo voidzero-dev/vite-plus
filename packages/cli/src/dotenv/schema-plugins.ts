@@ -7,8 +7,8 @@ import { mergeConfig } from 'vite';
 
 import { scanHooks } from './build-scan.ts';
 import type { RemovedKeys } from './client-env.ts';
-import { checkHtml, filterClientEnv, warnAboutRemovedKeys } from './client-env.ts';
-import { removeCopiedVariables } from './copied-env.ts';
+import { checkHtml, filterClientEnv, replaceHtmlKeys, warnAboutRemovedKeys } from './client-env.ts';
+import { removeCopiedVariables, warnAboutCopies, withoutCopies } from './copied-env.ts';
 import {
   CLIENT_INIT_TAG,
   explainLeakErrors,
@@ -19,7 +19,7 @@ import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
-import { keepLoadedEnv, loadSchema } from './load-schema.ts';
+import { keepLoadedEnv, keepOtherVariables, loadSchema } from './load-schema.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -52,11 +52,23 @@ export interface DotenvPlugins {
   scan: Plugin;
 }
 
+let lastCall: Promise<unknown> = Promise.resolve();
+
 /**
  * Load the schema in `directory` for `config`, and give `plugins` their hooks.
  * Returns the config that they add.
+ *
+ * Builds can run in parallel, and each one must have its own env until this
+ * function returns. For example, the integration ends the process when it finds
+ * an invalid env in its `config` hook. So one call follows the other.
  */
-export async function applySchema(
+export async function applySchema(...args: Parameters<typeof applyNow>): Promise<UserConfig> {
+  const call = lastCall.then(() => applyNow(...args));
+  lastCall = call.catch(() => {});
+  return await call;
+}
+
+async function applyNow(
   context: ConfigPluginContext,
   plugins: DotenvPlugins,
   directory: string,
@@ -65,7 +77,7 @@ export async function applySchema(
 ): Promise<UserConfig> {
   const root = configRoot(context, config, env);
   // Before the modules of varlock copy `process.env`.
-  removeCopiedVariables(directory, env.mode);
+  const copies = removeCopiedVariables(directory, env.mode);
   const varlock = await importVarlock(root, directory);
   const { integration } = varlock;
   const isVitest = isVitestConfig(config);
@@ -87,6 +99,7 @@ export async function applySchema(
     isProvisional: isProject,
     isBuild,
     outputHasSecrets,
+    testEnv: isVitest ? withoutCopies(config.test?.env ?? {}, schemaRoot, env.mode) : undefined,
   };
   loadSchema(varlock, schemaRoot, loadOptions);
   options.rootDir = schemaRoot;
@@ -119,8 +132,11 @@ export async function applySchema(
   const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
 
   let removed: ReadonlyArray<RemovedKeys> = [];
+  let ownConfig: ResolvedConfig | undefined;
   const applyEnv = (resolved: ResolvedConfig, state: VarlockLoadState) => {
+    ownConfig = resolved;
     const command = vpCommand(resolved, env);
+    warnAboutCopies(resolved, copies, state.varlockLoadedEnv);
     if (command !== 'preview') {
       removed = filterClientEnv(resolved, state, {
         // varlock removed the values of an earlier load from `process.env`.
@@ -151,6 +167,7 @@ export async function applySchema(
       // Before a plugin that copies `config.env`.
       order: 'pre',
       handler(resolved) {
+        ensureOwnEnv?.();
         checkFinalRoot(resolved);
         applyEnv(resolved, ownState);
         if (vpCommand(resolved, env) === 'dev') {
@@ -160,16 +177,19 @@ export async function applySchema(
       },
     };
     if (ensureOwnEnv !== undefined) {
+      const ensure = ensureOwnEnv;
+      // The last hook before Vite reads `process.env` for the client env.
+      plugins.main.configEnvironment = { order: 'post', handler: () => ensure() };
       // After a plugin that starts a server here, for those that read
       // `process.env` later.
-      plugins.main.buildStart = { order: 'post', sequential: true, handler: ensureOwnEnv };
+      plugins.main.buildStart = { order: 'post', sequential: true, handler: ensure };
     } else if (!env.isPreview) {
       plugins.main.configureServer = (server) =>
         refreshBeforeRestart(server, () => {
           allowOtherSchema();
           // A load of a directory without a schema would give an empty env.
           if (hasDotenvSchema(schemaRoot)) {
-            integration.ensureVarlockEnvFresh(schemaRoot);
+            keepOtherVariables(() => void integration.ensureVarlockEnvFresh(schemaRoot));
           }
         });
     }
@@ -180,7 +200,10 @@ export async function applySchema(
         order: 'pre',
         handler(html, page) {
           checkHtml(html, page.path, removed);
-          return page.server === undefined ? undefined : [CLIENT_INIT_TAG];
+          if (page.server !== undefined) {
+            return [CLIENT_INIT_TAG];
+          }
+          return ownConfig && replaceHtmlKeys(html, ownConfig);
         },
       };
     }

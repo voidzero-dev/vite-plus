@@ -125,6 +125,8 @@ export default defineConfig([
       version: './src/version.ts',
       'config/bin': './src/config/bin.ts',
       'dotenv/bin': './src/dotenv/bin.ts',
+      // Vitest imports it by its path, as a global setup file.
+      'dotenv/test-env-setup': './src/dotenv/test-env-setup.ts',
       'hooks/bin': './src/hooks/bin.ts',
       'staged/bin': './src/staged/bin.ts',
       // `vpx <script>` loader: `--import` entry and its off-thread ESM hooks

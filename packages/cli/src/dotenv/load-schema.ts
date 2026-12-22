@@ -1,9 +1,17 @@
 import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
-import { environmentFiles, loadedEnvironment, loadedText, loadFailed } from './integration.ts';
+import type { VarlockIntegration } from './integration.ts';
+import {
+  environmentFiles,
+  loadedEnvironment,
+  loadedText,
+  loadFailed,
+  VARLOCK_VARIABLE,
+} from './integration.ts';
+import type { LoadRequest } from './load-request.ts';
 import { appliedGraph, currentLoadRequest, requestLoad } from './load-request.ts';
-import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
+import { loadedSchemaRoot, recordAutoLoad, recordLoadedSchema } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
@@ -24,21 +32,67 @@ export interface LoadOptions {
   isBuild?: boolean;
   /** Whether the output of the command has the resolved secrets. */
   outputHasSecrets?: boolean;
+  /** The variables of `test.env`, when the tests of a run get this env. */
+  testEnv?: Readonly<NodeJS.ProcessEnv>;
 }
 
 /**
  * The variables of the schema that vite.config.ts or a plugin set since varlock
- * wrote its values into `process.env`. `given` has what the last load got.
+ * wrote its values into `process.env`. `previous` has what the last load got.
  */
-function variablesSetSince(given: NodeJS.ProcessEnv): Record<string, string> {
+function variablesSetSince(
+  { integration, userEnv }: VarlockModules,
+  previous: LoadRequest | undefined,
+): Record<string, string> {
+  const requested = previous?.variables ?? {};
+  const given = { ...userEnv(), ...requested };
+  const applied = appliedGraph()?.config ?? {};
+  // A load that fails writes nothing into `process.env`, and it can be the first one.
+  const failed = loadFailed(integration) ? integration.varlockLoadedEnv?.config : undefined;
   const variables: Record<string, string> = {};
-  for (const [name, item] of Object.entries(appliedGraph()?.config ?? {})) {
+  for (const name of Object.keys({ ...failed, ...applied })) {
     const value = process.env[name];
-    if (value !== undefined && value !== given[name] && value !== (loadedText(item) ?? '')) {
+    if (value === undefined || value === given[name]) {
+      continue;
+    }
+    const isApplied = name in applied && value === (loadedText(applied[name]) ?? '');
+    // The next load must not get the value of the failed one again.
+    if (!isApplied || (failed !== undefined && name in requested)) {
       variables[name] = value;
     }
   }
   return variables;
+}
+
+/**
+ * Run `load`, and keep the variables outside the schema. Before varlock writes
+ * its values, it sets each variable back to the value that it had before the
+ * first load. The config or a script can have changed it since, such as the
+ * `NODE_ENV` of the next build.
+ */
+export function keepOtherVariables(load: () => void): void {
+  const before = { ...process.env };
+  const itemsBefore = appliedGraph()?.config;
+  try {
+    load();
+  } finally {
+    const items = { ...itemsBefore, ...appliedGraph()?.config };
+    for (const name of Object.keys({ ...before, ...process.env })) {
+      const value = before[name];
+      if (
+        process.env[name] === value ||
+        Object.hasOwn(items, name) ||
+        VARLOCK_VARIABLE.test(name)
+      ) {
+        continue;
+      }
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  }
 }
 
 /** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
@@ -55,6 +109,7 @@ function loadFirst(
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
   }
+  recordAutoLoad();
   const files =
     loadedEnvironment(adopted) === undefined
       ? environmentFiles(adopted.basePath ?? schemaRoot, mode)
@@ -66,8 +121,13 @@ function loadFirst(
       `vite.config.ts loads the env with \`varlock/auto-load\`, which does not know the Vite mode "${mode}", so the config did not see the values of ${names}. \`ENV\` and \`import.meta.env\` have them. To load the same files in both places, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`,
     );
   }
-  const others = { ...currentLoadRequest()?.variables, ...variablesHiddenFrom(adopted, userEnv()) };
-  if (files.length > 0 || Object.keys(others).length > 0) {
+  const { variables, testEnv } = currentLoadRequest() ?? {};
+  const others = { ...variables, ...variablesHiddenFrom(adopted, userEnv()) };
+  if (
+    files.length > 0 ||
+    Object.keys(others).length > 0 ||
+    Object.keys(testEnv ?? {}).some((name) => Object.hasOwn(adopted.config, name))
+  ) {
     integration.refreshVarlockEnv(schemaRoot);
   } else {
     integration.ensureVarlockEnvFresh(schemaRoot);
@@ -88,15 +148,29 @@ function acceptsMissingBootValues({ isBuild, outputHasSecrets }: LoadOptions): b
   );
 }
 
+/** Whether the last load took the same values for the schema from `test.env`. */
+function hasSameTestEnv(integration: VarlockIntegration, testEnv: NodeJS.ProcessEnv): boolean {
+  const last = currentLoadRequest()?.testEnv ?? {};
+  const items = { ...integration.varlockLoadedEnv?.config, ...appliedGraph()?.config };
+  return Object.keys({ ...last, ...testEnv }).every(
+    (name) => last[name] === testEnv[name] || !Object.hasOwn(items, name),
+  );
+}
+
 /** Whether the last load was the one for a config with `options`. */
-function isLastLoad(schemaRoot: string, options: LoadOptions): boolean {
+function isLastLoad(
+  integration: VarlockIntegration,
+  schemaRoot: string,
+  options: LoadOptions,
+): boolean {
   const last = currentLoadRequest();
   return (
     loadedSchemaRoot() === schemaRoot &&
     last !== undefined &&
     (options.isProvisional === true ||
       (last.environment === options.mode &&
-        last.allowsMissingBootValues === acceptsMissingBootValues(options)))
+        last.allowsMissingBootValues === acceptsMissingBootValues(options) &&
+        hasSameTestEnv(integration, options.testEnv ?? {})))
   );
 }
 
@@ -114,18 +188,20 @@ function isLastLoad(schemaRoot: string, options: LoadOptions): boolean {
  */
 function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOptions): void {
   const { integration } = varlock;
-  const { mode, isProvisional = false } = options;
+  const { mode, isProvisional = false, testEnv } = options;
   const previous = currentLoadRequest();
   // The test projects share one env, so only the final load looks for changes.
-  const added = isProvisional
-    ? {}
-    : variablesSetSince({ ...varlock.userEnv(), ...previous?.variables });
+  const added = isProvisional ? {} : variablesSetSince(varlock, previous);
   if (
     previous !== undefined &&
-    isLastLoad(schemaRoot, options) &&
+    isLastLoad(integration, schemaRoot, options) &&
     Object.keys(added).length === 0
   ) {
-    requestLoad({ ...previous, isProvisional });
+    requestLoad({
+      ...previous,
+      isProvisional,
+      testEnv: isProvisional ? previous.testEnv : testEnv,
+    });
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
   }
@@ -140,12 +216,15 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
     allowsMissingBootValues: acceptsMissingBootValues(options),
     isProvisional,
     variables: { ...previous?.variables, ...added },
+    testEnv,
   });
-  if (previous === undefined) {
-    loadFirst(varlock, schemaRoot, mode);
-  } else {
-    integration.refreshVarlockEnv(schemaRoot);
-  }
+  keepOtherVariables(() => {
+    if (previous === undefined) {
+      loadFirst(varlock, schemaRoot, mode);
+    } else {
+      integration.refreshVarlockEnv(schemaRoot);
+    }
+  });
 }
 
 /** Load the schema in `schemaRoot` into this process. */
@@ -164,10 +243,11 @@ export function loadSchema(
 }
 
 /**
- * Keep the env that `loadSchema` loaded for a build. The result gives it back
- * to the process when another config replaced it: the one of a dev server that
- * a plugin starts, or of a build with another mode that runs at the same time.
- * It has the values of the first load, as the config of the build does.
+ * Keep the env that `loadSchema` loaded for a build or for the tests of a run.
+ * The result gives it back to the process when another config replaced it: the
+ * one of a dev server that a plugin or a global setup starts, or of a build with
+ * another mode that runs at the same time. It has the values of the first load,
+ * as the config does.
  */
 export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): () => void {
   const { integration } = varlock;
@@ -177,7 +257,7 @@ export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): () =
     const isLoaded = integration.varlockLoadedEnv === graph && !loadFailed(integration);
     if (!isLoaded && request !== undefined && graph !== undefined) {
       requestLoad({ ...request, knownGraph: graph });
-      integration.refreshVarlockEnv(schemaRoot);
+      keepOtherVariables(() => integration.refreshVarlockEnv(schemaRoot));
       recordLoadedSchema(schemaRoot, varlock);
       graph = integration.varlockLoadedEnv;
     }

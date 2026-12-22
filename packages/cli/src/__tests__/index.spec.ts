@@ -2,8 +2,9 @@ import type { PluginOption } from 'vite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { withConfigMetadataResolution } from '../define-config.ts';
+import { loadEnv as loadDotenv } from '../dotenv/own-env.ts';
 import { dotenvEntry } from '../dotenv/vite-plugin.ts';
-import { defineConfig, lazyPlugins } from '../index.ts';
+import { defineConfig, lazyPlugins, loadEnv } from '../index.ts';
 
 let originalMetadataEnv: string | undefined;
 
@@ -18,6 +19,10 @@ afterEach(() => {
   } else {
     process.env.VP_RESOLVING_CONFIG_METADATA = originalMetadataEnv;
   }
+});
+
+test('exports the loadEnv that knows the values of varlock, not the one of Vite', () => {
+  expect(loadEnv).toBe(loadDotenv);
 });
 
 // lazyPlugins tests — plugins load by default, and are skipped only while a

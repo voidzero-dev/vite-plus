@@ -6,7 +6,7 @@ import { parseEnv } from 'node:util';
 import { loadEnv } from 'vite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { removeCopiedVariables } from '../copied-env.ts';
+import { removeCopiedVariables, withoutCopies } from '../copied-env.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
 import { recordAppliedGraph } from '../load-request.ts';
 import { startEnvironment } from '../process-schema.ts';
@@ -22,7 +22,7 @@ const NAMES = ['VP_HOST', 'VP_TITLE', 'VP_KEY', 'VP_URL'];
 let root: string;
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-copied-'));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-copied-')));
   recordAppliedGraph({ config: {} });
   resetProcessState();
 });
@@ -93,14 +93,63 @@ it('keeps the values of the shell, but not a text that only varlock resolves', (
   });
 });
 
-it('keeps the values that varlock set', () => {
+it('gives a copy the value that varlock set before it', () => {
   write(FILES);
   const graph: LoadedEnvGraph = {
     config: { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Other' }, VP_KEY: {} },
   };
   recordAppliedGraph(graph);
   set(loadEnv('production', root, ''));
-  expect(variablesLeft()).toEqual({ VP_HOST: 'api.test' });
+  // The next config can use the same env. Then varlock writes nothing.
+  expect(variablesLeft()).toEqual({ VP_HOST: 'api.test', VP_TITLE: 'Other' });
+});
+
+it('keeps the `NODE_ENV` that Vite sets', () => {
+  write({ '.env.production': 'NODE_ENV=production\n' });
+  vi.stubEnv('NODE_ENV', undefined);
+  startEnvironment();
+  // `build()` in a script does this before the config runs.
+  vi.stubEnv('NODE_ENV', 'production');
+  removeCopiedVariables(root, 'production');
+  expect(process.env.NODE_ENV).toBe('production');
+});
+
+it('names the copies of a file that another file overrides', () => {
+  write({
+    ...FILES,
+    '.env.production': 'VP_URL=https://$VP_HOST/v1\nVP_HOST=live.test\nVP_KEY=key\n',
+  });
+  const copies = (variables: NodeJS.Dict<string>) => {
+    set(variables);
+    return removeCopiedVariables(root, 'production');
+  };
+  // The same result as from the files, so nothing to say.
+  expect(copies(loadEnv('production', root, ''))).toEqual([]);
+  expect(copies(parseEnv('VP_URL=https://$VP_HOST/v1\n'))).toEqual([]);
+  expect(copies({ VP_TITLE: '1.2.3' })).toEqual([]);
+  expect(copies({ ...parseEnv(FILES['.env']), VP_KEY: 'exec("get-key")' })).toEqual([
+    { name: 'VP_HOST', file: path.join(root, '.env'), decides: path.join(root, '.env.production') },
+    { name: 'VP_TITLE', file: path.join(root, '.env'), decides: path.join(root, '.env.local') },
+    {
+      name: 'VP_KEY',
+      file: path.join(root, '.env.local'),
+      decides: path.join(root, '.env.production'),
+    },
+  ]);
+});
+
+it('takes the copies out of `test.env`, but no value that changes what the tests get', () => {
+  write(FILES);
+  const own = (testEnv: NodeJS.ProcessEnv) => withoutCopies(testEnv, root, 'production');
+  const env = loadEnv('production', root, '');
+  const loaded = Object.fromEntries(NAMES.map((name) => [name, env[name]]));
+  expect(own({ ...loaded, TZ: 'UTC' })).toEqual({ TZ: 'UTC' });
+  const parsed = { ...parseEnv(FILES['.env.local']), ...parseEnv(FILES['.env.production']) };
+  expect(own(parsed)).toEqual({});
+  // `.env.local` has another title.
+  expect(own(parseEnv(FILES['.env']))).toEqual({ VP_TITLE: 'Acme' });
+  write({ '.env.production': 'VP_KEY=key\n' });
+  expect(own({ VP_KEY: 'exec("get-key")' })).toEqual({});
 });
 
 interface Layout {

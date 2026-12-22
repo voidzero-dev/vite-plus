@@ -1,8 +1,10 @@
 // A varlock integration for specs. It loads no env: each load gives `graph`.
 
 import type { Plugin } from 'vite';
+import { vi } from 'vitest';
 
 import type { LoadedEnvGraph, VarlockIntegration, VarlockPluginOptions } from '../integration.ts';
+import { loadedText, loadFailed } from '../integration.ts';
 import { currentLoadRequest, recordAppliedGraph } from '../load-request.ts';
 
 const INIT_MODULES = new Map([
@@ -20,16 +22,27 @@ export interface FakeLoad {
   isProvisional?: true;
   /** The variables that a config set after an earlier load, if any. */
   variables?: Readonly<Record<string, string>>;
+  /** The variables of `test.env`, if any. */
+  testEnv?: Readonly<NodeJS.ProcessEnv>;
 }
 
 export interface FakeVarlock {
   integration: VarlockIntegration;
   /** What the next load finds. */
   graph: LoadedEnvGraph;
+  /** What a load for one of these environments finds, in place of `graph`. */
+  graphs: Record<string, LoadedEnvGraph>;
+  /**
+   * Whether a load writes its values into `process.env`. As varlock does, it
+   * first sets each variable back to its value before the first load.
+   */
+  injectsEnv: boolean;
   error: string | undefined;
   loads: Array<FakeLoad>;
   /** The environment of each load that got a graph of an earlier one. */
   restored: Array<string>;
+  /** The number of loads before each call of the `config` hook. */
+  configured: Array<number>;
   /** The options object of each `varlockVitePlugin()` call. */
   options: Array<VarlockPluginOptions | undefined>;
   /** Whether the integration keeps its HTML hook, which it removes for SvelteKit. */
@@ -40,6 +53,24 @@ export interface FakeVarlock {
 
 export function createFakeVarlock(): FakeVarlock {
   let loadedRoot: string | undefined;
+  let firstEnv: NodeJS.ProcessEnv | undefined;
+  let injected: Array<string> = [];
+  const inject = (graph: LoadedEnvGraph) => {
+    if (!fake.injectsEnv) {
+      return;
+    }
+    firstEnv ??= { ...process.env };
+    for (const key of injected) {
+      vi.stubEnv(key, undefined);
+    }
+    for (const [key, value] of Object.entries(firstEnv)) {
+      vi.stubEnv(key, value);
+    }
+    for (const [key, item] of Object.entries(graph.config)) {
+      vi.stubEnv(key, loadedText(item));
+    }
+    injected = Object.keys(graph.config);
+  };
   const load = (root?: string) => {
     loadedRoot = root;
     fake.hasChangedFile = false;
@@ -48,6 +79,8 @@ export function createFakeVarlock(): FakeVarlock {
       fake.restored.push(request.environment);
       fake.integration.varlockLoadedEnv = { ...request.knownGraph };
       fake.integration.varlockLastError = undefined;
+      recordAppliedGraph(request.knownGraph);
+      inject(request.knownGraph);
       return;
     }
     fake.loads.push({
@@ -56,11 +89,14 @@ export function createFakeVarlock(): FakeVarlock {
       ...(request?.allowsMissingBootValues && { allowsMissingBootValues: true }),
       ...(request?.isProvisional && { isProvisional: true }),
       ...(Object.keys(request?.variables ?? {}).length > 0 && { variables: request?.variables }),
+      ...(Object.keys(request?.testEnv ?? {}).length > 0 && { testEnv: request?.testEnv }),
     });
-    fake.integration.varlockLoadedEnv = { ...fake.graph };
+    const graph = fake.graphs[request?.environment ?? ''] ?? fake.graph;
+    fake.integration.varlockLoadedEnv = { ...graph };
     fake.integration.varlockLastError = fake.error;
     if (fake.error === undefined) {
-      recordAppliedGraph(fake.graph);
+      recordAppliedGraph(graph);
+      inject(graph);
     }
   };
   const varlockVitePlugin = (options?: VarlockPluginOptions) => {
@@ -69,6 +105,7 @@ export function createFakeVarlock(): FakeVarlock {
       name: 'inject-varlock-config',
       enforce: 'post',
       config() {
+        fake.configured.push(fake.loads.length);
         if (!fake.keepsHtmlHook) {
           delete main.transformIndexHtml;
         }
@@ -93,7 +130,7 @@ export function createFakeVarlock(): FakeVarlock {
       varlockVitePlugin,
       refreshVarlockEnv: load,
       ensureVarlockEnvFresh(root) {
-        const isStale = root !== loadedRoot || fake.hasChangedFile;
+        const isStale = root !== loadedRoot || fake.hasChangedFile || loadFailed(fake.integration);
         if (isStale) {
           load(root);
         }
@@ -101,9 +138,12 @@ export function createFakeVarlock(): FakeVarlock {
       },
     },
     graph: { config: {} },
+    graphs: {},
+    injectsEnv: false,
     error: undefined,
     loads: [],
     restored: [],
+    configured: [],
     options: [],
     keepsHtmlHook: true,
     hasChangedFile: false,
@@ -114,4 +154,5 @@ export function createFakeVarlock(): FakeVarlock {
 /** Forget the schema of the process. It is on `globalThis`, for several copies of vite-plus. */
 export function resetProcessState(): void {
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-process-state'));
+  Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-ensure-test-env'));
 }

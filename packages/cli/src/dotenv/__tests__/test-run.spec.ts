@@ -3,20 +3,29 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { Plugin } from 'vite';
-import { normalizePath } from 'vite';
+import { loadEnv, normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TestProjectInlineConfiguration } from 'vitest/config';
+import type { TestProjectInlineConfiguration, ViteUserConfig } from 'vitest/config';
 import type { Vitest, VitestPluginContext } from 'vitest/node';
 import { createVitest } from 'vitest/node';
 
 import { displayRelative } from '../../utils/path.ts';
 import type { VarlockPluginOptions } from '../integration.ts';
+import { BUILD_PHASE } from '../integration.ts';
+import type { VarlockModules } from '../varlock-modules.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 
 type CacheKey = Parameters<VitestPluginContext['defineCacheKeyGenerator']>[0];
 
+const warnings = vi.hoisted(() => [] as Array<string>);
+
+vi.mock(import('../warn-once.ts'), () => ({
+  warnOnce: (_, message) => void warnings.push(message),
+}));
+
 const importModules = async () => ({
+  ...(await import('../load-schema.ts')),
   ...(await import('../own-env.ts')),
   ...(await import('../process-schema.ts')),
   ...(await import('../test-run.ts')),
@@ -30,6 +39,8 @@ let options: VarlockPluginOptions;
 /** The roots of the configs that got the env. */
 let applied: Array<string>;
 let cacheKeys: Array<CacheKey>;
+/** The variables of the shell. */
+let userEnv: NodeJS.ProcessEnv;
 /** The modules that the integration transformed as server code. */
 let serverCode: Array<string>;
 
@@ -44,9 +55,12 @@ beforeEach(async () => {
   applied = [];
   cacheKeys = [];
   serverCode = [];
+  userEnv = {};
+  warnings.length = 0;
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   resetProcessState();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -59,13 +73,20 @@ function write(file: string, text = ''): void {
   fs.writeFileSync(target, text);
 }
 
+function varlockModules(): VarlockModules {
+  return { integration: varlock.integration, userEnv: () => userEnv, directory: '/app' };
+}
+
 /**
  * Start Vitest for `projects`, each with the hooks of a config that has a
- * schema. No test runs.
+ * schema. No test runs. `rootTest` has options of the root config.
  */
-async function startVitest(projects: Array<TestProjectInlineConfiguration>): Promise<Vitest> {
+async function startVitest(
+  projects: Array<TestProjectInlineConfiguration>,
+  rootTest: Pick<NonNullable<ViteUserConfig['test']>, 'env' | 'globalSetup'> = {},
+): Promise<Vitest> {
   const { main, adaptTransform } = modules.testHooks(
-    { integration: varlock.integration, userEnv: () => ({}), directory: '/app' },
+    varlockModules(),
     options,
     (config) => void applied.push(path.relative(root, config.root)),
   );
@@ -94,6 +115,7 @@ async function startVitest(projects: Array<TestProjectInlineConfiguration>): Pro
     root,
     config: false,
     watch: false,
+    ...rootTest,
     projects: projects.map((project, index) => ({
       ...project,
       plugins,
@@ -196,6 +218,110 @@ describe('the schema of a test run', () => {
     write('other/.env.schema');
     await run([{ root: 'other', dotenv: { schema: false } }, { root: 'app' }]);
     expect(loadedRoots()).toEqual(['app']);
+  });
+});
+
+/** A test project with variables, in a directory of the same name. */
+const projectWith = (name: string, env: NodeJS.ProcessEnv) => ({ root: name, test: { name, env } });
+
+describe('the variables of `test.env`', () => {
+  beforeEach(() => {
+    write('app/.env.schema');
+    varlock.graph = { config: { STAGE: { value: 'x' }, FLAG: {}, SHARED: {} } };
+  });
+
+  it('count as variables of the shell, those of the root config for each project', async () => {
+    const app = projectWith('app', { STAGE: 'app' });
+    const vitest = await startVitest([app], { env: { STAGE: 'root', SHARED: 'root', TZ: 'UTC' } });
+    await vitest.close();
+    const testEnv = { STAGE: 'app', SHARED: 'root', TZ: 'UTC' };
+    expect(varlock.loads).toEqual([{ root: path.join(root, 'app'), environment: 'test', testEnv }]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('come from the first project when the projects do not agree, with a warning', async () => {
+    const lib = projectWith('lib', { STAGE: 'lib', FLAG: 'lib' });
+    const first = projectWith('app', { STAGE: 'first', SHARED: 'on', TZ: 'UTC' });
+    const second = { ...first, test: { name: 'second', env: { ...lib.test.env, SHARED: 'on' } } };
+    const vitest = await startVitest([lib, first, second]);
+    await vitest.close();
+    const testEnv = { STAGE: 'first', FLAG: 'lib', SHARED: 'on', TZ: 'UTC' };
+    // The project without a schema gets its own ones from Vitest.
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([testEnv]);
+    expect(warnings).toEqual([
+      'Not all test projects have the same STAGE, FLAG in `test.env`. A test run has one env, so each test gets the value of the first project that sets it. To test a project with its own values, run it alone: `vp test --project <name>`.',
+    ]);
+  });
+});
+
+describe('the result of `loadEnv` in `test.env`', () => {
+  it('leaves the env files to varlock', async () => {
+    write('app/.env.schema');
+    write('app/.env.test', 'STAGE=exec("get-stage")\nFLAG=on\n');
+    vi.stubEnv('SHARED', 'shell');
+    userEnv = { SHARED: 'shell' };
+    varlock.graph = { config: { STAGE: { value: 'x' }, FLAG: {}, SHARED: {} } };
+    const { FLAG, SHARED, STAGE } = loadEnv('test', path.join(root, 'app'), '');
+    const vitest = await startVitest([
+      projectWith('app', { FLAG, SHARED, STAGE }),
+      { root: 'app', test: { name: 'without' } },
+    ]);
+    await vitest.close();
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([{ SHARED: 'shell' }]);
+    expect(warnings).toEqual([]);
+  });
+});
+
+/** What `build()` in a global setup does. */
+function buildInSetup(): void {
+  const options = { mode: 'production', isBuild: true };
+  modules.loadSchema(varlockModules(), path.join(root, 'app'), options);
+  vi.stubEnv(BUILD_PHASE, 'build');
+}
+const stageAndPhase = () => ({ stage: process.env.STAGE, phase: process.env[BUILD_PHASE] });
+
+describe('the env of a test run', () => {
+  beforeEach(() => {
+    write('app/.env.schema');
+    write('app/a.test.ts');
+    write('setup.ts');
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      test: { config: { STAGE: { value: 'test' } } },
+      production: { config: { STAGE: { value: 'production' } } },
+    };
+    vi.stubEnv('STAGE', undefined);
+    vi.stubEnv(BUILD_PHASE, undefined);
+  });
+
+  it.each([
+    ['a project', [path.join('..', 'setup.ts')], []],
+    ['the root config', [], ['setup.ts']],
+  ])('comes back after the global setup of %s', async (_, ofProject, ofRoot) => {
+    const app = { root: 'app', test: { globalSetup: ofProject } };
+    const vitest = await startVitest([app, { root: 'app' }], { globalSetup: ofRoot });
+    const setups = [...vitest.projects, vitest.getRootProject()].map(({ config }) =>
+      [config.globalSetup].flat().map((file) => path.basename(file)),
+    );
+    const added = ['setup.ts', 'test-env-setup.js'];
+    expect(setups).toEqual(ofRoot.length > 0 ? [[], [], added] : [added, [], []]);
+    buildInSetup();
+    expect(stageAndPhase()).toEqual({ stage: 'production', phase: 'build' });
+    // Vitest loads the added file with its own module runner, then starts the workers.
+    vi.resetModules();
+    const addedFile = await import('../test-env-setup.ts');
+    addedFile.default();
+    expect(stageAndPhase()).toEqual({ stage: 'test' });
+    await vitest.close();
+  });
+
+  it('comes back for the next module that a test imports', async () => {
+    const vitest = await startVitest([{ root: 'app' }]);
+    buildInSetup();
+    const { ssr } = vitest.projects[0].vite.environments;
+    await ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    await vitest.close();
+    expect(stageAndPhase()).toEqual({ stage: 'test' });
   });
 });
 

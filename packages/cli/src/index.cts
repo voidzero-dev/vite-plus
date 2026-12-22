@@ -12,7 +12,7 @@ const {
   defaultInclude,
 } = vitestConfig;
 
-const { defineConfig, defineProject, lazyPlugins, resolveConfigFromFile } = vitePlusConfig;
+const { defineConfig, defineProject, lazyPlugins, loadEnv, resolveConfigFromFile } = vitePlusConfig;
 
 module.exports = {
   ...vite,
@@ -24,5 +24,6 @@ module.exports = {
   defineProject,
   defineConfig,
   lazyPlugins,
+  loadEnv,
   resolveConfigFromFile,
 };
