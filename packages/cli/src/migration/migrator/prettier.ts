@@ -3,9 +3,14 @@ import path from 'node:path';
 import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
-import type { OxlintConfig } from 'oxlint';
+import type { ExternalPluginEntry, OxlintConfig } from 'oxlint';
 
-import { hasConfigKey, removeConfigKey, rewritePrettier } from '../../../binding/index.js';
+import {
+  hasConfigKey,
+  readLiteralConfig,
+  removeConfigKey,
+  rewritePrettier,
+} from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
@@ -13,13 +18,21 @@ import { isPlainObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
-import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
+import { findViteConfig } from '../../utils/vite-config-lookup.ts';
+import {
+  PRETTIER_CONFIG_FILES,
+  PRETTIER_PACKAGE_JSON_CONFIG,
+  detectConfigs,
+  detectOxlintConfig,
+} from '../detector.ts';
 import {
   appendRouteTreeIgnores,
   collectInstalledPackageCounts,
+  collectWorkspaceDirs,
   getWorkspaceProjectPaths,
   readInjectedDefaults,
   rewriteToolLintStagedConfigFiles,
+  sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -31,6 +44,8 @@ import {
 } from './shared.ts';
 
 const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
+const PRETTIER_RULE_DISABLE_RE =
+  /\b(?:eslint|oxlint)-disable(?:(?!--|\*\/)[^\n])*?[\s,]prettier\/prettier\b/;
 
 export function detectPrettierProject(projectPath: string, packages?: Array<WorkspacePackage>) {
   const packageJsonPath = path.join(projectPath, 'package.json');
@@ -344,6 +359,10 @@ function isPrettierUsedByEslint(projectPath: string, packages?: Array<WorkspaceP
   );
 }
 
+function isPrettierPlugin(entry: ExternalPluginEntry): boolean {
+  return (typeof entry === 'string' ? entry : entry.specifier) === PRETTIER_ESLINT_PLUGIN;
+}
+
 /**
  * `@oxlint/migrate` keeps `eslint-plugin-prettier` as an Oxlint JS plugin.
  * Without the Prettier config, its rule reports all code that differs from Prettier's defaults, and `vp lint --fix` undoes `vp fmt`.
@@ -358,47 +377,94 @@ function removePrettierLintRule(
   const oxlintConfigPath = path.join(projectPath, '.oxlintrc.json');
   const config: OxlintConfig = readJsonFile(oxlintConfigPath, true);
   const layers = [config, ...(config.overrides ?? [])];
+  const hasPlugin = () => layers.some((layer) => layer.jsPlugins?.some(isPrettierPlugin));
   // An extended config can turn the rule on again or need the plugin.
-  if (
-    config.extends?.length ||
-    !layers.some((layer) => layer.jsPlugins?.includes(PRETTIER_ESLINT_PLUGIN))
-  ) {
+  if (config.extends?.length || !hasPlugin()) {
     return false;
   }
+  let removedRule = false;
   for (const layer of layers) {
     const rule = layer.rules?.['prettier/prettier'];
     delete layer.rules?.['prettier/prettier'];
-    const ruleOptions: unknown =
-      Array.isArray(rule) && rule[0] !== 'off' && rule[0] !== 0 ? rule[1] : undefined;
+    removedRule ||= rule !== undefined;
+    if (!Array.isArray(rule) || rule[0] === 'off' || rule[0] === 0) {
+      continue;
+    }
+    const scope =
+      'files' in layer
+        ? ` for files ${JSON.stringify(layer.files)}${layer.excludeFiles ? `, excludeFiles ${JSON.stringify(layer.excludeFiles)}` : ''}`
+        : '';
+    const ruleOptions: unknown = rule[1];
     if (isPlainObject(ruleOptions) && Object.keys(ruleOptions).length > 0) {
       warnMigration(
-        `Oxfmt did not migrate the options of the prettier/prettier lint rule. Move the ones you need to the fmt config: ${JSON.stringify(ruleOptions)}`,
+        scope
+          ? `Move prettier/prettier options${scope} to fmt.overrides: ${JSON.stringify(ruleOptions)}`
+          : `Oxfmt did not migrate the options of the prettier/prettier lint rule. Move the ones you need to the fmt config: ${JSON.stringify(ruleOptions)}`,
+        report,
+      );
+    }
+    const pluginOptions: unknown = rule[2];
+    if (isPlainObject(pluginOptions) && Object.keys(pluginOptions).length > 0) {
+      warnMigration(
+        `Check whether you still need these prettier/prettier plugin options${scope}, which fmt does not have: ${JSON.stringify(pluginOptions)}`,
         report,
       );
     }
   }
-  const isPluginUnused = !hasOtherLintConfig(projectPath, packages);
-  if (isPluginUnused) {
+  const hasOtherConfig = hasOtherLintConfig(projectPath, packages);
+  if (!hasOtherConfig) {
     for (const layer of layers) {
-      const jsPlugins = layer.jsPlugins?.filter((plugin) => plugin !== PRETTIER_ESLINT_PLUGIN);
+      // Rules of a plugin with another name still need its entry.
+      const jsPlugins = layer.jsPlugins?.filter(
+        (plugin) =>
+          !isPrettierPlugin(plugin) || (typeof plugin !== 'string' && plugin.name !== 'prettier'),
+      );
       layer.jsPlugins = jsPlugins?.length ? jsPlugins : undefined;
     }
   }
   writeJsonFile(oxlintConfigPath, config);
-  return isPluginUnused;
+  if (removedRule) {
+    let example = '';
+    const found = sourceTreeMatches(
+      projectPath,
+      (source, file) => {
+        if (!PRETTIER_RULE_DISABLE_RE.test(source)) {
+          return false;
+        }
+        example = displayRelative(file, projectPath);
+        return true;
+      },
+      { crossPackageBoundaries: true, skipGitignoredDirs: true },
+    );
+    if (found) {
+      warnMigration(
+        `Migration removed the prettier/prettier lint rule, but source comments still disable it, for example in ${example}. Remove the rule from those comments, unless another lint config uses it.`,
+        report,
+      );
+    }
+  }
+  return !hasOtherConfig && !hasPlugin();
 }
 
 /** Whether a config other than the root `.oxlintrc.json` can use its plugins. */
 function hasOtherLintConfig(projectPath: string, packages?: Array<WorkspacePackage>): boolean {
-  return getWorkspaceProjectPaths({ rootDir: projectPath, packages }).some((dir) => {
-    const { oxlintConfig, viteConfig } = detectConfigs(dir);
-    const viteConfigPath = viteConfig && path.join(dir, viteConfig);
-    return (
-      (dir !== projectPath && !!oxlintConfig) ||
-      (viteConfigPath &&
-        hasConfigKey(viteConfigPath, 'lint') &&
-        !readInjectedDefaults(viteConfigPath, 'lint'))
-    );
+  const rootDir = path.resolve(projectPath);
+  const seen = new Set([path.dirname(rootDir)]);
+  return collectWorkspaceDirs(rootDir, { packages }).some((start) => {
+    for (let dir = path.resolve(start); !seen.has(dir); dir = path.dirname(dir)) {
+      seen.add(dir);
+      if (dir !== rootDir && detectOxlintConfig(dir)) {
+        return true;
+      }
+      const file = findViteConfig(dir);
+      if (file) {
+        const lint = readLiteralConfig(file, ['lint']);
+        if (lint === null || (lint !== '{}' && !readInjectedDefaults(file, 'lint'))) {
+          return true;
+        }
+      }
+    }
+    return false;
   });
 }
 
