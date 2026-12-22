@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +34,7 @@ describe('migrateViteConfig', () => {
   function migrate(source: string, packageNames: Array<string> = []): ConfigMigration {
     return migrateViteConfig(path.join(dir, 'vite.config.ts'), source, {
       dir,
-      importsVitePlus: (module) => module === 'vite-plus',
+      otherConfigs: [],
       packageNames: new Set(packageNames),
     });
   }
@@ -133,6 +134,28 @@ export default defineConfig({
 
   it.each([
     [
+      '{\n  // Keep the port in sync with compose.yml\n  // server: { port: 5000 },\n  plugins: [varlockVitePlugin()],\n}',
+      '{\n  // Keep the port in sync with compose.yml\n  // server: { port: 5000 },\n}',
+    ],
+    [
+      '{\n  plugins: [\n    varlockVitePlugin(),\n    // legacy(), // needs terser\n  ],\n  base: "/",\n}',
+      '{\n  plugins: [\n    // legacy(), // needs terser\n  ],\n  base: "/",\n}',
+    ],
+    // These comments are about the call.
+    [
+      '{\n  plugins: [\n    varlockVitePlugin({\n      // no options\n    }), // Env\n  ],\n  base: "/",\n}',
+      '{\n  base: "/",\n}',
+    ],
+    ['{\n  plugins: [varlockVitePlugin()], // Env\n}', '{}'],
+  ])('keeps the comments on their own lines in %s', (config, expected) => {
+    expect(migrate(configOf(config))).toEqual({
+      action: 'rewrite',
+      source: `${DEFINE_CONFIG}\nexport default defineConfig(${expected});\n`,
+    });
+  });
+
+  it.each([
+    [
       '{\n  plugins: [\n    a(),\n    varlockVitePlugin({ ssrInjectMode: "auto-load" }),\n  ],\n}',
       '{\n  dotenv: { ssrInjectMode: "auto-load" },\n  plugins: [\n    a(),\n  ],\n}',
     ],
@@ -217,13 +240,38 @@ ${DEFINE_CONFIG}export default defineConfig({ plugins: [varlock.varlockVitePlugi
   });
 
   it.each([
-    `export default mergeConfig(base, defineConfig({ plugins: [varlockVitePlugin()] }));\n`,
-    `module.exports = defineConfig({ plugins: [varlockVitePlugin()] });\n`,
+    '[a(), (varlockVitePlugin())]',
+    '[(varlockVitePlugin()), a()]',
+    '[a(), (varlockVitePlugin() as Plugin)]',
+    '[a(), /** @type {Plugin} */ (varlockVitePlugin())]',
+    '[a(), // A (first)\n(varlockVitePlugin())]',
+  ])('keeps a call in parentheses in %s', (plugins) => {
+    expect(migrate(configOf(`{ plugins: ${plugins} }`))).toEqual({
+      action: 'keep',
+      reason: expect.stringMatching(/^the migration cannot edit the config, so /),
+    });
+  });
+
+  it.each([
+    `${DEFINE_CONFIG}export default mergeConfig(base, defineConfig({ plugins: [varlockVitePlugin()] }));\n`,
+    `${DEFINE_CONFIG}module.exports = defineConfig({ plugins: [varlockVitePlugin()] });\n`,
+    // The module can export the `defineConfig` of `vite-plus`.
+    `import { defineConfig } from '@acme/vite';\nexport default defineConfig({ plugins: [varlockVitePlugin()] });\n`,
   ])('keeps the calls when it cannot read the default export of %s', (config) => {
-    expect(migrate(`${DEFINE_CONFIG}${PLUGIN_IMPORT}${config}`)).toEqual({
+    expect(migrate(`${PLUGIN_IMPORT}${config}`)).toEqual({
       action: 'keep',
       reason:
         'the migration cannot read the default export of the config, so it cannot tell if Vite+ adds its varlock integration. If it does, both run: remove the call and its import, or set `dotenv: { schema: false }` to keep only yours. Vite+ then does not look for secrets in the client code and in the build output.',
+    });
+  });
+
+  it.each(['vite', 'vitest/config'])('keeps the calls of a config from `%s`', (module) => {
+    const config = configOf('{ plugins: [varlockVitePlugin()] }').replace('vite-plus', module);
+    expect(migrate(config)).toEqual({
+      action: 'keep',
+      reason: expect.stringMatching(
+        /^Vite\+ adds its varlock integration only to `defineConfig\(\.\.\.\)` from `vite-plus`, /,
+      ),
     });
   });
 
@@ -263,6 +311,7 @@ ${DEFINE_CONFIG}export default defineConfig({ plugins: [varlock.varlockVitePlugi
       { imports: '', port: "process.env['APP_PORT']", read: 'process.env.APP_PORT' },
       { imports: '', port: 'process.env?.APP_PORT', read: 'process.env.APP_PORT' },
       { imports: '', port: '(process.env as Env).APP_PORT', read: 'process.env.APP_PORT' },
+      { imports: '', port: '(process as any).env.APP_PORT', read: '(process as any).env.APP_PORT' },
       {
         imports: '',
         port: 'globalThis.process.env.APP_PORT',
@@ -361,6 +410,21 @@ export default defineConfig({
         imports: "const { port } = await import('./ports.ts');\n",
         files: { 'ports.ts': "export { ENV as port } from 'varlock/env';\n" },
         reason: 'ports.ts imports `varlock/env`',
+      },
+      {
+        name: 'a call of require',
+        imports: "const { port } = require('./ports.cjs');\n",
+        files: { 'ports.cjs': 'exports.port = Number(process.env.APP_PORT);\n' },
+        reason: 'ports.cjs reads `process.env.APP_PORT`',
+      },
+      {
+        name: 'the Svelte config, which SvelteKit imports',
+        imports: "import { sveltekit } from '@sveltejs/kit/vite';\nconst port = sveltekit();\n",
+        files: {
+          'svelte.config.js':
+            'export default { kit: { paths: { base: process.env.APP_PORT } } };\n',
+        },
+        reason: 'svelte.config.js reads `process.env.APP_PORT`',
       },
       {
         name: 'the imports in package.json',
@@ -467,6 +531,11 @@ export default defineConfig({
         reason: 'it imports `@acme/config/ports`, which the migration cannot find',
       },
       {
+        imports: 'const { port } = await import(`./ports/${mode}.ts`);\n',
+        port: 'port',
+        reason: 'it imports a module without a fixed name',
+      },
+      {
         imports: "import { port } from './broken.ts';\n",
         port: 'port',
         reason: 'the migration cannot parse broken.ts',
@@ -501,14 +570,42 @@ export default defineConfig({
       });
     });
 
-    it('is unsure for a variable that an imported env file can set', () => {
-      write('.env.schema', '# @import(./.env.shared)\n# ---\nAPP_PORT=5432\n');
+    describe('a source of the schema that the scan does not read', () => {
+      const autoLoad = {
+        reason:
+          'it reads `process.env.PORT`, which a source that the migration does not read can set',
+        unsure: true,
+      };
 
-      expect(migratePort('', 'process.env.PORT').result).toMatchObject({
-        autoLoad: {
-          reason: 'it reads `process.env.PORT`, which an imported env file can set',
-          unsure: true,
+      it.each([
+        '# @import(./.env.shared)\n',
+        '# @setValuesBulk(exec("node values.mjs"), createMissing=true)\n',
+        '# @setValuesBulk(\n#   exec("node values.mjs"),\n#   createMissing = true,\n# )\n',
+      ])('can be %j', (decorator) => {
+        write('.env.schema', `${decorator}# ---\nAPP_PORT=5432\n`);
+
+        expect(migratePort('', 'process.env.PORT').result).toMatchObject({ autoLoad });
+      });
+
+      it.each(['', ', createMissing=false'])(
+        'is not a function that sets only the items%s',
+        (option) => {
+          const decorator = `# @setValuesBulk(exec("node values.mjs")${option})\n`;
+          write('.env.schema', `${decorator}# ---\nAPP_PORT=5432\n`);
+
+          expect(migratePort('', 'process.env.PORT').result).toEqual({
+            action: 'rewrite',
+            source: configOf('{ server: { port: process.env.PORT } }').replace(PLUGIN_IMPORT, ''),
+          });
         },
+      );
+
+      // The test hangs when the scan opens the pipe, which has no writer.
+      it.skipIf(process.platform === 'win32')('can be a named pipe', () => {
+        execFileSync('mkfifo', [path.join(dir, '.env')]);
+
+        expect(migratePort('', 'process.env.PORT').result).toMatchObject({ autoLoad });
+        expect(migratePort('', '3000').result).not.toHaveProperty('autoLoad.reason');
       });
     });
 
@@ -534,6 +631,8 @@ export default defineConfig({
         ['', 'process.env.PORT'],
         ["import { port } from './ports.ts';\n", 'port'],
         ["import { port } from './data.json' with { type: 'json' };\n", 'port'],
+        ["import { sveltekit } from '@sveltejs/kit/vite';\n", '3000'],
+        ["const { version } = require('./data.json');\n", '3000'],
         ["import type { ENV } from 'varlock/env';\n", '3000'],
         ["import type { Missing } from './missing.ts';\n", '3000'],
         ["import { env } from 'node:process';\nimport { loadEnv } from 'vite';\n", '3000'],

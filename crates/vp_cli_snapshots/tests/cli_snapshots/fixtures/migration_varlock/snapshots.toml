@@ -57,6 +57,15 @@ steps = [
 ]
 
 [[case]]
+name = "migration_varlock_import_rule_off"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  lint: { rules: { 'vite-plus/prefer-vite-plus-imports': 'off' } },\n  plugins: [varlockVitePlugin()],\n});\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the config keeps defineConfig from vite, which adds no integration, so the call stays, with a warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+]
+
+[[case]]
 name = "migration_varlock_auto_load"
 vp = "local"
 steps = [

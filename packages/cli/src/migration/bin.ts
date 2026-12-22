@@ -1096,17 +1096,11 @@ async function executeMigrationPlan(
     updateMigrationProgress('Migrating ts-node scripts');
     migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
   }
-  // 6d. varlock Vite integration → the integration that Vite+ adds
-  if (plan.migrateVarlock) {
-    updateMigrationProgress('Migrating varlock');
-    migrateVarlockToVitePlus(workspaceInfo.rootDir, workspaceInfo.packages, report, workspaceInfo);
-  }
-
   // Earlier setup and tool migrations can abort or change the preflight inputs.
   // Only now apply Vitest compatibility edits, using the original runner version.
   vitestV5Plan = applyRefreshedVitestV5Migration(vitestV5Plan);
 
-  // 6e. Check for Rolldown-incompatible config patterns (root + workspace
+  // 6d. Check for Rolldown-incompatible config patterns (root + workspace
   // packages). The esbuild minifier switch edits Vite configs, so it runs after
   // the last step that can stop the migration: a re-run then still finds the
   // esbuild minifiers. It runs before the rewrite changes the config imports.
@@ -1141,6 +1135,13 @@ async function executeMigrationPlan(
       report,
       importRuleConfig,
     );
+  }
+
+  // 7b. varlock Vite integration → the integration that Vite+ adds. The rewrite
+  // decides which configs get the `defineConfig` of `vite-plus`.
+  if (plan.migrateVarlock) {
+    updateMigrationProgress('Migrating varlock');
+    migrateVarlockToVitePlus(workspaceInfo.rootDir, workspaceInfo.packages, report, workspaceInfo);
   }
 
   if (plan.renovateConfigPath) {

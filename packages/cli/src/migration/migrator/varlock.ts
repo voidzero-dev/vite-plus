@@ -4,14 +4,16 @@ import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { findEnvFiles } from '../../dotenv/env-files.ts';
+import { environmentsOf, findEnvFiles } from '../../dotenv/env-files.ts';
 import { environmentNote } from '../../dotenv/init-report.ts';
+import { envFileDirectories, schemaFiles } from '../../dotenv/process-schema.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
 import {
   addVarlockCommand,
   DOTENV_SCHEMA_FILE,
+  environmentSelector,
   INSTALL_FIELDS,
-  otherLoadPaths,
+  schemaEntryFiles,
   supportedVarlockRange,
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
@@ -19,7 +21,7 @@ import { vitePlusIntegration } from '../../dotenv/vite-config.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { VITE_CONFIG_FILES, VITEST_CONFIG_FILES } from '../../utils/constants.ts';
-import { editJsonFile, readJsonFile } from '../../utils/json.ts';
+import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -35,6 +37,7 @@ import type { DependencyBag } from './shared.ts';
 import { findDeclaredSpec, readPackageJsonIfExists } from './shared.ts';
 
 const VARLOCK = 'varlock';
+const LAZY_PLUGINS = 'lazyPlugins';
 
 const VITE_INTEGRATION_REFERENCE = /['"`]@varlock\/vite-integration(?:\/[^'"`]*)?['"`]/;
 // Framework components import modules in their script blocks.
@@ -51,9 +54,6 @@ const CODE_EXTENSIONS = new Set([
   '.svelte',
   '.astro',
 ]);
-
-/** The parts of package.json that decide which imports `vp migrate` rewrites. */
-type PackageManifest = DependencyBag & { name?: string };
 
 function installedPackages(pkg: DependencyBag | undefined): Set<string> {
   const names = new Set<string>();
@@ -157,27 +157,6 @@ export function detectVarlockProject(
   return varlockProjects(rootDir, packages).dirs.length > 0;
 }
 
-/** Whether the `vp migrate` import rewrite moves imports of `module` in the package to `vite-plus`. */
-function importsVitePlus(module: string, pkg: PackageManifest | undefined): boolean {
-  const runtime = (name: string) =>
-    pkg?.dependencies?.[name] !== undefined || pkg?.peerDependencies?.[name] !== undefined;
-  switch (module) {
-    case 'vite-plus':
-      return true;
-    case 'vite': {
-      // A published Vite plugin keeps its `vite` imports.
-      const name = pkg?.name?.replace(/^@[^/]+\//, '');
-      return (
-        !runtime('vite') && !name?.startsWith('vite-plugin-') && !name?.startsWith('unplugin-')
-      );
-    }
-    case 'vitest/config':
-      return !runtime('vitest');
-    default:
-      return false;
-  }
-}
-
 /** Say why the config got `import 'varlock/auto-load'`, and what it costs. */
 function autoLoadWarning(config: string, { reason, unsure }: EnvUse): string {
   const use = unsure
@@ -188,18 +167,23 @@ function autoLoadWarning(config: string, { reason, unsure }: EnvUse): string {
 }
 
 /**
- * Name the env files in `root` that only the Vite commands load. Vite+ gives the
- * Vite mode to varlock as the environment, and `varlockVitePlugin()` does not.
+ * Name the env files that the project loads only now, with the schema of `root`.
+ * Vite+ gives the Vite mode to varlock as the environment, and
+ * `varlockVitePlugin()` does not.
  */
 function environmentWarning(root: string): string | undefined {
-  const file = path.join(root, DOTENV_SCHEMA_FILE);
-  if (otherLoadPaths(root) !== undefined || !fs.existsSync(file)) {
+  if (environmentSelector(schemaFiles(root)) !== undefined) {
     return undefined;
   }
-  const [note] = environmentNote(findEnvFiles(root), fs.readFileSync(file, 'utf8'), true);
+  const files = envFileDirectories(root).flatMap((directory) =>
+    environmentsOf(findEnvFiles(directory)).map((environment) =>
+      displayRelative(path.join(directory, `.env.${environment}`)),
+    ),
+  );
+  const [note] = environmentNote(files, true);
   return (
     note &&
-    `Before, \`${VITE_PLUGIN}()\` loaded no env file of an environment, because ${displayRelative(file)} sets no \`@currentEnv\`. ${note}`
+    `Before, \`${VITE_PLUGIN}()\` loaded no env file of an environment, because ${displayRelative(schemaEntryFiles(root)[0])} sets no \`@currentEnv\`. ${note}`
   );
 }
 
@@ -226,15 +210,6 @@ function findUse(
     },
   );
   return found === undefined ? undefined : displayRelative(found);
-}
-
-function packageName(packageJsonPath: string): string | undefined {
-  try {
-    const { name } = readJsonFile(packageJsonPath);
-    return typeof name === 'string' ? name : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function removeDependency(packageJsonPath: string, name: string): boolean {
@@ -285,9 +260,13 @@ function addVarlockDependency(packageJsonPath: string): boolean {
  *   the types, and add it when the project only had it through the
  *   integration.
  *
- * `.env.schema` stays unchanged, so the project loads the same values.
- * `workspace` gives the package manager, for the `vp add` command that a
- * warning names.
+ * `.env.schema` stays unchanged. A warning names the env files that the project
+ * loads only now (`environmentWarning`). `workspace` gives the package manager,
+ * for the `vp add` command that a warning names.
+ *
+ * This runs after the rewrite of the imports, which can leave a config with the
+ * `defineConfig` of `vite`, for example because of a lint rule. Vite+ does not
+ * add its integration to such a config.
  */
 export function migrateVarlockToVitePlus(
   rootDir: string,
@@ -304,21 +283,21 @@ export function migrateVarlockToVitePlus(
   // before the first scan. In one pass, a root that declares the dependency
   // for the config of a package kept it until a second run.
   for (const dir of dirs) {
-    const packageJsonPath = path.join(dir, 'package.json');
-    const packageJson = readPackageJsonIfExists(packageJsonPath);
-    const manifest = packageJson && { ...packageJson, name: packageName(packageJsonPath) };
-    for (const file of configFiles(dir).filter(importsViteIntegration)) {
+    const configs = configFiles(dir);
+    const otherConfigs = configs.filter((file) => !importsViteIntegration(file));
+    for (const file of configs.filter((config) => !otherConfigs.includes(config))) {
       const name = displayRelative(file);
-      const result = migrateViteConfig(file, fs.readFileSync(file, 'utf8'), {
-        dir,
-        importsVitePlus: (module) => importsVitePlus(module, manifest),
-        packageNames,
-      });
+      const source = fs.readFileSync(file, 'utf8');
+      const result = migrateViteConfig(file, source, { dir, otherConfigs, packageNames });
       if (result.action === 'keep') {
         addMigrationWarning(report, `Kept ${VITE_PLUGIN}(...) in ${name}: ${result.reason}`);
       } else if (result.action === 'rewrite') {
         fs.writeFileSync(file, result.source);
         changed = true;
+        if (report && source.includes(LAZY_PLUGINS) && !result.source.includes(LAZY_PLUGINS)) {
+          // The rewrite before this step wrapped the plugin, so the summary would name the wrapper.
+          report.wrappedPluginConfigCount = Math.max(0, report.wrappedPluginConfigCount - 1);
+        }
         if (result.autoLoad !== undefined) {
           addMigrationWarning(report, autoLoadWarning(name, result.autoLoad));
         }

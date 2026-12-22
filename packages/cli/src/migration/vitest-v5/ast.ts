@@ -373,11 +373,16 @@ export class SourceEditor {
    * only trivia and punctuation. A comma in a comment does not count.
    */
   commaBetween(start: number, end: number): number | undefined {
+    return this.offsetBetween(',', start, end);
+  }
+
+  /** The offset of the first `character` between two nodes, outside of a comment. */
+  offsetBetween(character: string, start: number, end: number): number | undefined {
     for (let index = start; index < end; index++) {
       const comment = this.comments.find((span) => span.start <= index && index < span.end);
       if (comment) {
         index = comment.end - 1;
-      } else if (this.source[index] === ',') {
+      } else if (this.source[index] === character) {
         return index;
       }
     }
