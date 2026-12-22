@@ -158,6 +158,17 @@ function createDotenvPlugins(): Array<Plugin> {
           if (isTestProject(config)) {
             main.configureVitest = ({ vitest }) => unloadUnusedSchema(vitest.projects);
           }
+          if (!isVitestConfig(config)) {
+            main.resolveId = {
+              // Other imports do not call the hook.
+              filter: { id: /^varlock\/env$/ },
+              async handler() {
+                const { warnAboutMissingEnv } = await import('./client-env.ts');
+                warnAboutMissingEnv(this.environment.config);
+                return undefined;
+              },
+            };
+          }
           if (env.command === 'build' && loadedSchema() !== undefined) {
             const { replaceHtmlKeys } = await import('./client-env.ts');
             main.transformIndexHtml = {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
-import { build, createServer, loadEnv, mergeConfig } from 'vite';
+import { build, createLogger, createServer, loadEnv, mergeConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
@@ -97,7 +97,7 @@ async function startServer(config: InlineConfig): Promise<ViteDevServer> {
 }
 
 const IDLE = {
-  'vite-plus:dotenv': ['config', 'configResolved'],
+  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId'],
   'vite-plus:dotenv-integration': [],
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild'],
 };
@@ -109,7 +109,7 @@ const IDLE_PROJECT = {
 /** A build without a schema, in a process that has the values of another config. */
 const IDLE_BUILD = {
   ...IDLE,
-  'vite-plus:dotenv': ['config', 'configResolved', 'transformIndexHtml'],
+  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId', 'transformIndexHtml'],
 };
 const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
 const INTEGRATION_HOOKS = [
@@ -199,6 +199,65 @@ describe('a config without a schema', () => {
       `but ${path.join(root, 'env')} has no .env.schema`,
     );
     expect((await resolve(mergeConfig(config, { dotenv: { schema: false } }))).hooks).toEqual(IDLE);
+  });
+});
+
+/** The options that collect the warnings of a command in `warnings`. */
+function collect(warnings: Array<string>): InlineConfig {
+  const customLogger = createLogger('silent');
+  customLogger.warn = (message) => void warnings.push(message);
+  return { configFile: false, customLogger };
+}
+
+async function buildWarnings(config: UserConfig = {}): Promise<Array<string>> {
+  const warnings: Array<string> = [];
+  await build({ ...collect(warnings), ...defineConfig({ root, ...config }) });
+  return warnings;
+}
+
+describe('client code that imports `varlock/env` without a schema', () => {
+  beforeEach(() => {
+    write('index.html', '<script type="module" src="/main.js"></script>');
+    write('main.js', "import { ENV } from 'varlock/env';\nconsole.log(ENV.VITE_API_URL);\n");
+    write('node_modules/varlock/env.js', 'export const ENV = {};\n');
+    const manifest = { name: 'varlock', type: 'module', exports: { './env': './env.js' } };
+    write('node_modules/varlock/package.json', JSON.stringify(manifest));
+  });
+
+  const result = 'so each value of `ENV` is `undefined` there.';
+
+  it('gets a warning', async () => {
+    write('other.js', "import { ENV } from 'varlock/env';\nconsole.log(ENV.VITE_MODE);\n");
+    write(
+      'main.js',
+      "import './other.js';\nimport { ENV } from 'varlock/env';\nconsole.log(ENV);\n",
+    );
+    expect(await buildWarnings()).toEqual([
+      `Client code imports \`varlock/env\`, but ${root} has no .env.schema, ${result} Add the file, also to the image of a container build, or read \`import.meta.env\`.`,
+    ]);
+  });
+
+  it('gets a warning with `dotenv.schema: false`', async () => {
+    write('.env.schema');
+    expect(await buildWarnings({ dotenv: { schema: false } })).toEqual([
+      `Client code imports \`varlock/env\`, but \`dotenv.schema\` is \`false\`, ${result} Remove the option, or read \`import.meta.env\`.`,
+    ]);
+  });
+
+  it('gets a warning in `vp dev`', async () => {
+    const warnings: Array<string> = [];
+    const server = await startServer({ ...collect(warnings), ...defineConfig({ root }) });
+    await server.transformRequest('/main.js');
+    expect(warnings).toEqual([expect.stringContaining(`${root} has no .env.schema, ${result}`)]);
+  });
+
+  it('gets no warning when the config adds another integration', async () => {
+    const plugins = [{ name: '@varlock/vite-integration' }];
+    expect(await buildWarnings({ plugins, dotenv: { schema: false } })).toEqual([]);
+  });
+
+  it('does not count when only server code imports it', async () => {
+    expect(await buildWarnings({ build: { ssr: 'main.js' } })).toEqual([]);
   });
 });
 
