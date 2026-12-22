@@ -4,17 +4,18 @@ import path from 'node:path';
 
 import type { Plugin, ResolvedConfig } from 'vite';
 import { normalizePath } from 'vite';
-import type { TestProject } from 'vitest/node';
+import type { TestProject, Vitest } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative, pkgRoot } from '../utils/path.ts';
-import { withoutCopies } from './copied-env.ts';
+import { unresolvedCopies, withoutCopies } from './copied-env.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
-import { BUILD_PHASE, isInlined } from './integration.ts';
-import { keepLoadedEnv, loadSchema } from './load-schema.ts';
+import { BUILD_PHASE, isInlined, loadFailed } from './integration.ts';
+import { currentLoadRequest } from './load-request.ts';
+import { keepLoadedEnv, loadSchema, loadAfterSetups } from './load-schema.ts';
 import type { TestProjects } from './process-schema.ts';
 import { includesSchema, loadedSchemaRoot, rootConfig, usedSchemas } from './process-schema.ts';
-import ensureTestEnv, { recordTestEnv } from './test-env-setup.ts';
+import { ensureTestEnv, recordTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
@@ -129,25 +130,45 @@ function loadForProjects(projects: TestProjects, varlock: VarlockModules): void 
 const TEST_ENV_SETUP = normalizePath(path.join(pkgRoot, 'dist/dotenv/test-env-setup.js'));
 
 /**
- * Give the tests the env of this run also after a global setup that calls
- * `build()`, `preview()`, or `createServer()`. Each of them loads the env of
- * its own mode into this process, which gives its env to the test workers.
+ * Give the tests the env of this run also after the global setups, with the
+ * variables that these set. The test workers get the env of this process, and
+ * there varlock writes the values of the last load over the other ones. A setup
+ * can also call `build()`, `preview()`, or `createServer()`, and each of them
+ * loads the env of its own mode.
  */
-function keepTestEnv(
-  varlock: VarlockModules,
-  schemaRoot: string,
-  projects: ReadonlyArray<TestProject>,
-): void {
-  const ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
-  recordTestEnv(() => {
+function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest): void {
+  let ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
+  let request = currentLoadRequest();
+  const ensure = () => {
     ensureLoaded();
     delete process.env[BUILD_PHASE];
+  };
+  recordTestEnv({
+    ensure,
+    afterSetups() {
+      if (request !== undefined) {
+        const { environment } = request;
+        const names = loadAfterSetups(varlock, schemaRoot, request, (variables) =>
+          unresolvedCopies(variables, schemaRoot, environment),
+        );
+        if (names.length > 0) {
+          if (loadFailed(varlock.integration)) {
+            throw hookError(
+              `A global setup sets ${names.join(', ')}, and the env is not valid with that. Fix the varlock errors above.`,
+            );
+          }
+          ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
+          request = currentLoadRequest();
+        }
+      }
+      ensure();
+    },
   });
-  for (const { config } of projects) {
-    const files = config.globalSetup;
-    if (Array.isArray(files) && files.length > 0 && !files.includes(TEST_ENV_SETUP)) {
-      files.push(TEST_ENV_SETUP);
-    }
+  // Vitest runs the setups of the root config last, and calls no hook for it.
+  const last = vitest.getRootProject().config.globalSetup;
+  const setups = [last, ...vitest.projects.map(({ config }) => config.globalSetup)].flat();
+  if (Array.isArray(last) && setups.length > 0 && !last.includes(TEST_ENV_SETUP)) {
+    last.push(TEST_ENV_SETUP);
   }
 }
 
@@ -200,8 +221,7 @@ export function testHooks(
       loadForProjects(vitest.projects, varlock);
       options.rootDir = loadedSchemaRoot();
       if (options.rootDir !== undefined) {
-        // Vitest runs the setup of the root config last, and calls no hook for it.
-        keepTestEnv(varlock, options.rootDir, [project, vitest.getRootProject()]);
+        keepTestEnv(varlock, options.rootDir, vitest);
       }
       applyEnv(project.vite.config);
       projects.add(project);

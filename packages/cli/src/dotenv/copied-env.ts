@@ -7,8 +7,8 @@ import { loadEnv } from 'vite';
 import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedEnvironment, loadedText } from './integration.ts';
-import { appliedGraph } from './load-request.ts';
-import { envFileDirectories, startEnvironment } from './process-schema.ts';
+import { appliedGraph, currentLoadRequest } from './load-request.ts';
+import { envFileDirectories, loadedSchema, startEnvironment } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
 import { readViteEnvFiles, withEnvironment } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
@@ -68,6 +68,7 @@ export interface OverriddenCopy {
 export function removeCopiedVariables(schemaRoot: string, mode: string): Array<OverriddenCopy> {
   const start = startEnvironment();
   const applied = appliedGraph()?.config ?? {};
+  const given = { ...loadedSchema()?.varlock.userEnv(), ...currentLoadRequest()?.variables };
   const overridden: Array<OverriddenCopy> = [];
   for (const directory of envFileDirectories(schemaRoot)) {
     for (const [name, { files, expanded }] of textsInFiles(directory, mode)) {
@@ -87,7 +88,8 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
         continue;
       }
       // varlock writes nothing when this config uses the env that is loaded.
-      if (loaded === undefined) {
+      // When the last load got another text from a script, it has to load again.
+      if (loaded === undefined || given[name] !== undefined) {
         delete process.env[name];
       } else {
         process.env[name] = loaded;
@@ -99,6 +101,26 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
     }
   }
   return overridden;
+}
+
+/** The names of `variables` that have a text of an env file that only varlock can resolve. */
+export function unresolvedCopies(
+  variables: Readonly<NodeJS.ProcessEnv>,
+  schemaRoot: string,
+  mode: string,
+): Set<string> {
+  const copies = new Set<string>();
+  const isUnresolved = (name: string) => UNRESOLVED_TEXT.test(variables[name] ?? '');
+  if (Object.keys(variables).some(isUnresolved)) {
+    for (const directory of envFileDirectories(schemaRoot)) {
+      for (const [name, { files }] of textsInFiles(directory, mode)) {
+        if (isUnresolved(name) && files.some(({ text }) => text === variables[name])) {
+          copies.add(name);
+        }
+      }
+    }
+  }
+  return copies;
 }
 
 /**

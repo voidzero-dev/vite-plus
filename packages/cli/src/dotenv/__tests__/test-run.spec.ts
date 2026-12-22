@@ -74,7 +74,12 @@ function write(file: string, text = ''): void {
 }
 
 function varlockModules(): VarlockModules {
-  return { integration: varlock.integration, userEnv: () => userEnv, directory: '/app' };
+  return {
+    integration: varlock.integration,
+    userEnv: () => userEnv,
+    forgetEnv() {},
+    directory: '/app',
+  };
 }
 
 /**
@@ -117,8 +122,8 @@ async function startVitest(
     watch: false,
     ...rootTest,
     projects: projects.map((project, index) => ({
-      ...project,
       plugins,
+      ...project,
       test: { name: `${index}`, ...project.test },
     })),
   });
@@ -286,6 +291,17 @@ describe('the result of `loadEnv` in `test.env`', () => {
   });
 });
 
+/** The global setups of the root config, which Vitest runs last. */
+const setupsOfRoot = (vitest: Vitest) =>
+  [vitest.getRootProject().config.globalSetup].flat().map((file) => path.basename(file));
+
+/** The end of the global setups: Vitest loads the added file with its own module runner. */
+async function endSetups(): Promise<void> {
+  vi.resetModules();
+  const addedFile = await import('../test-env-setup.ts');
+  addedFile.default();
+}
+
 /** What `build()` in a global setup does. */
 function buildInSetup(): void {
   const options = { mode: 'production', isBuild: true };
@@ -308,29 +324,64 @@ describe('the env of a test run', () => {
     vi.stubEnv(BUILD_PHASE, undefined);
   });
 
+  const ofProject = { globalSetup: [path.join('..', 'setup.ts')] };
   it.each([
-    ['a project', [path.join('..', 'setup.ts')], []],
-    ['the root config', [], ['setup.ts']],
-  ])('comes back after the global setup of %s', async (_, ofProject, ofRoot) => {
-    const app = { root: 'app', test: { globalSetup: ofProject } };
-    const vitest = await startVitest([app, { root: 'app' }], { globalSetup: ofRoot });
-    const setups = [...vitest.projects, vitest.getRootProject()].map(({ config }) =>
-      [config.globalSetup].flat().map((file) => path.basename(file)),
-    );
-    const added = ['setup.ts', 'test-env-setup.js'];
-    expect(setups).toEqual(ofRoot.length > 0 ? [[], [], added] : [added, [], []]);
+    ['a project', { root: 'app', test: ofProject }, []],
+    ['a project without a schema', { root: 'lib', plugins: [], test: ofProject }, []],
+    ['the root config', { root: 'app' }, ['setup.ts']],
+  ])('comes back after the global setup of %s', async (_, project, ofRoot) => {
+    const vitest = await startVitest([project, { root: 'app' }], { globalSetup: ofRoot });
+    expect(setupsOfRoot(vitest)).toEqual([...ofRoot, 'test-env-setup.js']);
     buildInSetup();
     expect(stageAndPhase()).toEqual({ stage: 'production', phase: 'build' });
-    // Vitest loads the added file with its own module runner, then starts the workers.
-    vi.resetModules();
-    const addedFile = await import('../test-env-setup.ts');
-    addedFile.default();
+    // Then Vitest starts the workers.
+    await endSetups();
     expect(stageAndPhase()).toEqual({ stage: 'test' });
+    expect(varlock.loads).toHaveLength(2);
+    await vitest.close();
+  });
+
+  it.each([
+    ['', ['test', 'test']],
+    [' and calls `build()`', ['test', 'production', 'test']],
+  ])('has the variables that a global setup sets%s', async (name, environments) => {
+    write('app/.env.test', 'KEY=exec("get-key")\n');
+    const config = { STAGE: { value: 'test' }, KEY: { value: 'k' }, MODE: { value: 'test' } };
+    varlock.graphs.test = { config };
+    for (const [key, { value }] of Object.entries(config)) {
+      vi.stubEnv(key, value);
+    }
+    const vitest = await startVitest([{ root: 'app' }]);
+    // For example the address of a container, and the text of an env file.
+    vi.stubEnv('STAGE', 'container');
+    vi.stubEnv('KEY', 'exec("get-key")');
+    varlock.graphs.test = { config: { ...config, STAGE: { value: 'container' } } };
+    if (name !== '') {
+      buildInSetup();
+    }
+    await endSetups();
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual(environments);
+    expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: 'container' });
+    expect(process.env).toMatchObject({ STAGE: 'container', KEY: 'k' });
+    // The next modules of the run keep it.
+    buildInSetup();
+    const { ssr } = vitest.projects[0].vite.environments;
+    await ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    expect(process.env.STAGE).toBe('container');
+    await vitest.close();
+  });
+
+  it('stops for an invalid variable of a global setup', async () => {
+    const vitest = await startVitest([{ root: 'app' }]);
+    vi.stubEnv('STAGE', 'invalid');
+    varlock.error = 'STAGE is invalid';
+    await expect(endSetups()).rejects.toThrow('A global setup sets STAGE');
     await vitest.close();
   });
 
   it('comes back for the next module that a test imports', async () => {
     const vitest = await startVitest([{ root: 'app' }]);
+    expect(setupsOfRoot(vitest)).toEqual([]);
     buildInSetup();
     const { ssr } = vitest.projects[0].vite.environments;
     await ssr.transformRequest(path.join(root, 'app/a.test.ts'));

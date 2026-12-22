@@ -12,7 +12,12 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
-import { currentLoadRequest, recordAppliedGraph, requestLoad } from './load-request.ts';
+import {
+  currentLoadRequest,
+  recordAppliedGraph,
+  recordFailedGraph,
+  requestLoad,
+} from './load-request.ts';
 import { hiddenVariable, variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
 
@@ -116,6 +121,10 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
       error instanceof VarlockExecError
         ? error
         : new VarlockExecError(errorMessage(error), '', '', 1);
+    const graph = parseEnvGraph(failure.stdout);
+    if (graph !== undefined) {
+      recordFailedGraph(graph);
+    }
     // The integration prints nothing for an error without a text.
     throw request.isProvisional ? new VarlockExecError('', failure.stdout, '', 1) : failure;
   }

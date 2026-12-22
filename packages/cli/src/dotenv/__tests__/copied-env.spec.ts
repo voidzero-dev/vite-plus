@@ -6,11 +6,11 @@ import { parseEnv } from 'node:util';
 import { loadEnv } from 'vite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { removeCopiedVariables, withoutCopies } from '../copied-env.ts';
+import { removeCopiedVariables, unresolvedCopies, withoutCopies } from '../copied-env.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
 import { recordAppliedGraph } from '../load-request.ts';
-import { startEnvironment } from '../process-schema.ts';
-import { resetProcessState } from './fake-integration.ts';
+import { recordLoadedSchema, startEnvironment } from '../process-schema.ts';
+import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
 const runner = vi.hoisted(() => ({ env: {} as Record<string, string> }));
 
@@ -99,6 +99,33 @@ it('keeps the values of the shell, but not a text that only varlock resolves', (
     VP_TITLE: 'Local',
     VP_URL: 'https://user:pa$$word@other.test',
   });
+});
+
+it('lets the file decide when a script changes a variable to its text', () => {
+  write(FILES);
+  // A script builds one brand after the other. The first one was `Globex`.
+  recordAppliedGraph({ config: { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Globex' } } });
+  recordLoadedSchema(root, {
+    integration: createFakeVarlock().integration,
+    userEnv: () => ({ VP_TITLE: 'Globex' }),
+    forgetEnv() {},
+    directory: root,
+  });
+  set({ VP_HOST: 'api.test', VP_TITLE: 'Local' });
+  expect(variablesLeft()).toEqual({ VP_HOST: 'api.test' });
+});
+
+it('names the copies that only varlock can resolve', () => {
+  write(FILES);
+  const variables = {
+    VP_KEY: 'exec("get-key")',
+    VP_URL: 'https://$VP_HOST/v1',
+    // No env file has these texts.
+    VP_TITLE: 'exec("title")',
+    VP_HOST: 'api.test',
+    VP_GONE: undefined,
+  };
+  expect([...unresolvedCopies(variables, root, 'production')]).toEqual(['VP_KEY', 'VP_URL']);
 });
 
 it('gives a copy the value that varlock set before it', () => {

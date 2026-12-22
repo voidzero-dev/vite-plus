@@ -28,7 +28,12 @@ beforeEach(async () => {
   const { keepLoadedEnv, loadSchema } = await import('../load-schema.ts');
   ({ recordAppliedGraph } = await import('../load-request.ts'));
   userEnv = {};
-  const modules = { integration: varlock.integration, userEnv: () => userEnv, directory: root };
+  const modules = {
+    integration: varlock.integration,
+    userEnv: () => userEnv,
+    forgetEnv() {},
+    directory: root,
+  };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
   keepEnv = () => keepLoadedEnv(modules, root);
@@ -135,6 +140,29 @@ describe('loadSchema', () => {
     });
   });
 
+  it('takes a variable away that a script deleted before the next build', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', 'of the script');
+    vi.stubEnv('ADDED', '');
+    userEnv = { TITLE: 'of the script', ADDED: '' };
+    // varlock leaves out a variable without a text, such as `ADDED`.
+    varlock.graph = { config: { TITLE: { value: 'of the script' }, ADDED: {} } };
+    load('production');
+    load('production');
+    expect(varlock.loads).toHaveLength(1);
+    vi.stubEnv('TITLE', undefined);
+    varlock.graph = { config: { TITLE: { value: 'of a file' }, ADDED: {} } };
+    load('production');
+    load('production');
+    expect(varlock.loads.slice(1)).toStrictEqual([
+      { root, environment: 'production', variables: { TITLE: undefined } },
+    ]);
+    expect(process.env.TITLE).toBe('of a file');
+    vi.stubEnv('TITLE', 'of the script');
+    load('production');
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the script' });
+  });
+
   it('gives varlock the variables of `test.env`, for the tests only', () => {
     const test = { root, environment: 'test' };
     varlock.graph = { config: { STAGE: { value: 'one' }, PORT: { value: 1 } } };
@@ -173,6 +201,29 @@ describe('loadSchema', () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it('takes no value of a load that failed, also when server code wrote it', () => {
+    varlock.graph = { config: { API_URL: { value: 'http://a.test' } } };
+    vi.stubEnv('API_URL', 'http://a.test');
+    load('development');
+    varlock.error = 'invalid';
+    // varlock sets up each server module of `vp dev`, also with an invalid env.
+    for (const [value, written] of [
+      ['b.test', 'b.test'],
+      ['c.test', 'b.test'],
+    ]) {
+      varlock.graph = { config: { API_URL: { value } } };
+      varlock.hasChangedFile = true;
+      load('development');
+      vi.stubEnv('API_URL', written);
+    }
+    varlock.error = undefined;
+    varlock.graph = { config: { API_URL: { value: 'http://d.test' } } };
+    varlock.hasChangedFile = true;
+    load('development');
+    expect(varlock.loads).toEqual(varlock.loads.map(() => ({ root, environment: 'development' })));
+    expect(varlock.loads).toHaveLength(4);
   });
 
   it.each(['3000', 'abc'])(

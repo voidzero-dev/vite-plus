@@ -6,8 +6,7 @@ import type { ResolvedConfig } from 'vite';
 import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
-import { loadedText } from './integration.ts';
-import { currentLoadRequest } from './load-request.ts';
+import { currentLoadRequest, hasLoadedText, loadedNames } from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
 import {
   envFileDirectories,
@@ -20,7 +19,7 @@ import type { VarlockModules } from './varlock-modules.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 
 /** The environment of this process without the values that `varlock` added. */
-function ownEnvironment({ integration, userEnv }: VarlockModules): NodeJS.ProcessEnv {
+function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   const environment = { ...process.env };
   // The config that loaded the schema can have set variables too.
   const before = { ...userEnv(), ...currentLoadRequest()?.variables };
@@ -31,10 +30,10 @@ function ownEnvironment({ integration, userEnv }: VarlockModules): NodeJS.Proces
       environment[key] = before[key];
     }
   };
-  for (const [key, item] of Object.entries(integration.varlockLoadedEnv?.config ?? {})) {
-    // The config file can have set another value after the load. An item
-    // without a value is '' when the schema has `@injectUndefinedAsEmpty`.
-    if (environment[key] === (loadedText(item) ?? '')) {
+  for (const key of loadedNames()) {
+    const value = environment[key];
+    // The config file can have set another value after the load.
+    if (value !== undefined && hasLoadedText(key, value)) {
       restore(key);
     }
   }
@@ -95,15 +94,18 @@ export function restoreClientEnv(config: ResolvedConfig): void {
 }
 
 /**
- * Take the schema out of this process when none of `projects`, those that run,
- * uses one. A later config can load it again.
+ * Take the loaded schema and its values out of this process. A later config can
+ * load it again. A config that imports `varlock/auto-load` keeps `ENV`.
  */
-export function unloadUnusedSchema(projects: TestProjects): void {
+export function unloadSchema(): void {
   const schema = loadedSchema();
-  if (schema === undefined || usedSchemas(projects).roots.length > 0) {
+  if (schema === undefined) {
     return;
   }
   const own = ownEnvironment(schema.varlock);
+  if (!isAutoLoaded()) {
+    schema.varlock.forgetEnv();
+  }
   for (const key of Object.keys(process.env)) {
     if (!Object.hasOwn(own, key)) {
       delete process.env[key];
@@ -111,4 +113,11 @@ export function unloadUnusedSchema(projects: TestProjects): void {
   }
   Object.assign(process.env, own);
   forgetSchema();
+}
+
+/** Take the schema out of this process when none of `projects`, those that run, uses one. */
+export function unloadUnusedSchema(projects: TestProjects): void {
+  if (usedSchemas(projects).roots.length === 0) {
+    unloadSchema();
+  }
 }

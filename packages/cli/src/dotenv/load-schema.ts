@@ -10,7 +10,13 @@ import {
   VARLOCK_VARIABLE,
 } from './integration.ts';
 import type { LoadRequest } from './load-request.ts';
-import { appliedGraph, currentLoadRequest, requestLoad } from './load-request.ts';
+import {
+  appliedGraph,
+  currentLoadRequest,
+  hasLoadedText,
+  loadedNames,
+  requestLoad,
+} from './load-request.ts';
 import { loadedSchemaRoot, recordAutoLoad, recordLoadedSchema } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
 import type { VarlockModules } from './varlock-modules.ts';
@@ -37,27 +43,35 @@ export interface LoadOptions {
 }
 
 /**
- * The variables of the schema that vite.config.ts or a plugin set since varlock
- * wrote its values into `process.env`. `previous` has what the last load got.
+ * The variables of the schema that vite.config.ts, a plugin, or a script set
+ * since varlock wrote its values into `process.env`. A variable that the last
+ * load got is `undefined` when one of them deleted it. `previous` has what that
+ * load got.
  */
 function variablesSetSince(
   { integration, userEnv }: VarlockModules,
   previous: LoadRequest | undefined,
-): Record<string, string> {
+): NodeJS.ProcessEnv {
   const requested = previous?.variables ?? {};
   const given = { ...userEnv(), ...requested };
   const applied = appliedGraph()?.config ?? {};
-  // A load that fails writes nothing into `process.env`, and it can be the first one.
-  const failed = loadFailed(integration) ? integration.varlockLoadedEnv?.config : undefined;
-  const variables: Record<string, string> = {};
-  for (const name of Object.keys({ ...failed, ...applied })) {
+  const hasFailed = loadFailed(integration);
+  const variables: NodeJS.ProcessEnv = {};
+  for (const name of loadedNames()) {
     const value = process.env[name];
-    if (value === undefined || value === given[name]) {
+    if (value === given[name]) {
       continue;
     }
-    const isApplied = name in applied && value === (loadedText(applied[name]) ?? '');
-    // The next load must not get the value of the failed one again.
-    if (!isApplied || (failed !== undefined && name in requested)) {
+    if (value === undefined) {
+      // varlock itself takes away a variable that has no value, such as `KEY=`.
+      if (name in applied && loadedText(applied[name]) !== undefined) {
+        variables[name] = undefined;
+      }
+    } else if (
+      !hasLoadedText(name, value) ||
+      // The next load must not get the value of the failed one again.
+      (hasFailed && requested[name] !== undefined)
+    ) {
       variables[name] = value;
     }
   }
@@ -236,21 +250,58 @@ export function loadSchema(
   schemaRoot: string,
   options: LoadOptions,
 ): void {
-  const { integration, userEnv } = varlock;
   resolveEnv(varlock, schemaRoot, options);
+  recordLoad(varlock, schemaRoot, options.outputHasSecrets === true);
+}
+
+/** Record the last load for the process and for the cache of a `vp run` task. */
+function recordLoad(varlock: VarlockModules, schemaRoot: string, outputHasSecrets: boolean): void {
   recordLoadedSchema(schemaRoot, varlock);
-  const graph = integration.varlockLoadedEnv;
+  const graph = varlock.integration.varlockLoadedEnv;
   if (graph !== undefined) {
-    trackVariables(graph, { secrets: options.outputHasSecrets === true, userEnv: userEnv() });
+    trackVariables(graph, { secrets: outputHasSecrets, userEnv: varlock.userEnv() });
   }
 }
 
 /**
- * Keep the env that `loadSchema` loaded for a build or for the tests of a run.
- * The result gives it back to the process when another config replaced it: the
- * one of a dev server that a plugin or a global setup starts, or of a build with
- * another mode that runs at the same time. It has the values of the first load,
- * as the config does.
+ * Load the schema of a test run again when a global setup set variables of the
+ * schema, such as the address of a test database. Vitest gives them to the
+ * tests, so they win over the env files. `request` is the one of the tests, and
+ * `copiesOf` finds the variables that only have the text of an env file. Returns
+ * the names of the others.
+ *
+ * A setup can also call `build()`, whose config sets variables for its own mode.
+ * So a variable that the config of the tests sets too stays as it is then.
+ */
+export function loadAfterSetups(
+  varlock: VarlockModules,
+  schemaRoot: string,
+  request: LoadRequest,
+  copiesOf: (variables: NodeJS.ProcessEnv) => ReadonlySet<string>,
+): Array<string> {
+  const last = currentLoadRequest();
+  const added = { ...last?.variables, ...variablesSetSince(varlock, last) };
+  const copies = copiesOf(added);
+  const own = request.variables;
+  const names = Object.keys(added).filter(
+    (name) =>
+      !copies.has(name) && (!(name in own) || (last === request && added[name] !== own[name])),
+  );
+  if (names.length > 0) {
+    const variables = { ...own, ...Object.fromEntries(names.map((name) => [name, added[name]])) };
+    requestLoad({ ...request, variables });
+    keepOtherVariables(() => varlock.integration.refreshVarlockEnv(schemaRoot));
+    recordLoad(varlock, schemaRoot, false);
+  }
+  return names;
+}
+
+/**
+ * Keep the env that `loadSchema` loaded for a config. The result gives it back to
+ * the process when another config replaced it: the one of a dev server or a
+ * build that a plugin or a global setup starts, or of a build with another mode
+ * that runs at the same time. It has the values of the first load, as the config
+ * does.
  */
 export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): () => void {
   const { integration } = varlock;
