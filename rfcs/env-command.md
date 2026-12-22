@@ -420,6 +420,14 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 7. **System default** (latest LTS)
    - Fallback when no version source is found
 
+### Node.js Selection for npm Templates in `vp create`
+
+`vp create` runs an npm template on the resolved version, with one exception. When that version comes from source 6 or 7 and is outside the `engines.node` range of the template, `vp create` selects a release that both the template and `vite-plus` support. It prefers an installed release, then the newest LTS, then the highest version.
+
+Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release or cannot download it.
+
+The selection does not change the user default and writes no version to the new project. If the project declares no version, the summary suggests a `vp env pin` command.
+
 ### Cache Behavior
 
 Version resolution results are cached for performance:
