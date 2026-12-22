@@ -26,8 +26,9 @@ jobs:
       artifact-id: ${{ steps.upload-changes.outputs.artifact-id }}
       command-timeouts: ${{ steps.check-upgrade-result.outputs.report }}
       # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
-      # syncs, so a timed-out fixup run stays a draft even when validation passes.
-      draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
+      # syncs, so a timed-out fixup run stays a draft even when validation passes. A PR
+      # that needs a follow-up is not complete, so it also stays a draft.
+      draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' || steps.record-changes.outputs.follow-up == 'true' }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -493,8 +494,10 @@ jobs:
             actions: read
 
       - name: Record the changes
+        id: record-changes
         run: |
           if [ -s "${UPGRADE_DEPS_META_DIR}/protected-files.diff" ]; then
+            echo 'follow-up=true' >> "${GITHUB_OUTPUT}"
             {
               printf '\n## Follow-up\n\n'
               echo 'The upgrade also edited workflows, actions, or scripts. This PR does not contain these edits. A maintainer must review and apply them.'
