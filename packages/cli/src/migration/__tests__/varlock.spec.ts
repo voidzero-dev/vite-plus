@@ -143,6 +143,30 @@ describe('migrateVarlockToVitePlus', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('names the env files that only the Vite commands load', () => {
+    write('.env.schema', '# @defaultSensitive=false\n# ---\nPORT=3000\n');
+    write('.env.production', 'PORT=80\n');
+    write('.env.test', 'PORT=81\n');
+    // Both configs load the same schema.
+    write('vitest.config.ts', VITE_CONFIG);
+    const report = createMigrationReport();
+
+    migrateVarlockToVitePlus(dir, undefined, report);
+
+    expect(report.warnings).toEqual([
+      'Before, `varlockVitePlugin()` loaded no env file of an environment, because .env.schema sets no `@currentEnv`. The Vite commands load .env.production and .env.test in the Vite mode of the same name. The `vp dotenv` commands load them with `--env`, as in `vp dotenv check --env production`.',
+    ]);
+  });
+
+  it('does not name the env files when the schema selects them', () => {
+    write('.env.production', 'APP_ENV=production\n');
+    const report = createMigrationReport();
+
+    migrateVarlockToVitePlus(dir, undefined, report);
+
+    expect(report.warnings).toEqual([]);
+  });
+
   it('removes the plugin and the integration, and keeps varlock and the schema', () => {
     expect(detectVarlockProject(dir)).toBe(true);
     const schema = read('.env.schema');
@@ -527,7 +551,7 @@ export default { plugins: [varlockVitePlugin()] };
       write('vite.config.ts', configWithPlugin('server: { port: Number(process.env[name]) },'));
 
       expect(migrate()).toEqual([
-        `${autoLoadWarning('it uses `process.env` without a fixed variable name, so the migration cannot tell if the config reads values of .env.schema. Vite+ loads them only after the config.')} Remove the import if the config reads no such value.`,
+        `${autoLoadWarning('it uses `process.env` without a fixed variable name, so the migration cannot tell if the config needs values of .env.schema when it loads. Vite+ loads them only after the config.')} Remove the import if it needs none.`,
       ]);
 
       expect(read('vite.config.ts')).toContain("import 'varlock/auto-load';\n");

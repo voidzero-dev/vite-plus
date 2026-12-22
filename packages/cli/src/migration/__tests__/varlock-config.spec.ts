@@ -17,6 +17,11 @@ function configOf(config: string, imports = ''): string {
   return `${DEFINE_CONFIG}${PLUGIN_IMPORT}${imports}\nexport default defineConfig(${config});\n`;
 }
 
+/** A config with the lines `plugins` in the list of plugins. */
+function configWithPlugins(plugins: string): string {
+  return configOf(`{\n  plugins: [\n    ${plugins}\n  ],\n}`);
+}
+
 describe('migrateViteConfig', () => {
   let dir: string;
 
@@ -110,6 +115,19 @@ export default defineConfig({
     expect(migrate(configOf(config))).toEqual({
       action: 'rewrite',
       source: `${DEFINE_CONFIG}\nexport default defineConfig(${expected});\n`,
+    });
+  });
+
+  it.each([
+    ['a(), // A\n    varlockVitePlugin()', 'a() // A'],
+    ['a(), // A\n    varlockVitePlugin() // Env', 'a() // A\n     // Env'],
+    ['a(),\n    // Env\n    varlockVitePlugin()', 'a()\n    // Env'],
+    ['a(), // A\n    varlockVitePlugin(), // Env', 'a(), // A\n    // Env'],
+    ['a() /* A, */, varlockVitePlugin()', 'a() /* A, */'],
+  ])('keeps the comments in a list with %j', (list, expected) => {
+    expect(migrate(configWithPlugins(list))).toEqual({
+      action: 'rewrite',
+      source: configWithPlugins(expected).replace(PLUGIN_IMPORT, ''),
     });
   });
 
@@ -262,11 +280,38 @@ ${DEFINE_CONFIG}export default defineConfig({ plugins: [varlock.varlockVitePlugi
         read: 'nodeProcess.env.APP_PORT',
       },
       {
+        imports: "import nodeProcess from 'node:process';\n",
+        port: 'nodeProcess.env.APP_PORT',
+        read: 'nodeProcess.env.APP_PORT',
+      },
+      {
         imports: 'const { CI, APP_PORT: port } = process.env;\n',
         port: 'port',
         read: 'process.env.APP_PORT',
       },
-    ])('takes the place of the import for $port', ({ imports, port, read }) => {
+      { imports: 'const { env } = process;\n', port: 'env.APP_PORT', read: 'env.APP_PORT' },
+      {
+        imports: 'const { env: variables } = process;\nconst { APP_PORT: port } = variables;\n',
+        port: 'port',
+        read: 'variables.APP_PORT',
+      },
+      {
+        imports: 'const { env: { APP_PORT: port } } = process;\n',
+        port: 'port',
+        read: 'process.env.APP_PORT',
+      },
+      { imports: '', port: 'first(() => process.env.APP_PORT)', read: 'process.env.APP_PORT' },
+      {
+        imports: '',
+        port: '({ get value() { return process.env.APP_PORT; } }).value',
+        read: 'process.env.APP_PORT',
+      },
+      {
+        imports: "process.env.APP_PORT = '4000';\n",
+        port: 'process.env.APP_PORT',
+        read: 'process.env.APP_PORT',
+      },
+    ])('takes the place of the import for $port with $imports', ({ imports, port, read }) => {
       const { result, expected } = migratePort(imports, port);
 
       expect(result).toEqual({
@@ -397,6 +442,21 @@ export default defineConfig({
         reason: 'it calls `loadEnv`',
       },
       {
+        imports: "process.env.APP_PORT ??= '4000';\n",
+        port: '3000',
+        reason: 'it reads and sets `process.env.APP_PORT`',
+      },
+      {
+        imports: '',
+        port: 'use({ transform(code) { return code + process.env.APP_PORT; } })',
+        reason: 'it reads `process.env.APP_PORT` in the function `transform`',
+      },
+      {
+        imports: '',
+        port: "use({ 'on-start': async () => await run(() => process.env.APP_PORT) })",
+        reason: 'it reads `process.env.APP_PORT` in the function `on-start`',
+      },
+      {
         imports: "import { port } from './generated.ts';\n",
         port: 'port',
         reason: 'it imports `./generated.ts`, which the migration cannot find',
@@ -469,6 +529,7 @@ export default defineConfig({
     it('is not needed when the config reads no variable of the env files', () => {
       write('ports.ts', 'export const port = process.env.CI ? 4000 : 3000;\n');
       write('data.json', '{ "port": 3000 }\n');
+      write('process.ts', 'export default { env: { APP_PORT: 3000 } };\n');
       for (const [imports, port] of [
         ['', 'process.env.PORT'],
         ["import { port } from './ports.ts';\n", 'port'],
@@ -476,6 +537,11 @@ export default defineConfig({
         ["import type { ENV } from 'varlock/env';\n", '3000'],
         ["import type { Missing } from './missing.ts';\n", '3000'],
         ["import { env } from 'node:process';\nimport { loadEnv } from 'vite';\n", '3000'],
+        ['const { env } = process;\nconst { env: other, version } = process;\n', '3000'],
+        ["process.env.APP_PORT = '4000';\n(process.env as Env).APP_PORT = '4000';\n", '3000'],
+        ["process.env[name] = '4000';\nprocess.env = {};\n", '3000'],
+        ['delete process.env.APP_PORT;\n', '3000'],
+        ["import process from './process.ts';\n", 'process.env.APP_PORT'],
         // The config loads the schema first already.
         ["import 'varlock/auto-load';\n", 'process.env.APP_PORT'],
       ] as const) {
@@ -488,18 +554,18 @@ export default defineConfig({
       }
     });
 
-    it('is not added when an import of the integration stays, which loads the values', () => {
-      const { result, expected } = migratePort('console.log(other);\n', 'process.env.APP_PORT');
-      expect(result).toMatchObject({ autoLoad: { unsure: false } });
-
-      const both = PLUGIN_IMPORT.replace('{ ', '{ other, ');
+    it('goes before an import of the integration that stays, which can be for types only', () => {
+      const both = PLUGIN_IMPORT.replace('{ ', '{ type VarlockVitePluginOptions, ');
       const source = configOf(
         '{ plugins: [varlockVitePlugin()], server: { port: process.env.APP_PORT } }',
-        'console.log(other);\n',
       ).replace(PLUGIN_IMPORT, both);
+
       expect(migrate(source)).toEqual({
         action: 'rewrite',
-        source: expected.replace(AUTO_LOAD, both.replace(', varlockVitePlugin', '')),
+        source: source
+          .replace(both, `${AUTO_LOAD}${both.replace(', varlockVitePlugin', '')}`)
+          .replace('plugins: [varlockVitePlugin()], ', ''),
+        autoLoad: { reason: 'it reads `process.env.APP_PORT`', unsure: false },
       });
     });
 

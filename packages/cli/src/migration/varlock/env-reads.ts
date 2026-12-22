@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { Node } from '@oxc-project/types';
+import type { Node, ObjectAssignmentTarget, ObjectPattern } from '@oxc-project/types';
 
 import { ResolverFactory } from '../../../binding/index.js';
 import { itemNames } from '../../dotenv/schema-items.ts';
@@ -68,39 +68,105 @@ function loadedKeys(root: string): LoadedKeys {
   return { keys, importsFiles };
 }
 
-/** Whether `node` is `process.env`, `import.meta.env`, or `env` from `node:process`. */
+/** Whether `node` is `process`: the global one, or the default import of `node:process`. */
+function isProcess(editor: SourceEditor, node: Node): boolean {
+  if (node.type !== 'Identifier') {
+    // `globalThis.process`
+    return memberName(node) === 'process';
+  }
+  const declaration = editor.binding(node)?.declaration;
+  const parent = declaration && editor.parent(declaration);
+  return declaration?.type === 'ImportDefaultSpecifier' && parent?.type === 'ImportDeclaration'
+    ? PROCESS_MODULES.has(parent.source.value)
+    : node.name === 'process';
+}
+
+/** Whether `node` is the property `env` in `const { env } = process`. */
+function isDestructuredEnv(editor: SourceEditor, node: Node): boolean {
+  const pattern = editor.parent(node);
+  const declarator = pattern && editor.parent(pattern);
+  return (
+    node.type === 'Property' &&
+    !node.computed &&
+    propertyName(node.key) === 'env' &&
+    declarator?.type === 'VariableDeclarator' &&
+    declarator.id === pattern &&
+    declarator.init !== null &&
+    isProcess(editor, declarator.init)
+  );
+}
+
+/** Whether `node` is `process.env`, `import.meta.env`, or a variable with the `env` of `process`. */
 function isEnvObject(editor: SourceEditor, node: Node): boolean {
   if (importedName(editor, node, PROCESS_MODULES) === 'env') {
     return true;
   }
-  if (node.type !== 'MemberExpression' || memberName(node) !== 'env') {
-    return false;
+  if (node.type === 'Identifier') {
+    const declaration = editor.binding(node)?.declaration;
+    return declaration !== undefined && isDestructuredEnv(editor, declaration);
   }
-  const { object } = node;
   return (
-    object.type === 'MetaProperty' ||
-    // `process` or `globalThis.process`
-    (object.type === 'Identifier' ? object.name : memberName(object)) === 'process'
+    node.type === 'MemberExpression' &&
+    memberName(node) === 'env' &&
+    (node.object.type === 'MetaProperty' || isProcess(editor, node.object))
   );
 }
 
-/** The keys that the code reads from the env object `node`, or `undefined` when it cannot tell. */
-function readKeys(editor: SourceEditor, node: Node): Array<string> | undefined {
-  const value = editor.withType(node);
-  const parent = editor.parent(value);
-  let keys: Array<string | undefined> = [undefined];
-  if (parent?.type === 'MemberExpression' && parent.object === value) {
+/** The keys that `pattern` reads from an object, `undefined` for one that the scan cannot tell. */
+function patternKeys({
+  properties,
+}: ObjectPattern | ObjectAssignmentTarget): Array<string | undefined> {
+  return properties.map((property) =>
+    property.type === 'Property' && !property.computed ? propertyName(property.key) : undefined,
+  );
+}
+
+/** What the code reads from an env object. */
+interface EnvAccess {
+  keys: Array<string | undefined>;
+  /** Whether the code also sets the variable, as `??=` does. */
+  sets: boolean;
+}
+
+/** What the code reads from the env object `node`, or `undefined` when it only sets or deletes. */
+function envAccess(editor: SourceEditor, node: Node): EnvAccess | undefined {
+  let target = editor.withType(node);
+  let parent = editor.parent(target);
+  let keys: EnvAccess['keys'] = [undefined];
+  if (parent?.type === 'MemberExpression' && parent.object === target) {
     keys = [memberName(parent)];
+    target = editor.withType(parent);
+    parent = editor.parent(target);
   } else if (
     parent?.type === 'VariableDeclarator' &&
-    parent.init === value &&
+    parent.init === target &&
     parent.id.type === 'ObjectPattern'
   ) {
-    keys = parent.id.properties.map((property) =>
-      property.type === 'Property' && !property.computed ? propertyName(property.key) : undefined,
-    );
+    keys = patternKeys(parent.id);
   }
-  return keys.every((key) => key !== undefined) ? keys : undefined;
+  if (parent?.type === 'UnaryExpression' && parent.operator === 'delete') {
+    return undefined;
+  }
+  if (parent?.type !== 'AssignmentExpression' || parent.left !== target) {
+    return { keys, sets: false };
+  }
+  return parent.operator === '=' ? undefined : { keys, sets: true };
+}
+
+/**
+ * The name of the function with `node` in an object, such as a hook of a
+ * plugin. Most of these run after Vite+ loads the values, but some do not.
+ */
+function objectFunction(editor: SourceEditor, node: Node): string | undefined {
+  let current = editor.functionParent(node);
+  while (current !== undefined) {
+    const property = editor.parent(editor.withType(current));
+    if (property?.type === 'Property' && property.kind === 'init') {
+      return propertyName(property.key) ?? editor.text(property.key);
+    }
+    current = editor.functionParent(current);
+  }
+  return undefined;
 }
 
 /** What the scan found in one module. */
@@ -126,25 +192,32 @@ function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): Modu
       use.imports.push(node.source.value);
     }
   };
+  const addAccess = (node: Node, object: string, { keys, sets }: EnvAccess) => {
+    const key = keys.find((candidate) => candidate !== undefined && loaded.keys.has(candidate));
+    const caller = objectFunction(editor, node);
+    if (key !== undefined && sets) {
+      use.unsure ??= `${name} reads and sets \`${object}.${key}\``;
+    } else if (key !== undefined && caller !== undefined) {
+      use.unsure ??= `${name} reads \`${object}.${key}\` in the function \`${caller}\``;
+    } else if (key !== undefined) {
+      use.read ??= `${name} reads \`${object}.${key}\``;
+    } else if (keys.includes(undefined)) {
+      use.unsure ??= `${name} uses \`${object}\` without a fixed variable name`;
+    } else if (loaded.importsFiles && keys.length > 0) {
+      use.unsure ??= `${name} reads \`${object}.${keys[0]}\`, which an imported env file can set`;
+    }
+  };
   const visit = (node: Node) => {
-    if (editor.parent(node)?.type === 'ImportSpecifier') {
+    const declaration = editor.binding(node)?.declaration;
+    if (declaration !== undefined && declaration === editor.parent(node)) {
       return;
     }
     if (importedName(editor, node, LOAD_ENV_MODULES) === 'loadEnv') {
       use.unsure ??= `${name} calls \`loadEnv\``;
     }
-    if (!isEnvObject(editor, node)) {
-      return;
-    }
-    const object = editor.text(node);
-    const keys = readKeys(editor, node);
-    const key = keys?.find((candidate) => loaded.keys.has(candidate));
-    if (key !== undefined) {
-      use.read ??= `${name} reads \`${object}.${key}\``;
-    } else if (keys === undefined) {
-      use.unsure ??= `${name} uses \`${object}\` without a fixed variable name`;
-    } else if (loaded.importsFiles && keys.length > 0) {
-      use.unsure ??= `${name} reads \`${object}.${keys[0]}\`, which an imported env file can set`;
+    const access = isEnvObject(editor, node) ? envAccess(editor, node) : undefined;
+    if (access !== undefined) {
+      addAccess(node, editor.text(node), access);
     }
   };
   editor.visit({
@@ -154,6 +227,13 @@ function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): Modu
     ImportExpression: follow,
     MemberExpression: visit,
     Identifier: visit,
+    ObjectPattern(pattern) {
+      // `const { env: { PORT } } = process`
+      const property = editor.parent(pattern);
+      if (property !== undefined && isDestructuredEnv(editor, property)) {
+        addAccess(pattern, 'process.env', { keys: patternKeys(pattern), sets: false });
+      }
+    },
   });
   return use;
 }
@@ -163,9 +243,9 @@ export interface EnvUse {
   /** What uses them, as a sentence about the config, such as ``it reads `process.env.PORT` ``. */
   reason: string;
   /**
-   * The scan found no read of a loaded variable, but cannot rule one out: a
-   * computed key, the whole env object, `loadEnv`, a module that it cannot find
-   * or parse, or more modules than it reads.
+   * The scan found no sure read of a loaded variable, but cannot rule one out: a
+   * computed key, the whole env object, `loadEnv`, a function that can run
+   * later, a module that it cannot find or parse, or more modules than it reads.
    */
   unsure: boolean;
 }

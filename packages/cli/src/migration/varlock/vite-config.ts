@@ -12,7 +12,7 @@ import type {
   Span,
 } from '@oxc-project/types';
 
-import { parseConfig } from '../../dotenv/config-edit.ts';
+import { newLineAt, parseConfig } from '../../dotenv/config-edit.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from '../../dotenv/varlock.ts';
 import type { VitePlusIntegration } from '../../dotenv/vite-config.ts';
 import { configExport, vitePlusIntegration } from '../../dotenv/vite-config.ts';
@@ -205,6 +205,7 @@ function removeItems(
   list: ArrayExpression | ObjectExpression | ImportDeclaration,
   removed: ReadonlyArray<Span>,
 ): void {
+  const { source } = editor;
   const { items, open, close } = listItems(editor, list);
   const isRemoved = (item: Span | null | undefined) =>
     removed.some(({ start }) => start === item?.start);
@@ -222,10 +223,16 @@ function removeItems(
     let { end } = item;
     const following = editor.commaBetween(end, items[index + 1]?.start ?? close);
     if (following === undefined) {
-      start = editor.commaBetween(items[first - 1]?.end ?? open, start) ?? start;
+      const comma = editor.commaBetween(items[first - 1]?.end ?? open, start);
+      if (comma !== undefined && source.slice(comma + 1, start).trim() === '') {
+        start = comma;
+      } else if (comma !== undefined) {
+        // A comment is between them, which can be about the item that stays.
+        editor.edit(comma, comma + 1, '');
+      }
     } else {
       end = following + 1;
-      while (/[ \t]/.test(editor.source[end] ?? '')) {
+      while (/[ \t]/.test(source[end] ?? '')) {
         end++;
       }
     }
@@ -371,15 +378,21 @@ export function migrateViteConfig(
     hasDotenvSchema(dir) && !loadsEarly ? configEnvUse(editor, dir, packageNames) : undefined;
   let autoLoad: EnvUse | undefined;
   for (const { declaration, specifier } of imports) {
-    if (envUse !== undefined && declaration.specifiers.length === 1) {
+    if (envUse !== undefined) {
       const quote = source[declaration.source.start];
       const semicolon = source[declaration.end - 1] === ';' ? ';' : '';
-      editor.replace(declaration, `import ${quote}${AUTO_LOAD}${quote}${semicolon}`);
+      const newImport = `import ${quote}${AUTO_LOAD}${quote}${semicolon}`;
       autoLoad = envUse;
       envUse = undefined;
-    } else {
-      removeImport(editor, declaration, specifier);
+      if (declaration.specifiers.length === 1) {
+        editor.replace(declaration, newImport);
+        continue;
+      }
+      // An import that stays for its types loads nothing.
+      const { start } = declaration;
+      editor.edit(start, start, `${newImport}${newLineAt(source, start)}`);
     }
+    removeImport(editor, declaration, specifier);
   }
   const { content } = editor.finish();
   return content === source
