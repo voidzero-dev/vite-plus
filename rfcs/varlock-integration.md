@@ -360,6 +360,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 | 27  | The ID of the run for CodeBuild, Codefresh, and Codemagic in `@varlock/ci-env-info`                                                                     | A cache miss in each run of these platforms                                              |
 | 28  | Reset only the variables that the runtime injected. Now it sets every variable of the process back to its first value                                   | A copy of the variables outside the schema around each load                              |
 | 29  | Mask an object such as a `Map` or a class instance, and `console.dir`, also when a tool replaced the global console, as Vitest does in its workers      | A limit in the guide                                                                     |
+| 30  | Load an env file whose environment has a dot in its name, such as `.env.prod.eu`                                                                        | A warning of `init`, which asks for another name                                         |
 
 ## Open questions
 
