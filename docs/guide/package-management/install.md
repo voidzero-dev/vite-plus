@@ -37,7 +37,7 @@ vp install react
 | `--save-catalog`         | Save the dependency to the default catalog.                                 | Requires package names.                                                                              |
 | `-g, --global`           | Install globally.                                                           | Requires the global CLI. Uses the [global package store](./global-packages). Requires package names. |
 | `--node <version>`       | Node.js version to use for global installation.                             | Requires --global.                                                                                   |
-| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer.                                                       |
+| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer. Defaults to 5.                                        |
 
 ## Compatibility
 

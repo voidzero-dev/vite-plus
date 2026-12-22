@@ -24,7 +24,7 @@ vp outdated -g
 | `--compatible`                 | Show only versions within compatible ranges.        |                                                                              |
 | `--sort-by <field>`            | Sort results by field.                              |                                                                              |
 | `-g, --global`                 | Check globally installed packages.                  | Requires the global CLI. Uses the [global package store](./global-packages). |
-| `--concurrency <number>`       | Number of global package checks to run in parallel. | Requires --global. Must be a positive integer.                               |
+| `--concurrency <number>`       | Number of global package checks to run in parallel. | Requires --global. Must be a positive integer. Defaults to 15.               |
 
 ## Compatibility
 

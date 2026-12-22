@@ -15,7 +15,7 @@ vp update -g
 | --------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | `-L, --latest`              | Update to the latest versions, ignoring version ranges.                          | Global mode clears recorded version ranges.                                  |
 | `-g, --global`              | Update global packages.                                                          | Requires the global CLI. Uses the [global package store](./global-packages). |
-| `--concurrency <number>`    | Number of global package updates to run in parallel.                             | Requires --global. Must be a positive integer.                               |
+| `--concurrency <number>`    | Number of global package updates to run in parallel.                             | Requires --global. Must be a positive integer. Defaults to 5.                |
 | `--reinstall-node-mismatch` | Reinstall up-to-date global packages installed with a different Node.js version. | Requires --global.                                                           |
 | `--ignore-node-mismatch`    | Skip up-to-date global packages installed with a different Node.js version.      | Requires --global.                                                           |
 | `-r, --recursive`           | Update recursively in all workspace packages.                                    |                                                                              |
