@@ -11,6 +11,7 @@ import { resolveApproveBuildTargets } from '../../utils/approve-builds.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
+import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { updateWorkspaceConfig } from '../../utils/workspace.ts';
 import {
   generateTanStackRoutes,
@@ -325,9 +326,10 @@ describe('runRemoteTemplateCommand', () => {
     await runRemoteTemplateCommand(workspaceInfo, '/workspace', templateInfo, false, true);
     vi.unstubAllEnvs();
 
+    const localVp = fileURLToPath(import.meta.resolve('vite-plus/bin'));
     expect(runCommandSilently).toHaveBeenLastCalledWith({
       command: process.execPath,
-      args: [fileURLToPath(import.meta.resolve('vite-plus/bin')), 'dlx', '--', 'create-foo', 'app'],
+      args: [localVp, CREATE_DLX, 'dlx', '--', 'create-foo', 'app'],
       cwd: '/workspace',
       envs: { VP_PACKAGE_MANAGER: 'pnpm@10.32.0' },
     });
