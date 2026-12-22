@@ -4,11 +4,14 @@ import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
+import { findEnvFiles } from '../../dotenv/env-files.ts';
+import { environmentNote } from '../../dotenv/init-report.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
 import {
   addVarlockCommand,
   DOTENV_SCHEMA_FILE,
   INSTALL_FIELDS,
+  otherLoadPaths,
   supportedVarlockRange,
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
@@ -178,10 +181,26 @@ function importsVitePlus(module: string, pkg: PackageManifest | undefined): bool
 /** Say why the config got `import 'varlock/auto-load'`, and what it costs. */
 function autoLoadWarning(config: string, { reason, unsure }: EnvUse): string {
   const use = unsure
-    ? `${reason}, so the migration cannot tell if the config reads values of ${DOTENV_SCHEMA_FILE}. Vite+ loads them only after the config.`
+    ? `${reason}, so the migration cannot tell if the config needs values of ${DOTENV_SCHEMA_FILE} when it loads. Vite+ loads them only after the config.`
     : `${reason}, and Vite+ loads ${DOTENV_SCHEMA_FILE} only after the config.`;
-  const advice = unsure ? ' Remove the import if the config reads no such value.' : '';
+  const advice = unsure ? ' Remove the import if it needs none.' : '';
   return `Added \`import '${AUTO_LOAD}'\` to ${config}: ${use} Commands that evaluate the config, such as \`vp check\`, can now fail when the env config is invalid.${advice}`;
+}
+
+/**
+ * Name the env files in `root` that only the Vite commands load. Vite+ gives the
+ * Vite mode to varlock as the environment, and `varlockVitePlugin()` does not.
+ */
+function environmentWarning(root: string): string | undefined {
+  const file = path.join(root, DOTENV_SCHEMA_FILE);
+  if (otherLoadPaths(root) !== undefined || !fs.existsSync(file)) {
+    return undefined;
+  }
+  const [note] = environmentNote(findEnvFiles(root), fs.readFileSync(file, 'utf8'), true);
+  return (
+    note &&
+    `Before, \`${VITE_PLUGIN}()\` loaded no env file of an environment, because ${displayRelative(file)} sets no \`@currentEnv\`. ${note}`
+  );
 }
 
 /** The first file in `dir` whose content matches, as a reason to keep a dependency. */
@@ -302,6 +321,12 @@ export function migrateVarlockToVitePlus(
         changed = true;
         if (result.autoLoad !== undefined) {
           addMigrationWarning(report, autoLoadWarning(name, result.autoLoad));
+        }
+        const integration = vitePlusIntegration(file, result.source, dir);
+        const warning =
+          integration.state === 'loads' ? environmentWarning(integration.schemaRoot) : undefined;
+        if (warning !== undefined) {
+          addMigrationWarning(report, warning);
         }
       }
     }
