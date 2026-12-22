@@ -1,0 +1,339 @@
+// `vp dotenv scan`: looks for the values of sensitive items in the files of a
+// project, with the rules of the scan in `vp build` (`leak-scan.ts`).
+//
+// `varlock scan` compares each line with the plain value and reads staged files
+// from the working tree. It misses a key in PEM format, a value with an escape,
+// and a secret that only the Git index has.
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { errorMessage } from '../utils/error.ts';
+import { findGitRoot } from '../utils/git.ts';
+import { displayRelative } from '../utils/path.ts';
+import { errorMsg, log, noteMsg, passMsg, warnMsg } from '../utils/terminal.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { loadedPaths } from './integration.ts';
+import type { Leak, SensitiveItem } from './leak-scan.ts';
+import {
+  findLeaks,
+  isBinary,
+  leakLines,
+  MIN_LENGTH,
+  readText,
+  sensitiveItems,
+} from './leak-scan.ts';
+import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+
+export interface ScanOptions {
+  cwd: string;
+  /** Files, directories, and globs, relative to `cwd`. */
+  targets: ReadonlyArray<string>;
+  staged: boolean;
+  includeIgnored: boolean;
+}
+
+/** The result of a scan. */
+export interface ScanReport {
+  /** The number of text files that the scan searched. */
+  scanned: number;
+  leaks: Array<Leak>;
+  /** The files of `varlock freeze` that are not encrypted. */
+  frozen: Array<string>;
+  /** The files and directories that the scan could not read. */
+  unreadable: Array<string>;
+}
+
+interface TextFile {
+  file: string;
+  content: Buffer;
+}
+
+function git(cwd: string, args: ReadonlyArray<string>, input?: string): Buffer {
+  const { error, status, stderr, stdout } = spawnSync('git', args, {
+    cwd,
+    input,
+    maxBuffer: Number.POSITIVE_INFINITY,
+  });
+  if (error !== undefined || status !== 0) {
+    throw new Error(`Git failed: ${error?.message ?? stderr.toString().trim()}`);
+  }
+  return stdout;
+}
+
+/** The entries of a list that Git separates with NUL characters. */
+function gitList(cwd: string, args: ReadonlyArray<string>): Array<string> {
+  return git(cwd, args).toString('utf8').split('\0').filter(Boolean);
+}
+
+interface StagedFile {
+  /** The path from the root of the repository. */
+  file: string;
+  /** The Git object that has the content. */
+  id: string;
+}
+
+/** `160000` is the mode of a submodule, which has no content in this repository. */
+const SUBMODULE_MODE = '160000';
+
+/** The files that the next commit adds or changes. */
+function stagedFiles(cwd: string): Array<StagedFile> {
+  // `git diff --cached` explains nothing outside a repository.
+  git(cwd, ['rev-parse', '--git-dir']);
+  // A hook in a linked worktree has a `GIT_DIR` and no root of the working
+  // tree, so the paths are only right from the root of the repository.
+  const entries = gitList(cwd, [
+    '-c',
+    'diff.relative=false',
+    'diff',
+    '--cached',
+    '--raw',
+    '--no-abbrev',
+    '--no-renames',
+    '--diff-filter=d',
+    '-z',
+  ]);
+  const files: Array<StagedFile> = [];
+  for (let index = 0; index < entries.length; index += 2) {
+    // `:<old mode> <mode> <old id> <id> <status>`, then the path.
+    const [, mode, , id] = entries[index].split(' ');
+    // An unmerged file has no id. Git refuses a commit with one.
+    if (mode !== SUBMODULE_MODE && /[^0]/.test(id)) {
+      files.push({ file: entries[index + 1], id });
+    }
+  }
+  return files;
+}
+
+const BATCH_SIZE = 100;
+
+/** The staged text files, with the content in the index. */
+function* readStagedFiles(cwd: string): Generator<TextFile> {
+  const files = stagedFiles(cwd);
+  for (let start = 0; start < files.length; start += BATCH_SIZE) {
+    const batch = files.slice(start, start + BATCH_SIZE);
+    const output = git(cwd, ['cat-file', '--batch'], batch.map(({ id }) => `${id}\n`).join(''));
+    let offset = 0;
+    for (const { file } of batch) {
+      // `<id> blob <size>`, a line break, the content, and a line break.
+      const lineEnd = output.indexOf('\n', offset);
+      const [, type, size] = output.subarray(offset, lineEnd).toString().split(' ');
+      if (type !== 'blob') {
+        throw new Error(`Git has no content for the staged file ${file}`);
+      }
+      const contentStart = lineEnd + 1;
+      const content = output.subarray(contentStart, contentStart + Number(size));
+      offset = contentStart + content.length + 1;
+      if (!isBinary(content)) {
+        yield { file, content };
+      }
+    }
+  }
+}
+
+/** The files below `directory` that Git tracks or would add. */
+function filesOfGit(directory: string): Array<string> {
+  const names = gitList(directory, [
+    'ls-files',
+    '--cached',
+    '--others',
+    '--exclude-standard',
+    '-z',
+  ]);
+  return (
+    names
+      .values()
+      .map((name) => path.join(directory, name))
+      // Not a deleted file, a symbolic link, whose text is a path, or a submodule.
+      .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile())
+      .toArray()
+  );
+}
+
+const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
+
+/** The files below `directory`, without the data of Git and installed packages. */
+function filesBelow(directory: string): Array<string> {
+  let entries: Array<fs.Dirent>;
+  try {
+    entries = fs.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    // The scan cannot read this path as a file either, so the report names it.
+    return [directory];
+  }
+  return entries.flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      return SKIPPED_DIRECTORIES.has(entry.name) ? [] : filesBelow(file);
+    }
+    return entry.isFile() ? [file] : [];
+  });
+}
+
+/** The paths that `target` names. A path can have glob characters, as in `[slug].ts`. */
+function targetPaths(cwd: string, target: string): Array<string> {
+  const exact = path.resolve(cwd, target);
+  if (fs.existsSync(exact)) {
+    return [exact];
+  }
+  const matches = fs.globSync(target, { cwd });
+  if (matches.length === 0) {
+    throw new Error(`No file or directory matches ${target}`);
+  }
+  return matches.map((match) => path.resolve(cwd, match));
+}
+
+const ENV_FILE = /^\.env(?:\.|$)/;
+
+/**
+ * Whether `file` is an env file that stays on this machine. It is the place of
+ * its values, and not a copy. `ofGit` has the files that Git does not ignore.
+ */
+function isLocalEnvFile(
+  file: string,
+  loaded: ReadonlySet<string>,
+  ofGit: ReadonlySet<string> | undefined,
+): boolean {
+  const name = path.basename(file);
+  return ofGit === undefined
+    ? loaded.has(file) && name !== DOTENV_SCHEMA_FILE
+    : !ofGit.has(file) && (loaded.has(file) || ENV_FILE.test(name));
+}
+
+/** The files to scan, without `--staged`. */
+function filesToScan(options: ScanOptions, graph: LoadedEnvGraph): ReadonlySet<string> {
+  const { cwd, targets, includeIgnored } = options;
+  const ofGit = findGitRoot(cwd) === null ? undefined : new Set(filesOfGit(cwd));
+  if (ofGit !== undefined && targets.length === 0 && !includeIgnored) {
+    return ofGit;
+  }
+  const loaded = new Set(loadedPaths(graph));
+  const paths =
+    targets.length === 0 ? [cwd] : targets.flatMap((target) => targetPaths(cwd, target));
+  return new Set(
+    paths.flatMap((file) =>
+      fs.statSync(file, { throwIfNoEntry: false })?.isDirectory()
+        ? filesBelow(file).filter((entry) => !isLocalEnvFile(entry, loaded, ofGit))
+        : [file],
+    ),
+  );
+}
+
+/** The text files among `files`. The ones that cannot be read go to `unreadable`. */
+function* readFiles(files: Iterable<string>, unreadable: Array<string>): Generator<TextFile> {
+  for (const file of files) {
+    let content: Buffer | undefined;
+    try {
+      content = readText(file);
+    } catch {
+      unreadable.push(file);
+    }
+    if (content !== undefined) {
+      yield { file, content };
+    }
+  }
+}
+
+/** Whether a file of `varlock freeze`, which has every value, is not encrypted. */
+function isPlaintextFrozenEnv({ file, content }: TextFile): boolean {
+  const text = path.basename(file) === '.varlock-frozen-env' ? content.toString().trim() : '';
+  return text !== '' && !text.startsWith('varlock:v1:');
+}
+
+/** Look for `items` in the files that `options` names. Throws when it cannot list them. */
+export function scanProject(
+  options: ScanOptions,
+  graph: LoadedEnvGraph,
+  items: ReadonlyArray<SensitiveItem>,
+): ScanReport {
+  const report: ScanReport = { scanned: 0, leaks: [], frozen: [], unreadable: [] };
+  const files = options.staged
+    ? readStagedFiles(options.cwd)
+    : readFiles(filesToScan(options, graph), report.unreadable);
+  for (const file of files) {
+    report.scanned++;
+    report.leaks.push(...findLeaks(file.file, file.content, items));
+    if (isPlaintextFrozenEnv(file)) {
+      report.frozen.push(file.file);
+    }
+  }
+  return report;
+}
+
+/** Say which sensitive items of `graph` the scan does not look for, and why. */
+function reportSkippedItems(graph: LoadedEnvGraph, items: ReadonlyArray<SensitiveItem>): void {
+  const searched = new Set(items.map(({ key }) => key));
+  const skipped = Object.entries(graph.config).filter(
+    ([key, item]) => item.isSensitive && item.preventLeaks !== false && !searched.has(key),
+  );
+  const errors = graph.errors?.configItems ?? {};
+  const unresolved = skipped.flatMap(([key]) => (Object.hasOwn(errors, key) ? [key] : []));
+  if (unresolved.length > 0) {
+    warnMsg(
+      `The scan does not look for ${unresolved.join(', ')}, because varlock could not resolve the value. Run \`vp dotenv check\` to see why.`,
+    );
+  }
+  const short = skipped.flatMap(([key, item]) => (item.value === undefined ? [] : [key]));
+  if (short.length > 0) {
+    noteMsg(
+      `The scan does not look for ${short.join(', ')}: a value with fewer than ${MIN_LENGTH} characters also occurs by accident.`,
+    );
+  }
+}
+
+function count(amount: number, noun: string): string {
+  return `${amount} ${noun}${amount === 1 ? '' : 's'}`;
+}
+
+/**
+ * Scan the files that `options` names for the sensitive values of `graph`, and
+ * print the result. Returns the exit code.
+ */
+export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number {
+  const { cwd, staged } = options;
+  const items = sensitiveItems(graph.config);
+  let report: ScanReport;
+  try {
+    report = scanProject(options, graph, items);
+  } catch (error) {
+    errorMsg(errorMessage(error));
+    return 1;
+  }
+  reportSkippedItems(graph, items);
+  const { scanned, leaks, frozen, unreadable } = report;
+  // Git gives the paths of staged files from the root of the repository.
+  const displayPath = (file: string) => (staged ? file : displayRelative(file, cwd) || '.');
+  if (unreadable.length > 0) {
+    warnMsg(`The scan could not read ${unreadable.map(displayPath).join(', ')}.`);
+  }
+  if (frozen.length > 0) {
+    errorMsg(
+      `${frozen.map(displayPath).join(', ')} has every value in plaintext. Set \`_VARLOCK_ENV_KEY\` and run \`vp exec varlock freeze\` again to encrypt it.`,
+    );
+  }
+  if (leaks.length > 0) {
+    errorMsg(
+      [
+        'Found plaintext copies of sensitive values:',
+        ...leakLines(leaks, displayPath, leaks.length),
+        `Remove them, and replace each secret that was committed or published. If a value is not a secret, mark its item \`@public\` in ${DOTENV_SCHEMA_FILE}.`,
+      ].join('\n'),
+    );
+  }
+  if (frozen.length > 0 || leaks.length > 0) {
+    return 1;
+  }
+  if (scanned > 0) {
+    passMsg(
+      `Found no plaintext copies of ${count(items.length, 'sensitive value')} (scanned ${count(scanned, 'file')})`,
+    );
+  } else if (staged) {
+    log('No staged text files to scan.');
+  } else {
+    warnMsg(
+      'The scan found no text files. To scan files that Git ignores, name their directory, for example `vp dotenv scan dist`.',
+    );
+  }
+  return 0;
+}

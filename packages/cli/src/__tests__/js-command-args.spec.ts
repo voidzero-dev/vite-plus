@@ -80,12 +80,15 @@ describe('JavaScript command NAPI arguments', () => {
       includeIgnored: false,
       interactive: true,
       execCommand: [],
+      redact: true,
       keychainArgs: [],
     });
-    expect(expectParsed(parseDotenvArgs(['exec', '--', 'node', '-h'])).execCommand).toEqual([
-      'node',
-      '-h',
-    ]);
+    const exec = ['exec', '--env', 'test', '--no-redact', '--', 'node', '-h'];
+    expect(expectParsed(parseDotenvArgs(exec))).toMatchObject({
+      env: 'test',
+      execCommand: ['node', '-h'],
+      redact: false,
+    });
   });
 
   it('keeps migrate runtime defaults out of Rust', () => {

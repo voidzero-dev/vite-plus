@@ -5,26 +5,23 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DotenvArgs } from '../../../binding/index.js';
-import type { JsonObject } from '../../utils/json-value.ts';
 import type { AddWorkspace } from '../varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
   addVarlockHint,
-  buildVarlockInvocation,
   findPackageRoot,
   findVarlockPackage,
-  formatCheckPassMessage,
   hasDotenvSchema,
   missingVarlockMessage,
   moveVarlockToDependencies,
   otherLoadPaths,
   parseLoadOutput,
-  renderMaskedValues,
   schemaEntryFiles,
   supportedVarlockRange,
-  unmatchedEnvWarning,
+  varlockArgs,
   varlockDependencyField,
+  varlockFilter,
   varlockLoadPaths,
   varlockRangeWarning,
   varlockVersionWarning,
@@ -40,152 +37,84 @@ function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>
     includeIgnored: false,
     interactive: true,
     execCommand: [],
+    redact: true,
     keychainArgs: [],
     ...overrides,
   };
 }
 
-describe('buildVarlockInvocation', () => {
-  it('maps init to varlock init, with --agent when prompts are off', () => {
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }), false)).toEqual({
-      argv: ['init'],
-      output: 'inherit',
-    });
-    expect(
-      buildVarlockInvocation(dotenvArgs({ command: 'init', interactive: false }), false),
-    ).toEqual({
-      argv: ['init', '--agent'],
-      output: 'inherit',
-    });
+describe('varlockArgs', () => {
+  it('runs varlock init without prompts when they are off', () => {
+    expect(varlockArgs(dotenvArgs({ command: 'init' }))).toEqual(['init']);
+    expect(varlockArgs(dotenvArgs({ command: 'init', interactive: false }))).toEqual([
+      'init',
+      '--agent',
+    ]);
   });
 
-  it('never lets varlock init prompt over an existing schema', () => {
-    // Its prompts delete files that only the schema it writes would keep.
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'init' }), true)).toEqual({
-      argv: ['init', '--agent'],
-      output: 'inherit',
-    });
+  const load = ['load', '--format', 'json-full', '--compact'];
+
+  it('validates every item without its value', () => {
+    expect(varlockArgs(dotenvArgs({ command: 'check', env: 'production' }))).toEqual([
+      ...load,
+      '--agent',
+      '--include-internal',
+      '--env',
+      'production',
+    ]);
   });
 
-  it('validates with redacted JSON so check never prints values', () => {
-    expect(
-      buildVarlockInvocation(dotenvArgs({ command: 'check', env: 'production' }), false),
-    ).toEqual({
-      argv: ['load', '--format', 'json-full', '--compact', '--agent', '--env', 'production'],
-      output: 'check',
-    });
-  });
-
-  it('masks print output unless --reveal is passed', () => {
+  it('masks the values to print unless --reveal is passed', () => {
     for (const format of ['env', 'json', 'shell'] as const) {
-      expect(buildVarlockInvocation(dotenvArgs({ command: 'print', format }), false)).toEqual({
-        argv: ['load', '--format', 'json', '--agent'],
-        output: 'masked',
-      });
-      expect(
-        buildVarlockInvocation(dotenvArgs({ command: 'print', format, reveal: true }), false),
-      ).toEqual({ argv: ['load', '--format', format], output: 'inherit' });
+      expect(varlockArgs(dotenvArgs({ command: 'print', format }))).toEqual([...load, '--agent']);
+      expect(varlockArgs(dotenvArgs({ command: 'print', format, reveal: true }))).toEqual(load);
     }
   });
 
   it('explains one key, or lists every item through the pretty load output', () => {
-    expect(
-      buildVarlockInvocation(
-        dotenvArgs({ command: 'explain', key: 'API_URL', env: 'test' }),
-        false,
-      ),
-    ).toEqual({ argv: ['explain', 'API_URL', '--env', 'test'], output: 'inherit' });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'explain' }), false)).toEqual({
-      argv: ['load'],
-      output: 'inherit',
-    });
+    const one = dotenvArgs({ command: 'explain', key: 'API_URL', env: 'test' });
+    expect(varlockArgs(one)).toEqual(['explain', 'API_URL', '--env', 'test']);
+    expect(varlockArgs(dotenvArgs({ command: 'explain' }))).toEqual(['load']);
   });
 
-  it('passes scan flags before the targets', () => {
-    expect(
-      buildVarlockInvocation(
-        dotenvArgs({ command: 'scan', targets: ['dist'], staged: true, includeIgnored: true }),
-        false,
-      ),
-    ).toEqual({ argv: ['scan', '--staged', '--include-ignored', 'dist'], output: 'inherit' });
+  it('loads every value to scan for, also those that the app does not get', () => {
+    const args = dotenvArgs({ command: 'scan', targets: ['dist'], env: 'staging' });
+    expect(varlockArgs(args)).toEqual([
+      ...load,
+      '--include-internal',
+      '--filter',
+      '*',
+      '--env',
+      'staging',
+    ]);
   });
 
   it('maps exec to varlock run and keeps the command after --', () => {
-    expect(
-      buildVarlockInvocation(
-        dotenvArgs({ command: 'exec', execCommand: ['node', '--inspect', 'a.ts'] }),
-        false,
-      ),
-    ).toEqual({ argv: ['run', '--', 'node', '--inspect', 'a.ts'], output: 'inherit' });
+    const args = dotenvArgs({ command: 'exec', execCommand: ['node', '--inspect', 'a.ts'] });
+    expect(varlockArgs(args)).toEqual(['run', '--', 'node', '--inspect', 'a.ts']);
+    expect(varlockArgs({ ...args, redact: false })).toEqual([
+      'run',
+      '--no-redact-stdout',
+      '--',
+      'node',
+      '--inspect',
+      'a.ts',
+    ]);
   });
 
-  it('maps encrypt and lock to the varlock commands with the terminal attached', () => {
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'encrypt' }), false)).toEqual({
-      argv: ['encrypt'],
-      output: 'inherit',
-    });
-    expect(
-      buildVarlockInvocation(dotenvArgs({ command: 'encrypt', file: '.env.local' }), false),
-    ).toEqual({
-      argv: ['encrypt', '--file', '.env.local'],
-      output: 'inherit',
-    });
-    expect(buildVarlockInvocation(dotenvArgs({ command: 'lock' }), false)).toEqual({
-      argv: ['lock'],
-      output: 'inherit',
-    });
-  });
-
-  it('forwards keychain arguments to varlock keychain unchanged', () => {
-    expect(
-      buildVarlockInvocation(
-        dotenvArgs({ command: 'keychain', keychainArgs: ['set', 'API_KEY', '--force'] }),
-        false,
-      ),
-    ).toEqual({ argv: ['keychain', 'set', 'API_KEY', '--force'], output: 'inherit' });
-  });
-});
-
-describe('renderMaskedValues', () => {
-  const values = {
-    API_URL: 'http://localhost:3000',
-    API_PORT: 3000,
-    DEBUG: false,
-    GREETING: 'hello "world"',
-    PRICE: '$5',
-    QUOTE: "it's\nfine",
-    STRIPE_SECRET_KEY: 'sk▒▒▒▒▒',
-    EMPTY: null,
-  };
-
-  it('renders dotenv lines and quotes values that need it', () => {
-    expect(renderMaskedValues(values, 'env')).toBe(
-      [
-        'API_URL=http://localhost:3000',
-        'API_PORT=3000',
-        'DEBUG=false',
-        `GREETING='hello "world"'`,
-        "PRICE='$5'",
-        String.raw`QUOTE="it's\nfine"`,
-        "STRIPE_SECRET_KEY='sk▒▒▒▒▒'",
-        'EMPTY=',
-        '',
-      ].join('\n'),
-    );
-  });
-
-  it('renders shell exports with single quotes', () => {
-    expect(renderMaskedValues({ A: "it's", B: 'plain' }, 'shell')).toBe(
-      "export A='it'\\''s'\nexport B=plain\n",
-    );
-  });
-
-  it('renders JSON as is', () => {
-    expect(renderMaskedValues({ A: 1 }, 'json')).toBe('{\n  "A": 1\n}\n');
-  });
-
-  it('prints nothing for an empty config', () => {
-    expect(renderMaskedValues({}, 'env')).toBe('');
+  it('maps encrypt, lock, and keychain to the varlock commands', () => {
+    expect(varlockArgs(dotenvArgs({ command: 'encrypt' }))).toEqual(['encrypt']);
+    expect(varlockArgs(dotenvArgs({ command: 'encrypt', file: '.env.local' }))).toEqual([
+      'encrypt',
+      '--file',
+      '.env.local',
+    ]);
+    expect(varlockArgs(dotenvArgs({ command: 'lock' }))).toEqual(['lock']);
+    const keychainArgs = ['set', 'API_KEY', '--force'];
+    expect(varlockArgs(dotenvArgs({ command: 'keychain', keychainArgs }))).toEqual([
+      'keychain',
+      ...keychainArgs,
+    ]);
   });
 });
 
@@ -205,49 +134,6 @@ describe('parseLoadOutput', () => {
       A: '1',
     });
     expect(parseLoadOutput('note: cached\n{"A":"1"}\ndone\n')).toEqual({ A: '1' });
-  });
-});
-
-const cwd = path.resolve('/project');
-
-function graph(config: JsonObject): JsonObject {
-  return { config };
-}
-
-describe('formatCheckPassMessage', () => {
-  it('counts config items', () => {
-    expect(formatCheckPassMessage(graph({ A: { value: 1 }, B: { isSensitive: false } }), cwd)).toBe(
-      'Found no errors in 2 config items (1 has a value)',
-    );
-    expect(formatCheckPassMessage(graph({ A: { isSensitive: false } }), cwd)).toBe(
-      'Found no errors in 1 config item (0 have a value)',
-    );
-    expect(formatCheckPassMessage(undefined, cwd)).toBe('Found no errors in the env config');
-  });
-
-  it('lists the loaded files in load order', () => {
-    const sources = [
-      { type: 'container', enabled: true },
-      { type: 'overrides', path: '.env.production.local', enabled: true },
-      { type: 'values', path: '.env.production', enabled: true },
-      { type: 'values', path: '.env.staging', enabled: false },
-      { type: 'values', path: '.env', enabled: true },
-      { type: 'schema', path: '.env.schema', enabled: true },
-    ];
-    expect(formatCheckPassMessage({ config: { A: { value: 1 } }, sources }, cwd)).toBe(
-      'Found no errors in 1 config item (1 has a value), loaded from .env.schema, .env, .env.production, .env.production.local',
-    );
-  });
-
-  it('names the files relative to the working directory', () => {
-    const sources = [
-      { type: 'values', path: '.env', enabled: true },
-      { type: 'schema', path: '.env.schema', enabled: true },
-    ];
-    const basePath = path.join(cwd, 'config');
-    expect(formatCheckPassMessage({ config: {}, basePath, sources }, cwd)).toBe(
-      `Found no errors in 0 config items (0 have a value), loaded from ${path.join('config', '.env.schema')}, ${path.join('config', '.env')}`,
-    );
   });
 });
 
@@ -322,6 +208,16 @@ describe('package lookups', () => {
     expect(otherLoadPaths(dir)).toEqual([dir, path.join(dir, 'env')]);
   });
 
+  it('names the setting that limits the items', () => {
+    expect(varlockFilter(dir, {})).toBeUndefined();
+    expect(varlockFilter(dir, { _VARLOCK_FILTER: 'API_*' })).toBe('_VARLOCK_FILTER');
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ varlock: { loadPath: '../', filter: 'API_*' } }),
+    );
+    expect(varlockFilter(dir, {})).toBe('`varlock.filter` in package.json');
+  });
+
   it('finds the package root by name', () => {
     const pkg = path.join(dir, 'node_modules', 'varlock');
     fs.mkdirSync(path.join(pkg, 'dist', 'runtime'), { recursive: true });
@@ -357,28 +253,6 @@ describe('package lookups', () => {
 
   it('reads the supported range from the vite-plus peer dependency', () => {
     expect(supportedVarlockRange()).toMatch(/^\^1\./);
-  });
-});
-
-function loaded(...paths: Array<string>) {
-  return {
-    config: {},
-    sources: paths.map((file) => ({ type: 'values', path: file, enabled: true })),
-  };
-}
-
-describe('unmatchedEnvWarning', () => {
-  it('warns when --env loaded no file of that environment', () => {
-    expect(
-      unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'staging', cwd),
-    ).toBeUndefined();
-    expect(
-      unmatchedEnvWarning(loaded('.env.schema', 'config/.env.staging.local'), 'staging', cwd),
-    ).toBeUndefined();
-    expect(unmatchedEnvWarning(loaded('.env.schema', '.env.staging'), 'stagign', cwd)).toBe(
-      'varlock loaded no .env.stagign or .env.stagign.local file for `--env stagign`. Check the environment name.',
-    );
-    expect(unmatchedEnvWarning(undefined, 'staging', cwd)).toBeUndefined();
   });
 });
 

@@ -25,7 +25,7 @@ export interface SensitiveItem {
 // Shorter values, such as a region, occur in text that has nothing to do with
 // the env config. An entry of a list or an object, such as `admin` in a list of
 // roles, is often a word, so it must be longer.
-const MIN_LENGTH = 5;
+export const MIN_LENGTH = 5;
 const MIN_ENTRY_LENGTH = 12;
 
 /** The strings in the entries of an array or an object. */
@@ -90,7 +90,8 @@ export function sensitiveItems(config: LoadedEnvGraph['config']): Array<Sensitiv
 
 const SAMPLE_SIZE = 8192;
 
-function isBinary(content: Buffer): boolean {
+/** Whether `content` has a NUL character near its start, as an image has. */
+export function isBinary(content: Buffer): boolean {
   return content.subarray(0, SAMPLE_SIZE).includes(0);
 }
 
@@ -157,17 +158,17 @@ export function findLeaks(
   });
 }
 
-const MAX_REPORTED = 20;
-
-/** `leaks` as lines of a report. They name the items and never show a value. */
+/**
+ * The first `limit` of `leaks` as lines of a report. They name the items and
+ * never show a value.
+ */
 export function leakLines(
   leaks: ReadonlyArray<Leak>,
   displayPath: (file: string) => string,
+  limit = 20,
 ): Array<string> {
   const lines = leaks
-    .slice(0, MAX_REPORTED)
+    .slice(0, limit)
     .map(({ key, file, line, column }) => `  ${key}: ${displayPath(file)}:${line}:${column}`);
-  return leaks.length > MAX_REPORTED
-    ? [...lines, `  and ${leaks.length - MAX_REPORTED} more`]
-    : lines;
+  return leaks.length > limit ? [...lines, `  and ${leaks.length - limit} more`] : lines;
 }

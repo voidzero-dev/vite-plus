@@ -28,7 +28,12 @@ export interface LoadedEnvSource {
 export interface LoadedEnvGraph {
   config: Record<string, LoadedEnvItem>;
   /** The errors of the load, when it found some. */
-  errors?: object;
+  errors?: {
+    /** The error of each item that has no valid value. */
+    configItems?: Record<string, string>;
+    /** The errors of the schema and the env files. varlock then resolves no value. */
+    root?: Array<string>;
+  };
   /** The directory that varlock loaded from. */
   basePath?: string;
   sources?: Array<LoadedEnvSource>;
@@ -36,7 +41,7 @@ export interface LoadedEnvGraph {
   absentSourcePaths?: Array<string>;
   /** The items whose value comes from the environment of the process. */
   overrideKeys?: Array<string>;
-  settings?: { encryptInjectedEnv?: boolean };
+  settings?: { encryptInjectedEnv?: boolean; injectUndefinedAsEmpty?: boolean };
 }
 
 /** The options of `varlockVitePlugin()` that Vite+ sets. */

@@ -4350,6 +4350,7 @@ export interface DotenvArgs {
   includeIgnored: boolean;
   interactive: boolean;
   execCommand: Array<string>;
+  redact: boolean;
   file?: string;
   keychainArgs: Array<string>;
 }
