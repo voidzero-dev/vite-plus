@@ -4,7 +4,7 @@
 // The integration runs `varlock load` as soon as it is imported, in the
 // working directory, and passes no environment. Vite+ knows the schema root
 // and the Vite mode later, when Vite resolves the config. So this module
-// refuses the load at import, and adds the mode to the loads that follow
+// refuses the load at import, and adds options to the loads that follow
 // (`loadSchema` in load-schema.ts).
 
 import type { ExecVarlockResult } from 'varlock/exec-sync-varlock';
@@ -48,7 +48,7 @@ function loadWithHiddenVariables(
   return result;
 }
 
-/** Run `varlock load` for the integration, for the environment of the current request. */
+/** Run `varlock load` for the integration, with the options of the current request. */
 export function execSyncVarlock(command: string, options: ExecOptions): ExecVarlockResult {
   const request = currentLoadRequest();
   if (request === undefined) {
@@ -58,9 +58,10 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     throw new Error('Vite+ loads the schema when Vite resolves the config.');
   }
   const env = withVarlockDefaults(options.env ?? process.env);
+  const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';
   try {
     return loadWithHiddenVariables((hidden) =>
-      execSync(`${command} --env ${request.environment}`, {
+      execSync(`${command} --env ${request.environment}${deferred}`, {
         ...options,
         // Like `findVarlockPackage`: the project first, then vite-plus.
         callerDir: pkgRoot,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pkgRoot } from '../../utils/path.ts';
+import type { requestLoad as RequestLoad } from '../load-request.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
 
 interface ExecOptions {
@@ -28,7 +29,7 @@ class VarlockExecError extends Error {
 }
 
 let execSyncVarlock: typeof ExecSyncVarlock;
-let requestLoad: (request: { environment: string }) => void;
+let requestLoad: typeof RequestLoad;
 
 beforeEach(async () => {
   Object.assign(cli, { runs: [], results: [], hidden: {} });
@@ -70,7 +71,7 @@ describe('execSyncVarlock', () => {
   });
 
   it('loads for the environment of the request', () => {
-    requestLoad({ environment: 'staging' });
+    requestLoad({ environment: 'staging', allowsMissingBootValues: false });
     expect(load({ A: '1' }).stdout).toBe('{}');
     expect(cli.runs).toEqual([
       {
@@ -83,11 +84,19 @@ describe('execSyncVarlock', () => {
     ]);
   });
 
+  it('lets a build pass without the values that a server gets when it starts', () => {
+    requestLoad({ environment: 'production', allowsMissingBootValues: true });
+    load();
+    expect(cli.runs.map(({ command }) => command)).toEqual([
+      'load --format json-full --env production --defer-boot-required',
+    ]);
+  });
+
   it.each([
     ['a load that passes', (graph: string) => graph],
     ['a load that fails', (graph: string) => new VarlockExecError('invalid', graph, '', 1)],
   ])('loads again with the variables that a cached task hides, after %s', (_, result) => {
-    requestLoad({ environment: 'production' });
+    requestLoad({ environment: 'production', allowsMissingBootValues: false });
     cli.hidden = { TOKEN: 'shell', OTHER: 'not in the schema' };
     const complete = '{"config":{"TOKEN":{"value":"shell"}},"overrideKeys":["TOKEN"]}';
     cli.results = [result('{"config":{"TOKEN":{}}}'), complete];
@@ -100,7 +109,7 @@ describe('execSyncVarlock', () => {
   });
 
   it('keeps the reason of a failure', () => {
-    requestLoad({ environment: 'production' });
+    requestLoad({ environment: 'production', allowsMissingBootValues: false });
     const invalid = new VarlockExecError('invalid', '{"config":{}}', 'the errors', 1);
     cli.results = [invalid, new Error('no varlock binary')];
     expect(() => load()).toThrow(invalid);

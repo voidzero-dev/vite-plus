@@ -159,9 +159,17 @@ describe('a config with a schema', () => {
     // The runtime copies `process.env` when it is first imported.
     expect(imports).toEqual(['varlock/env', '@varlock/vite-integration']);
     await resolve(defineConfig({ root }));
-    expect(varlock.loads).toEqual([{ root, environment: 'production' }]);
+    expect(varlock.loads).toEqual([
+      { root, environment: 'production', allowsMissingBootValues: true },
+    ]);
     await resolve(defineConfig({ root }), 'serve');
-    expect(varlock.loads.at(-1)).toEqual({ root, environment: 'development' });
+    expect(varlock.loads.at(-1)).toMatchObject({ root, environment: 'development' });
+  });
+
+  it('needs every value in a build that writes them into the server output', async () => {
+    write('.env.schema');
+    await resolve(defineConfig({ root, dotenv: { ssrInjectMode: 'resolved-env' } }));
+    expect(varlock.loads).toEqual([{ root, environment: 'production' }]);
   });
 
   it.each<[string, () => InlineConfig]>([
