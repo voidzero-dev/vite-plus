@@ -1,7 +1,8 @@
-mod loaded_config;
+mod build_context;
 mod native_preview;
 mod workspace_imports;
 use std::{
+    cell::OnceCell,
     collections::HashSet,
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -9,7 +10,7 @@ use std::{
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
-use loaded_config::build_call_blocker;
+use build_context::{build_call_blocker, sets_old_option, used_by_another_package};
 pub use native_preview::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
@@ -73,17 +74,22 @@ pub(crate) fn rewrite_pack_build_options(
     file: PackFile<'_>,
 ) -> (String, Vec<String>) {
     let mut warnings = Vec::new();
+    let shared_script = OnceCell::new();
+    let blocker = |object: &Node<'_, StrDoc<SupportLang>>| {
+        if external_skip_needs_manual_migration(object) {
+            return Some(EXTERNAL_SKIP_WARNING);
+        }
+        build_call_blocker(object, file).or_else(|| {
+            let shared = *shared_script.get_or_init(|| used_by_another_package(file));
+            shared.then_some(SHARED_BUILD_WARNING)
+        })
+    };
     let rewritten = rewrite_pack_options(content, file, |object| {
         if !is_pack_build_object(object) {
             return false;
         }
-        let blocker = if external_skip_needs_manual_migration(object) {
-            Some(EXTERNAL_SKIP_WARNING)
-        } else {
-            build_call_blocker(object, file)
-        };
-        let Some(warning) = blocker else { return true };
-        if !warnings.iter().any(|existing| existing == warning) {
+        let Some(warning) = blocker(object) else { return true };
+        if sets_old_option(object) && !warnings.iter().any(|existing| existing == warning) {
             warnings.push(warning.to_owned());
         }
         false
@@ -92,7 +98,7 @@ pub(crate) fn rewrite_pack_build_options(
     // gets no compiler check later, so only select one that does not depend on that version.
     let rewritten = rewrite_pack_dts_generators_matching(
         &rewritten,
-        is_pack_build_object,
+        |object| is_pack_build_object(object) && blocker(object).is_none(),
         |generator, value| {
             if value.kind() != "object" {
                 return generator == "oxc";
@@ -345,10 +351,10 @@ fn property_value<'a, D: Doc>(node: &Node<'a, D>, name: &str) -> Option<Node<'a,
         .or_else(|| (property.kind() == "shorthand_property_identifier").then_some(property))
 }
 
-/// Resolve a path that `options` set as a string literal against `base`.
-fn path_option<D: Doc>(options: &Node<'_, D>, name: &str, base: &Path) -> Option<PathBuf> {
-    let value = property_value(options, name).filter(|value| value.kind() == "string")?.text();
-    let mut path = base.to_path_buf();
+fn build_directory<D: Doc>(options: &Node<'_, D>, file: PackFile<'_>) -> Option<PathBuf> {
+    let mut path = file.package().to_path_buf();
+    let Some(cwd) = find_property(options, "cwd") else { return Some(path) };
+    let value = cwd.field("value").filter(|value| value.kind() == "string")?.text();
     for part in Path::new(value.trim_matches(['\'', '"'])).components() {
         if part == Component::ParentDir {
             path.pop();
@@ -357,29 +363,6 @@ fn path_option<D: Doc>(options: &Node<'_, D>, name: &str, base: &Path) -> Option
         }
     }
     Some(path)
-}
-
-/// The directory that the options build in. Without `cwd`, tsdown builds where a config that
-/// `config` names is. None if they set the directory without a string literal.
-fn build_directory<D: Doc>(options: &Node<'_, D>, file: PackFile<'_>) -> Option<PathBuf> {
-    let package = file.package();
-    if find_property(options, "cwd").is_some() {
-        return path_option(options, "cwd", package);
-    }
-    if let Some(config) = find_property(options, "config")
-        && config
-            .field("value")
-            .is_none_or(|value| !matches!(value.kind().as_ref(), "true" | "false"))
-    {
-        let path = path_option(options, "config", package)?;
-        if path.is_file() {
-            return path.parent().map(Path::to_path_buf);
-        }
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-    Some(package.to_path_buf())
 }
 
 /// Edits only direct properties. Spreads, duplicate keys and computed keys make
@@ -481,15 +464,18 @@ pub(crate) fn can_edit_object<D: Doc>(node: &Node<'_, D>) -> bool {
 }
 
 const LOADED_CONFIG_WARNING: &str = concat!(
-    "Cannot safely upgrade the options of a build() call, because the tsdown config that it also ",
-    "loads sets external, noExternal or neverBundle. Migrate both manually; apart from dts, the ",
-    "options of the call were left unchanged. ",
+    "Kept the build() options because the call can load a tsdown config. ",
+    "Rename them in both places, because tsdown can reject a mix of old and new names. ",
     "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
 );
 const UNKNOWN_PACKAGES_WARNING: &str = concat!(
-    "Cannot safely upgrade the options of a build() call, because migration cannot tell which ",
-    "packages it builds or bundles. Migrate them manually; apart from dts, the options of the ",
-    "call were left unchanged. ",
+    "Kept the build() options because migration could not determine what the call builds or bundles. ",
+    "Check the build directory and dependencies before migrating the options manually. ",
+    "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
+);
+const SHARED_BUILD_WARNING: &str = concat!(
+    "Kept the build() options because a script in another workspace package uses this file. ",
+    "Check each package that uses it when migrating the options manually. ",
     "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
 );
 const EXTERNAL_SKIP_WARNING: &str = concat!(
@@ -1561,7 +1547,7 @@ await tsdownBuild(({ skipNodeModulesBundle: true, external: ['cloudflare:workers
     }
 
     #[test]
-    fn leaves_non_pack_and_ambiguous_build_calls_unchanged() {
+    fn leaves_other_build_calls_unchanged() {
         for input in [
             "import * as tsdown from 'vite-plus/pack';\nawait tsdown.build({ skipNodeModulesBundle: true });",
             "import { build } from 'vite';\nawait build({ skipNodeModulesBundle: true });",
@@ -1574,14 +1560,28 @@ await tsdownBuild(({ skipNodeModulesBundle: true, external: ['cloudflare:workers
             "import { build } from 'vite-plus/pack';\nfunction run() { function build(options: unknown) { return options; } build({ skipNodeModulesBundle: true }); }",
             "import { build as tsdownBuild } from 'vite-plus/pack';\nbuild({ skipNodeModulesBundle: true });",
             "import { defineConfig as build } from 'vite-plus/pack';\nbuild({ skipNodeModulesBundle: true });",
-            "import { build } from 'vite-plus/pack';\nawait build({ ...shared, skipNodeModulesBundle: true });",
-            "import { build } from 'vite-plus/pack';\nawait build({ [key]: true, skipNodeModulesBundle: true });",
             "import { build } from 'vite-plus/pack';\nconst options = { skipNodeModulesBundle: true };\nawait build(options);",
+            "import { build } from 'vite-plus/pack';\nawait build({ cwd, entry: 'index.ts', dts: { generator: 'oxc', oxc: { sourcemap: true } } });",
+            "import { build } from 'vite-plus/pack';\nawait build({ config: './tsdown.base.ts', deps: { neverBundle: true } });",
+            "import { build } from 'vite-plus/pack';\nawait build({ ...shared, entry: 'index.ts' });",
         ] {
             assert_eq!(
                 rewrite_pack_build_options(input, true),
                 (input.to_owned(), vec![]),
                 "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_options_when_a_build_call_config_or_directory_is_unknown() {
+        for property in ["...shared", "[key]: true", "cwd", r"cwd: './build-\u006d'"] {
+            let input = format!(
+                "import {{ build }} from 'vite-plus/pack';\nawait build({{ {property}, skipNodeModulesBundle: true }});"
+            );
+            assert_eq!(
+                rewrite_pack_build_options(&input, true),
+                (input, vec![UNKNOWN_PACKAGES_WARNING.to_owned()]),
             );
         }
     }

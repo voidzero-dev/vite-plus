@@ -1,6 +1,6 @@
 # migration_tsdown_build_script_output
 
-Migrated build() scripts still build. The first keeps bundling a workspace package, and TypeScript 6 emits its declarations. The second also loads a tsdown config with external, so migration only warns about it.
+Migrated build() scripts still build. The first keeps bundling a workspace package, and TypeScript 6 emits its declarations. The second loads a tsdown config, so migration keeps the call's options and warns.
 
 ## `vp migrate --no-interactive`
 
@@ -11,7 +11,7 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 4 config updates applied, 3 files had imports rewritten
 ! Warnings:
-  - packages/lib/scripts/build-with-config.ts: Cannot safely upgrade the options of a build() call, because the tsdown config that it also loads sets external, noExternal or neverBundle. Migrate both manually; apart from dts, the options of the call were left unchanged. See https://tsdown.dev/options/dependencies#migration-from-deprecated-options
+  - packages/lib/scripts/build-with-config.ts: Kept the build() options because the call can load a tsdown config. Rename them in both places, because tsdown can reject a mix of old and new names. See https://tsdown.dev/options/dependencies#migration-from-deprecated-options
 → Manual follow-up:
   - Please manually merge packages/lib/tsdown.config.ts into packages/lib/vite.config.ts, see https://viteplus.dev/guide/migrate#tsdown
 ```

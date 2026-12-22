@@ -2,7 +2,7 @@
 name = "migration_tsdown_build_script_output"
 vp = "global"
 local-registry = true
-comment = "Migrated build() scripts still build. The first keeps bundling a workspace package, and TypeScript 6 emits its declarations. The second also loads a tsdown config with external, so migration only warns about it."
+comment = "Migrated build() scripts still build. The first keeps bundling a workspace package, and TypeScript 6 emits its declarations. The second loads a tsdown config, so migration keeps the call's options and warns."
 steps = [
   ["vp", "migrate", "--no-interactive"],
   ["vpt", "print-file", "packages/lib/scripts/build.ts"],

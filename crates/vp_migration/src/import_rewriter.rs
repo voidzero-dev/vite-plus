@@ -2617,7 +2617,7 @@ pub fn rewrite_imports_in_directory_with_options(
             }
         })
         .collect();
-    // Write after every file is rewritten, because a pack config also reads other files.
+    // Finish reading workspace imports before any source files are rewritten.
     let results: Vec<(PathBuf, FileResult, bool)> = results
         .into_par_iter()
         .map(|(file_path, result, preserved_vitest, content)| {
@@ -3468,7 +3468,7 @@ import { defineConfig as pack } from 'tsdown';
         {
             let actual = std::fs::read_to_string(file).unwrap();
             assert!(actual.contains(upgraded), "{actual}");
-            assert!(actual.contains("copy: 'assets'"), "{actual}");
+            assert!(actual.contains("publicDir: 'assets'"), "{actual}");
         }
         assert_eq!(std::fs::read_to_string(source_file).unwrap(), example);
         assert!(rewrite_imports_in_directory(temp.path()).unwrap().modified_files.is_empty());
@@ -3492,166 +3492,138 @@ import { defineConfig as pack } from 'tsdown';
         std::fs::write(&source_file, source).unwrap();
         let result = rewrite_imports_in_directory(temp.path()).unwrap();
         assert!(result.errors.is_empty());
-        assert_eq!(result.modified_files.len(), 2);
+        assert_eq!(result.modified_files, vec![vite_config.clone()]);
+        assert!(result.warnings.iter().any(|(path, warning)| {
+            path == &source_file && warning.contains("can load a tsdown config")
+        }));
         assert!(std::fs::read_to_string(vite_config).unwrap().contains("unbundle: true"));
         assert_eq!(std::fs::read_to_string(tsdown_config).unwrap(), tsdown_options);
-        let actual = std::fs::read_to_string(source_file).unwrap();
-        assert!(actual.contains("import { build } from 'tsdown';"), "{actual}");
-        assert!(actual.contains("await build({ publicDir: 'standalone' });"), "{actual}");
-        assert!(actual.contains("copy: 'bundled'"), "{actual}");
+        assert_eq!(std::fs::read_to_string(source_file).unwrap(), source);
     }
 
     #[test]
-    fn migrate_tsdown_build_call_that_loads_a_config() {
-        let skip = "{ skipNodeModulesBundle: true }";
-        let no_external = "{ noExternal: ['a'] }";
-        let upgraded = "{ deps: { neverBundle: true } }";
-        let default_kept =
-            "{ deps: { alwaysBundle: ['a'], resolveDepSubpath: true }, external: ['b'] }";
-        for (config_file, config, options, expected) in [
-            ("tsdown.config.ts", "export default { external: ['b'] };", skip, None),
-            ("tsdown.config.ts", "export default { external(id) { return true } };", skip, None),
-            ("tsdown.config.json", r#"{ "external": ["b"] }"#, skip, None),
-            ("package.json", r#"{ "tsdown": { "external": ["b"] } }"#, skip, None),
-            ("tsdown.config.ts", "export default { deps: { neverBundle: ['b'] } };", skip, None),
-            // Migration moves `external` to `inputOptions` in this config, so both can be merged.
+    fn migrate_only_standalone_tsdown_build_options() {
+        for (package, config_file, config, call, kept) in [
             (
-                "tsdown.config.ts",
-                "export default { external: ['b'], skipNodeModulesBundle: true };",
-                skip,
-                Some(upgraded),
+                "",
+                "tsdown.config.mjs",
+                "export default { inputOptions(input) { input.transform = { define: { APP: '1' } }; return input; } };",
+                "await build({ external: ['cloudflare:workers'], skipNodeModulesBundle: true, dts: { oxc: true } });",
+                true,
             ),
             (
-                "tsdown.config.ts",
-                "const base = { external: ['b'] };\nexport default { ...base };",
-                skip,
-                None,
-            ),
-            // These do not set `external` or `neverBundle` for the call.
-            ("tsdown.config.ts", "export default { entry: 'a.ts' };", skip, Some(upgraded)),
-            ("tsdown.config.ts", "export default { external: undefined };", skip, Some(upgraded)),
-            (
-                "tsdown.config.ts",
-                "export default { deps: { dts: { neverBundle: ['b'] } } };",
-                skip,
-                Some(upgraded),
-            ),
-            (
-                "tsdown.config.ts",
-                "import { build } from 'tsdown';\nexport const other = () => build({ external: ['b'] });\nexport default {};",
-                skip,
-                Some(upgraded),
-            ),
-            // tsdown searches from the package directory, unless `cwd` or `config` name another.
-            (
-                "scripts/tsdown.config.ts",
-                "export default { external: ['b'] };",
-                skip,
-                Some(upgraded),
-            ),
-            (
-                "inputs/tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ cwd: './inputs', skipNodeModulesBundle: true }",
-                None,
-            ),
-            (
-                "tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ cwd: '..', skipNodeModulesBundle: true }",
-                Some("{ cwd: '..', deps: { neverBundle: true } }"),
-            ),
-            (
-                "inputs/tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ config: './inputs', skipNodeModulesBundle: true }",
-                None,
-            ),
-            (
-                "tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ config: './missing.ts', skipNodeModulesBundle: true }",
-                None,
-            ),
-            (
-                "tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ config: file, skipNodeModulesBundle: true }",
-                None,
-            ),
-            ("tsdown.config.ts", "export default {};", "{ config: file, noExternal: ['a'] }", None),
-            // The call builds other packages, which can load a config of their own.
-            (
+                "packages/lib",
                 "packages/lib/tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ workspace: ['packages/lib'], skipNodeModulesBundle: true }",
-                None,
+                "const deps = { dts: { alwaysBundle: ['types-inline'] } }; export default { deps };",
+                "await build({ entry: 'index.ts', skipNodeModulesBundle: true, dts: { eager: true } });",
+                true,
             ),
-            ("tsdown.config.ts", "export default { workspace: true };", skip, None),
-            ("tsdown.config.ts", "export default { workspace: false };", skip, Some(upgraded)),
-            ("tsdown.config.ts", "export default { cwd: './packages/lib' };", skip, None),
             (
+                "",
+                "scripts/tsdown.base.ts",
+                "export default { entry: 'index.ts', noExternal: ['@repo/shared'] };",
+                "for (const cwd of ['packages/lib']) { await build({ cwd, config: './scripts/tsdown.base.ts', noExternal: ['picocolors'] }); }",
+                true,
+            ),
+            (
+                "",
+                "packages/lib/tsdown.config.json",
+                r#"{ "entry": "index.ts" }"#,
+                "await build({ cwd: './packages/lib', publicDir: 'public' });",
+                true,
+            ),
+            (
+                "",
+                "package.json",
+                r#"{ "tsdown": {} }"#,
+                "await build({ publicDir: 'public' });",
+                true,
+            ),
+            (
+                "packages/lib",
+                "package.json",
+                r#"{ "tsdown": {} }"#,
+                "await build({ publicDir: 'public' });",
+                false,
+            ),
+            (
+                "",
                 "tsdown.config.ts",
-                "export default { cwd: './packages/lib' };",
-                "{ cwd: '.', skipNodeModulesBundle: true }",
-                Some("{ cwd: '.', deps: { neverBundle: true } }"),
+                "export default {};",
+                "await build({ config: false, publicDir: 'public' });",
+                false,
             ),
             (
-                "tsdown.config.ts",
-                "export default { skipNodeModulesBundle: true };",
-                "{ external: ['b'] }",
-                None,
+                "",
+                "scripts/tsdown.config.ts",
+                "export default {};",
+                "await build({ publicDir: 'public' });",
+                false,
             ),
             (
-                "tsdown.config.ts",
-                "export default { skipNodeModulesBundle: true };",
-                "{ external: ['b'], skipNodeModulesBundle: true }",
-                Some("{ inputOptions: { external: ['b'] }, deps: { neverBundle: true } }"),
+                "",
+                "scripts/tsdown.config.ts",
+                "export default {};",
+                "await build({ config: true, publicDir: 'public' });",
+                false,
             ),
-            (
-                "tsdown.config.ts",
-                "export default { external: ['b'] };",
-                "{ config: false, skipNodeModulesBundle: true }",
-                Some("{ config: false, deps: { neverBundle: true } }"),
-            ),
-            (
-                "scripts/pack.ts",
-                "export default { external: ['b'] };",
-                "{ config: './scripts/pack.ts', skipNodeModulesBundle: true }",
-                None,
-            ),
-            (
-                "tsdown.config.ts",
-                "export default { noExternal: ['b'] };",
-                no_external,
-                Some("{ deps: { alwaysBundle: ['a'] } }"),
-            ),
-            (
-                "tsdown.config.ts",
-                "export default { ...base, noExternal: ['b'] };",
-                no_external,
-                None,
-            ),
-            ("tsdown.config.ts", "export default { external: ['b'] };", default_kept, None),
         ] {
             let temp = tempdir().unwrap();
             let root = temp.path();
-            write_pack_fixture(root, "package.json", "{}");
             write_pack_fixture(root, ".gitignore", "node_modules/\n");
+            write_pack_fixture(
+                root,
+                Path::new(package).join("package.json").to_str().unwrap(),
+                "{}",
+            );
             write_tsdown_fixture(root, "0.23.0");
             write_pack_fixture(root, config_file, config);
-            let script = |options| {
-                format!("import {{ build }} from 'vite-plus/pack';\nawait build({options});\n")
-            };
-            write_pack_fixture(root, "scripts/build.ts", &script(options));
+            let path = Path::new(package).join("scripts/build.mjs");
+            let script = format!("import {{ build }} from 'vite-plus/pack';\n{call}\n");
+            write_pack_fixture(root, path.to_str().unwrap(), &script);
             let result = rewrite_imports_in_directory(root).unwrap();
-            let warnings: Vec<_> = result.warnings.iter().map(|(file, _)| file.clone()).collect();
-            let conflicts = expected.is_none() && options != default_kept;
-            assert_eq!(!warnings.is_empty(), conflicts, "{config} {options}: {warnings:?}");
-            assert_eq!(
-                std::fs::read_to_string(root.join("scripts/build.ts")).unwrap(),
-                script(expected.unwrap_or(options)),
+            assert!(result.errors.is_empty());
+            assert_eq!(!result.warnings.is_empty(), kept, "{config_file} {call}");
+            let actual = std::fs::read_to_string(root.join(path)).unwrap();
+            let expected = if kept { script } else { script.replace("publicDir:", "copy:") };
+            assert_eq!(actual, expected, "{config_file} {call}");
+        }
+    }
+
+    #[test]
+    fn keep_tsdown_build_script_invoked_from_another_workspace_package() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let script = "import { build } from 'vite-plus/pack';\nawait build({ entry: 'index.ts', skipNodeModulesBundle: true });\n";
+        write_pack_fixture(root, "package.json", "{}");
+        write_pack_fixture(root, "scripts/build.mjs", script);
+        write_pack_fixture(
+            root,
+            "packages/lib/tsdown.config.ts",
+            "export default { external: ['cloudflare:workers'] };",
+        );
+        for command in [
+            "node '../../scripts/build.mjs'",
+            "cd ../.. && node scripts/build.mjs",
+            "CI=$CI node '../../scripts/build.mjs'",
+            "cd ../.. && CI=$CI node scripts/build.mjs",
+        ] {
+            let manifest = serde_json::json!({"name": "lib", "scripts": {"build": command}});
+            write_pack_fixture(root, "packages/lib/package.json", &manifest.to_string());
+            let options = RewriteImportsOptions {
+                project_dirs: Some(vec![root.to_path_buf(), root.join("packages/lib")]),
+                ..RewriteImportsOptions::default()
+            };
+            let result = rewrite_imports_in_directory_with_options(root, options).unwrap();
+            assert!(result.errors.is_empty());
+            assert!(
+                result.warnings.iter().any(|(path, warning)| {
+                    path.ends_with("scripts/build.mjs")
+                        && warning.contains("another workspace package")
+                }),
+                "{command}"
             );
+            assert_eq!(std::fs::read_to_string(root.join("scripts/build.mjs")).unwrap(), script);
         }
     }
 
@@ -3701,7 +3673,7 @@ import { defineConfig as pack } from 'tsdown';
         write_pack_fixture(
             root,
             "packages/lib/scripts/build.ts",
-            "import { build } from 'tsdown';\nawait build({ skipNodeModulesBundle: true });\n",
+            "import { build } from 'tsdown';\nawait build({ config: false, skipNodeModulesBundle: true });\n",
         );
         write_pack_fixture(
             root,
@@ -3713,7 +3685,7 @@ import { defineConfig as pack } from 'tsdown';
             "packages/lib/tsdown.config.ts",
             "export default { entry: 'src/index.ts' };",
         );
-        // A script at the root can build each package through `cwd` or `config`.
+        // A standalone script at the root can build packages through `cwd`.
         write_pack_fixture(
             root,
             "package.json",
@@ -3722,7 +3694,7 @@ import { defineConfig as pack } from 'tsdown';
         write_pack_fixture(
             root,
             "scripts/build.ts",
-            "import { build } from 'tsdown';\nawait build({ cwd: './packages/lib', skipNodeModulesBundle: true });\nawait build({ cwd: './packages/production', skipNodeModulesBundle: true });\nawait build({ cwd, skipNodeModulesBundle: true });\nawait build({ config: './packages/lib/tsdown.config.ts', skipNodeModulesBundle: true });\nawait build({ config: './packages/lib', skipNodeModulesBundle: true });\n",
+            "import { build } from 'tsdown';\nawait build({ cwd: './packages/lib', config: false, skipNodeModulesBundle: true });\nawait build({ cwd: './packages/production', skipNodeModulesBundle: true });\nawait build({ cwd, skipNodeModulesBundle: true });\n",
         );
         assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
         let deps = "deps: { alwaysBundle: ['@repo/shared', '@repo/shared/**', '@repo/utils'], neverBundle: true }";
@@ -3732,11 +3704,9 @@ import { defineConfig as pack } from 'tsdown';
         }
         let actual = std::fs::read_to_string(root.join("scripts/build.ts")).unwrap();
         for expected in [
-            &format!("build({{ cwd: './packages/lib', {deps} }})"),
+            &format!("build({{ cwd: './packages/lib', config: false, {deps} }})"),
             "build({ cwd: './packages/production', deps: { neverBundle: true } })",
             "build({ cwd, skipNodeModulesBundle: true })",
-            &format!("build({{ config: './packages/lib/tsdown.config.ts', {deps} }})"),
-            &format!("build({{ config: './packages/lib', {deps} }})"),
         ] {
             assert!(actual.contains(expected), "{actual}");
         }
@@ -3784,7 +3754,7 @@ import { defineConfig as pack } from 'tsdown';
 
     #[test]
     fn migrate_skip_node_modules_keeps_workspace_packages_in_declarations() {
-        let migrate = |dts: &str, config: &str, import: &str| {
+        let migrate = |dts: &str, import: &str| {
             let temp = tempdir().unwrap();
             let root = temp.path();
             write_tsdown_fixture(root, "0.23.0");
@@ -3795,7 +3765,6 @@ import { defineConfig as pack } from 'tsdown';
             for (file, content) in [
                 ("packages/lib/package.json", r#"{ "devDependencies": { "@repo/shared": "*" } }"#),
                 ("packages/lib/index.ts", &index),
-                ("packages/lib/tsdown.config.ts", config),
                 ("packages/lib/scripts/build.ts", &script),
                 ("packages/shared/package.json", r#"{ "name": "@repo/shared" }"#),
             ] {
@@ -3808,10 +3777,9 @@ import { defineConfig as pack } from 'tsdown';
             let result = rewrite_imports_in_directory_with_options(root, options).unwrap();
             let actual =
                 std::fs::read_to_string(root.join("packages/lib/scripts/build.ts")).unwrap();
-            assert_eq!(result.warnings.is_empty(), actual != script, "{dts} {config}: {actual}");
+            assert_eq!(result.warnings.is_empty(), actual != script, "{dts}: {actual}");
             (actual != script).then_some(actual)
         };
-        let no_rules = "export default {};";
         for (dts, expected) in [
             // The declarations bundle what `deps.alwaysBundle` lists.
             ("{}", "{}"),
@@ -3830,21 +3798,19 @@ import { defineConfig as pack } from 'tsdown';
                 "{ alwaysBundle: ['a'], neverBundle: true }",
             ),
         ] {
-            let actual = migrate(dts, no_rules, "@repo/shared").unwrap();
+            let actual = migrate(dts, "@repo/shared").unwrap();
             assert!(actual.contains("alwaysBundle: ['@repo/shared'], "), "{actual}");
             assert!(actual.contains(&format!("dts: {expected}")), "{dts}: {actual}");
         }
-        for (dts, config) in [
-            ("{ alwaysBundle: (id) => id === 'a' }", no_rules),
-            ("{ alwaysBundle(id) { return id === 'a' } }", no_rules),
-            ("{ ...rules }", no_rules),
-            ("rules", no_rules),
-            ("{}", "export default { deps: { dts: { alwaysBundle: ['a'] } } };"),
-            ("{}", "export default { deps: { dts: { neverBundle: true } } };"),
+        for dts in [
+            "{ alwaysBundle: (id) => id === 'a' }",
+            "{ alwaysBundle(id) { return id === 'a' } }",
+            "{ ...rules }",
+            "rules",
         ] {
-            assert_eq!(migrate(dts, config, "@repo/shared"), None, "{dts} {config}");
+            assert_eq!(migrate(dts, "@repo/shared"), None, "{dts}");
             // Without a workspace package to bundle, the rules keep their meaning.
-            assert!(migrate(dts, config, "react").is_some(), "{dts} {config}");
+            assert!(migrate(dts, "react").is_some(), "{dts}");
         }
     }
 
