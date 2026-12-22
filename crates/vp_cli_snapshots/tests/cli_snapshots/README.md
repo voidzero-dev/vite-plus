@@ -365,7 +365,11 @@ steps = [
 
 - `expect-milestone` blocks until the named milestone arrives, then captures
   the rendered screen into the snapshot.
-- `write` sends raw text, `write-line` adds the platform newline.
+- `write` sends raw text, `write-line` adds the platform newline. Answer a
+  program that reads a line with `write-line`, also for an empty line: the
+  conhost of Windows Server 2022 can miss the wakeup for such a read, so on
+  Windows the runner then sends a Shift key release every 500 ms until the
+  child exits.
 - `write-key` sends one of: `up`, `down`, `left`, `right`, `enter`,
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
