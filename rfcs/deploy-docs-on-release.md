@@ -56,8 +56,10 @@ Five parts:
    release is published.
 4. Add `deploy-docs-main.yml`, which takes over the push trigger and deploys
    `main` to the `viteplus-main` preview project.
-5. Split `deploy-docs-preview.yml` into a build job and a deploy job; its
-   trigger, staging target, and PR comment step stay as they are.
+5. Split `deploy-docs-preview.yml` into a build job and a deploy job. PR
+   previews still run on `pull_request`, but the action path filter changes
+   from `deploy-docs/**` to `build-docs/**`. The staging target and the PR
+   comment step stay as they are.
 
 ### `.github/actions/build-docs`
 
@@ -216,9 +218,13 @@ jobs:
 
 ### `deploy-docs-preview.yml`: PR previews
 
-`deploy-docs-preview.yml` keeps its trigger, its `viteplus-staging.void.app`
-target, and its PR comment step. Per-PR staging deploys remain the place to
-review docs changes before merge.
+`deploy-docs-preview.yml` keeps its `viteplus-staging.void.app` target and its
+PR comment step. Per-PR staging deploys remain the place to review docs changes
+before merge.
+
+PR previews still run on `pull_request`. The action path filter changes from
+`deploy-docs/**` to `build-docs/**`. Pushes to `main` trigger a preview for
+either action.
 
 This workflow starts before a person reviews the PR, and code that runs early
 in a job can change later steps through `GITHUB_ENV`, `GITHUB_PATH`, or files.
