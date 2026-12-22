@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { NewSchema, SchemaFacts } from '../new-schema.ts';
-import { newSchema } from '../new-schema.ts';
+import { hasOwnValue, newSchema } from '../new-schema.ts';
 import { itemValues, readValue } from '../schema-items.ts';
 
 const CLIENT_HEADER = `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
@@ -32,15 +32,15 @@ function schemaOf({
   shellNames = [],
   ...facts
 }: Project): NewSchema {
-  const texts = new Map<string, Array<string>>();
-  for (const file of envFiles) {
+  const texts = new Map<string, Map<string, string>>();
+  for (const [index, file] of envFiles.entries()) {
     for (const [key, text] of itemValues(file)) {
-      texts.set(key, [...(texts.get(key) ?? []), text]);
+      texts.set(key, new Map([...(texts.get(key) ?? []), [`.env.${index}`, text]]));
     }
   }
   const values = Array.from(texts, ([key, raws]): [string, Array<string>] => [
     key,
-    raws.map((raw) => readValue(raw).text).filter((text) => text !== ''),
+    Array.from(raws.values(), (raw) => readValue(raw).text).filter((text) => text !== ''),
   ]);
   return newSchema({
     typesFile: 'env.d.ts',
@@ -62,6 +62,27 @@ function item(key: string, { schema }: Pick<NewSchema, 'schema'>): string {
 }
 
 const HEX = '5f2a9c1b7d3e8a604c5f2a9c1b7d3e8a';
+
+describe('hasOwnValue', () => {
+  it.each(['sk_live_abc', "'pa$word'", 'pa${word', '"postgres://app:hunter2@$HOST/db"'])(
+    'finds the secret in %s',
+    (raw) => {
+      expect(hasOwnValue(raw)).toBe(true);
+    },
+  );
+
+  it.each([
+    '',
+    '""',
+    '$OTHER',
+    'exec("op read op://app/key")',
+    '"postgres://app:${PASSWORD}@db/app"',
+    '<your key>',
+    'changeme',
+  ])('finds no secret in %j', (raw) => {
+    expect(hasOwnValue(raw)).toBe(false);
+  });
+});
 
 describe('newSchema', () => {
   it('makes the schema of a client app from its env files', () => {
@@ -194,8 +215,7 @@ DATABASE_URL=
     expect(moved).toEqual(['STRIPE_KEY', 'API_TOKEN', 'CERTIFICATE']);
     // No quotes can take this value.
     expect(removed).toEqual(['WEBHOOK_SECRET']);
-    // The app has no value of `VITE_API_URL` until now. `.env` has one of `VITE_TITLE`.
-    expect(defaults).toEqual(['VITE_API_URL']);
+    expect(defaults).toEqual(['VITE_API_URL', 'VITE_TITLE']);
   });
 
   it.each([
@@ -230,6 +250,15 @@ DATABASE_URL=
       });
       expect(schema).not.toContain(secret);
     }
+  });
+
+  it('makes no item of a part of a password', () => {
+    const { schema } = schemaOf({
+      envFiles: [
+        'DB_PASSWORD=Mn4Bv${Zq7xKvPw!9%aa\nDATABASE_URL="postgres://app:Mn4${Zq7xKvPw@db.test/shop"\n',
+      ],
+    });
+    expect(schema).not.toContain('Zq7xKvPw');
   });
 
   it('names no item with a default that the shell sets, or that is an empty text', () => {

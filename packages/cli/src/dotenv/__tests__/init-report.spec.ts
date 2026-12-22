@@ -6,7 +6,7 @@ import {
   changedValuesWarning,
   copiedValuesNote,
   createdMessage,
-  defaultsNote,
+  defaultsNotes,
   describeExposures,
   environmentNote,
   exampleValuesNote,
@@ -15,16 +15,15 @@ import {
   printReport,
   secretWarnings,
   trackedSecretsWarning,
+  unloadableWarning,
 } from '../init-report.ts';
 
-const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [] };
+const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [], unloadable: [] };
 const NO_VALUES: EnvFileValues = {
   texts: new Map(),
   values: new Map(),
-  sources: new Map(),
   lists: [],
   examples: new Map(),
-  example: '',
   problems: [],
 };
 
@@ -122,14 +121,39 @@ describe('exampleValuesNote', () => {
   });
 });
 
-describe('defaultsNote', () => {
+/** The env files `files`, with the variables that each one sets. */
+function settings(files: Record<string, ReadonlyArray<string>>): Pick<EnvFileValues, 'texts'> {
+  const texts = new Map<string, Map<string, string>>();
+  for (const [file, keys] of Object.entries(files)) {
+    for (const key of keys) {
+      texts.set(key, new Map([...(texts.get(key) ?? []), [file, '1']]));
+    }
+  }
+  return { texts };
+}
+
+describe('defaultsNotes', () => {
   it('names the items that only the schema gives a value', () => {
-    expect(defaultsNote([])).toEqual([]);
-    expect(defaultsNote(['VITE_MOCK'])).toEqual([
+    expect(defaultsNotes([], NO_VALUES, [])).toEqual([]);
+    expect(defaultsNotes(['VITE_MOCK'], NO_VALUES, [])).toEqual([
       'No env file here sets VITE_MOCK, so the app now gets its value in .env.schema.',
     ]);
-    expect(defaultsNote(['A', 'B'])).toEqual([
+    const env = settings({ '.env': ['C'], '.env.local': ['D'] });
+    expect(defaultsNotes(['A', 'B', 'C', 'D'], env, [])).toEqual([
       'No env file here sets A and B, so the app now gets their values in .env.schema.',
+    ]);
+  });
+
+  it('names the environments in which no env file sets an item', () => {
+    const env = settings({
+      '.env.development': ['A', 'B', 'C', 'D'],
+      '.env.staging.local': ['A', 'B'],
+      '.env.production': ['A'],
+    });
+    expect(defaultsNotes(['A', 'B', 'C', 'D', 'E'], env, ['development', 'staging'])).toEqual([
+      'In production, no env file sets B, so the app now gets its value in .env.schema.',
+      'In production and staging, no env file sets C and D, so the app now gets their values in .env.schema.',
+      'No env file here sets E, so the app now gets its value in .env.schema.',
     ]);
   });
 });
@@ -182,6 +206,14 @@ describe('secretWarnings', () => {
     );
   });
 
+  it('warns about a short value of an unclear item, which is a secret too', () => {
+    const values = new Map([['DB_HOST', ['localhost', 'db.internal.shop.test']]]);
+    const items = exposures(['unclear', ['DB_HOST', 'SHOP_ID']]);
+    expect(secretWarnings(items, { ...NO_VALUES, values }, [])).toEqual([
+      expect.stringMatching(/^DB_HOST has a short value\./),
+    ]);
+  });
+
   it('warns about a public variable with the name of a secret', () => {
     const values = new Map([['VITE_SHOW_PASSWORD', ['true']]]);
     const items = exposures(['public', ['VITE_APP_SECRET', 'VITE_API_KEY', 'VITE_SHOW_PASSWORD']]);
@@ -211,6 +243,18 @@ describe('listsWarning', () => {
     ]);
     expect(listsWarning(['A', 'B'])).toEqual([
       'varlock reads the values of A and B as lists, which have other texts. To keep the text, put it in single quotes.',
+    ]);
+  });
+});
+
+describe('unloadableWarning', () => {
+  it('says how to rename the files', () => {
+    expect(unloadableWarning([], true)).toEqual([]);
+    expect(unloadableWarning(['.env.prod.eu'], true)).toEqual([
+      'varlock cannot load .env.prod.eu, because the name of an environment has no dot. Rename it and the Vite mode, as in .env.prod-eu.',
+    ]);
+    expect(unloadableWarning(['.env.a.b.c.local', '.env.prod.eu'], false)).toEqual([
+      'varlock cannot load .env.a.b.c.local and .env.prod.eu, because the name of an environment has no dot. Rename them, as in .env.a-b-c.',
     ]);
   });
 });

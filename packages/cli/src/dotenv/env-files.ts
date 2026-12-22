@@ -46,6 +46,8 @@ export interface EnvFiles {
   examples: ReadonlyArray<string>;
   /** Directories with the name of an env file, which varlock cannot read. */
   directories: ReadonlyArray<string>;
+  /** Files such as `.env.prod.eu`, which varlock cannot load: an environment has no dot. */
+  unloadable: ReadonlyArray<string>;
 }
 
 /**
@@ -77,6 +79,12 @@ function isLoaded(name: string): boolean {
   return name === '.env' || name === '.env.local' || environmentOf(name) !== undefined;
 }
 
+/** Whether `name` is the env file of an environment with a dot in its name, such as `.env.prod.eu`. */
+function isUnloadable(name: string): boolean {
+  const last = /^\.env\.[^.]+\.(?:[^.]+\.)*?([^.]+)(?:\.local)?$/.exec(name)?.[1];
+  return last !== undefined && !NO_ENVIRONMENT.test(last) && exampleRank(name) === undefined;
+}
+
 /** The env files in `directory`, without `.env.schema`. */
 export function findEnvFiles(directory: string): EnvFiles {
   const files: Array<string> = [];
@@ -95,6 +103,7 @@ export function findEnvFiles(directory: string): EnvFiles {
     loaded: names.filter(isLoaded),
     examples: examples.toSorted((left, right) => left.rank - right.rank).map(({ name }) => name),
     directories: directories.toSorted(),
+    unloadable: names.filter(isUnloadable),
   };
 }
 
@@ -161,18 +170,14 @@ export function environmentsOf({ loaded }: EnvFiles): Array<string> {
 
 /** What the env files of a project have. */
 export interface EnvFileValues {
-  /** The text behind the `=` of each variable in the files that varlock loads. */
-  texts: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The text behind the `=` of each variable in the files that varlock loads, by the name of the file. */
+  texts: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Each variable in these files, with its values. A variable can have none. */
   values: ReadonlyMap<string, ReadonlyArray<string>>;
-  /** The files with a value of each variable, of those that varlock loads. */
-  sources: ReadonlyMap<string, ReadonlyArray<string>>;
   /** The variables with a list or an object without quotes. varlock changes its text. */
   lists: ReadonlyArray<string>;
   /** The value of each variable in the example files, `''` for none. The first file wins. */
   examples: ReadonlyMap<string, string>;
-  /** The text of the first example file, `''` without one. */
-  example: string;
   /** Why varlock cannot read a file, with the position. Not with text of the file. */
   problems: ReadonlyArray<string>;
 }
@@ -273,15 +278,14 @@ export async function readEnvFiles(
     async (directory) =>
       await Promise.all(names.map(async (name) => await readEnvFile(cwd, name, load, directory))),
   );
-  const texts = new Map<string, Array<string>>();
+  const texts = new Map<string, Map<string, string>>();
   const values = new Map<string, Array<string>>();
-  const sources = new Map<string, Array<string>>();
   const lists = new Set<string>();
   const examples = new Map<string, string>();
   for (const { name, text, graph } of read) {
     const isExample = files.examples.includes(name);
     for (const [key, raw] of isExample ? [] : itemValues(text)) {
-      texts.set(key, [...(texts.get(key) ?? []), raw]);
+      texts.set(key, (texts.get(key) ?? new Map<string, string>()).set(name, raw));
     }
     for (const [key, item] of Object.entries(graph?.config ?? {})) {
       // `$VARLOCK_ENV` in a value makes it an item.
@@ -294,9 +298,6 @@ export async function readEnvFiles(
         continue;
       }
       values.set(key, [...(values.get(key) ?? []), ...(value === '' ? [] : [value])]);
-      if (value !== '') {
-        sources.set(key, [...(sources.get(key) ?? []), name]);
-      }
       if (typeof item.value === 'object') {
         lists.add(key);
       }
@@ -305,10 +306,8 @@ export async function readEnvFiles(
   return {
     texts,
     values,
-    sources,
     lists: [...lists],
     examples,
-    example: read.find(({ name }) => name === files.examples[0])?.text ?? '',
     problems: read.flatMap(({ problem }) => problem ?? []),
   };
 }

@@ -46,7 +46,7 @@ export interface NewSchema {
   moved: ReadonlyArray<string>;
   /** The items that lost an example value that fits into no `@example`. */
   removed: ReadonlyArray<string>;
-  /** The items with a value of the example file that no env file and no shell sets. */
+  /** The items with a value of the example file, without those that the shell sets. */
   defaults: ReadonlyArray<string>;
   /** The items with the name of a secret that a public item gives to client code, with that item. */
   copied: ReadonlyMap<string, string>;
@@ -93,6 +93,17 @@ function refersToSecret({ text, isComputed }: ItemValue): boolean {
     isComputed &&
     (isCall(text) || WHOLE_REFERENCE.test(text) || URL_WITH_PASSWORD_REFERENCE.test(text))
   );
+}
+
+/** Whether `raw`, the text of a secret in an env file, has the secret, and no reference or placeholder. */
+export function hasOwnValue(raw: string): boolean {
+  const value = readValue(raw);
+  return value.text !== '' && !isPlaceholder(value.text) && !refersToSecret(value);
+}
+
+/** The texts of the variable `key` in the env files. */
+function textsOf({ texts }: Pick<EnvFileValues, 'texts'>, key: string): Array<string> {
+  return [...(texts.get(key)?.values() ?? [])];
 }
 
 /** `@example` with `value`, or `undefined` for a value that no quotes can take. */
@@ -163,7 +174,10 @@ function collectItems(facts: SchemaFacts): { text: string; items: ReadonlyArray<
     .trimEnd();
   const examples = itemValues(example);
   const named = new Set([...examples.keys(), ...names]);
-  const texts = [...examples.values(), ...[...env.texts.values()].flat()];
+  const texts = [
+    ...examples.values(),
+    ...[...env.texts.keys()].flatMap((key) => textsOf(env, key)),
+  ];
   // varlock rejects a reference to a variable of the shell without an item.
   const referenced = new Set(
     clearReferences(texts, shellNames).filter(
@@ -186,7 +200,7 @@ function collectItems(facts: SchemaFacts): { text: string; items: ReadonlyArray<
       decorators,
       marked: markedExposure(decorators),
       example: raw,
-      texts: env.texts.get(key) ?? [],
+      texts: textsOf(env, key),
       values: [...(env.values.get(key) ?? []), value ?? ''].filter(
         (known) => known !== '' && !isPlaceholder(known),
       ),
@@ -303,9 +317,9 @@ function exposureMarks(
 function canBeEmpty(
   key: string,
   defaults: ReadonlyMap<string, string>,
-  { texts }: Pick<EnvFileValues, 'texts'>,
+  env: Pick<EnvFileValues, 'texts'>,
 ): boolean {
-  const isEmptied = (name: string) => texts.get(name)?.some((raw) => readValue(raw).text === '');
+  const isEmptied = (name: string) => textsOf(env, name).some((raw) => readValue(raw).text === '');
   const hasValue = (name: string, seen: ReadonlyArray<string>): boolean => {
     const raw = defaults.get(name);
     if (raw === undefined || seen.includes(name) || isEmptied(name)) {
@@ -389,7 +403,7 @@ export function newSchema(facts: SchemaFacts): NewSchema {
     exposures,
     moved,
     removed,
-    defaults: [...defaults.keys()].filter((key) => !env.texts.has(key) && !shellNames.has(key)),
+    defaults: [...defaults.keys()].filter((key) => !shellNames.has(key)),
     copied,
   };
 }

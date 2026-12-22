@@ -47,8 +47,18 @@ describe('findEnvFiles', () => {
       loaded: ['.env', '.env.local', '.env.production', '.env.staging.local'],
       examples: ['.env.example', '.env.sample', '.env.template', '.env.example-prod'],
       directories: ['.env.d'],
+      unloadable: [],
     });
     expect(environmentsOf(files)).toEqual(['production', 'staging']);
+  });
+
+  it('finds the files of an environment with a dot in its name, which varlock cannot load', () => {
+    touch('.env.prod.eu', '.env.prod.eu.local', '.env.prod-eu', '.env.a.b.c');
+    touch('.env.local.bak', '.env.prod.eu.old', '.env.prod.d.ts', '.env.prod.eu.example');
+    expect(findEnvFiles(dir)).toMatchObject({
+      loaded: ['.env.prod-eu'],
+      unloadable: ['.env.a.b.c', '.env.prod.eu', '.env.prod.eu.local'],
+    });
   });
 
   it('prefers the example file for each use of the project', () => {
@@ -66,6 +76,7 @@ describe('findEnvFiles', () => {
         '.env.test_example',
       ],
       directories: [],
+      unloadable: [],
     });
   });
 
@@ -73,7 +84,12 @@ describe('findEnvFiles', () => {
     touch('.env.bak', '.env.production.bak', '.env.old', '.env.keys', '.env.vault', '.env.enc');
     touch('.env.sops', '.env.gpg', '.env.json', '.env.md', '.env.example.md', '.env.d.ts');
     touch('.envrc', '.environment', 'env');
-    expect(findEnvFiles(dir)).toEqual({ loaded: [], examples: [], directories: [] });
+    expect(findEnvFiles(dir)).toEqual({
+      loaded: [],
+      examples: [],
+      directories: [],
+      unloadable: [],
+    });
   });
 });
 
@@ -179,7 +195,7 @@ function varlockWithParseError(reason: string, position = '') {
 }
 
 describe('readEnvFiles', () => {
-  const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [] };
+  const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [], unloadable: [] };
 
   it('reads each file on its own, so no value hides another', async () => {
     write({
@@ -216,21 +232,23 @@ describe('readEnvFiles', () => {
       QUOTED: ['[1]'],
       EMPTY: [],
     });
-    expect(Object.fromEntries(env.texts)).toEqual({
-      PORT: ['3000', '0080'],
-      LIST: ['[1]'],
-      QUOTED: ["'[1]'"],
-      EMPTY: ['""'],
-    });
+    expect(env.texts).toEqual(
+      new Map([
+        [
+          'PORT',
+          new Map([
+            ['.env', '3000'],
+            ['.env.production', '0080'],
+          ]),
+        ],
+        ['LIST', new Map([['.env', '[1]']])],
+        ['QUOTED', new Map([['.env', "'[1]'"]])],
+        ['EMPTY', new Map([['.env.production', '""']])],
+      ]),
+    );
     expect(env.lists).toEqual(['LIST']);
-    expect(Object.fromEntries(env.sources)).toEqual({
-      PORT: ['.env', '.env.production'],
-      LIST: ['.env'],
-      QUOTED: ['.env'],
-    });
-    // The first example file wins, and gives the text of the schema.
+    // The first example file wins.
     expect(Object.fromEntries(env.examples)).toEqual({ PORT: '1', KEY: '', OTHER: 'a' });
-    expect(env.example).toBe('# The port\nPORT=1\nKEY=\n');
     expect(env.problems).toEqual([]);
   });
 
@@ -260,7 +278,6 @@ describe('readEnvFiles', () => {
     expect(copies.map((file) => path.basename(file))).toEqual(['.env.example', '.env.example']);
     expect(copies.map((file) => path.dirname(file))).not.toContain(dir);
     expect(copies.map((file) => fs.existsSync(file))).toEqual([false, false]);
-    expect(env.example).toBe('PORT=1\n');
     expect(env.examples.get('PORT')).toBe('1');
   });
 
