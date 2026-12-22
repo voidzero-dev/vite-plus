@@ -3978,8 +3978,8 @@ mod tests {
                 .unwrap();
                 EnvConfig::with_vars(
                     [
-                        ("npm_config_userconfig", user.as_path()),
-                        ("NPM_CONFIG_USERCONFIG", user.as_path()),
+                        ("npm_config_userconfig", None),
+                        ("NPM_CONFIG_USERCONFIG", Some(user.as_path())),
                     ],
                     |_| {
                         let urls = dist_tag_urls(

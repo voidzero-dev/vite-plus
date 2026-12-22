@@ -331,7 +331,8 @@ mod tests {
                 (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-                ("npm_config_userconfig", Some(user_config.as_os_str())),
+                // Windows preserves the first spelling of a variable until it is removed.
+                ("npm_config_userconfig", None),
                 ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
                 ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", None),

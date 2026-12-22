@@ -176,7 +176,7 @@ where
         [
             (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
             (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some(OsStr::new("1"))),
-            ("npm_config_userconfig", Some(user_config.as_os_str())),
+            ("npm_config_userconfig", None),
             ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
             ("npm_config_globalconfig", None),
             ("NPM_CONFIG_GLOBALCONFIG", None),
