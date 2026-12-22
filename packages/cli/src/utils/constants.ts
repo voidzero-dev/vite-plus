@@ -33,6 +33,15 @@ export const VITE_CONFIG_FILES = [
   'vite.config.cts',
 ] as const;
 
+export const VITEST_CONFIG_FILES = [
+  'vitest.config.ts',
+  'vitest.config.mts',
+  'vitest.config.cts',
+  'vitest.config.js',
+  'vitest.config.mjs',
+  'vitest.config.cjs',
+] as const;
+
 export const VITEST_VERSION = '5.1.2';
 
 // `vp migrate` sets this variable for its installs and applies the agent choice

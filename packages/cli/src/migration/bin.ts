@@ -548,7 +548,7 @@ async function collectMigrationPlan(
   const migrateVarlock =
     detectVarlockProject(rootDir, packages) && (await confirmVarlockMigration(options.interactive));
 
-  // 3d. esbuild minifier detection + prompt (Vite 8 no longer installs esbuild)
+  // 3e. esbuild minifier detection + prompt (Vite 8 no longer installs esbuild)
   const esbuildMinifierProjects = detectEsbuildMinifiers(
     getWorkspaceProjectPaths({ rootDir, packages }),
     rootDir,
@@ -1106,7 +1106,7 @@ async function executeMigrationPlan(
   // Only now apply Vitest compatibility edits, using the original runner version.
   vitestV5Plan = applyRefreshedVitestV5Migration(vitestV5Plan);
 
-  // 6d. Check for Rolldown-incompatible config patterns (root + workspace
+  // 6e. Check for Rolldown-incompatible config patterns (root + workspace
   // packages). The esbuild minifier switch edits Vite configs, so it runs after
   // the last step that can stop the migration: a re-run then still finds the
   // esbuild minifiers. It runs before the rewrite changes the config imports.

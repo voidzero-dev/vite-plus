@@ -108,7 +108,7 @@ export function warnAboutSecondIntegration(
   if (config.plugins.some((plugin) => names.includes(plugin.name))) {
     warnOnce(
       config,
-      'The config adds an integration of varlock, and Vite+ adds one too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it). For another integration, such as varlockCloudflareVitePlugin(), set `dotenv: { schema: false }` to keep only yours.',
+      'The config adds an integration of varlock, and Vite+ adds one too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it). For another integration, such as varlockCloudflareVitePlugin(), set `dotenv: { schema: false }` to keep only yours. Vite+ then does not look for secrets in the client code and in the build output.',
     );
   }
 }

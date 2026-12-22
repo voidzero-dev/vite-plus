@@ -358,7 +358,7 @@ export function addVarlockHint(): string {
   return `\`vp add varlock@${supportedVarlockRange()}\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
 }
 
-const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
+export const INSTALL_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const;
 export type InstallField = (typeof INSTALL_FIELDS)[number];
 
 /**

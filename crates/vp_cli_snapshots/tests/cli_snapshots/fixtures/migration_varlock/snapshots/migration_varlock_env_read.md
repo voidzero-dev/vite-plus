@@ -28,6 +28,8 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 1 file had imports rewritten
 • varlock setup migrated to Vite+ (`vp dotenv`): run `vp dotenv init` next to .env.schema to set up its types file
+! Warnings:
+  - Added `import 'varlock/auto-load'` to vite.config.ts: api.ts reads `process.env.VITE_API_URL`, and Vite+ loads .env.schema only after the config. Commands that evaluate the config, such as `vp check`, can now fail when the env config is invalid.
 ```
 
 ## `vpt print-file vite.config.ts`

@@ -38,7 +38,12 @@ import type { PackUserConfig } from './pack.ts';
 import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';
 import type { RunConfig } from './run-config.ts';
 import type { StagedConfig } from './staged-config.ts';
-import { CONFIG_METADATA_ENV, VITEST_VERSION } from './utils/constants.ts';
+import {
+  CONFIG_METADATA_ENV,
+  VITE_CONFIG_FILES,
+  VITEST_CONFIG_FILES,
+  VITEST_VERSION,
+} from './utils/constants.ts';
 import type { JsonObject } from './utils/json-value.ts';
 import { parseJsonObject, isObjectValue } from './utils/json-value.ts';
 import { VITEST_RESOLVER_PACKAGES } from './utils/vitest-ecosystem.ts';
@@ -310,18 +315,8 @@ const PACKAGE_DEPENDENCY_FIELDS = [
 ] as const;
 
 const CONFIG_FILE_BASENAMES: ReadonlySet<string> = new Set([
-  'vite.config.ts',
-  'vite.config.mts',
-  'vite.config.cts',
-  'vite.config.js',
-  'vite.config.mjs',
-  'vite.config.cjs',
-  'vitest.config.ts',
-  'vitest.config.mts',
-  'vitest.config.cts',
-  'vitest.config.js',
-  'vitest.config.mjs',
-  'vitest.config.cjs',
+  ...VITE_CONFIG_FILES,
+  ...VITEST_CONFIG_FILES,
   'vitest.workspace.ts',
   'vitest.workspace.mts',
   'vitest.workspace.cts',

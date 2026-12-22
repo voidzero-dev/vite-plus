@@ -1,43 +1,37 @@
+// Whether a Vite config reads a variable of the env files when it loads. The
+// import of `@varlock/vite-integration` put the variables into `process.env`
+// before the config ran. The integration that Vite+ adds does it after that.
+
 import fs from 'node:fs';
 import path from 'node:path';
 
 import type { Node } from '@oxc-project/types';
 
+import { ResolverFactory } from '../../../binding/index.js';
+import { itemNames } from '../../dotenv/schema-items.ts';
 import { varlockLoadPaths } from '../../dotenv/varlock.ts';
-import { walk } from '../../utils/ast.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { isString, parseSource, propertyName } from '../ast-utils.ts';
+import { isString, memberName, propertyName } from '../ast-utils.ts';
+import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 
 const VARLOCK_ENV = 'varlock/env';
 /** The modules whose `loadEnv` returns the process environment with the env files. */
 const LOAD_ENV_MODULES = new Set(['vite', 'vite-plus']);
-/** The most local modules that the scan reads for one config. */
-export const LOCAL_MODULE_LIMIT = 100;
+const PROCESS_MODULES = new Set(['node:process', 'process']);
+/** The most modules that the scan reads for one config. */
+const MODULE_LIMIT = 100;
 
 const SCRIPT_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
-/** TypeScript resolves a JavaScript extension in a specifier to these source extensions. */
-const SOURCE_EXTENSIONS = new Map([
-  ['.js', ['.ts', '.tsx']],
-  ['.mjs', ['.mts']],
-  ['.cjs', ['.cts']],
-  ['.jsx', ['.tsx']],
-]);
-
-const ENV_FILE_ITEM = /^(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=/;
 const IMPORT_DECORATOR = /^#.*@import\b/m;
+/** An import of a file: a path, or `#name` from the `imports` in package.json. */
+const FILE_IMPORT = /^[./#]/;
+/** The package in an import, such as `@acme/config` in `@acme/config/vite`. */
+const PACKAGE_NAME = /^(?:@[^/]+\/)?[^/]+/;
 
 interface LoadedKeys {
   keys: Set<string>;
   /** Whether an env file imports other files, which can set more variables. */
   importsFiles: boolean;
-}
-
-function readFile(file: string): string | undefined {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return undefined;
-  }
 }
 
 /** The env files that varlock can load in `root`: those of each `varlock.loadPath` entry, or of `root`. */
@@ -60,212 +54,184 @@ function loadedKeys(root: string): LoadedKeys {
   const keys = new Set<string>();
   let importsFiles = false;
   for (const file of envFiles(root)) {
-    const content = readFile(file) ?? '';
+    let content: string;
+    try {
+      content = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
     importsFiles ||= IMPORT_DECORATOR.test(content);
-    for (const line of content.split('\n')) {
-      const key = ENV_FILE_ITEM.exec(line)?.[1];
-      if (key !== undefined) {
-        keys.add(key);
-      }
+    for (const key of itemNames(content)) {
+      keys.add(key);
     }
   }
   return { keys, importsFiles };
 }
 
-function isFile(file: string): boolean {
-  try {
-    return fs.statSync(file).isFile();
-  } catch {
-    return false;
+/** Whether `node` is `process.env`, `import.meta.env`, or `env` from `node:process`. */
+function isEnvObject(editor: SourceEditor, node: Node): boolean {
+  if (importedName(editor, node, PROCESS_MODULES) === 'env') {
+    return true;
   }
-}
-
-/** The script file that the relative `specifier` in the module `from` names, when it has one. */
-function resolveLocalModule(from: string, specifier: string): string | undefined {
-  const target = path.resolve(path.dirname(from), specifier);
-  const extension = path.extname(target);
-  const candidates = [
-    target,
-    ...(SOURCE_EXTENSIONS.get(extension) ?? []).map(
-      (source) => target.slice(0, -extension.length) + source,
-    ),
-    ...SCRIPT_EXTENSIONS.map((other) => target + other),
-    ...SCRIPT_EXTENSIONS.map((other) => path.join(target, `index${other}`)),
-  ];
-  return candidates.find(
-    (candidate) => SCRIPT_EXTENSIONS.includes(path.extname(candidate)) && isFile(candidate),
-  );
-}
-
-/** Whether `node` is `process.env` or `import.meta.env`. */
-function isEnvObject(node: Node): boolean {
-  if (node.type !== 'MemberExpression' || node.computed || propertyName(node.property) !== 'env') {
+  if (node.type !== 'MemberExpression' || memberName(node) !== 'env') {
     return false;
   }
   const { object } = node;
   return (
-    (object.type === 'Identifier' && object.name === 'process') ||
-    (object.type === 'MetaProperty' &&
-      object.meta.name === 'import' &&
-      object.property.name === 'meta')
+    object.type === 'MetaProperty' ||
+    // `process` or `globalThis.process`
+    (object.type === 'Identifier' ? object.name : memberName(object)) === 'process'
   );
 }
 
-interface ModuleEnvUse {
-  /** The module reads a variable that varlock loads. */
-  reads: boolean;
-  /** Why the scan cannot tell which variables the module reads, when it cannot. */
-  unknown?: string;
-  /** The relative specifiers that the module imports. */
+/** The keys that the code reads from the env object `node`, or `undefined` when it cannot tell. */
+function readKeys(editor: SourceEditor, node: Node): Array<string> | undefined {
+  const value = editor.withType(node);
+  const parent = editor.parent(value);
+  let keys: Array<string | undefined> = [undefined];
+  if (parent?.type === 'MemberExpression' && parent.object === value) {
+    keys = [memberName(parent)];
+  } else if (
+    parent?.type === 'VariableDeclarator' &&
+    parent.init === value &&
+    parent.id.type === 'ObjectPattern'
+  ) {
+    keys = parent.id.properties.map((property) =>
+      property.type === 'Property' && !property.computed ? propertyName(property.key) : undefined,
+    );
+  }
+  return keys.every((key) => key !== undefined) ? keys : undefined;
+}
+
+/** What the scan found in one module. */
+interface ModuleUse {
+  /** What reads a variable that varlock loads. */
+  read?: string;
+  /** Why the module can read one, when the scan cannot tell. */
+  unsure?: string;
+  /** The specifiers that the module imports at run time. */
   imports: Array<string>;
 }
 
-function moduleEnvUse(file: string, source: string, loaded: LoadedKeys): ModuleEnvUse {
-  const use: ModuleEnvUse = { reads: false, imports: [] };
-  const name = displayRelative(file);
-  const readsKey = (key: string, object: string) => {
-    if (loaded.keys.has(key)) {
-      use.reads = true;
-    } else if (loaded.importsFiles) {
-      use.unknown ??= `${name} reads \`${object}.${key}\`, and an env file imports other files, which can declare it`;
+/** The env reads of the module in `editor`, which the texts call `name`. */
+function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): ModuleUse {
+  const use: ModuleUse = { imports: [] };
+  const follow = (node: { source: Node | null; importKind?: string; exportKind?: string }) => {
+    if (!isString(node.source) || node.importKind === 'type' || node.exportKind === 'type') {
+      return;
+    }
+    if (node.source.value === VARLOCK_ENV) {
+      use.read ??= `${name} imports \`${VARLOCK_ENV}\``;
+    } else {
+      use.imports.push(node.source.value);
     }
   };
-  const importsModule = (module: Node | null | undefined) => {
-    if (!isString(module)) {
+  const visit = (node: Node) => {
+    if (editor.parent(node)?.type === 'ImportSpecifier') {
       return;
     }
-    if (module.value === VARLOCK_ENV) {
-      use.reads = true;
-    } else if (module.value.startsWith('.')) {
-      use.imports.push(module.value);
+    if (importedName(editor, node, LOAD_ENV_MODULES) === 'loadEnv') {
+      use.unsure ??= `${name} calls \`loadEnv\``;
+    }
+    if (!isEnvObject(editor, node)) {
+      return;
+    }
+    const object = editor.text(node);
+    const keys = readKeys(editor, node);
+    const key = keys?.find((candidate) => loaded.keys.has(candidate));
+    if (key !== undefined) {
+      use.read ??= `${name} reads \`${object}.${key}\``;
+    } else if (keys === undefined) {
+      use.unsure ??= `${name} uses \`${object}\` without a fixed variable name`;
+    } else if (loaded.importsFiles && keys.length > 0) {
+      use.unsure ??= `${name} reads \`${object}.${keys[0]}\`, which an imported env file can set`;
     }
   };
-  let program: Node;
-  try {
-    ({ program } = parseSource(file, source));
-  } catch {
-    return { ...use, unknown: `the migration cannot parse ${name}` };
-  }
-  walk(program, (node, parent) => {
-    switch (node.type) {
-      case 'ImportDeclaration':
-        if (node.importKind === 'type') {
-          return;
-        }
-        importsModule(node.source);
-        if (
-          LOAD_ENV_MODULES.has(node.source.value) &&
-          node.specifiers.some(
-            (specifier) =>
-              specifier.type === 'ImportSpecifier' &&
-              specifier.importKind !== 'type' &&
-              propertyName(specifier.imported) === 'loadEnv',
-          )
-        ) {
-          use.unknown ??= `${name} calls \`loadEnv\``;
-        }
-        return;
-      case 'ExportNamedDeclaration':
-      case 'ExportAllDeclaration':
-        if (node.exportKind !== 'type') {
-          importsModule(node.source);
-        }
-        return;
-      case 'ImportExpression':
-        importsModule(node.source);
-        return;
-      case 'MemberExpression':
-        break;
-      default:
-        return;
-    }
-    if (!isEnvObject(node)) {
-      return;
-    }
-    const object = source.slice(node.start, node.end);
-    if (parent?.type === 'MemberExpression' && parent.object === node) {
-      const key = parent.computed
-        ? isString(parent.property)
-          ? parent.property.value
-          : undefined
-        : propertyName(parent.property);
-      if (key === undefined) {
-        use.unknown ??= `${name} reads \`${object}\` with a computed key`;
-      } else {
-        readsKey(key, object);
-      }
-      return;
-    }
-    const pattern =
-      parent?.type === 'VariableDeclarator' && parent.init === node ? parent.id : undefined;
-    if (pattern?.type !== 'ObjectPattern') {
-      use.unknown ??= `${name} uses the whole \`${object}\` object`;
-      return;
-    }
-    for (const property of pattern.properties) {
-      const key =
-        property.type === 'Property' && !property.computed ? propertyName(property.key) : undefined;
-      if (key === undefined) {
-        use.unknown ??= `${name} uses the whole \`${object}\` object`;
-      } else {
-        readsKey(key, object);
-      }
-    }
+  editor.visit({
+    ImportDeclaration: follow,
+    ExportNamedDeclaration: follow,
+    ExportAllDeclaration: follow,
+    ImportExpression: follow,
+    MemberExpression: visit,
+    Identifier: visit,
   });
   return use;
 }
 
-/** How a Vite config uses the variables that varlock loads, when the config loads. */
-export interface ConfigEnvUse {
+/** How a Vite config uses the variables that varlock loads. */
+export interface EnvUse {
+  /** What uses them, as a sentence about the config, such as ``it reads `process.env.PORT` ``. */
+  reason: string;
   /**
-   * The config, or a local module that it imports, reads a variable that
-   * varlock loads: through `varlock/env`, `process.env`, or `import.meta.env`.
+   * The scan found no read of a loaded variable, but cannot rule one out: a
+   * computed key, the whole env object, `loadEnv`, a module that it cannot find
+   * or parse, or more modules than it reads.
    */
-  reads: boolean;
-  /**
-   * Why the scan cannot tell, when it found no read: a computed key, the
-   * whole env object, `loadEnv`, a file that it cannot parse, a schema that
-   * imports other files, or more local modules than `LOCAL_MODULE_LIMIT`.
-   */
-  unknown?: string;
+  unsure: boolean;
 }
 
 /**
- * Whether the config `file` reads, when it loads, a variable of the env files
- * in `schemaRoot`. The scan follows relative imports, and does not read
- * packages.
- *
- * The import of `@varlock/vite-integration` loaded the variables into
- * `process.env` before the config ran. The integration that Vite+ adds loads
- * them after it, so such a config needs `varlock/auto-load`.
+ * How the `config` reads a variable of the env files in `dir` when it loads,
+ * or `undefined` when it reads none. The scan follows the imports of files and
+ * of the workspace packages `packageNames`, and leaves out all other packages.
  */
-export function configEnvUse(file: string, source: string, schemaRoot: string): ConfigEnvUse {
-  const loaded = loadedKeys(schemaRoot);
-  const queue: Array<{ file: string; source: string }> = [{ file, source }];
-  const seen = new Set([file]);
-  let unknown: string | undefined;
-  for (const module of queue) {
-    const use = moduleEnvUse(module.file, module.source, loaded);
-    if (use.reads) {
-      return { reads: true };
-    }
-    unknown ??= use.unknown;
-    for (const specifier of use.imports) {
-      const imported = resolveLocalModule(module.file, specifier);
-      if (imported === undefined || seen.has(imported)) {
+export function configEnvUse(
+  config: SourceEditor,
+  dir: string,
+  packageNames: ReadonlySet<string>,
+): EnvUse | undefined {
+  const loaded = loadedKeys(dir);
+  const resolver = new ResolverFactory({
+    extensions: SCRIPT_EXTENSIONS,
+    // TypeScript resolves a JavaScript extension to the source file.
+    extensionAlias: {
+      '.js': ['.ts', '.tsx', '.js'],
+      '.mjs': ['.mts', '.mjs'],
+      '.cjs': ['.cts', '.cjs'],
+      '.jsx': ['.tsx', '.jsx'],
+    },
+    conditionNames: ['node', 'import', 'module-sync', 'default'],
+  });
+  const files = new Set([config.file]);
+  let unsure: string | undefined;
+  for (const file of files) {
+    const name = file === config.file ? 'it' : displayRelative(file);
+    let editor = config;
+    if (file !== config.file) {
+      try {
+        editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+      } catch {
+        unsure ??= `the migration cannot parse ${name}`;
         continue;
       }
-      if (seen.size > LOCAL_MODULE_LIMIT) {
-        return {
-          reads: false,
-          unknown:
-            unknown ??
-            `${displayRelative(file)} imports more than ${LOCAL_MODULE_LIMIT} local modules`,
-        };
+    }
+    const use = moduleUse(editor, name, loaded);
+    if (use.read !== undefined) {
+      return { reason: use.read, unsure: false };
+    }
+    unsure ??= use.unsure;
+    for (const specifier of use.imports) {
+      if (
+        !FILE_IMPORT.test(specifier) &&
+        !packageNames.has(PACKAGE_NAME.exec(specifier)?.[0] ?? '')
+      ) {
+        continue;
       }
-      seen.add(imported);
-      queue.push({ file: imported, source: readFile(imported) ?? '' });
+      const target = resolver.sync(path.dirname(file), specifier).path;
+      if (target === undefined) {
+        // A generated file, or a package that no install linked or that has no build output yet.
+        unsure ??= `${name} imports \`${specifier}\`, which the migration cannot find`;
+      } else if (
+        SCRIPT_EXTENSIONS.includes(path.extname(target)) &&
+        !target.split(path.sep).includes('node_modules')
+      ) {
+        if (files.size < MODULE_LIMIT) {
+          files.add(target);
+        } else if (!files.has(target)) {
+          unsure ??= `it imports more than ${MODULE_LIMIT} modules`;
+        }
+      }
     }
   }
-  return unknown === undefined ? { reads: false } : { reads: false, unknown };
+  return unsure === undefined ? undefined : { reason: unsure, unsure: true };
 }

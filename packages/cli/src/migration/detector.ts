@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { WorkspacePackage } from '../types/index.ts';
-import { VITE_CONFIG_FILES } from '../utils/constants.ts';
+import { VITE_CONFIG_FILES, VITEST_CONFIG_FILES } from '../utils/constants.ts';
 import type { JsonObject } from '../utils/json.ts';
 import { isJsonObject, parseJsonValue, readJsonFile } from '../utils/json.ts';
 
@@ -291,15 +291,7 @@ export function detectConfigs(projectPath: string): ConfigFiles {
 
   // Check for vitest.config.*
   // https://vitest.dev/config/
-  const vitestConfigs = [
-    'vitest.config.ts',
-    'vitest.config.mts',
-    'vitest.config.cts',
-    'vitest.config.js',
-    'vitest.config.mjs',
-    'vitest.config.cjs',
-  ];
-  for (const config of vitestConfigs) {
+  for (const config of VITEST_CONFIG_FILES) {
     if (fs.existsSync(path.join(projectPath, config))) {
       configs.vitestConfig = config;
       break;

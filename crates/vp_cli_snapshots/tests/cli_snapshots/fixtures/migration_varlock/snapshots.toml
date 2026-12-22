@@ -94,6 +94,9 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the call and the dependency stay, with a warning for each", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
   { argv = ["vpt", "grep-file", "package.json", "@varlock/vite-integration"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=port\nPORT=3000\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--full", "--no-hooks", "--no-agent", "--no-editor"], comment = "with a schema, the next run moves the call", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "no lazyPlugins is left without plugins", continue-on-failure = true },
 ]
 
 [[case]]

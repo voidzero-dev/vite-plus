@@ -9,7 +9,14 @@ import type {
   Span,
 } from '@oxc-project/types';
 
-import { isString, memberName, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
+import {
+  isString,
+  memberName,
+  objectProperty,
+  parseSource,
+  propertyName,
+  unwrapTypeExpression,
+} from '../ast-utils.ts';
 
 interface Binding {
   declaration: Node;
@@ -284,6 +291,12 @@ export class SourceEditor {
     return this.parents.get(node);
   }
 
+  /** `node` with the type expressions around it, such as `node as Plugin`. */
+  withType(node: Node): Node {
+    const parent = this.parent(node);
+    return parent && unwrapTypeExpression(parent) !== parent ? this.withType(parent) : node;
+  }
+
   functionParent(node: Node): Function | ArrowFunctionExpression | undefined {
     let parent = this.parent(node);
     while (parent) {
@@ -355,25 +368,28 @@ export class SourceEditor {
     additions.set(key, { key, value, comment });
   }
 
+  /**
+   * The offset of the comma in the text between two items of a list, which has
+   * only trivia and punctuation. A comma in a comment does not count.
+   */
+  commaBetween(start: number, end: number): number | undefined {
+    for (let index = start; index < end; index++) {
+      const comment = this.comments.find((span) => span.start <= index && index < span.end);
+      if (comment) {
+        index = comment.end - 1;
+      } else if (this.source[index] === ',') {
+        return index;
+      }
+    }
+    return undefined;
+  }
+
   remove(object: ObjectExpression, prop: ObjectProperty): void {
     const index = object.properties.indexOf(prop);
     const nextStart = object.properties[index + 1]?.start ?? object.end - 1;
     const previousEnd = object.properties[index - 1]?.end ?? object.start + 1;
-    // Between complete property spans only trivia and punctuation can occur.
-    // Skip Oxc's comment spans so a comma inside a comment is never removed.
-    const commaBetween = (start: number, end: number) => {
-      for (let index = start; index < end; index++) {
-        const comment = this.comments.find((span) => span.start <= index && index < span.end);
-        if (comment) {
-          index = comment.end - 1;
-        } else if (this.source[index] === ',') {
-          return index;
-        }
-      }
-      return undefined;
-    };
-    const followingComma = commaBetween(prop.end, nextStart);
-    const precedingComma = commaBetween(previousEnd, prop.start);
+    const followingComma = this.commaBetween(prop.end, nextStart);
+    const precedingComma = this.commaBetween(previousEnd, prop.start);
     this.replace(prop, '');
     const comma = followingComma ?? precedingComma;
     if (comma !== undefined) {
