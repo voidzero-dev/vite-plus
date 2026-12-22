@@ -271,13 +271,15 @@ export function renameFiles(projectDir: string): void {
   }
 }
 
+/** The env files without values of the machine, which Git tracks although it ignores the others. */
+export const TRACKED_ENV_FILES = ['.env.example', '.env.schema'] as const;
+
 const DOTENV_GITIGNORE_LINES = [
   '# dotenv environment variable files',
   '.env',
   '.env.*',
-  '!.env.example',
-  '!.env.schema',
-] as const;
+  ...TRACKED_ENV_FILES.map((name) => `!${name}`),
+];
 
 /**
  * Make sure the scaffolded project's `.gitignore` excludes default generated
@@ -310,6 +312,9 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
       lines.push('');
     }
     lines.push(...missingDotenvLines);
+    if (missingDotenvLines.includes('.env.*')) {
+      lines.push(...envFileExceptions(content));
+    }
   }
 
   appendGitignoreLines(gitignorePath, content, lines);
@@ -342,6 +347,15 @@ function hasGitignoreLine(content: string, line: string): boolean {
   return content.split(/\r?\n/).some((entry) => entry.trim() === line);
 }
 
+/**
+ * The exceptions for env files in a `.gitignore`, such as `!.env.example`. The
+ * last matching pattern decides, so a new `.env.*` needs them after it.
+ */
+function envFileExceptions(content: string): Set<string> {
+  const lines = content.split(/\r?\n/).map((entry) => entry.trim());
+  return new Set(lines.filter((line) => /^!(?:.*\/)?\.env\./.test(line)));
+}
+
 function appendGitignoreLines(
   gitignorePath: string,
   content: string,
@@ -355,7 +369,7 @@ function appendGitignoreLines(
 }
 
 /**
- * Append missing template patterns and repeat generated example exceptions
+ * Append missing template patterns, and repeat the exceptions for env files
  * when a new `.env.*` rule would override them.
  *
  * Returns the appended patterns.
@@ -363,7 +377,6 @@ function appendGitignoreLines(
 export function appendMissingGitignorePatterns(
   gitignorePath: string,
   templateContent: string,
-  nestedExamples: ReadonlyArray<string> = [],
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
   const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
@@ -382,11 +395,12 @@ export function appendMissingGitignorePatterns(
       continue;
     }
     const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
-    // A new .env.* rule takes precedence over an earlier example exception.
-    if (
-      !present ||
-      (missing.has('.env.*') && (line === '!/.env.example' || nestedExamples.includes(line)))
-    ) {
+    if (!present) {
+      missing.add(line);
+    }
+  }
+  if (missing.has('.env.*')) {
+    for (const line of envFileExceptions(content)) {
       missing.add(line);
     }
   }
