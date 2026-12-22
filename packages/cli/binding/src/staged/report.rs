@@ -7,6 +7,7 @@
 
 use std::{
     io::Write,
+    path::Path,
     sync::{Mutex, PoisonError},
     time::Instant,
 };
@@ -99,6 +100,46 @@ impl StagedReporter {
     /// The explanations lint-staged printed after a failed run, even with `--quiet`.
     fn notice(&self, line: &str) {
         write_line(&mut std::io::stderr().lock(), line);
+    }
+
+    /// A killed run left unstaged changes that only exist in its backup. The user has to decide
+    /// which version counts, so this prints even with `--quiet`.
+    fn print_interrupted_run(
+        &self,
+        run_dir: &Path,
+        backup_ref: Option<&str>,
+        index_tree: Option<&str>,
+        files: &[String],
+        untracked_files: &[String],
+    ) {
+        let headline = if files.is_empty() && untracked_files.is_empty() {
+            "⚠ An earlier run was killed. Its backup may have unstaged changes that your files lack."
+        } else {
+            "⚠ An earlier run was killed. Its backup has unstaged changes that differ from your files."
+        };
+        self.notice(&self.paint(&Style::new().yellow(), headline));
+        if !files.is_empty() {
+            self.notice(&format!("  Changed files:     {}", shorten(files)));
+        }
+        if let (Some(index_tree), Some(backup_ref)) = (index_tree, backup_ref)
+            && (!files.is_empty() || untracked_files.is_empty())
+        {
+            self.notice(&format!("  See the changes:   git diff {index_tree} {backup_ref}"));
+        }
+        if !untracked_files.is_empty() {
+            self.notice(&format!("  Untracked files:   {}", shorten(untracked_files)));
+            let vault = run_dir.join("untracked-vault");
+            self.notice(&format!(
+                "  Their content:     {} (names in manifest.txt)",
+                vault.display()
+            ));
+        }
+        self.notice(&match backup_ref {
+            Some(backup_ref) => format!("  Delete the backup: git update-ref -d {backup_ref}\n"),
+            None => {
+                format!("  To delete the backup, delete this directory: {}\n", run_dir.display())
+            }
+        });
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ReportState> {
@@ -354,11 +395,39 @@ impl EventSink for StagedReporter {
             Event::CommandSkipped { command, .. } => {
                 self.warn(&format!("{} {command}", self.paint(&Style::new().dim(), "↓")));
             }
+            Event::InterruptedRunRestored { files } => self.notice(&format!(
+                "{} An earlier run was killed. Restored the unstaged changes that it had hidden: {}\n",
+                self.done(),
+                shorten(files)
+            )),
+            Event::InterruptedRunFound {
+                run_dir,
+                backup_ref,
+                index_tree,
+                files,
+                untracked_files,
+            } => self.print_interrupted_run(
+                run_dir,
+                backup_ref,
+                index_tree,
+                files,
+                untracked_files,
+            ),
             Event::ApplyingChanges { .. } => self.state().applied_changes = true,
             Event::RollbackFinished { .. } => self.state().rolled_back = true,
             _ => {}
         }
     }
+}
+
+/// The first files of a list that can be long.
+fn shorten(files: &[String]) -> String {
+    const SHOWN: usize = 10;
+    let mut text = files.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > SHOWN {
+        text.push_str(&format!(", and {} more", files.len() - SHOWN));
+    }
+    text
 }
 
 /// Write a line, retrying interrupted and would-block writes like

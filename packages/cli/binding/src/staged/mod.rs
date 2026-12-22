@@ -20,8 +20,8 @@ use napi::{
 };
 use napi_derive::napi;
 use staged_core::{
-    CallbackResult, CancelToken, CommandResolver, CommandSpec, ResolveContext, ResolveError,
-    ResolvedTask, RunOptions, StagedFile, TaskAction, TaskCallback,
+    CallbackResult, CancelToken, CommandResolver, CommandSpec, FilePatterns, ResolveContext,
+    ResolveError, ResolvedTask, RunOptions, StagedFile, TaskAction, TaskCallback,
 };
 
 use self::report::StagedReporter;
@@ -262,7 +262,7 @@ impl CommandResolver for JsRulesResolver {
     ) -> std::result::Result<Vec<ResolvedTask>, ResolveError> {
         let mut tasks = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
-            let matched = ctx.matching_files(&rule.pattern)?;
+            let matched = ctx.matching_files(&FilePatterns::glob(&rule.pattern))?;
             if matched.is_empty() {
                 continue;
             }
@@ -286,11 +286,8 @@ impl CommandResolver for JsRulesResolver {
             if steps.is_empty() {
                 continue;
             }
-            tasks.push(ResolvedTask {
-                label: rule.pattern.clone(),
-                steps,
-                files: matched.iter().map(|file| file.repo_path.clone()).collect(),
-            });
+            let files = matched.iter().map(|file| file.repo_path.clone()).collect();
+            tasks.push(ResolvedTask::new(rule.pattern.clone(), steps, files));
         }
         Ok(tasks)
     }
