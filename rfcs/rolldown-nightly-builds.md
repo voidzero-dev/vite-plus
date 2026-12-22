@@ -232,7 +232,7 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 
 - **Changes in Vite+.** An Oxc upgrade in Rolldown can change the AST that Vite+ Rust code uses. A fix that does not compile with the current Rolldown release needs a patch file, and the nightly fails until somebody adds one. Of 27 Rolldown upgrades since June 2026, up to 9 needed a change in Vite+ Rust code or build scripts.
 - **tsdown and oxc-node.** Both move with each run, so a failure can come from them. tsdown 0.23.11 changed a TypeScript peer range, and a unit test of Vite+ failed on the day of that release. The report lists each version that moved.
-- **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed until a patch file changed the test. The nightly pull request lists each range that moved.
+- **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed before the daily upgrade brought TypeScript 7.1 and the new test code to `main`. The nightly pull request lists each range that moved.
 - **oxc-node lag.** The nightly fails between an Oxc upgrade in Rolldown and the matching upgrade in oxc-node, which took about 7 hours for Oxc 0.163.
 - **Cargo features.** `sync-remote` does not change the features of a dependency that the root manifest already declares. A crate that needs a new feature fails to compile until a patch file adds the feature.
 - **Rust toolchain.** The nightly keeps the toolchain of Vite+. It fails if Rolldown needs a newer one.
