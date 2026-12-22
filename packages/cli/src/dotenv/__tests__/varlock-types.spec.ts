@@ -1,4 +1,6 @@
 import type {
+  ensureVarlockEnvFresh,
+  refreshVarlockEnv,
   varlockLastError,
   varlockLoadedEnv,
   varlockVitePlugin,
@@ -6,19 +8,27 @@ import type {
 } from '@varlock/vite-integration';
 import { describe, expectTypeOf, it } from 'vitest';
 
-import type { DotenvOptions, VarlockIntegration, VarlockPluginOptions } from '../vite-plugin.ts';
+import type {
+  LoadedEnvGraph,
+  LoadedEnvItem,
+  VarlockIntegration,
+  VarlockPluginOptions,
+} from '../integration.ts';
+import type { DotenvOptions } from '../vite-plugin.ts';
 
 /** The exports of the integration that Vite+ uses, with their published types. */
 interface Integration {
   varlockLastError: typeof varlockLastError;
   varlockLoadedEnv: typeof varlockLoadedEnv;
   varlockVitePlugin: typeof varlockVitePlugin;
+  ensureVarlockEnvFresh: typeof ensureVarlockEnvFresh;
+  refreshVarlockEnv: typeof refreshVarlockEnv;
 }
 type LoadedGraph = Integration['varlockLoadedEnv'];
 type LoadedItem = LoadedGraph['config'][string];
 type LoadedSource = LoadedGraph['sources'][number];
 
-// `vite-plugin.ts` declares the types of the integration that it uses, so
+// `integration.ts` declares the types of the integration that Vite+ uses, so
 // that the published declarations do not import `varlock`. These assertions
 // fail the type check when a new version of the integration changes them.
 describe('the local types of the varlock Vite integration', () => {
@@ -30,12 +40,8 @@ describe('the local types of the varlock Vite integration', () => {
   });
 
   it('name plugin options that the integration has, with the same types', () => {
-    expectTypeOf<VarlockVitePluginOptions['rootDir']>().toEqualTypeOf<
-      VarlockPluginOptions['rootDir']
-    >();
-    expectTypeOf<VarlockVitePluginOptions['ssrInjectMode']>().toEqualTypeOf<
-      VarlockPluginOptions['ssrInjectMode']
-    >();
+    type Options = Pick<VarlockVitePluginOptions, keyof VarlockPluginOptions>;
+    expectTypeOf<Options>().toEqualTypeOf<VarlockPluginOptions>();
   });
 
   it('keep `dotenv.ssrInjectMode` equal to the modes of the integration', () => {
@@ -44,12 +50,28 @@ describe('the local types of the varlock Vite integration', () => {
     >();
   });
 
+  // Every field of the local types is optional, so a renamed field still
+  // extends them. These assertions name each field.
   it('read fields that the loaded graph has', () => {
-    expectTypeOf<LoadedGraph>().toHaveProperty('errors');
-    expectTypeOf<LoadedItem>().toHaveProperty('value');
-    expectTypeOf<LoadedItem>().toHaveProperty('isSensitive').toEqualTypeOf<boolean>();
-    expectTypeOf<LoadedGraph>().toHaveProperty('basePath').toEqualTypeOf<string | undefined>();
-    expectTypeOf<LoadedSource>().toHaveProperty('path').toEqualTypeOf<string | undefined>();
-    expectTypeOf<LoadedSource>().toHaveProperty('enabled').toEqualTypeOf<boolean>();
+    expectTypeOf<Exclude<keyof LoadedEnvGraph, keyof LoadedGraph>>().toBeNever();
+    expectTypeOf<undefined>().toExtend<LoadedGraph['errors']>();
+    expectTypeOf<LoadedGraph['basePath']>().toEqualTypeOf<LoadedEnvGraph['basePath']>();
+    expectTypeOf<LoadedGraph['absentSourcePaths']>().toEqualTypeOf<
+      LoadedEnvGraph['absentSourcePaths']
+    >();
+    expectTypeOf<LoadedGraph['overrideKeys']>().toEqualTypeOf<LoadedEnvGraph['overrideKeys']>();
+    expectTypeOf<LoadedGraph['settings']['encryptInjectedEnv']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<LoadedSource['path']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<LoadedSource['enabled']>().toEqualTypeOf<boolean>();
+  });
+
+  it('read fields that a loaded item has', () => {
+    expectTypeOf<Exclude<keyof LoadedEnvItem, keyof LoadedItem>>().toBeNever();
+    expectTypeOf<LoadedItem['isSensitive']>().toEqualTypeOf<boolean>();
+    expectTypeOf<LoadedItem['envStr']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<LoadedItem['preventLeaks']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<LoadedItem['isDynamic']>().toEqualTypeOf<boolean | undefined>();
   });
 });

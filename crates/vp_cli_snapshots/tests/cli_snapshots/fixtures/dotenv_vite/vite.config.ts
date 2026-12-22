@@ -7,4 +7,7 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     rolldownOptions: { output: { entryFileNames: 'assets/[name].js' } },
   },
+  worker: {
+    rolldownOptions: { output: { entryFileNames: 'assets/[name].js' } },
+  },
 });

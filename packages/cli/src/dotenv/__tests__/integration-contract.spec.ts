@@ -1,0 +1,179 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { Plugin } from 'vite';
+import { createServer } from 'vite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createVitest } from 'vitest/node';
+
+import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
+import type { VarlockIntegration } from '../integration.ts';
+import { configRoot, flattenPlugins, isTestProject, isVitestConfig } from '../process-schema.ts';
+import { resolveTestConfig } from './test-config.ts';
+
+// The other specs replace the integration. These cases use the real packages,
+// for the behavior that Vite+ needs and that their types do not show. When an
+// upgrade fails here, compare the code of `integration-hooks.ts`,
+// `schema-plugins.ts`, `varlock-exec.ts`, and `process-schema.ts` with the new
+// version.
+
+describe('@varlock/vite-integration', () => {
+  let integration: VarlockIntegration;
+
+  beforeEach(async () => {
+    // With this graph, the import does not start the CLI of varlock.
+    vi.stubGlobal('__varlockLoadedEnv', { basePath: os.tmpdir(), sources: [], config: {} });
+    integration = await import('@varlock/vite-integration');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('has one plugin with other hooks than `config`', () => {
+    const plugins = flattenPlugins(integration.varlockVitePlugin());
+    expect(plugins.map(({ name }) => name)).toEqual([
+      'varlock-dev-key-lifecycle',
+      'inject-varlock-config',
+    ]);
+    const hooks = plugins.map((plugin) =>
+      Object.keys(plugin).filter((key) => !/^(?:name|enforce|config)$/.test(key)),
+    );
+    expect(hooks).toEqual([
+      [],
+      // `applySchema` adds each one after Vite called the `config` hooks.
+      [
+        'resolveId',
+        'load',
+        'configResolved',
+        'configureServer',
+        'transform',
+        'renderChunk',
+        'transformIndexHtml',
+      ],
+    ]);
+  });
+
+  it('adds only external ids to the config', async () => {
+    const plugins = flattenPlugins(integration.varlockVitePlugin({ rootDir: os.tmpdir() }));
+    let added: Awaited<ReturnType<typeof callConfigHooks>> | undefined;
+    const main: Plugin = {
+      name: 'main',
+      async config(config, env) {
+        added = await callConfigHooks(this, plugins, config, env);
+      },
+    };
+    await resolveTestConfig({ plugins: [main] }, { command: 'serve', mode: 'development' });
+    expect(added).toEqual({
+      config: { build: { rollupOptions: {} } },
+      externals: ['cloudflare:workers'],
+    });
+  });
+
+  it('gives the server init module under the id that the browser must not load', async () => {
+    const { resolveId, load } = integrationHooks(
+      flattenPlugins(integration.varlockVitePlugin()),
+      [],
+    );
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-varlock-'));
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, ws: false },
+      plugins: [{ name: 'varlock', resolveId, load }],
+    });
+    try {
+      const { client, ssr } = server.environments;
+      const id = '\0varlock-ssr-init';
+      expect((await ssr.transformRequest(id))?.code).toContain('varlock');
+      await expect(client.transformRequest(id)).rejects.toThrow(
+        'The browser cannot load the server init module',
+      );
+    } finally {
+      await server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+interface Seen {
+  root: string;
+  finalRoot: string;
+  isVitest: boolean;
+  isProject: boolean;
+}
+
+describe('vitest', () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-vitest-')));
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, 'vpDotenvProbe');
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('marks its configs, and sets their roots, with plugins that Vite+ knows', async () => {
+    const seen: Array<Seen> = [];
+    // The place of the dotenv plugin: the config file of the root or of a project.
+    const probe = (): Plugin => {
+      let early: Omit<Seen, 'finalRoot'>;
+      return {
+        name: 'probe',
+        enforce: 'pre',
+        config: {
+          order: 'pre',
+          handler(config, env) {
+            early = {
+              root: configRoot(this, config, env),
+              isVitest: isVitestConfig(config),
+              isProject: isTestProject(config),
+            };
+          },
+        },
+        configResolved: (config) =>
+          void seen.push({ ...early, finalRoot: path.resolve(config.root) }),
+      };
+    };
+    Reflect.set(globalThis, 'vpDotenvProbe', probe);
+    const roots = ['by-directory', 'by-file', 'inline'].map((name) =>
+      path.join(directory, 'packages', name),
+    );
+    for (const root of roots) {
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(
+        path.join(root, 'vite.config.mjs'),
+        'export default { plugins: [globalThis.vpDotenvProbe()] };',
+      );
+    }
+    const vitest = await createVitest(
+      'test',
+      {
+        root: directory,
+        config: false,
+        watch: false,
+        projects: [
+          'packages/by-file/vite.config.mjs',
+          'packages/by-directory',
+          { root: 'packages/inline', plugins: [probe()], test: { name: 'inline' } },
+        ],
+      },
+      { plugins: [probe()] },
+    );
+    await vitest.close();
+    const [rootConfig, ...projects] = seen;
+    expect(rootConfig).toEqual({
+      root: directory,
+      finalRoot: directory,
+      isVitest: true,
+      isProject: false,
+    });
+    expect(projects.toSorted((a, b) => a.root.localeCompare(b.root))).toEqual(
+      roots.map((root) => ({ root, finalRoot: root, isVitest: true, isProject: true })),
+    );
+  });
+});

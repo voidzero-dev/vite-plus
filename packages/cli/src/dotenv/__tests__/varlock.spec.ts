@@ -21,7 +21,6 @@ import {
   otherLoadPaths,
   parseLoadOutput,
   renderMaskedValues,
-  schemaDirectory,
   schemaEntryFiles,
   supportedVarlockRange,
   unmatchedEnvWarning,
@@ -290,7 +289,6 @@ describe('package lookups', () => {
   it('resolves varlock.loadPath from the project root', () => {
     expect(varlockLoadPaths(dir)).toBeUndefined();
     expect(schemaEntryFiles(dir)).toEqual([path.join(dir, '.env.schema')]);
-    expect(schemaDirectory(dir)).toBe(dir);
 
     // A directory loads its .env.schema and env files; a file is an entry of its own.
     fs.mkdirSync(path.join(dir, 'env'));
@@ -302,25 +300,18 @@ describe('package lookups', () => {
     expect(varlockLoadPaths(dir)).toEqual([path.join(dir, 'env')]);
     expect(otherLoadPaths(dir)).toEqual([path.join(dir, 'env')]);
     expect(schemaEntryFiles(dir)).toEqual([path.join(dir, 'env', '.env.schema')]);
-    expect(schemaDirectory(dir)).toBe(path.join(dir, 'env'));
 
     writeLoadPath(['./env', './shared.env']);
     expect(schemaEntryFiles(dir)).toEqual([
       path.join(dir, 'env', '.env.schema'),
       path.join(dir, 'shared.env'),
     ]);
-    expect(schemaDirectory(dir)).toBeUndefined();
-
-    // varlock loads no `.env.[env]` files next to a file entry.
-    writeLoadPath('./shared.env');
-    expect(schemaDirectory(dir)).toBeUndefined();
 
     // An empty list loads the working directory, as no `loadPath` does.
     writeLoadPath([]);
     expect(varlockLoadPaths(dir)).toBeUndefined();
     expect(otherLoadPaths(dir)).toBeUndefined();
     expect(hasDotenvSchema(dir)).toBe(false);
-    expect(schemaDirectory(dir)).toBe(dir);
 
     // `varlock init` writes the schema that these load.
     for (const loadPath of ['./', '.', './.env.schema', ['./.env.schema']]) {

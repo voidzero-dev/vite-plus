@@ -31,7 +31,6 @@ export default defineConfig({
 computing gzip size...
 dist/lib.js  <size> kB │ gzip: <size> kB
 
-✅ No sensitive values found in plaintext. (scanned 1 file)
 ✓ built in <duration>
 ```
 

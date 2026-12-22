@@ -9,6 +9,7 @@ import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-value.ts';
 import { pkgRoot } from '../utils/path.ts';
+import { setsCurrentEnv } from './schema-header.ts';
 
 export type DotenvFormat = 'env' | 'json' | 'shell';
 
@@ -75,21 +76,23 @@ export function schemaEntryFiles(root: string): Array<string> {
   );
 }
 
+/** A schema file whose header selects the environment with `@currentEnv`. */
+export interface EnvironmentSelector {
+  file: string;
+  schema: string;
+}
+
 /**
- * The directory whose `.env.schema` and `.env.[env]` files varlock loads in
- * `root`: `root`, or the one directory of `varlock.loadPath`. `undefined` for
- * several entries, each with its own environment, and for a file entry, next
- * to which varlock loads no `.env.[env]` files.
+ * The first of `files` that selects the environment. One `@currentEnv` counts
+ * for the whole schema, also when an imported file has it, and varlock then
+ * ignores `--env`.
  */
-export function schemaDirectory(root: string): string | undefined {
-  const loadPaths = varlockLoadPaths(root);
-  if (loadPaths === undefined) {
-    return root;
-  }
-  const [entry] = loadPaths;
-  return loadPaths.length === 1 && fs.statSync(entry, { throwIfNoEntry: false })?.isDirectory()
-    ? entry
-    : undefined;
+export function environmentSelector(files: ReadonlyArray<string>): EnvironmentSelector | undefined {
+  return files
+    .values()
+    .filter((file) => fs.existsSync(file))
+    .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }))
+    .find(({ schema }) => setsCurrentEnv(schema));
 }
 
 /**
@@ -380,11 +383,36 @@ function readVarlockPackage(root: string): VarlockPackage {
   return { root, cli: path.join(root, bin), version };
 }
 
-/** The root of the varlock package that `from` resolves, or none. */
-function resolveVarlockRoot(from: string): string | undefined {
+/** `dir` and the directories above it, the nearest first. */
+function* directoriesFrom(dir: string): Generator<string> {
+  let current = path.resolve(dir);
+  let previous: string | undefined;
+  while (current !== previous) {
+    yield current;
+    previous = current;
+    current = path.dirname(current);
+  }
+}
+
+/** The root of the varlock package that a module in `dir` gets, or none. */
+function varlockRoot(dir: string): string | undefined {
+  for (const parent of directoriesFrom(dir)) {
+    const root = path.join(parent, 'node_modules', 'varlock');
+    if (fs.existsSync(path.join(root, 'package.json'))) {
+      return realPath(root);
+    }
+  }
+  // Yarn Plug'n'Play has no `node_modules`. Elsewhere, a failed `resolve` has a
+  // cost: Node.js keeps it for the whole process, so this process would not
+  // find the package that `vp dotenv init` or the user installs next.
+  if (process.versions.pnp === undefined) {
+    return undefined;
+  }
   try {
     // varlock does not export `./package.json`, so resolve a public entry.
-    const entry = createRequire(from).resolve('varlock/env');
+    const entry = createRequire(path.join(path.resolve(dir), 'package.json')).resolve(
+      'varlock/env',
+    );
     return findPackageRoot(entry, 'varlock');
   } catch {
     return undefined;
@@ -396,15 +424,12 @@ function resolveVarlockRoot(from: string): string | undefined {
  * project does not depend on it.
  *
  * varlock is a dependency of the project and an optional peer dependency of
- * vite-plus, so both resolve to the same copy. The project is searched first,
- * like `@varlock/vite-integration` searches `node_modules/.bin` from the
- * project root, so `vp dotenv`, the Vite plugin, and the build-output scan run
- * one CLI.
+ * vite-plus, so both get the same copy. The project is searched first, like
+ * the varlock Vite integration searches `node_modules/.bin` from the project
+ * root.
  */
 export function findVarlockPackage(projectDir: string): VarlockPackage | undefined {
-  const root =
-    resolveVarlockRoot(path.join(path.resolve(projectDir), 'package.json')) ??
-    resolveVarlockRoot(path.join(pkgRoot, 'package.json'));
+  const root = varlockRoot(projectDir) ?? varlockRoot(pkgRoot);
   return root === undefined ? undefined : readVarlockPackage(root);
 }
 
@@ -423,22 +448,20 @@ export type AddWorkspace = Pick<
 
 /** The nearest directory with a `package.json`, from `dir` up, or `dir`. */
 function packageDirectory(dir: string): string {
-  let current = path.resolve(dir);
-  while (!fs.existsSync(path.join(current, 'package.json'))) {
-    const parent = path.dirname(current);
-    if (parent === current) {
-      return path.resolve(dir);
+  for (const parent of directoriesFrom(dir)) {
+    if (fs.existsSync(path.join(parent, 'package.json'))) {
+      return parent;
     }
-    current = parent;
   }
-  return current;
+  return path.resolve(dir);
 }
 
-function realPath(dir: string): string {
+/** `file` without symbolic links, or its absolute path when it does not exist. */
+export function realPath(file: string): string {
   try {
-    return fs.realpathSync(dir);
+    return fs.realpathSync(file);
   } catch {
-    return path.resolve(dir);
+    return path.resolve(file);
   }
 }
 
@@ -531,9 +554,34 @@ export function moveVarlockToDependencies(packageJson: JsonObject, from: Install
   return Object.fromEntries(entries);
 }
 
-/** The error for a project with a schema and no varlock dependency. */
+/** Whether the project in `projectDir`, or a workspace root above it, lists varlock. */
+function listsVarlock(projectDir: string): boolean {
+  for (const dir of directoriesFrom(projectDir)) {
+    try {
+      if (varlockDependencyField(readJsonObject(path.join(dir, 'package.json'))) !== undefined) {
+        return true;
+      }
+    } catch {
+      // No readable manifest here.
+    }
+  }
+  return false;
+}
+
+/**
+ * How to get varlock into the project in `projectDir`: install it when a
+ * `package.json` lists it, as after `git pull`, or else add it with
+ * `addCommand`, the exact command, or `addVarlockHint()`.
+ */
+export function varlockInstallHint(projectDir: string, addCommand?: string): string {
+  return listsVarlock(projectDir)
+    ? 'package.json lists it, so run `vp install`.'
+    : `Add it to the project with ${addCommand === undefined ? addVarlockHint() : `\`${addCommand}\``}.`;
+}
+
+/** The error for a project with a schema and no varlock package. */
 export function missingVarlockMessage(projectDir: string): string {
-  return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. Add it to the project with ${addVarlockHint()}.`;
+  return `${projectDir} has ${DOTENV_SCHEMA_FILE}, but varlock is not installed. ${varlockInstallHint(projectDir)}`;
 }
 
 /**

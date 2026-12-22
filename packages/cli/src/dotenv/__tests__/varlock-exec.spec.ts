@@ -1,0 +1,112 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { pkgRoot } from '../../utils/path.ts';
+import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
+
+interface ExecOptions {
+  callerDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+const cli = vi.hoisted(() => ({
+  runs: [] as Array<{ command: string; options: ExecOptions }>,
+  /** What each run does, in order. */
+  results: [] as Array<string | Error>,
+  /** The variables of the shell that a cached task hides. */
+  hidden: {} as Record<string, string>,
+}));
+
+class VarlockExecError extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+    readonly stderr: string,
+    readonly exitCode: number,
+  ) {
+    super(message);
+  }
+}
+
+let execSyncVarlock: typeof ExecSyncVarlock;
+let requestLoad: (request: { environment: string }) => void;
+
+beforeEach(async () => {
+  Object.assign(cli, { runs: [], results: [], hidden: {} });
+  vi.resetModules();
+  vi.doMock('varlock/exec-sync-varlock', () => ({
+    VarlockExecError,
+    execSyncVarlock(command: string, options: ExecOptions) {
+      cli.runs.push({ command, options });
+      const result = cli.results.shift() ?? '{}';
+      if (result instanceof Error) {
+        throw result;
+      }
+      return { stdout: result, stderr: '' };
+    },
+  }));
+  vi.doMock('@voidzero-dev/vite-task-client', () => ({
+    getEnv: (name: string) => cli.hidden[name],
+    getEnvs: () => ({}),
+  }));
+  ({ requestLoad } = await import('../load-request.ts'));
+  ({ execSyncVarlock } = await import('../varlock-exec.ts'));
+});
+
+const load = (env: NodeJS.ProcessEnv = {}) =>
+  execSyncVarlock('load --format json-full', { fullResult: true, env });
+
+describe('execSyncVarlock', () => {
+  it('does not load at the import of the integration', () => {
+    let failure: unknown;
+    try {
+      load();
+    } catch (error) {
+      failure = error;
+    }
+    // The integration exits for an error of that class.
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(VarlockExecError);
+    expect(cli.runs).toEqual([]);
+  });
+
+  it('loads for the environment of the request', () => {
+    requestLoad({ environment: 'staging' });
+    expect(load({ A: '1' }).stdout).toBe('{}');
+    expect(cli.runs).toEqual([
+      {
+        command: 'load --format json-full --env staging',
+        options: expect.objectContaining({
+          callerDir: pkgRoot,
+          env: expect.objectContaining({ A: '1' }),
+        }),
+      },
+    ]);
+  });
+
+  it.each([
+    ['a load that passes', (graph: string) => graph],
+    ['a load that fails', (graph: string) => new VarlockExecError('invalid', graph, '', 1)],
+  ])('loads again with the variables that a cached task hides, after %s', (_, result) => {
+    requestLoad({ environment: 'production' });
+    cli.hidden = { TOKEN: 'shell', OTHER: 'not in the schema' };
+    const complete = '{"config":{"TOKEN":{"value":"shell"}},"overrideKeys":["TOKEN"]}';
+    cli.results = [result('{"config":{"TOKEN":{}}}'), complete];
+    expect(load({ A: '1' }).stdout).toBe(complete);
+    expect(cli.runs.map(({ options }) => options.env)).toEqual([
+      expect.not.objectContaining({ TOKEN: 'shell' }),
+      expect.objectContaining({ A: '1', TOKEN: 'shell' }),
+    ]);
+    expect(cli.runs[1].options.env).not.toHaveProperty('OTHER');
+  });
+
+  it('keeps the reason of a failure', () => {
+    requestLoad({ environment: 'production' });
+    const invalid = new VarlockExecError('invalid', '{"config":{}}', 'the errors', 1);
+    cli.results = [invalid, new Error('no varlock binary')];
+    expect(() => load()).toThrow(invalid);
+    // The integration prints only an error of its own class.
+    expect(() => load()).toThrow(
+      expect.objectContaining({ message: 'no varlock binary', exitCode: 1 }),
+    );
+  });
+});

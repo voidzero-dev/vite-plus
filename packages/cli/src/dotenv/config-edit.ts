@@ -4,27 +4,7 @@
 import type { ArrayExpression, Node, ObjectExpression, Program, Span } from '@oxc-project/types';
 
 import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
-
-function isNode(value: unknown): value is Node {
-  return typeof value === 'object' && value !== null && 'type' in value && 'start' in value;
-}
-
-/** Visit `node` and every node below it, parents before children. */
-export function walk(
-  node: Node,
-  enter: (node: Node, parent: Node | undefined) => void,
-  parent?: Node,
-): void {
-  enter(node, parent);
-  for (const value of Object.values(node)) {
-    const children: Array<unknown> = Array.isArray(value) ? value : [value];
-    for (const child of children) {
-      if (isNode(child)) {
-        walk(child, enter, node);
-      }
-    }
-  }
-}
+import { walk } from '../utils/ast.ts';
 
 // Expressions that wrap a config object without changing it.
 const TRANSPARENT_PARENTS = new Set([
