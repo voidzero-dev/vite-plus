@@ -9,7 +9,6 @@ import {
   addVarlockArgs,
   addVarlockCommand,
   addVarlockHint,
-  findPackageRoot,
   findVarlockPackage,
   hasDotenvSchema,
   missingVarlockMessage,
@@ -190,17 +189,6 @@ describe('package lookups', () => {
     expect(varlockFilter(dir, {})).toBe('`varlock.filter` in package.json');
   });
 
-  it('finds the package root by name', () => {
-    const pkg = path.join(dir, 'node_modules', 'varlock');
-    fs.mkdirSync(path.join(pkg, 'dist', 'runtime'), { recursive: true });
-    fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"varlock"}');
-    fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"app"}');
-
-    expect(findPackageRoot(path.join(pkg, 'dist', 'runtime', 'env.cjs'), 'varlock')).toBe(pkg);
-    expect(findPackageRoot(path.join(pkg, 'dist', 'runtime', 'env.cjs'), 'app')).toBe(dir);
-    expect(findPackageRoot(path.join(dir, 'file.js'), 'missing')).toBeUndefined();
-  });
-
   it("finds the project's varlock first", () => {
     const pkg = path.join(dir, 'node_modules', 'varlock');
     fs.mkdirSync(path.join(pkg, 'dist'), { recursive: true });
@@ -216,11 +204,17 @@ describe('package lookups', () => {
     fs.writeFileSync(path.join(pkg, 'dist', 'env.js'), '');
     fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"app"}');
 
-    expect(findVarlockPackage(dir)).toEqual({
+    const found = {
       root: pkg,
       cli: path.join(pkg, 'bin', 'cli.js'),
       version: '1.99.0',
-    });
+      directory: dir,
+    };
+    expect(findVarlockPackage(dir)).toEqual(found);
+    // An app and its schema can be in different directories.
+    const other = path.join(path.dirname(dir), 'vp-dotenv-without-varlock');
+    expect(findVarlockPackage(other, dir)).toEqual(found);
+    expect(findVarlockPackage(other)?.root).not.toBe(pkg);
   });
 
   it('reads the supported range from the vite-plus peer dependency', () => {
@@ -306,12 +300,12 @@ describe('the command that adds varlock', () => {
     const pnpm = workspace('pnpm', '10.34.10');
     const web = path.join(dir, 'apps/web');
 
-    expect(addVarlockCommand(dir, pnpm)).toBe(`vp add -w ${dependency}`);
-    expect(addVarlockCommand(web, pnpm)).toBe(`vp add ${dependency}`);
-    expect(addVarlockCommand(dir)).toBe(`vp add ${dependency}`);
+    expect(addVarlockCommand(dir, pnpm)).toBe(`vp add -w "${dependency}"`);
+    expect(addVarlockCommand(web, pnpm)).toBe(`vp add "${dependency}"`);
+    expect(addVarlockCommand(dir)).toBe(`vp add "${dependency}"`);
     const exact = vi.fn<() => Promise<string>>(() => Promise.resolve(addVarlockCommand(dir, pnpm)));
     expect(await varlockVersionWarning('1.24.0', exact, '^1.25.0')).toBe(
-      `varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run \`vp add -w ${dependency}\`.`,
+      `varlock 1.24.0 is installed, but this version of Vite+ supports varlock ^1.25.0. Run \`vp add -w "${dependency}"\`.`,
     );
     // The detection runs only for a warning.
     exact.mockClear();
@@ -321,7 +315,7 @@ describe('the command that adds varlock', () => {
 
   it('names the case that needs -w in the messages of the Vite plugins', async () => {
     // The plugins cannot detect the workspace: its code needs the NAPI binding.
-    const hint = `\`vp add ${dependency}\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
+    const hint = `\`vp add "${dependency}"\` (add \`-w\` at the root of a pnpm or Yarn 1 workspace)`;
     expect(addVarlockHint()).toBe(hint);
     expect(missingVarlockMessage(dir)).toBe(
       `${dir} has .env.schema, but varlock is not installed. Add it to the project with ${hint}.`,

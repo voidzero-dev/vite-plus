@@ -18,7 +18,11 @@ import {
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
 
-const varlock = { integration: createFakeVarlock().integration, userEnv: () => ({}) };
+const varlock = {
+  integration: createFakeVarlock().integration,
+  userEnv: () => ({}),
+  directory: '/app',
+};
 
 let root: string;
 

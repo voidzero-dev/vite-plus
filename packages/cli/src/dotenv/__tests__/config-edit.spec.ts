@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
-import { addConfigProperty, parseConfig, stringLiteral } from '../config-edit.ts';
+import { insertFirstProperty, parseConfig, stringLiteral } from '../config-edit.ts';
 
+function parse(source: string) {
+  return parseConfig('vite.config.ts', source);
+}
+
+/** Add a property to the first config object in `source`. */
 function add(source: string) {
-  return addConfigProperty('vite.config.ts', source, 'dotenv', "{ ssrInjectMode: 'auto-load' }");
+  const { objects, comments } = parse(source);
+  return insertFirstProperty(
+    source,
+    objects[0],
+    "dotenv: { ssrInjectMode: 'auto-load' }",
+    comments,
+  );
 }
 
-function quote(source: string) {
-  return parseConfig('vite.config.ts', source).quote;
-}
-
-describe('addConfigProperty', () => {
+describe('insertFirstProperty', () => {
   it('keeps semicolons, indentation, and one-line objects', () => {
     expect(add('export default {};\n')).toBe(
       "export default { dotenv: { ssrInjectMode: 'auto-load' } };\n",
@@ -46,16 +53,6 @@ describe('addConfigProperty', () => {
     ).toContain("defineConfig({ dotenv: { ssrInjectMode: 'auto-load' }, plugins: [] })");
   });
 
-  it('gives up on a config that has the key or no single config object', () => {
-    expect(add('export default { dotenv: {} };\n')).toBeUndefined();
-    expect(add('const config = { plugins: [] };\nexport default config;\n')).toBeUndefined();
-    expect(
-      add(
-        'export default defineConfig(({ mode }) => {\n  if (mode) return {};\n  return {};\n});\n',
-      ),
-    ).toBeUndefined();
-  });
-
   it('keeps comments with the property they describe', () => {
     expect(
       add(
@@ -67,20 +64,23 @@ describe('addConfigProperty', () => {
   });
 });
 
+const quoteOf = (source: string) => parse(source).quote;
+
 describe('parseConfig', () => {
-  it('does not take nested objects for the config', () => {
-    expect(
-      parseConfig('vite.config.ts', 'export default { server: { proxy: {} } };\n').objects,
-    ).toHaveLength(1);
+  it('finds each config object, and no nested one', () => {
+    expect(parse('export default { server: { proxy: {} } };\n').objects).toHaveLength(1);
+    expect(parse('const config = { plugins: [] };\nexport default config;\n').objects).toEqual([]);
+    const branches = '({ mode }) => {\n  if (mode) return {};\n  return {};\n}';
+    expect(parse(`export default defineConfig(${branches});\n`).objects).toHaveLength(2);
   });
 
   it('takes the quote of the first string, or double quotes', () => {
-    expect(quote("import { defineConfig } from 'vite-plus';\nexport default {};\n")).toBe("'");
-    expect(quote('const { defineConfig } = require("vite-plus");\nmodule.exports = {};\n')).toBe(
+    expect(quoteOf("import { defineConfig } from 'vite-plus';\nexport default {};\n")).toBe("'");
+    expect(quoteOf('const { defineConfig } = require("vite-plus");\nmodule.exports = {};\n')).toBe(
       '"',
     );
-    expect(quote("export default { server: { host: 'localhost' } };\n")).toBe("'");
-    expect(quote('export default { server: { port: 3000 } };\n')).toBe('"');
+    expect(quoteOf("export default { server: { host: 'localhost' } };\n")).toBe("'");
+    expect(quoteOf('export default { server: { port: 3000 } };\n')).toBe('"');
   });
 });
 

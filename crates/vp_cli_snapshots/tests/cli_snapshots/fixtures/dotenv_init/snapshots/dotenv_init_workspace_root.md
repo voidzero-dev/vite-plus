@@ -14,7 +14,7 @@ vp dotenv init at the root of a pnpm workspace whose package.json does not list 
 init adds varlock with -w, then writes the schema
 
 ```
-Adding varlock to the project dependencies (`vp add -w varlock@^1.26.0`).
+Adding varlock to the project dependencies (`vp add -w "varlock@^1.26.0"`).
 ✓ Lockfile passes supply-chain policies (verified <duration> ago)
 Lockfile is up to date, resolution step is skipped
 Already up to date

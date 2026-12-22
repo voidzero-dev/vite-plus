@@ -176,7 +176,7 @@ describe('migrateVarlockToVitePlus', () => {
       varlock: '^1.10.0',
     });
     expect(report.warnings).toEqual([
-      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supportedVarlockRange()}). Run \`vp add varlock@${supportedVarlockRange()}\`.`,
+      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supportedVarlockRange()}). Run \`vp add "varlock@${supportedVarlockRange()}"\`.`,
     ]);
   });
 
@@ -196,8 +196,8 @@ describe('migrateVarlockToVitePlus', () => {
 
     const supported = supportedVarlockRange();
     expect(report.warnings).toEqual([
-      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add -w varlock@${supported}\`.`,
-      `varlock ^1.10.0 in apps/web/package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add varlock@${supported}\`.`,
+      `varlock ^1.10.0 in package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add -w "varlock@${supported}"\`.`,
+      `varlock ^1.10.0 in apps/web/package.json allows versions that this version of Vite+ does not support (${supported}). Run \`vp add "varlock@${supported}"\`.`,
     ]);
   });
 

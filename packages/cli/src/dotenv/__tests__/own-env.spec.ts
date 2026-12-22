@@ -33,7 +33,11 @@ function loadSchemaWith(values: Record<string, string>, userEnv: NodeJS.ProcessE
   for (const [key, value] of Object.entries({ ...values, __VARLOCK_ENV: 'the graph' })) {
     vi.stubEnv(key, value);
   }
-  recordLoadedSchema(root, { integration: varlock.integration, userEnv: () => userEnv });
+  recordLoadedSchema(root, {
+    integration: varlock.integration,
+    userEnv: () => userEnv,
+    directory: root,
+  });
 }
 
 /** The variables in the client env of `config`, before and after `restoreClientEnv`. */

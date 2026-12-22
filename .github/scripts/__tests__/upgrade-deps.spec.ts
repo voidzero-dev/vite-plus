@@ -236,7 +236,7 @@ test.each([false, true])(
       '^1.27.0',
     );
     expect(readFileSync(join(tempDir, 'docs/guide/dotenv.md'), 'utf8')).toContain(
-      '`vp add varlock@^1.27.0`',
+      '`vp add "varlock@^1.27.0"`',
     );
     expect(varlockManifests).toHaveLength(6);
     for (const file of varlockManifests) {

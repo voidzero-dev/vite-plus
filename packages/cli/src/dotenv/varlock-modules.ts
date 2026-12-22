@@ -1,3 +1,4 @@
+import type { ResolveHookSync } from 'node:module';
 import nodeModule from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +18,26 @@ export interface VarlockModules {
   integration: VarlockIntegration;
   /** The environment of this process before varlock added resolved values. */
   userEnv: () => NodeJS.ProcessEnv;
+  /** The directory from which the project reaches varlock. */
+  directory: string;
+}
+
+/** A hook that resolves the imports of `varlock` to the package in `root`. */
+export function varlockResolver(root: string): ResolveHookSync {
+  const manifest = path.join(root, 'package.json');
+  const parentURL = pathToFileURL(manifest).href;
+  return (specifier, context, nextResolve) => {
+    if (!/^varlock(?:\/|$)/.test(specifier) || context.parentURL === parentURL) {
+      return nextResolve(specifier, context);
+    }
+    // For the `require()` of a CommonJS config, Node.js ignores another
+    // `parentURL`. The conditions are a `Set` in some versions.
+    if (new Set(context.conditions).has('require')) {
+      const file = nodeModule.createRequire(manifest).resolve(specifier);
+      return { url: pathToFileURL(file).href, shortCircuit: true };
+    }
+    return nextResolve(specifier, { ...context, parentURL });
+  };
 }
 
 /**
@@ -26,18 +47,11 @@ export interface VarlockModules {
  *
  * The integration imports `varlock`, and vite-plus cannot always reach the
  * copy of the project: in a workspace, vite-plus can be in the root and
- * varlock in one package. So the imports of `varlock` resolve from `varlock`.
+ * varlock in one package.
  */
-async function importFrom(varlock: VarlockPackage): Promise<VarlockModules> {
-  const parentURL = pathToFileURL(path.join(varlock.root, 'package.json')).href;
+async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockModules> {
   // Bun has no `registerHooks`. There, vite-plus must reach varlock itself.
-  const hooks = nodeModule.registerHooks?.({
-    resolve: (specifier, context, nextResolve) =>
-      nextResolve(
-        specifier,
-        /^varlock(?:\/|$)/.test(specifier) ? { ...context, parentURL } : context,
-      ),
-  });
+  const hooks = nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
   try {
     // varlock's runtime copies `process.env` when `varlock/env` first loads,
     // which must be before `loadSchema`.
@@ -50,7 +64,7 @@ async function importFrom(varlock: VarlockPackage): Promise<VarlockModules> {
       process.env.NODE_ENV ??= NODE_ENV;
     }
     const integration = await import('@varlock/vite-integration');
-    return { integration, userEnv: getPreInjectionProcessEnv };
+    return { integration, userEnv: getPreInjectionProcessEnv, directory };
   } finally {
     hooks?.deregister();
   }
@@ -58,9 +72,12 @@ async function importFrom(varlock: VarlockPackage): Promise<VarlockModules> {
 
 let imported: Promise<VarlockModules> | undefined;
 
-/** The modules of varlock, from the package that the project in `schemaRoot` has. */
-export async function importVarlock(schemaRoot: string): Promise<VarlockModules> {
-  const varlock = findVarlockPackage(schemaRoot);
+/**
+ * The modules of varlock, from the package that the app in `root` has, or else
+ * the one that `schemaRoot` reaches. They can be in different directories.
+ */
+export async function importVarlock(root: string, schemaRoot: string): Promise<VarlockModules> {
+  const varlock = findVarlockPackage(root, schemaRoot);
   if (varlock === undefined) {
     throw hookError(`${missingVarlockMessage(schemaRoot)} Then start the command again.`);
   }

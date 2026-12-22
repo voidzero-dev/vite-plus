@@ -98,7 +98,12 @@ function resolveEnv(
       `varlock cannot load the env files of the Vite mode "${mode}". Use a mode of letters, digits, and ".", "_", or "-".`,
     );
   }
-  requestLoad({ environment: mode, allowsMissingBootValues, isProvisional });
+  requestLoad({
+    environment: mode,
+    varlockDirectory: varlock.directory,
+    allowsMissingBootValues,
+    isProvisional,
+  });
   if (previous === undefined) {
     loadFirst(varlock, schemaRoot, mode);
   } else {

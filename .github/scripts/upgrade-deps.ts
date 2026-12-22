@@ -539,7 +539,7 @@ function updateVarlockPeerRange({ range, varlock }: VarlockVersions): void {
   peers.varlock = range;
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 
-  replaceInFile('docs/guide/dotenv.md', /vp add varlock@([^\s`]+)/g, `vp add varlock@${range}`);
+  replaceInFile('docs/guide/dotenv.md', /"varlock@([^"]+)"/g, `"varlock@${range}"`);
   for (const file of varlockFixtureManifests()) {
     replaceInFile(file, VARLOCK_PIN, `"varlock": "${varlock}"`);
   }

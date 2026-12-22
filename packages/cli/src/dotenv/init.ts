@@ -50,6 +50,7 @@ import {
   moveVarlockToDependencies,
   otherLoadPaths,
   varlockDependencyField,
+  vpCommandLine,
   withVarlockDefaults,
 } from './varlock.ts';
 import type { UnloadedSchema } from './vite-config.ts';
@@ -115,7 +116,7 @@ async function ensureVarlockDependency({
   let vpArgs = ['install'];
   if (field === undefined) {
     vpArgs = await installArgs(directory);
-    log(`Adding varlock to the project dependencies (\`vp ${vpArgs.join(' ')}\`).`);
+    log(`Adding varlock to the project dependencies (\`${vpCommandLine(vpArgs)}\`).`);
   } else if (field !== 'dependencies') {
     editJsonFile<JsonObject>(packageJsonPath, (json) => moveVarlockToDependencies(json, field));
     log(
@@ -129,13 +130,13 @@ async function ensureVarlockDependency({
   });
   if (exitCode !== 0) {
     errorMsg(
-      `Could not install varlock. Run \`vp ${vpArgs.join(' ')}\`, then \`vp dotenv init\` again.`,
+      `Could not install varlock. Run \`${vpCommandLine(vpArgs)}\`, then \`vp dotenv init\` again.`,
     );
     return undefined;
   }
   const varlock = findVarlockPackage(directory);
   if (varlock === undefined) {
-    errorMsg(`varlock is not installed in ${directory} after \`vp ${vpArgs.join(' ')}\`.`);
+    errorMsg(`varlock is not installed in ${directory} after \`${vpCommandLine(vpArgs)}\`.`);
   }
   return varlock;
 }

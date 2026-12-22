@@ -63,7 +63,7 @@ function write(file: string, text = ''): void {
  */
 async function startVitest(projects: Array<TestProjectInlineConfiguration>): Promise<Vitest> {
   const { main, adaptTransform } = modules.testHooks(
-    { integration: varlock.integration, userEnv: () => ({}) },
+    { integration: varlock.integration, userEnv: () => ({}), directory: '/app' },
     options,
     (config) => void applied.push(path.relative(root, config.root)),
   );

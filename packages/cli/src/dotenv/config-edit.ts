@@ -232,21 +232,3 @@ export function stringLiteral(value: string, quote: ConfigSource['quote']): stri
   const escaped = value.replaceAll('\\', String.raw`\\`).replaceAll(quote, `\\${quote}`);
   return `${quote}${escaped}${quote}`;
 }
-
-/**
- * `source` with `key: value` added to its one Vite config object, or
- * `undefined` when the config already has `key`, or has no single config
- * object literal to edit.
- */
-export function addConfigProperty(
-  file: string,
-  source: string,
-  key: string,
-  value: string,
-): string | undefined {
-  const { objects, comments } = parseConfig(file, source);
-  if (objects.length !== 1 || propertyValues(objects, key).length > 0) {
-    return undefined;
-  }
-  return insertFirstProperty(source, objects[0], `${key}: ${value}`, comments);
-}
