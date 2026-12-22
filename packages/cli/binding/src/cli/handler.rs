@@ -95,6 +95,8 @@ impl CommandHandler for VitePlusCommandHandler {
                 .chain(command.args.iter().map(Str::as_str)),
         ) {
             Ok(args) => args,
+            // The JavaScript CLI has more commands, such as `vp dotenv`. They run
+            // as subprocesses without a cache, and see every variable of the shell.
             Err(err) if err.kind() == ErrorKind::InvalidSubcommand => {
                 return Ok(HandledCommand::Synthesized(
                     command.to_synthetic_plan_request(UserCacheConfig::disabled()),

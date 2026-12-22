@@ -7,7 +7,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp dotenv <COMMAND> [OPTIONS]
 
-Validate project environment variables against .env.schema, including values supplied by CI.
+Validate project environment variables against .env.schema, including values supplied by CI (experimental).
 
 Options:
   -h, --help  Show this help message
@@ -45,7 +45,7 @@ Print the resolved values, with sensitive values masked
 
 Options:
   --env <name>       Environment whose .env.[name] files to load, for a schema without @currentEnv
-  --format <format>  Output format
+  --format <format>  Output format: env, json, or shell (default: env)
   --reveal           Print sensitive values in plaintext
   -h, --help         Show this help message
 
@@ -59,7 +59,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp dotenv <COMMAND> [OPTIONS]
 
-Validate project environment variables against .env.schema, including values supplied by CI.
+Validate project environment variables against .env.schema, including values supplied by CI (experimental).
 
 Options:
   -h, --help  Show this help message

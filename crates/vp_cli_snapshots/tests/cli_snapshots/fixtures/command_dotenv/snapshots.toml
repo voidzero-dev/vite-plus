@@ -12,8 +12,9 @@ name = "command_dotenv_errors"
 vp = "global"
 steps = [
   { argv = ["vp", "dotenv", "check"], comment = "fails without a schema instead of passing an empty config", continue-on-failure = true },
-  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node"], comment = "an option before the command is rejected, not run as the command", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--mode", "production", "--", "node"], comment = "an unknown option before the command is rejected, not run as the command", continue-on-failure = true },
   { argv = ["vp", "dotenv", "print", "--format", "yaml"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--staged", "dist"], comment = "a staged scan covers the whole index", continue-on-failure = true },
 ]
 
 [[case]]
@@ -26,6 +27,50 @@ steps = [
   { argv = ["vp", "dotenv", "check"], continue-on-failure = true },
   { argv = ["vp", "dotenv", "print"], comment = "the secret is masked", continue-on-failure = true },
   { argv = ["vp", "dotenv", "print", "--format", "json"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n\n# @sensitive\nLOG_LEVEL=info\n\nGREETING='it is $(date), `whoami`'\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "varlock has a warning for a short sensitive value", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "shell"], comment = "a shell runs nothing of a value", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_env"
+vp = "global"
+comment = "--env selects the env files of an environment, for the values and for a command."
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production", "API_URL=https://api.example.com\nSTRIPE_SECRET_KEY=sk_live_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "print-env.mjs", "console.log(process.env.API_URL, process.env.STRIPE_SECRET_KEY);\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "check", "--env", "prod"], comment = "no env file has this name, and the secret has no value", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--", "node", "print-env.mjs"], comment = "the command does not run with an invalid config", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], tty = false, comment = "varlock masks the secret in piped output", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--no-redact", "--", "node", "print-env.mjs"], tty = false, comment = "--no-redact leaves the output as it is", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"filter\": \"API_*\" } }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], comment = "varlock cannot filter the env that it gets", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_scan"
+vp = "global"
+comment = "vp dotenv scan looks for plaintext copies of sensitive values and never prints one."
+steps = [
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "*.local\ndist\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n\n# @required @sensitive\nDEPLOY_TOKEN=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.local", "STRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/main.ts", "export const key = process.env.STRIPE_SECRET_KEY;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "dist/main.js", "const key = 'sk_test_1234567890abcdef';\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "without .env.local and dist, which Git ignores", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "dist"], comment = "a directory that the user names", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--include-ignored"], comment = ".env.local holds the value and is not a copy", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "build"], comment = "a path that does not exist is an error", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "packages/app/config.ts", "export const key = 'sk_test_1234567890abcdef';\n"], snapshot = false },
+  { argv = ["git", "add", "packages"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/config.ts", "export const key = process.env.STRIPE_SECRET_KEY;\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "the file in the working tree is clean", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--staged"], comment = "the next commit still has the value", continue-on-failure = true },
+  { argv = ["git", "add", "packages"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan", "--staged"], continue-on-failure = true },
 ]
 
 [[case]]

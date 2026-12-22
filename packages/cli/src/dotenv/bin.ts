@@ -7,20 +7,39 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+import type { DotenvArgs } from '../../binding/index.js';
 import { findMonorepoRoot, parseDotenvArgs } from '../../binding/index.js';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import type { RunInteractiveCommandOptions } from '../utils/command.ts';
-import { getVpCommand, runCommand, runCommandCapturingStdout } from '../utils/command.ts';
+import {
+  getVpCommand,
+  runCommand,
+  runCommandCapturingStdout,
+  runCommandSilently,
+} from '../utils/command.ts';
 import { errorCode, errorMessage } from '../utils/error.ts';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
 import { prependLocalBins } from '../utils/local-bins.ts';
+import { displayRelative } from '../utils/path.ts';
 import { defaultInteractive } from '../utils/prompts.ts';
-import { errorMsg, log, passMsg, warnMsg } from '../utils/terminal.ts';
+import { errorMsg, log, noteMsg, passMsg, warnMsg } from '../utils/terminal.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
+import {
+  checkPassMessage,
+  injectedEnv,
+  itemsWithWarnings,
+  loadedFiles,
+  parseEnvGraph,
+  renderValues,
+  unmatchedEnvWarning,
+} from './env-graph.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { loadedPaths } from './integration.ts';
 import {
   availableTypesFile,
   ignoreInFormatter,
@@ -29,6 +48,7 @@ import {
   typesFileState,
   unloadedSchemaWarning,
 } from './project-setup.ts';
+import { reportScan } from './scan.ts';
 import {
   adoptViteSchemaHeader,
   currentEnvVariable,
@@ -47,19 +67,18 @@ import type { AddWorkspace, InstallField, VarlockPackage } from './varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
-  buildVarlockInvocation,
   DOTENV_SCHEMA_FILE,
+  environmentSelector,
   findVarlockPackage,
-  formatCheckPassMessage,
   hasDotenvSchema,
-  loadedFiles,
+  loadGraphArgs,
   moveVarlockToDependencies,
   otherLoadPaths,
-  parseLoadOutput,
-  renderMaskedValues,
   schemaEntryFiles,
-  unmatchedEnvWarning,
+  varlockArgs,
   varlockDependencyField,
+  varlockFilter,
+  varlockInstallHint,
   varlockVersionWarning,
   withVarlockDefaults,
 } from './varlock.ts';
@@ -91,6 +110,14 @@ function readVarlockDependencyField(packageJsonPath: string): InstallField | und
 }
 
 /**
+ * The workspace of `cwd`, for the `vp add` command. pnpm and Yarn 1 need `-w`
+ * at the root of a workspace.
+ */
+async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
+  return detectWorkspace(cwd).catch(() => undefined);
+}
+
+/**
  * Make `package.json` list varlock in `dependencies`, and install it.
  * `varlock init` checks only that field: without it, `varlock init` runs its
  * own `<package manager> add varlock`, without the range that this vite-plus
@@ -101,14 +128,6 @@ function readVarlockDependencyField(packageJsonPath: string): InstallField | und
  * - Listed in `devDependencies` or `optionalDependencies`: moved, with its
  *   range, because `vp add` keeps it there with bun and Yarn.
  */
-/**
- * The workspace of `cwd`, for the `vp add` command. pnpm and Yarn 1 need `-w`
- * at the root of a workspace.
- */
-async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
-  return detectWorkspace(cwd).catch(() => undefined);
-}
-
 async function ensureVarlockDependency(cwd: string): Promise<VarlockPackage | undefined> {
   const packageJsonPath = path.join(cwd, 'package.json');
   const hasPackageJson = fs.existsSync(packageJsonPath);
@@ -285,7 +304,7 @@ function holdsBytes(file: string, bytes: Buffer): boolean {
  * schema that it cannot parse, Vite+ puts the original back and fails.
  *
  * `originalSchema` holds the bytes of the schema before the run. `options`
- * must keep varlock from prompting when there is one (`buildVarlockInvocation`).
+ * must keep varlock from prompting when there is one (`varlockArgs`).
  */
 async function runInit(
   options: RunInteractiveCommandOptions,
@@ -404,6 +423,170 @@ async function runInit(
   return 0;
 }
 
+/** A command that uses the schema of the project in `cwd`. */
+interface CommandContext {
+  args: DotenvArgs;
+  cwd: string;
+  /** The options that run the varlock of the project with `argv`. */
+  varlock: (argv: Array<string>, envs?: NodeJS.ProcessEnv) => RunInteractiveCommandOptions;
+}
+
+/**
+ * Whether `--env` has no effect, with an error that says what to set instead.
+ * varlock reads the option only for a schema without `@currentEnv`, and would
+ * otherwise load the default environment without a word. One `@currentEnv` in
+ * `files` counts for the whole schema.
+ */
+function isEnvOptionIgnored(
+  { args, cwd }: Pick<CommandContext, 'args' | 'cwd'>,
+  files: ReadonlyArray<string>,
+): boolean {
+  const selector = args.env ? environmentSelector(files) : undefined;
+  if (selector === undefined) {
+    return false;
+  }
+  const variable = currentEnvVariable(selector.schema);
+  const instead = variable
+    ? `Set ${variable} instead, for example \`${variable}=${args.env} vp dotenv ${args.command}\`.`
+    : 'Set the value that @currentEnv reads instead.';
+  errorMsg(
+    `--env ${args.env} would be ignored, because ${displayRelative(selector.file, cwd)} selects the environment with @currentEnv. ${instead}`,
+  );
+  return true;
+}
+
+/**
+ * Whether `graph` is the one that the user asked for, with an error if not. An
+ * environment without an env file gets a warning, because it can be a typo.
+ */
+function isRequestedGraph(context: CommandContext, graph: LoadedEnvGraph): boolean {
+  const files = loadedPaths(graph);
+  // varlock exits with code 0 when it loads no file, such as from a
+  // `varlock.loadPath` directory without a schema or env file.
+  if (files.length === 0) {
+    errorMsg(
+      'varlock loaded no .env.schema or env file. Point `varlock.loadPath` in package.json at the directory of the schema.',
+    );
+    return false;
+  }
+  // An imported file can have the `@currentEnv` too.
+  if (isEnvOptionIgnored(context, files)) {
+    return false;
+  }
+  const { env } = context.args;
+  const warning = env ? unmatchedEnvWarning(graph, env) : undefined;
+  if (warning !== undefined) {
+    warnMsg(warning);
+  }
+  return true;
+}
+
+/**
+ * Run `varlock load` with `argv` and read the graph that it prints. varlock
+ * reports the errors of the schema and the values on stderr, and exits with
+ * another code than 0. The exit code is also another one without a graph.
+ */
+async function loadGraph(
+  context: CommandContext,
+  argv: Array<string>,
+): Promise<{ exitCode: number; graph: LoadedEnvGraph | undefined }> {
+  const { exitCode, stdout } = await runCommandCapturingStdout(context.varlock(argv));
+  const graph = parseEnvGraph(stdout.toString('utf8'));
+  if (graph === undefined && exitCode === 0) {
+    errorMsg('Could not read the resolved values from varlock.');
+  }
+  return graph !== undefined && isRequestedGraph(context, graph)
+    ? { exitCode, graph }
+    : { exitCode: exitCode || 1, graph: undefined };
+}
+
+async function runCheck(context: CommandContext): Promise<number> {
+  const { args, cwd } = context;
+  // The summary has the public values, so it goes to a directory that only
+  // this user can read.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-check-'));
+  try {
+    const summaryFile = path.join(directory, 'summary.txt');
+    const { exitCode, graph } = await loadGraph(context, [
+      ...varlockArgs(args),
+      '--summary-file',
+      summaryFile,
+    ]);
+    if (graph === undefined) {
+      return exitCode;
+    }
+    if (exitCode !== 0) {
+      noteMsg(`varlock loaded ${loadedFiles(graph, cwd).join(', ')}.`);
+      return exitCode;
+    }
+    passMsg(checkPassMessage(graph, cwd));
+    const summary = readFileIfExists(summaryFile)?.toString('utf8') ?? '';
+    const keys = itemsWithWarnings(graph, summary);
+    if (keys.length > 0) {
+      warnMsg(
+        `varlock has warnings for ${keys.length === 1 ? '1 item' : `${keys.length} items`}: ${keys.join(', ')}. Run \`vp dotenv explain${args.env ? ` --env ${args.env}` : ''}\` to see them.`,
+      );
+    }
+    return 0;
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function runPrint(context: CommandContext): Promise<number> {
+  const { args } = context;
+  const { exitCode, graph } = await loadGraph(context, varlockArgs(args));
+  if (graph === undefined || exitCode !== 0) {
+    return exitCode;
+  }
+  const rendered = renderValues(graph, args.format, !args.reveal);
+  if (rendered !== '') {
+    // `log` goes through console, which ignores a closed pipe
+    // (`vp dotenv print | head -n 1`); a raw stdout write throws EPIPE.
+    log(rendered);
+  }
+  return 0;
+}
+
+async function runExec(context: CommandContext): Promise<number> {
+  const { args, cwd, varlock } = context;
+  let envs: NodeJS.ProcessEnv = {};
+  if (args.env) {
+    const filter = varlockFilter(cwd, process.env);
+    if (filter !== undefined) {
+      errorMsg(
+        `\`vp dotenv exec --env\` does not work with ${filter}. Select the environment with @currentEnv in ${DOTENV_SCHEMA_FILE} instead.`,
+      );
+      return 1;
+    }
+    // `varlock run` takes `@internal` items out of the graph and out of the
+    // environment of the command.
+    const argv = loadGraphArgs(args.env, '--include-internal');
+    const { exitCode, graph } = await loadGraph(context, argv);
+    if (graph === undefined || exitCode !== 0) {
+      return exitCode;
+    }
+    envs = injectedEnv(graph);
+  }
+  return (await runCommand(varlock(varlockArgs(args), envs))).exitCode;
+}
+
+async function runScan(context: CommandContext): Promise<number> {
+  const { args, cwd } = context;
+  // Without a secret, such as on the machine of a developer, varlock reports an
+  // invalid config. The scan then looks for the values that it has.
+  const { exitCode, stderr, stdout } = await runCommandSilently(context.varlock(varlockArgs(args)));
+  const graph = parseEnvGraph(stdout.toString('utf8'));
+  if (graph === undefined || graph.errors?.root !== undefined) {
+    process.stderr.write(stderr);
+    return exitCode || 1;
+  }
+  if (!isRequestedGraph(context, graph)) {
+    return 1;
+  }
+  return reportScan({ cwd, ...args }, graph);
+}
+
 async function main(): Promise<number> {
   const args = unwrapCliParseOutcome(parseDotenvArgs(process.argv.slice(3)));
   const cwd = process.cwd();
@@ -425,26 +608,8 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  // varlock reads `--env` only for a schema without `@currentEnv`, and would
-  // otherwise load the default environment without a word. With several
-  // `varlock.loadPath` entries, one `@currentEnv` makes it ignore the flag
-  // for every entry.
-  if (args.env) {
-    const selecting = schemaEntryFiles(cwd)
-      .filter((file) => fs.existsSync(file))
-      .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }))
-      .find(({ schema }) => setsCurrentEnv(schema));
-    if (selecting !== undefined) {
-      const { file, schema } = selecting;
-      const variable = currentEnvVariable(schema);
-      const instead = variable
-        ? `Set ${variable} instead, for example \`${variable}=${args.env} vp dotenv ${args.command}\`.`
-        : 'Set the value that @currentEnv reads instead.';
-      errorMsg(
-        `--env ${args.env} would be ignored, because ${path.relative(cwd, file)} selects the environment with @currentEnv. ${instead}`,
-      );
-      return 1;
-    }
+  if (isEnvOptionIgnored({ args, cwd }, schemaEntryFiles(cwd))) {
+    return 1;
   }
 
   // `varlock init` always writes `.env.schema` in the working directory, which
@@ -469,7 +634,7 @@ async function main(): Promise<number> {
   }
   if (varlock === undefined) {
     errorMsg(
-      `varlock is not installed in ${cwd}. Add it to the project with \`${addVarlockCommand(cwd, await addWorkspace(cwd))}\`.`,
+      `varlock is not installed in ${cwd}. ${varlockInstallHint(cwd, addVarlockCommand(cwd, await addWorkspace(cwd)))}`,
     );
     return 1;
   }
@@ -480,74 +645,55 @@ async function main(): Promise<number> {
     warnMsg(versionWarning);
   }
 
-  // Read after `vp add`, which `init` may run: whether varlock may prompt and
-  // what `runInit` restores both follow from this one read.
-  let originalSchema: Buffer | undefined;
-  if (args.command === 'init') {
-    try {
-      originalSchema = readFileIfExists(schemaFile);
-    } catch (error) {
-      errorMsg(`Could not read ${DOTENV_SCHEMA_FILE}: ${errorMessage(error)}`);
-      return 1;
-    }
-  }
-  // Without a terminal or in CI, varlock cannot ask, so it uses its defaults,
-  // as `vp create` and `vp migrate` do.
-  const invocation = buildVarlockInvocation(
-    { ...args, interactive: args.interactive && defaultInteractive() },
-    originalSchema !== undefined,
-  );
+  const { cli } = varlock;
   const envs = withVarlockDefaults(process.env);
-  const options = {
-    command: process.execPath,
-    args: [varlock.cli, ...invocation.argv],
+  // `varlock run` finds the command on PATH. A plain terminal has no
+  // `node_modules/.bin` there, so add the directories of the project and of
+  // its workspace, as `vp exec` does.
+  const commandEnvs = args.command === 'exec' ? prependLocalBins({ ...envs }, cwd) : envs;
+  const context: CommandContext = {
+    args,
     cwd,
-    // `varlock run` finds the command on PATH. A plain terminal has no
-    // `node_modules/.bin` there, so add the directories of the project and of
-    // its workspace, as `vp exec` does.
-    envs: args.command === 'exec' ? prependLocalBins({ ...envs }, cwd) : envs,
-    outliveSignals: true,
+    varlock: (argv, extraEnvs) => ({
+      command: process.execPath,
+      args: [cli, ...argv],
+      cwd,
+      envs: { ...commandEnvs, ...extraEnvs },
+      outliveSignals: true,
+    }),
   };
-
-  if (invocation.output === 'inherit') {
-    if (args.command === 'init') {
-      return runInit(options, varlock, originalSchema);
+  switch (args.command) {
+    case 'init': {
+      // Read after `vp add`, which `init` may run: whether varlock may prompt
+      // and what `runInit` restores both follow from this one read.
+      let originalSchema: Buffer | undefined;
+      try {
+        originalSchema = readFileIfExists(schemaFile);
+      } catch (error) {
+        errorMsg(`Could not read ${DOTENV_SCHEMA_FILE}: ${errorMessage(error)}`);
+        return 1;
+      }
+      // Without a terminal or in CI, varlock cannot ask, so it uses its
+      // defaults, as `vp create` and `vp migrate` do. With a schema, `varlock
+      // init` writes a new one only over a schema that it cannot parse, and its
+      // prompts then offer to delete the example file and the values of other
+      // env files that went into the new schema. Vite+ puts the original schema
+      // back, so varlock must not prompt.
+      const interactive = args.interactive && defaultInteractive() && originalSchema === undefined;
+      const argv = varlockArgs({ ...args, interactive });
+      return runInit(context.varlock(argv), varlock, originalSchema);
     }
-    return (await runCommand(options)).exitCode;
+    case 'check':
+      return runCheck(context);
+    case 'print':
+      return runPrint(context);
+    case 'exec':
+      return runExec(context);
+    case 'scan':
+      return runScan(context);
+    default:
+      return (await runCommand(context.varlock(varlockArgs(args)))).exitCode;
   }
-
-  const { exitCode, stdout } = await runCommandCapturingStdout(options);
-  if (exitCode !== 0) {
-    return exitCode;
-  }
-  const values = parseLoadOutput(stdout.toString('utf8'));
-  if (invocation.output === 'check') {
-    // varlock exits with code 0 when it loads no file, such as from a
-    // `varlock.loadPath` directory without a schema or env file.
-    if (values !== undefined && loadedFiles(values, cwd).length === 0) {
-      errorMsg(
-        'varlock loaded no .env.schema or env file, so there is nothing to check. Point `varlock.loadPath` in package.json at the directory of the schema.',
-      );
-      return 1;
-    }
-    passMsg(formatCheckPassMessage(values, cwd));
-    const envWarning = args.env ? unmatchedEnvWarning(values, args.env, cwd) : undefined;
-    if (envWarning !== undefined) {
-      warnMsg(envWarning);
-    }
-    return 0;
-  }
-  if (!values) {
-    errorMsg('Could not read the resolved values from varlock.');
-    return 1;
-  }
-  const rendered = renderMaskedValues(values, args.format);
-  if (rendered) {
-    // `log` goes through console, which ignores a closed pipe
-    // (`vp dotenv print | head -n 1`); a raw stdout write throws EPIPE.
-    log(rendered.endsWith('\n') ? rendered.slice(0, -1) : rendered);
-  }
-  return 0;
 }
 
 // Let piped stdout drain before exit; `process.exit()` can cut off `print` output.

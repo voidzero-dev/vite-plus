@@ -1,0 +1,232 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { LoadedEnvGraph } from '../integration.ts';
+import { sensitiveItems } from '../leak-scan.ts';
+import type { ScanOptions } from '../scan.ts';
+import { reportScan, scanProject } from '../scan.ts';
+
+const SECRET = 'sk_live_1234567890';
+
+describe('vp dotenv scan', () => {
+  let dir: string;
+  let graph: LoadedEnvGraph;
+
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-scan-')));
+    // A Git hook that runs these tests sets variables for its own repository.
+    for (const name of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_PREFIX']) {
+      vi.stubEnv(name, undefined);
+    }
+    graph = {
+      basePath: dir,
+      config: { API_KEY: { value: SECRET, isSensitive: true }, PORT: { value: 3000 } },
+      sources: [{ path: '.env.local' }, { path: '.env.schema' }],
+    };
+    write('.env.schema', 'API_KEY=\n');
+    write('.env.local', `API_KEY=${SECRET}\n`);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function write(file: string, content: string | Buffer): void {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), content);
+  }
+
+  function git(...args: Array<string>): void {
+    const config = ['user.name=Test', 'user.email=test@example.invalid', 'commit.gpgsign=false'];
+    const configArgs = config.flatMap((entry) => ['-c', entry]);
+    const { status, stderr } = spawnSync('git', [...configArgs, ...args], { cwd: dir });
+    if (status !== 0) {
+      throw new Error(stderr.toString());
+    }
+  }
+
+  function options(overrides: Partial<ScanOptions> = {}): ScanOptions {
+    return { cwd: dir, targets: [], staged: false, includeIgnored: false, ...overrides };
+  }
+
+  function scan(overrides?: Partial<ScanOptions>) {
+    return scanProject(options(overrides), graph, sensitiveItems(graph.config));
+  }
+
+  /** The files with a copy of the secret, from the root of the project. */
+  function leaks(overrides?: Partial<ScanOptions>): Array<string> {
+    return scan(overrides)
+      .leaks.map(({ file }) => path.relative(dir, path.resolve(dir, file)).replaceAll('\\', '/'))
+      .toSorted();
+  }
+
+  describe('in a Git repository', () => {
+    beforeEach(() => {
+      git('init', '-q');
+      write('.gitignore', '*.local\ndist\nnode_modules\n');
+      write('src/a.ts', `const key = '${SECRET}';\n`);
+      write('src/clean.ts', 'const key = process.env.API_KEY;\n');
+      write('dist/app.js', `const key = '${SECRET}';\n`);
+      write('node_modules/pkg/index.js', `const key = '${SECRET}';\n`);
+    });
+
+    it('scans the files that Git tracks or would add', () => {
+      write('src/deleted.ts', SECRET);
+      git('add', 'src/deleted.ts', 'src/clean.ts');
+      fs.rmSync(path.join(dir, 'src/deleted.ts'));
+      const { leaks: found, scanned } = scan();
+      expect(found).toEqual([
+        { key: 'API_KEY', file: path.join(dir, 'src/a.ts'), line: 1, column: 14 },
+      ]);
+      // .env.schema, .gitignore, src/a.ts, and src/clean.ts
+      expect(scanned).toBe(4);
+      expect(leaks({ cwd: path.join(dir, 'src') })).toEqual(['src/a.ts']);
+    });
+
+    it('reports an env file that Git does not ignore', () => {
+      write('.env', `API_KEY=${SECRET}\n`);
+      expect(leaks()).toEqual(['.env', 'src/a.ts']);
+    });
+
+    it('adds the files that Git ignores, without the env files that hold the values', () => {
+      write('.env.production.local', `API_KEY=${SECRET}\n`);
+      expect(leaks({ includeIgnored: true })).toEqual(['dist/app.js', 'src/a.ts']);
+      expect(leaks({ targets: ['.'] })).toEqual(['dist/app.js', 'src/a.ts']);
+      expect(leaks({ targets: ['.env.local'] })).toEqual(['.env.local']);
+    });
+
+    it('scans the paths and globs that the user names', () => {
+      write('src/[slug].ts', SECRET);
+      expect(leaks({ targets: ['dist'] })).toEqual(['dist/app.js']);
+      expect(leaks({ targets: ['src/[slug].ts', 'src'] })).toEqual(['src/[slug].ts', 'src/a.ts']);
+      expect(leaks({ targets: ['src/*.ts'] })).toEqual(['src/[slug].ts', 'src/a.ts']);
+      expect(() => scan({ targets: ['src', 'dits'] })).toThrow('No file or directory matches dits');
+      expect(() => scan({ targets: ['dits/*.js'] })).toThrow(
+        'No file or directory matches dits/*.js',
+      );
+    });
+
+    it('finds a value that only the index has', () => {
+      git('add', 'src');
+      write('src/a.ts', 'const key = process.env.API_KEY;\n');
+      write('src/later.ts', SECRET);
+      expect(leaks({ staged: true })).toEqual(['src/a.ts']);
+      expect(leaks()).toEqual(['src/later.ts']);
+    });
+
+    it('scans the whole index from every directory, also in a hook of a linked worktree', () => {
+      // Windows has no line breaks in file names.
+      const name = `packages/app/a b${process.platform === 'win32' ? '' : '\n'}.ts`;
+      write(name, SECRET);
+      git('add', 'src', 'packages');
+      const files = [name, 'src/a.ts'];
+      const cwd = path.join(dir, 'packages/app');
+      const staged = () => scan({ cwd, staged: true }).leaks.map(({ file }) => file);
+      expect(staged()).toEqual(files);
+      git('config', 'diff.relative', 'true');
+      expect(staged()).toEqual(files);
+      // Git then takes the working directory as the root of the working tree.
+      vi.stubEnv('GIT_DIR', path.join(dir, '.git'));
+      expect(staged()).toEqual(files);
+    });
+
+    it('scans only what changes, in as many batches as it needs', () => {
+      git('add', '.');
+      git('commit', '-q', '-m', 'first');
+      const names = Array.from({ length: 120 }, (_, index) => `many/${index}.txt`);
+      for (const name of names) {
+        write(name, `${name}\n`);
+      }
+      write('many/119.txt', SECRET);
+      write('many/image.png', Buffer.from([0x89, 0x00, 0x01]));
+      git('add', 'many');
+      git('rm', '-q', '--cached', 'src/clean.ts');
+      const { leaks: found, scanned } = scan({ staged: true });
+      expect(found.map(({ file }) => file)).toEqual(['many/119.txt']);
+      expect(scanned).toBe(120);
+    });
+
+    it('goes on after a staged submodule', () => {
+      write('sub/file.txt', 'text\n');
+      const sub = ['-C', path.join(dir, 'sub')];
+      git(...sub, 'init', '-q');
+      git(...sub, 'add', '.');
+      git(...sub, 'commit', '-q', '-m', 'first');
+      write('z.ts', SECRET);
+      git('add', 'src/clean.ts', 'sub', 'z.ts');
+      expect(leaks({ staged: true })).toEqual(['z.ts']);
+      expect(leaks()).toEqual(['src/a.ts', 'z.ts']);
+    });
+
+    it('prints the places and never a value', () => {
+      const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
+      expect(reportScan(options(), graph)).toBe(1);
+      const output = error.mock.calls.flat().join('\n');
+      expect(output).toContain('  API_KEY: src/a.ts:1:14\n');
+      expect(output).not.toContain(SECRET);
+    });
+
+    it('says which sensitive items it does not look for', () => {
+      const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
+      const info = vi.spyOn(console, 'log').mockReturnValue(undefined);
+      const config = {
+        TOKEN: { isSensitive: true },
+        OPTIONAL: { isSensitive: true },
+        PIN: { value: '1234', isSensitive: true },
+        ALLOWED: { value: '1234', isSensitive: true, preventLeaks: false },
+        PORT: {},
+      };
+      const configItems = { TOKEN: 'Value is required', PORT: 'Value is required' };
+      expect(reportScan(options(), { ...graph, config, errors: { configItems } })).toBe(0);
+      const output = error.mock.calls.flat().join('\n');
+      expect(output).toContain('The scan does not look for TOKEN, because');
+      expect(output).toContain('The scan does not look for PIN: ');
+      expect(info.mock.calls.flat().join('\n')).toContain('0 sensitive values (scanned 4 files)');
+    });
+  });
+
+  it('needs a Git repository for the staged files', () => {
+    expect(() => scan({ staged: true })).toThrow(/^Git failed: ./);
+  });
+
+  it('walks a directory outside a Git repository', () => {
+    write('.env.schema', `API_KEY=${SECRET}\n`);
+    write('.env.example', `API_KEY=${SECRET}\n`);
+    write('dist/app.js', SECRET);
+    write('node_modules/pkg/index.js', SECRET);
+    expect(leaks()).toEqual(['.env.example', '.env.schema', 'dist/app.js']);
+  });
+
+  it('finds an env of varlock freeze that is not encrypted', () => {
+    write('.varlock-frozen-env', '{"config":{}}');
+    expect(scan().frozen).toEqual([path.join(dir, '.varlock-frozen-env')]);
+    write('.varlock-frozen-env', 'varlock:v1:abc');
+    expect(scan().frozen).toEqual([]);
+  });
+
+  // Windows needs a privilege for a symbolic link and has no such file modes.
+  // The root user can read every file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'names what it cannot read, and does not follow symbolic links',
+    () => {
+      write('data/file', SECRET);
+      write('secret.txt', SECRET);
+      fs.symlinkSync('../', path.join(dir, 'data', 'loop'));
+      fs.symlinkSync('.env.local', path.join(dir, 'link'));
+      fs.chmodSync(path.join(dir, 'data'), 0o000);
+      fs.chmodSync(path.join(dir, 'secret.txt'), 0o000);
+      const { leaks: found, unreadable } = scan();
+      fs.chmodSync(path.join(dir, 'data'), 0o700);
+      expect(found).toEqual([]);
+      expect(unreadable).toEqual([path.join(dir, 'data'), path.join(dir, 'secret.txt')]);
+      fs.chmodSync(path.join(dir, 'secret.txt'), 0o600);
+      expect(leaks()).toEqual(['data/file', 'secret.txt']);
+    },
+  );
+});

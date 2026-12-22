@@ -54,15 +54,14 @@ describe('the local types of the varlock Vite integration', () => {
   // extends them. These assertions name each field.
   it('read fields that the loaded graph has', () => {
     expectTypeOf<Exclude<keyof LoadedEnvGraph, keyof LoadedGraph>>().toBeNever();
-    expectTypeOf<undefined>().toExtend<LoadedGraph['errors']>();
+    expectTypeOf<LoadedGraph['errors']>().toEqualTypeOf<LoadedEnvGraph['errors']>();
     expectTypeOf<LoadedGraph['basePath']>().toEqualTypeOf<LoadedEnvGraph['basePath']>();
     expectTypeOf<LoadedGraph['absentSourcePaths']>().toEqualTypeOf<
       LoadedEnvGraph['absentSourcePaths']
     >();
     expectTypeOf<LoadedGraph['overrideKeys']>().toEqualTypeOf<LoadedEnvGraph['overrideKeys']>();
-    expectTypeOf<LoadedGraph['settings']['encryptInjectedEnv']>().toEqualTypeOf<
-      boolean | undefined
-    >();
+    type Settings = NonNullable<LoadedEnvGraph['settings']>;
+    expectTypeOf<Pick<LoadedGraph['settings'], keyof Settings>>().toEqualTypeOf<Settings>();
     expectTypeOf<LoadedSource['path']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<LoadedSource['enabled']>().toEqualTypeOf<boolean>();
   });

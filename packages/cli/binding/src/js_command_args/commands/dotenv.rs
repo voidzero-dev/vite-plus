@@ -76,7 +76,7 @@ struct PrintArgs {
         value_name = "format",
         value_parser = ["env", "json", "shell"],
         default_value = "env",
-        help = "Output format"
+        help = "Output format: env, json, or shell (default: env)"
     )]
     format: String,
 
@@ -107,10 +107,22 @@ struct ScanArgs {
     )]
     targets: Vec<String>,
 
-    #[arg(long, action = ArgAction::SetTrue, help = "Scan only the files staged in Git")]
+    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = ENV_HELP)]
+    env: Option<String>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        conflicts_with_all = ["targets", "include_ignored"],
+        help = "Scan what is staged in Git, in the whole repository"
+    )]
     staged: bool,
 
-    #[arg(long, action = ArgAction::SetTrue, help = "Also scan Git-ignored files")]
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Also scan the Git-ignored files of the current directory"
+    )]
     include_ignored: bool,
 
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
@@ -119,6 +131,16 @@ struct ScanArgs {
 
 #[derive(Debug, Args)]
 struct ExecArgs {
+    #[arg(long, value_name = "name", value_parser = NonEmptyStringValueParser::new(), help = ENV_HELP)]
+    env: Option<String>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Do not mask sensitive values in piped output, for example for binary data"
+    )]
+    no_redact: bool,
+
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 
@@ -170,7 +192,7 @@ fn dotenv_command() -> Command {
     DotenvCliArgs::augment_args(
         Command::new("vp dotenv")
             .about(
-                "Validate project environment variables against .env.schema, including values supplied by CI.",
+                "Validate project environment variables against .env.schema, including values supplied by CI (experimental).",
             )
             .disable_help_flag(true)
             .disable_help_subcommand(true)
@@ -196,6 +218,7 @@ pub struct DotenvArgs {
     pub include_ignored: bool,
     pub interactive: bool,
     pub exec_command: Vec<String>,
+    pub redact: bool,
     pub file: Option<String>,
     pub keychain_args: Vec<String>,
 }
@@ -213,6 +236,7 @@ impl DotenvArgs {
             include_ignored: false,
             interactive: true,
             exec_command: Vec::new(),
+            redact: true,
             file: None,
             keychain_args: Vec::new(),
         }
@@ -236,14 +260,18 @@ impl From<DotenvCliArgs> for DotenvArgs {
                 Self { env: args.env, key: args.key, ..Self::new("explain") }
             }
             DotenvSubcommand::Scan(args) => Self {
+                env: args.env,
                 targets: args.targets,
                 staged: args.staged,
                 include_ignored: args.include_ignored,
                 ..Self::new("scan")
             },
-            DotenvSubcommand::Exec(args) => {
-                Self { exec_command: args.command, ..Self::new("exec") }
-            }
+            DotenvSubcommand::Exec(args) => Self {
+                env: args.env,
+                exec_command: args.command,
+                redact: !args.no_redact,
+                ..Self::new("exec")
+            },
             DotenvSubcommand::Encrypt(args) => Self { file: args.file, ..Self::new("encrypt") },
             DotenvSubcommand::Lock(_) => Self::new("lock"),
             DotenvSubcommand::Keychain(args) => {
@@ -332,11 +360,16 @@ mod tests {
 
     #[test]
     fn env_is_only_for_commands_that_load_values() {
-        for argv in [&["print", "--env", "staging"][..], &["explain", "--env", "staging"][..]] {
+        for argv in [
+            &["print", "--env", "staging"][..],
+            &["explain", "--env", "staging"][..],
+            &["scan", "--env", "staging"][..],
+            &["exec", "--env", "staging", "--", "node"][..],
+        ] {
             assert_eq!(parsed(argv).env.as_deref(), Some("staging"), "argv: {argv:?}");
         }
         for argv in [
-            &["scan", "--env", "staging"][..],
+            &["encrypt", "--env", "staging"][..],
             &["init", "--env", "staging"][..],
             &["check", "--mode", "staging"][..],
         ] {
@@ -368,11 +401,17 @@ mod tests {
 
     #[test]
     fn scan_collects_targets_and_flags() {
-        let args = parsed(&["scan", "dist", "public", "--staged", "--include-ignored"]);
+        let args = parsed(&["scan", "dist", "public", "--include-ignored"]);
         assert_eq!(args.targets, ["dist", "public"]);
-        assert!(args.staged);
         assert!(args.include_ignored);
         assert!(parsed(&["scan"]).targets.is_empty());
+        assert!(parsed(&["scan", "--staged"]).staged);
+        // A scan that ignores one of its arguments could pass without a look at the file.
+        for argv in
+            [&["scan", "--staged", "src"][..], &["scan", "--staged", "--include-ignored"][..]]
+        {
+            assert_eq!(parse_error(argv).kind, "argument-conflict", "argv: {argv:?}");
+        }
     }
 
     #[test]
@@ -380,8 +419,14 @@ mod tests {
         let args = parsed(&["exec", "--", "node", "--inspect", "seed.ts", "-h"]);
         assert_eq!(args.exec_command, ["node", "--inspect", "seed.ts", "-h"]);
 
-        let args = parsed(&["exec", "node", "--watch", "seed.ts"]);
-        assert_eq!(args.exec_command, ["node", "--watch", "seed.ts"]);
+        let args = parsed(&["exec", "node", "--watch", "seed.ts", "--env", "staging"]);
+        assert_eq!(args.exec_command, ["node", "--watch", "seed.ts", "--env", "staging"]);
+        assert_eq!(args.env, None);
+        assert!(args.redact);
+
+        let args = parsed(&["exec", "--no-redact", "--", "pg_dump", "--no-redact"]);
+        assert_eq!(args.exec_command, ["pg_dump", "--no-redact"]);
+        assert!(!args.redact);
     }
 
     #[test]
@@ -431,7 +476,7 @@ mod tests {
         assert_eq!(parse_error(&["exec"]).kind, "missing-argument");
         // An option before the command must not become the command to run.
         assert_eq!(
-            parse_error(&["exec", "--env", "production", "--", "node"]).kind,
+            parse_error(&["exec", "--mode", "production", "--", "node"]).kind,
             "unknown-argument"
         );
     }

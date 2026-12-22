@@ -24,6 +24,7 @@ the required secret has no value
 ❓ STRIPE_SECRET_KEY*  🔐sensitive
    └ undefined
    - Value is required but is currently empty
+note: varlock loaded .env.schema.
 ```
 
 ## `vpt write-file .env.local 'STRIPE_SECRET_KEY=sk_test_1234567890abcdef
@@ -52,4 +53,40 @@ STRIPE_SECRET_KEY='sk▒▒▒▒▒'
   "API_URL": "http://localhost:3000",
   "STRIPE_SECRET_KEY": "sk▒▒▒▒▒"
 }
+```
+
+## `vpt write-file .env.schema '# @defaultSensitive=false
+# ---
+
+# @type=url
+API_URL=http://localhost:3000
+
+# @required @sensitive
+STRIPE_SECRET_KEY=
+
+# @sensitive
+LOG_LEVEL=info
+
+GREETING='\''it is $(date), `whoami`'\''
+'`
+
+
+## `vp dotenv check`
+
+varlock has a warning for a short sensitive value
+
+```
+pass: Found no errors in 4 config items (4 have a value), loaded from .env.schema, .env.local
+warn: varlock has warnings for 1 item: LOG_LEVEL. Run `vp dotenv explain` to see them.
+```
+
+## `vp dotenv print --format shell`
+
+a shell runs nothing of a value
+
+```
+export API_URL=http://localhost:3000
+export STRIPE_SECRET_KEY='sk▒▒▒▒▒'
+export LOG_LEVEL='in▒▒▒▒▒'
+export GREETING='it is $(date), `whoami`'
 ```

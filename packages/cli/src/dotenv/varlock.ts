@@ -11,8 +11,6 @@ import { isObjectValue, parseJsonObject, parseJsonValue } from '../utils/json-va
 import { pkgRoot } from '../utils/path.ts';
 import { setsCurrentEnv } from './schema-header.ts';
 
-export type DotenvFormat = 'env' | 'json' | 'shell';
-
 // This module is part of the config graph that `defineConfig` loads, so it
 // reads JSON without `utils/json.ts`, which pulls in `jsonc-parser`.
 function readJsonObject(file: string): JsonObject {
@@ -20,6 +18,16 @@ function readJsonObject(file: string): JsonObject {
 }
 
 export const DOTENV_SCHEMA_FILE = '.env.schema';
+
+/** The `varlock` field in the `package.json` of `root`, which configures varlock there. */
+function varlockConfig(root: string): JsonObject | undefined {
+  try {
+    const config = readJsonObject(path.join(root, 'package.json')).varlock;
+    return isObjectValue(config) ? config : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The paths of `varlock.loadPath` in the `package.json` of `root`, resolved
@@ -29,13 +37,8 @@ export const DOTENV_SCHEMA_FILE = '.env.schema';
  * working directory, as no `loadPath` does.
  */
 export function varlockLoadPaths(root: string): Array<string> | undefined {
-  let config: JsonValue | undefined;
-  try {
-    config = readJsonObject(path.join(root, 'package.json')).varlock;
-  } catch {
-    return undefined;
-  }
-  if (!isObjectValue(config) || !config.loadPath) {
+  const config = varlockConfig(root);
+  if (!config?.loadPath) {
     return undefined;
   }
   const entries = Array.isArray(config.loadPath) ? config.loadPath : [config.loadPath];
@@ -103,148 +106,62 @@ export function hasDotenvSchema(root: string): boolean {
   return varlockLoadPaths(root) !== undefined || fs.existsSync(path.join(root, DOTENV_SCHEMA_FILE));
 }
 
-/**
- * How `vp dotenv` runs the varlock CLI and handles its stdout.
- *
- * - `inherit`: varlock writes to the terminal directly.
- * - `check`: stdout is discarded and replaced by a pass line. varlock reports
- *   validation errors on stderr, which stays attached.
- * - `masked`: stdout is redacted JSON (`load --agent`), which Vite+ renders in
- *   the requested format. varlock rejects `--agent` for `env` and `shell`.
- */
-export type VarlockOutputMode = 'inherit' | 'check' | 'masked';
+const FILTER_VARIABLE = '_VARLOCK_FILTER';
 
-export interface VarlockInvocation {
-  argv: Array<string>;
-  output: VarlockOutputMode;
+/** The setting that limits the items of the schema that varlock gives to `root`, if any. */
+export function varlockFilter(root: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (env[FILTER_VARIABLE]) {
+    return FILTER_VARIABLE;
+  }
+  return varlockConfig(root)?.filter ? '`varlock.filter` in package.json' : undefined;
 }
 
-function envArgs(env: string | undefined | null): Array<string> {
+/**
+ * The arguments of `varlock load` that print the env graph: every item with its
+ * value, the files, and the errors. `env` is the environment to load.
+ */
+export function loadGraphArgs(env: string | undefined, ...options: Array<string>): Array<string> {
+  return ['load', '--format', 'json-full', '--compact', ...options, ...envArgs(env)];
+}
+
+function envArgs(env: string | undefined): Array<string> {
   return env ? ['--env', env] : [];
 }
 
-/**
- * `hasSchema` tells whether the project has a `.env.schema`, which decides
- * whether `varlock init` may prompt.
- */
-export function buildVarlockInvocation(args: DotenvArgs, hasSchema: boolean): VarlockInvocation {
+/** The arguments of the varlock CLI for a `vp dotenv` command. */
+export function varlockArgs(args: DotenvArgs): Array<string> {
   switch (args.command) {
     case 'init':
-      // `--agent` is varlock's non-interactive mode: default answers, no
-      // prompts. With a schema, `varlock init` writes a new one only over a
-      // schema that it cannot parse, and its prompts then offer to delete the
-      // example file and the values of other env files that went into the new
-      // schema. Vite+ puts the original schema back, so it must not prompt.
-      return {
-        argv: args.interactive && !hasSchema ? ['init'] : ['init', '--agent'],
-        output: 'inherit',
-      };
+      // `--agent` is varlock's non-interactive mode: default answers, no prompts.
+      return args.interactive ? ['init'] : ['init', '--agent'];
     case 'check':
-      // The full graph lists every item, also the ones without a value.
-      return {
-        argv: ['load', '--format', 'json-full', '--compact', '--agent', ...envArgs(args.env)],
-        output: 'check',
-      };
+      return loadGraphArgs(args.env, '--agent', '--include-internal');
     case 'print':
-      if (args.reveal) {
-        return {
-          argv: ['load', '--format', args.format, ...envArgs(args.env)],
-          output: 'inherit',
-        };
-      }
-      return {
-        argv: ['load', '--format', 'json', '--agent', ...envArgs(args.env)],
-        output: 'masked',
-      };
+      // `--agent` masks the sensitive values.
+      return loadGraphArgs(args.env, ...(args.reveal ? [] : ['--agent']));
     case 'explain':
       // `varlock explain` requires a key. The pretty `load` output is the
       // all-items view, and it masks sensitive values the same way.
-      return {
-        argv: args.key
-          ? ['explain', args.key, ...envArgs(args.env)]
-          : ['load', ...envArgs(args.env)],
-        output: 'inherit',
-      };
+      return [...(args.key ? ['explain', args.key] : ['load']), ...envArgs(args.env)];
     case 'scan':
-      return {
-        argv: [
-          'scan',
-          ...(args.staged ? ['--staged'] : []),
-          ...(args.includeIgnored ? ['--include-ignored'] : []),
-          ...args.targets,
-        ],
-        output: 'inherit',
-      };
+      // The app does not get an `@internal` item, or one that `varlock.filter`
+      // leaves out, but its value is a secret too.
+      return loadGraphArgs(args.env, '--include-internal', '--filter', '*');
     case 'exec':
-      return { argv: ['run', '--', ...args.execCommand], output: 'inherit' };
+      return ['run', ...(args.redact ? [] : ['--no-redact-stdout']), '--', ...args.execCommand];
     case 'encrypt':
       // Without `--file`, varlock reads the value from stdin or prompts for it.
-      return {
-        argv: ['encrypt', ...(args.file ? ['--file', args.file] : [])],
-        output: 'inherit',
-      };
+      return ['encrypt', ...(args.file ? ['--file', args.file] : [])];
     case 'lock':
-      return { argv: ['lock'], output: 'inherit' };
+      return ['lock'];
     case 'keychain':
       // macOS only. varlock parses the subcommands and options itself.
-      return { argv: ['keychain', ...args.keychainArgs], output: 'inherit' };
+      return ['keychain', ...args.keychainArgs];
     default: {
       const command: never = args.command;
       throw new Error(`Unknown dotenv command: ${String(command)}`);
     }
   }
-}
-
-const SAFE_VALUE = /^[\w@%+=:,./-]*$/;
-
-function stringifyValue(value: JsonValue | undefined): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
-  if (value === null || value === undefined) {
-    return '';
-  }
-  return JSON.stringify(value) ?? '';
-}
-
-function quoteEnvValue(value: string): string {
-  if (SAFE_VALUE.test(value)) {
-    return value;
-  }
-  // Single quotes are literal in dotenv files: no `$` expansion and no escapes.
-  if (!/['\n\r]/.test(value)) {
-    return `'${value}'`;
-  }
-  const escaped = value
-    .replaceAll('\\', String.raw`\\`)
-    .replaceAll('"', String.raw`\"`)
-    .replaceAll('\n', String.raw`\n`)
-    .replaceAll('\r', String.raw`\r`);
-  return `"${escaped}"`;
-}
-
-function quoteShellValue(value: string): string {
-  if (SAFE_VALUE.test(value)) {
-    return value;
-  }
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-/** Render the redacted values from `varlock load --format json --agent`. */
-export function renderMaskedValues(values: JsonObject, format: DotenvFormat): string {
-  if (format === 'json') {
-    return `${JSON.stringify(values, null, 2)}\n`;
-  }
-  const lines = Object.entries(values).map(([key, value]) => {
-    const text = stringifyValue(value);
-    return format === 'shell'
-      ? `export ${key}=${quoteShellValue(text)}`
-      : `${key}=${quoteEnvValue(text)}`;
-  });
-  return lines.length > 0 ? `${lines.join('\n')}\n` : '';
 }
 
 function tryParseJsonObject(text: string): JsonObject | undefined {
@@ -257,8 +174,8 @@ function tryParseJsonObject(text: string): JsonObject | undefined {
 }
 
 /**
- * Parse the JSON object that `varlock load --format json` prints. varlock may
- * write other lines (such as plugin warnings) to stdout before or after it.
+ * Parse the JSON object that `varlock load` prints. varlock may write other
+ * lines (such as plugin warnings) to stdout before or after it.
  */
 export function parseLoadOutput(stdout: string): JsonObject | undefined {
   const whole = tryParseJsonObject(stdout);
@@ -277,70 +194,6 @@ export function parseLoadOutput(stdout: string): JsonObject | undefined {
     }
   }
   return undefined;
-}
-
-/**
- * The files that varlock loaded, from the `sources` of the `json-full` graph.
- * varlock lists them with the highest priority first, so they are reversed
- * into load order: `.env.schema`, `.env`, `.env.local`, `.env.[env]`, and
- * `.env.[env].local`. Their paths are relative to the `basePath` of the
- * graph, a `varlock.loadPath` directory for example, and come out relative
- * to `cwd`.
- */
-export function loadedFiles(
-  graph: { sources?: unknown; basePath?: unknown },
-  cwd: string,
-): Array<string> {
-  const sources = graph.sources;
-  if (!Array.isArray(sources)) {
-    return [];
-  }
-  const base = typeof graph.basePath === 'string' ? graph.basePath : cwd;
-  return sources
-    .filter(isObjectValue)
-    .filter((source) => source.enabled !== false)
-    .map((source) => source.path)
-    .filter((file): file is string => typeof file === 'string')
-    .map((file) => path.relative(cwd, path.resolve(base, file)))
-    .toReversed();
-}
-
-/**
- * The warning for `--env <name>` when varlock loaded neither `.env.<name>` nor
- * `.env.<name>.local`: varlock accepts any name, so a typo passes silently.
- */
-export function unmatchedEnvWarning(
-  graph: JsonObject | undefined,
-  env: string,
-  cwd: string,
-): string | undefined {
-  if (!graph) {
-    return undefined;
-  }
-  const names = new Set([`.env.${env}`, `.env.${env}.local`]);
-  if (loadedFiles(graph, cwd).some((file) => names.has(path.basename(file)))) {
-    return undefined;
-  }
-  return `varlock loaded no .env.${env} or .env.${env}.local file for \`--env ${env}\`. Check the environment name.`;
-}
-
-/**
- * The pass line of `vp dotenv check`, from the `json-full` graph: the number
- * of config items, how many of them have a value, and the files that varlock
- * loaded, which show the environment that the check covered. A schema can
- * declare optional items that no file sets, so the two numbers can differ.
- */
-export function formatCheckPassMessage(graph: JsonObject | undefined, cwd: string): string {
-  const config = graph?.config;
-  if (!graph || !isObjectValue(config)) {
-    return 'Found no errors in the env config';
-  }
-  const items = Object.values(config);
-  const withValue = items.filter((item) => isObjectValue(item) && item.value !== undefined).length;
-  const count = `${items.length} config ${items.length === 1 ? 'item' : 'items'}`;
-  const message = `Found no errors in ${count} (${withValue} ${withValue === 1 ? 'has' : 'have'} a value)`;
-  const files = loadedFiles(graph, cwd);
-  return files.length > 0 ? `${message}, loaded from ${files.join(', ')}` : message;
 }
 
 /** Walk up from `start` to the directory whose `package.json` has `name`. */

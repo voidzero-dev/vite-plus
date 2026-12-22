@@ -84,5 +84,5 @@ fails when varlock loads no file
 🚨 No .env files found in <workspace>/empty
 
 Run `varlock init` to create a .env.schema file, or use `--path` to specify a file or directory.
-error: varlock loaded no .env.schema or env file, so there is nothing to check. Point `varlock.loadPath` in package.json at the directory of the schema.
+error: varlock loaded no .env.schema or env file. Point `varlock.loadPath` in package.json at the directory of the schema.
 ```
