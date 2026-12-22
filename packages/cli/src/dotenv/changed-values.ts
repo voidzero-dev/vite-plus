@@ -27,7 +27,8 @@ function hasCycle(directory: string, mode: string): boolean {
       return false;
     }
     known.add(key);
-    const names = variables[key]?.matchAll(/(?<!\\)\$\{?([A-Za-z_]\w*)/g) ?? [];
+    // Also `\$NAME`: Vite takes the backslash away, and then expands the text again.
+    const names = variables[key]?.matchAll(/\$\{?([A-Za-z_]\w*)/g) ?? [];
     return Array.from(names).some(([, name]) => leadsToItself(name, [...before, key]));
   };
   return Object.keys(variables).some((key) => leadsToItself(key, []));

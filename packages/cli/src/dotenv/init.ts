@@ -294,8 +294,10 @@ function visibleFiles(cwd: string, names: ReadonlyArray<string>): Array<string> 
 /** Why the Vite commands do not load the schema, in a project that has a use for them. */
 function unloadedByVite(context: InitContext): UnloadedSchema | undefined {
   const { cwd, project } = context;
-  // Another framework, or the packages of a workspace, have a use for it without a Vite config.
-  const isUsed = context.isWorkspaceRoot || otherFramework(project) !== undefined;
+  // Another framework, or the packages of a workspace, have a use for it
+  // without a Vite config. A root that is an app itself needs the config.
+  const isForPackages = context.isWorkspaceRoot && !fs.existsSync(path.join(cwd, 'index.html'));
+  const isUsed = isForPackages || otherFramework(project) !== undefined;
   return project.config === undefined && isUsed ? undefined : unloadedSchema(cwd, project.config);
 }
 

@@ -441,6 +441,10 @@ export default { plugins: [varlockVitePlugin()] };
       const report = createMigrationReport();
       for (const [root, setup] of [
         ["'app'", () => write('app/.env.schema', 'APP_ENV=development\n')],
+        [
+          "path.join(import.meta.dirname, 'app')",
+          () => write('app/.env.schema', 'APP_ENV=development\n'),
+        ],
         ['import.meta.dirname', () => {}],
         ['__dirname', () => {}],
       ] as const) {
@@ -484,7 +488,7 @@ export default { plugins: [varlockVitePlugin()] };
     it('keeps the plugin when it cannot read root or dotenv', () => {
       for (const [properties, option] of [
         ['root: appRoot,', 'root'],
-        ["root: path.join(import.meta.dirname, 'app'),", 'root'],
+        ['root: path.join(import.meta.dirname, appName),', 'root'],
         ['dotenv: dotenvOptions,', 'dotenv'],
         ['dotenv: { schema: useVarlock },', 'dotenv'],
         ['dotenv: { ...dotenvOptions },', 'dotenv'],

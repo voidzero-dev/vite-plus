@@ -62,3 +62,26 @@ the root package lists varlock
 # @type=port
 PORT=3000
 ```
+
+## `vpt rm vite.config.ts .env.schema`
+
+
+## `vpt write-file index.html '<script type="module" src="/src/main.ts"></script>
+'`
+
+
+## `vp dotenv init`
+
+the root is also an app, and without a Vite config its commands do not load the schema
+
+```
+pass: Created .env.schema with 1 item from .env.example
+  public, dynamic  PORT
+Server code reads public dynamic items at run time. Client code cannot read them.
+No env file here sets PORT, so the app now gets its value in .env.schema.
+.env.schema takes the place of .env.example, which you can delete.
+A package of this workspace loads this schema when its own .env.schema imports it with `@import`, or when the `envDir` of its Vite config is this directory.
+warn: `vp dev`, `vp build`, `vp preview`, and `vp test` do not load this schema, because this project has no Vite config. Add a vite.config.ts that exports `defineConfig({})` from `vite-plus`. Then run `vp dotenv init` again.
+pass: Found no errors in 1 config item (1 has a value), loaded from .env.schema
+Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
+```
