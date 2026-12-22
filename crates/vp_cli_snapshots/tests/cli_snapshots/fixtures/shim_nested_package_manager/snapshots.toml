@@ -16,11 +16,10 @@ steps = [
 name = "npm_exec_keeps_managed_pnpm_on_user_registry"
 vp = "global"
 steps = [
-  { argv = ["vpt", "write-file", "$VP_HOME/user.npmrc", "registry=${TEST_MIRROR}"], snapshot = false },
+  { argv = ["node", "write-user-npmrc.cjs"], snapshot = false },
   { argv = ["vpt", "write-file", ".npmrc", "registry=http://127.0.0.1:9/"], snapshot = false },
   # Remove the runner's registry overrides so npm exports the project setting.
   { argv = ["npm", "exec", "--offline", "--call", "pnpm --version"], envs = [
-    ["TEST_MIRROR", "${VP_PM_REGISTRY}"],
     ["VP_PM_REGISTRY", ""],
     ["NPM_CONFIG_USERCONFIG", "${VP_HOME}/user.npmrc"],
     ["NPM_CONFIG_REGISTRY", ""],
