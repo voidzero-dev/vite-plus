@@ -13,7 +13,7 @@ vp dotenv init in an app with env files: the values decide which items are secre
 '`
 
 
-## `vp dotenv init`
+## `SESSION_SECRET=a-real-secret-of-the-shell vp dotenv init`
 
 no value is in the output
 
@@ -36,6 +36,8 @@ Review .env.schema. Items without a value there are optional. Mark those that th
 ```
 
 ## `vpt print-file .env.schema`
+
+the examples are the texts of .env.example, and not the values of the shell
 
 ```
 # This env file uses @env-spec - see https://varlock.dev/env-spec for more info

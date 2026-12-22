@@ -13,8 +13,8 @@ import { editJsonFile } from '../utils/json.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
 import { reportLoad, withSummary } from './check.ts';
-import type { EnvFiles } from './env-files.ts';
-import { environmentsOf, findEnvFiles, readEnvFiles } from './env-files.ts';
+import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
+import { environmentsOf, findEnvFiles, readEnvFiles, skippedFiles } from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { ignoredFiles, includeSchemaInGit } from './git-ignore.ts';
 import type { Report } from './init-report.ts';
@@ -27,6 +27,7 @@ import {
   loadErrorWarning,
   printReport,
   secretWarnings,
+  trackedSecretsWarning,
 } from './init-report.ts';
 import { adaptDraft, hasExamplePlaceholder } from './new-schema.ts';
 import {
@@ -38,8 +39,8 @@ import {
   typesFileState,
 } from './project-setup.ts';
 import type { Project } from './project.ts';
-import { hasClientApp, layoutProblem, readProject } from './project.ts';
-import { isPublicByDefault, setTypesFilePath } from './schema-header.ts';
+import { hasClientApp, layoutProblem, otherFramework, readProject } from './project.ts';
+import { importsSchema, isPublicByDefault, setTypesFilePath } from './schema-header.ts';
 import { itemNames } from './schema-items.ts';
 import { installArgs, installCommand, varlockCommand, warnForVersion } from './varlock-cli.ts';
 import type { VarlockPackage } from './varlock.ts';
@@ -60,7 +61,7 @@ interface InitContext {
   cwd: string;
   project: Project;
   /** Run the varlock of the project and keep its output. */
-  varlock: (argv: ReadonlyArray<string>) => Promise<RunCommandResult>;
+  varlock: RunVarlock;
   report: Report;
 }
 
@@ -147,8 +148,14 @@ function printOutput({ stdout, stderr }: RunCommandResult): void {
   process.stderr.write(stderr);
 }
 
+interface Draft {
+  schema: string;
+  /** What `varlock init` printed. */
+  output: string;
+}
+
 /** The schema that `varlock init` writes, or `undefined` when it fails. */
-async function draftSchema(context: InitContext): Promise<string | undefined> {
+async function draftSchema(context: InitContext): Promise<Draft | undefined> {
   // `--agent` is the mode without prompts. varlock asks to delete the example
   // file and to review its schema, but `vp dotenv init` changes that schema.
   const result = await trackChanges(
@@ -156,9 +163,9 @@ async function draftSchema(context: InitContext): Promise<string | undefined> {
     ['bunfig.toml'],
     async () => await context.varlock(['init', '--agent']),
   );
-  const draft = readTextIfExists(path.join(context.cwd, DOTENV_SCHEMA_FILE));
-  if (result.exitCode === 0 && draft !== undefined) {
-    return draft;
+  const schema = readTextIfExists(path.join(context.cwd, DOTENV_SCHEMA_FILE));
+  if (result.exitCode === 0 && schema !== undefined) {
+    return { schema, output: result.stdout.toString('utf8') };
   }
   printOutput(result);
   errorMsg(`\`varlock init\` failed, so Vite+ did not set up ${DOTENV_SCHEMA_FILE}.`);
@@ -262,6 +269,20 @@ function setUpTypes(
   }
 }
 
+/** The files among `names` that Git does not ignore. None outside a repository. */
+function visibleFiles(cwd: string, names: ReadonlyArray<string>): Array<string> {
+  const ignored = names.length === 0 ? undefined : ignoredFiles(cwd, names);
+  return ignored === undefined ? [] : names.filter((name) => !ignored.has(name));
+}
+
+/** Why the Vite commands do not load the schema, in a project that has a use for them. */
+function unloadedByVite({ cwd, project }: InitContext): UnloadedSchema | undefined {
+  // Only a Vite config that is there can have a use next to another framework.
+  return project.config === undefined && otherFramework(project) !== undefined
+    ? undefined
+    : unloadedSchema(cwd, project.config);
+}
+
 /** Say when Git ignores the schema, or has the files with local values. */
 function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
   const schema = includeSchemaInGit(cwd);
@@ -272,9 +293,10 @@ function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
       `Git ignores ${DOTENV_SCHEMA_FILE} because of ${schema.rule}. Change that rule, so that your team gets the schema.`,
     );
   }
-  const local = files.loaded.filter((name) => name.endsWith('.local'));
-  const ignored = local.length === 0 ? undefined : ignoredFiles(cwd, local);
-  const visible = ignored === undefined ? [] : local.filter((name) => !ignored.has(name));
+  const visible = visibleFiles(
+    cwd,
+    files.loaded.filter((name) => name.endsWith('.local')),
+  );
   if (visible.length > 0) {
     report.warnings.push(
       `Git does not ignore ${listed(visible)}, so a commit can have the values. Add \`*.local\` to .gitignore.`,
@@ -282,8 +304,31 @@ function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
   }
 }
 
-/** Say when the Vite commands do not load the schema, which then checks nothing there. */
-function reportUnloaded({ report }: InitContext, unloaded: UnloadedSchema | undefined): void {
+/** Say which files with a value of one of `secrets` Git has. `checkGit` names the local files. */
+function reportTrackedSecrets(
+  { cwd, report }: InitContext,
+  secrets: ReadonlyArray<string>,
+  { sources }: EnvFileValues,
+): void {
+  const filesOf = (key: string) =>
+    (sources.get(key) ?? []).filter((name) => !name.endsWith('.local'));
+  const files = visibleFiles(cwd, [...new Set(secrets.flatMap(filesOf))].toSorted());
+  const keys = secrets.filter((key) => filesOf(key).some((name) => files.includes(name)));
+  report.warnings.push(...trackedSecretsWarning(files, keys));
+}
+
+/** Say when the Vite commands or the framework do not load the schema, which then checks nothing there. */
+function reportUnloaded(
+  { project, report }: InitContext,
+  unloaded: UnloadedSchema | undefined,
+): void {
+  const framework = otherFramework(project);
+  if (framework !== undefined) {
+    const { name, command, integration } = framework;
+    report.warnings.push(
+      `${name} does not read the Vite config, so it does not load this schema. Start it with \`vp dotenv exec -- ${command}\`, or add ${integration}.`,
+    );
+  }
   if (unloaded !== undefined) {
     const next = unloaded.needsVitePlusConfig ? ' Then run `vp dotenv init` again.' : '';
     report.warnings.push(
@@ -312,11 +357,23 @@ async function loadNewSchema(
   );
 }
 
-/** Create the schema, from the `draft` that an earlier `varlock init` left, if any. */
-async function createSchema(context: InitContext, draft: string | undefined): Promise<number> {
+/** `files` without the example files that `varlock init` skipped, as its `output` says. */
+function withoutSkippedFiles({ report }: InitContext, files: EnvFiles, output: string): EnvFiles {
+  const skipped = skippedFiles(output, files.examples);
+  if (skipped.length === 0) {
+    return files;
+  }
+  report.warnings.push(
+    `varlock cannot read ${listed(skipped)}, so the schema has nothing from ${skipped.length === 1 ? 'it' : 'them'}.`,
+  );
+  return { ...files, examples: files.examples.filter((name) => !skipped.includes(name)) };
+}
+
+/** Create the schema, from the draft that an earlier `varlock init` left, if any. */
+async function createSchema(context: InitContext, leftDraft: string | undefined): Promise<number> {
   const { cwd, project, report, varlock } = context;
-  const files = findEnvFiles(cwd);
-  const env = await readEnvFiles(files, varlock);
+  const found = findEnvFiles(cwd);
+  const env = await readEnvFiles(found, varlock);
   if (env.problems.length > 0) {
     const count = env.problems.length === 1 ? 'an env file' : `${env.problems.length} env files`;
     errorMsg(
@@ -325,13 +382,15 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     return 1;
   }
   // Before `varlock init`, which adds its own line to `.gitignore` otherwise.
-  checkGit(context, files);
-  const text = draft ?? (await draftSchema(context));
-  if (text === undefined) {
+  checkGit(context, found);
+  const draft =
+    leftDraft === undefined ? await draftSchema(context) : { schema: leftDraft, output: '' };
+  if (draft === undefined) {
     return 1;
   }
-  const clientApp = hasClientApp(project, itemNames(text));
-  const created = adaptDraft(text, { ...env, clientApp });
+  const files = withoutSkippedFiles(context, found, draft.output);
+  const clientApp = hasClientApp(project, itemNames(draft.schema));
+  const created = adaptDraft(draft.schema, { ...env, clientApp });
   const schema = withOwnTypesFile(context, created.schema);
   fs.writeFileSync(path.join(cwd, DOTENV_SCHEMA_FILE), schema);
   if (created.exposures.size === 0) {
@@ -356,26 +415,31 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
     return 1;
   }
   report.warnings.push(...loadErrorWarning(graph));
-  const unloaded = clientApp ? unloadedSchema(cwd, project.config) : undefined;
+  const unloaded = clientApp ? unloadedByVite(context) : undefined;
   setUpTypes(context, schema, unloaded);
   reportUnloaded(context, unloaded);
 
   // Only names that varlock reads too: a line of a value can look like an item.
-  const exposures = [...created.exposures].filter(([key]) => Object.hasOwn(graph.config, key));
-  const keys = exposures.map(([key]) => key);
+  const isItem = (key: string) => Object.hasOwn(graph.config, key);
+  const exposures = [...created.exposures].filter(([key]) => isItem(key));
   if (clientApp) {
-    const secrets = exposures.flatMap(([key, exposure]) => (exposure === 'sensitive' ? [key] : []));
-    report.warnings.push(...secretWarnings(secrets, env));
+    report.warnings.push(...secretWarnings(exposures, env));
   }
-  report.notes.push(...exampleValuesNote(created.emptied.filter((key) => keys.includes(key))));
-  if (files.examples.length > 0) {
-    report.notes.push(
-      `${DOTENV_SCHEMA_FILE} takes the place of ${listed(files.examples)}, which you can delete.`,
-    );
+  reportTrackedSecrets(
+    context,
+    exposures.flatMap(([key, exposure]) => (exposure === 'sensitive' ? [key] : [])),
+    env,
+  );
+  report.notes.push(
+    ...exampleValuesNote(created.moved.filter(isItem), created.removed.filter(isItem)),
+  );
+  const [example] = files.examples;
+  if (example !== undefined) {
+    report.notes.push(`${DOTENV_SCHEMA_FILE} takes the place of ${example}, which you can delete.`);
   }
   report.notes.push(...environmentNote(files, schema, clientApp));
 
-  passMsg(createdMessage(keys, files, env));
+  passMsg(createdMessage(new Map([...created.sources].filter(([key]) => isItem(key))), files, env));
   const { rows, notes } = describeExposures(exposures, clientApp);
   printReport({ ...report, notes: [...notes, ...report.notes] }, rows);
   if (graph.errors === undefined) {
@@ -419,7 +483,7 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   const { cwd, project, report } = context;
   const files = findEnvFiles(cwd);
   const keys = itemNames(schema);
-  if (keys.length === 0) {
+  if (keys.length === 0 && !importsSchema(schema)) {
     checkGit(context, files);
     passMsg(`Kept ${DOTENV_SCHEMA_FILE}, which has no items`);
     printReport(report);
@@ -427,7 +491,7 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
     return 0;
   }
   const clientApp = hasClientApp(project, keys);
-  const unloaded = clientApp ? unloadedSchema(cwd, project.config) : undefined;
+  const unloaded = clientApp ? unloadedByVite(context) : undefined;
   const types = typesFileState(cwd, schema);
   if (types.status === 'generated') {
     // `codegen` reads the schema without values, which this machine may not have.
@@ -474,6 +538,19 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   return 0;
 }
 
+/** The name of a variable for a comparison. Windows does not look at its case. */
+function comparableName(name: string): string {
+  return process.platform === 'win32' ? name.toUpperCase() : name;
+}
+
+/** `env` without the variables `names`. */
+function withoutVariables(env: NodeJS.ProcessEnv, names: ReadonlyArray<string>): NodeJS.ProcessEnv {
+  const excluded = new Set(names.map(comparableName));
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !excluded.has(comparableName(name))),
+  );
+}
+
 /** Create `.env.schema` in `cwd`, or set up the project for the one that it has. */
 export async function runInit(cwd: string): Promise<number> {
   let original: string | undefined;
@@ -512,7 +589,8 @@ export async function runInit(cwd: string): Promise<number> {
   const context: InitContext = {
     cwd,
     project,
-    varlock: async (argv) => await runCommandSilently(varlockCommand(varlock, argv, cwd, envs)),
+    varlock: async (argv, without = []) =>
+      await runCommandSilently(varlockCommand(varlock, argv, cwd, withoutVariables(envs, without))),
     report: { changed: [], notes: [], warnings: [] },
   };
   return isNew ? await createSchema(context, original) : await setUpSchema(context, original ?? '');

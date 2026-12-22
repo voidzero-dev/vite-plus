@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Exposure } from '../classify.ts';
+import type { EnvFiles } from '../env-files.ts';
 import {
   createdMessage,
   describeExposures,
@@ -9,10 +10,12 @@ import {
   loadErrorWarning,
   printReport,
   secretWarnings,
+  trackedSecretsWarning,
 } from '../init-report.ts';
+import type { ItemSource } from '../new-schema.ts';
 
-const NO_FILES = { loaded: [], examples: [], directories: [] };
-const NO_VALUES = { values: new Map(), examples: new Map(), problems: [] };
+const NO_FILES: EnvFiles = { loaded: [], examples: [], others: [], directories: [] };
+const NO_VALUES = { values: new Map(), examples: new Map(), sources: new Map(), problems: [] };
 
 function exposures(...groups: Array<[Exposure, ReadonlyArray<string>]>): Array<[string, Exposure]> {
   return groups.flatMap(([exposure, keys]) =>
@@ -20,16 +23,37 @@ function exposures(...groups: Array<[Exposure, ReadonlyArray<string>]>): Array<[
   );
 }
 
+/** The message for items from `sources`, with a value of `A` in an env file. */
+function created(sources: Record<string, ItemSource>, files: Partial<EnvFiles>): string {
+  const env = { ...NO_VALUES, values: new Map([['A', ['1']]]) };
+  return createdMessage(new Map(Object.entries(sources)), { ...NO_FILES, ...files }, env);
+}
+
 describe('createdMessage', () => {
   it('names the sources of the items', () => {
-    const env = { ...NO_VALUES, values: new Map([['A', ['1']]]), examples: new Map([['B', '']]) };
-    const files = { ...NO_FILES, loaded: ['.env', '.env.local'], examples: ['.env.example'] };
-    expect(createdMessage(['A', 'B'], files, env)).toBe(
+    const loaded = ['.env', '.env.local'];
+    const examples = ['.env.example', '.env.sample'];
+    expect(created({ A: 'env-files', B: 'example' }, { loaded, examples })).toBe(
       'Created .env.schema with 2 items from .env.example, .env, and .env.local',
     );
-    expect(createdMessage(['C'], NO_FILES, NO_VALUES)).toBe(
-      'Created .env.schema with 1 item from the source code',
+    expect(created({ C: 'code' }, {})).toBe('Created .env.schema with 1 item from the source code');
+    expect(created({ A: 'env-files', C: 'code' }, { loaded: ['.env'] })).toBe(
+      'Created .env.schema with 2 items from .env and the source code',
     );
+  });
+
+  it('names the files that varlock does not load, but whose names it reads', () => {
+    const files = { loaded: ['.env'], examples: ['.env.example', '.env.sample'] };
+    expect(created({ A: 'env-files' }, { ...files, others: ['.env.template'] })).toBe(
+      'Created .env.schema with 1 item from .env.example and .env',
+    );
+    expect(created({ T: 'env-files' }, { ...files, others: ['.env.template'] })).toBe(
+      'Created .env.schema with 1 item from .env.example, .env, .env.sample, and .env.template',
+    );
+  });
+
+  it('names no source for the items that the user wrote', () => {
+    expect(created({ C: 'example' }, {})).toBe('Created .env.schema with 1 item');
   });
 });
 
@@ -82,11 +106,23 @@ describe('describeExposures', () => {
 
 describe('exampleValuesNote', () => {
   it('names the items whose value was an example', () => {
-    expect(exampleValuesNote([])).toEqual([]);
-    expect(exampleValuesNote(['A'])[0]).toMatch(/^The example value of A is an `@example` now/);
-    expect(exampleValuesNote(['A', 'B', 'C'])[0]).toMatch(
+    expect(exampleValuesNote([], [])).toEqual([]);
+    expect(exampleValuesNote(['A'], [])).toEqual([
+      'The example value of A is an `@example` now, because varlock uses a value in the schema as the default.',
+    ]);
+    expect(exampleValuesNote(['A', 'B', 'C'], [])[0]).toMatch(
       /^The example values of A, B, and C are `@example` now/,
     );
+  });
+
+  it('names the items that lost the value', () => {
+    expect(exampleValuesNote([], ['A'])).toEqual([
+      'The schema has no example value for A, because it does not fit into an `@example`.',
+    ]);
+    expect(exampleValuesNote(['A'], ['B', 'C'])).toEqual([
+      expect.stringMatching(/^The example value of A is/),
+      'The schema has no example values for B and C, because they do not fit into an `@example`.',
+    ]);
   });
 });
 
@@ -120,11 +156,32 @@ describe('secretWarnings', () => {
         ['EMPTY_KEY', ['']],
       ]),
     };
-    expect(secretWarnings(['VITE_KEY', 'DB_PASSWORD', 'EMPTY_KEY'], env)).toEqual([
+    const secrets = exposures(['sensitive', ['VITE_KEY', 'DB_PASSWORD', 'EMPTY_KEY']]);
+    expect(secretWarnings(secrets, env)).toEqual([
       expect.stringMatching(/^VITE_KEY has a public prefix/),
       expect.stringMatching(/^DB_PASSWORD has a short value\./),
     ]);
-    expect(secretWarnings(['EMPTY_KEY', 'OTHER_KEY'], env)).toEqual([]);
+    expect(secretWarnings(exposures(['sensitive', ['EMPTY_KEY', 'OTHER_KEY']]), env)).toEqual([]);
+  });
+
+  it('warns about a public variable with the name of a secret', () => {
+    const values = new Map([['VITE_SHOW_PASSWORD', ['true']]]);
+    const items = exposures(['public', ['VITE_APP_SECRET', 'VITE_API_KEY', 'VITE_SHOW_PASSWORD']]);
+    expect(secretWarnings(items, { ...NO_VALUES, values })).toEqual([
+      'VITE_APP_SECRET has the name of a secret, but the prefix makes it public, so the build puts the value into client code. If it is a secret, use it only in server code, under a name without the prefix, and replace it.',
+    ]);
+  });
+});
+
+describe('trackedSecretsWarning', () => {
+  it('names the files that Git has, and the secrets in them', () => {
+    expect(trackedSecretsWarning([], ['A'])).toEqual([]);
+    expect(trackedSecretsWarning(['.env'], ['API_KEY'])).toEqual([
+      'Git does not ignore .env, which has the value of API_KEY. Add the file to .gitignore, or keep the value in a file that Git ignores. If a commit has it already, replace the secret.',
+    ]);
+    expect(trackedSecretsWarning(['.env', '.env.production'], names(9))).toEqual([
+      'Git does not ignore .env and .env.production, which have the values of K1, K2, K3, K4, K5, K6, and 3 more. Add the files to .gitignore, or keep the values in a file that Git ignores. If a commit has them already, replace the secrets.',
+    ]);
   });
 });
 

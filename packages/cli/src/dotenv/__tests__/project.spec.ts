@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { findEnvFiles } from '../env-files.ts';
-import { hasClientApp, layoutProblem, readProject } from '../project.ts';
+import { hasClientApp, layoutProblem, otherFramework, readProject } from '../project.ts';
 
 let dir: string;
 
@@ -79,6 +79,25 @@ describe('hasClientApp', () => {
       expect(isClientApp({ scripts: { script: command } }), command).toBe(false);
     }
     expect(isClientApp({ scripts: [], dependencies: 'none' })).toBe(false);
+    // Astro and SvelteKit use this prefix. Without them, it can be any name.
+    const express = { dependencies: { express: '^5.0.0' } };
+    expect(isClientApp(express, ['PUBLIC_URL', 'PUBLIC_KEY'])).toBe(false);
+    expect(isClientApp(express, ['NEXT_PUBLIC_URL'])).toBe(true);
+  });
+});
+
+describe('otherFramework', () => {
+  it('finds a framework that does not read the Vite config', () => {
+    writePackageJson({ dependencies: { next: '^16.0.0' } });
+    expect(otherFramework(readProject(dir))).toEqual({
+      name: 'Next.js',
+      command: 'next dev',
+      integration: '@varlock/nextjs-integration',
+    });
+    writePackageJson({ dependencies: { react: '^19.0.0' }, devDependencies: { astro: '^6.0.0' } });
+    expect(otherFramework(readProject(dir))?.name).toBe('Astro');
+    writePackageJson({ dependencies: { '@sveltejs/kit': '^2.0.0' } });
+    expect(otherFramework(readProject(dir))).toBeUndefined();
   });
 });
 

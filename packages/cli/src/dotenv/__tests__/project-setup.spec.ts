@@ -182,6 +182,11 @@ describe('types file name', () => {
   });
 });
 
+/** A tsconfig that only names other ones. */
+function solution(...paths: Array<string>): string {
+  return JSON.stringify({ files: [], references: paths.map((target) => ({ path: target })) });
+}
+
 describe('includeInTsconfig', () => {
   it('adds the file to the include of tsconfig.app.json, on one line, and keeps comments', () => {
     write('tsconfig.json', '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }\n');
@@ -243,6 +248,32 @@ describe('includeInTsconfig', () => {
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual(manual);
     expect(read('tsconfig.json')).toContain('"files": []');
     write('tsconfig.json', '{ "files": ["./env.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+  });
+
+  it('follows the references of a tsconfig without files of its own', () => {
+    write('tsconfig.json', solution('./tsconfig.node.json', './tsconfig.web.json'));
+    write('tsconfig.node.json', '{ "include": ["vite.config.ts"] }\n');
+    write('tsconfig.web.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'added',
+      tsconfig: 'tsconfig.web.json',
+    });
+    expect(read('tsconfig.web.json')).toBe('{ "include": ["src", "env.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+  });
+
+  it('asks the user when several references can have the app', () => {
+    write('tsconfig.json', solution('./tsconfig.web.json', './server'));
+    write('tsconfig.web.json', '{ "include": ["src"] }\n');
+    write('server/tsconfig.json', '{ "include": ["src"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      tsconfig: 'tsconfig.web.json or server/tsconfig.json',
+      key: 'include',
+      file: 'env.d.ts',
+    });
+    write('server/tsconfig.json', '{ "include": ["src", "../env.d.ts"] }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
   });
 

@@ -6,7 +6,6 @@ import path from 'node:path';
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { displayRelative } from '../utils/path.ts';
-import { hasPublicPrefix } from './classify.ts';
 import type { EnvFiles } from './env-files.ts';
 import { DOTENV_SCHEMA_FILE, packageDirectory } from './varlock.ts';
 import type { ProjectConfig } from './vite-config.ts';
@@ -38,6 +37,19 @@ const CLIENT_APP_COMMAND =
 const CLIENT_PACKAGE =
   /^(?:react-dom|vue|svelte|solid-js|preact|lit|@angular\/core|astro|nuxt|next|@sveltejs\/kit|@remix-run\/react|@react-router\/dev)$/;
 
+/**
+ * The prefixes that only a client app uses. `PUBLIC_` is the one of Astro and
+ * SvelteKit, but a server can have a `PUBLIC_URL` or a `PUBLIC_KEY` too.
+ */
+const CLIENT_VARIABLE = /^(?:VITE|NEXT_PUBLIC|NUXT_PUBLIC)_/;
+
+/** The packages in both dependency fields of the project. */
+function packageNames({ packageJson }: Project): Array<string> {
+  return [packageJson.dependencies, packageJson.devDependencies].flatMap((packages) =>
+    isObjectValue(packages) ? Object.keys(packages) : [],
+  );
+}
+
 /** The project of the working directory `cwd`. */
 export function readProject(cwd: string): Project {
   const directory = packageDirectory(cwd);
@@ -54,19 +66,40 @@ export function readProject(cwd: string): Project {
  * server, such as an Express or egg app, has no client code.
  */
 export function hasClientApp(project: Project, variables: ReadonlyArray<string>): boolean {
-  const { scripts, dependencies, devDependencies } = project.packageJson;
+  const { scripts } = project.packageJson;
   return (
     fs.existsSync(path.join(project.directory, 'index.html')) ||
-    variables.some(hasPublicPrefix) ||
+    variables.some((name) => CLIENT_VARIABLE.test(name)) ||
     (isObjectValue(scripts) &&
       Object.values(scripts).some(
         (command) => typeof command === 'string' && CLIENT_APP_COMMAND.test(command),
       )) ||
-    [dependencies, devDependencies].some(
-      (packages) =>
-        isObjectValue(packages) && Object.keys(packages).some((name) => CLIENT_PACKAGE.test(name)),
-    )
+    packageNames(project).some((name) => CLIENT_PACKAGE.test(name))
   );
+}
+
+/** A framework with a config file of its own, which does not read the Vite config. */
+export interface Framework {
+  name: string;
+  /** The command that starts its dev server. */
+  command: string;
+  /** The package that loads a schema in it. */
+  integration: string;
+}
+
+const FRAMEWORKS: ReadonlyArray<[packageName: string, name: string, integration: string]> = [
+  ['next', 'Next.js', '@varlock/nextjs-integration'],
+  ['nuxt', 'Nuxt', '@varlock/nuxt-integration'],
+  ['astro', 'Astro', '@varlock/astro-integration'],
+];
+
+/** The framework of the project that does not read the Vite config, if it has one. */
+export function otherFramework(project: Project): Framework | undefined {
+  const names = packageNames(project);
+  const [framework] = FRAMEWORKS.flatMap(([packageName, name, integration]) =>
+    names.includes(packageName) ? [{ name, command: `${packageName} dev`, integration }] : [],
+  );
+  return framework;
 }
 
 /** Why `init` cannot create a schema in `cwd`, which has the env files `files`. */

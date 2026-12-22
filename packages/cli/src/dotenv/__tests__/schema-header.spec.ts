@@ -6,6 +6,7 @@ import {
   currentEnvReferences,
   currentEnvVariable,
   generatedOutputs,
+  importsSchema,
   isPublicByDefault,
   modeMismatchWarning,
   setsCurrentEnv,
@@ -279,6 +280,15 @@ describe('wholeImports', () => {
     ];
     expect(wholeImports(header.join('\n'))).toEqual(['./a/', './b c/', './.env.d']);
     expect(wholeImports('TOKEN=')).toEqual([]);
+  });
+});
+
+describe('importsSchema', () => {
+  it('finds an import in the header, whatever its options are', () => {
+    expect(importsSchema('# @import(../shared/)\n')).toBe(true);
+    expect(importsSchema('# @import(\n#   ../shared/, pick=[TOKEN]\n# )\n# ---\nA=\n')).toBe(true);
+    expect(importsSchema('# A text about @import(../shared/)\n# ---\n')).toBe(false);
+    expect(importsSchema('A=1\n')).toBe(false);
   });
 });
 
