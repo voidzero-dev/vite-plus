@@ -118,7 +118,7 @@ vp dlx -p typescript -p @types/node -c 'tsc --init && node -e "console.log(123)"
 - **yarn@1 (Classic)**: Does not have a native `dlx` command. Falls back to using `npx` which comes bundled with npm.
 - **npm exec vs npx**: `npx` is essentially an alias for `npm exec --` with some convenience features. We use `npm exec` for consistency.
 - **Shell mode**: Yarn 2+ does not support shell mode (`-c`), command will print a warning and try to execute anyway.
-- **--package flag position**: For pnpm, `--package` comes before `dlx`. For npm, `--package` can be anywhere. For yarn, `-p` comes after `dlx`.
+- **Flag position**: For pnpm, `--package`, `-c`, and `--silent` come before `dlx`, because pnpm before 10.14 reads its options only there. For npm, `--package` can be anywhere. For yarn, `-p` comes after `dlx`.
 - **Auto-confirm prompts**: For npm and npx (yarn@1 fallback), `--yes` is automatically added to align with pnpm's behavior which doesn't require confirmation.
 - **bun**: Uses `bun x` subcommand (preferred over the `bunx` standalone binary for better cross-platform compatibility). It supports `--package` but does not support `--shell-mode` or `--silent` flags. The `--package` flag must come before the package spec.
 
@@ -231,13 +231,11 @@ impl PackageManager {
     ) -> ResolveCommandResult {
         let mut args = Vec::new();
 
-        // Add --package flags before dlx
+        // pnpm before 10.14 reads its options only before `dlx`
         for pkg in options.packages {
             args.push("--package".into());
             args.push(pkg.clone());
         }
-
-        args.push("dlx".into());
 
         // Add shell mode flag
         if options.shell_mode {
@@ -248,6 +246,8 @@ impl PackageManager {
         if options.silent {
             args.push("--silent".into());
         }
+
+        args.push("dlx".into());
 
         // Add package spec
         args.push(options.package_spec.into());
