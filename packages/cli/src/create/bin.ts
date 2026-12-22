@@ -90,6 +90,7 @@ import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import { showCreateSummary } from './summary.ts';
+import { readProjectNodeVersion } from './template-node.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -1482,6 +1483,12 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ({ installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath));
   }
 
+  const { node } = result;
+  if (node && !node.undeclared && installSummary?.status === 'installed') {
+    // The install used the version that the project declares.
+    node.version = (await readProjectNodeVersion(fullPath)) ?? node.version;
+  }
+
   clearCreateProgress();
   showCreateSummary({
     description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
@@ -1491,7 +1498,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     formatPaths,
     installDir,
     ...summaryCommands,
-    node: result.node,
+    node,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     projectDir,

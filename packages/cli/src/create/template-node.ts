@@ -1,9 +1,10 @@
 import path from 'node:path';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import { compareReversed, satisfies, tryParseRange } from 'verkit';
+import { compareReversed, isValid, satisfies, tryParseRange } from 'verkit';
 
 import cliPackage from '../../package.json' with { type: 'json' };
+import type { RunCommandResult } from '../utils/command.ts';
 import { getVpCommand, runCommandSilently } from '../utils/command.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
@@ -45,16 +46,22 @@ function isFallbackSource(source: JsonValue | undefined): boolean {
   return source === 'default' || source === 'lts';
 }
 
+/** Run the global CLI to read its output. */
+function runVp(args: Array<string>, cwd: string, timeoutMs?: number): Promise<RunCommandResult> {
+  return runCommandSilently({
+    ...getVpCommand(args),
+    cwd,
+    // `VP_LOG` writes logs to stdout too.
+    envs: { ...process.env, VP_LOG: undefined },
+    timeoutMs,
+  });
+}
+
 /** The JSON output of a `vp env` command, or `undefined` when the command fails. */
 async function readVpEnv(args: Array<string>, cwd: string): Promise<JsonObject | undefined> {
   try {
-    const { exitCode, stdout } = await runCommandSilently({
-      ...getVpCommand(['env', ...args, '--json']),
-      cwd,
-      envs: process.env,
-      // A slow request for the Node.js index must not block a template that can run without it.
-      timeoutMs: 10_000,
-    });
+    // A slow request for the Node.js index must not block a template that can run without it.
+    const { exitCode, stdout } = await runVp(['env', ...args, '--json'], cwd, 10_000);
     return exitCode === 0 ? parseJsonObject(stdout.toString()) : undefined;
   } catch {
     return undefined;
@@ -120,11 +127,10 @@ export async function selectTemplateNode(options: {
   const spinner = silent || installed ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`Node.js ${version} installing for ${name}...`);
   // This command downloads a missing release, and shows that the release starts on this system.
-  const { exitCode, stdout, stderr } = await runCommandSilently({
-    ...getVpCommand(['env', 'exec', '--node', version, 'node', '-p', 'process.execPath']),
+  const { exitCode, stdout, stderr } = await runVp(
+    ['env', 'exec', '--node', version, 'node', '-p', 'process.execPath'],
     cwd,
-    envs: process.env,
-  });
+  );
   if (exitCode !== 0) {
     spinner.stop(`Node.js ${version} is not available`);
     if (!silent) {
@@ -150,27 +156,37 @@ export async function selectTemplateNode(options: {
 export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
   prependToPathToEnvs(node.binDir, envs, { moveToFront: true });
   envs.VP_NODE_VERSION = node.version;
-  delete envs.VP_RESOLVE_SOURCE;
 }
 
 /**
- * Find the Node.js version for the commands that set up the new project.
- *
- * `vp` commands in the project apply a version that it declares. In a project
- * without one they would use the fallback version, which the template excludes,
- * so the rest of this run keeps `node`.
+ * Keep `node` for the commands that set up the new project, unless the project
+ * declares a version, which `vp` commands in it apply. Without a declaration,
+ * they would use the fallback version, which the template excludes.
  */
-export async function resolveProjectNode(
+export async function keepTemplateNode(
   projectPath: string,
   node: TemplateNode,
 ): Promise<ProjectNode> {
   const current = (await readVpEnv(['current', 'node'], projectPath))?.node;
-  const { version, source, installed } = isObjectValue(current) ? current : {};
+  const source = isObjectValue(current) ? current.source : undefined;
   const undeclared = isFallbackSource(source);
-  if (typeof version === 'string' && !undeclared) {
-    // For a range, `vp install` uses an installed release before it downloads a newer one.
-    return { version: installed === true ? version : node.version };
+  if (source === undefined || undeclared) {
+    applyTemplateNode(node, process.env);
   }
-  applyTemplateNode(node, process.env);
   return undeclared ? { version: node.version, undeclared } : { version: node.version };
+}
+
+/**
+ * Read the version that runs `vp` commands in an installed project. `vp env current`
+ * can name a newer one: for a range, these commands prefer an installed release.
+ */
+export async function readProjectNodeVersion(projectPath: string): Promise<string | undefined> {
+  try {
+    const args = ['exec', 'node', '-p', 'process.versions.node'];
+    const { exitCode, stdout } = await runVp(args, projectPath, 10_000);
+    const version = stdout.toString().trim();
+    return exitCode === 0 && isValid(version) ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }

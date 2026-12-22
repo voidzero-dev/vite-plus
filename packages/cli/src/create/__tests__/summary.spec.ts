@@ -92,8 +92,9 @@ describe('showCreateSummary', () => {
     expect(text).toContain('Next: cd create-failure-demo && vp run');
   });
 
+  // pnpm locks the version that `vp env pin` declares, so the lockfile needs an install after it.
   it.each([
-    ['vp run', allStepsPassed],
+    ['vp install && vp run', allStepsPassed],
     ['vp install && vp fmt', { installSummary: failed }],
   ])('suggests a Node.js pin before %s in a project without a version', (command, summary) => {
     const node = { version: '90.1.0', undeclared: true } as const;

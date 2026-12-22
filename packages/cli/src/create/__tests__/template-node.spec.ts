@@ -10,7 +10,8 @@ import type { JsonValue } from '../../utils/json-value.ts';
 import {
   applyTemplateNode,
   isFallbackNode,
-  resolveProjectNode,
+  keepTemplateNode,
+  readProjectNodeVersion,
   selectTemplateNode,
 } from '../template-node.ts';
 
@@ -60,6 +61,9 @@ beforeEach(() => {
   messages = [];
   vi.stubEnv('VP_CLI_BIN', vp);
   vi.stubEnv('VP_RESOLVE_SOURCE', 'default');
+  // `keepTemplateNode` changes these, and `vp env exec` sets the version for a test run on CI.
+  vi.stubEnv('VP_NODE_VERSION', undefined);
+  vi.stubEnv('PATH', process.env.PATH);
   for (const level of ['info', 'warn'] as const) {
     vi.spyOn(log, level).mockImplementation((message) => {
       messages.push(stripVTControlCharacters(message));
@@ -98,6 +102,17 @@ describe('selectTemplateNode', () => {
     mockVpEnv({ [listRemote]: { node }, [run(version)]: `${execPath}\n` });
 
     expect(await select('>=90.0.0')).toEqual({ version, binDir: path.dirname(execPath) });
+  });
+
+  // The logs go to stdout, together with the output that the selection reads.
+  it('turns off logs in the commands that it reads', async () => {
+    vi.stubEnv('VP_LOG', 'debug');
+    mockVpEnv({ [listRemote]: { node: [lts('90.1.0', true)] }, [run('90.1.0')]: execPath });
+    await select('90');
+
+    const envs = vi.mocked(runCommandSilently).mock.calls.map(([options]) => options.envs);
+    expect(envs).toHaveLength(2);
+    expect(envs.map((env) => env.VP_LOG)).toEqual([undefined, undefined]);
   });
 
   it('names the reason, and keeps the global default', async () => {
@@ -175,10 +190,7 @@ describe('selectTemplateNode', () => {
 describe('applyTemplateNode', () => {
   it('puts the selected version before the fallback version', () => {
     const [binDir, fallback, other] = ['90', '24', 'other'].map((dir) => path.resolve('/', dir));
-    const envs = {
-      Path: [fallback, binDir, other].join(path.delimiter),
-      VP_RESOLVE_SOURCE: 'default',
-    };
+    const envs = { Path: [fallback, binDir, other].join(path.delimiter) };
     applyTemplateNode({ version: '90.1.0', binDir }, envs);
 
     expect(envs).toEqual({
@@ -188,19 +200,14 @@ describe('applyTemplateNode', () => {
   });
 });
 
-describe('resolveProjectNode', () => {
+describe('keepTemplateNode', () => {
   const selected = { version: '90.1.0', binDir: path.resolve('/90') };
   const current = 'current node --json';
 
-  it.each([
-    ['the version that the new project declares', true, '90.2.0'],
-    // `vp install` uses an installed release in the declared range before a newer one.
-    ['the selected version while a newer match is not installed', false, '90.1.0'],
-  ])('reports %s', async (_, installed, version) => {
-    const node = { version: '90.2.0', source: 'engines.node', installed };
-    mockVpEnv({ [current]: { node } });
+  it('leaves the later commands to a version that the new project declares', async () => {
+    mockVpEnv({ [current]: { node: { version: '90.2.0', source: '.node-version' } } });
 
-    expect(await resolveProjectNode('/workspace/app', selected)).toEqual({ version });
+    expect(await keepTemplateNode('/workspace/app', selected)).toEqual({ version: '90.1.0' });
     expect(process.env.VP_NODE_VERSION).toBeUndefined();
   });
 
@@ -209,19 +216,35 @@ describe('resolveProjectNode', () => {
     async (source) => {
       mockVpEnv({ [current]: { node: { version: process.versions.node, source } } });
 
-      expect(await resolveProjectNode('/workspace/app', selected)).toEqual({
+      expect(await keepTemplateNode('/workspace/app', selected)).toEqual({
         version: '90.1.0',
         undeclared: true,
       });
       expect(process.env.VP_NODE_VERSION).toBe('90.1.0');
-      expect(process.env.VP_RESOLVE_SOURCE).toBeUndefined();
+      expect(process.env.PATH?.split(path.delimiter)[0]).toBe(selected.binDir);
     },
   );
 
   it('keeps the selected version when the source is unknown', async () => {
     mockVpEnv({});
 
-    expect(await resolveProjectNode('/workspace/app', selected)).toEqual({ version: '90.1.0' });
+    expect(await keepTemplateNode('/workspace/app', selected)).toEqual({ version: '90.1.0' });
     expect(process.env.VP_NODE_VERSION).toBe('90.1.0');
+  });
+});
+
+describe('readProjectNodeVersion', () => {
+  it.each([
+    ['the version that runs commands in the project', '24.23.0\n', '24.23.0'],
+    ['nothing for other output', 'command not found', undefined],
+    ['nothing after a failure', undefined, undefined],
+  ])('returns %s', async (_, stdout, version) => {
+    mockVpEnv(stdout === undefined ? {} : { 'node -p process.versions.node': stdout });
+
+    expect(await readProjectNodeVersion('/workspace/app')).toBe(version);
+    expect(vi.mocked(runCommandSilently).mock.lastCall?.[0]).toMatchObject({
+      args: ['exec', 'node', '-p', 'process.versions.node'],
+      cwd: '/workspace/app',
+    });
   });
 });

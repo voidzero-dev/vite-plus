@@ -374,7 +374,7 @@ async function generateWithRange(range: string, exitCode: number, workspace = {}
     {
       command: 'create-app@1.0.0',
       args: [],
-      envs: { PATH: path.resolve('/24/bin'), VP_RESOLVE_SOURCE: 'default' },
+      envs: { PATH: path.resolve('/24/bin') },
       type: 'remote',
     },
   );
@@ -392,9 +392,7 @@ describe('executeRemoteTemplate with a Node.js range', () => {
   const vpEnv: Record<string, string> = {
     'list-remote node --all --json': installed,
     'exec --node 90.1.0 node -p process.execPath': path.resolve('/90/bin/node'),
-    'current node --json': JSON.stringify({
-      node: { version: '90.2.0', source: 'engines.node', installed: true },
-    }),
+    'current node --json': JSON.stringify({ node: { version: '90.2.0', source: 'engines.node' } }),
   };
 
   beforeEach(() => {
@@ -423,8 +421,7 @@ describe('executeRemoteTemplate with a Node.js range', () => {
       ['/90/bin', '/24/bin'].map((dir) => path.resolve(dir)),
     );
     expect(envs?.VP_NODE_VERSION).toBe('90.1.0');
-    expect(envs).not.toHaveProperty('VP_RESOLVE_SOURCE');
-    expect(result).toEqual({ exitCode: 0, projectDir: 'app', node: { version: '90.2.0' } });
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app', node: { version: '90.1.0' } });
     expect(messages).toEqual([
       `Using Node.js 90.1.0 because create-app requires 90\nYour Vite+ global default stays ${process.versions.node}`,
       'Running: vp dlx -- create-app@1.0.0',
@@ -445,7 +442,8 @@ describe('executeRemoteTemplate with a Node.js range', () => {
   ])('keeps the global default when %s', async (_, range, workspace) => {
     const { result, envs, messages } = await generateWithRange(range, 0, workspace);
 
-    expect(envs).toMatchObject({ PATH: path.resolve('/24/bin'), VP_RESOLVE_SOURCE: 'default' });
+    expect(envs?.PATH).toBe(path.resolve('/24/bin'));
+    expect(envs).not.toHaveProperty('VP_NODE_VERSION');
     expect(result).toEqual({ exitCode: 0, projectDir: 'app' });
     expect(messages[0]).toBe(
       `Using Node.js ${process.versions.node} from your Vite+ global default`,

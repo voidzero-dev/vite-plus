@@ -31,11 +31,11 @@
           "create-vp-test-node-range": "index.cjs"
         },
         "engines": {
-          "node": "~24.22.0"
+          "node": "24.22.1"
         },
         "dist": {
           "tarball": "{REGISTRY}/create-vp-test-node-range/-/create-vp-test-node-range-1.0.0.tgz",
-          "integrity": "sha512-OiRtXU6c5vCxtlJ7usZGsfmSVNDpLFnFPTGa0h1gRHPlQg6OElXKl6KwHt/6DCh6+CIubi3pGHXEk2GA25pHHg=="
+          "integrity": "sha512-j1S/fei91PnimTANEVSQfIEc5zx21NKtKxRPbNc9kgK/JL/ihbJYkyOU3P9TyM5165sAVx9pd0wr3D7E6XYVAA=="
         }
       }
     }

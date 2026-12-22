@@ -3,15 +3,18 @@
 ## `vp env default 22.23.4`
 
 
+## `vp env install 24.22.1`
+
+
 ## `vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app`
 
-runs the generator on Node.js 24.22 in place of the global default, and suggests that version for the project
+runs the generator on Node.js 24.22.1 in place of the global default, and suggests that version for the project
 
 ```
 ● pnpm@10.18.0 installing...
 ● pnpm@10.18.0 installed
 ◇ Generating project…
-● Using Node.js <version> because create-vp-test-node-range requires ~24.22.0
+● Using Node.js <version> because create-vp-test-node-range requires 24.22.1
   Your Vite+ global default stays 22.23.4
 ● Running: vp dlx -- create-vp-test-node-range my-app
 create-vp-test-node-range: Created my-app with Node.js 24.
@@ -21,7 +24,7 @@ create-vp-test-node-range: Created my-app with Node.js 24.
 ◇ Scaffolded my-app
 • Node <version>  pnpm <version>
 ! The project declares no Node.js version, so Vite+ would run it on 22.23.4
-→ Next: cd my-app && vp env pin 24.22.1 && vp run
+→ Next: cd my-app && vp env pin 24.22.1 && vp install && vp run
 ```
 
 ## `vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-engines --engines`
@@ -32,7 +35,7 @@ suggests no version for a project that declares one
 ● pnpm@10.18.0 installing...
 ● pnpm@10.18.0 installed
 ◇ Generating project…
-● Using Node.js <version> because create-vp-test-node-range requires ~24.22.0
+● Using Node.js <version> because create-vp-test-node-range requires 24.22.1
   Your Vite+ global default stays 22.23.4
 ● Running: vp dlx -- create-vp-test-node-range my-app-with-engines --engines
 create-vp-test-node-range: Created my-app-with-engines with Node.js 24.
@@ -53,7 +56,7 @@ keeps the version that the session selects
 ● pnpm@10.18.0 installed
 ◇ Generating project…
 ● Running: vp dlx -- create-vp-test-node-range my-app-with-session
-.../create-vp-test-node-range            |  WARN  Unsupported engine: wanted: {"node":"~24.22.0"} (current: {"node":"<version>","pnpm":"10.18.0"})
+.../create-vp-test-node-range            |  WARN  Unsupported engine: wanted: {"node":"24.22.1"} (current: {"node":"<version>","pnpm":"10.18.0"})
 create-vp-test-node-range: Created my-app-with-session with Node.js 22.
 ◆ ✔ Created vite.config.ts in my-app-with-session/vite.config.ts
 ● Formatting code...

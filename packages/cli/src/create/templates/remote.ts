@@ -29,7 +29,7 @@ import type { TemplateNode } from '../template-node.ts';
 import {
   applyTemplateNode,
   isFallbackNode,
-  resolveProjectNode,
+  keepTemplateNode,
   selectTemplateNode,
 } from '../template-node.ts';
 import { ensureGitignoreFolder } from '../utils.ts';
@@ -137,7 +137,7 @@ export async function executeRemoteTemplate(
   }
   if (templateNode && exitCode === 0 && result.projectDir) {
     const projectPath = path.join(workspaceInfo.rootDir, result.projectDir);
-    result.node = await resolveProjectNode(projectPath, templateNode);
+    result.node = await keepTemplateNode(projectPath, templateNode);
   }
   return result;
 }
