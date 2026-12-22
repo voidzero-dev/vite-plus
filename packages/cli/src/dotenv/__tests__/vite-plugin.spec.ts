@@ -111,6 +111,7 @@ const INTEGRATION_HOOKS = [
   'resolveId',
   'load',
   'transform',
+  'renderChunk',
   'transformIndexHtml',
 ];
 const LOADED = {
@@ -426,13 +427,16 @@ describe('`vp dev`', () => {
   });
 });
 
-/** Build a page that has a secret in its script. */
-async function buildPage(plugin: Plugin): Promise<void> {
+/** Build a page that has a secret in its script. Returns the code of the script. */
+async function buildPage(plugin: Plugin): Promise<string> {
   write('.env.schema');
   write('index.html', '<script type="module" src="/main.js"></script>');
-  write('main.js', "console.log('a-secret-of-production');");
+  write('main.js', "console.log(ENV.STAGE, 'a-secret-of-production');");
   const config = defineConfig({ root, plugins: [plugin] });
   await build({ configFile: false, logLevel: 'silent', ...config });
+  const assets = path.join(root, 'dist/assets');
+  const [script] = fs.readdirSync(assets);
+  return fs.readFileSync(path.join(assets, script), 'utf8');
 }
 
 /** Resolve the config of a dev server, as a plugin can do in a build. */
@@ -441,14 +445,21 @@ async function serve(): Promise<void> {
 }
 
 describe('a build that resolves another config', () => {
-  it.each(['configResolved', 'buildStart'] as const)(
-    'in `%s` loads its env again',
+  it.each(['configResolved', 'buildStart', 'transform'] as const)(
+    'in `%s` keeps its own env',
     async (hook) => {
-      await buildPage({ name: 'nested', [hook]: serve });
-      expect(varlock.loads.map(({ environment }) => environment)).toEqual([
+      varlock.graph = { config: { STAGE: { value: 'production' } } };
+      const nested: Plugin = {
+        name: 'nested',
+        async [hook]() {
+          varlock.graph = { config: { STAGE: { value: 'development' } } };
+          await serve();
+        },
+      };
+      expect(await buildPage(nested)).toContain('console.log(`production`');
+      expect(varlock.loads.map(({ environment }) => environment).slice(0, 2)).toEqual([
         'production',
         'development',
-        'production',
       ]);
     },
   );

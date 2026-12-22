@@ -44,20 +44,30 @@ export interface HookOptions {
   externals: ReadonlyArray<unknown>;
   /** Whether the module that sets up `ENV` in server code has the resolved secrets. */
   serverInitHasSecrets: boolean;
+  /** Makes sure that the process has the env of this config (`keepLoadedEnv`). */
+  ensureOwnEnv?: () => void;
+}
+
+/** The function of `hook`. The integration sets no options for its hooks. */
+function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
+  return typeof hook === 'object' && hook !== null && 'handler' in hook ? hook.handler : hook;
 }
 
 /**
- * The hooks of `plugins` besides `config`, with two changes.
+ * The hooks of `plugins` besides `config`, with three changes.
  *
  * - `resolveId` leaves `externals` out of a bundle. The integration sets the
  *   `external` option to an array. Vite merges that with a function `external`
  *   of the user, at the top level or in an environment, into an array that
  *   Rolldown rejects.
  * - `load` keeps the server init module out of the browser when it has secrets.
+ * - `ensureOwnEnv` runs before each hook that writes values into the output. These
+ *   hooks read the env that the process has, and they do not wait for anything,
+ *   so no other config can replace it while one of them runs.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
-  { externals, serverInitHasSecrets }: HookOptions,
+  { externals, serverInitHasSecrets, ensureOwnEnv }: HookOptions,
 ): Partial<Plugin> {
   // Only one plugin of the integration has other hooks than `config`.
   const merged: Partial<Plugin> = {};
@@ -65,8 +75,11 @@ export function integrationHooks(
     Object.assign(merged, plugin);
   }
   const { name: _name, enforce: _enforce, config: _config, ...hooks } = merged;
-  const resolveId = typeof hooks.resolveId === 'object' ? hooks.resolveId.handler : hooks.resolveId;
-  const load = typeof hooks.load === 'object' ? hooks.load.handler : hooks.load;
+  const resolveId = handlerOf(hooks.resolveId);
+  const load = handlerOf(hooks.load);
+  const transform = handlerOf(hooks.transform);
+  const renderChunk = handlerOf(hooks.renderChunk);
+  const transformIndexHtml = handlerOf(hooks.transformIndexHtml);
   return {
     ...hooks,
     resolveId(id, importer, options) {
@@ -84,7 +97,23 @@ export function integrationHooks(
           'The browser cannot load the server init module of varlock, which has the resolved secrets.',
         );
       }
+      ensureOwnEnv?.();
       return load?.call(this, id, options);
     },
+    transform(code, id, options) {
+      ensureOwnEnv?.();
+      return transform?.call(this, code, id, options);
+    },
+    renderChunk(code, chunk, options, meta) {
+      ensureOwnEnv?.();
+      return renderChunk?.call(this, code, chunk, options, meta);
+    },
+    // The integration removes this hook for SvelteKit.
+    ...(transformIndexHtml !== undefined && {
+      transformIndexHtml(html, page) {
+        ensureOwnEnv?.();
+        return transformIndexHtml.call(this, html, page);
+      },
+    }),
   };
 }

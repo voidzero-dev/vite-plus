@@ -115,6 +115,19 @@ describe('execSyncVarlock', () => {
     expect(appliedGraph()).toEqual({ config: { A: { value: '1' } } });
   });
 
+  it('gives a known graph once, without a run of varlock', () => {
+    const knownGraph = { config: { A: { value: '1' } } };
+    request({ knownGraph });
+    expect(load().stdout).toBe(JSON.stringify(knownGraph));
+    expect(appliedGraph()).toBe(knownGraph);
+    expect(cli.runs).toEqual([]);
+    // An env file can have another value then.
+    load();
+    expect(cli.runs.map(({ command }) => command)).toEqual([
+      'load --format json-full --env production',
+    ]);
+  });
+
   it('lets a build pass without the values that a server gets when it starts', () => {
     request({ allowsMissingBootValues: true });
     load();
