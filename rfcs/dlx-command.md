@@ -658,7 +658,7 @@ Running: npm exec --package=yo --package=generator-webapp -- yo webapp
 ```bash
 $ vp dlx --package cowsay --package lolcatjs -c 'echo "Hello Vite+" | cowsay | lolcatjs'
 Detected package manager: pnpm@10.15.0
-Running: pnpm --package cowsay --package lolcatjs dlx -c 'echo "Hello Vite+" | cowsay | lolcatjs'
+Running: pnpm --package cowsay --package lolcatjs -c dlx 'echo "Hello Vite+" | cowsay | lolcatjs'
  _______________
 < Hello Vite+  >
  ---------------
