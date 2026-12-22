@@ -21,6 +21,35 @@ import { isYamlMapping } from '../../utils/yaml.ts';
 import type { MigrationReport } from '../report.ts';
 import { addManualStep, addMigrationWarning } from '../report.ts';
 
+// Package-name patterns the migrator exempts from the package manager's release-age
+// gate. Vite+ pins its toolchain to exact, sometimes freshly published, versions, so
+// the gate would otherwise quarantine them and break `vp install`.
+// Shared between the writers and the pending checks so they cannot drift.
+export const RELEASE_AGE_EXEMPT_PACKAGES = [
+  'vite-plus',
+  '@voidzero-dev/*',
+  'oxlint',
+  '@oxlint/*',
+  'tsrs',
+  '@tsrs/*',
+  'oxfmt',
+  '@oxfmt/*',
+  'vitest',
+  '@vitest/*',
+] as const;
+
+// `0` (also quoted) turns the gate off and an empty value leaves it unset, so
+// neither needs an exemption. pnpm and npm expand variables such as `${VAR}` with
+// the install environment, which the migrator cannot know, so a value that is
+// not a number keeps the exemptions.
+export function releaseAgeEnabled(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const age = Number(value);
+  return Number.isNaN(age) || age > 0;
+}
+
 export interface RetainedImportDependencies {
   /** Package directories that need a direct Vitest dependency. */
   vitest: ReadonlySet<string>;
