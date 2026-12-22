@@ -53,7 +53,7 @@ catalog:
   lint-staged: ^17.7.1
   minimatch: ^11.0.0
   nanotar: ^0.3.0
-  oxc-parser: =0.163.0
+  oxc-parser: =0.164.0
   oxfmt: =0.84.0
   oxlint: =1.99.0
   pathe: ^2.0.3
