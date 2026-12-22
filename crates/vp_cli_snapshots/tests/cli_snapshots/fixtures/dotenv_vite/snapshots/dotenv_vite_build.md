@@ -16,7 +16,7 @@ the sensitive VITE_SECRET_TOKEN is removed from import.meta.env, with a warning
 
 ```
 Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
-✓ 8 modules transformed.
+✓ 9 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
@@ -63,7 +63,7 @@ a sensitive value in the client output fails the build
 
 ```
 Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
-✓ 3 modules transformed.
+✓ 4 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
@@ -74,7 +74,7 @@ error during build:
 
   [plugin vite-plus:dotenv-scan-build-output]
   Error: The client output has the values of sensitive env items:
-    STRIPE_SECRET_KEY: dist/assets/index.js:1:28
+    STRIPE_SECRET_KEY: dist/assets/index.js:1:111
   Read a secret in server code only. If a value is not a secret, such as a host name, mark its item `@public` in .env.schema. To turn this check off, set `dotenv.scanBuildOutput: false` in vite.config.ts.
     errors: [Getter/Setter]
   }
@@ -130,7 +130,7 @@ document.body.textContent = ENV.VITE_API_URL;
 without @currentEnv, the Vite mode selects .env.production
 
 ```
-✓ 8 modules transformed.
+✓ 9 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
@@ -161,7 +161,7 @@ postMessage(ENV.VITE_API_URL);
 a web worker that reads ENV
 
 ```
-✓ 3 modules transformed.
+✓ 4 modules transformed.
 computing gzip size...
 dist/index.html        <size> kB │ gzip: <size> kB
 dist/assets/worker.js  <size> kB

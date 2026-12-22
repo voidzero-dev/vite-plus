@@ -27,7 +27,7 @@ export default defineConfig({
 ## `vp build`
 
 ```
-✓ 2 modules transformed.
+✓ 3 modules transformed.
 computing gzip size...
 dist/lib.js  <size> kB │ gzip: <size> kB
 

@@ -449,7 +449,7 @@
     "typescript": "*",
     "unplugin-unused": "*",
     "unrun": "*",
-    "varlock": "^1.25.0",
+    "varlock": "^1.26.0",
     "vue-tsc": "*",
     "yaml": "*"
   },
