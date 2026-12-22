@@ -339,7 +339,7 @@ describe('migrateVarlockToVitePlus', () => {
         {
           name: 'app',
           private: true,
-          dependencies: { varlock: '^1.25.0' },
+          dependencies: { varlock: supportedVarlockRange() },
           devDependencies: { '@varlock/vite-integration': '^1.5.0', vite: '^7.0.0' },
           ...extra,
         },
@@ -381,7 +381,7 @@ describe('migrateVarlockToVitePlus', () => {
     expect(read('.env.schema')).toBe(schema);
     const pkg = readJsonFile(path.join(dir, 'package.json'));
     expect(pkg).toMatchObject({
-      dependencies: { varlock: '^1.25.0' },
+      dependencies: { varlock: supportedVarlockRange() },
       devDependencies: { vite: '^7.0.0' },
     });
     expect(pkg.devDependencies).not.toHaveProperty('@varlock/vite-integration');
@@ -445,7 +445,7 @@ describe('migrateVarlockToVitePlus', () => {
     expect(readJsonFile(path.join(dir, 'package.json'))).toEqual({
       name: 'app',
       private: true,
-      dependencies: { varlock: '^1.25.0' },
+      dependencies: { varlock: supportedVarlockRange() },
       devDependencies: { vite: '^7.0.0' },
     });
     expect(detectVarlockProject(dir, [{ name: 'web', path: 'apps/web' }])).toBe(false);
@@ -555,7 +555,7 @@ export default { plugins: [varlockVitePlugin()] };
       [plain, {}],
       [VITE_CONFIG.replace("from 'vite'", "from 'vite-plugin-helpers'"), {}],
       // The import rewrite keeps `vite` imports of a package that runs vite.
-      [VITE_CONFIG, { dependencies: { varlock: '^1.25.0', vite: '^7.0.0' } }],
+      [VITE_CONFIG, { dependencies: { varlock: supportedVarlockRange(), vite: '^7.0.0' } }],
       [VITE_CONFIG, { name: 'vite-plugin-env' }],
       [
         VITE_CONFIG.replace('export default defineConfig(', 'const config = defineConfig(').concat(

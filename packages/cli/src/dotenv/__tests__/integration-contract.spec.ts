@@ -46,6 +46,7 @@ describe('@varlock/vite-integration', () => {
       [
         'resolveId',
         'load',
+        'configEnvironment',
         'configResolved',
         'configureServer',
         'transform',

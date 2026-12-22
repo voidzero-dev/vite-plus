@@ -409,7 +409,7 @@
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "^5.0.0-beta.5 || >=5.0.0",
     "playwright": "*",
-    "varlock": "^1.25.0"
+    "varlock": "^1.26.0"
   },
   "peerDependenciesMeta": {
     "@vitest/browser-playwright": {

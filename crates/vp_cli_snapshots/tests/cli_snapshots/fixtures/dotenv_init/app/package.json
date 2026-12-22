@@ -7,7 +7,7 @@
     "build": "vp build"
   },
   "dependencies": {
-    "varlock": "1.25.0"
+    "varlock": "1.26.0"
   },
   "packageManager": "pnpm@11.24.0"
 }

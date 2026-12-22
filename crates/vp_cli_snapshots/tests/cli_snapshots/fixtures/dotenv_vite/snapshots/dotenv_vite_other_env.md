@@ -34,7 +34,7 @@ varlock loads .env.staging, so the VITE_SITE of .env.production is removed, with
 
 ```
 Removed VITE_SITE from import.meta.env, because varlock does not load .env.production, which sets VITE_SITE. Set the value in a file that varlock loads, so that varlock validates it and `ENV` has it too.
-✓ 3 modules transformed.
+✓ 4 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
