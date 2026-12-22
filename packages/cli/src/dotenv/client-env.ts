@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { ResolvedConfig } from 'vite';
+import type { ResolvedConfig, ResolvedEnvironmentOptions } from 'vite';
 
 import { hookError } from '../utils/error.ts';
 import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
@@ -16,7 +16,7 @@ import {
 } from './integration.ts';
 import { isVitestConfig } from './process-schema.ts';
 import { itemNames } from './schema-items.ts';
-import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
 import type { ViteEnvFile } from './vite-env-files.ts';
 import { envPrefixes, isClientKey, viteEnvFiles } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
@@ -106,6 +106,29 @@ function keysWithoutValue(
       fix: `Check the item in ${DOTENV_SCHEMA_FILE}.`,
     },
   ];
+}
+
+/**
+ * Warn about client code that imports `varlock/env` when the config has no
+ * schema. `ENV` throws no error in a browser then: each value is `undefined`.
+ */
+export function warnAboutMissingEnv(config: ResolvedConfig & ResolvedEnvironmentOptions): void {
+  // Another integration of varlock gives `ENV` its values.
+  const hasIntegration = config.plugins.some(({ name }) => name.includes('varlock'));
+  if (config.consumer !== 'client' || hasIntegration) {
+    return;
+  }
+  const [reason, fix] =
+    config.dotenv?.schema === false
+      ? ['`dotenv.schema` is `false`', 'Remove the option']
+      : [
+          `${realPath(config.root)} has no ${DOTENV_SCHEMA_FILE}`,
+          'Add the file, also to the image of a container build',
+        ];
+  warnOnce(
+    config,
+    `Client code imports \`varlock/env\`, but ${reason}, so each value of \`ENV\` is \`undefined\` there. ${fix}, or read \`import.meta.env\`.`,
+  );
 }
 
 /** The keys that the config sets itself through `define`, for any environment. */
