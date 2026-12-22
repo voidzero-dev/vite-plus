@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { detectNewline } from 'detect-newline';
@@ -11,25 +12,45 @@ import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
 import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled } from './shared.ts';
 
+const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
+const NPM_EXCLUSION_ENV_RE = /^npm_config_min_release_age_exclude$/i;
+const BUN_EXCLUSIONS_START_RE = /^[ \t]*["']?minimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
+
+function readNpmExclusions(source: string): Set<string> {
+  return new Set(
+    Array.from(source.matchAll(NPM_EXCLUSION_RE), ([, value]) =>
+      value
+        .replace(/[#;].*/, '')
+        .split(',')
+        .map((name) => name.replaceAll(/["'\s]/g, '')),
+    ).flat(),
+  );
+}
+
+function readBunExclusions(source: string): Set<string> {
+  const array = BUN_EXCLUSIONS_START_RE.exec(source);
+  if (!array) {
+    return new Set();
+  }
+  const start = array.index + array[0].length;
+  const [existing] = source.slice(start).replaceAll(/#.*/g, '').split(']', 1);
+  return new Set(Array.from(existing.matchAll(/["']([^"']+)["']/g), ([, name]) => name));
+}
+
 function addNpmExclusions(source: string): string {
   // npm uses the last value.
   const age = [...source.matchAll(/^[ \t]*min-release-age[ \t]*=(.*)$/gm)].at(-1);
   if (!age || !releaseAgeEnabled(age[1].replaceAll(/["']|[#;].*/g, ''))) {
     return source;
   }
-  const exclusions = [...source.matchAll(/^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm)];
-  const existing = new Set(
-    exclusions.flatMap(([, value]) =>
-      value.split(',').map((name) => name.replaceAll(/["'\s]/g, '')),
-    ),
-  );
+  const existing = readNpmExclusions(source);
   const newline = detectNewline(source) ?? '\n';
   const lines = RELEASE_AGE_EXEMPT_PACKAGES.flatMap((name) =>
     existing.has(name) ? [] : `${newline}min-release-age-exclude[]=${name}`,
   );
   // A list line before a plain `min-release-age-exclude=` line changes what npm
   // reads from the plain one, so add the new lines after the project's own.
-  const last = exclusions.at(-1) ?? age;
+  const last = [...source.matchAll(NPM_EXCLUSION_RE)].at(-1) ?? age;
   const end = last.index + last[0].length;
   return source.slice(0, end) + lines.join('') + source.slice(end);
 }
@@ -63,10 +84,9 @@ function addBunExclusions(source: string): string {
   if (!age || !releaseAgeEnabled(age[1])) {
     return source;
   }
-  const array = /^[ \t]*["']?minimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m.exec(source);
+  const array = BUN_EXCLUSIONS_START_RE.exec(source);
   const start = array ? array.index + array[0].length : age.index + age[0].length;
-  const [existing] = array ? source.slice(start).replaceAll(/#.*/g, '').split(']', 1) : [''];
-  const names = new Set(Array.from(existing.matchAll(/["']([^"']+)["']/g), ([, name]) => name));
+  const names = readBunExclusions(source);
   const missing = [...collectBunExemptPackages()]
     .flatMap((name) => (names.has(name) ? [] : `"${name}", `))
     .join('');
@@ -108,4 +128,44 @@ export function rewriteReleaseAgeExclusions(
     fs.writeFileSync(file, updated);
   }
   return true;
+}
+
+/**
+ * npm and Bun read one list only, so a list that migration created in the project
+ * hides the one in the user's own config. Returns the arguments that apply both to
+ * the migration's install. The user's names stay out of the project.
+ */
+export function inheritedReleaseAgeArgs(
+  projectPath: string,
+  packageManager: PackageManager | undefined,
+): Array<string> {
+  if (packageManager !== PackageManager.npm && packageManager !== PackageManager.bun) {
+    return [];
+  }
+  const isNpm = packageManager === PackageManager.npm;
+  // A list in the environment replaces both files, and an argument would replace that list.
+  if (isNpm && Object.keys(process.env).some((name) => NPM_EXCLUSION_ENV_RE.test(name))) {
+    return [];
+  }
+  const read = (file: string): Array<string> => {
+    const isFile = fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+    const source = isFile ? fs.readFileSync(file, 'utf8') : '';
+    return [...(isNpm ? readNpmExclusions(source) : readBunExclusions(source))];
+  };
+  const project = read(path.join(projectPath, isNpm ? '.npmrc' : 'bunfig.toml'));
+  const npmUserConfig = process.env.npm_config_userconfig ?? process.env.NPM_CONFIG_USERCONFIG;
+  const user = read(
+    isNpm
+      ? path.resolve(projectPath, npmUserConfig || path.join(os.homedir(), '.npmrc'))
+      : path.join(process.env.XDG_CONFIG_HOME || os.homedir(), '.bunfig.toml'),
+  );
+  // A name that migration does not add means that the project had its own list.
+  const added = isNpm ? new Set<string>(RELEASE_AGE_EXEMPT_PACKAGES) : collectBunExemptPackages();
+  if (user.length === 0 || project.length === 0 || project.some((name) => !added.has(name))) {
+    return [];
+  }
+  const names = [...new Set([...project, ...user])];
+  return isNpm
+    ? names.map((name) => `--min-release-age-exclude=${name}`)
+    : [`--minimum-release-age-excludes=${names.join(',')}`];
 }

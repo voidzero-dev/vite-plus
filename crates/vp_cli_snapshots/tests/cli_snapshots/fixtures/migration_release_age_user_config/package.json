@@ -1,0 +1,11 @@
+{
+  "name": "migration-release-age-user-config",
+  "private": true,
+  "dependencies": {
+    "@acme/widget": "^1.0.0"
+  },
+  "devDependencies": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.10.0",
+    "vite-plus": "1.10.0"
+  }
+}
