@@ -3,11 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { Plugin } from 'vite';
+import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TestProjectInlineConfiguration } from 'vitest/config';
 import type { Vitest, VitestPluginContext } from 'vitest/node';
 import { createVitest } from 'vitest/node';
 
+import { displayRelative } from '../../utils/path.ts';
 import type { VarlockPluginOptions } from '../integration.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
@@ -80,7 +82,7 @@ async function startVitest(projects: Array<TestProjectInlineConfiguration>): Pro
       enforce: 'post',
       transform: adaptTransform((_, id, context) => {
         if (context?.ssr === true) {
-          serverCode.push(path.relative(root, id));
+          serverCode.push(displayRelative(id, root));
         }
       }),
     },
@@ -205,7 +207,7 @@ describe('the modules of a test run', () => {
     }
     const vitest = await startVitest([{ root: 'app', test: { setupFiles: ['./setup.ts'] } }]);
     const { ssr } = vitest.projects[0].vite.environments;
-    const ids = files.map((file) => path.join(root, 'app', file));
+    const ids = files.map((file) => normalizePath(path.join(root, 'app', file)));
     for (const id of [...ids, `${ids[0]}?v=1`]) {
       await ssr.transformRequest(id);
       ssr.moduleGraph.invalidateAll();
