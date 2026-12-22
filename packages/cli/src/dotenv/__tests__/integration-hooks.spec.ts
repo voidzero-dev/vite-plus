@@ -115,6 +115,26 @@ describe('integrationHooks', () => {
     ]);
   });
 
+  it('changes the module scripts of a page, which Vite takes out of it', async () => {
+    const page = '<script type="module">window.api = "%ENV.VITE_API%";</script>';
+    fs.writeFileSync(path.join(root, 'index.html'), page);
+    const main: Plugin = {
+      name: 'main',
+      transformIndexHtml: (html) => html.replaceAll('%ENV.VITE_API%', 'https://api.test'),
+    };
+    const hooks = integrationHooks([main], { externals: [], serverInitHasSecrets: false });
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      build: { modulePreload: { polyfill: false } },
+      plugins: [{ name: 'varlock', ...hooks }],
+    });
+    const assets = path.join(root, 'dist/assets');
+    const [script] = fs.readdirSync(assets);
+    expect(fs.readFileSync(path.join(assets, script), 'utf8')).toContain('https://api.test');
+  });
+
   it('leaves the external ids out of a bundle, next to an `external` function', async () => {
     fs.writeFileSync(path.join(root, 'entry.mjs'), "import 'cloudflare:workers';\nimport 'vue';\n");
     const externals = ['cloudflare:workers'];

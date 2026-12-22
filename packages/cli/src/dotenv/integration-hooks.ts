@@ -54,7 +54,7 @@ function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
 }
 
 /**
- * The hooks of `plugins` besides `config`, with three changes.
+ * The hooks of `plugins` besides `config`, with four changes.
  *
  * - `resolveId` leaves `externals` out of a bundle. The integration sets the
  *   `external` option to an array. Vite merges that with a function `external`
@@ -64,6 +64,8 @@ function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
  * - `ensureOwnEnv` runs before each hook that writes values into the output. These
  *   hooks read the env that the process has, and they do not wait for anything,
  *   so no other config can replace it while one of them runs.
+ * - `transformIndexHtml` runs before Vite takes the module scripts out of a page,
+ *   as the replacement of `%VITE_KEY%` does.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
@@ -110,9 +112,12 @@ export function integrationHooks(
     },
     // The integration removes this hook for SvelteKit.
     ...(transformIndexHtml !== undefined && {
-      transformIndexHtml(html, page) {
-        ensureOwnEnv?.();
-        return transformIndexHtml.call(this, html, page);
+      transformIndexHtml: {
+        order: 'pre',
+        handler(html, page) {
+          ensureOwnEnv?.();
+          return transformIndexHtml.call(this, html, page);
+        },
       },
     }),
   };
