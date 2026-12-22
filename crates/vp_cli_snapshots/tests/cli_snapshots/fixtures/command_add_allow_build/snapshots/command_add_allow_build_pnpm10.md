@@ -1,0 +1,52 @@
+# command_add_allow_build_pnpm10
+
+pnpm before 12 takes one package per --allow-build. A comma-separated list and a repeated option both run the build scripts of every named package.
+
+## `vp add build-a build-b --allow-build=build-a,build-b`
+
+
+## `vpt stat-file node_modules/build-a/postinstall-ran --assert file`
+
+```
+node_modules/build-a/postinstall-ran: file
+```
+
+## `vpt stat-file node_modules/build-b/postinstall-ran --assert file`
+
+```
+node_modules/build-b/postinstall-ran: file
+```
+
+## `vpt print-file pnpm-workspace.yaml`
+
+```
+onlyBuiltDependencies:
+  - build-a
+  - build-b
+```
+
+## `vpt rm -rf node_modules pnpm-lock.yaml pnpm-workspace.yaml`
+
+
+## `vp add build-a build-b --allow-build build-a --allow-build build-b`
+
+
+## `vpt stat-file node_modules/build-a/postinstall-ran --assert file`
+
+```
+node_modules/build-a/postinstall-ran: file
+```
+
+## `vpt stat-file node_modules/build-b/postinstall-ran --assert file`
+
+```
+node_modules/build-b/postinstall-ran: file
+```
+
+## `vpt print-file pnpm-workspace.yaml`
+
+```
+onlyBuiltDependencies:
+  - build-a
+  - build-b
+```

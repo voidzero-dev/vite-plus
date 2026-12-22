@@ -1,0 +1,36 @@
+[[case]]
+name = "command_add_allow_build_pnpm10"
+vp = "global"
+comment = "pnpm before 12 takes one package per --allow-build. A comma-separated list and a repeated option both run the build scripts of every named package."
+env = { PNPM_CONFIG_MINIMUM_RELEASE_AGE = "0" }
+local-registry = true
+steps = [
+  { argv = ["vp", "add", "build-a", "build-b", "--allow-build=build-a,build-b"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/build-a/postinstall-ran", "--assert", "file"],
+  ["vpt", "stat-file", "node_modules/build-b/postinstall-ran", "--assert", "file"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+  { argv = ["vpt", "rm", "-rf", "node_modules", "pnpm-lock.yaml", "pnpm-workspace.yaml"], snapshot = false },
+  { argv = ["vp", "add", "build-a", "build-b", "--allow-build", "build-a", "--allow-build", "build-b"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/build-a/postinstall-ran", "--assert", "file"],
+  ["vpt", "stat-file", "node_modules/build-b/postinstall-ran", "--assert", "file"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+]
+
+[[case]]
+name = "command_add_allow_build_pnpm11"
+vp = "global"
+comment = "pnpm before 12 takes one package per --allow-build. A comma-separated list and a repeated option both run the build scripts of every named package."
+env = { PNPM_CONFIG_MINIMUM_RELEASE_AGE = "0" }
+local-registry = true
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vp", "add", "build-a", "build-b", "--allow-build=build-a,build-b"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/build-a/postinstall-ran", "--assert", "file"],
+  ["vpt", "stat-file", "node_modules/build-b/postinstall-ran", "--assert", "file"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+  { argv = ["vpt", "rm", "-rf", "node_modules", "pnpm-lock.yaml", "pnpm-workspace.yaml"], snapshot = false },
+  { argv = ["vp", "add", "build-a", "build-b", "--allow-build", "build-a", "--allow-build", "build-b"], snapshot = false },
+  ["vpt", "stat-file", "node_modules/build-a/postinstall-ran", "--assert", "file"],
+  ["vpt", "stat-file", "node_modules/build-b/postinstall-ran", "--assert", "file"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+]
