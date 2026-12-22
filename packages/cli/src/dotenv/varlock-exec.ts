@@ -12,7 +12,7 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
-import { currentLoadRequest } from './load-request.ts';
+import { currentLoadRequest, recordAppliedGraph } from './load-request.ts';
 import { variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
 
@@ -78,15 +78,20 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     // loads the schema stops.
     throw new Error('Vite+ loads the schema when Vite resolves the config.');
   }
-  const env = withVarlockDefaults(options.env ?? process.env);
+  const env = withVarlockDefaults({ ...(options.env ?? process.env), ...request.variables });
   const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';
   try {
-    return runWithHiddenVariables(
+    const result = runWithHiddenVariables(
       `${command} --env ${request.environment}${deferred}`,
       // varlock looks for its command in the directory of the schema, then here.
       { ...options, callerDir: request.varlockDirectory },
       env,
     );
+    const graph = parseEnvGraph(result.stdout);
+    if (graph !== undefined) {
+      recordAppliedGraph(graph);
+    }
+    return result;
   } catch (error) {
     // Without this class, the integration would not print the reason.
     const failure =

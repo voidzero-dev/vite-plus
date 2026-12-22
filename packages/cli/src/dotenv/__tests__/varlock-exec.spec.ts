@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { LoadRequest, requestLoad as RequestLoad } from '../load-request.ts';
+import type {
+  appliedGraph as AppliedGraph,
+  LoadRequest,
+  requestLoad as RequestLoad,
+} from '../load-request.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
 
 interface ExecOptions {
@@ -29,6 +33,7 @@ class VarlockExecError extends Error {
 
 let execSyncVarlock: typeof ExecSyncVarlock;
 let requestLoad: typeof RequestLoad;
+let appliedGraph: typeof AppliedGraph;
 
 beforeEach(async () => {
   Object.assign(cli, { runs: [], results: [], hidden: {} });
@@ -48,7 +53,7 @@ beforeEach(async () => {
     getEnv: (name: string) => cli.hidden[name],
     getEnvs: () => ({}),
   }));
-  ({ requestLoad } = await import('../load-request.ts'));
+  ({ appliedGraph, requestLoad } = await import('../load-request.ts'));
   ({ execSyncVarlock } = await import('../varlock-exec.ts'));
 });
 
@@ -58,6 +63,7 @@ const request = (changes: Partial<LoadRequest> = {}) =>
     varlockDirectory: '/app',
     allowsMissingBootValues: false,
     isProvisional: false,
+    variables: {},
     ...changes,
   });
 
@@ -90,6 +96,23 @@ describe('execSyncVarlock', () => {
         }),
       },
     ]);
+  });
+
+  it('prefers a variable that vite.config.ts set to the one of the shell', () => {
+    request({ variables: { TITLE: 'config' } });
+    load({ A: '1', TITLE: 'shell' });
+    expect(cli.runs[0].options.env).toMatchObject({ A: '1', TITLE: 'config' });
+  });
+
+  it('records the graph of a load that passes', () => {
+    request();
+    cli.results = ['{"config":{"A":{"value":"1"}}}'];
+    load();
+    expect(appliedGraph()).toEqual({ config: { A: { value: '1' } } });
+    // The integration leaves `process.env` as it is.
+    cli.results = [new VarlockExecError('invalid', '{"config":{"A":{"value":"2"}}}', '', 1)];
+    expect(() => load()).toThrow('invalid');
+    expect(appliedGraph()).toEqual({ config: { A: { value: '1' } } });
   });
 
   it('lets a build pass without the values that a server gets when it starts', () => {

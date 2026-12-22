@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 import { errorMessage, hookError } from '../utils/error.ts';
 import type { VarlockIntegration } from './integration.ts';
+import { recordAppliedGraph } from './load-request.ts';
 import { addHiddenVariables } from './task-env.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
@@ -52,18 +53,22 @@ export function varlockResolver(root: string): ResolveHookSync {
 async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockModules> {
   // Bun has no `registerHooks`. There, vite-plus must reach varlock itself.
   const hooks = nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
+  // This process can have an env already, from `vp dotenv exec`, or from
+  // `varlock/auto-load` in vite.config.ts. Then each import applies that env
+  // again, and so removes what Vite and the config set after it. For example,
+  // a build without the `NODE_ENV` of Vite is a development build.
+  const environment = '__VARLOCK_ENV' in process.env ? { ...process.env } : {};
   try {
     // varlock's runtime copies `process.env` when `varlock/env` first loads,
     // which must be before `loadSchema`.
-    const { NODE_ENV } = process.env;
     const { getPreInjectionProcessEnv } = await import('varlock/env');
-    // Below `vp dotenv exec`, the runtime applies the env of that command
-    // again, and removes a `NODE_ENV` without a value there. Vite set it for
-    // this command, and a build without it is a development build.
-    if (NODE_ENV !== undefined) {
-      process.env.NODE_ENV ??= NODE_ENV;
-    }
+    // The integration copies `process.env` too, for its loads.
+    Object.assign(process.env, environment);
     const integration = await import('@varlock/vite-integration');
+    Object.assign(process.env, environment);
+    if (integration.varlockLoadedEnv !== undefined) {
+      recordAppliedGraph(integration.varlockLoadedEnv);
+    }
     return { integration, userEnv: getPreInjectionProcessEnv, directory };
   } finally {
     hooks?.deregister();

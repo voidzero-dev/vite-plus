@@ -284,15 +284,14 @@ function reportSkippedItems(graph: LoadedEnvGraph, items: ReadonlyArray<Sensitiv
     ([key, item]) => item.isSensitive && item.preventLeaks !== false && !searched.has(key),
   );
   const errors = graph.errors?.configItems ?? {};
-  const unresolved = skipped.flatMap(([key]) => (Object.hasOwn(errors, key) ? [key] : []));
+  const withoutValue = skipped.flatMap(([key, item]) => (item.value === undefined ? [key] : []));
+  const unresolved = withoutValue.filter((key) => Object.hasOwn(errors, key));
   if (unresolved.length > 0) {
     warnMsg(
       `The scan does not look for ${unresolved.join(', ')}, because varlock could not resolve the value. Run \`vp dotenv check\` to see why.`,
     );
   }
-  const empty = skipped.flatMap(([key, item]) =>
-    item.value === undefined && !Object.hasOwn(errors, key) ? [key] : [],
-  );
+  const empty = withoutValue.filter((key) => !Object.hasOwn(errors, key));
   if (empty.length > 0) {
     noteMsg(`The scan does not look for ${empty.join(', ')}: no value here.`);
   }

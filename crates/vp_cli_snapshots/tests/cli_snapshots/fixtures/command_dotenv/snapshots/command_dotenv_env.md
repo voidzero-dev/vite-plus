@@ -45,6 +45,30 @@ warn: varlock loaded no .env.prod or .env.prod.local file for `--env prod`. Chec
 note: varlock loaded .env.schema.
 ```
 
+## `vp dotenv explain API_URL --env prod`
+
+the same warning, before the value of another environment
+
+```
+warn: varlock loaded no .env.prod or .env.prod.local file for `--env prod`. Check the environment name.
+
+  API_URL
+
+  Type: url
+  Properties: required, public
+
+  Resolved value
+    "http://localhost:3000" (string)
+
+  Value source
+    static value from .env.schema
+
+  All definitions (1 source, highest priority first)
+    1. .env.schema (schema)
+       value: static value
+       decorators: @type
+```
+
 ## `vp dotenv exec -- node print-env.mjs`
 
 the command does not run with an invalid config
@@ -90,4 +114,34 @@ varlock cannot filter the env that it gets
 
 ```
 error: `vp dotenv exec --env` does not work with `varlock.filter` in package.json. Select the environment with @currentEnv in .env.schema instead.
+```
+
+## `vpt write-file package.json '{ "name": "app" }
+'`
+
+
+## `vpt write-file .env.schema '# @defaultRequired=infer
+# ---
+
+# @public @type=url
+API_URL=http://localhost:3000
+
+# @required
+STRIPE_SECRET_KEY=
+
+DOOR_CODE=
+'`
+
+
+## `vpt write-file .env.production.local 'DOOR_CODE=482913
+'`
+
+
+## `vp dotenv exec --env production -- node print-env.mjs`
+
+varlock masks no number
+
+```
+https://api.example.com sk▒▒▒▒▒
+warn: The output of the command can show DOOR_CODE, because varlock does not mask a number. Set `@type=string`, or mark the item `@public`.
 ```

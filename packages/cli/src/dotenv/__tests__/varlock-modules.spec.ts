@@ -26,7 +26,10 @@ beforeEach(async () => {
       directory,
     }),
   }));
-  vi.doMock('@varlock/vite-integration', () => ({ varlockVitePlugin: () => [] }));
+  vi.doMock('@varlock/vite-integration', () => ({
+    varlockVitePlugin: () => [],
+    varlockLoadedEnv: undefined,
+  }));
   ({ importVarlock } = await import('../varlock-modules.ts'));
 });
 
@@ -36,15 +39,34 @@ afterEach(() => {
 });
 
 describe('importVarlock', () => {
-  it('keeps the `NODE_ENV` of the command', async () => {
+  it('keeps what Vite and vite.config.ts set after an earlier load', async () => {
+    vi.stubEnv('__VARLOCK_ENV', '{}');
+    // Vite sets it for the command.
     vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('TITLE', 'of the config');
+    vi.stubEnv('VERSION', '1.2.3');
     // The runtime applies the env of `vp dotenv exec` again.
     vi.doMock('varlock/env', () => {
       delete process.env.NODE_ENV;
+      process.env.TITLE = 'of the schema';
       return { getPreInjectionProcessEnv: () => ({ A: '1' }) };
     });
+    let seen: string | undefined;
+    // The integration applies the env of `varlock/auto-load` again.
+    vi.doMock('@varlock/vite-integration', () => {
+      seen = process.env.TITLE;
+      delete process.env.VERSION;
+      return { varlockVitePlugin: () => [], varlockLoadedEnv: undefined };
+    });
     const { userEnv, directory } = await importVarlock('/app', '/env');
-    expect(process.env.NODE_ENV).toBe('production');
+    const { NODE_ENV, TITLE, VERSION } = process.env;
+    expect({ NODE_ENV, TITLE, VERSION }).toEqual({
+      NODE_ENV: 'production',
+      TITLE: 'of the config',
+      VERSION: '1.2.3',
+    });
+    // The integration keeps a copy for its loads.
+    expect(seen).toBe('of the config');
     expect(userEnv()).toEqual({ A: '1' });
     expect(directory).toBe('/app');
   });

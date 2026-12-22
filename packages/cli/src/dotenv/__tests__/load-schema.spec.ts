@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { recordAppliedGraph as RecordAppliedGraph } from '../load-request.ts';
 import type { LoadOptions } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
@@ -13,8 +14,10 @@ const root = path.join(os.tmpdir(), 'vp-dotenv-load');
 type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string }) => void;
 
 let varlock: FakeVarlock;
+let userEnv: NodeJS.ProcessEnv;
 let load: Load;
 let restore: Load;
+let recordAppliedGraph: typeof RecordAppliedGraph;
 
 beforeEach(async () => {
   // The modules keep the last load of the process.
@@ -23,7 +26,9 @@ beforeEach(async () => {
   const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
   const { loadSchema, restoreSchema } = await import('../load-schema.ts');
-  const modules = { integration: varlock.integration, userEnv: () => ({}), directory: root };
+  ({ recordAppliedGraph } = await import('../load-request.ts'));
+  userEnv = {};
+  const modules = { integration: varlock.integration, userEnv: () => userEnv, directory: root };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
   restore = (mode, { root: schemaRoot = root, ...options } = {}) =>
@@ -31,6 +36,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetProcessState();
 });
@@ -85,6 +91,52 @@ describe('loadSchema', () => {
     ]);
   });
 
+  it('gives varlock the variables that vite.config.ts set after the last load', () => {
+    const production = { root, environment: 'production' };
+    // The config sets it before the first load, and changes it for each restart.
+    userEnv = { TITLE: 'first' };
+    varlock.graph = { config: { TITLE: { value: 'first' }, PORT: { value: 4000 }, EMPTY: {} } };
+    vi.stubEnv('TITLE', 'first');
+    vi.stubEnv('PORT', '4000');
+    vi.stubEnv('EMPTY', undefined);
+    load('production');
+    load('production');
+    expect(varlock.loads).toEqual([production]);
+    for (const title of ['second', 'first']) {
+      vi.stubEnv('TITLE', title);
+      varlock.graph = { config: { ...varlock.graph.config, TITLE: { value: title } } };
+      load('production');
+      load('production');
+      expect(varlock.loads.at(-1)).toEqual({ ...production, variables: { TITLE: title } });
+    }
+    expect(varlock.loads).toHaveLength(3);
+    // The next load needs the variable too.
+    load('staging');
+    expect(varlock.loads.at(-1)).toEqual({
+      root,
+      environment: 'staging',
+      variables: { TITLE: 'first' },
+    });
+  });
+
+  it('takes no value of an earlier load for one that vite.config.ts set', () => {
+    varlock.graph = { config: { API_URL: { value: 'http://a.test' } } };
+    vi.stubEnv('API_URL', 'http://a.test');
+    load('production');
+    // A load that fails leaves the values in `process.env`.
+    varlock.graph = { config: { API_URL: { value: 'http://b.test' } }, errors: { root: ['?'] } };
+    varlock.error = 'invalid';
+    varlock.hasChangedFile = true;
+    load('production');
+    varlock.error = undefined;
+    load('staging');
+    expect(varlock.loads.map(({ variables }) => variables)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('refuses a mode that the command line of varlock would split', () => {
     expect(() => load('a b')).toThrow('varlock cannot load the env files of the Vite mode "a b"');
     expect(() => load('--path')).toThrow('Vite mode "--path"');
@@ -117,6 +169,18 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     expect(varlock.loads).toEqual([{ root: directory, environment: 'production' }]);
     expect(warnings).toEqual([
       expect.stringContaining('so the config did not see the values of .env.production.'),
+    ]);
+  });
+
+  it('gets the variables that the config set after it', () => {
+    const graph = { basePath: directory, config: { TITLE: {}, PORT: { value: 4000 } } };
+    varlock.integration.varlockLoadedEnv = graph;
+    recordAppliedGraph(graph);
+    vi.stubEnv('PORT', '4000');
+    vi.stubEnv('TITLE', 'of the config');
+    load('production', { root: directory });
+    expect(varlock.loads).toEqual([
+      { root: directory, environment: 'production', variables: { TITLE: 'of the config' } },
     ]);
   });
 

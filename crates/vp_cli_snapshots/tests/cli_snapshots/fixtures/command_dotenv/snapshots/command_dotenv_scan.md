@@ -123,3 +123,41 @@ Remove them, and replace each secret that was committed or published. If a value
 warn: The scan does not look for DEPLOY_TOKEN, because varlock could not resolve the value. Run `vp dotenv check` to see why.
 pass: Found no plaintext copies of 1 sensitive value (scanned 1 file)
 ```
+
+## `vpt write-file .env.schema '# @defaultRequired=infer
+# ---
+
+DOOR_CODE=482913
+
+DEPLOY_TOKEN=
+'`
+
+
+## `vpt rm .env.local`
+
+
+## `vp dotenv scan`
+
+without a value to look for, there is no `pass` line
+
+```
+note: The scan does not look for DEPLOY_TOKEN: no value here.
+note: The scan does not look for DOOR_CODE: a short value, such as a port or `false`, also occurs by accident.
+warn: The scan had no value to look for.
+```
+
+## `vpt write-file .varlock-frozen-env '{ "config": {} }
+'`
+
+
+## `vp dotenv scan`
+
+a file of `varlock freeze` has every value, unless it is encrypted
+
+**Exit code:** 1
+
+```
+note: The scan does not look for DEPLOY_TOKEN: no value here.
+note: The scan does not look for DOOR_CODE: a short value, such as a port or `false`, also occurs by accident.
+error: .varlock-frozen-env has every value in plaintext. Set `_VARLOCK_ENV_KEY` and run `vp exec varlock freeze` again to encrypt it.
+```

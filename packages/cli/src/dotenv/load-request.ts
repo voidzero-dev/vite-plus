@@ -1,4 +1,9 @@
-/** What the varlock integration loads next: the state between Vite+ and `varlock-exec.ts`. */
+// The state between Vite+ and `varlock-exec.ts`: what the varlock integration
+// loads next, and what it loaded last.
+
+import type { LoadedEnvGraph } from './integration.ts';
+
+/** What the varlock integration loads next. */
 export interface LoadRequest {
   /** The environment for a schema without `@currentEnv`: the Vite mode. */
   environment: string;
@@ -14,9 +19,15 @@ export interface LoadRequest {
    * out. Its errors stay silent until the project runs.
    */
   isProvisional: boolean;
+  /**
+   * The variables of the schema that vite.config.ts or a plugin set after the
+   * first load. They win over the env files, as the variables of the shell do.
+   */
+  variables: Readonly<Record<string, string>>;
 }
 
 let request: LoadRequest | undefined;
+let applied: LoadedEnvGraph | undefined;
 
 /** Allow the varlock integration to load the schema, as `next` says. */
 export function requestLoad(next: LoadRequest): void {
@@ -26,4 +37,14 @@ export function requestLoad(next: LoadRequest): void {
 /** The last request, or `undefined` before the first load. */
 export function currentLoadRequest(): LoadRequest | undefined {
   return request;
+}
+
+/** Record the graph whose values varlock writes into `process.env`. */
+export function recordAppliedGraph(graph: LoadedEnvGraph): void {
+  applied = graph;
+}
+
+/** The last graph that varlock wrote into `process.env`. A load that fails changes nothing there. */
+export function appliedGraph(): LoadedEnvGraph | undefined {
+  return applied;
 }

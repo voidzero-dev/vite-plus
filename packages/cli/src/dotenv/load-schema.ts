@@ -1,8 +1,8 @@
 import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
-import { environmentFiles, loadedEnvironment } from './integration.ts';
-import { currentLoadRequest, requestLoad } from './load-request.ts';
+import { environmentFiles, loadedEnvironment, loadedText } from './integration.ts';
+import { appliedGraph, currentLoadRequest, requestLoad } from './load-request.ts';
 import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
 import type { VarlockModules } from './varlock-modules.ts';
@@ -26,6 +26,21 @@ export interface LoadOptions {
   outputHasSecrets?: boolean;
 }
 
+/**
+ * The variables of the schema that vite.config.ts or a plugin set since varlock
+ * wrote its values into `process.env`. `given` has what the last load got.
+ */
+function variablesSetSince(given: NodeJS.ProcessEnv): Record<string, string> {
+  const variables: Record<string, string> = {};
+  for (const [name, item] of Object.entries(appliedGraph()?.config ?? {})) {
+    const value = process.env[name];
+    if (value !== undefined && value !== given[name] && value !== (loadedText(item) ?? '')) {
+      variables[name] = value;
+    }
+  }
+  return variables;
+}
+
 /** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
 function loadFirst(
   { integration, userEnv }: VarlockModules,
@@ -33,7 +48,8 @@ function loadFirst(
   mode: string,
 ): void {
   // The integration adopts the env that `varlock/auto-load` loaded. That load
-  // knows neither the Vite mode nor the variables that a cached task hides.
+  // knows neither the Vite mode, nor the variables that a cached task hides,
+  // nor those that the config set after it.
   const adopted = integration.varlockLoadedEnv;
   if (adopted === undefined) {
     integration.ensureVarlockEnvFresh(schemaRoot);
@@ -50,7 +66,8 @@ function loadFirst(
       `vite.config.ts loads the env with \`varlock/auto-load\`, which does not know the Vite mode "${mode}", so the config did not see the values of ${names}. \`ENV\` and \`import.meta.env\` have them. To load the same files in both places, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`,
     );
   }
-  if (files.length > 0 || Object.keys(variablesHiddenFrom(adopted, userEnv())).length > 0) {
+  const others = { ...currentLoadRequest()?.variables, ...variablesHiddenFrom(adopted, userEnv()) };
+  if (files.length > 0 || Object.keys(others).length > 0) {
     integration.refreshVarlockEnv(schemaRoot);
   } else {
     integration.ensureVarlockEnvFresh(schemaRoot);
@@ -92,13 +109,22 @@ function isLastLoad(schemaRoot: string, options: LoadOptions): boolean {
  * mode for a schema with `@currentEnv`.
  *
  * A later config with the same mode, such as the SSR build of a framework,
- * keeps the loaded env unless a file changed.
+ * keeps the loaded env unless a file changed, or a variable that the config
+ * sets itself, as in `process.env.VITE_APP_VERSION = version`.
  */
 function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOptions): void {
   const { integration } = varlock;
   const { mode, isProvisional = false } = options;
   const previous = currentLoadRequest();
-  if (previous !== undefined && isLastLoad(schemaRoot, options)) {
+  // The test projects share one env, so only the final load looks for changes.
+  const added = isProvisional
+    ? {}
+    : variablesSetSince({ ...varlock.userEnv(), ...previous?.variables });
+  if (
+    previous !== undefined &&
+    isLastLoad(schemaRoot, options) &&
+    Object.keys(added).length === 0
+  ) {
     requestLoad({ ...previous, isProvisional });
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
@@ -113,6 +139,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
     varlockDirectory: varlock.directory,
     allowsMissingBootValues: acceptsMissingBootValues(options),
     isProvisional,
+    variables: { ...previous?.variables, ...added },
   });
   if (previous === undefined) {
     loadFirst(varlock, schemaRoot, mode);
