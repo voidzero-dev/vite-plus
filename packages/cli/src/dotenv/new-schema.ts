@@ -103,7 +103,8 @@ function exampleDecorator(value: string): string | undefined {
   if (!/["\\$]/.test(value)) {
     return `@example="${value}"`;
   }
-  return value.includes("'") ? undefined : `@example='${value}'`;
+  // varlock reads `\'` as a quote in the text, also at the end.
+  return /'|\\$/.test(value) ? undefined : `@example='${value}'`;
 }
 
 /** A list or an object without quotes. varlock changes its text, such as `["en"]` to `en`. */
