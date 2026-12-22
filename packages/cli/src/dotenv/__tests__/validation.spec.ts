@@ -75,10 +75,29 @@ describe('an invalid env', () => {
   const invalid = loaded({ config: {}, errors: { configItems: { TOKEN: 'is required' } } });
 
   it('stops a build and a test run', async () => {
-    expect(() => stopInvalidBuild(invalid)).toThrow('so nothing was built');
-    expect(() => stopInvalidBuild(loaded({ config: {} }))).not.toThrow();
+    const options = { outputHasSecrets: false };
+    expect(() => stopInvalidBuild(invalid, options)).toThrow('so nothing was built');
+    expect(() => stopInvalidBuild(loaded({ config: {} }), options)).not.toThrow();
     const { resolved } = await resolveFor('serve', 'test');
     expect(() => checkLoadedEnv(invalid, resolved, 'test')).toThrow('so the tests did not run');
+  });
+
+  it('names a missing value that only the server needs', () => {
+    const required = 'Value is required but is currently empty';
+    const state = loaded({
+      config: {
+        VITE_ID: { isSensitive: false },
+        DATABASE_URL: { isSensitive: true, value: 'nope' },
+        TOKEN: { isSensitive: true },
+      },
+      errors: { configItems: { VITE_ID: required, DATABASE_URL: 'Invalid URL', TOKEN: required } },
+    });
+    const hint =
+      'If a server gets the value of TOKEN when it starts, mark the item `@dynamic=boot`.';
+    expect(() => stopInvalidBuild(state, { outputHasSecrets: false })).toThrow(hint);
+    // Such a server has no other source for the value.
+    expect(() => stopInvalidBuild(state, { outputHasSecrets: true })).not.toThrow(hint);
+    expect(() => stopInvalidBuild(state, { outputHasSecrets: true })).toThrow('nothing was built');
   });
 
   it('gives a warning in `vp preview`, and leaves `vp dev` to its error page', async () => {

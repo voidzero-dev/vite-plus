@@ -9,6 +9,8 @@ export interface FakeLoad {
   root: string | undefined;
   /** The environment that Vite+ requested for the load. */
   environment: string | undefined;
+  /** Set when the load accepts a missing value of an item with `@dynamic=boot`. */
+  allowsMissingBootValues?: true;
 }
 
 export interface FakeVarlock {
@@ -27,7 +29,12 @@ export function createFakeVarlock(): FakeVarlock {
   let loadedRoot: string | undefined;
   const load = (root?: string) => {
     loadedRoot = root;
-    fake.loads.push({ root, environment: currentLoadRequest()?.environment });
+    const request = currentLoadRequest();
+    fake.loads.push({
+      root,
+      environment: request?.environment,
+      ...(request?.allowsMissingBootValues && { allowsMissingBootValues: true }),
+    });
     fake.integration.varlockLoadedEnv = fake.graph;
     fake.integration.varlockLastError = fake.error;
   };

@@ -66,14 +66,16 @@ export async function applySchema(
   // The projects of a test run can have different schemas. That is an error
   // only when they run (`test-run.ts`).
   const schemaRoot = isTestProject(config) ? (loadedSchemaRoot() ?? root) : directoryToLoad(root);
+  const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
   loadSchema(varlock, schemaRoot, {
     mode: env.mode,
     isTestRun: isVitest,
-    outputHasSecrets: options.ssrInjectMode === 'resolved-env',
+    isBuild,
+    outputHasSecrets,
   });
   options.rootDir = schemaRoot;
   if (isBuild) {
-    stopInvalidBuild(integration);
+    stopInvalidBuild(integration, { outputHasSecrets });
   }
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));

@@ -9,6 +9,7 @@ import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
 import {
   absentPaths,
   environmentFiles,
+  isInlined,
   loadedEnvironment,
   loadedPaths,
   loadFailed,
@@ -39,16 +40,33 @@ const DEFAULT_MODES: Record<VpCommand, string> = {
   test: 'test',
 };
 
+/** A required item that has no value, and whose value the build does not need. */
+function missingRuntimeItem({ varlockLoadedEnv: graph }: VarlockLoadState): string | undefined {
+  return Object.entries(graph?.errors?.configItems ?? {}).find(([name, message]) => {
+    const item = graph?.config[name];
+    return item !== undefined && !isInlined(item) && message.startsWith('Value is required');
+  })?.[0];
+}
+
 /**
  * Stop a build with an invalid env, before the integration ends the process,
  * which it does also for a script that calls `build()`.
  */
-export function stopInvalidBuild(state: VarlockLoadState): void {
-  if (loadFailed(state)) {
-    throw hookError(
-      'The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
-    );
+export function stopInvalidBuild(
+  state: VarlockLoadState,
+  { outputHasSecrets }: { outputHasSecrets: boolean },
+): void {
+  if (!loadFailed(state)) {
+    return;
   }
+  const item = outputHasSecrets ? undefined : missingRuntimeItem(state);
+  const hint =
+    item === undefined
+      ? ''
+      : ` If a server gets the value of ${item} when it starts, mark the item \`@dynamic=boot\`. The build then accepts a missing value.`;
+  throw hookError(
+    `The env config failed validation, so nothing was built. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.${hint}`,
+  );
 }
 
 /**

@@ -21,6 +21,7 @@ export interface LoadOptions {
    * env, so the mode of the first one stays.
    */
   isTestRun?: boolean;
+  isBuild?: boolean;
   /** Whether the output of the command has the resolved secrets. */
   outputHasSecrets?: boolean;
 }
@@ -60,19 +61,28 @@ function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: st
  * `.env.local`, `.env.[mode]`, and `.env.[mode].local`. varlock ignores the
  * mode for a schema with `@currentEnv`.
  *
+ * A build accepts a missing value of an item with `@dynamic=boot`, because
+ * varlock checks it when the server starts. A server with the values in its
+ * output has no such check.
+ *
  * A later config with the same mode, such as the SSR build of a framework,
  * keeps the loaded env unless a file changed.
  */
 function resolveEnv(
   integration: VarlockIntegration,
   schemaRoot: string,
-  { mode, isTestRun }: LoadOptions,
+  { mode, isTestRun, isBuild, outputHasSecrets }: LoadOptions,
 ): void {
   const previous = currentLoadRequest();
+  // A framework can start a dev server in a build. It uses the env of the build.
+  const allowsMissingBootValues =
+    outputHasSecrets !== true && (isBuild === true || previous?.allowsMissingBootValues === true);
   if (
     loadedSchemaRoot() === schemaRoot &&
     previous !== undefined &&
-    (previous.environment === mode || isTestRun)
+    (isTestRun ||
+      (previous.environment === mode &&
+        previous.allowsMissingBootValues === allowsMissingBootValues))
   ) {
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
@@ -82,7 +92,7 @@ function resolveEnv(
       `varlock cannot load the env files of the Vite mode "${mode}". Use a mode of letters, digits, and ".", "_", or "-".`,
     );
   }
-  requestLoad({ environment: mode });
+  requestLoad({ environment: mode, allowsMissingBootValues });
   if (previous === undefined) {
     loadFirst(integration, schemaRoot, mode);
   } else {

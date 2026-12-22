@@ -1,6 +1,6 @@
 # dotenv_vite_server
 
-Server code reads the values when it starts, and `vp dotenv exec` gives it the env.
+Server code reads the values when it starts, and `vp dotenv exec` gives it the env. A build can leave a value to the start of the server.
 
 ## `vp install --ignore-scripts`
 
@@ -86,4 +86,80 @@ computing gzip size...
 dist/server.js  <size> kB │ gzip: <size> kB
 
 ✓ built in <duration>
+```
+
+## `vpt rm .env.production`
+
+
+## `vp build --ssr src/server.ts`
+
+a build without the secret of the server
+
+**Exit code:** 1
+
+```
+
+🚨🚨🚨  Configuration is currently invalid  🚨🚨🚨
+
+❓ STRIPE_SECRET_KEY*  🔐sensitive
+   └ undefined
+   - Value is required but is currently empty
+
+[varlock] ⚠️ config is invalid — fix the error(s) above to continue
+
+error during build:
+  Plugin: vite-plus:dotenv
+  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts. If a server gets the value of STRIPE_SECRET_KEY when it starts, mark the item `@dynamic=boot`. The build then accepts a missing value.] {
+    plugin: 'vite-plus:dotenv',
+    hook: 'config'
+  }
+```
+
+## `vpt write-file .env.schema '# @defaultSensitive=inferFromPrefix('\''VITE_'\'')
+# ---
+
+# @type=url
+VITE_API_URL=https://api.example.com
+
+# @required @dynamic=boot @type=string(startsWith=sk_)
+STRIPE_SECRET_KEY=
+'`
+
+
+## `vp build --ssr src/server.ts`
+
+with @dynamic=boot, the build does not need the value
+
+```
+✓ 3 modules transformed.
+computing gzip size...
+dist/server.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vp dotenv exec -- node dist/server.js`
+
+the server does
+
+**Exit code:** 1
+
+```
+
+🚨🚨🚨  Configuration is currently invalid  🚨🚨🚨
+
+❓ STRIPE_SECRET_KEY*  🔐sensitive  ⏱boot
+   └ undefined
+   - Value is required but is currently empty
+     STRIPE_SECRET_KEY is @dynamic=boot: it is set on each instance at process start. Set it in your environment to run locally, or give it a default in the schema.
+
+💥 [varlock] Invalid env vars: STRIPE_SECRET_KEY 💥
+```
+
+## `STRIPE_SECRET_KEY=sk_test_1234567890abcdef vp dotenv exec -- node dist/server.js`
+
+the platform sets it
+
+```
+https://api.example.com 24
 ```

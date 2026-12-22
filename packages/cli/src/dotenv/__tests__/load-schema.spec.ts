@@ -4,14 +4,14 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { loadSchema as LoadSchema } from '../load-schema.ts';
+import type { loadSchema as LoadSchema, LoadOptions } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 
 const root = path.join(os.tmpdir(), 'vp-dotenv-load');
 
 let varlock: FakeVarlock;
-let load: (mode: string, options?: { root?: string; isTestRun?: boolean }) => void;
+let load: (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string }) => void;
 
 beforeEach(async () => {
   // The modules keep the last load of the process.
@@ -21,8 +21,8 @@ beforeEach(async () => {
   varlock = createFakeVarlock();
   const { loadSchema }: { loadSchema: typeof LoadSchema } = await import('../load-schema.ts');
   const modules = { integration: varlock.integration, userEnv: () => ({}) };
-  load = (mode, options = {}) =>
-    loadSchema(modules, options.root ?? root, { mode, isTestRun: options.isTestRun });
+  load = (mode, { root: schemaRoot = root, ...options } = {}) =>
+    loadSchema(modules, schemaRoot, { mode, ...options });
 });
 
 afterEach(() => {
@@ -47,6 +47,16 @@ describe('loadSchema', () => {
     load('test', { isTestRun: true });
     load('staging', { isTestRun: true });
     expect(varlock.loads).toEqual([{ root, environment: 'test' }]);
+  });
+
+  it('accepts a missing boot value in a build, unless the output has the values', () => {
+    const lenient = { root, environment: 'production', allowsMissingBootValues: true };
+    load('production', { isBuild: true });
+    // A dev server that a framework starts in the build.
+    load('production');
+    expect(varlock.loads).toEqual([lenient]);
+    load('production', { isBuild: true, outputHasSecrets: true });
+    expect(varlock.loads).toEqual([lenient, { root, environment: 'production' }]);
   });
 
   it('refuses a mode that the command line of varlock would split', () => {
