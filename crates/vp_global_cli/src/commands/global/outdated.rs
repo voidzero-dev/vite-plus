@@ -159,6 +159,8 @@ pub async fn get_outdated_packages(
                 // and tags win over both.
                 let query_spec = if version_spec.is_some() {
                     package.clone()
+                } else if metadata.non_registry_spec().is_some() {
+                    continue;
                 } else if latest {
                     metadata.latest_spec()
                 } else {
@@ -173,6 +175,7 @@ pub async fn get_outdated_packages(
         PackageMetadata::list_all()
             .await?
             .into_iter()
+            .filter(|package| package.non_registry_spec().is_none())
             .map(|package| {
                 let spec = if latest { package.latest_spec() } else { package.update_spec() };
                 (package, spec, !latest)
