@@ -16,7 +16,7 @@ type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string
 let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
-let restore: Load;
+let keepEnv: () => () => void;
 let recordAppliedGraph: typeof RecordAppliedGraph;
 
 beforeEach(async () => {
@@ -25,14 +25,13 @@ beforeEach(async () => {
   resetProcessState();
   const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
-  const { loadSchema, restoreSchema } = await import('../load-schema.ts');
+  const { keepLoadedEnv, loadSchema } = await import('../load-schema.ts');
   ({ recordAppliedGraph } = await import('../load-request.ts'));
   userEnv = {};
   const modules = { integration: varlock.integration, userEnv: () => userEnv, directory: root };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
-  restore = (mode, { root: schemaRoot = root, ...options } = {}) =>
-    restoreSchema(modules, schemaRoot, { mode, ...options });
+  keepEnv = () => keepLoadedEnv(modules, root);
 });
 
 afterEach(() => {
@@ -74,20 +73,33 @@ describe('loadSchema', () => {
     expect(varlock.loads).toEqual([lenient, { root, environment: 'production' }]);
   });
 
-  it('loads the env of a build again only when another config replaced it', () => {
-    const build = { isBuild: true };
-    load('production', build);
+  it('gives a build its first env again only when another config replaced it', () => {
+    const production = { config: { STAGE: { value: 'production' } } };
+    varlock.graph = production;
+    load('production', { isBuild: true });
+    const ensureOwnEnv = keepEnv();
+    varlock.graph = { config: { STAGE: { value: 'development' } } };
     varlock.hasChangedFile = true;
     // A rebuild of `vp build --watch`: the rest of the config has the old values.
-    restore('production', build);
-    expect(varlock.loads).toHaveLength(1);
+    ensureOwnEnv();
+    expect(varlock.restored).toEqual([]);
     // The config of a dev server that a plugin starts in the build.
     load('development');
-    restore('production', build);
+    ensureOwnEnv();
+    ensureOwnEnv();
+    expect(varlock.restored).toEqual(['production']);
+    expect(varlock.integration.varlockLoadedEnv).toEqual(production);
+    // An invalid env leaves nothing for the pages of the build.
+    varlock.error = 'invalid';
+    load('development');
+    ensureOwnEnv();
+    expect(varlock.restored).toEqual(['production', 'production']);
+    // The next config of the build has the same env.
+    load('production', { isBuild: true });
     expect(varlock.loads.map(({ environment }) => environment)).toEqual([
       'production',
       'development',
-      'production',
+      'development',
     ]);
   });
 

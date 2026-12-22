@@ -74,7 +74,45 @@ describe('integrationHooks', () => {
     const hooks = Object.keys(
       integrationHooks(plugins, { externals: [], serverInitHasSecrets: true }),
     );
-    expect(hooks.toSorted()).toEqual(['load', 'resolveId', 'transform']);
+    expect(hooks.toSorted()).toEqual(['load', 'renderChunk', 'resolveId', 'transform']);
+  });
+
+  it('uses the env of its config in each hook that writes values into the output', async () => {
+    fs.writeFileSync(path.join(root, 'index.html'), '<script type="module" src="/a.js"></script>');
+    fs.writeFileSync(path.join(root, 'a.js'), 'console.log(1);');
+    let hasOwnEnv = false;
+    const calls = new Set<string>();
+    const record = (name: string) => () => {
+      calls.add(`${name}: ${hasOwnEnv}`);
+      hasOwnEnv = false;
+    };
+    const main: Plugin = {
+      name: 'main',
+      load: record('load'),
+      transform: { handler: record('transform') },
+      renderChunk: record('renderChunk'),
+      transformIndexHtml: record('transformIndexHtml'),
+    };
+    const ensureOwnEnv = () => {
+      hasOwnEnv = true;
+    };
+    const hooks = integrationHooks([main], {
+      externals: [],
+      serverInitHasSecrets: false,
+      ensureOwnEnv,
+    });
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [{ name: 'varlock', ...hooks }],
+    });
+    expect([...calls].toSorted()).toEqual([
+      'load: true',
+      'renderChunk: true',
+      'transform: true',
+      'transformIndexHtml: true',
+    ]);
   });
 
   it('leaves the external ids out of a bundle, next to an `external` function', async () => {

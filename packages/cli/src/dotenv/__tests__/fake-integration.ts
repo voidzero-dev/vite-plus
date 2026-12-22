@@ -28,6 +28,8 @@ export interface FakeVarlock {
   graph: LoadedEnvGraph;
   error: string | undefined;
   loads: Array<FakeLoad>;
+  /** The environment of each load that got a graph of an earlier one. */
+  restored: Array<string>;
   /** The options object of each `varlockVitePlugin()` call. */
   options: Array<VarlockPluginOptions | undefined>;
   /** Whether the integration keeps its HTML hook, which it removes for SvelteKit. */
@@ -42,6 +44,12 @@ export function createFakeVarlock(): FakeVarlock {
     loadedRoot = root;
     fake.hasChangedFile = false;
     const request = currentLoadRequest();
+    if (request?.knownGraph !== undefined) {
+      fake.restored.push(request.environment);
+      fake.integration.varlockLoadedEnv = { ...request.knownGraph };
+      fake.integration.varlockLastError = undefined;
+      return;
+    }
     fake.loads.push({
       root,
       environment: request?.environment,
@@ -49,7 +57,7 @@ export function createFakeVarlock(): FakeVarlock {
       ...(request?.isProvisional && { isProvisional: true }),
       ...(Object.keys(request?.variables ?? {}).length > 0 && { variables: request?.variables }),
     });
-    fake.integration.varlockLoadedEnv = fake.graph;
+    fake.integration.varlockLoadedEnv = { ...fake.graph };
     fake.integration.varlockLastError = fake.error;
     if (fake.error === undefined) {
       recordAppliedGraph(fake.graph);
@@ -69,7 +77,11 @@ export function createFakeVarlock(): FakeVarlock {
       configureServer() {},
       resolveId: (id) => (INIT_MODULES.has(id) ? id : undefined),
       load: (id) => INIT_MODULES.get(id),
-      transform() {},
+      transform: (code) =>
+        code.replaceAll(/\bENV\.(\w+)/g, (_, key: string) =>
+          JSON.stringify(fake.integration.varlockLoadedEnv?.config[key]?.value),
+        ),
+      renderChunk() {},
       transformIndexHtml() {},
     };
     return [{ name: 'varlock-dev-key-lifecycle', enforce: 'pre', config() {} }, main];
@@ -91,6 +103,7 @@ export function createFakeVarlock(): FakeVarlock {
     graph: { config: {} },
     error: undefined,
     loads: [],
+    restored: [],
     options: [],
     keepsHtmlHook: true,
     hasChangedFile: false,

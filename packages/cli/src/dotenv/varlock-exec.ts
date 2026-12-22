@@ -12,7 +12,7 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
-import { currentLoadRequest, recordAppliedGraph } from './load-request.ts';
+import { currentLoadRequest, recordAppliedGraph, requestLoad } from './load-request.ts';
 import { variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
 
@@ -77,6 +77,13 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     // `VarlockExecError`. It then has no valid env, so a build that never
     // loads the schema stops.
     throw new Error('Vite+ loads the schema when Vite resolves the config.');
+  }
+  const { knownGraph } = request;
+  if (knownGraph !== undefined) {
+    // A later load reads the env files again.
+    requestLoad({ ...request, knownGraph: undefined });
+    recordAppliedGraph(knownGraph);
+    return { stdout: JSON.stringify(knownGraph), stderr: '' };
   }
   const env = withVarlockDefaults({ ...(options.env ?? process.env), ...request.variables });
   const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';

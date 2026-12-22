@@ -19,7 +19,7 @@ import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
-import { loadSchema, restoreSchema } from './load-schema.ts';
+import { keepLoadedEnv, loadSchema } from './load-schema.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -88,15 +88,14 @@ export async function applySchema(
     isBuild,
     outputHasSecrets,
   };
-  const checkBuild = () => {
+  loadSchema(varlock, schemaRoot, loadOptions);
+  options.rootDir = schemaRoot;
+  let ensureOwnEnv: (() => void) | undefined;
+  if (isBuild) {
     const envFiles = { root, envDir: config.envDir, mode: env.mode };
     const unloaded = unloadedEnvDir(envFiles, integration.varlockLoadedEnv);
     stopInvalidBuild(integration, { outputHasSecrets, unloaded });
-  };
-  loadSchema(varlock, schemaRoot, loadOptions);
-  options.rootDir = schemaRoot;
-  if (isBuild) {
-    checkBuild();
+    ensureOwnEnv = keepLoadedEnv(varlock, schemaRoot);
   }
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
@@ -110,10 +109,12 @@ export async function applySchema(
   const hooks = integrationHooks(integrationPlugins, {
     externals: isBuild ? externals : [],
     serverInitHasSecrets: outputHasSecrets,
+    ensureOwnEnv,
   });
   const { transformIndexHtml } = hooks;
   // Another config can replace the env of the process, such as the one of a dev
   // server that a plugin starts in a build.
+  ensureOwnEnv?.();
   const { varlockLoadedEnv, varlockLastError } = integration;
   const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
 
@@ -158,16 +159,10 @@ export async function applySchema(
         }
       },
     };
-    if (isBuild) {
-      plugins.main.buildStart = {
-        // After a plugin that starts a server here.
-        order: 'post',
-        sequential: true,
-        handler() {
-          restoreSchema(varlock, schemaRoot, loadOptions);
-          checkBuild();
-        },
-      };
+    if (ensureOwnEnv !== undefined) {
+      // After a plugin that starts a server here, for those that read
+      // `process.env` later.
+      plugins.main.buildStart = { order: 'post', sequential: true, handler: ensureOwnEnv };
     } else if (!env.isPreview) {
       plugins.main.configureServer = (server) =>
         refreshBeforeRestart(server, () => {
@@ -200,6 +195,7 @@ export async function applySchema(
     const { resolveId, load, transform, renderChunk } = integrationHooks(createIntegration(), {
       externals,
       serverInitHasSecrets: outputHasSecrets,
+      ensureOwnEnv,
     });
     return {
       name: 'vite-plus:dotenv-worker',

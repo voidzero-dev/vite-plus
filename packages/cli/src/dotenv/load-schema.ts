@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
-import { environmentFiles, loadedEnvironment, loadedText } from './integration.ts';
+import { environmentFiles, loadedEnvironment, loadedText, loadFailed } from './integration.ts';
 import { appliedGraph, currentLoadRequest, requestLoad } from './load-request.ts';
 import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
@@ -164,16 +164,22 @@ export function loadSchema(
 }
 
 /**
- * Load the env of a build again when another config replaced it, such as the
- * one of a dev server that a plugin started. A changed env file is no reason:
- * the config of the build has the values of the first load.
+ * Keep the env that `loadSchema` loaded for a build. The result gives it back
+ * to the process when another config replaced it: the one of a dev server that
+ * a plugin starts, or of a build with another mode that runs at the same time.
+ * It has the values of the first load, as the config of the build does.
  */
-export function restoreSchema(
-  varlock: VarlockModules,
-  schemaRoot: string,
-  options: LoadOptions,
-): void {
-  if (!isLastLoad(schemaRoot, options)) {
-    loadSchema(varlock, schemaRoot, options);
-  }
+export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): () => void {
+  const { integration } = varlock;
+  const request = currentLoadRequest();
+  let graph = integration.varlockLoadedEnv;
+  return () => {
+    const isLoaded = integration.varlockLoadedEnv === graph && !loadFailed(integration);
+    if (!isLoaded && request !== undefined && graph !== undefined) {
+      requestLoad({ ...request, knownGraph: graph });
+      integration.refreshVarlockEnv(schemaRoot);
+      recordLoadedSchema(schemaRoot, varlock);
+      graph = integration.varlockLoadedEnv;
+    }
+  };
 }

@@ -24,6 +24,11 @@ export interface LoadRequest {
    * first load. They win over the env files, as the variables of the shell do.
    */
   variables: Readonly<Record<string, string>>;
+  /**
+   * The graph of an earlier load, for a config that needs its env again. The
+   * next load then takes it, without a run of varlock.
+   */
+  knownGraph?: LoadedEnvGraph;
 }
 
 let request: LoadRequest | undefined;
