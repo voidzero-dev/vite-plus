@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseEnv } from 'node:util';
 
 import type { ResolvedConfig } from 'vite';
 
@@ -21,8 +22,8 @@ export interface RemovedKeys {
 }
 
 export interface ClientEnvOptions {
-  /** Whether the user set the key in the environment of the command. */
-  isSetByUser: (key: string) => boolean;
+  /** Whether the environment of this process has the key, for a key without a value in the graph. */
+  isInEnvironment: (key: string) => boolean;
   /**
    * Whether a key stays that the graph does not have. The loaded schema does
    * not describe the env files of a test project without a schema.
@@ -33,20 +34,26 @@ export interface ClientEnvOptions {
 // varlock keeps the whole resolved graph and its settings in these variables.
 const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
 
-/** The env files that Vite reads for the client env and that varlock did not load. */
-function unloadedEnvFiles(config: ResolvedConfig, state: VarlockLoadState): Array<string> {
-  if (config.envDir === false) {
-    return [];
-  }
-  const directory = config.envDir;
+/** An env file that Vite reads for the client env. */
+interface ViteEnvFile {
+  name: string;
+  keys: ReadonlySet<string>;
+  /** Whether varlock loaded it too. */
+  isLoaded: boolean;
+}
+
+function viteEnvFiles({ envDir, mode }: ResolvedConfig, state: VarlockLoadState) {
   const graph = state.varlockLoadedEnv;
   const loaded = new Set((graph === undefined ? [] : loadedPaths(graph)).map(realPath));
-  return ['.env', '.env.local', `.env.${config.mode}`, `.env.${config.mode}.local`].filter(
-    (name) => {
-      const file = path.join(directory, name);
-      return fs.existsSync(file) && !loaded.has(realPath(file));
-    },
-  );
+  const files: Array<ViteEnvFile> = [];
+  for (const name of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
+    const file = path.join(envDir || '.', name);
+    if (envDir !== false && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      const keys = new Set(Object.keys(parseEnv(fs.readFileSync(file, 'utf8'))));
+      files.push({ name, keys, isLoaded: loaded.has(realPath(file)) });
+    }
+  }
+  return files;
 }
 
 function sensitiveKeys(keys: ReadonlyArray<string>, prefix: string): RemovedKeys {
@@ -57,15 +64,34 @@ function sensitiveKeys(keys: ReadonlyArray<string>, prefix: string): RemovedKeys
   };
 }
 
-function unloadedKeys(keys: ReadonlyArray<string>, files: ReadonlyArray<string>): RemovedKeys {
-  return {
-    keys,
-    reason: (names) =>
-      files.length > 0
-        ? `varlock does not load ${files.join(' or ')}, which sets ${names}`
-        : `varlock has no value for ${names}`,
-    fix: 'Set the value in a file that varlock loads, so that varlock validates it and `ENV` has it too.',
-  };
+/**
+ * The reasons for `keys`, which have no value in the graph. A key that no env
+ * file sets needs none: the schema of a test project that does not run set it.
+ */
+function keysWithoutValue(
+  keys: ReadonlyArray<string>,
+  files: ReadonlyArray<ViteEnvFile>,
+): Array<RemovedKeys> {
+  const setBy = (key: string, isLoaded: boolean) =>
+    files.some((file) => file.isLoaded === isLoaded && file.keys.has(key));
+  const unloaded = keys.filter((key) => setBy(key, false));
+  const sources = files.filter(
+    (file) => !file.isLoaded && unloaded.some((key) => file.keys.has(key)),
+  );
+  const names = sources.map(({ name }) => name).join(' and ');
+  return [
+    {
+      keys: unloaded,
+      reason: (list) =>
+        `varlock does not load ${names}, which ${sources.length === 1 ? 'sets' : 'set'} ${list}`,
+      fix: 'Set the value in a file that varlock loads, so that varlock validates it and `ENV` has it too.',
+    },
+    {
+      keys: keys.filter((key) => !unloaded.includes(key) && setBy(key, true)),
+      reason: (list) => `varlock has no value for ${list}`,
+      fix: `Check the item in ${DOTENV_SCHEMA_FILE}.`,
+    },
+  ];
 }
 
 /** The keys that the config sets itself through `define`, for any environment. */
@@ -89,8 +115,9 @@ function definedKeys(config: ResolvedConfig): Set<string> {
  * reads its own env files, which varlock does not load when `@currentEnv`
  * selects another environment. So for each key with an env prefix, the graph
  * decides: a public item sets the value, and a sensitive item or a key without
- * a value in the graph goes. A key that the user set in the environment of
- * the command, and that the graph does not have, stays.
+ * a value in the graph goes. A key that the environment of this process has and
+ * the graph has not, stays: the user set it in the shell or in vite.config.ts.
+ * An empty key without a value in the graph stays too, because both agree.
  *
  * `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` come from Vite, even when the
  * schema declares an item of that name.
@@ -98,13 +125,13 @@ function definedKeys(config: ResolvedConfig): Set<string> {
 export function filterClientEnv(
   config: ResolvedConfig,
   state: VarlockLoadState,
-  { isSetByUser, keepsUndeclared }: ClientEnvOptions,
+  { isInEnvironment, keepsUndeclared }: ClientEnvOptions,
 ): Array<RemovedKeys> {
   const items = state.varlockLoadedEnv?.config ?? {};
   const prefixes = [config.envPrefix ?? 'VITE_'].flat();
   const defined = definedKeys(config);
   const sensitive: Array<string> = [];
-  const unloaded: Array<string> = [];
+  const withoutValue: Array<string> = [];
   for (const key of new Set([...Object.keys(config.env), ...Object.keys(items)])) {
     if (!prefixes.some((prefix) => key.startsWith(prefix))) {
       continue;
@@ -117,19 +144,20 @@ export function filterClientEnv(
     }
     const isInternal = VARLOCK_VARIABLE.test(key);
     const stays =
-      !item?.isSensitive && !isInternal && ((keepsUndeclared && !item) || isSetByUser(key));
-    if (stays || !Object.hasOwn(config.env, key)) {
+      !item?.isSensitive && !isInternal && ((keepsUndeclared && !item) || isInEnvironment(key));
+    const isEmpty = value === undefined && config.env[key] === '';
+    if (stays || isEmpty || !Object.hasOwn(config.env, key)) {
       continue;
     }
     delete config.env[key];
     if (!isInternal && !defined.has(`import.meta.env.${key}`)) {
-      (item?.isSensitive ? sensitive : unloaded).push(key);
+      (item?.isSensitive ? sensitive : withoutValue).push(key);
     }
   }
-  return [
-    sensitiveKeys(sensitive, prefixes[0]),
-    unloadedKeys(unloaded, unloadedEnvFiles(config, state)),
-  ].filter(({ keys }) => keys.length > 0);
+  const files = withoutValue.length > 0 ? viteEnvFiles(config, state) : [];
+  return [sensitiveKeys(sensitive, prefixes[0]), ...keysWithoutValue(withoutValue, files)].filter(
+    ({ keys }) => keys.length > 0,
+  );
 }
 
 /** Say which keys `filterClientEnv` removed, unless the errors of varlock come first. */

@@ -23,6 +23,8 @@ afterEach(() => {
 interface FilterOptions extends Partial<ClientEnvOptions> {
   config?: InlineConfig;
   command?: 'build' | 'serve';
+  /** The files that varlock loaded. */
+  sources?: Array<string>;
   /** The output of varlock, when the load failed. */
   error?: string;
 }
@@ -38,15 +40,19 @@ interface Filtered {
 async function filter(
   env: Record<string, string>,
   items: Record<string, LoadedEnvItem>,
-  { config, command = 'build', error, ...options }: FilterOptions = {},
+  { config, command = 'build', sources = [], error, ...options }: FilterOptions = {},
 ): Promise<Filtered> {
   const inline = { root, ...config };
   const { resolved, warnings } = await resolveTestConfig(inline, { command, mode: 'production' });
   const { BASE_URL, MODE, DEV, PROD } = resolved.env;
   Object.assign(resolved.env, env);
-  const varlockLoadedEnv = { basePath: root, config: items };
+  const varlockLoadedEnv = {
+    basePath: root,
+    config: items,
+    sources: sources.map((file) => ({ path: file })),
+  };
   const state: VarlockLoadState = { varlockLastError: error, varlockLoadedEnv };
-  const defaults = { isSetByUser: () => false, keepsUndeclared: false };
+  const defaults = { isInEnvironment: () => false, keepsUndeclared: false };
   const removed = filterClientEnv(resolved, state, { ...defaults, ...options });
   warnAboutRemovedKeys(resolved, state, removed);
   const viteEnv = { BASE_URL, MODE, DEV, PROD };
@@ -86,8 +92,9 @@ describe('filterClientEnv', () => {
   });
 
   it('removes a value of an env file that varlock does not load', async () => {
+    // Vite reads these files for `import.meta.env`.
+    fs.writeFileSync(path.join(root, '.env.local'), 'OTHER=x\n');
     fs.writeFileSync(path.join(root, '.env.production'), 'VITE_SITE=x\nVITE_MODE_ONLY=m\n');
-    // Vite reads that file for `import.meta.env`.
     const { env, warnings } = await filter({}, { VITE_SITE: {} });
     expect(env).toEqual({});
     expect(warnings).toEqual([
@@ -95,13 +102,38 @@ describe('filterClientEnv', () => {
     ]);
   });
 
-  it('keeps a key that the user set in the shell', async () => {
+  it('removes a value that varlock does not give, such as the one of an `@internal` item', async () => {
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_INTERNAL=x\n');
+    const { env, warnings } = await filter({}, {}, { sources: ['.env'] });
+    expect(env).toEqual({});
+    expect(warnings).toEqual([
+      'Removed VITE_INTERNAL from import.meta.env, because varlock has no value for VITE_INTERNAL. Check the item in .env.schema.',
+    ]);
+  });
+
+  it('keeps an empty value that varlock does not have either', async () => {
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_OPTIONAL=\nVITE_SECRET=\n');
+    const items = { VITE_OPTIONAL: {}, VITE_SECRET: { isSensitive: true } };
+    const { env, warnings } = await filter({}, items, { sources: ['.env'] });
+    expect({ env, warnings }).toEqual({
+      env: { VITE_OPTIONAL: '', VITE_SECRET: '' },
+      warnings: [],
+    });
+  });
+
+  it('keeps a key that the shell or the config file set', async () => {
     const { env } = await filter(
       { VITE_SHELL: 's', VITE_SECRET: 'sk_live' },
       { VITE_SECRET: SENSITIVE },
-      { isSetByUser: () => true },
+      { isInEnvironment: () => true },
     );
     expect(env).toEqual({ VITE_SHELL: 's' });
+  });
+
+  it('removes a value of another schema without a warning', async () => {
+    // A test project resolved its config while the process had that schema.
+    const { env, warnings } = await filter({ VITE_OTHER: 'x' }, {});
+    expect({ env, warnings }).toEqual({ env: {}, warnings: [] });
   });
 
   it('keeps the undeclared keys of a test project without a schema', async () => {
@@ -114,7 +146,7 @@ describe('filterClientEnv', () => {
     const { env, warnings, removed } = await filter(
       { __VARLOCK_ENV: '{}' },
       {},
-      { config: { envPrefix: '__VARLOCK' }, isSetByUser: () => true, keepsUndeclared: true },
+      { config: { envPrefix: '__VARLOCK' }, isInEnvironment: () => true, keepsUndeclared: true },
     );
     expect({ env, warnings, removed }).toEqual({ env: {}, warnings: [], removed: [] });
   });
@@ -127,7 +159,8 @@ describe('filterClientEnv', () => {
   });
 
   it('has no warning when varlock reported errors', async () => {
-    const { env, warnings } = await filter({ VITE_SITE: 'x' }, {}, { error: 'invalid' });
+    const items = { VITE_KEY: SENSITIVE };
+    const { env, warnings } = await filter({ VITE_KEY: 'sk' }, items, { error: 'invalid' });
     expect({ env, warnings }).toEqual({ env: {}, warnings: [] });
   });
 

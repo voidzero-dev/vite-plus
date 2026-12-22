@@ -54,7 +54,7 @@ export async function applySchema(
   env: ConfigEnv,
 ): Promise<UserConfig> {
   const varlock = await importVarlock(root);
-  const { integration, userEnv } = varlock;
+  const { integration } = varlock;
   const isVitest = isVitestConfig(config);
   const isBuild = env.command === 'build';
   const options: VarlockPluginOptions = {
@@ -92,7 +92,8 @@ export async function applySchema(
     const command = vpCommand(resolved, env);
     if (command !== 'preview') {
       removed = filterClientEnv(resolved, integration, {
-        isSetByUser: (key) => (userEnv()[key] ?? hiddenVariable(key)) !== undefined,
+        // varlock removed the values of an earlier load from `process.env`.
+        isInEnvironment: (key) => (process.env[key] ?? hiddenVariable(key)) !== undefined,
         keepsUndeclared:
           isTestProject(resolved) && ownSchemaRoot(resolved, resolved.root) === undefined,
       });
