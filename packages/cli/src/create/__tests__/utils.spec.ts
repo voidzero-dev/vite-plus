@@ -357,6 +357,28 @@ describe('ensureDefaultGitignoreEntries', () => {
       'node_modules\n.env\n.env.*\n\n# dotenv environment variable files\n!.env.example\n!.env.schema\n',
     );
   });
+
+  it('repeats the exceptions for env files after a new `.env.*`', () => {
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
+    const existing =
+      'node_modules\n.env*\n!.env.schema\n!.env.defaults\n!apps/web/.env.defaults\n!.envrc\n';
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+    for (const name of ['.env.schema', '.env.defaults', '.env.example', '.env.local', '.envrc']) {
+      fs.writeFileSync(path.join(projectDir, name), '');
+    }
+
+    ensureDefaultGitignoreEntries(projectDir);
+
+    expect(gitignore()).toBe(
+      `${existing}\n# dotenv environment variable files\n.env\n.env.*\n!.env.example\n!.env.schema\n!.env.defaults\n!apps/web/.env.defaults\n`,
+    );
+    expect(
+      execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
+        cwd: projectDir,
+        encoding: 'utf8',
+      }),
+    ).toBe('.env.defaults\n.env.example\n.env.schema\n.envrc\n.gitignore\n');
+  });
 });
 
 describe('ensureGitignoreVsCodeEditorConfigs', () => {
