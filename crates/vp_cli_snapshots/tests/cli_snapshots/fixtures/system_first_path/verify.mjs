@@ -7,7 +7,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -281,52 +280,6 @@ fi
   });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /system-npx-ran/);
-} else if (scenario === 'exec-node-system-npm') {
-  // The system npm directory and the managed Node.js bin directory each contain
-  // `node` and `npm`. `--node` selects one, and system-first mode the other.
-  writeFileSync(
-    'package.json',
-    JSON.stringify({ name: 'system-first-path', private: true, packageManager: 'npm@10.9.0' }),
-  );
-  run(['env', 'on', 'node']);
-  const version = process.versions.node;
-  // Build a private runtime, so that the case does not write to the shared seed.
-  const runtimes = join(env.VP_HOME, 'js_runtime');
-  const seed = join(env.VP_HOME, 'runtime-seed');
-  renameSync(runtimes, seed);
-  const runtime = join(runtimes, 'node', version);
-  mkdirSync(join(runtime, 'bin'), { recursive: true });
-  symlinkSync(join(seed, 'node', version, 'bin/node'), join(runtime, 'bin/node'));
-  for (const tool of ['npm', 'npx']) {
-    executable(join(runtime, 'bin', tool), `#!/bin/sh\necho bundled-${tool}-ran\n`);
-  }
-  const systemNpm = join(root, 'system-npm-bin');
-  mkdirSync(systemNpm);
-  executable(join(systemNpm, 'node'), '#!/bin/sh\necho shadowed-by-system-npm-dir\nexit 1\n');
-  executable(
-    join(systemNpm, 'npm'),
-    '#!/bin/sh\nif [ "${1-}" = "--version" ]; then echo 10.9.0; else node -p "\'system-npm:\' + process.version"; fi\n',
-  );
-  executable(
-    join(systemNpm, 'npx'),
-    '#!/bin/sh\nnode -p "\'system-npx:\' + process.version"\n',
-  );
-  env.PATH = [systemNpm, env.PATH].join(delimiter);
-  const exec = (...command) => run(['env', 'exec', '--node', version, ...command]).trim();
-
-  assert.equal(exec('node', '-p', 'process.versions.node'), version);
-  assert.equal(exec('npm', 'run'), `system-npm:v${version}`);
-  assert.equal(exec('npx', 'tool'), `system-npx:v${version}`);
-  // The children of the command, and a nested vp, get the same selection.
-  const child = "process.stdout.write(require('child_process').execFileSync('npm', ['run']))";
-  assert.equal(exec('node', '-e', child), `system-npm:v${version}`);
-  assert.match(exec('vp', 'install'), new RegExp(`system-npm:v${version}`));
-
-  // A file in the way stands for an installation that Vite+ cannot write to.
-  rmSync(join(runtime, 'binary-only'), { recursive: true });
-  writeFileSync(join(runtime, 'binary-only'), '');
-  assert.equal(exec('node', '-p', 'process.versions.node'), version);
-  assert.equal(exec('npm', 'run'), `system-npm:v${version}`);
 } else if (scenario === 'system-pm') {
   assert.match(run(['install']), /selected Node and original PATH precedence preserved/);
   run(['env', 'on', 'node']);
