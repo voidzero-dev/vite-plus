@@ -47,9 +47,7 @@ const SERVER_INIT_MODULE = '\0varlock-ssr-init';
  *   of the user, at the top level or in an environment, into an array that
  *   Rolldown rejects.
  * - `load` keeps the module that sets up `ENV` in server code out of the
- *   browser. With `ssrInjectMode: 'resolved-env'`, it has every resolved
- *   value. Vite serves virtual modules under `/@id/`, so everyone who can
- *   reach `vp dev` could read the secrets.
+ *   browser, because it can have resolved secrets.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
