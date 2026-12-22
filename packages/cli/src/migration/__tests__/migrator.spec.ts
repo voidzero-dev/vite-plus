@@ -9669,7 +9669,7 @@ export default defineConfig({
   });
 });
 
-describe('rewriteStandaloneProject — tsconfig types rewriting', () => {
+describe('rewriteStandaloneProject — tsconfig rewriting', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -9682,6 +9682,23 @@ describe('rewriteStandaloneProject — tsconfig types rewriting', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rewrites module resolution only in the generated project', () => {
+    const app = path.join(tmpDir, 'app');
+    fs.mkdirSync(app);
+    writePkgAt(app, { name: 'app', devDependencies: { vite: '^7.0.0' } });
+    const config = '{ "compilerOptions": { "module": "ESNext", "moduleResolution": "node" } }';
+    const parentConfig = path.join(tmpDir, 'tsconfig.json');
+    const appConfig = path.join(app, 'tsconfig.json');
+    fs.writeFileSync(parentConfig, config);
+    fs.writeFileSync(appConfig, config);
+    fs.writeFileSync(path.join(app, 'tsconfig.node.json'), '{ "extends": "../tsconfig.json" }');
+
+    rewriteStandaloneProject(app, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    expect(fs.readFileSync(parentConfig, 'utf8')).toBe(config);
+    expect(fs.readFileSync(appConfig, 'utf8')).toBe(config.replace('"node"', '"bundler"'));
   });
 
   it('rewrites tsdown/client to vite-plus/pack/client in tsconfig.json', () => {

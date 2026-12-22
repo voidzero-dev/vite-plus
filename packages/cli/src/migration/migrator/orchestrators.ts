@@ -356,7 +356,7 @@ export function rewriteStandaloneProject(
     rewriteLintStagedConfigFile(projectPath, report);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
-  replaceNode10ModuleResolution(workspaceInfo, report);
+  replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);

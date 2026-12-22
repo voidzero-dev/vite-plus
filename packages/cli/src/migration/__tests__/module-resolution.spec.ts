@@ -96,6 +96,65 @@ describe('replaceNode10ModuleResolution', () => {
     },
   );
 
+  it.each([
+    ['.storybook/tsconfig.json', undefined],
+    ['build/cjs.json', 'tsc -p build/cjs.json'],
+    ['build config/cjs.json', 'vue-tsc --noEmit --project "build config/cjs.json"'],
+    ['build/cjs.json', 'pnpm exec tsc -p build/cjs.json && echo done'],
+    ['build/cjs.json', 'tsc -b build/cjs.json'],
+    ['build/cjs.json', 'tsc --build build/esm.json build/cjs.json --force'],
+  ])('keeps the option for a CommonJS config in %s (script: %s)', (file, build) => {
+    write('package.json', JSON.stringify({ scripts: { build } }));
+    write('tsconfig.json', esConfig);
+    write(
+      file,
+      JSON.stringify({ extends: '../tsconfig.json', compilerOptions: { module: 'CommonJS' } }),
+    );
+    expect(migrate()).toHaveLength(1);
+    expect(read('tsconfig.json')).toBe(esConfig);
+  });
+
+  it('keeps the option in a base without a module that a script selects', () => {
+    const config = '{ "compilerOptions": { "moduleResolution": "node" } }';
+    write('package.json', '{ "scripts": { "build": "tsc -p tsconfig.base.json" } }');
+    write('tsconfig.base.json', config);
+    write(
+      'tsconfig.json',
+      '{ "extends": "./tsconfig.base.json", "compilerOptions": { "module": "ESNext" } }',
+    );
+    expect(migrate()).toHaveLength(1);
+    expect(read('tsconfig.base.json')).toBe(config);
+  });
+
+  it.each([
+    ['TypeScript 4', '4.9.5', 'tsc -p ../../tsconfig.build.json'],
+    ['a CommonJS script', '5.9.3', 'tsc -p ../../tsconfig.build.json --module commonjs'],
+  ])('keeps the option in a root config that a package uses with %s', (_, version, build) => {
+    write('tsconfig.build.json', esConfig);
+    write('packages/a/package.json', JSON.stringify({ scripts: { build } }));
+    write(
+      'packages/a/node_modules/typescript/package.json',
+      JSON.stringify({ name: 'typescript', version }),
+    );
+    expect(migrate(['packages/a'])).toHaveLength(1);
+    expect(read('tsconfig.build.json')).toBe(esConfig);
+  });
+
+  it('ignores a script path that cannot be read', () => {
+    write('package.json', '{ "scripts": { "build": "tsc -p loop.json" } }');
+    write('tsconfig.json', esConfig);
+    fs.symlinkSync('loop.json', path.join(root, 'loop.json'));
+    expect(migrate()).toEqual([]);
+    expect(read('tsconfig.json')).toBe(bundlerConfig);
+  });
+
+  it.each(['build/esm.json', '.nuxt/tsconfig.json'])('leaves %s alone', (file) => {
+    write('package.json', JSON.stringify({ scripts: { build: `tsc -p ${file}` } }));
+    write(file, esConfig);
+    expect(migrate()).toEqual([]);
+    expect(read(file)).toBe(esConfig);
+  });
+
   it('keeps the option when a config inherits a CommonJS ts-node override', () => {
     write('tsconfig.json', esConfig);
     write('ts-node.json', '{ "ts-node": { "compilerOptions": { "module": "CommonJS" } } }');

@@ -76,6 +76,7 @@ export function cleanupDeprecatedTsconfigOptions(
 const NODE10_RE = /^node(?:10)?$/i;
 const ES_RE = /^(?:es(?:6|next|20\d{2})|preserve)$/i;
 const COMMONJS_SCRIPT_RE = /(?:\bmodule|\s-m)[\s=:\\"']+(?:commonjs|umd|amd|system)\b/i;
+const TSC_COMMAND_RE = /\btsc\b[^;&|]*/gi;
 
 function matches(value: JsonValue | undefined, pattern: RegExp): boolean {
   return typeof value === 'string' && pattern.test(value);
@@ -109,11 +110,25 @@ function usesTypeScript4(packageDir: string): boolean {
   return version !== undefined && satisfies(version, '<5.0.0');
 }
 
-function buildsCommonJs(packageDir: string): boolean {
+function readScripts(packageDir: string): Array<string> {
   const pkg: unknown = readPackageJsonIfExists(path.join(packageDir, 'package.json'));
   const scripts = isJsonObject(pkg) ? pkg.scripts : undefined;
-  return (isObjectValue(scripts) ? Object.values(scripts) : [])
-    .flatMap((script) => (typeof script === 'string' ? script.split(/[&|;]/) : []))
+  return (isObjectValue(scripts) ? Object.values(scripts) : []).filter(
+    (script) => typeof script === 'string',
+  );
+}
+
+/** Find the config files that package scripts pass to `tsc -p` or `tsc -b`, whatever their names. */
+function findScriptConfigs(packageDir: string): Array<string> {
+  return readScripts(packageDir)
+    .flatMap((script) => script.match(TSC_COMMAND_RE) ?? [])
+    .flatMap((command) => command.match(/"[^"]+\.json"|'[^']+\.json'|[^\s"']+\.json/g) ?? [])
+    .map((file) => path.resolve(packageDir, file.replaceAll(/["']/g, '')));
+}
+
+function buildsCommonJs(packageDir: string): boolean {
+  return readScripts(packageDir)
+    .flatMap((script) => script.split(/[&|;]/))
     .some((command) => COMMONJS_SCRIPT_RE.test(command) && !command.includes('--moduleResolution'));
 }
 
@@ -136,26 +151,33 @@ export function replaceNode10ModuleResolution(
   const named = globSync('**/*tsconfig*.json', {
     cwd: rootDir,
     absolute: true,
+    dot: true,
     expandDirectories: false,
     followSymbolicLinks: false,
-    ignore: ['**/node_modules/**'],
+    ignore: ['**/{node_modules,.cache,.git,.next,.nuxt,.output,.svelte-kit,.turbo,.vite,.yarn}/**'],
   }).map((file) => path.normalize(file));
   const dirs = new Set([...packageDirs, ...named.map((file) => path.dirname(file))]);
+  const scriptConfigs = new Map(packageDirs.map((dir) => [dir, findScriptConfigs(dir)]));
   const configs = new Set([...named, ...Array.from(dirs, findReferencedTsconfigFiles).flat()]);
 
   const rootNeedsNode10 = needsNode10(rootDir);
   const replaceable = new Map<string, boolean | undefined>();
-  for (const config of configs) {
+  for (const config of new Set([...configs, ...Array.from(scriptConfigs.values()).flat()])) {
     const resolution = readTsconfigOption(config, 'moduleResolution');
     if (!resolution || !matches(resolution.value, NODE10_RE)) {
       continue;
     }
     const source = fs.realpathSync(resolution.file);
+    // A config that only scripts use can keep the option in a base, but is not changed itself.
+    if (!configs.has(config) && !replaceable.has(source)) {
+      continue;
+    }
     const previous = replaceable.get(source);
+    const scriptDirs = packageDirs.filter((dir) => scriptConfigs.get(dir)?.includes(config));
     const current =
-      rootNeedsNode10 || needsNode10(findPackageDir(config))
+      rootNeedsNode10 || [findPackageDir(config), ...scriptDirs].some(needsNode10)
         ? false
-        : hasEsModule(config, resolution.file === config);
+        : hasEsModule(config, resolution.file === config && scriptDirs.length === 0);
     replaceable.set(source, previous === false ? false : (current ?? previous));
   }
 
