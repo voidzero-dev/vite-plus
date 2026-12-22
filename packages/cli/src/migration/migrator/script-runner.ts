@@ -15,6 +15,7 @@ import { sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
+  CODE_EXTENSIONS,
   declaresRuntimeDependency,
   getCommandStartIndex,
   isPlainRecord,
@@ -108,13 +109,6 @@ const IGNORED_FIELDS = new Set([
   'peerDependenciesMeta',
   'pnpm',
   'resolutions',
-]);
-// Script files and framework components whose code can import a runner.
-const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
-  ...SCRIPT_EXTENSIONS,
-  '.astro',
-  '.svelte',
-  '.vue',
 ]);
 const REFERENCE_EXTENSIONS: ReadonlySet<string> = new Set([
   ...CODE_EXTENSIONS,

@@ -14,6 +14,8 @@ import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { PRETTIER_CONFIG_FILES, PRETTIER_PACKAGE_JSON_CONFIG, detectConfigs } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
+  getWorkspaceProjectPaths,
+  keepImportedDevDependencies,
   readInjectedDefaults,
   rewriteToolLintStagedConfigFiles,
 } from '../migrator.ts';
@@ -250,14 +252,16 @@ export async function migratePrettierToOxfmt(
   // Step 2: Delete all prettier config files at root
   deletePrettierConfigFiles(projectPath, options?.report, options?.silent);
 
-  // Step 3: Remove prettier dependency and rewrite prettier scripts (root)
-  rewritePrettierPackageJson(path.join(projectPath, 'package.json'));
-
-  // Step 3b: Rewrite prettier scripts in workspace packages
-  if (packages) {
-    for (const pkg of packages) {
-      rewritePrettierPackageJson(path.join(projectPath, pkg.path, 'package.json'));
-    }
+  // Step 3: Remove prettier dependencies that no file imports and rewrite prettier scripts
+  const workspace = { rootDir: projectPath, packages };
+  const imported = keepImportedDevDependencies(
+    workspace,
+    'Prettier',
+    isReplacedPrettierDep,
+    options?.report,
+  );
+  for (const dir of getWorkspaceProjectPaths(workspace)) {
+    rewritePrettierPackageJson(path.join(dir, 'package.json'), imported.get(dir));
   }
 
   // Step 4: Rewrite prettier references in lint-staged config files
@@ -293,7 +297,14 @@ function deletePrettierConfigFiles(
   });
 }
 
-function rewritePrettierPackageJson(packageJsonPath: string): void {
+function isReplacedPrettierDep(name: string): boolean {
+  return name === 'prettier' || name.startsWith('prettier-plugin-');
+}
+
+function rewritePrettierPackageJson(
+  packageJsonPath: string,
+  imported?: ReadonlyMap<string, string>,
+): void {
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
@@ -306,7 +317,8 @@ function rewritePrettierPackageJson(packageJsonPath: string): void {
     let changed = false;
     for (const dep of Object.keys(pkg.devDependencies ?? {})) {
       if (
-        (dep === 'prettier' || dep.startsWith('prettier-plugin-')) &&
+        isReplacedPrettierDep(dep) &&
+        !imported?.has(dep) &&
         removeReplacedDevDependency(pkg, dep)
       ) {
         changed = true;

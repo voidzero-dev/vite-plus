@@ -26,7 +26,7 @@ import {
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
-import { getWorkspaceProjectPaths } from '../migrator.ts';
+import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -302,13 +302,21 @@ export async function migrateEslintToOxlint(
   const cleanupTargets = [
     projectPath,
     ...(packages ?? []).map((p) => path.join(projectPath, p.path)),
-  ];
+  ].filter((target) => fs.existsSync(path.join(target, 'package.json')));
   for (const target of cleanupTargets) {
-    if (!fs.existsSync(path.join(target, 'package.json'))) {
-      continue;
-    }
     deleteEslintConfigFiles(target, options?.report, options?.silent);
-    rewriteEslintPackageJson(path.join(target, 'package.json'), preserveJsPlugins);
+  }
+  const imported = keepImportedDevDependencies(
+    { rootDir: projectPath, packages },
+    'ESLint',
+    (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
+    options?.report,
+  );
+  for (const target of cleanupTargets) {
+    rewriteEslintPackageJson(
+      path.join(target, 'package.json'),
+      new Set([...preserveJsPlugins, ...(imported.get(target)?.keys() ?? [])]),
+    );
     rewriteEslintLintStagedConfigFiles(target, options?.report);
   }
 
@@ -435,14 +443,14 @@ function isEslintEcosystemDep(name: string): boolean {
  * be inconsistent with the rest of the flow (which already replaces
  * vite-related overrides and adds vite-plus across all packages).
  *
- * `preserveJsPlugins` names packages that `@oxlint/migrate` referenced
- * via `lint.jsPlugins` and that Oxlint will need to `import()` at lint
- * time. They override `isEslintEcosystemDep` so the generated config
- * isn't immediately invalidated by the cleanup step.
+ * `preserved` names packages that `@oxlint/migrate` referenced via
+ * `lint.jsPlugins` and that Oxlint will need to `import()` at lint time,
+ * and packages that project files still import. They override
+ * `isEslintEcosystemDep` so the cleanup step doesn't break either.
  */
 export function rewriteEslintPackageJson(
   packageJsonPath: string,
-  preserveJsPlugins: ReadonlySet<string> = new Set(),
+  preserved: ReadonlySet<string> = new Set(),
 ): void {
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -455,7 +463,7 @@ export function rewriteEslintPackageJson(
     let changed = false;
     for (const name of Object.keys(pkg.devDependencies ?? {})) {
       if (
-        !preserveJsPlugins.has(name) &&
+        !preserved.has(name) &&
         isEslintEcosystemDep(name) &&
         removeReplacedDevDependency(pkg, name)
       ) {

@@ -18,6 +18,7 @@ import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping } from '../../utils/yaml.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import type { MigrationReport } from '../report.ts';
 import { addManualStep, addMigrationWarning } from '../report.ts';
 
@@ -70,6 +71,20 @@ export const RETENTION_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.hg',
   '.svn',
 ]);
+
+// Script files and framework components whose code can import a replaced tool.
+export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...SCRIPT_EXTENSIONS,
+  '.astro',
+  '.svelte',
+  '.vue',
+]);
+
+// The start of a module reference, up to its specifier. A comment can come before the
+// specifier, as in `import(/* @vite-ignore */ 'x')`.
+export const MODULE_REFERENCE_START =
+  /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]/
+    .source;
 
 // Oxlint does not inherit these fields through `extends`.
 export const OXLINT_OWNER_CONFIG_KEYS = new Set(['env', 'globals', 'settings', 'ignorePatterns']);

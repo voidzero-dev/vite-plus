@@ -41,7 +41,7 @@ import type { PackageDependencies } from '../utils/types.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
 import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
-import { detectMigrationWarnings } from './detector.ts';
+import { detectConfigs, detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
 import {
   formatPendingBuildsWarning,
@@ -456,6 +456,9 @@ function hasExistingVitePlusMigrationCandidates(
   const eslintProject = detectEslintProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const prettierProject = detectPrettierProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const tsupProject = detectTsupProject(workspaceInfo.rootDir, workspaceInfo.packages);
+  // Without a config, `--full` has nothing to convert: the package can be one that
+  // migration kept for project files.
+  const configs = getWorkspaceProjectPaths(workspaceInfo).map((dir) => detectConfigs(dir));
   return (
     hasExplicitExistingVitePlusSetupRequest(options) ||
     detectLegacyGitHooksMigrationCandidate(workspaceInfo.rootDir) ||
@@ -463,8 +466,9 @@ function hasExistingVitePlusMigrationCandidates(
     hasStandaloneOxcConfigs(workspaceInfo, {
       includeConflicts: runnerDetection?.includeKeptUses ?? true,
     }) ||
-    eslintProject.hasDependency ||
-    prettierProject.hasDependency ||
+    (eslintProject.hasDependency &&
+      configs.some((config) => config.eslintConfig || config.eslintLegacyConfig)) ||
+    (prettierProject.hasDependency && configs.some((config) => config.prettierConfig)) ||
     tsupProject.hasDependency ||
     detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||

@@ -82,6 +82,7 @@ const {
   mergeTsdownConfigFile,
   oxlintMigrationMarker,
   resolveOxlintConfigExtends,
+  migrateEslintToOxlint,
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
@@ -1415,7 +1416,7 @@ describe('rewriteEslintPackageJson', () => {
     // When @oxlint/migrate translates a real ESLint plugin into a
     // lint.jsPlugins reference, Oxlint will `import()` the package at
     // lint time. If we strip it from package.json the lint config we
-    // just generated is invalidated. The preserveJsPlugins set guards
+    // just generated is invalidated. The preserved set guards
     // against that.
     const pkgPath = writePkg({
       devDependencies: {
@@ -1446,7 +1447,7 @@ describe('rewriteEslintPackageJson', () => {
     });
   });
 
-  it('preserveJsPlugins overrides every cleanup pattern (named, prefix, scope, regex)', () => {
+  it('preserved names override every cleanup pattern (named, prefix, scope, regex)', () => {
     // Stress-test each branch of isEslintEcosystemDep against the
     // preserve set so a future contributor adding a new cleanup branch
     // can't accidentally bypass the carve-out.
@@ -1473,7 +1474,7 @@ describe('rewriteEslintPackageJson', () => {
     });
   });
 
-  it('does not invent preserveJsPlugins entries — only what the caller asked for', () => {
+  it('preserves only the names that the caller passes', () => {
     // Sanity: an empty preserve set behaves identically to the default
     // (no carve-out), so the new parameter can't accidentally weaken
     // the cleanup for existing callers.
@@ -1487,6 +1488,58 @@ describe('rewriteEslintPackageJson', () => {
     rewriteEslintPackageJson(pkgPath, new Set());
     const pkg = readJson(pkgPath);
     expect(pkg.devDependencies).toEqual({ vite: '^7.0.0' });
+  });
+
+  it('keeps ESLint packages that files other than ESLint configs import', async () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0', '@eslint/js': '^9.0.0', 'typescript-eslint': '^8.0.0' },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'eslint.config.js'),
+      "import js from '@eslint/js';\nimport tseslint from 'typescript-eslint';\n",
+    );
+    const pluginDir = path.join(tmpDir, 'packages/plugin');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginDir, 'package.json'),
+      JSON.stringify({
+        devDependencies: {
+          '@types/eslint': '^9.0.0',
+          '@typescript-eslint/rule-tester': '^8.0.0',
+          eslint: '^9.0.0',
+          'eslint-plugin-import': '^2.0.0',
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'eslint.config.js'),
+      "import importPlugin from 'eslint-plugin-import';\n",
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'rule.test.ts'),
+      "import type { Rule } from 'eslint';\nimport { RuleTester } from '@typescript-eslint/rule-tester';\n",
+    );
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(
+      tmpDir,
+      false,
+      undefined,
+      [{ name: 'plugin', path: 'packages/plugin' }],
+      { silent: true, report },
+    );
+
+    expect(readJson(pkgPath).devDependencies).toBeUndefined();
+    expect(readJson(path.join(pluginDir, 'package.json')).devDependencies).toEqual({
+      '@types/eslint': '^9.0.0',
+      '@typescript-eslint/rule-tester': '^8.0.0',
+      eslint: '^9.0.0',
+    });
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^Kept devDependencies in .*plugin\/package\.json .*: eslint \(.*\), @types\/eslint \(.*\), @typescript-eslint\/rule-tester \(.*rule\.test\.ts\)\./,
+      ),
+    ]);
   });
 });
 
