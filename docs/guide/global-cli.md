@@ -235,6 +235,7 @@ registry=https://npm.corp.example/repository/npm/
 - **Purpose**: Custom npm registry URL for the Vite+ installer and npm dependencies
 - **Default**: `https://registry.npmjs.org`
 - **CLI equivalent**: `--registry`
+- **Upgrades**: `vp upgrade` uses this registry for both the CLI and the installer's pinned pnpm. An explicit `--registry` takes precedence.
 - **Managed package managers**: Use [`VP_PM_REGISTRY`](#vp-pm-registry) or your user `.npmrc` for these downloads.
 - **Example**:
   ```bash

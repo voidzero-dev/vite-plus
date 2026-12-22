@@ -561,6 +561,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_upgrade_uses_the_same_registry_for_the_cli_and_pnpm() {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha512};
+
+        let mirror = MockServer::start_async().await;
+        let tarball = platform_tarball("#!/bin/sh\nexit 0\n");
+        let digest = base64_simd::STANDARD.encode_to_string(Sha512::digest(&tarball));
+        let suffix = platform::detect_platform_suffix().unwrap();
+        let metadata = serde_json::json!({
+            "version": "9.0.0",
+            "dist": {
+                "tarball": mirror.url("/cli.tgz"),
+                "integrity": format!("sha512-{digest}"),
+                "attestations": {"provenance": {"predicateType": "https://slsa.dev/provenance/v1"}}
+            }
+        });
+        let main = mirror.mock(|when, then| {
+            when.path("/vite-plus/latest");
+            then.json_body(metadata.clone());
+        });
+        let platform = mirror.mock(|when, then| {
+            when.path(format!("/@voidzero-dev/vite-plus-cli-{suffix}/9.0.0"));
+            then.json_body(metadata);
+        });
+        let cli = mirror.mock(|when, then| {
+            when.path("/cli.tgz");
+            then.body(tarball);
+        });
+        // Stop at the pinned pnpm request, before downloading Node.js or running an install.
+        let pnpm = mirror.mock(|when, then| {
+            when.path(format!("/pnpm/{}", vp_pm_cli::PINNED_PNPM_VERSION));
+            then.status(404);
+        });
+
+        let url = mirror.base_url();
+        for (env_registry, registry) in
+            [(url.as_str(), None), ("http://127.0.0.1:9", Some(url.clone()))]
+        {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path().to_str().unwrap();
+            let error = EnvConfig::with_vars_async(
+                [
+                    ("HOME", Some(home)),
+                    (env_vars::VP_HOME, Some(home)),
+                    (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")),
+                    (env_vars::VP_ENV_FORBIDDEN, None),
+                    (env_vars::VP_PM_REGISTRY, None),
+                    (env_vars::NPM_CONFIG_REGISTRY, None),
+                    (env_vars::NPM_CONFIG_REGISTRY_UPPER, Some(env_registry)),
+                    ("NPM_CONFIG_USERCONFIG", None),
+                    ("NPM_CONFIG_GLOBALCONFIG", None),
+                ],
+                |_| async move {
+                    Box::pin(execute(UpgradeOptions {
+                        version: None,
+                        tag: "latest".into(),
+                        check: false,
+                        rollback: false,
+                        force: true,
+                        silent: true,
+                        registry,
+                        background_check: false,
+                    }))
+                    .await
+                    .unwrap_err()
+                },
+            )
+            .await;
+            assert!(error.to_string().contains("Failed to install pnpm"), "{error}");
+        }
+        main.assert_calls(2);
+        platform.assert_calls(2);
+        cli.assert_calls(2);
+        pnpm.assert_calls(2);
+    }
+
+    #[tokio::test]
     async fn interrupted_extraction_can_be_retried() {
         let temp = tempfile::tempdir().unwrap();
         let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
