@@ -10,7 +10,7 @@ use vp_shared::{PrependOptions, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
 
 use self::outdated::OutdatedPackage;
-use crate::{commands::env::config::resolve_version, error::Error};
+use crate::{commands::env::config::resolve_global_version, error::Error};
 
 pub(crate) mod bin_lock;
 pub mod install;
@@ -68,13 +68,10 @@ struct NpmRegistry {
 
 impl NpmRegistry {
     async fn resolve() -> Result<Self, Error> {
-        let cwd = current_dir()?;
-        let resolution = resolve_version(&cwd).await?;
-        let runtime = vp_js_runtime::download_runtime(
-            vp_js_runtime::JsRuntimeType::Node,
-            &resolution.version,
-        )
-        .await?;
+        let node_version = resolve_global_version().await?;
+        let runtime =
+            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &node_version)
+                .await?;
 
         Ok(Self::new(runtime.get_bin_prefix()))
     }
