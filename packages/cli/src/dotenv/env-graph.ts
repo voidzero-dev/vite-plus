@@ -17,13 +17,14 @@ function isEnvGraph(output: JsonValue): output is JsonObject & LoadedEnvGraph {
 
 /**
  * The graph that `varlock load --format json-full --compact` printed, or
- * `undefined`. It is one line. A plugin of the schema can print other lines.
+ * `undefined`. varlock prints it in one line, after it has loaded the plugins
+ * of the schema, which can print other lines, or text without a line break.
  */
 export function parseEnvGraph(stdout: string): LoadedEnvGraph | undefined {
-  for (const line of stdout.split('\n')) {
-    if (line.startsWith('{')) {
+  for (const line of stdout.split('\n').toReversed()) {
+    for (let start = line.indexOf('{'); start !== -1; start = line.indexOf('{', start + 1)) {
       try {
-        const output = parseJsonValue(line);
+        const output = parseJsonValue(line.slice(start));
         if (isEnvGraph(output)) {
           return output;
         }

@@ -42,7 +42,7 @@ without .env.local and dist, which Git ignores
 
 ```
 warn: The scan does not look for DEPLOY_TOKEN, because varlock could not resolve the value. Run `vp dotenv check` to see why.
-pass: Found no plaintext copies of 1 sensitive value (scanned 3 files)
+pass: Found no plaintext copies of 1 secret (scanned 3 files)
 ```
 
 ## `vp dotenv scan dist`
@@ -98,7 +98,7 @@ the file in the working tree is clean
 
 ```
 warn: The scan does not look for DEPLOY_TOKEN, because varlock could not resolve the value. Run `vp dotenv check` to see why.
-pass: Found no plaintext copies of 1 sensitive value (scanned 4 files)
+pass: Found no plaintext copies of 1 secret (scanned 4 files)
 ```
 
 ## `vp dotenv scan --staged`
@@ -121,7 +121,7 @@ Remove them, and replace each secret that was committed or published. If a value
 
 ```
 warn: The scan does not look for DEPLOY_TOKEN, because varlock could not resolve the value. Run `vp dotenv check` to see why.
-pass: Found no plaintext copies of 1 sensitive value (scanned 1 file)
+pass: Found no plaintext copies of 1 secret (scanned 1 file)
 ```
 
 ## `vpt write-file .env.schema '# @defaultRequired=infer

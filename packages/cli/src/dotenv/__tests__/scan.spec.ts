@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { LoadedEnvGraph } from '../integration.ts';
-import { sensitiveItems } from '../leak-scan.ts';
 import type { ScanOptions } from '../scan.ts';
 import { reportScan, scanProject } from '../scan.ts';
 
@@ -56,7 +55,7 @@ describe('vp dotenv scan', () => {
   }
 
   function scan(overrides?: Partial<ScanOptions>) {
-    return scanProject(options(overrides), graph, sensitiveItems(graph.config));
+    return scanProject(options(overrides), graph);
   }
 
   /** The files with a copy of the secret, from the root of the project. */
@@ -99,6 +98,41 @@ describe('vp dotenv scan', () => {
       expect(leaks({ includeIgnored: true })).toEqual(['dist/app.js', 'src/a.ts']);
       expect(leaks({ targets: ['.'] })).toEqual(['dist/app.js', 'src/a.ts']);
       expect(leaks({ targets: ['.env.local'] })).toEqual(['.env.local']);
+    });
+
+    it('looks for the values in the env files of each environment that Git ignores', () => {
+      write('.gitignore', '*.local\n.env.staging\ndist\nnode_modules\n');
+      write('.env.production.local', 'API_KEY=sk_live_of_production\nPORT=43210\n');
+      write('.env.staging', "API_KEY='sk_of_staging'\n");
+      // Git has this file, so its value is no secret.
+      write('.env.test', 'API_KEY=sk_test_dummy\n');
+      write('dist/production.js', 'sk_live_of_production');
+      write('dist/staging.js', 'sk_of_staging');
+      write('dist/test.js', 'sk_test_dummy, 43210');
+      const files = ['dist/app.js', 'dist/production.js', 'dist/staging.js'];
+      expect(leaks({ targets: ['dist'] })).toEqual(files);
+      expect(leaks({ includeIgnored: true })).toEqual([...files, 'src/a.ts']);
+      // A hook of a linked worktree has a `GIT_DIR`, and the rules are above the package.
+      write('packages/app/.env.staging', 'API_KEY=sk_of_the_package\n');
+      write('packages/app/a.ts', 'sk_of_the_package');
+      graph.sources = [{ path: 'packages/app/.env.schema' }];
+      vi.stubEnv('GIT_DIR', path.join(dir, '.git'));
+      expect(leaks({ cwd: path.join(dir, 'packages/app') })).toEqual(['packages/app/a.ts']);
+    });
+
+    it('does not look for a text in an env file that varlock has to resolve', () => {
+      const texts = ['exec("read-secret api-key")', '$OTHER_KEY-suffix'];
+      write('.env.production.local', `API_KEY='${texts[0]}'\n`);
+      write('.env.staging.local', `API_KEY=${texts[1]}\n`);
+      write('src/a.ts', texts.join('\n'));
+      expect(leaks()).toEqual([]);
+    });
+
+    it('reports an env file of another environment that Git does not ignore', () => {
+      write('.gitignore', '.env.local\ndist\nnode_modules\n');
+      write('.env.production.local', 'API_KEY=sk_live_of_production\n');
+      write('src/a.ts', '');
+      expect(leaks()).toEqual(['.env.production.local']);
     });
 
     it('asks Git about each directory that the user names', () => {
@@ -193,6 +227,15 @@ describe('vp dotenv scan', () => {
       expect(leaks()).toEqual(['src/a.ts', 'z.ts']);
     });
 
+    // Windows asks for a permission to create the link.
+    it.skipIf(process.platform === 'win32')('follows a link out of the repository', () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-outside-'));
+      onTestFinished(() => fs.rmSync(outside, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(outside, 'main.js'), SECRET);
+      fs.symlinkSync(outside, path.join(dir, 'result'));
+      expect(leaks({ targets: ['result'] })).toEqual(['result/main.js']);
+    });
+
     it('prints the places and never a value', () => {
       const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
       expect(reportScan(options(), graph)).toBe(1);
@@ -253,7 +296,10 @@ describe('vp dotenv scan', () => {
     write('.env.example', `API_KEY=${SECRET}\n`);
     write('dist/app.js', SECRET);
     write('node_modules/pkg/index.js', SECRET);
-    expect(leaks()).toEqual(['.env.example', '.env.schema', 'dist/app.js']);
+    write('.env.production.local', 'API_KEY=sk_live_of_production\n');
+    write('.env.test', 'API_KEY=sk_test_dummy\n');
+    write('dist/other.js', 'sk_live_of_production');
+    expect(leaks()).toEqual(['.env.example', '.env.schema', 'dist/app.js', 'dist/other.js']);
   });
 
   it('finds an env of varlock freeze that is not encrypted', () => {

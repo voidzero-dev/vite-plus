@@ -13,7 +13,8 @@ import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, noteMsg, passMsg, warnMsg } from '../utils/terminal.ts';
-import { ENV_FILE } from './env-files.ts';
+import { ENV_FILE, localEnvFiles } from './env-files.ts';
+import { ignoreRulesEnv } from './git-ignore.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedPaths } from './integration.ts';
 import type { Leak, SensitiveItem } from './leak-scan.ts';
@@ -30,6 +31,8 @@ export interface ScanOptions {
 
 /** The result of a scan. */
 export interface ScanReport {
+  /** The items that the scan looked for. */
+  items: ReadonlyArray<SensitiveItem>;
   /** The number of text files that the scan searched. */
   scanned: number;
   leaks: Array<Leak>;
@@ -138,14 +141,10 @@ function* readStagedFiles(cwd: string): Generator<TextFile> {
 
 /** The files below `directory` that Git tracks or would add. */
 function filesOfGit(directory: string): ReadonlySet<string> {
-  const { GIT_DIR, GIT_WORK_TREE } = process.env;
   const names = gitList(
     directory,
     ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-    // A hook in a linked worktree has a `GIT_DIR` and no root of the working
-    // tree. Git would take `directory` as the root, without the `.gitignore`
-    // files above it.
-    { ...process.env, GIT_DIR: GIT_WORK_TREE === undefined ? undefined : GIT_DIR },
+    ignoreRulesEnv(),
   );
   return new Set(
     names
@@ -204,16 +203,18 @@ function directoriesOf(files: ReadonlySet<string>): ReadonlySet<string> {
 
 /**
  * The files below `directory`, without the env files that stay on this machine:
- * they are the place of their values, and not a copy. `loaded` has the files
- * that varlock loaded. Git ignores the other ones, next to files that it has.
- * An env file in the output of a build is a copy: Git has no file there.
+ * they are the place of their values, and not a copy. `sources` has the files
+ * that gave the scan its values. Git ignores the other ones, next to files that
+ * it has. An env file in the output of a build is a copy: Git has no file there.
  */
-function filesIn(directory: string, loaded: ReadonlySet<string>): Array<string> {
-  const ofGit = findGitRoot(directory) === null ? new Set<string>() : filesOfGit(directory);
+function filesIn(directory: string, sources: ReadonlySet<string>): Array<string> {
+  // Git runs in the target of a link, which can be outside the repository.
+  const isInRepository = findGitRoot(fs.realpathSync(directory)) !== null;
+  const ofGit = isInRepository ? filesOfGit(directory) : new Set<string>();
   const directories = directoriesOf(ofGit);
   return filesBelow(directory).filter((file) => {
     const name = path.basename(file);
-    const isLocal = loaded.has(file)
+    const isLocal = sources.has(file)
       ? name !== DOTENV_SCHEMA_FILE
       : ENV_FILE.test(name) && directories.has(path.dirname(file));
     return ofGit.has(file) || !isLocal;
@@ -221,17 +222,16 @@ function filesIn(directory: string, loaded: ReadonlySet<string>): Array<string> 
 }
 
 /** The files to scan, without `--staged`. */
-function filesToScan(options: ScanOptions, graph: LoadedEnvGraph): ReadonlySet<string> {
+function filesToScan(options: ScanOptions, sources: ReadonlySet<string>): ReadonlySet<string> {
   const { cwd, targets, includeIgnored } = options;
   if (targets.length === 0 && !includeIgnored && findGitRoot(cwd) !== null) {
     return filesOfGit(cwd);
   }
-  const loaded = new Set(loadedPaths(graph));
   const paths =
     targets.length === 0 ? [cwd] : targets.flatMap((target) => targetPaths(cwd, target));
   return new Set(
     paths.flatMap((file) =>
-      fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ? filesIn(file, loaded) : [file],
+      fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ? filesIn(file, sources) : [file],
     ),
   );
 }
@@ -257,16 +257,24 @@ function isPlaintextFrozenEnv({ file, content }: TextFile): boolean {
   return text !== '' && !text.startsWith('varlock:v1:');
 }
 
-/** Look for `items` in the files that `options` names. Throws when it cannot list them. */
-export function scanProject(
-  options: ScanOptions,
-  graph: LoadedEnvGraph,
-  items: ReadonlyArray<SensitiveItem>,
-): ScanReport {
-  const report: ScanReport = { scanned: 0, leaks: [], frozen: [], unreadable: [] };
+/**
+ * Look for the values of the sensitive items in the files that `options` names:
+ * those of `graph`, which has one environment, and those in the env files of
+ * the others. Throws when it cannot list the files.
+ */
+export function scanProject(options: ScanOptions, graph: LoadedEnvGraph): ScanReport {
+  const loaded = loadedPaths(graph);
+  const directories = new Set(loaded.map((file) => path.dirname(file)));
+  const localFiles = Array.from(directories, localEnvFiles).flat();
+  const items = sensitiveItems(
+    graph.config,
+    localFiles.map(({ variables }) => variables),
+  );
+  const report: ScanReport = { items, scanned: 0, leaks: [], frozen: [], unreadable: [] };
+  const sources = new Set([...loaded, ...localFiles.map(({ file }) => file)]);
   const files = options.staged
     ? readStagedFiles(options.cwd)
-    : readFiles(filesToScan(options, graph), report.unreadable);
+    : readFiles(filesToScan(options, sources), report.unreadable);
   for (const file of files) {
     report.scanned++;
     report.leaks.push(...findLeaks(file.file, file.content, items));
@@ -307,22 +315,18 @@ function count(amount: number, noun: string): string {
   return `${amount} ${noun}${amount === 1 ? '' : 's'}`;
 }
 
-/**
- * Scan the files that `options` names for the sensitive values of `graph`, and
- * print the result. Returns the exit code.
- */
+/** Run `scanProject`, and print the result. Returns the exit code. */
 export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number {
   const { cwd, staged } = options;
-  const items = sensitiveItems(graph.config);
   let report: ScanReport;
   try {
-    report = scanProject(options, graph, items);
+    report = scanProject(options, graph);
   } catch (error) {
     errorMsg(errorMessage(error));
     return 1;
   }
+  const { items, scanned, leaks, frozen, unreadable } = report;
   reportSkippedItems(graph, items);
-  const { scanned, leaks, frozen, unreadable } = report;
   // Git gives the paths of staged files from the root of the repository.
   const displayPath = (file: string) => (staged ? file : displayRelative(file, cwd) || '.');
   if (unreadable.length > 0) {
@@ -349,7 +353,7 @@ export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number 
     warnMsg('The scan had no value to look for.');
   } else if (scanned > 0) {
     passMsg(
-      `Found no plaintext copies of ${count(items.length, 'sensitive value')} (scanned ${count(scanned, 'file')})`,
+      `Found no plaintext copies of ${count(items.length, 'secret')} (scanned ${count(scanned, 'file')})`,
     );
   } else if (staged) {
     log('No staged text files to scan.');

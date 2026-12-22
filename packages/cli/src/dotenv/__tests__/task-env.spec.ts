@@ -142,6 +142,21 @@ describe('variablesHiddenFrom', () => {
     expect(task.variablesHiddenFrom({ config: { VARLOCK_ENV: {} } }, { CI })).toEqual(hidden);
     expect(task.variablesHiddenFrom({ config: { VARLOCK_OS: {}, API: {} } }, { CI })).toEqual({});
   });
+
+  it('finds a built-in variable that `varlock.filter` leaves out of the graph', () => {
+    runner.env = GITHUB_ACTIONS;
+    const { CI, ...hidden } = GITHUB_ACTIONS;
+    const schema = 'VITE_API=if(eq($VARLOCK_ENV, production), live, test)\n';
+    const graph = graphOf({ '.env.schema': schema }, { VITE_API: {} });
+    expect(task.variablesHiddenFrom(graph, { CI })).toEqual(hidden);
+  });
+
+  it('lists nothing that the load had', () => {
+    runner.env = { TOKEN: 'shell' };
+    const graph = { config: { TOKEN: {} } };
+    expect(task.variablesHiddenFrom(graph, { TOKEN: 'shell' })).toEqual({});
+    expect(task.variablesHiddenFrom(graph, { TOKEN: 'task' })).toEqual({ TOKEN: 'shell' });
+  });
 });
 
 describe('trackVariables', () => {
@@ -220,6 +235,27 @@ describe('trackVariables', () => {
     // Another branch gives another value, also when it has the name of the user.
     runner.env = { ...GITHUB_ACTIONS, GITHUB_REF_NAME: 'octocat' };
     expect(track('VARLOCK_ENV')).toContain('GITHUB_REF_NAME');
+  });
+
+  it('tracks a built-in variable that only the files name, but no key', () => {
+    runner.env = GITHUB_ACTIONS;
+    const schema = '# The key is in VARLOCK_ENV_KEY.\n\nVITE_API=http://$VARLOCK_ENV\n';
+    const filtered = graphOf({ '.env.schema': schema }, { VITE_API: { value: 'a' } });
+    task.trackVariables(filtered, { secrets: false, userEnv: {} });
+    expect(runner.tracked).toEqual(expect.arrayContaining(['VARLOCK_ENV', ...GITHUB_BRANCH]));
+    expect(runner.tracked).not.toContain('VARLOCK_ENV_KEY');
+  });
+
+  it('does not track the number of a Jenkins build', () => {
+    const config = { VARLOCK_ENV: { value: 'preview' } };
+    runner.env = { JENKINS_URL: 'https://ci.example.com/', BUILD_ID: '42' };
+    task.trackVariables({ config }, { secrets: false, userEnv: {} });
+    expect(runner.tracked).toEqual(expect.arrayContaining(['JENKINS_URL', 'CHANGE_ID']));
+    expect(runner.tracked).not.toContain('BUILD_ID');
+    // It can be the only sign of another platform.
+    runner.env = { BUILD_ID: '42' };
+    task.trackVariables({ config }, { secrets: false, userEnv: {} });
+    expect(runner.tracked).toContain('BUILD_ID');
   });
 
   it('tracks a CI marker that the shell does not have', () => {

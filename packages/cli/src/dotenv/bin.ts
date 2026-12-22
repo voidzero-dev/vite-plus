@@ -25,7 +25,7 @@ import {
 } from './env-graph.ts';
 import { runInit } from './init.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { loadedPaths } from './integration.ts';
+import { BUILD_PHASE, loadedPaths } from './integration.ts';
 import { reportScan } from './scan.ts';
 import { currentEnvVariable } from './schema-header.ts';
 import { installCommand, varlockCommand, warnForVersion } from './varlock-cli.ts';
@@ -101,6 +101,9 @@ function isRequestedGraph(context: CommandContext, graph: LoadedEnvGraph): boole
   return true;
 }
 
+/** The error when varlock exits with 0 and prints no graph that Vite+ can use. */
+const UNREADABLE_GRAPH = 'Could not read the resolved values from varlock.';
+
 /**
  * Run `varlock load` with `argv` and read the graph that it prints. varlock
  * reports the errors of the schema and the values on stderr, and exits with
@@ -113,7 +116,7 @@ async function loadGraph(
   const { exitCode, stdout } = await runCommandCapturingStdout(context.varlock(argv));
   const graph = parseEnvGraph(stdout.toString('utf8'));
   if (graph === undefined && exitCode === 0) {
-    errorMsg('Could not read the resolved values from varlock.');
+    errorMsg(UNREADABLE_GRAPH);
   }
   return graph !== undefined && isRequestedGraph(context, graph)
     ? { exitCode, graph }
@@ -207,6 +210,9 @@ async function runScan(context: CommandContext): Promise<number> {
   const graph = parseEnvGraph(stdout.toString('utf8'));
   if (graph === undefined || graph.errors?.root !== undefined) {
     process.stderr.write(stderr);
+    if (exitCode === 0) {
+      errorMsg(UNREADABLE_GRAPH);
+    }
     return exitCode || 1;
   }
   if (!isRequestedGraph(context, graph)) {
@@ -227,8 +233,8 @@ async function main(): Promise<number> {
     return await runInit(cwd);
   }
 
-  // Without a schema, varlock loads an empty config and every command
-  // succeeds, so a misplaced `check` or `scan` would pass without checking.
+  // Without a schema, the JSON output of varlock is an empty config with exit
+  // code 0, so a misplaced `check` or `scan` would pass without checking.
   // Encrypting one value and locking the session do not load the config, and
   // `varlock keychain import` checks for its schema itself.
   const loadsConfig =
@@ -260,6 +266,10 @@ async function main(): Promise<number> {
   // `node_modules/.bin` there, so add the directories of the project and of
   // its workspace, as `vp exec` does.
   const commandEnvs = args.command === 'exec' ? prependLocalBins({ ...envs }, cwd) : envs;
+  if (args.command === 'exec') {
+    // A script can start its server with this command after `build()`.
+    delete commandEnvs[BUILD_PHASE];
+  }
   const context: CommandContext = {
     args,
     cwd,

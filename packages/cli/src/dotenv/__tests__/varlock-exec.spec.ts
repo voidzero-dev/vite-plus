@@ -104,6 +104,14 @@ describe('execSyncVarlock', () => {
     expect(cli.runs[0].options.env).toMatchObject({ A: '1', TITLE: 'config' });
   });
 
+  it('prefers a variable of `test.env` to each other one', () => {
+    const variables = { TITLE: 'config', STAGE: 'config' };
+    request({ variables, testEnv: { STAGE: 'test', UNSET: undefined } });
+    load({ A: '1', STAGE: 'shell', UNSET: 'shell' });
+    const expected = { A: '1', TITLE: 'config', STAGE: 'test', UNSET: undefined };
+    expect(cli.runs[0].options.env).toMatchObject(expected);
+  });
+
   it('records the graph of a load that passes', () => {
     request();
     cli.results = ['{"config":{"A":{"value":"1"}}}'];
@@ -166,6 +174,38 @@ describe('execSyncVarlock', () => {
       expect.objectContaining({ A: '1', TOKEN: 'shell' }),
     ]);
     expect(cli.runs[1].options.env).not.toHaveProperty('OTHER');
+  });
+
+  it('loads until no env file names another hidden variable', () => {
+    request();
+    cli.hidden = { APP_ENV: 'production', PROD_TOKEN: 'shell' };
+    // Only `.env.production` has `PROD_TOKEN`.
+    const second = '{"config":{"APP_ENV":{},"PROD_TOKEN":{}},"overrideKeys":["APP_ENV"]}';
+    const third = '{"config":{"APP_ENV":{}},"overrideKeys":["APP_ENV","PROD_TOKEN"]}';
+    const invalid = new VarlockExecError('invalid', second, '', 1);
+    cli.results = ['{"config":{"APP_ENV":{}}}', invalid, third];
+    expect(load().stdout).toBe(third);
+    expect(cli.runs.at(-1)?.options.env).toMatchObject(cli.hidden);
+  });
+
+  it('loads once more at most for a variable that varlock does not take', () => {
+    request();
+    cli.hidden = { TOKEN: 'shell' };
+    const graph = '{"config":{"TOKEN":{}}}';
+    cli.results = [graph, graph, graph];
+    expect(load().stdout).toBe(graph);
+    expect(cli.runs).toHaveLength(2);
+  });
+
+  it('gives varlock the directory of its keys, which a cached task hides', () => {
+    request();
+    cli.hidden = { XDG_CONFIG_HOME: '/hidden' };
+    load();
+    load({ XDG_CONFIG_HOME: '/own' });
+    expect(cli.runs.map(({ options }) => options.env?.XDG_CONFIG_HOME)).toEqual([
+      '/hidden',
+      '/own',
+    ]);
   });
 
   it('keeps the reason of a failure', () => {
