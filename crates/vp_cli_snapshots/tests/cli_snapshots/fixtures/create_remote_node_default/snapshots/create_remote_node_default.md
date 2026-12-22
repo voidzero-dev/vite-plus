@@ -21,10 +21,7 @@ create-vp-test-node-version: Node.js 24 or newer is required. Found Node.js <ver
   • Run vp env use lts to try the latest LTS without changing that default
 ```
 
-## `vp env use 24.22.1`
-
-
-## `vp create vp-test-node-version --no-interactive --no-agent --no-editor --no-git --no-hooks`
+## `VP_NODE_VERSION=24.22.1 vp create vp-test-node-version --no-interactive --no-agent --no-editor --no-git --no-hooks`
 
 does not name the default when the session selects Node.js
 
