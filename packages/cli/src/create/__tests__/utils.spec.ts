@@ -264,6 +264,30 @@ describe('ensureDefaultGitignoreEntries', () => {
     ).toBe('.env.defaults\n.env.example\n.env.schema\n.envrc\n.gitignore\n');
   });
 
+  it.each([
+    '.env*\n!.env.*\n.env.local\n.env.*.local\n',
+    '.env\n!.env.*\n*.local\n',
+    '.env*\n!.env.*\n!.env.local\n.env.local\n/.env.production.local\n',
+  ])('keeps the local env files out of Git with the rules %j', (rules) => {
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
+    const names = ['.env.example', '.env.local', '.env.production.local', '.env.schema'];
+    for (const name of names) {
+      fs.writeFileSync(path.join(projectDir, name), '');
+    }
+    const existing = `node_modules\n${rules}`;
+    const visible = (change: (file: string) => void) => {
+      const file = path.join(projectDir, '.gitignore');
+      fs.writeFileSync(file, existing);
+      change(file);
+      const args = ['ls-files', '--others', '--exclude-standard', '--', '.env.*'];
+      return execFileSync('git', args, { cwd: projectDir, encoding: 'utf8' });
+    };
+    const expected = '.env.example\n.env.schema\n';
+    expect(visible(() => ensureDefaultGitignoreEntries(projectDir))).toBe(expected);
+    const template = '.env\n.env.*\n!.env.example\n!.env.schema\n';
+    expect(visible((file) => appendMissingGitignorePatterns(file, template))).toBe(expected);
+  });
+
   it.each(['', '.env.*\n'])(
     'keeps the exception for `.env` of a template with the rules %j',
     (rules) => {

@@ -351,12 +351,19 @@ function isEnvFileRule(line: string): boolean {
 }
 
 /**
- * The exceptions for env files in a `.gitignore`, such as `!.env.example`. The
- * last matching pattern decides, so a new `.env` or `.env.*` needs them after it.
+ * The rules for env files in a `.gitignore`, from the first exception on, such
+ * as `!.env.example`. The last matching pattern decides, so a new `.env` or
+ * `.env.*` needs the exceptions after it. The rules behind an exception come
+ * with it: after `!.env.*`, only its own rule keeps `.env.local` out of Git.
  */
-function envFileExceptions(content: string): Set<string> {
+function envFileExceptions(content: string): Array<string> {
   const lines = content.split(/\r?\n/).map((entry) => entry.trim());
-  return new Set(lines.filter((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line)));
+  const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
+  const rules = first === -1 ? [] : lines.slice(first);
+  const ofEnvFiles = rules.filter((line) =>
+    /^!?(?:.*\/)?(?:\.env(?:[.*]|$)|\*\.local$)/.test(line),
+  );
+  return ofEnvFiles.filter((line, index) => ofEnvFiles.lastIndexOf(line) === index);
 }
 
 function appendGitignoreLines(
