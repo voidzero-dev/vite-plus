@@ -16,7 +16,7 @@ runs the generator on Node.js 24.22.1 in place of the global default, and sugges
 ◇ Generating project…
 ● Using Node.js <version> because create-vp-test-node-range requires 24.22.1
   Your Vite+ global default stays 22.23.4
-● Running: vp dlx -- create-vp-test-node-range my-app
+● Running: vp dlx -- create-vp-test-node-range@1.0.0 my-app
 create-vp-test-node-range: Created my-app with Node.js 24.
 ◆ ✔ Created vite.config.ts in my-app/vite.config.ts
 ● Formatting code...
@@ -27,17 +27,24 @@ create-vp-test-node-range: Created my-app with Node.js 24.
 → Next: cd my-app && vp env pin 24.22.1 --target node-version && vp run
 ```
 
-## `vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-engines --engines`
+## `vpt write-file node_modules/preload-output/index.js 'console.log('\''preload output'\'');'`
 
-suggests no version for a project that declares one
+
+## `NODE_OPTIONS=--require=preload-output vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-engines --engines`
+
+suggests no version for a project that declares one, also when a preload writes to stdout
 
 ```
+preload output
 ● pnpm@10.18.0 installing...
 ● pnpm@10.18.0 installed
 ◇ Generating project…
 ● Using Node.js <version> because create-vp-test-node-range requires 24.22.1
   Your Vite+ global default stays 22.23.4
-● Running: vp dlx -- create-vp-test-node-range my-app-with-engines --engines
+● Running: vp dlx -- create-vp-test-node-range@1.0.0 my-app-with-engines --engines
+preload output
+preload output
+preload output
 create-vp-test-node-range: Created my-app-with-engines with Node.js 24.
 ◆ ✔ Created vite.config.ts in my-app-with-engines/vite.config.ts
 ● Formatting code...

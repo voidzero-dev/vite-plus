@@ -90,7 +90,7 @@ import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import { showCreateSummary } from './summary.ts';
-import { readProjectNodeVersion } from './template-node.ts';
+import { readProjectNodeVersion, updateBundledNpm } from './template-node.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -1095,6 +1095,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const fullPath = path.join(workspaceInfo.rootDir, projectDir);
     // A staged monorepo is set up in the staging area, then copied into fullPath.
     const workPath = staging?.projectPath ?? fullPath;
+    await updateBundledNpm(workspaceInfo, fullPath, staging?.projectPath);
     const scaffoldedWorkspace = await detectWorkspace(workPath);
     workspaceInfo.isMonorepo = true;
     workspaceInfo.workspacePatterns = scaffoldedWorkspace.workspacePatterns;
@@ -1186,10 +1187,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   } else {
     updateCreateProgress('Generating project');
-    result = await executeRemoteTemplate(workspaceInfo, templateInfo, {
-      silent: compactOutput,
-      interactive: options.interactive,
-    });
+    result = await executeRemoteTemplate(workspaceInfo, templateInfo, { silent: compactOutput });
   }
 
   if (result.exitCode !== 0) {
@@ -1207,6 +1205,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const workPath = staging?.projectPath ?? fullPath;
   if (!isDirectScaffoldTemplate) {
     await resolveProjectSetup(fullPath);
+  }
+  if (!isMonorepo) {
+    await updateBundledNpm(workspaceInfo, fullPath, staging?.projectPath);
   }
 
   if (!staging) {

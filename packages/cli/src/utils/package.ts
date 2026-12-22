@@ -164,12 +164,21 @@ export async function checkNpmPackageExists(packageName: string): Promise<boolea
   }
 }
 
+/** What the registry reports for a version of a package. */
+export interface PublishedRelease {
+  version?: string;
+  /** `engines.node`. */
+  nodeRange?: string;
+}
+
 /**
- * Read `engines.node` of a published package version from its resolved registry.
- * Returns `undefined` when the package declares no range, or when the registry gives no answer.
- * Registries serve the metadata of one version or tag, not of a range such as `create-app@^1`.
+ * Read the version and `engines.node` that the registry reports for a tag or an exact version.
+ * Without a version, it reads `latest`.
+ *
+ * Returns no values when the registry gives no answer. Registries serve the
+ * metadata of one version or tag, not of a range such as `create-app@^1`.
  */
-export async function fetchPublishedNodeRange(specifier: string): Promise<string | undefined> {
+export async function fetchPublishedRelease(specifier: string): Promise<PublishedRelease> {
   const { name, version } = splitPackageSpecifier(specifier);
   const registry = getNpmRegistry(getScopeFromPackageName(name));
   try {
@@ -178,10 +187,15 @@ export async function fetchPublishedNodeRange(specifier: string): Promise<string
       { headers: { accept: 'application/json' }, timeoutMs: 3000 },
     );
     const manifest: unknown = response.ok ? await response.json() : undefined;
-    const engines = isJsonObject(manifest) ? manifest.engines : undefined;
-    const range = isObjectValue(engines) ? engines.node : undefined;
-    return typeof range === 'string' ? range : undefined;
+    if (!isJsonObject(manifest)) {
+      return {};
+    }
+    const range = isObjectValue(manifest.engines) ? manifest.engines.node : undefined;
+    return {
+      version: typeof manifest.version === 'string' ? manifest.version : undefined,
+      nodeRange: typeof range === 'string' ? range : undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }

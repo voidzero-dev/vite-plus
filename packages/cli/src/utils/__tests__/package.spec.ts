@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkNpmPackageExists,
   detectPackageMetadata,
-  fetchPublishedNodeRange,
+  fetchPublishedRelease,
   hasPackageManagerDeclaration,
 } from '../package.ts';
 
@@ -157,7 +157,7 @@ describe('hasPackageManagerDeclaration', () => {
   });
 });
 
-describe('fetchPublishedNodeRange', () => {
+describe('fetchPublishedRelease', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -166,12 +166,12 @@ describe('fetchPublishedNodeRange', () => {
     ['create-app', 'create-app/latest'],
     ['create-app@next', 'create-app/next'],
     ['@scope/create@1.2.0', '@scope/create/1.2.0'],
-  ])('reads engines.node of %s', async (specifier, url) => {
+  ])('reads the version and engines.node of %s', async (specifier, url) => {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ engines: { node: '>=24' } }));
+      .mockResolvedValue(Response.json({ version: '1.2.0', engines: { node: '>=24' } }));
 
-    expect(await fetchPublishedNodeRange(specifier)).toBe('>=24');
+    expect(await fetchPublishedRelease(specifier)).toEqual({ version: '1.2.0', nodeRange: '>=24' });
     expect(fetch.mock.calls.map(([input]) => input)).toEqual([`https://registry.npmjs.org/${url}`]);
   });
 
@@ -186,9 +186,9 @@ describe('fetchPublishedNodeRange', () => {
         throw new TypeError('fetch failed');
       },
     ],
-  ])('returns undefined when %s', async (_, answer) => {
+  ])('returns no range when %s', async (_, answer) => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(answer);
 
-    expect(await fetchPublishedNodeRange('create-app@^1')).toBeUndefined();
+    expect((await fetchPublishedRelease('create-app@^1')).nodeRange).toBeUndefined();
   });
 });

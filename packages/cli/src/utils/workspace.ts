@@ -15,6 +15,7 @@ import { isPackageManager } from '../types/package.ts';
 import { versionAtLeast } from './catalog.ts';
 import { editJsonFile, readJsonFile } from './json.ts';
 import { getScopeFromPackageName } from './package.ts';
+import { getParentDirectories } from './path.ts';
 import { editYamlFile, readYamlFile } from './yaml.ts';
 
 // npm/yarn use an array; Bun catalogs and Yarn classic nohoist use an object with `packages`.
@@ -198,14 +199,7 @@ function yarnMayDelegate(rootDir: string): boolean {
       rcNames.push(value);
     }
   }
-  const dirs: Array<string> = [];
-  for (let dir = path.resolve(rootDir); ; dir = path.dirname(dir)) {
-    dirs.push(dir);
-    if (path.dirname(dir) === dir) {
-      break;
-    }
-  }
-  dirs.push(os.homedir());
+  const dirs = [...getParentDirectories(path.resolve(rootDir)), os.homedir()];
   return dirs.some((dir) =>
     rcNames.some((name) => {
       try {

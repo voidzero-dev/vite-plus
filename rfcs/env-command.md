@@ -424,9 +424,13 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 
 `vp create` runs an npm template on the resolved version, with one exception. When that version comes from source 6 or 7 and is outside the `engines.node` range of the template, `vp create` selects a release that both the template and `vite-plus` support. It prefers an installed release, then the newest LTS, then the highest version.
 
-Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release or cannot download it.
+The range of the version that the registry reports for the tag decides whether a selection is necessary. A package manager can run another version of the template: it can reuse a cached version, or hold back a new one with a minimum release age. If the range excludes the resolved Node.js version, `vp create` therefore asks the package manager for its version with `vp add --save-exact --lockfile-only`. This command runs in a temporary directory with the project settings that `vp dlx` applies, and runs no install script. `vp create` then selects Node.js for the range of that version, and passes the exact version to `vp dlx`. If the package manager reports no exact version, `vp create` uses the range from the registry.
 
-The selection does not change the user default and writes no version to the new project. If the project declares no version, the summary suggests a `vp env pin` command.
+When the template runs with the npm of the selected Node.js release (Yarn Classic, or npm after `vp env off npm`), `vp create` asks that npm too. An older npm ignores newer settings such as `min-release-age`, so the two can select different versions.
+
+Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release, cannot download it, or cannot start it.
+
+The selection does not change the user default and writes no Node.js version to the new project. If the project declares no version, the summary suggests a `vp env pin` command. After `vp env off npm`, a new project gets the npm version of the Node.js release that installs it.
 
 ### Cache Behavior
 

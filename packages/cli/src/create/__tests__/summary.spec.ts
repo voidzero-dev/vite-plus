@@ -97,7 +97,7 @@ describe('showCreateSummary', () => {
     ['vp run', allStepsPassed],
     ['vp install && vp fmt', { installSummary: failed }],
   ])('suggests a Node.js pin before %s in a project without a version', (command, summary) => {
-    const node = { version: '90.1.0', undeclared: true } as const;
+    const node = { version: '90.1.0', undeclared: true };
     showCreateSummary({ ...baseOptions, ...summary, node });
 
     const text = output();

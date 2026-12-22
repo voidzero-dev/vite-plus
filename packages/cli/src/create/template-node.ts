@@ -4,11 +4,14 @@ import { log } from '@voidzero-dev/vite-plus-prompts';
 import { compareReversed, isValid, satisfies, tryParseRange } from 'verkit';
 
 import cliPackage from '../../package.json' with { type: 'json' };
-import type { RunCommandResult } from '../utils/command.ts';
+import type { WorkspaceInfo } from '../types/index.ts';
+import { PackageManager } from '../types/index.ts';
+import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommandSilently } from '../utils/command.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
 import { splitPackageSpecifier } from '../utils/package.ts';
+import { isSamePath } from '../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../utils/spinner.ts';
 import { accent } from '../utils/terminal.ts';
 import { prependToPathToEnvs } from './command.ts';
@@ -17,13 +20,15 @@ import { prependToPathToEnvs } from './command.ts';
 export interface TemplateNode {
   version: string;
   binDir: string;
+  /** The `engines.node` of the template that selected the release. */
+  range: string;
 }
 
 /** The Node.js version of a new project whose template did not run on the fallback version. */
 export interface ProjectNode {
   version: string;
-  /** Set when the project declares no version, so that Vite+ uses the fallback version in it. */
-  undeclared?: true;
+  /** Whether the project declares no version, so that Vite+ uses the fallback version in it. */
+  undeclared?: boolean;
 }
 
 interface NodeRelease {
@@ -32,45 +37,77 @@ interface NodeRelease {
   installed: boolean;
 }
 
-/**
- * Whether the global CLI selected the current Node.js as a fallback: the global
- * default, or the latest LTS. A version from the session or a project is the
- * choice of the user, so a template must run on it.
- */
-export function isFallbackNode(): boolean {
-  const { VP_CLI_BIN, VP_RESOLVE_SOURCE } = process.env;
-  return VP_CLI_BIN !== undefined && isFallbackSource(VP_RESOLVE_SOURCE);
-}
+type FallbackSource = 'default' | 'lts';
 
-function isFallbackSource(source: JsonValue | undefined): boolean {
+function isFallbackSource(source: JsonValue | undefined): source is FallbackSource {
   return source === 'default' || source === 'lts';
 }
 
-/** Run the global CLI to read its output. */
-function runVp(args: Array<string>, cwd: string, timeoutMs?: number): Promise<RunCommandResult> {
-  return runCommandSilently({
-    ...getVpCommand(args),
-    cwd,
-    // `VP_LOG` writes logs to stdout too.
-    envs: { ...process.env, VP_LOG: undefined },
-    timeoutMs,
-  });
+/**
+ * Why the global CLI selected the current Node.js as a fallback: it is the global
+ * default, or the latest LTS. A version from the session or a project has no
+ * fallback source. It is the choice of the user, so a template must run on it.
+ */
+export function getFallbackSource(): FallbackSource | undefined {
+  const { VP_CLI_BIN, VP_RESOLVE_SOURCE } = process.env;
+  return VP_CLI_BIN !== undefined && isFallbackSource(VP_RESOLVE_SOURCE)
+    ? VP_RESOLVE_SOURCE
+    : undefined;
 }
 
-/** The JSON output of a `vp env` command, or `undefined` when the command fails. */
-async function readVpEnv(args: Array<string>, cwd: string): Promise<JsonObject | undefined> {
+/** The output of a command, or `undefined` when it fails. */
+async function readOutput(
+  options: Omit<RunCommandOptions, 'envs'> & { envs?: NodeJS.ProcessEnv },
+): Promise<string | undefined> {
   try {
-    // A slow request for the Node.js index must not block a template that can run without it.
-    const { exitCode, stdout } = await runVp(['env', ...args, '--json'], cwd, 10_000);
-    return exitCode === 0 ? parseJsonObject(stdout.toString()) : undefined;
+    const { exitCode, stdout } = await runCommandSilently({
+      ...options,
+      // `VP_LOG` writes logs to stdout too, and `NODE_OPTIONS` can load a module that does.
+      envs: { ...process.env, ...options.envs, VP_LOG: undefined, NODE_OPTIONS: undefined },
+    });
+    return exitCode === 0 ? stdout.toString().trim() : undefined;
   } catch {
     return undefined;
   }
 }
 
+/** `PATH` without the Node.js that runs this process. */
+function getPathWithoutCurrentNode(): string | undefined {
+  const binDir = path.dirname(process.execPath);
+  const directories = process.env.PATH?.split(path.delimiter);
+  return directories?.filter((dir) => !isSamePath(dir, binDir)).join(path.delimiter);
+}
+
+/** The `node` value in the JSON output of a `vp env` command, or `undefined` when it fails. */
+async function readVpEnvNode(
+  args: Array<string>,
+  cwd: string,
+  envs?: NodeJS.ProcessEnv,
+): Promise<JsonValue | undefined> {
+  const output = await readOutput({
+    ...getVpCommand(['env', ...args, '--json']),
+    cwd,
+    // After `vp env off node`, `vp env` reports the first `node` on PATH as the one of the system.
+    envs: { PATH: getPathWithoutCurrentNode(), ...envs },
+    // A slow request for the Node.js index must not block a template that can run without it.
+    timeoutMs: 10_000,
+  });
+  try {
+    return output === undefined ? undefined : parseJsonObject(output).node;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The Node.js version that `vp env` selects in `cwd`. The object is empty after a failure. */
+async function readCurrentNode(cwd: string, envs?: NodeJS.ProcessEnv): Promise<JsonObject> {
+  const node = await readVpEnvNode(['current', 'node'], cwd, envs);
+  return isObjectValue(node) ? node : {};
+}
+
 async function listNodeReleases(cwd: string): Promise<Array<NodeRelease>> {
-  const index = await readVpEnv(['list-remote', 'node', '--all'], cwd);
-  const node = (index ?? (await readVpEnv(['list', 'node'], cwd)))?.node;
+  const index = await readVpEnvNode(['list-remote', 'node', '--all'], cwd);
+  const node = index ?? (await readVpEnvNode(['list', 'node'], cwd));
   return (Array.isArray(node) ? node : []).filter(isObjectValue).flatMap((release) =>
     typeof release.version === 'string'
       ? {
@@ -96,9 +133,29 @@ function findNodeRelease(releases: Array<NodeRelease>, range: string): NodeRelea
     )[0];
 }
 
+/** Whether a template with this `engines.node` runs on the current Node.js. */
+export function matchesCurrentNode(range: string): boolean {
+  return (
+    !tryParseRange(range) ||
+    // npm accepts a pre-release such as a nightly build for `>=24` too.
+    satisfies(process.versions.node, range, { includePrerelease: true })
+  );
+}
+
+/** The path of an installed release that starts on this system. */
+async function findNodeBinary(version: string, cwd: string): Promise<string | undefined> {
+  // `vp env exec --node` can run a `node` next to the system package manager of a project instead.
+  const { bin_path: command } = await readCurrentNode(cwd, { VP_NODE_VERSION: version });
+  if (typeof command !== 'string') {
+    return undefined;
+  }
+  const output = await readOutput({ command, args: ['-p', 'process.versions.node'], cwd });
+  return output === version ? command : undefined;
+}
+
 /**
  * Select a Node.js release for a template whose `engines.node` excludes the
- * current one. Call this only when `isFallbackNode()` is true.
+ * current one. Call this only when `getFallbackSource()` returns a source.
  *
  * Returns `undefined` when the current Node.js matches, or when no other
  * release is available.
@@ -112,9 +169,7 @@ export async function selectTemplateNode(options: {
   silent?: boolean;
 }): Promise<TemplateNode | undefined> {
   const { template, range, cwd, interactive, silent = false } = options;
-  const current = process.versions.node;
-  // npm accepts a pre-release such as a nightly build for `>=24` too.
-  if (!tryParseRange(range) || satisfies(current, range, { includePrerelease: true })) {
+  if (matchesCurrentNode(range)) {
     return undefined;
   }
   const release = findNodeRelease(await listNodeReleases(cwd), range);
@@ -123,33 +178,42 @@ export async function selectTemplateNode(options: {
   }
 
   const { version, installed } = release;
-  const { name } = splitPackageSpecifier(template);
-  const spinner = silent || installed ? getSilentSpinner() : getSpinner(interactive);
-  spinner.start(`Node.js ${version} installing for ${name}...`);
-  // This command downloads a missing release, and shows that the release starts on this system.
-  const { exitCode, stdout, stderr } = await runVp(
-    ['env', 'exec', '--node', version, 'node', '-p', 'process.execPath'],
-    cwd,
-  );
-  if (exitCode !== 0) {
-    spinner.stop(`Node.js ${version} is not available`);
-    if (!silent) {
-      log.warn(stderr.toString().trim());
+  if (!installed) {
+    const { name } = splitPackageSpecifier(template);
+    const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
+    spinner.start(`Node.js ${version} installing for ${name}...`);
+    const command = getVpCommand(['env', 'install', version]);
+    const { exitCode, stderr } = await runCommandSilently({ ...command, cwd, envs: process.env });
+    if (exitCode !== 0) {
+      spinner.stop(`Node.js ${version} is not available`);
+      if (!silent) {
+        log.warn(stderr.toString().trim());
+      }
+      return undefined;
     }
-    return undefined;
+    spinner.stop(`Node.js ${version} installed`);
   }
-  spinner.stop(`Node.js ${version} installed`);
 
-  if (!silent) {
-    const globalDefault =
-      process.env.VP_RESOLVE_SOURCE === 'default'
-        ? `\nYour Vite+ global default stays ${accent(current)}`
-        : '';
-    log.info(
-      `Using Node.js ${accent(version)} because ${name} requires ${accent(range)}${globalDefault}`,
-    );
+  const binary = await findNodeBinary(version, cwd);
+  if (binary) {
+    return { version, binDir: path.dirname(binary), range };
   }
-  return { version, binDir: path.dirname(stdout.toString().trim()) };
+  if (!silent) {
+    log.warn(`Node.js ${version} does not start on this system`);
+  }
+  return undefined;
+}
+
+/** Tell the user why a template runs on `node`. */
+export function logTemplateNode({ version, range }: TemplateNode, template: string) {
+  const { name } = splitPackageSpecifier(template);
+  const globalDefault =
+    getFallbackSource() === 'default'
+      ? `\nYour Vite+ global default stays ${accent(process.versions.node)}`
+      : '';
+  log.info(
+    `Using Node.js ${accent(version)} because ${name} requires ${accent(range)}${globalDefault}`,
+  );
 }
 
 /** Make child processes with `envs` use `node`, like `vp env exec --node`. */
@@ -159,21 +223,33 @@ export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
 }
 
 /**
- * Keep `node` for the commands that set up the new project, unless the project
- * declares a version, which `vp` commands in it apply. Without a declaration,
- * they would use the fallback version, which the template excludes.
+ * Keep `node` for the commands that set up the new project when they would use
+ * the fallback version, which the template excludes. `vp` commands apply a version
+ * that the project declares, also when `vp env current` cannot resolve it.
  */
 export async function keepTemplateNode(
   projectPath: string,
   node: TemplateNode,
 ): Promise<ProjectNode> {
-  const current = (await readVpEnv(['current', 'node'], projectPath))?.node;
-  const source = isObjectValue(current) ? current.source : undefined;
-  const undeclared = isFallbackSource(source);
-  if (source === undefined || undeclared) {
+  const undeclared = await usesFallbackNode(projectPath);
+  if (undeclared) {
     applyTemplateNode(node, process.env);
   }
-  return undeclared ? { version: node.version, undeclared } : { version: node.version };
+  return { version: node.version, undeclared };
+}
+
+/** Whether nothing in `projectPath` and its parents selects a Node.js version. */
+async function usesFallbackNode(projectPath: string): Promise<boolean> {
+  return isFallbackSource((await readCurrentNode(projectPath)).source);
+}
+
+/** The output of a command that runs like the `vp` commands in a project, or `undefined` when it fails. */
+async function readProjectCommand(
+  projectPath: string,
+  args: Array<string>,
+  timeoutMs?: number,
+): Promise<string | undefined> {
+  return await readOutput({ ...getVpCommand(['exec', ...args]), cwd: projectPath, timeoutMs });
 }
 
 /**
@@ -181,12 +257,64 @@ export async function keepTemplateNode(
  * can name a newer one: for a range, these commands prefer an installed release.
  */
 export async function readProjectNodeVersion(projectPath: string): Promise<string | undefined> {
-  try {
-    const args = ['exec', 'node', '-p', 'process.versions.node'];
-    const { exitCode, stdout } = await runVp(args, projectPath, 10_000);
-    const version = stdout.toString().trim();
-    return exitCode === 0 && isValid(version) ? version : undefined;
-  } catch {
-    return undefined;
+  const args = ['node', '-p', 'process.versions.node'];
+  const version = await readProjectCommand(projectPath, args, 10_000);
+  return version && isValid(version) ? version : undefined;
+}
+
+/**
+ * Whether the package manager is the npm that comes with the current Node.js, as after
+ * `vp env off npm`. Another Node.js release then has another npm.
+ */
+export function usesBundledNpm(workspaceInfo: WorkspaceInfo): boolean {
+  const { packageManager, packageManagerOverride, downloadPackageManager } = workspaceInfo;
+  return (
+    packageManager === PackageManager.npm &&
+    packageManagerOverride === undefined &&
+    isSamePath(downloadPackageManager.binPrefix, path.dirname(process.execPath))
+  );
+}
+
+/**
+ * Update `workspaceInfo` to the bundled npm that installs a new project. `vp create`
+ * writes its version to the project, and npm rejects a different one.
+ *
+ * `stagedPath` has the files of a template that are not in `projectPath` yet.
+ */
+export async function updateBundledNpm(
+  workspaceInfo: WorkspaceInfo,
+  projectPath: string,
+  stagedPath?: string,
+) {
+  if (!usesBundledNpm(workspaceInfo)) {
+    return;
   }
+  // Without a version in the template, the parents of `projectPath` can select one.
+  const cwd = stagedPath && !(await usesFallbackNode(stagedPath)) ? stagedPath : projectPath;
+  const current = await readCurrentNode(cwd);
+  if (isFallbackSource(current.source) && current.version === process.versions.node) {
+    // The Node.js that runs this process installs the project too.
+    return;
+  }
+  // These commands download the Node.js release that the project declares, like the install.
+  const version = await readProjectCommand(cwd, ['npm', '--version']);
+  const node = await readProjectCommand(cwd, ['node', '-p', 'process.execPath']);
+  if (!version || !isValid(version) || !node) {
+    return;
+  }
+  const { downloadPackageManager } = workspaceInfo;
+  const binPrefix = path.dirname(node);
+  const binPaths = Object.fromEntries(
+    Object.entries(downloadPackageManager.binPaths).map(([name, file]) => [
+      name,
+      path.join(binPrefix, path.basename(file)),
+    ]),
+  );
+  workspaceInfo.packageManagerVersion = version;
+  workspaceInfo.downloadPackageManager = {
+    ...downloadPackageManager,
+    version,
+    binPrefix,
+    binPaths,
+  };
 }
