@@ -349,8 +349,8 @@ describe('executeRemoteTemplate', () => {
       running,
       [
         `The template ran on ${defaultNode}.`,
+        '• If it needs a newer version, run vp env default lts to change that default',
         '• Run vp env current to see which version Vite+ uses and why',
-        '• Run vp env use lts to try the latest LTS without changing that default',
       ].join('\n'),
     ]);
   });

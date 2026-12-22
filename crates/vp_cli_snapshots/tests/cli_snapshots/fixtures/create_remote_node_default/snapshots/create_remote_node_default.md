@@ -17,8 +17,8 @@ names the global default that selects Node.js, and suggests the latest LTS when 
 ● Running: vp dlx -- create-vp-test-node-version
 create-vp-test-node-version: Node.js 24 or newer is required. Found Node.js <version>.
 ● The template ran on Node.js <version> from your Vite+ global default.
+  • If it needs a newer version, run vp env default lts to change that default
   • Run vp env current to see which version Vite+ uses and why
-  • Run vp env use lts to try the latest LTS without changing that default
 ```
 
 ## `VP_NODE_VERSION=24.22.1 vp create vp-test-node-version --no-interactive --no-agent --no-editor --no-git --no-hooks`

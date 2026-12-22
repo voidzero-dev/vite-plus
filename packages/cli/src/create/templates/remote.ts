@@ -104,8 +104,8 @@ export async function executeRemoteTemplate(
     log.info(
       [
         `The template ran on ${defaultNode}.`,
+        `${gray('•')} If it needs a newer version, run ${accent('vp env default lts')} to change that default`,
         `${gray('•')} Run ${accent('vp env current')} to see which version Vite+ uses and why`,
-        `${gray('•')} Run ${accent('vp env use lts')} to try the latest LTS without changing that default`,
       ].join('\n'),
     );
   }
