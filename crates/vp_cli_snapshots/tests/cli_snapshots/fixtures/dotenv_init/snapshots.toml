@@ -173,6 +173,9 @@ steps = [
   { argv = ["vp", "dotenv", "init"], comment = "init adds varlock with -w, then writes the schema", timeout = 180000 },
   { argv = ["vpt", "print-file", "package.json"], comment = "the root package lists varlock" },
   { argv = ["vpt", "print-file", ".env.schema"] },
+  { argv = ["vpt", "rm", "vite.config.ts", ".env.schema"], snapshot = false },
+  { argv = ["vpt", "write-file", "index.html", "<script type=\"module\" src=\"/src/main.ts\"></script>\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "init"], comment = "the root is also an app, and without a Vite config its commands do not load the schema" },
 ]
 
 [[case]]

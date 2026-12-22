@@ -73,10 +73,13 @@ VITE_SAME="a b" # note
       '.env.production': 'HOST=${HOST}\nVITE_API_URL=https://${HOST}/v1\n',
       // For varlock, these are texts, so it has no error.
       '.env.staging': "VITE_API_URL='https://$A/v1'\nA='$B/a'\nB='${A:-b}'\n",
+      // Vite takes the backslash away, and then expands the text again.
+      '.env.escaped': 'A=\\$A\nVITE_API_URL=https://${A}/v1\n',
     });
     const loaded = graph({ VITE_API_URL: 'https:///v1' });
     expect(await changedItems(dir, loaded, 'production')).toEqual([]);
     expect(await changedItems(dir, loaded, 'staging')).toEqual([]);
+    expect(await changedItems(dir, loaded, 'escaped')).toEqual([]);
     expect(await changedItems(dir, loaded, 'development')).toEqual(['VITE_API_URL']);
   });
 
