@@ -89,6 +89,9 @@ pub const NPM_CONFIG_REGISTRY: &str = "npm_config_registry";
 /// NPM registry URL (uppercase fallback).
 pub const NPM_CONFIG_REGISTRY_UPPER: &str = "NPM_CONFIG_REGISTRY";
 
+/// Default registry for package managers that Vite+ resolves and installs.
+pub const VP_PM_REGISTRY: &str = "VP_PM_REGISTRY";
+
 /// Node.js distribution mirror URL for downloads.
 pub const VP_NODE_DIST_MIRROR: &str = "VP_NODE_DIST_MIRROR";
 

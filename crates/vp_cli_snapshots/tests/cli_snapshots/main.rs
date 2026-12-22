@@ -1054,10 +1054,10 @@ fn registry_env_alias(key: &str) -> Option<&'static str> {
 // Fake managed installs must use the same registry as the CLI. The local
 // registry runs on a different port each time, so fixtures cannot pin its key.
 fn set_registry_key(env: &mut BTreeMap<String, OsString>) {
-    let registry = ["npm_config_registry", "NPM_CONFIG_REGISTRY"]
-        .into_iter()
-        .filter_map(|key| env.get(key)?.to_str())
-        .find(|value| !value.is_empty())
+    let registry = env
+        .get("VP_PM_REGISTRY")
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
         .unwrap_or("https://registry.npmjs.org");
     let digest = Sha256::digest(registry.trim_end_matches('/').as_bytes());
     env.insert("VPT_REGISTRY_KEY".into(), format!("r-{}", hex::encode(&digest[..16])).into());
