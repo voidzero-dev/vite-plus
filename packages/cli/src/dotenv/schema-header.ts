@@ -1,7 +1,7 @@
 // Text helpers for the `.env.schema` header: the comment blocks with the root
 // decorators before the first item.
 
-import { closingBracket, references } from './schema-items.ts';
+import { closingBracket, referencesInCalls } from './schema-items.ts';
 
 // An env-spec divider, such as `# ---` or `# ======`.
 const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
@@ -206,7 +206,7 @@ export function currentEnvReferences(schema: string): Array<string> {
   // The older `@envFlag` also takes the name of the item as a text.
   const name =
     match[0] === '@envFlag' ? /^=["']?([A-Za-z_]\w*)(?![\w(])/.exec(value)?.[1] : undefined;
-  return name === undefined ? references(value) : [name];
+  return name === undefined ? referencesInCalls(value) : [name];
 }
 
 /**
