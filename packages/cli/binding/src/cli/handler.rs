@@ -65,23 +65,23 @@ impl CommandHandler for VitePlusCommandHandler {
         // A leading global `-C <dir>` keeps running in a child vp, which applies the
         // directory in the `vite-plus` that `<dir>` resolves (see `child_vp`). A built-in
         // subcommand only adds its cache config, so its tracked envs and inputs apply
-        // (#3503).
+        // (#3503). A command of the JavaScript CLI has no cache, as without `-C`.
         if command.args.first().is_some_and(|arg| arg.starts_with("-C")) {
             // `vpr` always means `vp run`, which has no built-in cache config to attach.
             if is_vpr {
                 return Ok(HandledCommand::Verbatim);
             }
-            let parsed = split_leading_chdir(&command.args).and_then(|(dir, rest)| {
-                let args = iter::once("vp").chain(rest.iter().map(Str::as_str));
-                match CLIArgs::try_parse_from(args).ok()? {
-                    CLIArgs::Synthesizable(subcmd) => Some((dir, subcmd)),
-                    _ => None,
-                }
-            });
-            let Some((dir, subcmd)) = parsed else {
+            let Some((dir, rest)) = split_leading_chdir(&command.args) else {
                 return Ok(HandledCommand::Verbatim);
             };
-            let mut cache_config = cache_config_for(&subcmd);
+            let args = iter::once("vp").chain(rest.iter().map(Str::as_str));
+            let mut cache_config = match CLIArgs::try_parse_from(args) {
+                Ok(CLIArgs::Synthesizable(subcmd)) => cache_config_for(&subcmd),
+                Err(err) if err.kind() == ErrorKind::InvalidSubcommand => {
+                    UserCacheConfig::disabled()
+                }
+                _ => return Ok(HandledCommand::Verbatim),
+            };
             let joined = command.cwd.join(dir);
             let target_dir = joined.clean().unwrap_or(joined);
             let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
@@ -582,6 +582,24 @@ mod tests {
             let plan = other.plan(&mut handler, &args).await;
             assert_runs_cli(&plan, other, &package_dir, &args);
         }
+    }
+
+    #[tokio::test]
+    async fn commands_of_the_javascript_cli_have_no_cache() {
+        let (_temp, root, resolver) = resolver_in_workspace();
+        let task = Task::new(&root, &[&package_bin(&root)]);
+        let mut handler = VitePlusCommandHandler::new(resolver);
+        let in_target = ["-C", "packages/app", "dotenv", "scan", "--staged"];
+        for args in [&in_target[2..], &in_target] {
+            let plan = task.plan(&mut handler, args).await;
+            assert_runs_path_vp(&plan, &task, args);
+            assert_eq!(plan.cache_config, UserCacheConfig::disabled(), "`vp {}`", args.join(" "));
+        }
+
+        let package_dir = install_vite_plus(&root.join("packages").join("app"));
+        let plan = task.plan(&mut handler, &in_target).await;
+        assert_runs_cli(&plan, &task, &package_dir, &in_target);
+        assert_eq!(plan.cache_config, UserCacheConfig::disabled());
     }
 
     #[tokio::test]
