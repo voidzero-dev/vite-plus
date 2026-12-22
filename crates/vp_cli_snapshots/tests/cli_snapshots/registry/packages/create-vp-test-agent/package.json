@@ -1,0 +1,9 @@
+{
+  "name": "create-vp-test-agent",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "create-vp-test-agent": "cli.cjs"
+  }
+}
