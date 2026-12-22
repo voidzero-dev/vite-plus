@@ -68,6 +68,7 @@ function createInstallation(name, settings = {}) {
     VP_SKIP_DEPS_INSTALL: '1',
     VP_SELF_SETUP_NO_MODIFY_PATH: '1',
     VP_NODE_DIST_MIRROR: 'http://127.0.0.1:9',
+    VP_PM_REGISTRY: process.env.VP_PM_REGISTRY,
     PATH: [bin, system, fallback].join(path.delimiter),
   });
   return { root, home, bin, fallback, system, binary, env };
