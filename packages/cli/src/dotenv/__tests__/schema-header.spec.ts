@@ -16,7 +16,6 @@ import {
   servesClientApp,
   setsCurrentEnv,
   setTypesFilePath,
-  typesFilePath,
 } from '../schema-header.ts';
 
 // The header that `varlock init` writes in a project with a package.json.
@@ -171,32 +170,6 @@ EXAMPLE_ITEM="real value"
   });
 });
 
-describe('typesFilePath', () => {
-  it('reads the path of @generateTsTypes', () => {
-    expect(typesFilePath(INIT_SCHEMA)).toBe('env.d.ts');
-    expect(
-      typesFilePath("# @generateTsTypes(path='src/env.d.ts', importMetaEnv=none)\n# ---\nA=\n"),
-    ).toBe('src/env.d.ts');
-    expect(
-      typesFilePath('# @generateTsTypes(importMetaEnv=none, path="types/env.d.ts")\n\nA=\n'),
-    ).toBe('types/env.d.ts');
-  });
-
-  it('reads the deprecated @generateTypes(lang=ts, ...)', () => {
-    const legacy = '# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n';
-    expect(typesFilePath(legacy)).toBe('env.d.ts');
-    expect(setTypesFilePath(legacy, 'env.varlock.d.ts')).toBe(
-      '# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n',
-    );
-    expect(typesFilePath('# @generateTypes(lang=py, path=env.py)\n# ---\nA=\n')).toBeUndefined();
-  });
-
-  it('is undefined without the decorator in the header', () => {
-    expect(typesFilePath('# @defaultSensitive=false\n# ---\nA=\n')).toBeUndefined();
-    expect(typesFilePath('A=\n# @generateTsTypes(path=env.d.ts)\nB=\n')).toBeUndefined();
-  });
-});
-
 describe('generatedOutputs', () => {
   it('lists each decorator of the header that writes a file, in order', () => {
     expect(
@@ -211,6 +184,14 @@ describe('generatedOutputs', () => {
       { decorator: '@generateTypes', types: true, path: 'legacy.d.ts' },
       { decorator: '@generatePythonEnv', types: false, path: 'env.py' },
       { decorator: '@generateTsTypes', types: true, path: 'env.d.ts' },
+    ]);
+  });
+
+  it('knows the generators of other languages and of plugins by their prefix', () => {
+    const schema = '# @generatePwshEnv(path=env.ps1) @generateZodSchema(path=env.ts)\n# ---\nA=\n';
+    expect(generatedOutputs(schema)).toEqual([
+      { decorator: '@generatePwshEnv', types: false, path: 'env.ps1' },
+      { decorator: '@generateZodSchema', types: false, path: 'env.ts' },
     ]);
   });
 
@@ -243,16 +224,16 @@ describe('setTypesFilePath', () => {
   it('replaces the path of @generateTsTypes in the header', () => {
     const adopted = adoptViteSchemaHeader(INIT_SCHEMA);
     const moved = setTypesFilePath(adopted, 'env.varlock.d.ts');
-    expect(typesFilePath(moved)).toBe('env.varlock.d.ts');
     expect(moved).toContain('# @generateTsTypes(path=env.varlock.d.ts, importMetaEnv=none)');
     expect(moved.slice(moved.indexOf('# @type=url'))).toBe(
       adopted.slice(adopted.indexOf('# @type=url')),
     );
     expect(
-      typesFilePath(
-        setTypesFilePath('# @generateTsTypes(lang=ts, path="env.d.ts")\n# ---\n', 'x.d.ts'),
-      ),
-    ).toBe('x.d.ts');
+      setTypesFilePath('# @generateTsTypes(lang=ts, path="env.d.ts")\n# ---\n', 'x.d.ts'),
+    ).toBe('# @generateTsTypes(lang=ts, path=x.d.ts)\n# ---\n');
+    expect(
+      setTypesFilePath('# @generateTypes(lang=ts, path=env.d.ts)\n# ---\nA=\n', 'env.varlock.d.ts'),
+    ).toBe('# @generateTypes(lang=ts, path=env.varlock.d.ts)\n# ---\nA=\n');
     expect(setTypesFilePath('A=1\n', 'x.d.ts')).toBe('A=1\n');
   });
 });
@@ -418,49 +399,59 @@ describe('servesClientApp', () => {
   });
 });
 
-function check(overrides: Partial<ModeCheck>, files: Array<string> = []): string | undefined {
-  return modeMismatchWarning({
+describe('a decorator in the header', () => {
+  const selector = '@currentEnv=$APP_ENV';
+
+  // What varlock does with each form: it ignores a decorator after text.
+  it.each<[string, string, boolean]>([
+    ['alone', `# ${selector}\n`, true],
+    ['without a space', `#${selector}\r\n`, true],
+    ['after another one', `# @defaultRequired=false ${selector}\n`, true],
+    ['after an argument with a hash', `# @docs("https://x.dev/#a") ${selector}\n`, true],
+    [
+      'after a decorator on several lines',
+      `# @generateTsTypes(\n#   path=a.d.ts\n# ) ${selector}\n`,
+      true,
+    ],
+    ['in text', `# Add ${selector} here\n`, false],
+    ['in text with parentheses', `# see (the docs) ${selector}\n`, false],
+    ['in a comment', `# @defaultRequired=false # ${selector}\n`, false],
+  ])('counts %s', (_, header, counts) => {
+    expect(setsCurrentEnv(`${header}# ---\nAPP_ENV=\n`)).toBe(counts);
+  });
+});
+
+describe('modeMismatchWarning', () => {
+  const check: ModeCheck = {
     mode: 'production',
     defaultMode: 'production',
     command: 'build',
-    hasCurrentEnv: true,
-    currentEnvVariable: 'APP_ENV',
-    currentEnvValue: 'development',
-    setInEnvironment: false,
-    envFileExists: (name) => files.includes(name),
-    ...overrides,
-  });
-}
+    variable: 'APP_ENV',
+    environment: 'development',
+    modeFiles: [],
+    files: [],
+  };
 
-describe('modeMismatchWarning', () => {
-  it('stays quiet when the environment matches the mode or no env file differs', () => {
-    expect(check({ mode: 'staging', currentEnvValue: 'staging' }, ['staging'])).toBeUndefined();
-    expect(check({})).toBeUndefined();
-    // A variable set for this run chooses the environment on purpose.
-    expect(check({ setInEnvironment: true }, ['production'])).toBeUndefined();
-  });
-
-  it('names the files that varlock loads instead and how to select the mode', () => {
-    expect(check({}, ['production'])).toBe(
-      'varlock loads .env.development for Vite mode "production", because APP_ENV is "development". To load .env.production, run `APP_ENV=production vp build`.',
+  it('names the files that varlock does not load, and how to select the mode', () => {
+    expect(modeMismatchWarning({ ...check, modeFiles: ['.env.production'] })).toBe(
+      'The Vite mode is "production", but varlock does not load .env.production, because `@currentEnv=$APP_ENV` selects "development". To select "production", run `APP_ENV=production vp build`.',
     );
-    expect(check({}, ['development'])).toContain('varlock loads .env.development');
-    expect(check({ mode: 'staging', currentEnvValue: undefined }, ['staging'])).toBe(
-      'varlock loads no .env.[env] files for Vite mode "staging", because APP_ENV is not set. To load .env.staging, run `APP_ENV=staging vp build --mode staging`.',
+    const modeFiles = ['.env.staging', '.env.staging.local'];
+    expect(modeMismatchWarning({ ...check, mode: 'staging', modeFiles })).toBe(
+      'The Vite mode is "staging", but varlock does not load .env.staging and .env.staging.local, because `@currentEnv=$APP_ENV` selects "development". To select "staging", run `APP_ENV=staging vp build --mode staging`.',
     );
   });
 
-  it('points to @currentEnv when the schema has none', () => {
-    const noCurrentEnv = {
-      hasCurrentEnv: false,
-      currentEnvVariable: undefined,
-      currentEnvValue: undefined,
-    };
-    expect(check(noCurrentEnv)).toBeUndefined();
-    expect(check(noCurrentEnv, ['production'])).toContain(
-      'varlock does not load .env.production for Vite mode "production", because .env.schema has no @currentEnv',
+  it('names the files that varlock loads when the mode has none', () => {
+    expect(modeMismatchWarning({ ...check, files: ['.env.development'] })).toContain(
+      'but varlock loads .env.development, because',
     );
-    // A computed @currentEnv has no variable to suggest.
-    expect(check({ ...noCurrentEnv, hasCurrentEnv: true }, ['production'])).toBeUndefined();
+  });
+
+  it('suggests no variable for a function, and has a text for no environment', () => {
+    const computed = { ...check, variable: undefined, environment: undefined };
+    expect(modeMismatchWarning({ ...computed, modeFiles: ['.env.production'] })).toBe(
+      'The Vite mode is "production", but varlock does not load .env.production, because `@currentEnv` has no value.',
+    );
   });
 });

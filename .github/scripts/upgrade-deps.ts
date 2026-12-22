@@ -491,6 +491,7 @@ const VARLOCK_FIXTURE_MANIFESTS = [
   'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/app/package.json',
   'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/workspace/apps/web/package.json',
   'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite/package.json',
+  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite_workspace/package.json',
 ];
 
 /** Replace each match of `pattern` in `file`, and return the first captured old value. */

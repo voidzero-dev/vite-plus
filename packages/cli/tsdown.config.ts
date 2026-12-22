@@ -64,6 +64,42 @@ const inlineLintStagedVersionPlugin = {
   },
 };
 
+/**
+ * Give the bundled varlock Vite integration the Vite+ version of its CLI runner.
+ *
+ * The integration runs `varlock load` when it is imported, before Vite+ knows the schema
+ * root and the Vite mode, and it has no option for either. `src/dotenv/varlock-exec.ts`
+ * defers that load and passes the mode. A build that bundles the integration without this
+ * import fails, because the integration would then load the schema by itself.
+ */
+function varlockExecPlugin() {
+  const integration = '/node_modules/@varlock/vite-integration/';
+  let replaced = false;
+  return {
+    name: 'varlock-exec',
+    resolveId: {
+      order: 'pre' as const,
+      handler(source: string, importer: string | undefined) {
+        if (
+          source !== 'varlock/exec-sync-varlock' ||
+          !importer?.replaceAll('\\', '/').includes(integration)
+        ) {
+          return undefined;
+        }
+        replaced = true;
+        return fileURLToPath(new URL('./src/dotenv/varlock-exec.ts', import.meta.url));
+      },
+    },
+    buildEnd(error?: Error) {
+      if (!error && !replaced) {
+        throw new Error(
+          'The varlock Vite integration no longer imports `varlock/exec-sync-varlock`. Update src/dotenv/varlock-exec.ts.',
+        );
+      }
+    },
+  };
+}
+
 export default defineConfig([
   // ESM — all entry points bundled to dist/
   {
@@ -122,6 +158,7 @@ export default defineConfig([
       fixVersionsPathPlugin,
       inlineLintStagedVersionPlugin,
       vendoredWatcherPlugin,
+      varlockExecPlugin(),
       bundleSbom('cli'),
     ],
   },
@@ -173,7 +210,7 @@ export default defineConfig([
   // CJS — dual-format entries
   {
     name: 'cli-cjs',
-    plugins: [bundleSbom('cli-cjs')],
+    plugins: [varlockExecPlugin(), bundleSbom('cli-cjs')],
     entry: {
       'define-config': './src/define-config.ts',
       index: './src/index.cts',

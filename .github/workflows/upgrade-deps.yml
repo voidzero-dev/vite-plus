@@ -192,12 +192,20 @@ jobs:
               `peerDependencies.varlock` in `packages/cli/package.json` and to the
               `vp add varlock@...` command in `docs/guide/dotenv.md`, and pins the
               catalog and the `dotenv_*` snapshot fixtures to the newest `varlock`
-              in that range. Keep these values equal. `packages/cli/src/dotenv/vite-plugin.ts`
-              declares the integration types that it uses, and
+              in that range. Keep these values equal. `packages/cli/src/dotenv/integration.ts`
+              declares the integration types that Vite+ uses, and
               `packages/cli/src/dotenv/__tests__/varlock-types.spec.ts` compares them
               with the published types during the type check. If that file reports a
               type error, change the local types and the code that reads them to
-              match the new integration. Do not remove an assertion. The published
+              match the new integration. Do not remove an assertion.
+              `packages/cli/src/dotenv/__tests__/integration-contract.spec.ts` runs the
+              published integration and lists its plugins, their hooks, and the config
+              that they add. If it fails, read the changed code of the integration.
+              Vite+ calls these hooks itself, so make `integration-hooks.ts`,
+              `schema-plugins.ts`, and `varlock-exec.ts` handle each new hook and
+              module before you change an expected value. The same file checks the
+              names of the Vitest plugins that `process-schema.ts` looks for, so it
+              can also fail for a Vitest upgrade. The published
               declarations must not import `varlock`
               (`packages/cli/src/__tests__/declarations.spec.ts`). When either
               version or the range changes, run `just snapshot-test dotenv` and

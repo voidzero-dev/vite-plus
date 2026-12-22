@@ -236,7 +236,7 @@ function adoptNewSchema(cwd: string, schema: string, clientApp: boolean): string
   return adopted;
 }
 
-/** A notice for env files of an environment that varlock does not select. */
+/** How the commands select the env files of an environment, for a schema without `@currentEnv`. */
 function environmentFilesNotice(cwd: string, schema: string): string | undefined {
   if (setsCurrentEnv(schema)) {
     return undefined;
@@ -247,7 +247,7 @@ function environmentFilesNotice(cwd: string, schema: string): string | undefined
   }
   const files = environments.map((name) => `.env.${name}`).join(', ');
   const them = environments.length === 1 ? 'it' : 'them';
-  return `varlock does not load ${files}, because ${DOTENV_SCHEMA_FILE} has no @currentEnv, and the Vite mode does not select a varlock environment. \`vp build\` stops when its mode has env files that varlock does not load. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the header and a \`@public\` \`APP_ENV\` item to the schema, and set the variable, as in \`APP_ENV=${environments[0]} vp build\`.`;
+  return `The Vite commands load ${files} in the Vite mode of the same name, as Vite does. The \`vp dotenv\` commands load ${them} with \`--env\`, for example \`vp dotenv check --env ${environments[0]}\`.`;
 }
 
 /**
@@ -277,9 +277,9 @@ function holdsBytes(file: string, bytes: Buffer): boolean {
 /**
  * Run `varlock init`, then set up the project for the schema: adapt a new
  * schema to Vite (`adoptNewSchema`), write the types, add the types file to
- * the tsconfig and to the formatter ignores, and point out env files that
- * varlock does not load. An existing schema stays unchanged: Vite+ sets up
- * the project for it, and points out what it would set differently. A
+ * the tsconfig and to the formatter ignores, and say which commands load the
+ * env files of an environment. An existing schema stays unchanged: Vite+ sets
+ * up the project for it, and points out what it would set differently. A
  * schema that still has the placeholder of `varlock init` is the draft of a
  * run that stopped, so it counts as new. When `varlock init` replaces a
  * schema that it cannot parse, Vite+ puts the original back and fails.
@@ -384,7 +384,7 @@ async function runInit(
   }
   const notice = environmentFilesNotice(cwd, schema);
   if (notice !== undefined) {
-    warnMsg(notice);
+    log(notice);
   }
   // A schema alone validates nothing in the Vite commands.
   const unloaded = unloadedSchemaWarning(cwd, clientApp);

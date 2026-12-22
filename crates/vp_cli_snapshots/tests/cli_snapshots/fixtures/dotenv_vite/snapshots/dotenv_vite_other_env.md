@@ -33,13 +33,12 @@ VITE_SITE=
 varlock loads .env.staging, so the VITE_SITE of .env.production is removed, with a warning
 
 ```
-Removed values from import.meta.env that come from an env file that varlock does not load, such as .env.production: VITE_SITE. varlock does not validate them, and ENV does not have them. Set the values in a file that varlock loads, or select the environment of the file through @currentEnv.
+Removed VITE_SITE from import.meta.env, because varlock does not load .env.production, which sets VITE_SITE. Set the value in a file that varlock loads, so that varlock validates it and `ENV` has it too.
 ✓ 3 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
 
-✅ No sensitive values found in config - nothing to scan for.
 ✓ built in <duration>
 ```
 
@@ -78,5 +77,10 @@ with APP_ENV=production, varlock loads the file and rejects the value
 
 [varlock] ⚠️ config is invalid — fix the error(s) above to continue
 
-[varlock] config is invalid — cannot proceed with build
+error during build:
+  Plugin: vite-plus:dotenv
+  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.] {
+    plugin: 'vite-plus:dotenv',
+    hook: 'config'
+  }
 ```

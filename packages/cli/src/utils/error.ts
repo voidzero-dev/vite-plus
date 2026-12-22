@@ -16,6 +16,16 @@ export function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
+/**
+ * An error of a Vite plugin hook without stack frames: they point into the
+ * plugin runner of Vite, not at the cause.
+ */
+export function hookError(message: string): Error {
+  const error = new Error(message);
+  error.stack = `${error.name}: ${error.message}`;
+  return error;
+}
+
 export function configLoadError(file: string, cause: unknown): Error {
   const message = cause instanceof Error ? cause.message : String(cause);
   const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause });

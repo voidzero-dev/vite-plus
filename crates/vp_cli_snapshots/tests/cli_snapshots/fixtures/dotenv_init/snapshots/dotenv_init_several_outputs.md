@@ -26,7 +26,7 @@ This init helper is meant to help you get a new project set up.
 If you need to make changes to your schema or values, you can update your files directly.
 See more docs at https://varlock.dev/guides/schema
 warn: env.d.ts is your own file, but .env.schema writes the ENV types to it, so any command that loads the schema, such as `vp dev`, `vp build`, or `vp dotenv check`, replaces it. Change the `path` of that `@generateTsTypes(...)` in .env.schema to env.varlock.d.ts, then run `vp dotenv init` again.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
 ```
 
 ## `vpt print-file env.d.ts`
@@ -66,7 +66,7 @@ This init helper is meant to help you get a new project set up.
 If you need to make changes to your schema or values, you can update your files directly.
 See more docs at https://varlock.dev/guides/schema
 warn: `vp dotenv init` cannot read the `path` of `@generateTsTypes(...)` in .env.schema, because it is not a plain value, so it cannot tell which file varlock writes. It did not run `varlock codegen`, which could replace a file of yours, and did not set up the types file. Any command that loads the schema, such as `vp dev` or `vp dotenv check`, writes the file. Use a plain `path`, then run `vp dotenv init` again.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
 ```
 
 ## `vpt print-file env.d.ts`
@@ -101,7 +101,7 @@ Added types/env.d.ts to the `include` of tsconfig.app.json, so TypeScript applie
 Added types/env.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
 Added env.varlock.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
 Added env.varlock.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
-warn: varlock does not load .env.production, because .env.schema has no @currentEnv, and the Vite mode does not select a varlock environment. `vp build` stops when its mode has env files that varlock does not load. To load it, add `# @currentEnv=$APP_ENV` to the header and a `@public` `APP_ENV` item to the schema, and set the variable, as in `APP_ENV=production vp build`.
+The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
 Run `vp dotenv check` to validate the values.
 ```
 

@@ -1,0 +1,212 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { InlineConfig } from 'vite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { LoadedEnvGraph, VarlockLoadState } from '../integration.ts';
+import {
+  checkLoadedEnv,
+  stopInvalidBuild,
+  vpCommand,
+  warnAboutSecondIntegration,
+} from '../validation.ts';
+import type { TestConfig } from './test-config.ts';
+import { resolveTestConfig } from './test-config.ts';
+
+let root: string;
+
+beforeEach(() => {
+  // The path is in most messages, so each test has its own warnings.
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-validation-')));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const resolveFor = async (
+  command: 'build' | 'serve',
+  mode: string,
+  config: InlineConfig = {},
+): Promise<TestConfig> => resolveTestConfig({ root, ...config }, { command, mode });
+
+const SERVER: InlineConfig = { build: { ssr: 'server.js' } };
+
+/** The graph of varlock for the files below `root`, with `environment` selected. */
+function graphFor(
+  environment: string | undefined,
+  options: Partial<LoadedEnvGraph> = {},
+): LoadedEnvGraph {
+  const files =
+    environment === undefined ? [] : [`.env.${environment}`, `.env.${environment}.local`];
+  const known = ['.env.schema', '.env', ...files];
+  const [found, absent] = [true, false].map((exists) =>
+    known.filter((file) => fs.existsSync(path.join(root, file)) === exists),
+  );
+  return {
+    basePath: root,
+    sources: found.map((file) => ({ path: file, enabled: true })),
+    absentSourcePaths: absent,
+    config: {},
+    ...options,
+  };
+}
+
+const loaded = (graph: LoadedEnvGraph | undefined): VarlockLoadState => ({
+  varlockLastError: undefined,
+  varlockLoadedEnv: graph,
+});
+
+/** The warnings of a build with `mode` for `graph`. */
+async function buildWarnings(
+  mode: string,
+  graph: LoadedEnvGraph | undefined,
+  config: InlineConfig = {},
+): Promise<Array<string>> {
+  const { resolved, warnings } = await resolveFor('build', mode, config);
+  checkLoadedEnv(loaded(graph), resolved, 'build');
+  return warnings;
+}
+
+describe('an invalid env', () => {
+  const invalid = loaded({ config: {}, errors: { configItems: { TOKEN: 'is required' } } });
+
+  it('stops a build and a test run', async () => {
+    expect(() => stopInvalidBuild(invalid)).toThrow('so nothing was built');
+    expect(() => stopInvalidBuild(loaded({ config: {} }))).not.toThrow();
+    const { resolved } = await resolveFor('serve', 'test');
+    expect(() => checkLoadedEnv(invalid, resolved, 'test')).toThrow('so the tests did not run');
+  });
+
+  it('gives a warning in `vp preview`, and leaves `vp dev` to its error page', async () => {
+    const { resolved, warnings } = await resolveFor('serve', 'production');
+    checkLoadedEnv(invalid, resolved, 'dev');
+    expect(warnings).toEqual([]);
+    checkLoadedEnv(invalid, resolved, 'preview');
+    expect(warnings).toEqual([
+      'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+    ]);
+  });
+});
+
+describe('`dotenv.schema: true`', () => {
+  it('fails when varlock loaded no file', async () => {
+    const config: InlineConfig = { dotenv: { schema: true } };
+    const disabled = graphFor(undefined, { sources: [{ path: '.env.schema', enabled: false }] });
+    for (const graph of [undefined, graphFor(undefined), disabled]) {
+      await expect(buildWarnings('production', graph, config)).rejects.toThrow(
+        `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${root}, so no value has validation.`,
+      );
+    }
+    // An env file without a schema gives varlock values to check.
+    fs.writeFileSync(path.join(root, '.env'), 'A=1\n');
+    expect(await buildWarnings('production', graphFor(undefined), config)).toEqual([]);
+  });
+});
+
+describe('the environment of a schema with `@currentEnv`', () => {
+  beforeEach(() => {
+    fs.writeFileSync(
+      path.join(root, '.env.schema'),
+      '# @currentEnv=$APP_ENV\n# ---\nAPP_ENV=development\n',
+    );
+  });
+
+  it('gives a warning when the default mode has files that varlock does not load', async () => {
+    expect(await buildWarnings('production', graphFor('development'))).toEqual([]);
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    expect(await buildWarnings('production', graphFor('production'))).toEqual([]);
+    const chosen = graphFor('development', { overrideKeys: ['APP_ENV'] });
+    expect(await buildWarnings('production', chosen)).toEqual([]);
+    expect(await buildWarnings('production', graphFor('development'))).toEqual([
+      'The Vite mode is "production", but varlock does not load .env.production, because `@currentEnv=$APP_ENV` selects "development". To select "production", run `APP_ENV=production vp build`.',
+    ]);
+  });
+
+  it('gives a warning when the selected environment has files, and the mode has none', async () => {
+    fs.writeFileSync(path.join(root, '.env.development'), 'A=2\n');
+    expect(await buildWarnings('staging', graphFor('development'))).toEqual([
+      expect.stringContaining('but varlock loads .env.development, because'),
+    ]);
+  });
+
+  it('stops a build with a `--mode` whose files do not count', async () => {
+    fs.writeFileSync(path.join(root, '.env.staging.local'), 'A=2\n');
+    const graph = graphFor('development');
+    await expect(buildWarnings('staging', graph)).rejects.toThrow(
+      'does not load .env.staging.local, because `@currentEnv=$APP_ENV` selects "development". To select "staging", run `APP_ENV=staging vp build --mode staging`.',
+    );
+    const { resolved, warnings } = await resolveFor('serve', 'staging');
+    checkLoadedEnv(loaded(graph), resolved, 'dev');
+    expect(warnings).toEqual([expect.stringContaining('run `APP_ENV=staging vp dev --mode')]);
+  });
+
+  it('names no variable when a function selects the environment', async () => {
+    const schema = '# @currentEnv=fallback($A, x)\n# ---\nA=\n';
+    fs.writeFileSync(path.join(root, '.env.schema'), schema);
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    expect(await buildWarnings('production', graphFor(undefined))).toEqual([
+      'The Vite mode is "production", but varlock does not load .env.production, because `@currentEnv` has no value.',
+    ]);
+  });
+});
+
+describe('a server build', () => {
+  it('says how the server gets the env files of the mode', async () => {
+    fs.writeFileSync(path.join(root, '.env.schema'), 'A=1\n');
+    expect(await buildWarnings('production', graphFor('production'), SERVER)).toEqual([]);
+    fs.writeFileSync(path.join(root, '.env.production'), 'A=2\n');
+    const graph = graphFor('production');
+    expect(await buildWarnings('production', graph)).toEqual([]);
+    const embedded: InlineConfig = { ...SERVER, dotenv: { ssrInjectMode: 'resolved-env' } };
+    expect(await buildWarnings('production', graph, embedded)).toEqual([]);
+    expect(await buildWarnings('production', graph, SERVER)).toEqual([
+      'This build loads .env.production for the Vite mode "production". A server that starts with `vp dotenv exec` loads it only with `--env production`, or when .env.schema selects the environment with `@currentEnv`.',
+    ]);
+  });
+
+  it('gives a warning when a cached task stores the secrets of the bundle', async () => {
+    const config: InlineConfig = { ...SERVER, dotenv: { ssrInjectMode: 'resolved-env' } };
+    const secret = { config: { TOKEN: { value: 'secret', isSensitive: true } } };
+    const graph = graphFor(undefined, secret);
+    expect(await buildWarnings('production', graph, config)).toEqual([]);
+    vi.stubEnv('VP_RUN_NODE_CLIENT_PATH', '/client');
+    expect(await buildWarnings('production', graphFor(undefined), config)).toEqual([]);
+    const encrypted = graphFor(undefined, { ...secret, settings: { encryptInjectedEnv: true } });
+    expect(await buildWarnings('production', encrypted, config)).toEqual([]);
+    expect(await buildWarnings('production', graph, config)).toEqual([
+      expect.stringContaining('the cache of `vp run` stores that output'),
+    ]);
+  });
+});
+
+describe('warnAboutSecondIntegration', () => {
+  it('knows the integration by its plugins', async () => {
+    const names = ['inject-varlock-config'];
+    const { resolved, warnings } = await resolveFor('build', 'production');
+    warnAboutSecondIntegration(resolved, names);
+    expect(warnings).toEqual([]);
+    const second = await resolveFor('build', 'production', { plugins: [{ name: names[0] }] });
+    warnAboutSecondIntegration(second.resolved, names);
+    expect(second.warnings).toEqual([expect.stringContaining('so it runs twice')]);
+  });
+});
+
+describe('vpCommand', () => {
+  it('names the command that resolves the config', async () => {
+    const mode = 'production';
+    const { resolved: app } = await resolveFor('serve', mode);
+    const { resolved: tests } = await resolveFor('serve', mode, {
+      plugins: [{ name: 'vitest:config' }],
+    });
+    expect([
+      vpCommand(app, { command: 'build', mode }),
+      vpCommand(app, { command: 'serve', mode, isPreview: true }),
+      vpCommand(app, { command: 'serve', mode }),
+      vpCommand(tests, { command: 'serve', mode }),
+    ]).toEqual(['build', 'preview', 'dev', 'test']);
+  });
+});

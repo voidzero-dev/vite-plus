@@ -1,0 +1,203 @@
+// The checks of the loaded env in `vp dev`, `vp build`, `vp preview`, and `vp test`.
+
+import path from 'node:path';
+
+import type { ConfigEnv, ResolvedConfig } from 'vite';
+
+import { hookError } from '../utils/error.ts';
+import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
+import {
+  absentPaths,
+  environmentFiles,
+  loadedEnvironment,
+  loadedPaths,
+  loadFailed,
+} from './integration.ts';
+import { isVitestConfig } from './process-schema.ts';
+import { currentEnvVariable, modeMismatchWarning } from './schema-header.ts';
+import { DOTENV_SCHEMA_FILE, environmentSelector } from './varlock.ts';
+import { warnOnce } from './warn-once.ts';
+
+export type VpCommand = 'dev' | 'build' | 'preview' | 'test';
+
+/** The `vp` command that resolves `config`. Vite calls all but a build `serve`. */
+export function vpCommand(config: ResolvedConfig, env: ConfigEnv): VpCommand {
+  if (env.command === 'build') {
+    return 'build';
+  }
+  if (env.isPreview) {
+    return 'preview';
+  }
+  return isVitestConfig(config) ? 'test' : 'dev';
+}
+
+/** The mode that each command uses without `--mode`. */
+const DEFAULT_MODES: Record<VpCommand, string> = {
+  dev: 'development',
+  build: 'production',
+  preview: 'production',
+  test: 'test',
+};
+
+/**
+ * Stop a build with an invalid env, before the integration ends the process,
+ * which it does also for a script that calls `build()`.
+ */
+export function stopInvalidBuild(state: VarlockLoadState): void {
+  if (loadFailed(state)) {
+    throw hookError(
+      'The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
+    );
+  }
+}
+
+/**
+ * Check the loaded env for `config`. An invalid env stops `vp test`, where a
+ * test that never reads the invalid value would pass. `vp dev` shows the error
+ * page of the integration. `vp preview` serves the output of a build, so it
+ * starts with a warning.
+ */
+export function checkLoadedEnv(
+  state: VarlockLoadState,
+  config: ResolvedConfig,
+  command: VpCommand,
+): void {
+  if (loadFailed(state)) {
+    if (command === 'test') {
+      throw hookError(
+        'The env config failed validation, so the tests did not run. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.',
+      );
+    }
+    if (command === 'preview') {
+      config.logger.warn(
+        'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+        { timestamp: true },
+      );
+    }
+    return;
+  }
+  const graph = state.varlockLoadedEnv;
+  if (config.dotenv?.schema === true) {
+    requireLoadedFiles(graph, config);
+  }
+  if (graph !== undefined) {
+    checkEnvironment(graph, config, command);
+    warnAboutCachedSecrets(graph, config, command);
+  }
+}
+
+/**
+ * Fail when `dotenv.schema` is `true` and varlock loaded no file. A directory
+ * with `varlock.loadPath` in its package.json counts as a schema, but varlock
+ * exits with code 0 when that path has no `.env.schema` and no env file, so
+ * nothing has validation. `vp dotenv check` fails for the same load.
+ */
+function requireLoadedFiles(graph: LoadedEnvGraph | undefined, config: ResolvedConfig): void {
+  if (graph === undefined || loadedPaths(graph).length === 0) {
+    throw hookError(
+      `\`dotenv.schema\` is true, but varlock loaded no ${DOTENV_SCHEMA_FILE} or env file from ${graph?.basePath ?? config.root}, so no value has validation. Point \`varlock.loadPath\` in package.json at the directory of the schema.`,
+    );
+  }
+}
+
+/** Warn when the config adds an integration of varlock too, whose plugins have `names`. */
+export function warnAboutSecondIntegration(
+  config: ResolvedConfig,
+  names: ReadonlyArray<string>,
+): void {
+  if (config.plugins.some((plugin) => names.includes(plugin.name))) {
+    warnOnce(
+      config,
+      'The config adds an integration of varlock, and Vite+ adds one too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it). For another integration, such as varlockCloudflareVitePlugin(), set `dotenv: { schema: false }` to keep only yours.',
+    );
+  }
+}
+
+function buildsServer(config: ResolvedConfig, command: VpCommand): boolean {
+  return (
+    command === 'build' &&
+    Object.values(config.environments).some(({ consumer }) => consumer === 'server')
+  );
+}
+
+/**
+ * Report env files that one part of the app has and another has not.
+ *
+ * With `@currentEnv`, the schema selects the environment, and the Vite mode
+ * can name another one. That gives a warning, unless the user set the variable
+ * for this run or neither environment has files. A build with a `--mode` of
+ * its own stops, because its env files do not count.
+ *
+ * Without `@currentEnv`, varlock loads the files of the mode. A server that
+ * starts with `vp dotenv exec` knows no mode, so it runs without them.
+ */
+function checkEnvironment(graph: LoadedEnvGraph, config: ResolvedConfig, command: VpCommand): void {
+  const { mode } = config;
+  const loaded = loadedPaths(graph);
+  const selector = environmentSelector(loaded);
+  if (selector === undefined) {
+    const names = new Set([`.env.${mode}`, `.env.${mode}.local`]);
+    const files = loaded.map((file) => path.basename(file)).filter((name) => names.has(name));
+    if (
+      files.length > 0 &&
+      buildsServer(config, command) &&
+      config.dotenv?.ssrInjectMode !== 'resolved-env'
+    ) {
+      warnOnce(
+        config,
+        `This build loads ${files.join(' and ')} for the Vite mode "${mode}". A server that starts with \`vp dotenv exec\` loads ${files.length === 1 ? 'it' : 'them'} only with \`--env ${mode}\`, or when ${DOTENV_SCHEMA_FILE} selects the environment with \`@currentEnv\`.`,
+      );
+    }
+    return;
+  }
+  const environment = loadedEnvironment(graph);
+  const variable = currentEnvVariable(selector.schema);
+  const isChosen = variable !== undefined && graph.overrideKeys?.includes(variable) === true;
+  if (environment === mode || isChosen) {
+    return;
+  }
+  const directories = new Set([...loaded, ...absentPaths(graph)].map((file) => path.dirname(file)));
+  const filesOf = (name: string) => [
+    ...new Set([...directories].flatMap((directory) => environmentFiles(directory, name))),
+  ];
+  const modeFiles = filesOf(mode);
+  const files = environment === undefined ? [] : filesOf(environment);
+  if (modeFiles.length === 0 && files.length === 0) {
+    return;
+  }
+  const defaultMode = DEFAULT_MODES[command];
+  const message = modeMismatchWarning({
+    mode,
+    defaultMode,
+    command,
+    variable,
+    environment,
+    modeFiles,
+    files,
+  });
+  if (command === 'build' && mode !== defaultMode && modeFiles.length > 0) {
+    throw hookError(message);
+  }
+  warnOnce(config, message);
+}
+
+/** Warn when the cache of `vp run` stores the secrets of a server bundle. */
+function warnAboutCachedSecrets(
+  graph: LoadedEnvGraph,
+  config: ResolvedConfig,
+  command: VpCommand,
+): void {
+  if (
+    // The runner sets this variable in a task that it caches.
+    process.env.VP_RUN_NODE_CLIENT_PATH !== undefined &&
+    buildsServer(config, command) &&
+    config.dotenv?.ssrInjectMode === 'resolved-env' &&
+    graph.settings?.encryptInjectedEnv !== true &&
+    Object.values(graph.config).some((item) => item.isSensitive && item.value !== undefined)
+  ) {
+    warnOnce(
+      config,
+      "`dotenv.ssrInjectMode: 'resolved-env'` writes the secrets into the server output, and the cache of `vp run` stores that output, also in a remote cache. Set `cache: false` for this task, or encrypt the embedded env with `@encryptInjectedEnv`.",
+    );
+  }
+}

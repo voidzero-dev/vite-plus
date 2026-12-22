@@ -1,0 +1,127 @@
+# dotenv_vite_task
+
+A cached `vp run` task gets the variables of the schema from the shell, and a new value runs it again.
+
+## `vp install --ignore-scripts`
+
+
+## `vpt write-file .env.schema '# @defaultSensitive=inferFromPrefix('\''VITE_'\'')
+# @currentEnv=$APP_ENV
+# ---
+
+# @public @type=enum(development, staging)
+APP_ENV=development
+
+# @type=url
+VITE_API_URL=https://api.example.com
+
+# @required
+STRIPE_SECRET_KEY=
+'`
+
+
+## `vpt write-file .env.staging 'VITE_API_URL=https://staging.example.com
+'`
+
+
+## `vpt write-file src/main.ts 'import { ENV } from '\''varlock/env'\'';
+
+document.body.textContent = ENV.VITE_API_URL;
+'`
+
+
+## `vpt write-file vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
+
+export default defineConfig({
+  build: {
+    modulePreload: { polyfill: false },
+    rolldownOptions: { output: { entryFileNames: '\''assets/[name].js'\'' } },
+  },
+  run: { tasks: { build: { command: '\''vp build'\'' } } },
+});
+'`
+
+
+## `vp run build`
+
+the task finds no STRIPE_SECRET_KEY, which the schema requires
+
+**Exit code:** 1
+
+```
+$ vp build
+
+🚨🚨🚨  Configuration is currently invalid  🚨🚨🚨
+
+❓ STRIPE_SECRET_KEY*  🔐sensitive
+   └ undefined
+   - Value is required but is currently empty
+
+[varlock] ⚠️ config is invalid — fix the error(s) above to continue
+
+error during build:
+  Plugin: vite-plus:dotenv
+  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.] {
+    plugin: 'vite-plus:dotenv',
+    hook: 'config'
+  }
+```
+
+## `STRIPE_SECRET_KEY=sk_test_1234567890abcdef vp run build`
+
+the task gets the value of the shell
+
+```
+$ vp build
+transforming...
+✓ 8 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `STRIPE_SECRET_KEY=sk_test_1234567890abcdef vp run build`
+
+the same values: a cache hit
+
+```
+$ vp build ◉ cache hit, replaying
+transforming...
+✓ 8 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `STRIPE_SECRET_KEY=sk_test_1234567890abcdef APP_ENV=staging vp run build`
+
+another APP_ENV runs the task again
+
+```
+$ vp build ○ cache miss: env 'APP_ENV' added, executing
+transforming...
+✓ 8 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vpt grep-file dist/assets/index.js https://staging.example.com`
+
+the build has the value of .env.staging
+
+```
+dist/assets/index.js: found "https://staging.example.com"
+```

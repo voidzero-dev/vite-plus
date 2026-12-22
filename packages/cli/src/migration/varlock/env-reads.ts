@@ -3,8 +3,8 @@ import path from 'node:path';
 
 import type { Node } from '@oxc-project/types';
 
-import { walk } from '../../dotenv/config-edit.ts';
 import { varlockLoadPaths } from '../../dotenv/varlock.ts';
+import { walk } from '../../utils/ast.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { isString, parseSource, propertyName } from '../ast-utils.ts';
 

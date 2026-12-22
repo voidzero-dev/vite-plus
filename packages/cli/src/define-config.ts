@@ -33,12 +33,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
 import type { DotenvOptions } from './dotenv/vite-plugin.ts';
-import {
-  detectSchemaRoot,
-  dotenvPlugins,
-  dotenvProjectPlugins,
-  isDotenvEntry,
-} from './dotenv/vite-plugin.ts';
+import { dotenvEntry, isDotenvEntry } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
 import { deferPlugins, rawConfigScope } from './raw-config-scope.ts';
 import type { RunConfig } from './run-config.ts';
@@ -1133,6 +1128,7 @@ function injectPluginIntoInlineConfig<
       vitePlusCoverageVersionGuardPlugin(),
       vitePlusVitestCachePathsPlugin(),
       ...(config.plugins ?? []).filter(keepUserPlugin).map(withoutVitePlusTestPlugins),
+      dotenvEntry,
     ],
   };
 }
@@ -1156,15 +1152,11 @@ function injectPluginIntoInlineConfig<
  * sub-configs or bare directory projects — there a provider/runner skew falls
  * back to Vitest's own (softer) warning instead of the guard's hard error.
  */
-function injectPluginIntoProject(
-  project: TestProjectConfiguration,
-  schemaRoot?: string,
-): TestProjectConfiguration {
+function injectPluginIntoProject(project: TestProjectConfiguration): TestProjectConfiguration {
   if (typeof project === 'string') {
     return project;
   }
-  const inject = (config: UserWorkspaceConfig & { extends?: string | boolean }) =>
-    injectIndependentProject(config, schemaRoot);
+  const inject = injectIndependentProject;
   if (typeof project === 'function') {
     const wrapped: UserProjectConfigFn = (env: ConfigEnv) => {
       const result = project(env);
@@ -1186,14 +1178,13 @@ function injectPluginIntoProject(
 
 function injectIndependentProject(
   config: UserWorkspaceConfig & { extends?: string | boolean },
-  schemaRoot?: string,
 ): UserWorkspaceConfig {
   return config.extends === false || typeof config.extends === 'string'
-    ? injectProjectPlugins(config, schemaRoot)
+    ? injectPlugin(config)
     : config;
 }
 
-function injectPlugin<T extends UserConfig>(config: T, schemaRoot?: string): T {
+function injectPlugin<T extends UserConfig>(config: T): T {
   const injected = injectPluginIntoInlineConfig(config);
   const projects = injected.test?.projects;
   if (!projects || projects.length === 0) {
@@ -1203,36 +1194,9 @@ function injectPlugin<T extends UserConfig>(config: T, schemaRoot?: string): T {
     ...injected,
     test: {
       ...injected.test,
-      projects: projects.map((project) => injectPluginIntoProject(project, schemaRoot)),
+      projects: projects.map(injectPluginIntoProject),
     },
   };
-}
-
-/**
- * An independent Vitest project has its own Vite server without the root
- * plugins, so it reuses the root's loaded schema through follower plugins.
- * `schemaRoot` is the schema of the root config that declares the project.
- */
-function injectProjectPlugins<T extends UserConfig>(config: T, schemaRoot?: string): T {
-  const injected = injectPlugin(config, schemaRoot);
-  const dotenv = dotenvProjectPlugins(injected, schemaRoot);
-  return dotenv.length === 0
-    ? injected
-    : { ...injected, plugins: [...(injected.plugins ?? []), ...dotenv] };
-}
-
-/**
- * A root config also loads `.env.schema`. Projects and nested test projects
- * share the root's env, so they do not load it again. `injectPlugin` drops the
- * dotenv entries of composed configs first, so only this config's options
- * decide, and a dropped entry never starts its import.
- */
-function injectRootPlugins<T extends UserConfig>(config: T): T {
-  const injected = injectPlugin(config, detectSchemaRoot(config));
-  const dotenv = dotenvPlugins(injected);
-  return dotenv.length === 0
-    ? injected
-    : { ...injected, plugins: [...(injected.plugins ?? []), ...dotenv] };
 }
 
 function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExport {
@@ -1240,15 +1204,15 @@ function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExp
     return (env: ConfigEnv) => {
       const result = config(env);
       if (types.isPromise(result)) {
-        return result.then(injectRootPlugins);
+        return result.then(injectPlugin);
       }
-      return injectRootPlugins(result);
+      return injectPlugin(result);
     };
   }
   if (types.isPromise(config)) {
-    return config.then(injectRootPlugins);
+    return config.then(injectPlugin);
   }
-  return injectRootPlugins(config);
+  return injectPlugin(config);
 }
 
 // Editor hover takes the symbol of a key from the contextual type of its object literal.
@@ -1287,15 +1251,13 @@ function injectPluginIntoProjectExport(config: UserProjectConfigExport): UserPro
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
       const result = config(env);
-      return types.isPromise(result)
-        ? result.then((project) => injectProjectPlugins(project))
-        : injectProjectPlugins(result);
+      return types.isPromise(result) ? result.then(injectPlugin) : injectPlugin(result);
     };
   }
   if (types.isPromise(config)) {
-    return config.then((project) => injectProjectPlugins(project));
+    return config.then(injectPlugin);
   }
-  return injectProjectPlugins(config);
+  return injectPlugin(config);
 }
 
 /**

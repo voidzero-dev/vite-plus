@@ -1,0 +1,112 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { Plugin, UserConfig } from 'vite';
+import { build, createServer } from 'vite';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
+import { resolveTestConfig } from './test-config.ts';
+
+const INIT_MODULE = '\0varlock-ssr-init';
+
+const isExternal = (id: string) => id === 'vue';
+
+describe('callConfigHooks', () => {
+  it('merges the config of the hooks, and takes out the external ids', async () => {
+    const seen: Array<UserConfig> = [];
+    const plugins: Array<Plugin> = [
+      { name: 'none' },
+      { name: 'first', config: (config) => void seen.push(config) },
+      {
+        name: 'second',
+        config: {
+          order: 'pre',
+          handler: async () => ({
+            define: { A: '1' },
+            build: { sourcemap: true, rollupOptions: { external: ['cloudflare:workers'] } },
+          }),
+        },
+      },
+    ];
+    let result: Awaited<ReturnType<typeof callConfigHooks>> | undefined;
+    const main: Plugin = {
+      name: 'main',
+      async config(config, env) {
+        result = await callConfigHooks(this, plugins, config, env);
+      },
+    };
+    const user = { envDir: 'env', plugins: [main] };
+    await resolveTestConfig(user, { command: 'build', mode: 'production' });
+    expect(result?.externals).toEqual(['cloudflare:workers']);
+    expect(result?.config).toMatchObject({ define: { A: '1' }, build: { sourcemap: true } });
+    expect(result?.config.build?.rollupOptions).not.toHaveProperty('external');
+    // The integration warns about an `envDir`, which Vite+ supports.
+    expect(seen).toMatchObject([{ envDir: undefined }]);
+  });
+});
+
+describe('integrationHooks', () => {
+  const plugins: Array<Plugin> = [
+    { name: 'lifecycle', config() {} },
+    {
+      name: 'main',
+      enforce: 'post',
+      config() {},
+      transform: () => undefined,
+      resolveId: (id) => (id === INIT_MODULE ? id : undefined),
+      load: (id) => (id === INIT_MODULE ? 'export const env = "the resolved env";' : undefined),
+    },
+  ];
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-hooks-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('has every hook but `config`', () => {
+    const hooks = Object.keys(integrationHooks(plugins, []));
+    expect(hooks.toSorted()).toEqual(['load', 'resolveId', 'transform']);
+  });
+
+  it('leaves the external ids out of a bundle, next to an `external` function', async () => {
+    fs.writeFileSync(path.join(root, 'entry.mjs'), "import 'cloudflare:workers';\nimport 'vue';\n");
+    const hooks = integrationHooks(plugins, ['cloudflare:workers']);
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [{ name: 'varlock', ...hooks }],
+      build: { ssr: 'entry.mjs', rolldownOptions: { external: isExternal } },
+    });
+    const output = fs.readFileSync(path.join(root, 'dist/entry.mjs'), 'utf8');
+    expect(output.match(/import\s*"[^"]+"/g)).toEqual([
+      'import "cloudflare:workers"',
+      'import "vue"',
+    ]);
+  });
+
+  it('does not serve the server init module to the browser', async () => {
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, ws: false },
+      plugins: [{ name: 'varlock', ...integrationHooks(plugins, []) }],
+    });
+    try {
+      const { client, ssr } = server.environments;
+      expect((await ssr.transformRequest(INIT_MODULE))?.code).toContain('the resolved env');
+      await expect(client.transformRequest(INIT_MODULE)).rejects.toThrow(
+        'The browser cannot load the server init module of varlock',
+      );
+    } finally {
+      await server.close();
+    }
+  });
+});

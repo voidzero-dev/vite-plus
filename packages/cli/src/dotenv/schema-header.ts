@@ -4,12 +4,27 @@
 // An env-spec divider, such as `# ---` or `# ======`.
 const DIVIDER_LINE = /^#[ \t]*[-=*#]{3,}/;
 const BLANK_LINE = /^[ \t]*\r?$/;
-const TS_TYPES_DECORATOR = /@generateTsTypes\(([^()]*)\)/;
+
+/**
+ * `pattern` on a decorator line: a comment whose text starts with `@`, or that
+ * closes a call of an earlier line, such as `# ) @currentEnv=$APP_ENV`. varlock
+ * reads every other comment as text, such as `# Add @currentEnv=$APP_ENV here`
+ * or a decorator that is commented out (`# # @currentEnv=$APP_ENV`), and also
+ * what follows ` #` on a decorator line.
+ */
+function onDecoratorLine(pattern: RegExp): RegExp {
+  const before = String.raw`^#[ \t]*(?:(?:@|[^()\n]*\))(?:[^#\n]|(?<=\S)#)*[ \t])?`;
+  return new RegExp(`(?<=${before})${pattern.source}`, `m${pattern.flags}`);
+}
+
+const TS_TYPES_DECORATOR = onDecoratorLine(/@generateTsTypes\(([^()]*)\)/);
 // The deprecated form of `@generateTsTypes(...)`, which varlock still supports.
-const LEGACY_TS_TYPES_DECORATOR = /@generateTypes\(([^()]*\blang\s*=\s*(?:'ts'|"ts"|ts\b)[^()]*)\)/;
-const PUBLIC_BY_DEFAULT = /@defaultSensitive=false\b/;
-const CURRENT_ENV_DECORATOR = /@currentEnv=\$([A-Za-z_]\w*)\b/;
-const ANY_CURRENT_ENV_DECORATOR = /@(?:currentEnv|envFlag)\b/;
+const LEGACY_TS_TYPES_DECORATOR = onDecoratorLine(
+  /@generateTypes\(([^()]*\blang\s*=\s*(?:'ts'|"ts"|ts\b)[^()]*)\)/,
+);
+const PUBLIC_BY_DEFAULT = onDecoratorLine(/@defaultSensitive=false\b/);
+const CURRENT_ENV_DECORATOR = onDecoratorLine(/@currentEnv=\$([A-Za-z_]\w*)\b/);
+const ANY_CURRENT_ENV_DECORATOR = onDecoratorLine(/@(?:currentEnv|envFlag)\b/);
 
 interface HeaderRange {
   /** The end of the last comment line in the last header block. */
@@ -129,24 +144,9 @@ function tsTypesDecorator(header: string): RegExp | undefined {
   );
 }
 
-/**
- * The file that `@generateTsTypes(path=...)`, or the deprecated
- * `@generateTypes(lang=ts, path=...)`, in the header writes, if any.
- */
-export function typesFilePath(schema: string): string | undefined {
-  const header = schemaHeader(schema);
-  if (header === undefined) {
-    return undefined;
-  }
-  const args = tsTypesDecorator(header)?.exec(header)?.[1];
-  const match = args === undefined ? undefined : TYPES_PATH_ARGUMENT.exec(args);
-  return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
-}
-
-// The decorators of varlock that write a file on every load. Each one puts
-// the same banner in its output.
-const GENERATOR_DECORATOR =
-  /@(generateTsTypes|generateTypes|generate(?:Python|Rust|Go|Php|Java|Csharp)Env)\(/g;
+// The decorators that write a file on every load. varlock reserves this prefix
+// for generators, those of its plugins included, and adds new languages.
+const GENERATOR_DECORATOR = onDecoratorLine(/@(generate[A-Z]\w*)\(/g);
 const TS_LANGUAGE_ARGUMENT = /(?:^|[\s,])lang\s*=\s*(?:'ts'|"ts"|ts\b)/;
 
 /** A decorator in the header that makes varlock write a file. */
@@ -281,6 +281,7 @@ export function environmentsWithEnvFiles(fileNames: ReadonlyArray<string>): Arra
 
 const ITEM_LINE = /^([A-Za-z_][\w.-]*)[ \t]*=/;
 const SENSITIVITY_DECORATOR = /@(?:sensitive|public)\b/;
+const SENSITIVITY_ABOVE_ITEM = onDecoratorLine(SENSITIVITY_DECORATOR);
 
 interface SchemaItem {
   key: string;
@@ -326,12 +327,17 @@ function schemaItems(schema: string): SchemaItems {
     const key = ITEM_LINE.exec(line)?.[1];
     if (key !== undefined) {
       const setsSensitivity =
-        SENSITIVITY_DECORATOR.test(decorators) || SENSITIVITY_DECORATOR.test(line);
+        SENSITIVITY_ABOVE_ITEM.test(decorators) || SENSITIVITY_DECORATOR.test(line);
       items.push({ key, line: index, setsSensitivity });
     }
     decorators = '';
   }
   return { start, lines, items };
+}
+
+/** The names of the items in `schema`. */
+export function itemNames(schema: string): Array<string> {
+  return schemaItems(schema).items.map((item) => item.key);
 }
 
 /**
@@ -421,62 +427,32 @@ export interface ModeCheck {
   defaultMode: string;
   /** The `vp` command, for the suggested command line. */
   command: string;
-  /** Whether the header has `@currentEnv`, also one that a function computes. */
-  hasCurrentEnv: boolean;
-  /** The variable that `@currentEnv=$NAME` names, if any. */
-  currentEnvVariable: string | undefined;
-  /** The value that varlock resolved for that variable. */
-  currentEnvValue: string | undefined;
-  /** Whether the user set the `@currentEnv` variable in the environment of this run. */
-  setInEnvironment: boolean;
-  /** Whether `.env.[name]` or `.env.[name].local` exists in the schema root. */
-  envFileExists: (name: string) => boolean;
+  /** The variable that `@currentEnv=$NAME` names, or `undefined` for a function. */
+  variable: string | undefined;
+  /** The environment whose files varlock looked for. */
+  environment: string | undefined;
+  /** The env files of the mode, which varlock did not load. */
+  modeFiles: ReadonlyArray<string>;
+  /** The env files of `environment`. */
+  files: ReadonlyArray<string>;
 }
 
 /**
- * The error that stops `vp build` when the mode has env files and the schema
- * has no `@currentEnv`, so varlock does not load them. Vite would still read
- * them for `import.meta.env`, and the build would mix the values of two
- * environments without validating one of them. `files` are the env files of
- * the mode that exist.
+ * The warning for a Vite mode whose env files varlock does not load, because
+ * the schema selects another environment with `@currentEnv`.
  */
-export function unloadedModeFilesError(
-  mode: string,
-  files: ReadonlyArray<string>,
-  defaultMode = 'production',
-): string {
-  const commandLine = `vp build${mode === defaultMode ? '' : ` --mode ${mode}`}`;
-  const names = files.join(' and ');
-  const them = files.length === 1 ? 'it' : 'them';
-  return `The build stopped: Vite mode "${mode}" has ${names}, but varlock does not load ${them}, because .env.schema has no @currentEnv. Vite would still read ${them} for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load ${them}, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and a \`@public\` \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`. To build without varlock, set \`dotenv.schema: false\` in vite.config.ts.`;
-}
-
-/**
- * The warning for a Vite mode whose env files varlock does not load.
- *
- * Vite loads `.env.[mode]`, and varlock loads `.env.[env]` for the value of
- * its `@currentEnv` variable, or none without `@currentEnv`. The Vite mode
- * does not select the varlock environment, so the two can differ. Vite+ warns
- * when they differ and an env file of either environment exists, unless the
- * user set the variable for this run.
- */
-export function modeMismatchWarning(check: ModeCheck): string | undefined {
-  const { mode, currentEnvVariable: variable, currentEnvValue: value } = check;
+export function modeMismatchWarning(check: ModeCheck): string {
+  const { mode, variable, environment, modeFiles, files } = check;
+  const effect =
+    modeFiles.length > 0
+      ? `does not load ${modeFiles.join(' and ')}`
+      : `loads ${files.join(' and ')}`;
+  const decorator = `\`@currentEnv${variable === undefined ? '' : `=$${variable}`}\``;
+  const selection = environment === undefined ? 'has no value' : `selects "${environment}"`;
   const commandLine = `vp ${check.command}${mode === check.defaultMode ? '' : ` --mode ${mode}`}`;
-  if (variable === undefined) {
-    // A computed `@currentEnv` has no variable to set, so there is nothing to suggest.
-    if (check.hasCurrentEnv || !check.envFileExists(mode)) {
-      return undefined;
-    }
-    return `varlock does not load .env.${mode} for Vite mode "${mode}", because .env.schema has no @currentEnv, so ENV does not include its values and they are not validated. To load it, add \`# @currentEnv=$APP_ENV\` to the .env.schema header and a \`@public\` \`APP_ENV\` item to the schema, and run \`APP_ENV=${mode} ${commandLine}\`.`;
-  }
-  if (value === mode || check.setInEnvironment) {
-    return undefined;
-  }
-  if (!check.envFileExists(mode) && (value === undefined || !check.envFileExists(value))) {
-    return undefined;
-  }
-  const loaded = value === undefined ? 'no .env.[env] files' : `.env.${value}`;
-  const current = value === undefined ? 'not set' : `"${value}"`;
-  return `varlock loads ${loaded} for Vite mode "${mode}", because ${variable} is ${current}. To load .env.${mode}, run \`${variable}=${mode} ${commandLine}\`.`;
+  const fix =
+    variable === undefined
+      ? ''
+      : ` To select "${mode}", run \`${variable}=${mode} ${commandLine}\`.`;
+  return `The Vite mode is "${mode}", but varlock ${effect}, because ${decorator} ${selection}.${fix}`;
 }

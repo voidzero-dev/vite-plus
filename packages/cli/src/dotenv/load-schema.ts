@@ -1,0 +1,105 @@
+import path from 'node:path';
+
+import { hookError } from '../utils/error.ts';
+import type { VarlockIntegration } from './integration.ts';
+import { environmentFiles, loadedEnvironment, loadedPaths } from './integration.ts';
+import { currentLoadRequest, requestLoad } from './load-request.ts';
+import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
+import { trackVariables, variablesHiddenFrom } from './task-env.ts';
+import type { VarlockModules } from './varlock-modules.ts';
+import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+
+// varlock splits the command line that Vite+ passes at spaces, and can run it
+// in a shell on Windows.
+const ENVIRONMENT_NAME = /^[\p{L}\p{N}_][\p{L}\p{N}_.:@+-]*$/u;
+
+export interface LoadOptions {
+  /** The Vite mode. */
+  mode: string;
+  /**
+   * Whether Vitest resolves the config. The projects of a test run share one
+   * env, so the mode of the first one stays.
+   */
+  isTestRun?: boolean;
+  /** Whether the output of the command has the resolved secrets. */
+  outputHasSecrets?: boolean;
+}
+
+/** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
+function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: string): void {
+  // The integration adopts the env that `varlock/auto-load` loaded. That load
+  // knows neither the Vite mode nor the variables that a cached task hides.
+  const adopted = integration.varlockLoadedEnv;
+  if (adopted === undefined) {
+    integration.ensureVarlockEnvFresh(schemaRoot);
+    return;
+  }
+  const files =
+    loadedEnvironment(adopted) === undefined
+      ? environmentFiles(adopted.basePath ?? schemaRoot, mode)
+      : [];
+  if (files.length > 0) {
+    const names = files.map((file) => path.basename(file)).join(' and ');
+    // oxlint-disable-next-line no-console -- no Vite logger exists before the config resolves.
+    console.warn(
+      `vite.config.ts loads the env with \`varlock/auto-load\`, which does not know the Vite mode "${mode}", so the config did not see the values of ${names}. \`ENV\` and \`import.meta.env\` have them. To load the same files in both places, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`,
+    );
+  }
+  if (files.length > 0 || Object.keys(variablesHiddenFrom(adopted)).length > 0) {
+    integration.refreshVarlockEnv(schemaRoot);
+  } else {
+    integration.ensureVarlockEnvFresh(schemaRoot);
+  }
+}
+
+/**
+ * Resolve the env for a config with `mode`.
+ *
+ * The Vite mode is the environment of a schema without `@currentEnv`, so
+ * varlock loads the env files that Vite loads, in the same order: `.env`,
+ * `.env.local`, `.env.[mode]`, and `.env.[mode].local`. varlock ignores the
+ * mode for a schema with `@currentEnv`.
+ *
+ * A later config with the same mode, such as the SSR build of a framework,
+ * keeps the loaded env unless a file changed.
+ */
+function resolveEnv(
+  integration: VarlockIntegration,
+  schemaRoot: string,
+  { mode, isTestRun }: LoadOptions,
+): void {
+  const previous = currentLoadRequest();
+  if (
+    loadedSchemaRoot() === schemaRoot &&
+    previous !== undefined &&
+    (previous.environment === mode || isTestRun)
+  ) {
+    integration.ensureVarlockEnvFresh(schemaRoot);
+    return;
+  }
+  if (!ENVIRONMENT_NAME.test(mode)) {
+    throw hookError(
+      `varlock cannot load the env files of the Vite mode "${mode}". Use a mode of letters, digits, and ".", "_", or "-".`,
+    );
+  }
+  requestLoad({ environment: mode });
+  if (previous === undefined) {
+    loadFirst(integration, schemaRoot, mode);
+  } else {
+    integration.refreshVarlockEnv(schemaRoot);
+  }
+}
+
+/** Load the schema in `schemaRoot` into this process. */
+export function loadSchema(
+  { integration, userEnv }: VarlockModules,
+  schemaRoot: string,
+  options: LoadOptions,
+): void {
+  resolveEnv(integration, schemaRoot, options);
+  const graph = integration.varlockLoadedEnv;
+  recordLoadedSchema(schemaRoot, graph === undefined ? [] : loadedPaths(graph));
+  if (graph !== undefined) {
+    trackVariables(graph, { secrets: options.outputHasSecrets === true, userEnv: userEnv() });
+  }
+}

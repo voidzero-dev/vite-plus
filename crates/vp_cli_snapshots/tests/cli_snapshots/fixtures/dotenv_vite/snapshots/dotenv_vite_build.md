@@ -15,13 +15,12 @@ STRIPE_SECRET_KEY=sk_test_1234567890abcdef
 the sensitive VITE_SECRET_TOKEN is removed from import.meta.env, with a warning
 
 ```
-Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET_TOKEN. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 8 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
 
-✅ No sensitive values found in plaintext. (scanned 2 files)
 ✓ built in <duration>
 ```
 
@@ -63,23 +62,20 @@ a sensitive value in the client output fails the build
 **Exit code:** 1
 
 ```
-Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET_TOKEN. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 3 modules transformed.
 computing gzip size...
 dist/index.html       <size> kB │ gzip: <size> kB
 dist/assets/index.js  <size> kB │ gzip: <size> kB
-
-🚨 Found 1 sensitive value(s) in plaintext across 1 file(s):
-
-  dist/assets/index.js:1:28 STRIPE_SECRET_KEY
-    document.body.textContent=`sk▒▒▒▒▒`;
 
 ✗ Build failed in <duration>
 error during build:
   Build failed with 1 error:
 
   [plugin vite-plus:dotenv-scan-build-output]
-  RolldownError: `varlock scan` failed on dist: it found sensitive values from the env config, or it could not load the config. See its output above. If a reported value is not a secret, such as a host name, mark its item `@public` in .env.schema. To skip this check, set `dotenv.scanBuildOutput: false` in vite.config.ts.
+  Error: The client output has the values of sensitive env items:
+    STRIPE_SECRET_KEY: dist/assets/index.js:1:28
+  Read a secret in server code only. If a value is not a secret, such as a host name, mark its item `@public` in .env.schema. To turn this check off, set `dotenv.scanBuildOutput: false` in vite.config.ts.
     errors: [Getter/Setter]
   }
 ```
@@ -107,7 +103,12 @@ an invalid env config fails the build
 
 [varlock] ⚠️ config is invalid — fix the error(s) above to continue
 
-[varlock] config is invalid — cannot proceed with build
+error during build:
+  Plugin: vite-plus:dotenv
+  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts.] {
+    plugin: 'vite-plus:dotenv',
+    hook: 'config'
+  }
 ```
 
 ## `vpt write-file .env 'STRIPE_SECRET_KEY=sk_test_1234567890abcdef
@@ -126,17 +127,55 @@ document.body.textContent = ENV.VITE_API_URL;
 
 ## `vp build`
 
-without @currentEnv, varlock does not load .env.production, so the build stops
-
-**Exit code:** 1
+without @currentEnv, the Vite mode selects .env.production
 
 ```
-error during build:
-  Plugin: vite-plus:dotenv-mode-files
-  [Error: The build stopped: Vite mode "production" has .env.production, but varlock does not load it, because .env.schema has no @currentEnv. Vite would still read it for import.meta.env, so the build would mix values that varlock did not validate with the values that ENV has. To load it, add `# @currentEnv=$APP_ENV` to the .env.schema header and a `@public` `APP_ENV` item to the schema, and run `APP_ENV=production vp build`. To build without varlock, set `dotenv.schema: false` in vite.config.ts.] {
-    plugin: 'vite-plus:dotenv-mode-files',
-    hook: 'config'
-  }
+✓ 8 modules transformed.
+computing gzip size...
+dist/index.html       <size> kB │ gzip: <size> kB
+dist/assets/index.js  <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vpt grep-file dist/assets/index.js https://prod.example.com`
+
+ENV has its value
+
+```
+dist/assets/index.js: found "https://prod.example.com"
+```
+
+## `vpt write-file src/main.ts 'new Worker(new URL('\''./worker.ts'\'', import.meta.url), { type: '\''module'\'' });
+'`
+
+
+## `vpt write-file src/worker.ts 'import { ENV } from '\''varlock/env'\'';
+
+postMessage(ENV.VITE_API_URL);
+'`
+
+
+## `vp build`
+
+a web worker that reads ENV
+
+```
+✓ 3 modules transformed.
+computing gzip size...
+dist/index.html        <size> kB │ gzip: <size> kB
+dist/assets/worker.js  <size> kB
+dist/assets/index.js   <size> kB │ gzip: <size> kB
+
+✓ built in <duration>
+```
+
+## `vpt grep-file dist/assets/worker.js https://prod.example.com`
+
+the worker has the value too
+
+```
+dist/assets/worker.js: found "https://prod.example.com"
 ```
 
 ## `vpt rm .env.production`
@@ -166,14 +205,14 @@ HTML that reads a removed sensitive key fails the build
 **Exit code:** 1
 
 ```
-Removed values that varlock treats as sensitive from import.meta.env: VITE_SECRET_TOKEN. A variable is sensitive when the schema marks it @sensitive, or when the schema does not declare it. Declare public VITE_* variables in .env.schema, and read sensitive ones in server code through ENV from varlock/env.
+Removed VITE_SECRET_TOKEN from import.meta.env, because varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
 ✓ 1 modules transformed.
 ✗ Build failed in <duration>
 error during build:
   Build failed with 1 error:
 
   [plugin vite:build-html] <workspace>/index.html
-  Error: index.html reads %VITE_SECRET_TOKEN%, which Vite+ removed from import.meta.env (see the warning above), so the page would get the value anyway. Mark a value that is not a secret `@public` in .env.schema, or remove it from index.html.
+  Error: /index.html has %VITE_SECRET_TOKEN%, but varlock treats VITE_SECRET_TOKEN as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.
     errors: [Getter/Setter]
   }
 ```

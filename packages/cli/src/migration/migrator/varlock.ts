@@ -13,7 +13,7 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { addConfigProperty, parseConfig, propertyValues, walk } from '../../dotenv/config-edit.ts';
+import { addConfigProperty, parseConfig, propertyValues } from '../../dotenv/config-edit.ts';
 import type { AddWorkspace } from '../../dotenv/varlock.ts';
 import {
   addVarlockCommand,
@@ -21,6 +21,7 @@ import {
   varlockRangeWarning,
 } from '../../dotenv/varlock.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { walk } from '../../utils/ast.ts';
 import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
