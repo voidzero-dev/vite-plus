@@ -221,7 +221,7 @@ DATABASE_URL=
 
 ### Values in tests
 
-Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files and the variables of your shell. A [`globalSetup`](https://vitest.dev/config/globalsetup) file can also set a variable in `process.env`, such as the URL of a test container. That overrides the env files and the shell, but not `test.env`. varlock validates all these values. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
+Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files and the variables of your shell. A [`globalSetup`](https://vitest.dev/config/globalsetup) file can also set a variable in `process.env`, such as the URL of a test container. That overrides the env files and the shell, but not `test.env`. varlock validates all these values. A server that a setup or a test starts with `createServer()` or `preview()` runs in the same process, so its server code gets them too. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
 
 To change a secret or a `@dynamic` item in one test file, mock the module:
 

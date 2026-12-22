@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { recordAppliedGraph as RecordAppliedGraph } from '../load-request.ts';
-import type { LoadOptions } from '../load-schema.ts';
+import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 
@@ -16,7 +16,7 @@ type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string
 let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
-let keepEnv: () => () => void;
+let keepEnv: () => KeptEnv | undefined;
 let recordAppliedGraph: typeof RecordAppliedGraph;
 
 beforeEach(async () => {
@@ -86,22 +86,23 @@ describe('loadSchema', () => {
     const production = { config: { STAGE: { value: 'production' } } };
     varlock.graph = production;
     load('production', { isBuild: true });
-    const ensureOwnEnv = keepEnv();
+    const own = keepEnv();
     varlock.graph = { config: { STAGE: { value: 'development' } } };
     varlock.hasChangedFile = true;
     // A rebuild of `vp build --watch`: the rest of the config has the old values.
-    ensureOwnEnv();
+    own?.ensure();
     expect(varlock.restored).toEqual([]);
     // The config of a dev server that a plugin starts in the build.
     load('development');
-    ensureOwnEnv();
-    ensureOwnEnv();
+    own?.ensure();
+    own?.ensure();
     expect(varlock.restored).toEqual(['production']);
     expect(varlock.integration.varlockLoadedEnv).toEqual(production);
     // An invalid env leaves nothing for the pages of the build.
     varlock.error = 'invalid';
     load('development');
-    ensureOwnEnv();
+    expect(keepEnv()).toBeUndefined();
+    own?.ensure();
     expect(varlock.restored).toEqual(['production', 'production']);
     // The next config of the build has the same env.
     load('production', { isBuild: true });
@@ -161,6 +162,23 @@ describe('loadSchema', () => {
     vi.stubEnv('TITLE', 'of the script');
     load('production');
     expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the script' });
+  });
+
+  it('takes a variable away that a script deleted after a load that failed', () => {
+    userEnv = { TITLE: 'invalid' };
+    const loadWith = (title: string | undefined, error?: string) => {
+      vi.stubEnv('TITLE', title);
+      varlock.graph = { config: { TITLE: { value: title } } };
+      varlock.error = error;
+      load('production');
+      return varlock.loads.at(-1)?.variables;
+    };
+    loadWith('invalid', 'TITLE is invalid');
+    expect(loadWith(undefined)).toStrictEqual({ TITLE: undefined });
+    // After a load in which the item had no value.
+    expect(loadWith('new', 'TITLE is invalid')).toEqual({ TITLE: 'new' });
+    expect(loadWith(undefined)).toStrictEqual({ TITLE: undefined });
+    expect(varlock.loads).toHaveLength(4);
   });
 
   it('gives varlock the variables of `test.env`, for the tests only', () => {
@@ -260,17 +278,58 @@ describe('loadSchema', () => {
       vi.stubEnv(name, undefined);
     }
     load('development', { isBuild: true });
-    const ensureOwnEnv = keepEnv();
+    const own = keepEnv();
     expect(variables()).toEqual({ TITLE: 'dev', GONE: 'dev', OTHER: 'first' });
     vi.stubEnv('OTHER', 'second');
     vi.stubEnv('ADDED', 'added');
     load('production', { isBuild: true });
     expect(variables()).toEqual({ TITLE: 'prod', OTHER: 'second', ADDED: 'added' });
-    ensureOwnEnv();
+    own?.ensure();
     expect(variables()).toEqual({ TITLE: 'dev', GONE: 'dev', OTHER: 'second', ADDED: 'added' });
     vi.stubEnv('OTHER', undefined);
     load('production', { isBuild: true });
     expect(variables()).toEqual({ TITLE: 'prod', ADDED: 'added' });
+  });
+
+  it('runs an action with the env of another config, which leaves nothing behind', () => {
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { TITLE: { value: 'dev' }, GONE: { value: 'dev' } } },
+      production: { config: { TITLE: { value: 'prod' } } },
+    };
+    for (const name of ['TITLE', 'GONE', 'OTHER', 'ADDED']) {
+      vi.stubEnv(name, undefined);
+    }
+    load('development');
+    const development = keepEnv();
+    load('production', { isBuild: true });
+    vi.stubEnv('TITLE', 'of a script');
+    const state = () => [variables(), varlock.integration.varlockLoadedEnv];
+    const before = state();
+    const seen = development?.run(state);
+    expect(seen).toEqual([{ TITLE: 'dev', GONE: 'dev' }, varlock.graphs.development]);
+    expect(() =>
+      development?.run(() => {
+        throw new Error('of the action');
+      }),
+    ).toThrow('of the action');
+    expect(state()).toEqual(before);
+    expect(development?.isLoaded()).toBe(false);
+    expect(varlock.loads).toHaveLength(2);
+    // The next build has the variable that the script set.
+    load('production', { isBuild: true });
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of a script' });
+  });
+
+  it('runs an action, and the env of another schema is still the last load', () => {
+    varlock.graphs = { development: { config: {} }, production: { config: {} } };
+    const other = path.join(root, 'other');
+    load('development');
+    const development = keepEnv();
+    load('production', { root: other });
+    development?.run(() => {});
+    load('production', { root: other });
+    expect(varlock.loads.map((last) => last.root)).toEqual([root, other]);
   });
 
   it('refuses a mode that the command line of varlock would split', () => {

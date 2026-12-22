@@ -117,6 +117,36 @@ describe('@varlock/vite-integration', () => {
     }
   });
 
+  it('runs other code to set up `ENV` in server code', async () => {
+    const { resolveId, load } = integrationHooks(flattenPlugins(integration.varlockVitePlugin()), {
+      externals: [],
+      serverInitHasSecrets: false,
+      serverInitCode: 'globalThis.vpDotenvInit ? vpDotenvInit() : initVarlockRuntime();',
+    });
+    const server = await createServer({
+      // From here, the init module finds varlock.
+      root: pkgRoot,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [{ name: 'varlock', resolveId, load }],
+    });
+    const init = async () => {
+      vi.stubEnv('DB_HOST', 'of a global setup');
+      server.environments.ssr.moduleGraph.invalidateAll();
+      await server.ssrLoadModule('\0varlock-ssr-init');
+      return process.env.DB_HOST;
+    };
+    const otherInit = vi.fn<() => void>();
+    vi.stubGlobal('vpDotenvInit', otherInit);
+    expect(await init()).toBe('of a global setup');
+    expect(otherInit).toHaveBeenCalledOnce();
+    vi.stubGlobal('vpDotenvInit', undefined);
+    expect(await init()).toBe('db.internal.example.com');
+    await server.close();
+  });
+
   // The last case, because the others need the env.
   it('forgets the values of `ENV` and the secrets', async () => {
     const { ENV, redactSensitiveConfig } = await import('varlock/env');

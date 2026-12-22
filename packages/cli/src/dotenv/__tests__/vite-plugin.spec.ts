@@ -6,12 +6,12 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
-import { build, createLogger, createServer, loadEnv, mergeConfig } from 'vite';
+import { build, createLogger, createServer, loadEnv, mergeConfig, preview } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { BUILD_PHASE } from '../integration.ts';
-import { recordAutoLoad } from '../process-schema.ts';
+import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
 import type { DotenvOptions } from '../vite-plugin.ts';
 import type { FakeVarlock } from './fake-integration.ts';
@@ -48,7 +48,7 @@ beforeEach(async () => {
   });
   vi.doMock('@varlock/vite-integration', () => {
     imports.push('@varlock/vite-integration');
-    return varlock.integration;
+    return varlock.importIntegration();
   });
   const config = await import('../../define-config.ts');
   defineConfig = config.defineConfig;
@@ -157,7 +157,14 @@ const LOADED = {
 const testRun: Array<Plugin> = [{ name: 'vitest:config' }];
 const testProject: Array<Plugin> = [...testRun, { name: 'vitest:project' }];
 
+/** The module that sets up `ENV` in server code. */
+const SERVER_INIT = '\0varlock-ssr-init';
+
 const isExternal = (id: string) => id === 'vue';
+
+async function runBuild(config: InlineConfig): Promise<void> {
+  await build({ configFile: false, logLevel: 'silent', ...config });
+}
 
 const isActive = (plugin: Plugin) =>
   plugin.name === 'vite-plus:dotenv-integration' && plugin.configureServer !== undefined;
@@ -582,22 +589,6 @@ describe('`vp dev`', () => {
     expect(states).toEqual([{ stage: 'production', phase: 'build' }, { stage: 'development' }]);
   });
 
-  it('leaves the env of a test run, when a global setup keeps the server open', async () => {
-    write('.env.schema');
-    varlock.injectsEnv = true;
-    varlock.graphs = {
-      development: { config: { STAGE: { value: 'development' } } },
-      test: { config: { STAGE: { value: 'test' } } },
-    };
-    vi.stubEnv('STAGE', undefined);
-    recordTestEnv({ afterSetups() {}, ensure() {} });
-    const server = await startServer(defineConfig({ root }));
-    await resolveTestConfig(defineConfig({ root }), { command: 'serve', mode: 'test' });
-    // The next run of `vp test --watch` gives `process.env` to its workers.
-    await request(server, '/api');
-    expect(process.env.STAGE).toBe('test');
-  });
-
   it('does not bring the old env back when it answers in a restart', async () => {
     write('.env.schema');
     varlock.injectsEnv = true;
@@ -774,6 +765,255 @@ describe('several builds in one process', () => {
     const output = await buildOutput(docs, defineConfig({ root: docs, mode, define }));
     expect(output).toContain('<title>docs|defined</title>');
     expect(output).toContain('console.log(`docs`,`defined`)');
+  });
+});
+
+/** Write an app with a schema of its own, and return its directory. */
+function writeOtherApp(): string {
+  write('other/index.html', '<script type="module" src="/main.js"></script>');
+  write('other/main.js', 'log(ENV.STAGE);');
+  return write('other/.env.schema');
+}
+
+describe('a command that a global setup of `vp test` calls', () => {
+  let stages: Array<string | undefined>;
+  const recordStage = () => void stages.push(process.env.STAGE);
+
+  beforeEach(async () => {
+    write('.env.schema');
+    write('index.html', '<script type="module" src="/main.js"></script>');
+    write('main.js', 'log(ENV.STAGE);');
+    vi.stubEnv('STAGE', undefined);
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { STAGE: { value: 'development' } } },
+      production: { config: { STAGE: { value: 'production' } } },
+      test: { config: { STAGE: { value: 'test' } } },
+    };
+    stages = [];
+    // Vitest resolves its config, and then calls the setups.
+    const config = defineConfig({ root, plugins: testRun });
+    await resolveTestConfig(config, { command: 'serve', mode: 'test' });
+    const { keepLoadedEnv } = await import('../load-schema.ts');
+    const schema = loadedSchema();
+    const testEnv = schema && keepLoadedEnv(schema.varlock, root);
+    if (testEnv !== undefined) {
+      recordTestEnv(testEnv);
+    }
+  });
+
+  it('has its env until the build is complete', async () => {
+    const reader: Plugin = {
+      name: 'reader',
+      configResolved: recordStage,
+      // For example, a plugin renders pages here.
+      closeBundle: recordStage,
+    };
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    // Then the setup fills the database of the tests.
+    recordStage();
+    expect(stages).toEqual(['production', 'production', 'test']);
+  });
+
+  it('has its env until a build fails', async () => {
+    const failing: Plugin = {
+      name: 'failing',
+      renderStart() {
+        recordStage();
+        throw new Error('of a plugin');
+      },
+    };
+    const config = defineConfig({ root, plugins: [failing] });
+    await expect(runBuild(config)).rejects.toThrow('of a plugin');
+    recordStage();
+    expect(stages).toEqual(['production', 'test']);
+  });
+
+  it('has its env until a dev server has its config', async () => {
+    const reader: Plugin = {
+      name: 'reader',
+      configResolved: { order: 'post', handler: recordStage },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    // The server stays open for the tests.
+    expect((await server.transformRequest('/main.js'))?.code).toContain('log("development")');
+    recordStage();
+    await request(server, '/api');
+    recordStage();
+    expect(stages).toEqual(['development', 'test', 'test', 'test']);
+    // Its server code runs in the process that has the variables of the setups.
+    const init = await server.environments.ssr.transformRequest(SERVER_INIT);
+    expect(init?.code).toContain("Symbol.for('vite-plus:dotenv-test-env')");
+  });
+
+  it('does not change what the modules of the tests get', async () => {
+    const tests = await startServer(defineConfig({ root, mode: 'test', plugins: testRun }));
+    // A build has its config, and its bundle did not start yet.
+    await resolve(defineConfig({ root }));
+    recordStage();
+    expect((await tests.transformRequest('/main.js'))?.code).toContain('log("test")');
+    recordStage();
+    expect(stages).toEqual(['production', 'production']);
+    const init = await tests.environments.ssr.transformRequest(SERVER_INIT);
+    expect(init?.code).toContain("Symbol.for('vite-plus:dotenv-test-env')");
+  });
+
+  it('gives a build its env back, when a server that the build starts has its config', async () => {
+    const starter: Plugin = {
+      name: 'starter',
+      async renderStart() {
+        await startServer(defineConfig({ root }));
+        recordStage();
+      },
+    };
+    await runBuild(defineConfig({ root, plugins: [starter] }));
+    recordStage();
+    expect(stages).toEqual(['production', 'test']);
+  });
+
+  it('can have another schema than the tests', async () => {
+    const other = writeOtherApp();
+    const reader: Plugin = { name: 'reader', closeBundle: recordStage };
+    await runBuild(defineConfig({ root: other, plugins: [reader] }));
+    recordStage();
+    expect(varlock.loads.map((load) => load.root)).toEqual([root, other]);
+    expect(stages).toEqual(['production', 'test']);
+    expect(loadedSchema()?.root).toBe(root);
+  });
+
+  it('loads no env for `preview()`, whose server code has the env of the tests', async () => {
+    write('dist/index.html');
+    const reader: Plugin = { name: 'reader', configResolved: recordStage };
+    const config = defineConfig({ root, plugins: [reader], preview: { port: 0 } });
+    const server = await preview({ configFile: false, logLevel: 'silent', ...config });
+    await server.close();
+    expect(stages).toEqual(['test']);
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual(['test']);
+  });
+});
+
+describe('a command that a test file calls', () => {
+  let stages: Array<string | undefined>;
+  const recordStage = () => void stages.push(process.env.STAGE);
+  const reader: Plugin = { name: 'reader', closeBundle: recordStage };
+
+  beforeEach(() => {
+    write('.env.schema');
+    write('index.html', '<script type="module" src="/main.js"></script>');
+    write('main.js', 'log(ENV.STAGE);');
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { STAGE: { value: 'development' } } },
+      production: { config: { STAGE: { value: 'production' }, ONLY_LIVE: { value: 'live' } } },
+    };
+    stages = [];
+    // The worker of the test has the env of the tests from the main process.
+    vi.stubEnv('ONLY_LIVE', undefined);
+    vi.stubEnv('STAGE', 'test');
+    vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ config: { STAGE: { value: 'test' } } }));
+  });
+
+  it('has its env until the build is complete', async () => {
+    const before = { ...process.env };
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    expect(stages).toEqual(['production']);
+    expect({ ...process.env }).toEqual(before);
+    // With this one, a public item with `@dynamic` would throw in the test.
+    expect(process.env[BUILD_PHASE]).toBeUndefined();
+  });
+
+  it('has the variables that the test sets for it, and leaves them as they are', async () => {
+    vi.stubEnv('STAGE', 'of the test');
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    vi.stubEnv('STAGE', 'test');
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    vi.stubEnv('STAGE', undefined);
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    expect(varlock.loads.map(({ variables }) => variables)).toEqual([
+      { STAGE: 'of the test' },
+      { STAGE: 'test' },
+      { STAGE: undefined },
+    ]);
+    expect(stages).toEqual([
+      'production',
+      'of the test',
+      'production',
+      'test',
+      'production',
+      undefined,
+    ]);
+  });
+
+  it('leaves a variable that one of its plugins sets, as without a schema', async () => {
+    const setter: Plugin = {
+      name: 'setter',
+      buildStart: () => void vi.stubEnv('STAGE', 'of a plugin'),
+    };
+    await runBuild(defineConfig({ root, plugins: [setter] }));
+    recordStage();
+    expect(stages).toEqual(['of a plugin']);
+  });
+
+  it('can have another schema than the tests, also after a build of the first one', async () => {
+    const other = writeOtherApp();
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    await runBuild(defineConfig({ root: other, plugins: [reader] }));
+    recordStage();
+    expect(varlock.loads.map((load) => load.root)).toEqual([root, other]);
+    expect(stages).toEqual(['production', 'production', 'test']);
+  });
+
+  it('leaves no schema for the next one, also when a dev server stays open', async () => {
+    const server = await startServer(defineConfig({ root }));
+    expect(loadedSchema()).toBeUndefined();
+    expect((await server.transformRequest('/main.js'))?.code).toContain('log("development")');
+    // A fixture without a schema then gets the same as without the server.
+    expect(loadedSchema()).toBeUndefined();
+    await runBuild(defineConfig({ root: writeOtherApp(), plugins: [reader] }));
+    recordStage();
+    expect(stages).toEqual(['production', 'test']);
+  });
+
+  it('has only its own variables while another one runs', async () => {
+    vi.stubEnv('STAGE', 'of the test');
+    await Promise.all([
+      runBuild(defineConfig({ root })),
+      runBuild(defineConfig({ root, mode: 'development', build: { outDir: 'dist-dev' } })),
+    ]);
+    recordStage();
+    expect(varlock.loads.map(({ environment, variables }) => ({ environment, variables }))).toEqual(
+      [
+        { environment: 'production', variables: { STAGE: 'of the test' } },
+        { environment: 'development', variables: { STAGE: 'of the test' } },
+      ],
+    );
+    expect(stages).toEqual(['of the test']);
+  });
+
+  it('has its env until a dev server has its config', async () => {
+    const server = await startServer(
+      defineConfig({ root, plugins: [{ name: 'reader', configResolved: recordStage }] }),
+    );
+    recordStage();
+    expect((await server.transformRequest('/main.js'))?.code).toContain('log("development")');
+    recordStage();
+    expect(stages).toEqual(['development', 'test', 'test']);
+    const init = await server.environments.ssr.transformRequest(SERVER_INIT);
+    expect(init?.code).toContain("Symbol.for('vite-plus:dotenv-test-env')");
+  });
+
+  it('keeps its env after the build when the tests have no schema', async () => {
+    vi.stubEnv('STAGE', undefined);
+    vi.stubEnv('__VARLOCK_ENV', undefined);
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    await runBuild(defineConfig({ root, mode: 'development', plugins: [reader] }));
+    recordStage();
+    expect(stages).toEqual(['production', 'production', 'development', 'development']);
   });
 });
 

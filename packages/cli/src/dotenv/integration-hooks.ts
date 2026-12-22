@@ -37,21 +37,29 @@ export async function callConfigHooks(
   };
 }
 
+/** The module that sets up `ENV` in server code. */
 const SERVER_INIT_MODULE = '\0varlock-ssr-init';
+
+/** The call in that module that writes the env into the process. */
+const SERVER_INIT_CALL = 'initVarlockRuntime();';
 
 export interface HookOptions {
   /** The ids that stay out of a bundle. */
   externals: ReadonlyArray<unknown>;
-  /** Whether the module that sets up `ENV` in server code has the resolved secrets. */
+  /** Whether the server init module has the resolved secrets. */
   serverInitHasSecrets: boolean;
-  /** Makes sure that the process has the env of this config (`keepLoadedEnv`). */
-  ensureOwnEnv?: () => void;
+  /** The code in place of the call in the server init module. */
+  serverInitCode?: string;
+  /** Runs a hook with the env of this config (`KeptEnv`). */
+  withOwnEnv?: <T>(action: () => T) => T;
 }
 
 /** The function of `hook`. The integration sets no options for its hooks. */
-function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
+export function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
   return typeof hook === 'object' && hook !== null && 'handler' in hook ? hook.handler : hook;
 }
+
+const call = <T>(action: () => T): T => action();
 
 /**
  * The hooks of `plugins` besides `config`, with four changes.
@@ -60,16 +68,17 @@ function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefined {
  *   `external` option to an array. Vite merges that with a function `external`
  *   of the user, at the top level or in an environment, into an array that
  *   Rolldown rejects.
- * - `load` keeps the server init module out of the browser when it has secrets.
- * - `ensureOwnEnv` runs before each hook that writes values into the output. These
- *   hooks read the env that the process has, and they do not wait for anything,
- *   so no other config can replace it while one of them runs.
+ * - `load` keeps the server init module out of the browser when it has secrets,
+ *   and puts `serverInitCode` into it.
+ * - `withOwnEnv` runs each hook that writes values into the output. These hooks
+ *   read the env that is loaded, and they do not wait for anything, so no other
+ *   config can replace it while one of them runs.
  * - `transformIndexHtml` runs before Vite takes the module scripts out of a page,
  *   as the replacement of `%VITE_KEY%` does.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
-  { externals, serverInitHasSecrets, ensureOwnEnv }: HookOptions,
+  { externals, serverInitHasSecrets, serverInitCode, withOwnEnv = call }: HookOptions,
 ): Partial<Plugin> {
   // Only one plugin of the integration has other hooks than `config`.
   const merged: Partial<Plugin> = {};
@@ -99,24 +108,23 @@ export function integrationHooks(
           'The browser cannot load the server init module of varlock, which has the resolved secrets.',
         );
       }
-      ensureOwnEnv?.();
-      return load?.call(this, id, options);
+      const result = withOwnEnv(() => load?.call(this, id, options));
+      return serverInitCode !== undefined && id === SERVER_INIT_MODULE && typeof result === 'string'
+        ? result.replace(SERVER_INIT_CALL, serverInitCode)
+        : result;
     },
     transform(code, id, options) {
-      ensureOwnEnv?.();
-      return transform?.call(this, code, id, options);
+      return withOwnEnv(() => transform?.call(this, code, id, options));
     },
     renderChunk(code, chunk, options, meta) {
-      ensureOwnEnv?.();
-      return renderChunk?.call(this, code, chunk, options, meta);
+      return withOwnEnv(() => renderChunk?.call(this, code, chunk, options, meta));
     },
     // The integration removes this hook for SvelteKit.
     ...(transformIndexHtml !== undefined && {
       transformIndexHtml: {
         order: 'pre',
         handler(html, page) {
-          ensureOwnEnv?.();
-          return transformIndexHtml.call(this, html, page);
+          return withOwnEnv(() => transformIndexHtml.call(this, html, page));
         },
       },
     }),
