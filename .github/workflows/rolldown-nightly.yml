@@ -260,13 +260,16 @@ jobs:
     name: Build and test
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
-    runs-on: namespace-profile-linux-x64-default
+    # Release builds use two caches that upstream code in this job must not write:
+    # - The GitHub caches in the scope of main. Code in a job can save a cache under a key of
+    #   its choice, so the cache token of this job can only restore.
+    # - The volume of the Namespace runner profiles, which cache-mode does not control. This
+    #   job runs on a GitHub-hosted runner, which does not mount it.
+    runs-on: ubuntu-latest
+    cache-mode: read
     timeout-minutes: 90
     permissions:
       contents: read
-    # Release builds restore caches from the scope of main, and code in a job can save a
-    # cache under a key of its choice. The cache token of this job can only restore.
-    cache-mode: read
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
