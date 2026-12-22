@@ -400,14 +400,13 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
           afterRun,
         );
         const candidates = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
-        const ignoredBefore = checkIgnoredPaths(gitRoot, candidates, {
+        // Never force-add ignored files. Their contents would remain in the object database.
+        const ignoredNow = checkIgnoredPaths(gitRoot, candidates, { before });
+        const stillIgnored = checkIgnoredPaths(gitRoot, [...ignoredNow], {
           before,
           rules: preRunRules,
         });
-        const additions = candidates.filter((file) => !ignoredBefore.has(file));
-        // Never force-add newly ignored files. Their contents would remain in the object database.
-        const ignoredNow = checkIgnoredPaths(gitRoot, additions, { before });
-        const newFiles = additions.filter((file) => !ignoredNow.has(file));
+        const newFiles = candidates.filter((file) => !ignoredNow.has(file));
         if (newFiles.length > 0) {
           fs.writeFileSync(newFilesFile, newFiles.map(literalPathspec).join('\0'));
           await gitOrFail(
@@ -420,7 +419,9 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         const after = await writeTree(gitRoot, envs, before);
         const changes = await treeChanges(gitRoot, before, after);
         for (const file of ignoredNow) {
-          changes.push({ status: 'A', path: file, newlyIgnored: true });
+          if (!stillIgnored.has(file)) {
+            changes.push({ status: 'A', path: file, newlyIgnored: true });
+          }
         }
         return { after, changes };
       },

@@ -556,13 +556,49 @@ describe('tree snapshots', () => {
         const { changes } = await snapshot.compare();
         expect(changes).toEqual([
           { status: 'M', path: 'app/.gitignore' },
+          { status: 'A', path: 'app/cache/data' },
           { status: 'A', path: 'app/generated.txt', newlyIgnored: true },
         ]);
         await restoreChanges(dir, snapshot.before, changes);
         expect(fs.existsSync(path.join(app, 'generated.txt'))).toBe(false);
         expect(fs.readFileSync(path.join(app, 'private.txt'), 'utf8')).toBe('private\n');
-        expect(fs.readFileSync(path.join(app, 'cache/data'), 'utf8')).toBe('cached\n');
+        expect(fs.existsSync(path.join(app, 'cache/data'))).toBe(false);
         expect(fs.readFileSync(ignore, 'utf8')).toBe('!generated.txt\ncache/\n');
+      } finally {
+        snapshot.dispose();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a new file the generator unignores but keeps an existing one', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-transition-unignored-'));
+    try {
+      gitIn(dir, ['init', '-q']);
+      gitIn(dir, ['config', 'core.autocrlf', 'false']);
+      const ignore = path.join(dir, '.gitignore');
+      fs.writeFileSync(ignore, '.vscode/*\n');
+      gitIn(dir, ['add', '-A']);
+      gitIn(dir, ['commit', '-qm', 'init']);
+      const settings = path.join(dir, '.vscode/settings.json');
+      const launch = path.join(dir, '.vscode/launch.json');
+      fs.mkdirSync(path.join(dir, '.vscode'));
+      fs.writeFileSync(launch, '{ "user": true }\n');
+
+      const snapshot = await snapshotRun(dir);
+      try {
+        fs.appendFileSync(ignore, '!.vscode/settings.json\n!.vscode/launch.json\n');
+        fs.writeFileSync(settings, '{}\n');
+        const { changes } = await snapshot.compare();
+        expect(changes).toEqual([
+          { status: 'M', path: '.gitignore' },
+          { status: 'A', path: '.vscode/settings.json' },
+        ]);
+        await restoreChanges(dir, snapshot.before, changes);
+        expect(fs.existsSync(settings)).toBe(false);
+        expect(fs.readFileSync(launch, 'utf8')).toBe('{ "user": true }\n');
+        expect(fs.readFileSync(ignore, 'utf8')).toBe('.vscode/*\n');
       } finally {
         snapshot.dispose();
       }
