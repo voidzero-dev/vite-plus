@@ -308,12 +308,14 @@ export function renameFiles(projectDir: string): void {
   }
 }
 
+/** The exceptions for the env files that belong in Git. */
+const TRACKED_ENV_FILES = ['!.env.example', `!${DOTENV_SCHEMA_FILE}`];
+
 const DOTENV_GITIGNORE_LINES = [
   '# dotenv environment variable files',
   '.env',
   '.env.*',
-  '!.env.example',
-  `!${DOTENV_SCHEMA_FILE}`,
+  ...TRACKED_ENV_FILES,
 ];
 
 /**
@@ -351,7 +353,7 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     }
   }
 
-  appendGitignoreLines(gitignorePath, content, lines);
+  appendGitignoreLines(gitignorePath, content, withoutRepeats(lines));
 }
 
 /**
@@ -388,11 +390,17 @@ function isEnvFileRule(line: string): boolean {
   return line === '.env' || line === '.env.*';
 }
 
+/** `lines` without the ones that come again. The last matching pattern decides. */
+function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
+  return lines.filter((line, index) => lines.lastIndexOf(line) === index);
+}
+
 /**
  * The rules for env files in a `.gitignore`, from the first exception on, such
  * as `!.env.example`. The last matching pattern decides, so a new `.env` or
  * `.env.*` needs the exceptions after it. The rules behind an exception come
  * with it: after `!.env.*`, only its own rule keeps `.env.local` out of Git.
+ * Such a rule can be `.env*`, so the tracked files get their exceptions again.
  */
 function envFileExceptions(content: string): Array<string> {
   const lines = content.split(/\r?\n/).map((entry) => entry.trim());
@@ -401,7 +409,9 @@ function envFileExceptions(content: string): Array<string> {
   const ofEnvFiles = rules.filter((line) =>
     /^!?(?:.*\/)?(?:\.env(?:[.*]|$)|\*\.local$)/.test(line),
   );
-  return ofEnvFiles.filter((line, index) => ofEnvFiles.lastIndexOf(line) === index);
+  return ofEnvFiles.every((line) => line.startsWith('!'))
+    ? ofEnvFiles
+    : [...ofEnvFiles, ...TRACKED_ENV_FILES];
 }
 
 function appendGitignoreLines(
@@ -432,10 +442,10 @@ export function appendMissingGitignorePatterns(
   const hasCoverage = [...existing].some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
-  const missing = new Set<string>();
+  const added: Array<string> = [];
   for (const rawLine of templateContent.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (line === '' || line.startsWith('#') || missing.has(line)) {
+    if (line === '' || line.startsWith('#')) {
       continue;
     }
     // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
@@ -444,15 +454,14 @@ export function appendMissingGitignorePatterns(
     }
     const present = isNodeModulesRule(line) ? hasNodeModules : existing.has(line);
     if (!present) {
-      missing.add(line);
+      added.push(line);
     }
   }
-  if ([...missing].some(isEnvFileRule)) {
-    for (const line of envFileExceptions(content)) {
-      missing.add(line);
-    }
+  if (added.some(isEnvFileRule)) {
+    added.push(...envFileExceptions(content));
   }
-  if (missing.size > 0) {
+  const missing = withoutRepeats(added);
+  if (missing.length > 0) {
     const separator = content.trim() === '' ? [] : [''];
     appendGitignoreLines(gitignorePath, content, [
       ...separator,
@@ -460,7 +469,7 @@ export function appendMissingGitignorePatterns(
       ...missing,
     ]);
   }
-  return [...missing];
+  return missing;
 }
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';
