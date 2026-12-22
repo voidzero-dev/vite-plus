@@ -24,7 +24,7 @@ import {
   changedValuesWarning,
   copiedValuesNote,
   createdMessage,
-  defaultsNote,
+  defaultsNotes,
   describeExposures,
   environmentNote,
   exampleValuesNote,
@@ -34,9 +34,10 @@ import {
   printReport,
   secretWarnings,
   trackedSecretsWarning,
+  unloadableWarning,
 } from './init-report.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { newSchema } from './new-schema.ts';
+import { hasOwnValue, newSchema } from './new-schema.ts';
 import {
   availableTypesFile,
   ignoreInFormatter,
@@ -52,6 +53,7 @@ import { itemNames } from './schema-items.ts';
 import {
   installArgs,
   installCommand,
+  isWorkspaceRoot,
   usesBun,
   varlockCommand,
   warnForVersion,
@@ -74,6 +76,8 @@ import { unloadedSchema } from './vite-config.ts';
 interface InitContext {
   cwd: string;
   project: Project;
+  /** Whether the project is the root of a workspace, whose packages have their own schemas. */
+  isWorkspaceRoot: boolean;
   /** Run the varlock of the project and keep its output. */
   varlock: RunVarlock;
   report: Report;
@@ -288,11 +292,11 @@ function visibleFiles(cwd: string, names: ReadonlyArray<string>): Array<string> 
 }
 
 /** Why the Vite commands do not load the schema, in a project that has a use for them. */
-function unloadedByVite({ cwd, project }: InitContext): UnloadedSchema | undefined {
-  // Only a Vite config that is there can have a use next to another framework.
-  return project.config === undefined && otherFramework(project) !== undefined
-    ? undefined
-    : unloadedSchema(cwd, project.config);
+function unloadedByVite(context: InitContext): UnloadedSchema | undefined {
+  const { cwd, project } = context;
+  // Another framework, or the packages of a workspace, have a use for it without a Vite config.
+  const isUsed = context.isWorkspaceRoot || otherFramework(project) !== undefined;
+  return project.config === undefined && isUsed ? undefined : unloadedSchema(cwd, project.config);
 }
 
 /** Say when Git ignores the schema, or has the files with local values. */
@@ -320,10 +324,12 @@ function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
 function reportTrackedSecrets(
   { cwd, report }: InitContext,
   secrets: ReadonlyArray<string>,
-  { sources }: EnvFileValues,
+  { texts }: EnvFileValues,
 ): void {
   const filesOf = (key: string) =>
-    (sources.get(key) ?? []).filter((name) => !name.endsWith('.local'));
+    [...(texts.get(key) ?? [])].flatMap(([name, raw]) =>
+      hasOwnValue(raw) && !name.endsWith('.local') ? [name] : [],
+    );
   const files = visibleFiles(cwd, [...new Set(secrets.flatMap(filesOf))].toSorted());
   const keys = secrets.filter((key) => filesOf(key).some((name) => files.includes(name)));
   report.warnings.push(...trackedSecretsWarning(files, keys));
@@ -398,6 +404,39 @@ async function reportChangedValues(
   }
 }
 
+/**
+ * The example file whose text the new schema takes. Git has the schema, so a file
+ * that Git ignores gives only the names of its variables.
+ */
+function chooseExampleFile(
+  { cwd, report }: InitContext,
+  { examples }: EnvFiles,
+): string | undefined {
+  const ignored = ignoredFiles(cwd, examples);
+  const file = examples.find((name) => ignored?.has(name) !== true);
+  const [first] = examples;
+  if (file === undefined && first !== undefined) {
+    report.warnings.push(
+      `Git ignores ${first}, so ${DOTENV_SCHEMA_FILE} has none of its values and comments. If your team can have them, add \`!${first}\` to .gitignore, delete ${DOTENV_SCHEMA_FILE}, and run \`vp dotenv init\` again.`,
+    );
+  }
+  return file;
+}
+
+/** Say when the Vite config can have another directory for the schema. `layoutProblem` knows a clear one. */
+function reportUnknownDirectory({ cwd, project, report }: InitContext): void {
+  const { file, integration } = project.config ?? {};
+  if (
+    file !== undefined &&
+    integration?.state === 'unknown' &&
+    (integration.option === 'envDir' || integration.option === 'root')
+  ) {
+    report.warnings.push(
+      `\`vp dotenv init\` cannot read \`${integration.option}\` in ${displayRelative(file, cwd)}. If it is another directory, delete ${DOTENV_SCHEMA_FILE} here, and run \`vp dotenv init\` there.`,
+    );
+  }
+}
+
 /** The note about the env files of an environment, when the schema does not select one. */
 function selectionNote(files: EnvFiles, schema: string, clientApp: boolean): Array<string> {
   const names = environmentsOf(files).map((environment) => `.env.${environment}`);
@@ -418,7 +457,10 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   }
   checkGit(context, files);
   const textInDraft = draft === undefined ? '' : textOfDraft(draft);
-  const example = itemNames(textInDraft).length > 0 ? textInDraft : env.example;
+  const isAdapted = itemNames(textInDraft).length > 0;
+  const exampleFile = isAdapted ? undefined : chooseExampleFile(context, files);
+  const example =
+    exampleFile === undefined ? textInDraft : fs.readFileSync(path.join(cwd, exampleFile), 'utf8');
   const keys = itemNames(example);
   // An example file has each variable of the project.
   const inCode = keys.length > 0 ? [] : await namesInCode(cwd, varlock);
@@ -466,13 +508,20 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   for (const { name, graph: loaded } of ofEnvironments) {
     report.warnings.push(...loadErrorWarning(loaded, name));
   }
-  report.warnings.push(...loadErrorWarning(graph), ...listsWarning(env.lists));
+  report.warnings.push(
+    ...loadErrorWarning(graph),
+    ...listsWarning(env.lists),
+    ...unloadableWarning(files.unloadable, clientApp),
+  );
   if (clientApp) {
     await reportChangedValues(context, load, env);
   }
   const unloaded = clientApp ? unloadedByVite(context) : undefined;
   setUpTypes(context, schema, unloaded);
   reportUnloaded(context, unloaded);
+  if (clientApp) {
+    reportUnknownDirectory(context);
+  }
 
   // Only names that varlock reads too: a line of a value can look like an item.
   const isItem = (key: string) => Object.hasOwn(graph.config, key);
@@ -488,16 +537,19 @@ async function createSchema(context: InitContext, draft: string | undefined): Pr
   report.notes.push(
     ...copiedValuesNote(created.copied),
     ...exampleValuesNote(created.moved.filter(isItem), created.removed.filter(isItem)),
-    // Without an env file, the example file is all that the project has.
-    ...(files.loaded.length > 0 ? defaultsNote(created.defaults.filter(isItem)) : []),
+    ...defaultsNotes(created.defaults.filter(isItem), env, environmentsOf(files)),
   );
-  const [exampleFile] = files.examples;
   if (exampleFile !== undefined) {
     report.notes.push(
       `${DOTENV_SCHEMA_FILE} takes the place of ${exampleFile}, which you can delete.`,
     );
   }
   report.notes.push(...selectionNote(files, schema, clientApp));
+  if (context.isWorkspaceRoot) {
+    report.notes.push(
+      `A package of this workspace loads this schema when its own ${DOTENV_SCHEMA_FILE} imports it with \`@import\`, or when the \`envDir\` of its Vite config is this directory.`,
+    );
+  }
 
   const isFromCode = inCode?.some((name) => !inFiles.includes(name)) ?? false;
   passMsg(createdMessage(exposures.length, files, isFromCode));
@@ -648,6 +700,7 @@ export async function runInit(cwd: string): Promise<number> {
   const context: InitContext = {
     cwd,
     project,
+    isWorkspaceRoot: await isWorkspaceRoot(project.directory),
     varlock: async (argv, without = []) =>
       await runCommandSilently(varlockCommand(varlock, argv, cwd, withoutVariables(envs, without))),
     report: { changed: [], notes: [], warnings: [] },

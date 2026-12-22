@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import type { RunInteractiveCommandOptions } from '../utils/command.ts';
 import { warnMsg } from '../utils/terminal.ts';
-import { detectWorkspace } from '../utils/workspace.ts';
+import { detectWorkspace, hasMemberPackages } from '../utils/workspace.ts';
 import type { VarlockPackage } from './varlock.ts';
 import { addVarlockArgs, addVarlockCommand, varlockVersionWarning } from './varlock.ts';
 
@@ -27,6 +27,16 @@ export async function installCommand(cwd: string): Promise<string> {
 export async function usesBun(cwd: string): Promise<boolean> {
   const workspace = await detectWorkspace(cwd).catch(() => undefined);
   return workspace?.packageManager === 'bun';
+}
+
+/** Whether `directory` is the root of a workspace with packages. */
+export async function isWorkspaceRoot(directory: string): Promise<boolean> {
+  const workspace = await detectWorkspace(directory).catch(() => undefined);
+  return (
+    workspace !== undefined &&
+    hasMemberPackages(workspace) &&
+    path.resolve(workspace.rootDir) === path.resolve(directory)
+  );
 }
 
 /** Warn when the version of `varlock` is not one that Vite+ supports. */

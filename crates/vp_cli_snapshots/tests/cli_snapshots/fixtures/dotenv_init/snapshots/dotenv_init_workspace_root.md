@@ -27,7 +27,9 @@ pass: Created .env.schema with 1 item from .env.example
   public           PORT
   changed          env.d.ts, vite.config.ts
 varlock masks only the values of sensitive items in logs.
+No env file here sets PORT, so the app now gets its value in .env.schema.
 .env.schema takes the place of .env.example, which you can delete.
+A package of this workspace loads this schema when its own .env.schema imports it with `@import`, or when the `envDir` of its Vite config is this directory.
 pass: Found no errors in 1 config item (1 has a value), loaded from .env.schema
 Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
 Start the server with `vp dotenv exec -- <command>`, which gives it the values.

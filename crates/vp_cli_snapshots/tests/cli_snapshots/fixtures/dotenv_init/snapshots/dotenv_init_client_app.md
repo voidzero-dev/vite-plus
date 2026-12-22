@@ -10,6 +10,7 @@ vp dotenv init in an app with env files: the values decide which items are secre
 
 ## `vpt write-file .gitignore 'node_modules
 .env*
+'\!'.env.example
 '`
 
 
@@ -78,6 +79,7 @@ Git must not ignore the schema
 ```
 node_modules
 .env*
+!.env.example
 !.env.schema
 ```
 

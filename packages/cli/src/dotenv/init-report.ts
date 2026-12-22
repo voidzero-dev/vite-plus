@@ -7,6 +7,7 @@ import { log, warnMsg } from '../utils/terminal.ts';
 import type { Exposure } from './classify.ts';
 import { hasPublicPrefix, hasSecretName, isShortValue } from './classify.ts';
 import type { EnvFiles, EnvFileValues } from './env-files.ts';
+import { environmentOf } from './env-files.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
@@ -130,14 +131,33 @@ export function exampleValuesNote(
   return notes;
 }
 
-/** The note about the items `keys` that had no value until now, and have the default of the schema. */
-export function defaultsNote(keys: ReadonlyArray<string>): Array<string> {
-  if (keys.length === 0) {
-    return [];
+/**
+ * The notes about `keys`, the items with a default in the schema: where no env
+ * file sets them, the app had no value until now. `environments` are those with
+ * env files of their own.
+ */
+export function defaultsNotes(
+  keys: ReadonlyArray<string>,
+  { texts }: Pick<EnvFileValues, 'texts'>,
+  environments: ReadonlyArray<string>,
+): Array<string> {
+  const names = [...new Set(['development', 'production', ...environments])].toSorted();
+  const groups = new Map<string, Array<string>>();
+  for (const key of keys) {
+    const sources = new Set(Array.from(texts.get(key)?.keys() ?? [], environmentOf));
+    const missing = names.filter((name) => !sources.has(name));
+    // Each environment loads `.env` and `.env.local`.
+    if (sources.has(undefined) || missing.length === 0) {
+      continue;
+    }
+    const place = sources.size === 0 ? 'No env file here' : `In ${listed(missing)}, no env file`;
+    groups.set(place, [...(groups.get(place) ?? []), key]);
   }
-  return [
-    `No env file here sets ${listed(shortened(keys))}, so the app now gets ${keys.length === 1 ? 'its value' : 'their values'} in ${DOTENV_SCHEMA_FILE}.`,
-  ];
+  return Array.from(
+    groups,
+    ([place, group]) =>
+      `${place} sets ${listed(shortened(group))}, so the app now gets ${group.length === 1 ? 'its value' : 'their values'} in ${DOTENV_SCHEMA_FILE}.`,
+  );
 }
 
 /** The note about the items that are public because of another one, in `copied` by key. */
@@ -205,7 +225,9 @@ export function secretWarnings(
         : `${listed(shortened(named))} have names of secrets, but the prefix makes them public, so the build puts the values into client code. Use each secret among them only in server code, under a name without the prefix, and replace it.`,
     );
   }
-  const short = secrets.filter((key) => values.get(key)?.some(isShortValue));
+  const short = [...secrets, ...keysOf('unclear')].filter((key) =>
+    values.get(key)?.some(isShortValue),
+  );
   if (short.length > 0) {
     warnings.push(
       `${listed(shortened(short))} ${short.length === 1 ? 'has a short value' : 'have short values'}. varlock stops each response of \`vp dev\` and each build that has the text of a secret, also as a part of other text. Use a longer value, or mark an item that is no secret \`@public @dynamic\`.`,
@@ -241,6 +263,25 @@ export function listsWarning(keys: ReadonlyArray<string>): Array<string> {
       : ['the values', 'lists, which have other texts'];
   return [
     `varlock reads ${value} of ${listed(shortened(keys))} as ${list}. To keep the text, put it in single quotes.`,
+  ];
+}
+
+/** The warning about `files`, such as `.env.prod.eu`, which Vite loads for a mode and varlock cannot load. */
+export function unloadableWarning(
+  files: ReadonlyArray<string>,
+  isClientApp: boolean,
+): Array<string> {
+  const [first] = files;
+  if (first === undefined) {
+    return [];
+  }
+  const it = files.length === 1 ? 'it' : 'them';
+  const newName = first
+    .slice('.env.'.length)
+    .replace(/\.local$/, '')
+    .replaceAll('.', '-');
+  return [
+    `varlock cannot load ${listed(files)}, because the name of an environment has no dot. Rename ${it}${isClientApp ? ' and the Vite mode' : ''}, as in .env.${newName}.`,
   ];
 }
 
