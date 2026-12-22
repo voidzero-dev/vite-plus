@@ -1,12 +1,12 @@
 // The result of `varlock load`, as `vp dotenv check` and `vp dotenv init` show it.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { passMsg, warnMsg } from '../utils/terminal.ts';
 import { checkPassMessage, itemsWithWarnings } from './env-graph.ts';
 import type { LoadedEnvGraph } from './integration.ts';
+import { withTemporaryDirectory } from './temporary-directory.ts';
 
 /**
  * Run `load` with the options that make varlock write its summary to a file,
@@ -16,14 +16,11 @@ import type { LoadedEnvGraph } from './integration.ts';
 export async function withSummary<T>(
   load: (options: ReadonlyArray<string>) => Promise<T>,
 ): Promise<{ result: T; summary: string }> {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-check-'));
-  try {
+  return await withTemporaryDirectory(async (directory) => {
     const file = path.join(directory, 'summary.txt');
     const result = await load(['--summary-file', file]);
     return { result, summary: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '' };
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+  });
 }
 
 /** Report a load of `env` without errors: what varlock checked, and the items with a warning. */

@@ -12,24 +12,31 @@ import type { JsonObject } from '../utils/json-value.ts';
 import { editJsonFile } from '../utils/json.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, passMsg } from '../utils/terminal.ts';
+import { changedItems } from './changed-values.ts';
 import { reportLoad, withSummary } from './check.ts';
+import { namesInCode } from './code-names.ts';
 import type { EnvFiles, EnvFileValues, RunVarlock } from './env-files.ts';
-import { environmentsOf, findEnvFiles, readEnvFiles, skippedFiles } from './env-files.ts';
+import { environmentsOf, findEnvFiles, readEnvFiles, withoutSourceLines } from './env-files.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { ignoredFiles, includeSchemaInGit } from './git-ignore.ts';
 import type { Report } from './init-report.ts';
 import {
+  changedValuesWarning,
+  copiedValuesNote,
   createdMessage,
+  defaultsNote,
   describeExposures,
   environmentNote,
   exampleValuesNote,
   listed,
+  listsWarning,
   loadErrorWarning,
   printReport,
   secretWarnings,
   trackedSecretsWarning,
 } from './init-report.ts';
-import { adaptDraft, hasExamplePlaceholder } from './new-schema.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { newSchema } from './new-schema.ts';
 import {
   availableTypesFile,
   ignoreInFormatter,
@@ -39,10 +46,17 @@ import {
   typesFileState,
 } from './project-setup.ts';
 import type { Project } from './project.ts';
-import { hasClientApp, layoutProblem, otherFramework, readProject } from './project.ts';
-import { importsSchema, isPublicByDefault, setTypesFilePath } from './schema-header.ts';
+import { clientPrefixes, layoutProblem, otherFramework, readProject } from './project.ts';
+import { importsSchema, isPublicByDefault, setsCurrentEnv } from './schema-header.ts';
 import { itemNames } from './schema-items.ts';
-import { installArgs, installCommand, varlockCommand, warnForVersion } from './varlock-cli.ts';
+import {
+  installArgs,
+  installCommand,
+  usesBun,
+  varlockCommand,
+  warnForVersion,
+} from './varlock-cli.ts';
+import { isVarlockDraft, textOfDraft } from './varlock-draft.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
   DOTENV_SCHEMA_FILE,
@@ -70,8 +84,7 @@ const ADD_ITEMS =
 
 /**
  * Make `package.json` in `directory` list varlock in `dependencies`, and install
- * it. Built server code imports varlock at run time, and `varlock init` runs its
- * own `<package manager> add varlock` when that field does not have it.
+ * it. Built server code imports varlock at run time.
  *
  * - Not listed (also when only a workspace root has it): `vp add` at the
  *   range that this vite-plus supports.
@@ -145,52 +158,47 @@ async function trackChanges<T>(
 /** Print what a varlock command that failed wrote. */
 function printOutput({ stdout, stderr }: RunCommandResult): void {
   process.stdout.write(stdout);
-  process.stderr.write(stderr);
+  process.stderr.write(withoutSourceLines(stderr.toString('utf8')));
 }
 
-interface Draft {
-  schema: string;
-  /** What `varlock init` printed. */
-  output: string;
+const TYPES_FILE = 'env.d.ts';
+
+/** The file for the types of `ENV` in the app at `cwd`: `env.d.ts`, unless the app has a use for it. */
+function availableDefaultTypesFile(cwd: string): string {
+  const isTaken =
+    isUserFile(path.join(cwd, TYPES_FILE)) || sourceOfTypesFile(cwd, TYPES_FILE) !== undefined;
+  return isTaken ? availableTypesFile(cwd, TYPES_FILE) : TYPES_FILE;
 }
 
-/** The schema that `varlock init` writes, or `undefined` when it fails. */
-async function draftSchema(context: InitContext): Promise<Draft | undefined> {
-  // `--agent` is the mode without prompts. varlock asks to delete the example
-  // file and to review its schema, but `vp dotenv init` changes that schema.
-  const result = await trackChanges(
-    context,
-    ['bunfig.toml'],
-    async () => await context.varlock(['init', '--agent']),
-  );
-  const schema = readTextIfExists(path.join(context.cwd, DOTENV_SCHEMA_FILE));
-  if (result.exitCode === 0 && schema !== undefined) {
-    return { schema, output: result.stdout.toString('utf8') };
+/** The file for the types in a new schema. The report says why it has another name. */
+function chooseTypesFile({ cwd, report }: InitContext): string {
+  const file = availableDefaultTypesFile(cwd);
+  const source = sourceOfTypesFile(cwd, TYPES_FILE);
+  if (isUserFile(path.join(cwd, TYPES_FILE))) {
+    report.notes.push(`Kept your ${TYPES_FILE}: varlock writes the types to ${file}.`);
+  } else if (source !== undefined) {
+    report.notes.push(
+      `varlock writes the types to ${file}, because TypeScript skips an ${TYPES_FILE} next to ${source}.`,
+    );
   }
-  printOutput(result);
-  errorMsg(`\`varlock init\` failed, so Vite+ did not set up ${DOTENV_SCHEMA_FILE}.`);
-  return undefined;
+  return file;
 }
 
-/** `schema` with a path for its types that no file of the user has. */
-function withOwnTypesFile({ cwd, report }: InitContext, schema: string): string {
-  const types = typesFileState(cwd, schema);
-  // `varlock init` writes one types decorator.
-  if (types.status === 'user-file') {
-    const [{ file, ownFile }] = types.conflicts;
-    report.notes.push(`Kept your ${file}: varlock writes the types to ${ownFile}.`);
-    return setTypesFilePath(schema, ownFile);
+/**
+ * Turn off the env files of Bun. It gives their values to each script, where they
+ * count as variables of the shell, which win over the files that varlock reads.
+ */
+async function setUpBun({ cwd, project, report }: InitContext): Promise<void> {
+  if (!(await usesBun(project.directory))) {
+    return;
   }
-  const [file] = types.status === 'generated' ? types.typesFiles : [];
-  const source = file === undefined ? undefined : sourceOfTypesFile(cwd, file);
-  if (file === undefined || source === undefined) {
-    return schema;
+  const file = path.join(project.directory, 'bunfig.toml');
+  const text = readTextIfExists(file) ?? '';
+  const [settings] = text.split(/^\[/m, 1);
+  if (!/^[ \t]*env[ \t]*=/m.test(settings)) {
+    fs.writeFileSync(file, `env = false\n${text}`);
+    report.changed.push(displayRelative(file, cwd));
   }
-  const ownFile = availableTypesFile(cwd, file);
-  report.notes.push(
-    `varlock writes the types to ${ownFile}, because TypeScript skips an ${file} next to ${source}.`,
-  );
-  return setTypesFilePath(schema, ownFile);
 }
 
 /**
@@ -264,6 +272,10 @@ function setUpTypes(
           ? `Make sure that ${tsconfig.tsconfig} includes ${tsconfig.file}, so that TypeScript has the types of \`ENV\`. Vite+ cannot read all files in its \`extends\`.`
           : `Add "${tsconfig.file}" to \`${tsconfig.key}\` in ${tsconfig.tsconfig}, so that TypeScript has the types of \`ENV\`.`,
       );
+    } else if (tsconfig.status === 'excluded') {
+      report.warnings.push(
+        `The entry "${tsconfig.entry}" of \`exclude\` in ${tsconfig.tsconfig} covers ${file}. Change it, so that TypeScript has the types of \`ENV\`.`,
+      );
     }
     setUpFormatter(context, file, unloaded);
   }
@@ -299,7 +311,7 @@ function checkGit({ cwd, report }: InitContext, files: EnvFiles): void {
   );
   if (visible.length > 0) {
     report.warnings.push(
-      `Git does not ignore ${listed(visible)}, so a commit can have the values. Add \`*.local\` to .gitignore.`,
+      `Git does not ignore ${listed(visible)}, so a commit can have the values. Add \`*.local\` to .gitignore, and run \`git rm --cached ${visible.join(' ')}\` if Git tracks ${visible.length === 1 ? 'it' : 'them'}.`,
     );
   }
 }
@@ -337,43 +349,66 @@ function reportUnloaded(
   }
 }
 
-/** Load the new schema for each of `environments`, then without one. Returns the last load. */
+/** The result of `varlock load` for a new schema. */
+interface NewSchemaLoad {
+  result: RunCommandResult;
+  summary: string;
+  graph: LoadedEnvGraph | undefined;
+  /** The result for each environment with env files of its own. */
+  ofEnvironments: ReadonlyArray<{ name: string; graph: LoadedEnvGraph | undefined }>;
+}
+
+/** Load the new schema for each of `environments`, and without one. */
 async function loadNewSchema(
-  { report, varlock }: InitContext,
+  { varlock }: InitContext,
   environments: ReadonlyArray<string>,
-): Promise<{ result: RunCommandResult; summary: string }> {
+): Promise<NewSchemaLoad> {
   // Vite+ shows no value here, so `--agent` keeps the secrets out of its memory.
   const options = ['--agent', '--include-internal'];
-  const results = await Promise.all(
-    environments.map(async (name) => await varlock(loadGraphArgs(name, ...options))),
-  );
-  for (const [index, name] of environments.entries()) {
-    const graph = parseEnvGraph(results[index].stdout.toString('utf8'));
-    report.warnings.push(...loadErrorWarning(graph, name));
+  const ofEnvironments: Array<{ name: string; graph: LoadedEnvGraph | undefined }> = [];
+  // One after the other: each load writes the types, and the `.env` of 1Password is
+  // a named pipe for one reader. The load without an environment is the last.
+  for (const name of environments) {
+    const { stdout } = await varlock(loadGraphArgs(name, ...options));
+    ofEnvironments.push({ name, graph: parseEnvGraph(stdout.toString('utf8')) });
   }
-  // Each load writes the types, so the one without an environment is the last.
-  return await withSummary(
-    async (summary) => await varlock(loadGraphArgs(undefined, ...options, ...summary)),
+  const { result, summary } = await withSummary(
+    async (summaryFile) => await varlock(loadGraphArgs(undefined, ...options, ...summaryFile)),
   );
+  const graph = parseEnvGraph(result.stdout.toString('utf8'));
+  return { result, summary, graph, ofEnvironments };
 }
 
-/** `files` without the example files that `varlock init` skipped, as its `output` says. */
-function withoutSkippedFiles({ report }: InitContext, files: EnvFiles, output: string): EnvFiles {
-  const skipped = skippedFiles(output, files.examples);
-  if (skipped.length === 0) {
-    return files;
+/** Say which values in the env files the app got in another way from Vite until now. */
+async function reportChangedValues(
+  { cwd, report }: InitContext,
+  { graph, ofEnvironments }: NewSchemaLoad,
+  { lists }: EnvFileValues,
+): Promise<void> {
+  const seen = new Set(lists);
+  const loads = [{ name: undefined, graph }, ...ofEnvironments];
+  for (const { name, graph: loaded } of loads) {
+    const changed = loaded === undefined ? [] : await changedItems(cwd, loaded, name);
+    const keys = changed.filter((key) => !seen.has(key));
+    report.warnings.push(...changedValuesWarning(keys, name));
+    if (name === undefined) {
+      // The other environments have these files too.
+      keys.forEach((key) => seen.add(key));
+    }
   }
-  report.warnings.push(
-    `varlock cannot read ${listed(skipped)}, so the schema has nothing from ${skipped.length === 1 ? 'it' : 'them'}.`,
-  );
-  return { ...files, examples: files.examples.filter((name) => !skipped.includes(name)) };
 }
 
-/** Create the schema, from the draft that an earlier `varlock init` left, if any. */
-async function createSchema(context: InitContext, leftDraft: string | undefined): Promise<number> {
+/** The note about the env files of an environment, when the schema does not select one. */
+function selectionNote(files: EnvFiles, schema: string, clientApp: boolean): Array<string> {
+  const names = environmentsOf(files).map((environment) => `.env.${environment}`);
+  return setsCurrentEnv(schema) ? [] : environmentNote(names, clientApp);
+}
+
+/** Create the schema. `draft` is the one that a `varlock init` of the user left, if any. */
+async function createSchema(context: InitContext, draft: string | undefined): Promise<number> {
   const { cwd, project, report, varlock } = context;
-  const found = findEnvFiles(cwd);
-  const env = await readEnvFiles(found, varlock);
+  const files = findEnvFiles(cwd);
+  const env = await readEnvFiles(cwd, files, varlock);
   if (env.problems.length > 0) {
     const count = env.problems.length === 1 ? 'an env file' : `${env.problems.length} env files`;
     errorMsg(
@@ -381,18 +416,33 @@ async function createSchema(context: InitContext, leftDraft: string | undefined)
     );
     return 1;
   }
-  // Before `varlock init`, which adds its own line to `.gitignore` otherwise.
-  checkGit(context, found);
-  const draft =
-    leftDraft === undefined ? await draftSchema(context) : { schema: leftDraft, output: '' };
-  if (draft === undefined) {
-    return 1;
+  checkGit(context, files);
+  const textInDraft = draft === undefined ? '' : textOfDraft(draft);
+  const example = itemNames(textInDraft).length > 0 ? textInDraft : env.example;
+  const keys = itemNames(example);
+  // An example file has each variable of the project.
+  const inCode = keys.length > 0 ? [] : await namesInCode(cwd, varlock);
+  if (inCode === undefined) {
+    report.warnings.push(
+      'varlock cannot look for variables in the code, so the schema has only those of the env files.',
+    );
   }
-  const files = withoutSkippedFiles(context, found, draft.output);
-  const clientApp = hasClientApp(project, itemNames(draft.schema));
-  const created = adaptDraft(draft.schema, { ...env, clientApp });
-  const schema = withOwnTypesFile(context, created.schema);
+  const inFiles = [...env.values.keys(), ...env.examples.keys()];
+  const names = [...new Set([...inFiles, ...(inCode ?? [])])];
+  const publicPrefixes = clientPrefixes(project, [...keys, ...names]);
+  const [publicPrefix] = publicPrefixes;
+  const clientApp = publicPrefix !== undefined;
+  const typesFile = chooseTypesFile(context);
+  const { schema, ...created } = newSchema({
+    typesFile,
+    publicPrefixes,
+    example,
+    names,
+    shellNames: new Set(Object.keys(process.env)),
+    env,
+  });
   fs.writeFileSync(path.join(cwd, DOTENV_SCHEMA_FILE), schema);
+  await setUpBun(context);
   if (created.exposures.size === 0) {
     passMsg(
       `Created ${DOTENV_SCHEMA_FILE} without items, because no env file and no code has a variable`,
@@ -402,19 +452,24 @@ async function createSchema(context: InitContext, leftDraft: string | undefined)
     return 0;
   }
 
-  const types = typesFileState(cwd, schema);
-  const { result, summary } = await trackChanges(
+  const load = await trackChanges(
     context,
-    types.status === 'generated' ? types.typesFiles : [],
+    [typesFile],
     async () => await loadNewSchema(context, environmentsOf(files)),
   );
-  const graph = parseEnvGraph(result.stdout.toString('utf8'));
+  const { result, summary, graph, ofEnvironments } = load;
   if (graph === undefined) {
     printOutput(result);
     errorMsg(`varlock cannot load the new ${DOTENV_SCHEMA_FILE}.`);
     return 1;
   }
-  report.warnings.push(...loadErrorWarning(graph));
+  for (const { name, graph: loaded } of ofEnvironments) {
+    report.warnings.push(...loadErrorWarning(loaded, name));
+  }
+  report.warnings.push(...loadErrorWarning(graph), ...listsWarning(env.lists));
+  if (clientApp) {
+    await reportChangedValues(context, load, env);
+  }
   const unloaded = clientApp ? unloadedByVite(context) : undefined;
   setUpTypes(context, schema, unloaded);
   reportUnloaded(context, unloaded);
@@ -423,7 +478,7 @@ async function createSchema(context: InitContext, leftDraft: string | undefined)
   const isItem = (key: string) => Object.hasOwn(graph.config, key);
   const exposures = [...created.exposures].filter(([key]) => isItem(key));
   if (clientApp) {
-    report.warnings.push(...secretWarnings(exposures, env));
+    report.warnings.push(...secretWarnings(exposures, env, publicPrefixes));
   }
   reportTrackedSecrets(
     context,
@@ -431,16 +486,22 @@ async function createSchema(context: InitContext, leftDraft: string | undefined)
     env,
   );
   report.notes.push(
+    ...copiedValuesNote(created.copied),
     ...exampleValuesNote(created.moved.filter(isItem), created.removed.filter(isItem)),
+    // Without an env file, the example file is all that the project has.
+    ...(files.loaded.length > 0 ? defaultsNote(created.defaults.filter(isItem)) : []),
   );
-  const [example] = files.examples;
-  if (example !== undefined) {
-    report.notes.push(`${DOTENV_SCHEMA_FILE} takes the place of ${example}, which you can delete.`);
+  const [exampleFile] = files.examples;
+  if (exampleFile !== undefined) {
+    report.notes.push(
+      `${DOTENV_SCHEMA_FILE} takes the place of ${exampleFile}, which you can delete.`,
+    );
   }
-  report.notes.push(...environmentNote(files, schema, clientApp));
+  report.notes.push(...selectionNote(files, schema, clientApp));
 
-  passMsg(createdMessage(new Map([...created.sources].filter(([key]) => isItem(key))), files, env));
-  const { rows, notes } = describeExposures(exposures, clientApp);
+  const isFromCode = inCode?.some((name) => !inFiles.includes(name)) ?? false;
+  passMsg(createdMessage(exposures.length, files, isFromCode));
+  const { rows, notes } = describeExposures(exposures, publicPrefix);
   printReport({ ...report, notes: [...notes, ...report.notes] }, rows);
   if (graph.errors === undefined) {
     reportLoad(graph, summary, cwd);
@@ -469,11 +530,8 @@ function reportMissingTypes({ cwd, report }: InitContext, schema: string): void 
       `\`vp dotenv init\` cannot read the \`path\` of \`${types.decorator}(...)\` in ${DOTENV_SCHEMA_FILE}, so it did not write that file, which can be one of yours. Use a plain \`path\`, then run \`vp dotenv init\` again.`,
     );
   } else if (types.status !== 'generated') {
-    const isTaken =
-      isUserFile(path.join(cwd, 'env.d.ts')) || sourceOfTypesFile(cwd, 'env.d.ts') !== undefined;
-    const file = isTaken ? availableTypesFile(cwd, 'env.d.ts') : 'env.d.ts';
     report.notes.push(
-      `${DOTENV_SCHEMA_FILE} writes no types for \`ENV\`. To get them, add \`# @generateTsTypes(path=${file}, importMetaEnv=none)\` to its header, then run \`vp dotenv init\` again.`,
+      `${DOTENV_SCHEMA_FILE} writes no types for \`ENV\`. To get them, add \`# @generateTsTypes(path=${availableDefaultTypesFile(cwd)}, importMetaEnv=none)\` to its header, then run \`vp dotenv init\` again.`,
     );
   }
 }
@@ -483,6 +541,7 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   const { cwd, project, report } = context;
   const files = findEnvFiles(cwd);
   const keys = itemNames(schema);
+  await setUpBun(context);
   if (keys.length === 0 && !importsSchema(schema)) {
     checkGit(context, files);
     passMsg(`Kept ${DOTENV_SCHEMA_FILE}, which has no items`);
@@ -490,7 +549,8 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
     log(ADD_ITEMS);
     return 0;
   }
-  const clientApp = hasClientApp(project, keys);
+  const [publicPrefix] = clientPrefixes(project, keys);
+  const clientApp = publicPrefix !== undefined;
   const unloaded = clientApp ? unloadedByVite(context) : undefined;
   const types = typesFileState(cwd, schema);
   if (types.status === 'generated') {
@@ -519,12 +579,12 @@ async function setUpSchema(context: InitContext, schema: string): Promise<number
   }
   if (clientApp && isPublicByDefault(schema)) {
     report.warnings.push(
-      `Each item of ${DOTENV_SCHEMA_FILE} without \`@sensitive\` is public (\`@defaultSensitive=false\`), so client code can read it. To make only \`VITE_*\` items public, as Vite does, set \`@defaultSensitive=inferFromPrefix('VITE_')\`.`,
+      `Each item of ${DOTENV_SCHEMA_FILE} without \`@sensitive\` is public (\`@defaultSensitive=false\`), so client code can read it. To make only \`${publicPrefix}*\` items public, set \`@defaultSensitive=inferFromPrefix('${publicPrefix}')\`.`,
     );
   }
   checkGit(context, files);
   reportUnloaded(context, unloaded);
-  report.notes.push(...environmentNote(files, schema, clientApp));
+  report.notes.push(...selectionNote(files, schema, clientApp));
   passMsg(
     types.status === 'generated'
       ? `Kept ${DOTENV_SCHEMA_FILE}, and set up the project for its types`
@@ -560,8 +620,8 @@ export async function runInit(cwd: string): Promise<number> {
     errorMsg(`Could not read ${DOTENV_SCHEMA_FILE}: ${errorMessage(error)}`);
     return 1;
   }
-  // `varlock init` writes `.env.schema` in the working directory, which varlock
-  // does not load when `varlock.loadPath` names another path.
+  // Vite+ writes `.env.schema` in the working directory, which varlock does not
+  // load when `varlock.loadPath` names another path.
   const loadPaths = otherLoadPaths(cwd);
   if (loadPaths !== undefined) {
     const paths = loadPaths.map((entry) => displayRelative(entry, cwd) || '.').join(', ');
@@ -571,9 +631,8 @@ export async function runInit(cwd: string): Promise<number> {
     return 1;
   }
   const project = readProject(cwd);
-  // A schema with the placeholder of varlock is the draft of a run that stopped,
-  // or of a plain `varlock init`.
-  const isNew = original === undefined || hasExamplePlaceholder(original);
+  // A draft of `varlock init`, or the file of an earlier run that did not end.
+  const isNew = original === undefined || isVarlockDraft(original);
   const problem = isNew ? layoutProblem(cwd, project, findEnvFiles(cwd)) : undefined;
   if (problem !== undefined) {
     errorMsg(problem);

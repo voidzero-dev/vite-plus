@@ -56,7 +56,7 @@ pass: Created .env.schema with 3 items from .env and the source code
   changed          env.d.ts
 varlock masks only the values of sensitive items in logs.
 `vp fmt` and `vp check` format env.d.ts, which varlock writes in its own format. To leave it out, set `fmt.ignorePatterns` to ['env.d.ts'] in a new vite.config.ts.
-warn: Git does not ignore .env, which has the value of API_TOKEN. Add the file to .gitignore, or keep the value in a file that Git ignores. If a commit has it already, replace the secret.
+warn: Git does not ignore .env, which has the value of API_TOKEN. Add the file to .gitignore, or keep the value in a file that Git ignores. If a commit has it already, also run `git rm --cached .env`, and replace the secret.
 pass: Found no errors in 3 config items (2 have a value), loaded from .env.schema, .env
 Review .env.schema. Items without a value there are optional. Mark those that the app needs `@required`, so that `vp dotenv check` finds a missing value.
 Start the server with `vp dotenv exec -- <command>`, which gives it the values.
@@ -98,7 +98,7 @@ a framework that does not read the Vite config
 ```
 pass: Kept .env.schema, and set up the project for its types
 `vp fmt` and `vp check` format env.d.ts, which varlock writes in its own format. To leave it out, set `fmt.ignorePatterns` to ['env.d.ts'] in a new vite.config.ts.
-warn: Each item of .env.schema without `@sensitive` is public (`@defaultSensitive=false`), so client code can read it. To make only `VITE_*` items public, as Vite does, set `@defaultSensitive=inferFromPrefix('VITE_')`.
+warn: Each item of .env.schema without `@sensitive` is public (`@defaultSensitive=false`), so client code can read it. To make only `NEXT_PUBLIC_*` items public, set `@defaultSensitive=inferFromPrefix('NEXT_PUBLIC_')`.
 warn: Next.js does not read the Vite config, so it does not load this schema. Start it with `vp dotenv exec -- next dev`, or add @varlock/nextjs-integration.
 Run `vp dotenv check` to validate the values.
 ```

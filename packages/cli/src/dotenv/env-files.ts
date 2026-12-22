@@ -2,51 +2,75 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { parseEnv } from 'node:util';
 
 import type { RunCommandResult } from '../utils/command.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import { ignoredFiles } from './git-ignore.ts';
+import type { LoadedEnvGraph } from './integration.ts';
 import { loadedText } from './integration.ts';
+import { itemValues } from './schema-items.ts';
+import { withTemporaryDirectory } from './temporary-directory.ts';
 import { DOTENV_SCHEMA_FILE, loadGraphArgs } from './varlock.ts';
 
 export const ENV_FILE = /^\.env(?:\.|$)/;
 /** varlock takes these for notes and types, and not for env files. */
 const OTHER_FILE = /\.(?:md|d\.ts)$/;
-/** The files that `varlock init` can copy, in its order of preference. */
-const EXAMPLE_FILES = [
-  /^\.env\.example$/,
-  /^\.env\.example\./,
-  /^\.env\.sample$/,
-  /^\.env\.sample\./,
-  /^\.env\.(?:example|sample)/,
+/** The parts of a name that say that a file is an example, in the order of preference. */
+const EXAMPLE_WORDS = [
+  'example',
+  'examples',
+  'sample',
+  'samples',
+  'template',
+  'tpl',
+  'dist',
+  'default',
+  'defaults',
 ];
 /** varlock loads no file whose name has more parts, such as `.env.example.docker`. */
-const LOADABLE = /^\.env\.[^.]+(?:\.local)?$/;
+const LOADABLE = /^\.env(?:\.[^.]+(?:\.local)?)?$/;
 
 // The last part of an env file name that names no environment: the files of
-// varlock and other tools, templates, encrypted copies, backups, and other formats.
+// varlock and other tools, encrypted copies, backups, and other formats.
 const NO_ENVIRONMENT =
-  /^(?:schema|local|defaults?|keys|vault|me|examples?|sample|template|tpl|dist|enc|encrypted|gpg|age|sops|op|bak|backup|old|orig|save|swp|tmp|json|ya?ml|md|ts|js|sh)$/;
+  /^(?:schema|local|keys|vault|me|enc|encrypted|gpg|age|sops|op|bak|backup|old|orig|save|swp|tmp|json|ya?ml|md|ts|js|sh)$/;
 
 /** The env files of a directory. */
 export interface EnvFiles {
   /** The files that varlock loads, in one environment or in all. */
   loaded: ReadonlyArray<string>;
   /**
-   * The files that say which variables a project needs, as `.env.example`.
-   * `varlock init` copies the first one, and only reads the names in the others.
+   * The files that say which variables a project needs, such as `.env.example`.
+   * A new schema has the text of the first one.
    */
   examples: ReadonlyArray<string>;
-  /** Files such as `.env.template`, in which `varlock init` also reads the names. */
-  others: ReadonlyArray<string>;
   /** Directories with the name of an env file, which varlock cannot read. */
   directories: ReadonlyArray<string>;
+}
+
+/**
+ * The place of the example file `name` in the order of preference, or `undefined`
+ * for another file: `.env.example`, then `.env.local.example`, then a file for one
+ * use, such as `.env.example.docker` or `.env.e2e.example`.
+ */
+function exampleRank(name: string): number | undefined {
+  const parts = name.split('.').slice(2);
+  const words = parts.flatMap((part) => part.split(/[-_]/));
+  const rank = words.map((word) => EXAMPLE_WORDS.indexOf(word)).find((index) => index !== -1);
+  if (rank === undefined || words.length === 1) {
+    return rank;
+  }
+  const isLocal = parts.length === 2 && parts[0] === 'local';
+  return rank + EXAMPLE_WORDS.length * (isLocal ? 1 : 2);
 }
 
 /** The environment of an env file, such as `production` for `.env.production.local`. */
 function environmentOf(fileName: string): string | undefined {
   const name = /^\.env\.([^.]+)(?:\.local)?$/.exec(fileName)?.[1];
-  return name === undefined || NO_ENVIRONMENT.test(name) ? undefined : name;
+  const isOther =
+    name === undefined || NO_ENVIRONMENT.test(name) || exampleRank(fileName) !== undefined;
+  return isOther ? undefined : name;
 }
 
 /** Whether varlock loads the file `name`, in one environment or in all. */
@@ -54,41 +78,71 @@ function isLoaded(name: string): boolean {
   return name === '.env' || name === '.env.local' || environmentOf(name) !== undefined;
 }
 
-/** The place of the example file `name` in the preference of `varlock init`, or -1. */
-function exampleRank(name: string): number {
-  return EXAMPLE_FILES.findIndex((pattern) => pattern.test(name));
-}
-
 /** The env files in `directory`, without `.env.schema`. */
 export function findEnvFiles(directory: string): EnvFiles {
   const files: Array<string> = [];
   const directories: Array<string> = [];
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    // A named pipe, such as the `.env` of 1Password, asks the user for each read.
-    if (!ENV_FILE.test(entry.name) || OTHER_FILE.test(entry.name) || entry.isFIFO()) {
-      continue;
+    if (ENV_FILE.test(entry.name) && !OTHER_FILE.test(entry.name)) {
+      (entry.isDirectory() ? directories : files).push(entry.name);
     }
-    (entry.isDirectory() ? directories : files).push(entry.name);
   }
-  const examples = files.filter((name) => exampleRank(name) !== -1).toSorted();
+  const names = files.toSorted();
+  const examples = names.flatMap((name) => {
+    const rank = exampleRank(name);
+    return rank === undefined ? [] : [{ name, rank }];
+  });
   return {
-    loaded: files.filter((name) => isLoaded(name) && !examples.includes(name)).toSorted(),
-    examples: examples.toSorted((left, right) => exampleRank(left) - exampleRank(right)),
-    others: files
-      .filter((name) => name !== DOTENV_SCHEMA_FILE && !isLoaded(name) && !examples.includes(name))
-      .toSorted(),
+    loaded: names.filter(isLoaded),
+    examples: examples.toSorted((left, right) => left.rank - right.rank).map(({ name }) => name),
     directories: directories.toSorted(),
   };
 }
 
-/** The files among `names` that `varlock init` could not read, as its output `text` says. */
-export function skippedFiles(text: string, names: ReadonlyArray<string>): Array<string> {
-  const skipped = new Set(
-    stripVTControlCharacters(text)
-      .split('\n')
-      .flatMap((line) => (line.startsWith('Unable to parse ') ? [path.basename(line.trim())] : [])),
-  );
-  return names.filter((name) => skipped.has(name));
+/** A function, such as `exec("…")`, or a reference, such as `$PORT`. */
+export const UNRESOLVED_TEXT = /^\w+\(|\$/;
+
+/** The text of `file`, `''` when this user cannot read it. varlock then says so. */
+function readText(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** An env file that stays on this machine. */
+export interface LocalEnvFile {
+  file: string;
+  /** The variables whose text is the value. varlock resolves the other ones. */
+  variables: ReadonlyMap<string, string>;
+}
+
+/**
+ * The env files in `directory` that stay on this machine, of every environment:
+ * the ones that Git ignores, and those with `.local` in the name. Their values
+ * need no load, which can ask the user or a secret manager.
+ */
+export function localEnvFiles(directory: string): Array<LocalEnvFile> {
+  const names = findEnvFiles(directory).loaded;
+  const ignored = ignoredFiles(directory, names);
+  return names.flatMap((name) => {
+    if (!name.endsWith('.local') && ignored?.has(name) !== true) {
+      return [];
+    }
+    const file = path.join(directory, name);
+    if (!fs.statSync(file).isFile()) {
+      // A named pipe, such as the `.env` of 1Password, which asks the user.
+      return [];
+    }
+    const variables = new Map<string, string>();
+    for (const [key, text = ''] of Object.entries(parseEnv(fs.readFileSync(file, 'utf8')))) {
+      if (!UNRESOLVED_TEXT.test(text)) {
+        variables.set(key, text);
+      }
+    }
+    return [{ file, variables }];
+  });
 }
 
 /** The environments that have env files of their own, in `files`. */
@@ -97,26 +151,35 @@ export function environmentsOf({ loaded }: EnvFiles): Array<string> {
   return [...environments].toSorted();
 }
 
-/** The values in the env files of a project. */
+/** What the env files of a project have. */
 export interface EnvFileValues {
-  /** The values of each variable in the files that varlock loads. */
+  /** The text behind the `=` of each variable in the files that varlock loads. */
+  texts: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Each variable in these files, with its values. A variable can have none. */
   values: ReadonlyMap<string, ReadonlyArray<string>>;
-  /** The value of each variable in the example file, `''` for none. */
-  examples: ReadonlyMap<string, string>;
   /** The files with a value of each variable, of those that varlock loads. */
   sources: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The variables with a list or an object without quotes. varlock changes its text. */
+  lists: ReadonlyArray<string>;
+  /** The value of each variable in the example files, `''` for none. The first file wins. */
+  examples: ReadonlyMap<string, string>;
+  /** The text of the first example file, `''` without one. */
+  example: string;
   /** Why varlock cannot read a file, with the position. Not with text of the file. */
   problems: ReadonlyArray<string>;
 }
 
-/** Why varlock could not read the env file `name`. */
-function readProblem(name: string, { stderr }: RunCommandResult, reason: string): string {
-  // varlock prints the source line below the position. It can have a secret.
-  const position = /📂 [^\n]*?(:\d+:\d+)\s*$/mu.exec(stderr.toString('utf8'))?.[1] ?? '';
-  const text = reason.replace(`${name}: `, '').replace(/^Parse error: /, '');
-  return text.includes(String.raw`\u{FEFF}`) || text.includes('\uFEFF')
-    ? `${name} starts with a byte order mark. Save it as UTF-8 without one.`
-    : `${name}${position}: ${text}`;
+/**
+ * `output` of varlock without the source lines of env files, which can have a
+ * secret. varlock prints such a line and a marker below each position. The lines of
+ * the schema stay, because Git has them.
+ */
+export function withoutSourceLines(output: string): string {
+  return output.replaceAll(
+    /^(📂 .*?([^/\\\n]*):\d+:\d+\n).*\n.*(?:\n|$)/gmu,
+    (lines: string, position: string, name: string) =>
+      name === DOTENV_SCHEMA_FILE ? lines : position,
+  );
 }
 
 /** Run the varlock CLI, without the variables `without` in its environment. */
@@ -125,48 +188,119 @@ export type RunVarlock = (
   without?: ReadonlyArray<string>,
 ) => Promise<RunCommandResult>;
 
-/** Load the env file `name` alone, with the values that the file itself has. */
-async function loadFile(name: string, load: RunVarlock) {
-  const argv = loadGraphArgs(undefined, '--path', name);
-  const result = await load(argv);
-  const graph = parseEnvGraph(result.stdout.toString('utf8'));
-  if (graph?.overrideKeys === undefined || graph.overrideKeys.length === 0) {
-    return { result, graph };
+/** An env file that varlock read alone. */
+interface ReadFile {
+  name: string;
+  text: string;
+  graph: LoadedEnvGraph | undefined;
+  /** Why varlock cannot read the file. */
+  problem: string | undefined;
+}
+
+/** Why varlock could not read the file `name` with `text`: `reason`, and the position from its output. */
+function readProblem(
+  { name, text }: Pick<ReadFile, 'name' | 'text'>,
+  reason: string | undefined,
+  stderr: string,
+): string {
+  if (text.startsWith('\uFEFF')) {
+    return `${name} starts with a byte order mark. Save it as UTF-8 without one.`;
   }
-  // A variable of the shell wins over the file, and it can be a real secret.
-  const own = await load(argv, graph.overrideKeys);
-  return { result: own, graph: parseEnvGraph(own.stdout.toString('utf8')) };
+  // varlock prints the source line below the position. It can have a secret.
+  const [, line, column] = /📂 [^\n]*?:(\d+):(\d+)\s*$/mu.exec(stderr) ?? [];
+  const position = line === undefined ? '' : `:${line}:${column}`;
+  const why = reason?.replace(/^.*?Parse error: /s, '') ?? 'varlock cannot read this file.';
+  // Text behind a list, a quoted text, or a call, such as `APP_TITLE=[DEV] Shop`.
+  const before = text.split('\n')[Number(line) - 1]?.slice(0, Number(column) - 1) ?? '';
+  const isPlainValue = /^[^#=]*=\s*(?!\s|["'`])/.test(before);
+  return `${name}${position}: ${why}${isPlainValue ? ' Put the value in single quotes to keep its text.' : ''}`;
 }
 
 /**
- * Read `files` with the parser of varlock: `load` runs its CLI. Each file has
- * its own load, because a later file hides the values of an earlier one.
+ * Read the env file `name` in `cwd` with the parser of varlock, whose CLI `load`
+ * runs. The file has its own load, because a later file hides the values of an
+ * earlier one.
  */
-export async function readEnvFiles(files: EnvFiles, load: RunVarlock): Promise<EnvFileValues> {
+async function readEnvFile(
+  cwd: string,
+  name: string,
+  load: RunVarlock,
+  directory: string,
+): Promise<ReadFile> {
+  const text = readText(path.join(cwd, name));
+  let file = name;
+  if (!LOADABLE.test(name)) {
+    file = path.join(directory, name, '.env.example');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, text);
+  }
+  const argv = loadGraphArgs(undefined, '--path', file);
+  let result = await load(argv);
+  let graph = parseEnvGraph(result.stdout.toString('utf8'));
+  if (graph?.overrideKeys !== undefined && graph.overrideKeys.length > 0) {
+    // A variable of the shell wins over the file, and it can be a real secret.
+    result = await load(argv, graph.overrideKeys);
+    graph = parseEnvGraph(result.stdout.toString('utf8'));
+  }
+  const reason = graph?.errors?.root?.[0];
+  const isRead = graph !== undefined && reason === undefined;
+  return {
+    name,
+    text,
+    graph,
+    problem: isRead
+      ? undefined
+      : readProblem({ name, text }, reason, result.stderr.toString('utf8')),
+  };
+}
+
+/** Read `files` in `cwd` with the varlock that `load` runs. */
+export async function readEnvFiles(
+  cwd: string,
+  files: EnvFiles,
+  load: RunVarlock,
+): Promise<EnvFileValues> {
+  const names = [...files.loaded, ...files.examples];
+  const read = await withTemporaryDirectory(
+    async (directory) =>
+      await Promise.all(names.map(async (name) => await readEnvFile(cwd, name, load, directory))),
+  );
+  const texts = new Map<string, Array<string>>();
   const values = new Map<string, Array<string>>();
-  const examples = new Map<string, string>();
   const sources = new Map<string, Array<string>>();
-  const problems: Array<string> = [];
-  const names = [...files.loaded, ...files.examples.filter((name) => LOADABLE.test(name))];
-  const results = await Promise.all(names.map(async (name) => await loadFile(name, load)));
-  for (const [index, name] of names.entries()) {
-    const { result, graph } = results[index];
-    const reason = graph === undefined ? 'varlock cannot read this file.' : graph.errors?.root?.[0];
-    if (graph === undefined || reason !== undefined) {
-      problems.push(readProblem(name, result, reason ?? ''));
-      continue;
+  const lists = new Set<string>();
+  const examples = new Map<string, string>();
+  for (const { name, text, graph } of read) {
+    const isExample = files.examples.includes(name);
+    for (const [key, raw] of isExample ? [] : itemValues(text)) {
+      texts.set(key, [...(texts.get(key) ?? []), raw]);
     }
-    for (const [key, item] of Object.entries(graph.config)) {
-      const text = loadedText(item) ?? '';
-      if (!files.examples.includes(name)) {
-        values.set(key, [...(values.get(key) ?? []), text]);
-        if (text !== '') {
-          sources.set(key, [...(sources.get(key) ?? []), name]);
-        }
-      } else if (!examples.has(key)) {
-        examples.set(key, text);
+    for (const [key, item] of Object.entries(graph?.config ?? {})) {
+      // `$VARLOCK_ENV` in a value makes it an item.
+      if (key.startsWith('VARLOCK_')) {
+        continue;
+      }
+      const value = loadedText(item) ?? '';
+      if (isExample) {
+        examples.set(key, examples.get(key) ?? value);
+        continue;
+      }
+      values.set(key, [...(values.get(key) ?? []), ...(value === '' ? [] : [value])]);
+      if (value !== '') {
+        sources.set(key, [...(sources.get(key) ?? []), name]);
+      }
+      if (typeof item.value === 'object') {
+        lists.add(key);
       }
     }
   }
-  return { values, examples, sources, problems };
+  return {
+    texts,
+    values,
+    sources,
+    lists: [...lists],
+    examples,
+    example: read.find(({ name }) => name === files.examples[0])?.text ?? '',
+    problems: read.flatMap(({ problem }) => problem ?? []),
+  };
 }

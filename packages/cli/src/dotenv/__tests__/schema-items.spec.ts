@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ItemEdit } from '../schema-items.ts';
 import {
   editItems,
   itemDecorators,
-  itemDefaults,
   itemNames,
-  itemReferences,
+  itemValues,
+  readValue,
+  references,
 } from '../schema-items.ts';
 
 const SCHEMA = `# @defaultSensitive=false
@@ -54,19 +54,30 @@ describe('itemNames', () => {
   });
 });
 
-describe('itemReferences', () => {
-  it('reads the names in the value of an item', () => {
-    const schema = 'A=fallback(\n  $B,\n  ref(C)\n)\nD=${E}-$A\nF="$G"\nH=plain\n';
-    expect(itemReferences(schema, 'A')).toEqual(['B', 'C']);
-    expect(itemReferences(schema, 'D')).toEqual(['E', 'A']);
-    expect(itemReferences(schema, 'F')).toEqual(['G']);
-    expect(itemReferences(schema, 'H')).toEqual([]);
-    expect(itemReferences(schema, 'MISSING')).toEqual([]);
-    expect(itemReferences('A=b # not $C\n', 'A')).toEqual([]);
+describe('itemValues', () => {
+  it('has the text of each value with its quotes, and without the comment behind it', () => {
+    const schema = `A=1 # one
+B="a # b" # two
+C=
+D=fallback(
+  $A, # three
+  $B
+)
+E = plain text\u0020
+A=2
+`;
+    expect(Object.fromEntries(itemValues(schema))).toEqual({
+      // The last one wins, as in varlock.
+      A: '2',
+      B: '"a # b"',
+      C: '',
+      D: 'fallback(\n  $A, # three\n  $B\n)',
+      E: 'plain text',
+    });
   });
 });
 
-describe('itemDefaults', () => {
+describe('readValue', () => {
   it.each<[string, string, boolean]>([
     ['', '', false],
     ['plain text', 'plain text', false],
@@ -75,14 +86,29 @@ describe('itemDefaults', () => {
     ["`it's`", "it's", false],
     ['"""\na\nb\n"""', '\na\nb\n', false],
     ['[1, 2]', '[1, 2]', false],
+    [String.raw`pa\$word`, 'pa$word', false],
     ['$OTHER', '$OTHER', true],
     ['"http://${HOST}:$PORT"', 'http://${HOST}:$PORT', true],
     ['$(openssl rand -hex 32)', '$(openssl rand -hex 32)', true],
     ['exec(`op read x`)', 'exec(`op read x`)', true],
-  ])('reads KEY=%s', (value, text, isComputed) => {
-    const [other, item] = [...itemDefaults(`OTHER=1\nKEY=${value} # comment\n`).values()];
-    expect(item).toEqual({ text, isComputed });
-    expect(other).toEqual({ text: '1', isComputed: false });
+    // Text behind the call makes it a text.
+    ['https(x)://a', 'https(x)://a', false],
+  ])('reads %s', (raw, text, isComputed) => {
+    expect(readValue(raw)).toEqual({ text, isComputed });
+  });
+});
+
+describe('references', () => {
+  it('reads the names in a value', () => {
+    expect(references('fallback(\n  $B,\n  ref(C)\n)')).toEqual(['B', 'C']);
+    expect(references('${E}-$A')).toEqual(['E', 'A']);
+    expect(references('"$G ref(\'H\')"')).toEqual(['G', 'H']);
+    expect(references('plain')).toEqual([]);
+  });
+
+  it('finds none in single quotes, and none behind a backslash', () => {
+    expect(references("'$A and ${B}'")).toEqual([]);
+    expect(references(String.raw`"pa\$A"`)).toEqual([]);
   });
 });
 
@@ -113,10 +139,19 @@ describe('itemDecorators', () => {
     expect(item.has('sensitive')).toBe(false);
     expect(item.value('type')).toBe('string(minLength=2)');
   });
+
+  it('reads the decorators in the comment behind a value, as varlock does', () => {
+    const [a, b] = itemDecorators(
+      'A=x # @public @type=url\nB="# @public" # not @public\n',
+    ).values();
+    expect(a.has('public')).toBe(true);
+    expect(a.value('type')).toBe('url');
+    expect(b.has('public')).toBe(false);
+  });
 });
 
 /** The schema with one item `A` after `editItems` removed its value. */
-const clear = (line: string) => editItems(`${line}\n`, new Map([['A', { clear: true }]]));
+const clear = (line: string) => editItems(`${line}\n`, new Map([['A', { value: '' }]]));
 
 describe('editItems', () => {
   it('changes only the lines that an edit names', () => {
@@ -145,15 +180,13 @@ export DB_PASSWORD=
 `);
   });
 
-  it('removes an item with its comments, and the value of one', () => {
-    const edits = new Map<string, ItemEdit | 'drop'>([
-      ['TLS_KEY', { add: ['@sensitive'], clear: true }],
-      ['PORT', 'drop'],
-    ]);
-    expect(editItems(PEM, edits)).toBe('# @sensitive\nTLS_KEY=\n');
-    expect(editItems('# note\nA=1\nB=2\n', new Map([['A', 'drop']]))).toBe('B=2\n');
-    // One blank line stays between the items around it.
-    expect(editItems('A=\n\nB=\n\nC=\n', new Map([['B', 'drop']]))).toBe('A=\n\nC=\n');
+  it('replaces a value that spans lines', () => {
+    expect(editItems(PEM, new Map([['TLS_KEY', { add: ['@sensitive'], value: '' }]]))).toBe(
+      '# @sensitive\nTLS_KEY=\nPORT=8080\n',
+    );
+    expect(editItems('A=[1] # one\n', new Map([['A', { value: "'[1]'" }]]))).toBe(
+      "A='[1]' # one\n",
+    );
   });
 
   it('keeps the comment behind a value that it removes', () => {
@@ -166,10 +199,5 @@ export DB_PASSWORD=
     expect(clear('A=http(s)://b # text')).toBe('A= # text\n');
     expect(clear('A = # text')).toBe('A= # text\n');
     expect(clear('A=1\r')).toBe('A=\r\n');
-  });
-
-  it('separates an item from the one above it', () => {
-    const edits = new Map(['A', 'B', 'C'].map((key) => [key, { separate: true }]));
-    expect(editItems('A=\n# @type=url\nB=\n\nC=\n', edits)).toBe('A=\n\n# @type=url\nB=\n\nC=\n');
   });
 });

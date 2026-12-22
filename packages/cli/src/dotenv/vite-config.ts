@@ -25,7 +25,13 @@ import {
 import { walk } from '../utils/ast.ts';
 import { displayRelative } from '../utils/path.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
-import { FUNCTIONS, isConfigHelper, parseConfig } from './config-edit.ts';
+import {
+  FUNCTIONS,
+  isConfigHelper,
+  isOtherConfigModule,
+  parseConfig,
+  propertyValues,
+} from './config-edit.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from './varlock.ts';
 
 /** What a Vite config exports by default. */
@@ -257,6 +263,21 @@ export function vitePlusIntegration(
     : { state: 'no-schema', root, envDirectory };
 }
 
+/** Vite compares the start of a name, so a pattern such as `TAURI_ENV_*` matches no variable. */
+const VARIABLE_PREFIX = /^[A-Za-z_]\w*$/;
+
+/** The prefixes that the config `file` has as text in `envPrefix`. */
+function configuredPrefixes(file: string, source: string): Array<string> {
+  return propertyValues(parseConfig(file, source).objects, 'envPrefix').flatMap((value) => {
+    const option = unwrapTypeExpression(value);
+    const elements: ReadonlyArray<Node | null> =
+      option.type === 'ArrayExpression' ? option.elements : [option];
+    return elements.flatMap((element) =>
+      isString(element) && VARIABLE_PREFIX.test(element.value) ? [element.value] : [],
+    );
+  });
+}
+
 function isSameDirectory(left: string, right: string): boolean {
   return path.resolve(left) === path.resolve(right);
 }
@@ -266,6 +287,8 @@ export interface ProjectConfig {
   file: string;
   exported: ConfigExport;
   integration: VitePlusIntegration;
+  /** The prefixes in `envPrefix`. Empty when the config sets none, or not as text. */
+  envPrefixes: ReadonlyArray<string>;
 }
 
 /** The Vite config in `directory`. A config that does not parse has an `unknown` state. */
@@ -280,12 +303,14 @@ export function readProjectConfig(directory: string): ProjectConfig | undefined 
       file,
       exported: configExport(file, source),
       integration: vitePlusIntegration(file, source, directory),
+      envPrefixes: configuredPrefixes(file, source),
     };
   } catch {
     return {
       file,
       exported: { kind: 'unknown' },
       integration: { state: 'unknown', option: 'dotenv' },
+      envPrefixes: [],
     };
   }
 }
@@ -307,7 +332,7 @@ function otherConfig(file: string, exported: ConfigExport): UnloadedSchema | und
       needsVitePlusConfig: true,
     };
   }
-  return exported.kind === 'define-config' && exported.module !== 'vite-plus'
+  return exported.kind === 'define-config' && isOtherConfigModule(exported.module)
     ? {
         reason: `${file} gets \`defineConfig\` from \`${exported.module}\``,
         fix: 'Import it from `vite-plus` instead (`vp migrate` does that).',

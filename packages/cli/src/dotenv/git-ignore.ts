@@ -6,10 +6,21 @@ import path from 'node:path';
 
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
+/**
+ * The environment for a Git command that reads the `.gitignore` files. A hook in
+ * a linked worktree has a `GIT_DIR` and no root of the working tree. Git would
+ * take the current directory as the root, without the `.gitignore` files above it.
+ */
+export function ignoreRulesEnv(): NodeJS.ProcessEnv {
+  const { GIT_DIR, GIT_WORK_TREE } = process.env;
+  return { ...process.env, GIT_DIR: GIT_WORK_TREE === undefined ? undefined : GIT_DIR };
+}
+
 function checkIgnore(cwd: string, args: ReadonlyArray<string>, input?: string) {
   const { status, stdout } = spawnSync('git', ['check-ignore', ...args], {
     cwd,
     input,
+    env: ignoreRulesEnv(),
     encoding: 'utf8',
   });
   // 1 is the status for no match. Another one means no repository, or no Git.

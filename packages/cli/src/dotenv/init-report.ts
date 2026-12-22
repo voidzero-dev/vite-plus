@@ -1,14 +1,13 @@
 // The text that `vp dotenv init` prints: what it made, what it changed, and
 // what is left to do. It names variables and files, and never shows a value.
 
+import path from 'node:path';
+
 import { log, warnMsg } from '../utils/terminal.ts';
 import type { Exposure } from './classify.ts';
 import { hasPublicPrefix, hasSecretName, isShortValue } from './classify.ts';
 import type { EnvFiles, EnvFileValues } from './env-files.ts';
-import { environmentsOf } from './env-files.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import type { ItemSource } from './new-schema.ts';
-import { setsCurrentEnv } from './schema-header.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
 /** What a run did and what is left to do. `init` prints it at the end, in one block. */
@@ -54,23 +53,11 @@ export function printReport(report: Report, rows: ReadonlyArray<string> = []): v
   }
 }
 
-/** The first line for a new schema, whose items `varlock init` found in `sources`. */
-export function createdMessage(
-  sources: ReadonlyMap<string, ItemSource>,
-  files: EnvFiles,
-  { values }: EnvFileValues,
-): string {
-  const [example, ...otherExamples] = files.examples;
-  const names = [...(example === undefined ? [] : [example]), ...files.loaded];
-  if ([...sources].some(([key, source]) => source === 'env-files' && !values.has(key))) {
-    names.push(...otherExamples, ...files.others);
-  }
-  if ([...sources.values()].includes('code')) {
-    names.push('the source code');
-  }
-  const count = sources.size === 1 ? '1 item' : `${sources.size} items`;
-  const from = names.length === 0 ? '' : ` from ${listed(names)}`;
-  return `Created ${DOTENV_SCHEMA_FILE} with ${count}${from}`;
+/** The first line for a new schema with `count` items, from `files` and also from the code. */
+export function createdMessage(count: number, files: EnvFiles, isFromCode: boolean): string {
+  const names = [...files.examples, ...files.loaded, ...(isFromCode ? ['the source code'] : [])];
+  const from = names.length === 0 ? '' : ` from ${listed(shortened(names))}`;
+  return `Created ${DOTENV_SCHEMA_FILE} with ${count === 1 ? '1 item' : `${count} items`}${from}`;
 }
 
 export interface ExposureText {
@@ -81,7 +68,7 @@ export interface ExposureText {
 /** Who can read the items of a new schema: the rows of names, and what they mean. */
 export function describeExposures(
   exposures: ReadonlyArray<[string, Exposure]>,
-  isClientApp: boolean,
+  publicPrefix: string | undefined,
 ): ExposureText {
   const keysOf = (...values: Array<Exposure>) =>
     exposures.flatMap(([key, exposure]) => (values.includes(exposure) ? [key] : []));
@@ -89,7 +76,7 @@ export function describeExposures(
   const settings = keysOf('server');
   const unclear = keysOf('unclear');
   const notes: Array<string> = [];
-  if (!isClientApp) {
+  if (publicPrefix === undefined) {
     notes.push('varlock masks only the values of sensitive items in logs.');
     if (unclear.length > 0) {
       notes.push('Unclear items are public. Mark the secrets among them `@sensitive`.');
@@ -108,7 +95,7 @@ export function describeExposures(
   }
   if (unclear.length > 0) {
     notes.push(
-      'Unclear items are sensitive, as each item without the `VITE_` prefix. Mark those that are no secret `@public`.',
+      `Unclear items are sensitive, as each item without the \`${publicPrefix}\` prefix. Mark those that are no secret \`@public\`.`,
     );
   }
   return {
@@ -143,23 +130,49 @@ export function exampleValuesNote(
   return notes;
 }
 
-/** How the commands select the env files of an environment, for a schema without `@currentEnv`. */
-export function environmentNote(
-  files: EnvFiles,
-  schema: string,
-  isClientApp: boolean,
-): Array<string> {
-  const environments = environmentsOf(files);
-  if (setsCurrentEnv(schema) || environments.length === 0) {
+/** The note about the items `keys` that had no value until now, and have the default of the schema. */
+export function defaultsNote(keys: ReadonlyArray<string>): Array<string> {
+  if (keys.length === 0) {
     return [];
   }
-  const names = listed(environments.map((name) => `.env.${name}`));
-  const example = environments.includes('production') ? 'production' : environments[0];
+  return [
+    `No env file here sets ${listed(shortened(keys))}, so the app now gets ${keys.length === 1 ? 'its value' : 'their values'} in ${DOTENV_SCHEMA_FILE}.`,
+  ];
+}
+
+/** The note about the items that are public because of another one, in `copied` by key. */
+export function copiedValuesNote(copied: ReadonlyMap<string, string>): Array<string> {
+  const [first, ...others] = copied;
+  if (first === undefined) {
+    return [];
+  }
+  if (others.length === 0) {
+    const [key, other] = first;
+    return [
+      `${key} is public, because ${other} gives its value to client code. If it is a secret, remove ${other}, and replace the secret.`,
+    ];
+  }
+  return [
+    `${listed(shortened([...copied.keys()]))} are public, because ${listed(shortened([...copied.values()]))} give their values to client code. If one of them is a secret, remove the variable for client code, and replace the secret.`,
+  ];
+}
+
+/**
+ * How the commands select `files`, the env files of an environment such as
+ * `.env.production`, for a schema without `@currentEnv`.
+ */
+export function environmentNote(files: ReadonlyArray<string>, isClientApp: boolean): Array<string> {
+  const environments = files.map((file) => path.extname(file).slice(1));
+  const [first] = environments;
+  if (first === undefined) {
+    return [];
+  }
+  const example = environments.includes('production') ? 'production' : first;
   const command = `\`vp dotenv check --env ${example}\``;
   return [
     isClientApp
-      ? `The Vite commands load ${names} in the Vite mode of the same name. The \`vp dotenv\` commands load ${environments.length === 1 ? 'it' : 'them'} with \`--env\`, as in ${command}.`
-      : `The \`vp dotenv\` commands load ${names} with \`--env\`, as in ${command}.`,
+      ? `The Vite commands load ${listed(files)} in the Vite mode of the same name. The \`vp dotenv\` commands load ${files.length === 1 ? 'it' : 'them'} with \`--env\`, as in ${command}.`
+      : `The \`vp dotenv\` commands load ${listed(files)} with \`--env\`, as in ${command}.`,
   ];
 }
 
@@ -170,12 +183,13 @@ export function environmentNote(
 export function secretWarnings(
   exposures: ReadonlyArray<[string, Exposure]>,
   { values }: EnvFileValues,
+  publicPrefixes: ReadonlyArray<string>,
 ): Array<string> {
   const keysOf = (exposure: Exposure) =>
     exposures.flatMap(([key, value]) => (value === exposure ? [key] : []));
   const secrets = keysOf('sensitive');
   const warnings: Array<string> = [];
-  const exposed = secrets.filter(hasPublicPrefix);
+  const exposed = secrets.filter((key) => hasPublicPrefix(key, publicPrefixes));
   if (exposed.length > 0) {
     warnings.push(
       `${listed(shortened(exposed))} ${exposed.length === 1 ? 'has' : 'have'} a public prefix, but the value looks like a secret, so client code cannot read it now. If it is no secret, mark it \`@public\`. If it is one, use it only in server code, under a name without the prefix, and replace it: the builds until now contain it.`,
@@ -191,12 +205,10 @@ export function secretWarnings(
         : `${listed(shortened(named))} have names of secrets, but the prefix makes them public, so the build puts the values into client code. Use each secret among them only in server code, under a name without the prefix, and replace it.`,
     );
   }
-  const short = secrets.filter((key) =>
-    values.get(key)?.some((value) => value !== '' && isShortValue(value)),
-  );
+  const short = secrets.filter((key) => values.get(key)?.some(isShortValue));
   if (short.length > 0) {
     warnings.push(
-      `${listed(shortened(short))} ${short.length === 1 ? 'has a short value' : 'have short values'}. varlock stops each response of \`vp dev\` and each build that has the text of a secret, also as a part of other text. Use a longer value.`,
+      `${listed(shortened(short))} ${short.length === 1 ? 'has a short value' : 'have short values'}. varlock stops each response of \`vp dev\` and each build that has the text of a secret, also as a part of other text. Use a longer value, or mark an item that is no secret \`@public @dynamic\`.`,
     );
   }
   return warnings;
@@ -214,7 +226,32 @@ export function trackedSecretsWarning(
   const [value, it, secret] =
     keys.length === 1 ? ['value', 'it', 'secret'] : ['values', 'them', 'secrets'];
   return [
-    `Git does not ignore ${listed(files)}, which ${have} the ${value} of ${listed(shortened(keys))}. Add the ${file} to .gitignore, or keep the ${value} in a file that Git ignores. If a commit has ${it} already, replace the ${secret}.`,
+    `Git does not ignore ${listed(files)}, which ${have} the ${value} of ${listed(shortened(keys))}. Add the ${file} to .gitignore, or keep the ${value} in a file that Git ignores. If a commit has ${it} already, also run \`git rm --cached ${files.join(' ')}\`, and replace the ${secret}.`,
+  ];
+}
+
+/** The warning about `keys`, whose unquoted value in an env file is a list or an object for varlock. */
+export function listsWarning(keys: ReadonlyArray<string>): Array<string> {
+  if (keys.length === 0) {
+    return [];
+  }
+  const [value, list] =
+    keys.length === 1
+      ? ['the value', 'a list, which has another text']
+      : ['the values', 'lists, which have other texts'];
+  return [
+    `varlock reads ${value} of ${listed(shortened(keys))} as ${list}. To keep the text, put it in single quotes.`,
+  ];
+}
+
+/** The warning about `keys`, for which the app gets another value with the schema, in the environment `env`. */
+export function changedValuesWarning(keys: ReadonlyArray<string>, env?: string): Array<string> {
+  if (keys.length === 0) {
+    return [];
+  }
+  const place = env === undefined ? '' : ` in the env files of ${env}`;
+  return [
+    `varlock reads ${listed(shortened(keys))}${place} in another way than Vite, so the app gets ${keys.length === 1 ? 'another value' : 'other values'} now. For varlock, \`KEY=\` sets no value (for an empty text, write \`KEY=""\`), and a \`$\` in single quotes is a text (for a reference, use double quotes).`,
   ];
 }
 
@@ -234,8 +271,13 @@ export function loadErrorWarning(graph: LoadedEnvGraph | undefined, env?: string
       : `varlock reports errors for ${listed(errors.map(([key]) => key))}${place}.`,
     `Run \`vp dotenv check${env === undefined ? '' : ` --env ${env}`}\` to see them.`,
   ];
-  if (errors.some(([, message]) => /^ref\(\)|resolver function/.test(message))) {
-    sentences.push('Put a value with `$` or `(` in single quotes, or varlock runs it.');
+  if (errors.some(([, message]) => message.startsWith('ref()'))) {
+    sentences.push(
+      `Put a value with a plain \`$\` in single quotes. For a reference, such as \`$NAME\`, add \`# @public\` and \`NAME=\` to ${DOTENV_SCHEMA_FILE}, also for a variable of the shell.`,
+    );
+  }
+  if (errors.some(([, message]) => message.includes('resolver function'))) {
+    sentences.push('Put a text with `(` in single quotes, or varlock runs it as a function.');
   }
   return [sentences.join(' ')];
 }

@@ -19,11 +19,6 @@ function onDecoratorLine(pattern: RegExp): RegExp {
   return new RegExp(`(?<=${before})${pattern.source}`, `m${pattern.flags}`);
 }
 
-const TS_TYPES_DECORATOR = onDecoratorLine(/@generateTsTypes\(([^()]*)\)/);
-// The deprecated form of `@generateTsTypes(...)`, which varlock still supports.
-const LEGACY_TS_TYPES_DECORATOR = onDecoratorLine(
-  /@generateTypes\(([^()]*\blang\s*=\s*(?:'ts'|"ts"|ts\b)[^()]*)\)/,
-);
 const PUBLIC_BY_DEFAULT = onDecoratorLine(/@defaultSensitive=false\b/);
 const CURRENT_ENV_DECORATOR = onDecoratorLine(/@currentEnv=\$([A-Za-z_]\w*)\b/);
 const ANY_CURRENT_ENV_DECORATOR = onDecoratorLine(/@(?:currentEnv|envFlag)\b/);
@@ -86,44 +81,59 @@ function schemaHeader(schema: string): string | undefined {
 }
 
 /**
- * Adapt the header that `varlock init` writes to a Vite project:
+ * The header of a new schema, with the root decorators for a Vite project:
  *
- * - `@generateTsTypes(...)` gets `importMetaEnv=none`, because Vite exposes
- *   only `VITE_*` variables on `import.meta.env`, and `vite/client` types them.
- * - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`
- *   in a project with a client app, so that, like in Vite, only `VITE_*`
- *   variables are public by default.
- * - In a project without one, it gets `@defaultDynamic=true`: a build would
- *   otherwise put the public values of the build machine into server code.
- *
- * A schema without a header stays unchanged.
+ * - Only the variables with `publicPrefix`, which the client code reads, are
+ *   public by default, as in Vite. In a project without a client app, each item
+ *   is public and dynamic by default: a build would otherwise put the values of
+ *   the build machine into server code.
+ * - `importMetaEnv=none`, because Vite puts only the variables with that prefix
+ *   on `import.meta.env`, and `vite/client` types them.
  */
-export function adoptViteSchemaHeader(schema: string, clientApp: boolean): string {
-  const header = schemaHeader(schema);
-  if (header === undefined) {
-    return schema;
+export function viteSchemaHeader(typesFile: string, publicPrefix: string | undefined): string {
+  const defaults =
+    publicPrefix === undefined
+      ? '@defaultSensitive=false @defaultDynamic=true'
+      : `@defaultSensitive=inferFromPrefix('${publicPrefix}')`;
+  return `# This env file uses @env-spec - see https://varlock.dev/env-spec for more info
+#
+# @defaultRequired=infer ${defaults}
+# @generateTsTypes(path=${typesFile}, importMetaEnv=none)
+# ----------
+`;
+}
+
+/** The offset of the `)` that closes the argument list that starts at `start`. */
+function argumentsEnd(header: string, start: number): number | undefined {
+  // The `#` at the start of each line is not a comment in the call.
+  return closingBracket(header.replaceAll('\n#', '\n '), start - 1);
+}
+
+/** The root decorators of `viteSchemaHeader`, with a value, and without their arguments. */
+const VITE_DECORATOR = onDecoratorLine(
+  /@(?:default(?:Required|Sensitive|Dynamic)|generate(?:Ts)?Types)\b(?:=[^\s(]*)?/g,
+);
+
+/** `schema` without the root decorators of `viteSchemaHeader`, of which varlock takes only one. */
+export function withoutViteDecorators(schema: string): string {
+  const header = schemaHeader(schema) ?? '';
+  let marked = '';
+  let next = 0;
+  for (const { 0: decorator, index } of header.matchAll(VITE_DECORATOR)) {
+    const end = index + decorator.length;
+    marked += `${header.slice(next, index)}\0`;
+    next = header[end] === '(' ? (argumentsEnd(header, end + 1) ?? end) + 1 : end;
   }
-  const adopted = header.replace(TS_TYPES_DECORATOR, (match, args: string) => {
-    if (/\bimportMetaEnv\s*=/.test(args)) {
-      return match;
-    }
-    const options = args.trim() ? `${args}, ` : '';
-    return `@generateTsTypes(${options}importMetaEnv=none)`;
+  marked += header.slice(next);
+  const lines = marked.replaceAll(/\0[ \t]*/g, '\0').split('\n');
+  const kept = lines.flatMap((line) => {
+    const text = line.replaceAll('\0', '').trimEnd();
+    return text === '#' && line.includes('\0') ? [] : [text];
   });
-  const sensitivity = clientApp
-    ? "@defaultSensitive=inferFromPrefix('VITE_')"
-    : '@defaultSensitive=false @defaultDynamic=true';
-  return adopted.replace(PUBLIC_BY_DEFAULT, sensitivity) + schema.slice(header.length);
+  return kept.join('\n') + schema.slice(header.length);
 }
 
 const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s)]+))/;
-
-/** The decorator in `header` that generates TypeScript types, preferring the current form. */
-function tsTypesDecorator(header: string): RegExp | undefined {
-  return [TS_TYPES_DECORATOR, LEGACY_TS_TYPES_DECORATOR].find((decorator) =>
-    decorator.test(header),
-  );
-}
 
 // The decorators that write a file on every load. varlock reserves this prefix
 // for generators, those of its plugins included, and adds new languages.
@@ -141,12 +151,6 @@ export interface GeneratedOutput {
    * a function call or a reference to a variable, or when it is missing.
    */
   path: string | undefined;
-}
-
-/** The offset of the `)` that closes the argument list that starts at `start`. */
-function argumentsEnd(header: string, start: number): number | undefined {
-  // The `#` at the start of each line is not a comment in the call.
-  return closingBracket(header.replaceAll('\n#', '\n '), start - 1);
 }
 
 /** The `path` in the arguments of a decorator, when it is a plain value. */
@@ -216,23 +220,6 @@ export function wholeImports(schema: string): Array<string> {
   });
 }
 
-/** `schema` with the `path` of the types decorator in the header set to `file`. */
-export function setTypesFilePath(schema: string, file: string): string {
-  const header = schemaHeader(schema);
-  const decorator = header === undefined ? undefined : tsTypesDecorator(header);
-  if (header === undefined || decorator === undefined) {
-    return schema;
-  }
-  const updated = header.replace(decorator, (match, args: string) => {
-    // The match starts with the separator before `path`, which stays.
-    const withPath = args.replace(TYPES_PATH_ARGUMENT, (argument) =>
-      argument.replace(/path\s*=[\s\S]*$/, `path=${file}`),
-    );
-    return `${match.slice(0, match.indexOf('(') + 1)}${withPath})`;
-  });
-  return updated + schema.slice(header.length);
-}
-
 /** Whether the header makes items public unless they are marked `@sensitive`. */
 export function isPublicByDefault(schema: string): boolean {
   const header = schemaHeader(schema);
@@ -260,7 +247,11 @@ export function currentEnvReferences(schema: string): Array<string> {
   // A call can have line breaks.
   const call = line.indexOf('(');
   const end = call === -1 ? undefined : argumentsEnd(header, start + call + 1);
-  return references(header.slice(start, Math.max(start + line.length, end ?? 0)));
+  const value = header.slice(start, Math.max(start + line.length, end ?? 0));
+  // The older `@envFlag` also takes the name of the item as a text.
+  const name =
+    match[0] === '@envFlag' ? /^=["']?([A-Za-z_]\w*)(?![\w(])/.exec(value)?.[1] : undefined;
+  return name === undefined ? references(value) : [name];
 }
 
 /**

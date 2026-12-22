@@ -1,7 +1,7 @@
-// The first guess of `vp dotenv init` for each variable of a new schema: who may
-// read it, and its type. The names are not enough. `MAX_TOKENS=4096` is no
-// secret, and `DATABASE_URL=postgres://user:password@host/db` is one. So the
-// rules also look at the values in the env files.
+// The first guess of `vp dotenv init` who may read each variable of a new schema.
+// The names are not enough. `MAX_TOKENS=4096` is no secret, and
+// `BACKEND=https://user:password@example.com` is one. So the rules also look at
+// the values in the env files.
 
 import { parseJsonObject } from '../utils/json-value.ts';
 
@@ -16,24 +16,34 @@ export type Exposure =
   /** The rules cannot tell. */
   | 'unclear';
 
-/** What a schema and the env files have for a variable. */
+/** What the project and its env files say about a variable. */
 export interface VariableFacts {
-  /** The values in the env files and in the example file, without empty ones. */
+  /** The values in the env files and in the example files, without empty ones. */
   values: ReadonlyArray<string>;
-  /** Whether the schema has `@sensitive`, from the user or from the name rules of `varlock init`. */
-  isMarkedSensitive: boolean;
-  /** Whether the user marked it `@public`. */
-  isMarkedPublic: boolean;
+  /** The prefixes of the variables that the client code of the project reads. */
+  publicPrefixes: ReadonlyArray<string>;
   /** The values of the variables with a public prefix. */
   publicValues: ReadonlyArray<string>;
 }
 
 /** The prefixes that Vite and the frameworks around it give to client code. */
-const PUBLIC_PREFIX = /^(?:VITE|PUBLIC|NEXT_PUBLIC|NUXT_PUBLIC)_/;
+const COMMON_PUBLIC_PREFIXES = ['VITE_', 'PUBLIC_', 'NEXT_PUBLIC_', 'NUXT_PUBLIC_'];
+
+/**
+ * The name behind the prefix that makes a variable public, or `undefined` without
+ * such a prefix. A project can have other `prefixes`.
+ */
+export function withoutPublicPrefix(
+  key: string,
+  prefixes: ReadonlyArray<string>,
+): string | undefined {
+  const prefix = [...COMMON_PUBLIC_PREFIXES, ...prefixes].find((start) => key.startsWith(start));
+  return prefix === undefined ? undefined : key.slice(prefix.length);
+}
 
 /** Whether the name of a variable says that client code can read it. */
-export function hasPublicPrefix(key: string): boolean {
-  return PUBLIC_PREFIX.test(key);
+export function hasPublicPrefix(key: string, prefixes: ReadonlyArray<string>): boolean {
+  return withoutPublicPrefix(key, prefixes) !== undefined;
 }
 
 const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/?#@\s]*:[^/?#@\s]+@/i;
@@ -62,31 +72,41 @@ export function isSecretValue(value: string): boolean {
   return (URL_WITH_PASSWORD.test(value) || SECRET_FORMAT.test(value)) && !isAnonKey(value);
 }
 
-/** `key` in the form of `DB_PASSWORD`, also for `dbPassword` or `db.password`. */
-function constantCase(key: string): string {
+/** The end of a name that says for which environment the variable is. */
+const ENVIRONMENT =
+  /(?<=[A-Z\d])_(?:PROD|PRODUCTION|DEV|DEVELOPMENT|STAGING|STAGE|TEST|LOCAL|LIVE)$/;
+
+/**
+ * `key` in the form of `DB_PASSWORD`, also for `dbPassword`, `db.password`, or
+ * `DB_PASSWORD_PROD`.
+ */
+export function ruleName(key: string): string {
   return key
     .replaceAll(/([a-z\d])([A-Z])/g, '$1_$2')
     .replaceAll(/[.-]/g, '_')
-    .toUpperCase();
+    .toUpperCase()
+    .replace(ENVIRONMENT, '');
 }
 
 // The last part of a name that names a secret, such as `DB_PASSWORD` or `SESSION_KEY_2`. The
 // address of a database has a password in production, also when the local one has none.
 const SECRET_NAME =
-  /(?:^|_)(?:SECRETS?|PASS|PASSWD|PASSWORD|PGPASSWORD|PASSPHRASE|PASSCODE|PWD|PW|PIN|AUTH|TOKEN|PAT|CREDS?|CREDENTIALS?|SERVICE_ACCOUNT|PRIVATE|MNEMONIC|SALT|PEPPER|DSN|KEYS?|APIKEY|WEBHOOK|WEBHOOK_URL|CONNECTION_STRING|(?:DATABASE|DB|POSTGRES|PG|PRISMA|DIRECT|MYSQL|MONGO|MONGODB|REDIS|KV|AMQP|RABBITMQ)_UR[IL](?:_NON_POOLING)?)(?:_BASE64|_B64|_JSON|_\d+)?$/;
+  /(?:^|_)(?:SECRETS?|(?:DB|PG|SMTP|USER)?PASS|PASSWD|PASSWORD|PGPASSWORD|PASSPHRASE|PASSCODE|PWD|PW|PIN|AUTH|TOKEN|PAT|CREDS?|CREDENTIALS?|SERVICE_ACCOUNT|PRIVATE|MNEMONIC|SALT|PEPPER|DSN|(?:API|AUTH|ACCESS|SECRET|PRIVATE)?KEYS?|WEBHOOK|WEBHOOK_URL|CONNECTION_STRING|(?:DATABASE|DB|POSTGRES|PG|PRISMA|DIRECT|MYSQL|MONGO|MONGODB|REDIS|KV|AMQP|RABBITMQ)_UR[IL](?:_NON_POOLING)?)(?:_BASE64|_B64|_JSON|_\d+)?$/;
 // The last part of a name that no value for a browser has. A key or a token can be for one.
 const SERVER_SECRET_NAME =
-  /(?:^|_)(?:SECRETS?|PASS|PASSWD|PASSWORD|PGPASSWORD|PASSPHRASE|PWD|CREDENTIALS?|(?:SECRET|SECRET_ACCESS|PRIVATE|SERVICE|SERVICE_ROLE|ADMIN|ADMIN_API)_(?:KEY|TOKEN)|CONNECTION_STRING)$/;
+  /(?:^|_)(?:SECRETS?|(?:DB|PG|SMTP|USER)?PASS|PASSWD|PASSWORD|PGPASSWORD|PASSPHRASE|PWD|CREDENTIALS?|(?:SECRET|SECRET_ACCESS|PRIVATE|SERVICE|SERVICE_ROLE|ADMIN|ADMIN_API)_(?:KEY|TOKEN)|CONNECTION_STRING)$/;
 
 /** Whether the name of a variable says that its value is not for client code. */
 export function hasSecretName(key: string): boolean {
-  return SERVER_SECRET_NAME.test(constantCase(key));
+  return SERVER_SECRET_NAME.test(ruleName(key));
 }
 
-/** Whether `varlock init` marks a variable `@sensitive`, because of a word in its name. */
-function isMarkedByName(key: string): boolean {
-  return /SECRET|API_KEY|PASSWORD|TOKEN|PRIVATE|CREDENTIALS/.test(key) && !/^VITE|PUBLIC/.test(key);
-}
+// A word that names a secret, also when another word follows, as in `SECRET_NAME`. It counts only
+// when the values do not say otherwise.
+const SECRET_WORD = /SECRET|API_KEY|PASSWORD|TOKEN(?!I[SZ])|PRIVATE|CREDENTIALS/;
+
+/** The last word of a setting whose values are short words, as in `TOKEN_TYPE=Bearer`. */
+const SETTING_NAME = /_(?:TYPE|PROVIDER|ALGORITHM|DRIVER|TRANSPORT|HASHER|STRATEGY)$/;
 
 // A key that a service gives to browsers, such as `STRIPE_PUBLISHABLE_KEY`.
 const BROWSER_KEY_NAME = /(?:^|_)(?:PUBLIC|PUBLISHABLE|SITE|ANON|CLIENT)_(?:KEY|TOKEN)$/;
@@ -105,94 +125,50 @@ export function isShortValue(value: string): boolean {
   return value.length < SHORTEST_SECRET;
 }
 
-const BOOLEAN = /^(?:true|false)$/;
+/** Whether varlock reads `value` as a boolean. */
+export function isBoolean(value: string): boolean {
+  return value === 'true' || value === 'false';
+}
+
 /** Another text that turns a setting on or off. */
 const SWITCH = /^(?:yes|no|on|off|[01])$/;
 /** A time such as `15m` or `7 d`, for a token that expires. */
 const DURATION = /^\d+\s?(?:ms|s|m|h|d|w|y)$/;
 
 /** Whether varlock reads `value` as a number, which has the same text. */
-function isPlainNumber(value: string): boolean {
+export function isPlainNumber(value: string): boolean {
   return /^-?\d+(?:\.\d+)?$/.test(value) && String(Number(value)) === value;
 }
 
 /** The first guess who may read the variable `key`. */
 export function classifyVariable(key: string, facts: VariableFacts): Exposure {
-  const { values, publicValues } = facts;
-  const name = constantCase(key);
+  const { values, publicPrefixes, publicValues } = facts;
+  const name = ruleName(key);
   const all = (matches: (value: string) => boolean) => values.length > 0 && values.every(matches);
-  if (facts.isMarkedPublic) {
-    return 'public';
-  }
-  // Every other mark is from the user.
-  if ((facts.isMarkedSensitive && !isMarkedByName(key)) || values.some(isSecretValue)) {
+  if (values.some(isSecretValue)) {
     return 'sensitive';
   }
   // Tools set `NODE_ENV`, and Vite puts it into client code.
-  if (hasPublicPrefix(key) || key === 'NODE_ENV') {
+  if (hasPublicPrefix(key, publicPrefixes) || key === 'NODE_ENV') {
     return 'public';
   }
-  if (all((value) => BOOLEAN.test(value) || (SWITCH.test(value) && !hasSecretName(key)))) {
+  if (all((value) => isBoolean(value) || (SWITCH.test(value) && !hasSecretName(key)))) {
     return 'server';
   }
-  if (SECRET_NAME.test(name) && !BROWSER_KEY_NAME.test(name)) {
-    return 'sensitive';
-  }
-  // `varlock init` looks for words anywhere in a name, as in `TOKEN_LIMIT=4096`.
-  if (facts.isMarkedSensitive && !all((value) => isPlainNumber(value) || DURATION.test(value))) {
-    return 'sensitive';
+  if (!BROWSER_KEY_NAME.test(name)) {
+    if (SECRET_NAME.test(name)) {
+      return 'sensitive';
+    }
+    const isSetting =
+      all((value) => isPlainNumber(value) || DURATION.test(value)) ||
+      (SETTING_NAME.test(name) && all(isShortValue));
+    if (SECRET_WORD.test(name) && !isSetting) {
+      return 'sensitive';
+    }
   }
   const isNoSecret = (value: string) =>
     isShortValue(value) ||
     LOOPBACK_URL.test(value) ||
     publicValues.some((other) => other.includes(value));
   return SERVER_NAME.test(name) || all(isNoSecret) ? 'server' : 'unclear';
-}
-
-const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-
-/** The types that `varlock init` guesses, and the values that each one accepts unchanged. */
-const TYPES: ReadonlyMap<string, (value: string) => boolean> = new Map([
-  ['boolean', (value: string) => BOOLEAN.test(value)],
-  ['number', isPlainNumber],
-  ['port', (value: string) => /^(?:0|[1-9]\d{0,4})$/.test(value) && Number(value) <= 65_535],
-  ['url', (value: string) => /^https?:\/\//i.test(value) && URL.canParse(value)],
-  ['email', (value: string) => EMAIL.test(value)],
-]);
-
-/** The last part of a name whose digits are a text. A later value can start with a zero. */
-const TEXT_NAME = /(?:^|_)(?:ID|ZIP|POSTCODE|PHONE|PIN|CODE)$/;
-
-/**
- * The type for the variable `key`, to which `varlock init` gave `guess`, or
- * `undefined` for none. `varlock init` guesses `url` from the name
- * `DATABASE_URL` alone, and `number` from `1.10`, which it then turns into `1.1`.
- *
- * varlock masks only text in logs, and rejects a number for an item with
- * `@sensitive`, so a secret gets `string` when a value is a number or a boolean.
- */
-export function variableType(
-  key: string,
-  guess: string | undefined,
-  values: ReadonlyArray<string>,
-  isSecret: boolean,
-): string | undefined {
-  const accepts = guess === undefined ? undefined : TYPES.get(guess);
-  // The user wrote every other type.
-  if (guess !== undefined && accepts === undefined) {
-    return guess;
-  }
-  if (isSecret && values.some((value) => BOOLEAN.test(value) || isPlainNumber(value))) {
-    return 'string';
-  }
-  if (TEXT_NAME.test(constantCase(key)) && values.every((value) => /^\d+$/.test(value))) {
-    return 'string';
-  }
-  if (accepts === undefined || values.length === 0) {
-    return undefined;
-  }
-  if (values.every(accepts)) {
-    return guess;
-  }
-  return guess === 'number' || guess === 'port' ? 'string' : undefined;
 }

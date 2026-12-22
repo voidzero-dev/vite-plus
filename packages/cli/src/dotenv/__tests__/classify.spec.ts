@@ -1,20 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Exposure } from '../classify.ts';
-import {
-  classifyVariable,
-  hasSecretName,
-  isSecretValue,
-  variableType as typeOfVariable,
-} from '../classify.ts';
+import { classifyVariable, hasSecretName, isSecretValue } from '../classify.ts';
 
 const HEX = '5f2a9c1b7d3e8a604c5f2a9c1b7d3e8a';
 
-function classify(key: string, values: Array<string>, marks: { sensitive?: true } = {}): Exposure {
+function classify(key: string, values: Array<string>): Exposure {
   return classifyVariable(key, {
     values,
-    isMarkedSensitive: marks.sensitive === true,
-    isMarkedPublic: false,
+    publicPrefixes: ['REACT_APP_'],
     publicValues: ['https://api.example.com/v1'],
   });
 }
@@ -24,9 +18,11 @@ describe('classifyVariable', () => {
     // The name says it.
     ['VITE_API_URL', ['https://api.example.com'], 'public'],
     ['NEXT_PUBLIC_NAME', ['demo'], 'public'],
+    ['REACT_APP_REF', [HEX], 'public'],
     ['NODE_ENV', ['production'], 'public'],
     ['DB_PASSWORD', ['hunter2'], 'sensitive'],
     ['SESSION_KEY_2', [], 'sensitive'],
+    ['TS_AUTHKEY', [], 'sensitive'],
     ['DATABASE_URL', [], 'sensitive'],
     ['REDIS_URL', ['redis://localhost:6379'], 'sensitive'],
     ['PORT', ['3000'], 'server'],
@@ -66,18 +62,29 @@ describe('classifyVariable', () => {
     expect(classify(key, values)).toBe(exposure);
   });
 
-  it('follows the mark of varlock, but not for a number or a duration', () => {
-    expect(classify('TOKEN_LIMIT', ['4096'], { sensitive: true })).toBe('server');
-    // varlock rejects a secret of 2 characters.
-    expect(classify('ACCESS_TOKEN_EXPIRY', ['1d', '15 m'], { sensitive: true })).toBe('server');
-    expect(classify('TOKEN_HEADER', ['x-auth'], { sensitive: true })).toBe('sensitive');
-    expect(classify('TOKEN_HEADER', [], { sensitive: true })).toBe('sensitive');
+  it('reads the name without the environment at its end', () => {
+    expect(classify('DB_PASSWORD_PROD', ['87654322'])).toBe('sensitive');
+    expect(classify('STRIPE_KEY_LIVE', [])).toBe('sensitive');
+    expect(classify('apiPortDev', [])).toBe('server');
+    // A key for browsers, also for tests.
+    expect(classify('STRIPE_PUBLISHABLE_KEY_TEST', [HEX])).toBe('unclear');
   });
 
-  it('keeps the mark of the user, whatever the value is', () => {
-    // `varlock init` marks no variable with such a name.
-    expect(classify('MAX_USERS', ['40'], { sensitive: true })).toBe('sensitive');
-    expect(classify('VITE_FLAG', ['true'], { sensitive: true })).toBe('sensitive');
+  it('takes the word for a secret at another place in a name, but not for a setting', () => {
+    expect(classify('TOKEN_HEADER', ['x-auth'])).toBe('sensitive');
+    expect(classify('TOKEN_HEADER', [])).toBe('sensitive');
+    expect(classify('SECRET_NAME', [HEX])).toBe('sensitive');
+    expect(classify('TOKENIZER_API_KEY', ['cl100k_base'])).toBe('sensitive');
+    expect(classify('TOKENIZER_MODEL', ['cl100k_base'])).toBe('server');
+    expect(classify('WEAVIATE_TOKENIZATION', ['word'])).toBe('server');
+    expect(classify('TOKEN_LIMIT', ['4096'])).toBe('server');
+    // varlock rejects a secret of 2 characters.
+    expect(classify('ACCESS_TOKEN_EXPIRY', ['1d', '15 m'])).toBe('server');
+    expect(classify('JWT_TOKEN_TYPE', ['Bearer'])).toBe('server');
+    expect(classify('PASSWORD_HASHER', ['argon2', 'bcrypt'])).toBe('server');
+    // The last word says nothing about a long value.
+    expect(classify('TOKEN_TYPE', [HEX])).toBe('sensitive');
+    expect(classify('TOKEN_TYPE', [])).toBe('sensitive');
   });
 });
 
@@ -148,56 +155,5 @@ describe('isSecretValue', () => {
     ]) {
       expect(isSecretValue(value), value).toBe(false);
     }
-  });
-});
-
-/** The type of a variable whose name says nothing about it. */
-function variableType(guess: string | undefined, values: Array<string>, isSecret: boolean) {
-  return typeOfVariable('SETTING', guess, values, isSecret);
-}
-
-describe('variableType', () => {
-  it('keeps a guess that every value fits', () => {
-    expect(variableType('port', ['3000', '8080'], false)).toBe('port');
-    expect(variableType('boolean', ['true'], false)).toBe('boolean');
-    expect(variableType('url', ['https://example.com'], false)).toBe('url');
-    expect(variableType('email', ['a@example.com'], false)).toBe('email');
-    expect(variableType('number', ['-1.5'], false)).toBe('number');
-  });
-
-  it('drops a guess that rejects or changes a value', () => {
-    // `varlock init` guesses `url` from the name, and `number` from text that it then changes.
-    expect(variableType('url', ['postgres://db/app'], false)).toBeUndefined();
-    expect(variableType('email', ['no address'], false)).toBeUndefined();
-    expect(variableType('port', ['0080'], false)).toBe('string');
-    for (const value of ['1.10', '1e5', '007', '12345678901234567890']) {
-      expect(variableType('number', [value], false), value).toBe('string');
-    }
-  });
-
-  it('drops a guess without a value to check it with', () => {
-    expect(variableType('url', [], false)).toBeUndefined();
-    expect(variableType(undefined, [], true)).toBeUndefined();
-  });
-
-  it('reads a secret that looks like a number as text', () => {
-    expect(variableType('number', ['123456789012'], true)).toBe('string');
-    expect(variableType(undefined, ['1234'], true)).toBe('string');
-    expect(variableType(undefined, ['abc'], true)).toBeUndefined();
-  });
-
-  it('reads the digits of an ID or a code as text', () => {
-    // varlock removes the zero at the start of a later value from a number.
-    for (const key of ['VITE_APP_ID', 'appId', 'ZIP', 'COUNTRY_CODE', 'SUPPORT_PHONE']) {
-      expect(typeOfVariable(key, 'number', ['123456'], false), key).toBe('string');
-      expect(typeOfVariable(key, undefined, [], false), key).toBe('string');
-      expect(typeOfVariable(key, undefined, ['1'], false), key).toBe('string');
-      expect(typeOfVariable(key, undefined, ['abc'], false), key).toBeUndefined();
-    }
-    expect(typeOfVariable('MAX_FILE_SIZE', 'number', ['10737418240'], false)).toBe('number');
-  });
-
-  it('keeps a type that the user wrote', () => {
-    expect(variableType('enum(a, b)', ['c'], true)).toBe('enum(a, b)');
   });
 });

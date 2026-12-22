@@ -65,7 +65,7 @@ export function readProject(cwd: string): Project {
  * `variables` in its schema. Only then do `VITE_*` variables reach a browser. A
  * server, such as an Express or egg app, has no client code.
  */
-export function hasClientApp(project: Project, variables: ReadonlyArray<string>): boolean {
+function hasClientApp(project: Project, variables: ReadonlyArray<string>): boolean {
   const { scripts } = project.packageJson;
   return (
     fs.existsSync(path.join(project.directory, 'index.html')) ||
@@ -85,21 +85,47 @@ export interface Framework {
   command: string;
   /** The package that loads a schema in it. */
   integration: string;
+  /** The prefix of the variables that it gives to client code. */
+  publicPrefix: string;
 }
 
-const FRAMEWORKS: ReadonlyArray<[packageName: string, name: string, integration: string]> = [
-  ['next', 'Next.js', '@varlock/nextjs-integration'],
-  ['nuxt', 'Nuxt', '@varlock/nuxt-integration'],
-  ['astro', 'Astro', '@varlock/astro-integration'],
+const FRAMEWORKS: ReadonlyArray<
+  [packageName: string, name: string, integration: string, publicPrefix: string]
+> = [
+  ['next', 'Next.js', '@varlock/nextjs-integration', 'NEXT_PUBLIC_'],
+  ['nuxt', 'Nuxt', '@varlock/nuxt-integration', 'NUXT_PUBLIC_'],
+  ['astro', 'Astro', '@varlock/astro-integration', 'PUBLIC_'],
 ];
 
 /** The framework of the project that does not read the Vite config, if it has one. */
 export function otherFramework(project: Project): Framework | undefined {
   const names = packageNames(project);
-  const [framework] = FRAMEWORKS.flatMap(([packageName, name, integration]) =>
-    names.includes(packageName) ? [{ name, command: `${packageName} dev`, integration }] : [],
+  const [framework] = FRAMEWORKS.flatMap(([packageName, name, integration, publicPrefix]) =>
+    names.includes(packageName)
+      ? [{ name, command: `${packageName} dev`, integration, publicPrefix }]
+      : [],
   );
   return framework;
+}
+
+/**
+ * The prefixes of the variables that the client code of the project reads. The
+ * schema header takes the first one, because `inferFromPrefix` has no list.
+ * Empty for a project without a client app, which has `variables` in its schema.
+ */
+export function clientPrefixes(
+  project: Project,
+  variables: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  if (!hasClientApp(project, variables)) {
+    return [];
+  }
+  const framework = otherFramework(project);
+  if (framework !== undefined) {
+    return [framework.publicPrefix];
+  }
+  const { envPrefixes = [] } = project.config ?? {};
+  return envPrefixes.length > 0 ? envPrefixes : ['VITE_'];
 }
 
 /** Why `init` cannot create a schema in `cwd`, which has the env files `files`. */
