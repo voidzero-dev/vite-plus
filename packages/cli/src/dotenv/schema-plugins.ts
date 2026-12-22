@@ -94,12 +94,13 @@ async function applyNow(
   const configSchema = isVitest ? directory : directoryToLoad(directory);
   const schemaRoot = isProject ? schemaForProject(directory) : configSchema;
   const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
+  const testEnv = config.test?.env ?? {};
   const loadOptions: LoadOptions = {
     mode: env.mode,
     isProvisional: isProject,
     isBuild,
     outputHasSecrets,
-    testEnv: isVitest ? withoutCopies(config.test?.env ?? {}, schemaRoot, env.mode) : undefined,
+    testEnv: isVitest ? withoutCopies(testEnv, schemaRoot, env.mode, varlock.userEnv()) : undefined,
   };
   loadSchema(varlock, schemaRoot, loadOptions);
   options.rootDir = schemaRoot;

@@ -157,6 +157,12 @@ describe('variablesHiddenFrom', () => {
     expect(task.variablesHiddenFrom(graph, { TOKEN: 'shell' })).toEqual({});
     expect(task.variablesHiddenFrom(graph, { TOKEN: 'task' })).toEqual({ TOKEN: 'shell' });
   });
+
+  it('lists no variable that the load must not get', () => {
+    runner.env = { TOKEN: 'shell' };
+    const graph = { config: { TOKEN: {} } };
+    expect(task.variablesHiddenFrom(graph, { TOKEN: undefined })).toEqual({});
+  });
 });
 
 describe('trackVariables', () => {

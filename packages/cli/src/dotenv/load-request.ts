@@ -26,7 +26,8 @@ export interface LoadRequest {
   variables: Readonly<Record<string, string>>;
   /**
    * The variables of `test.env`, for a load that the tests of a run use. They
-   * win over all others there, as Vitest does it.
+   * win over all others there, as Vitest does it. `undefined` takes a variable
+   * of the shell away.
    */
   testEnv?: Readonly<NodeJS.ProcessEnv>;
   /**

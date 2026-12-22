@@ -107,9 +107,12 @@ describe('execSyncVarlock', () => {
   it('prefers a variable of `test.env` to each other one', () => {
     const variables = { TITLE: 'config', STAGE: 'config' };
     request({ variables, testEnv: { STAGE: 'test', UNSET: undefined } });
+    // A cached task hides the variables of the shell.
+    cli.hidden = { STAGE: 'shell', UNSET: 'shell' };
+    cli.results = ['{"config":{"STAGE":{},"UNSET":{}},"overrideKeys":["STAGE"]}'];
     load({ A: '1', STAGE: 'shell', UNSET: 'shell' });
     const expected = { A: '1', TITLE: 'config', STAGE: 'test', UNSET: undefined };
-    expect(cli.runs[0].options.env).toMatchObject(expected);
+    expect(cli.runs.map(({ options }) => options.env)).toEqual([expect.objectContaining(expected)]);
   });
 
   it('records the graph of a load that passes', () => {

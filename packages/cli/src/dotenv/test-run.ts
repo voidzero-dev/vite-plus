@@ -64,9 +64,10 @@ function differentItems(
   environments: ReadonlyArray<NodeJS.ProcessEnv>,
 ): Array<string> {
   const shell = userEnv();
-  return Object.keys(integration.varlockLoadedEnv?.config ?? {}).filter(
-    (name) => new Set(environments.map((testEnv) => testEnv[name] ?? shell[name])).size > 1,
-  );
+  return Object.keys(integration.varlockLoadedEnv?.config ?? {}).filter((name) => {
+    const values = environments.map((testEnv) => (name in testEnv ? testEnv : shell)[name]);
+    return new Set(values).size > 1;
+  });
 }
 
 /**
@@ -80,7 +81,7 @@ function loadForTests(
   projects: TestProjects,
 ): void {
   const environments = projects.map(({ config, vitest }) =>
-    withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode),
+    withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode, varlock.userEnv()),
   );
   const testEnv: NodeJS.ProcessEnv = {};
   for (const environment of environments.toReversed()) {

@@ -12,6 +12,13 @@ import { recordAppliedGraph } from '../load-request.ts';
 import { startEnvironment } from '../process-schema.ts';
 import { resetProcessState } from './fake-integration.ts';
 
+const runner = vi.hoisted(() => ({ env: {} as Record<string, string> }));
+
+vi.mock(import('@voidzero-dev/vite-task-client'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getEnv: (name) => runner.env[name],
+}));
+
 const FILES = {
   '.env': 'VP_HOST=api.test\nVP_TITLE=Acme\n',
   '.env.local': 'VP_KEY=exec("get-key")\nVP_TITLE=Local\n',
@@ -25,6 +32,7 @@ beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-copied-')));
   recordAppliedGraph({ config: {} });
   resetProcessState();
+  runner.env = {};
 });
 
 afterEach(() => {
@@ -138,9 +146,12 @@ it('names the copies of a file that another file overrides', () => {
   ]);
 });
 
+/** What varlock gets for `testEnv` in `test.env`. */
+const own = (testEnv: NodeJS.ProcessEnv, shell: NodeJS.ProcessEnv = {}) =>
+  withoutCopies(testEnv, root, 'production', shell);
+
 it('takes the copies out of `test.env`, but no value that changes what the tests get', () => {
   write(FILES);
-  const own = (testEnv: NodeJS.ProcessEnv) => withoutCopies(testEnv, root, 'production');
   const env = loadEnv('production', root, '');
   const loaded = Object.fromEntries(NAMES.map((name) => [name, env[name]]));
   expect(own({ ...loaded, TZ: 'UTC' })).toEqual({ TZ: 'UTC' });
@@ -150,6 +161,22 @@ it('takes the copies out of `test.env`, but no value that changes what the tests
   expect(own(parseEnv(FILES['.env']))).toEqual({ VP_TITLE: 'Acme' });
   write({ '.env.production': 'VP_KEY=key\n' });
   expect(own({ VP_KEY: 'exec("get-key")' })).toEqual({});
+});
+
+it('lets each variable of `test.env` win over the shell, also a copy', () => {
+  write(FILES);
+  const host = { VP_HOST: 'api.test' };
+  expect(own(host, { VP_HOST: 'live.test' })).toStrictEqual(host);
+  expect(own(host, host)).toStrictEqual({});
+  // varlock calls the function, and does not get the variable of the shell.
+  const key = { VP_KEY: 'exec("get-key")' };
+  expect(own(key, { VP_KEY: 'live' })).toStrictEqual({ VP_KEY: undefined });
+  expect(own({ VP_KEY: undefined }, { VP_KEY: 'live' })).toStrictEqual({ VP_KEY: undefined });
+  // A cached task does not have the variables of the shell.
+  runner.env = { VP_HOST: 'live.test' };
+  expect(own(host)).toStrictEqual(host);
+  // `loadEnv` gives the text of the file there, and the one of the shell elsewhere.
+  expect(own(loadEnv('production', root, ''))).not.toHaveProperty('VP_HOST');
 });
 
 interface Layout {

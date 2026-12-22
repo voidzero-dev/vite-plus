@@ -239,6 +239,20 @@ describe('the variables of `test.env`', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('win over the shell also when an env file has the same text', async () => {
+    write('app/.env.test', 'STAGE=test\nFLAG=exec("get-flag")\n');
+    userEnv = { STAGE: 'live', FLAG: 'live', SHARED: 'live' };
+    const app = projectWith('app', { STAGE: 'test', FLAG: 'exec("get-flag")', SHARED: undefined });
+    await run([app]);
+    const testEnv = { STAGE: 'test', FLAG: undefined, SHARED: undefined };
+    expect(varlock.loads.map((load) => load.testEnv)).toStrictEqual([testEnv]);
+    expect(warnings).toEqual([]);
+    await run([app, { root: 'app', test: { name: 'without' } }]);
+    expect(warnings).toEqual([
+      expect.stringContaining('have the same STAGE, FLAG, SHARED in `test.env`'),
+    ]);
+  });
+
   it('come from the first project when the projects do not agree, with a warning', async () => {
     const lib = projectWith('lib', { STAGE: 'lib', FLAG: 'lib' });
     const first = projectWith('app', { STAGE: 'first', SHARED: 'on', TZ: 'UTC' });
