@@ -15,6 +15,8 @@ export interface LoadedEnvItem {
   preventLeaks?: boolean;
   /** Whether `ENV` reads the value at run time, also for a public item. */
   isDynamic?: boolean;
+  /** Set for an item with `@dynamic=boot`: a server gets its value when it starts. */
+  boot?: { required: boolean };
 }
 
 /** A source of the env graph, such as an env file or the directory that holds the files. */

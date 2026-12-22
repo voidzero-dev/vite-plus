@@ -9,6 +9,7 @@ import { loadedText } from './integration.ts';
 import type { TestProjects } from './process-schema.ts';
 import { forgetSchema, loadedSchema, usedSchemas } from './process-schema.ts';
 import type { VarlockModules } from './varlock-modules.ts';
+import { envPrefixes, isClientKey } from './vite-env-files.ts';
 
 /** The environment of this process without the values that `varlock` added. */
 function ownEnvironment({ integration, userEnv }: VarlockModules): NodeJS.ProcessEnv {
@@ -37,22 +38,22 @@ function ownEnvironment({ integration, userEnv }: VarlockModules): NodeJS.Proces
  * Give the client env of `config` its own values. Vite's `loadEnv` prefers a
  * key in `process.env` to the env files of the config.
  */
-export function restoreClientEnv({ env, envDir, envPrefix = 'VITE_', mode }: ResolvedConfig): void {
+export function restoreClientEnv(config: ResolvedConfig): void {
+  const { env, envDir, mode } = config;
   const schema = loadedSchema();
   if (schema === undefined) {
     return;
   }
-  const prefixes = [envPrefix].flat();
   const environment = process.env;
   let own: Record<string, string>;
   try {
     process.env = ownEnvironment(schema.varlock);
-    own = loadEnv(mode, envDir, prefixes);
+    own = loadEnv(mode, envDir, envPrefixes(config));
   } finally {
     process.env = environment;
   }
   for (const key of Object.keys(env)) {
-    if (prefixes.some((prefix) => key.startsWith(prefix)) && !Object.hasOwn(own, key)) {
+    if (isClientKey(key, config) && !Object.hasOwn(own, key)) {
       delete env[key];
     }
   }

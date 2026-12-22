@@ -1,0 +1,79 @@
+// The env files that Vite reads for `import.meta.env`, which varlock can leave out.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseEnv } from 'node:util';
+
+import type { UserConfig } from 'vite';
+
+import { displayRelative } from '../utils/path.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { absentPaths, loadedPaths } from './integration.ts';
+import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
+
+/** The options that select the env files. A resolved config has them too. */
+export interface EnvFileOptions {
+  root: string;
+  envDir?: string | false | undefined;
+  mode: string;
+}
+
+/** An env file that Vite reads. */
+export interface ViteEnvFile {
+  /** The path, relative to the root. */
+  name: string;
+  keys: ReadonlySet<string>;
+  /** Whether varlock loaded it too. */
+  isLoaded: boolean;
+}
+
+/** The env files that exist in the `envDir` of a config, or else in its root. */
+export function viteEnvFiles(
+  { root, envDir, mode }: EnvFileOptions,
+  graph: LoadedEnvGraph | undefined,
+): Array<ViteEnvFile> {
+  if (envDir === false) {
+    return [];
+  }
+  const loaded = new Set((graph === undefined ? [] : loadedPaths(graph)).map(realPath));
+  return ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`].flatMap((name) => {
+    const file = path.resolve(root, envDir ?? '', name);
+    if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
+      return [];
+    }
+    const keys = new Set(Object.keys(parseEnv(fs.readFileSync(file, 'utf8'))));
+    return { name: displayRelative(file, root), keys, isLoaded: loaded.has(realPath(file)) };
+  });
+}
+
+/**
+ * Says that varlock did not look in the `envDir` of a config, which has env
+ * files: the schema is in the root, and varlock looks for env files next to it.
+ */
+export function unloadedEnvDir(
+  options: EnvFileOptions,
+  graph: LoadedEnvGraph | undefined,
+): string | undefined {
+  const { root, envDir } = options;
+  const known = graph === undefined ? [] : [...loadedPaths(graph), ...absentPaths(graph)];
+  if (envDir === false || known.length === 0) {
+    return undefined;
+  }
+  const directory = realPath(path.resolve(root, envDir ?? ''));
+  const files = viteEnvFiles(options, graph);
+  if (files.length === 0 || known.some((file) => realPath(path.dirname(file)) === directory)) {
+    return undefined;
+  }
+  const names = files.map(({ name }) => name).join(' and ');
+  return `varlock does not load ${names}, because ${DOTENV_SCHEMA_FILE} is in another directory. Move ${DOTENV_SCHEMA_FILE} to the directory of ${files.length === 1 ? 'that file' : 'those files'}, or add that directory to \`varlock.loadPath\` in package.json.`;
+}
+
+/** The prefixes of the keys in `import.meta.env`. */
+export function envPrefixes({ envPrefix = 'VITE_' }: Pick<UserConfig, 'envPrefix'>): Array<string> {
+  return [envPrefix].flat();
+}
+
+/** Whether Vite can give `key` to client code. */
+export function isClientKey(key: string, config: Pick<UserConfig, 'envPrefix'>): boolean {
+  return envPrefixes(config).some((prefix) => key.startsWith(prefix));
+}

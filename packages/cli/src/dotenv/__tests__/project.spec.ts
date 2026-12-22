@@ -4,7 +4,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { hasClientApp, readProject } from '../project.ts';
+import { findEnvFiles } from '../env-files.ts';
+import { hasClientApp, layoutProblem, readProject } from '../project.ts';
 
 let dir: string;
 
@@ -78,5 +79,50 @@ describe('hasClientApp', () => {
       expect(isClientApp({ scripts: { script: command } }), command).toBe(false);
     }
     expect(isClientApp({ scripts: [], dependencies: 'none' })).toBe(false);
+  });
+});
+
+/** The problem of `init` in the directory `cwd` of the package, which has `files`. */
+function problemIn(cwd: string, config: string, files: Array<string> = []): string | undefined {
+  writePackageJson({ name: 'app' });
+  fs.writeFileSync(
+    path.join(dir, 'vite.config.ts'),
+    `import { defineConfig } from 'vite-plus';\nexport default defineConfig(${config});\n`,
+  );
+  const directory = path.join(dir, cwd);
+  fs.mkdirSync(directory, { recursive: true });
+  for (const file of files) {
+    fs.writeFileSync(path.join(directory, file), 'PORT=3000\n');
+  }
+  return layoutProblem(directory, readProject(directory), findEnvFiles(directory));
+}
+
+describe('layoutProblem', () => {
+  it('accepts the package, and a directory with env files', () => {
+    expect(problemIn('.', '{}')).toBeUndefined();
+    expect(problemIn('server', '{}', ['.env'])).toBeUndefined();
+    expect(problemIn('api', '{}', ['.env.example'])).toBeUndefined();
+  });
+
+  it('sends the user from another directory to the package', () => {
+    expect(problemIn('src', '{}')).toBe(
+      `src has no package.json and no env files. Run \`vp dotenv init\` in ${dir}.`,
+    );
+  });
+
+  it.each([
+    ['env', "{ envDir: 'env' }"],
+    ['app', "{ root: 'app' }"],
+  ])('sends the user to %s, the directory of the config, and accepts it there', (name, config) => {
+    expect(problemIn('.', config)).toBe(
+      `vite.config.ts reads its env files from ${name}, so the Vite commands look for .env.schema there. Run \`vp dotenv init\` in that directory.`,
+    );
+    expect(problemIn(name, config)).toBeUndefined();
+    expect(problemIn('src', config)).toMatch(/^src has no package\.json/);
+  });
+
+  it('names a directory with the name of an env file', () => {
+    fs.mkdirSync(path.join(dir, '.env.d'));
+    expect(problemIn('.', '{}')).toMatch(/^\.env\.d is a directory/);
   });
 });

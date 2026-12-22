@@ -2,7 +2,7 @@
 
 import fs from 'node:fs';
 
-import type { Logger, ResolvedConfig } from 'vite';
+import type { HtmlTagDescriptor, Logger, ResolvedConfig, ViteDevServer } from 'vite';
 import { normalizePath } from 'vite';
 
 import type { LoadedEnvGraph } from './integration.ts';
@@ -30,7 +30,33 @@ export function watchEnvFiles(config: ResolvedConfig, graph: LoadedEnvGraph | un
   config.configFileDependencies.push(...files.filter((file) => !known.has(file)));
 }
 
-const LEAK_ERROR = /DETECTED LEAKED SENSITIVE CONFIG - (\S+)/;
+/**
+ * Call `refresh` before each restart of `server`. A restart runs vite.config.ts
+ * first, whose code reads `process.env` and `ENV`: there, varlock keeps the
+ * values of the last load.
+ */
+export function refreshBeforeRestart(server: ViteDevServer, refresh: () => void): void {
+  const restart = server.restart.bind(server);
+  server.restart = (forceOptimize) => {
+    refresh();
+    return restart(forceOptimize);
+  };
+}
+
+/**
+ * The tag that sets up `ENV` in a page of `vp dev`. Without it, `ENV` returns
+ * `undefined` for a secret and for an unknown key, in place of an error. The
+ * integration sets it up only in the first module that the server transforms,
+ * which is not a part of every page. Vite adds its `base` to the path.
+ */
+export const CLIENT_INIT_TAG: HtmlTagDescriptor = {
+  tag: 'script',
+  attrs: { type: 'module', src: '/@id/__x00__virtual:varlock-client-init' },
+  injectTo: 'head-prepend',
+};
+
+/** The error of varlock for a response with the value of a sensitive item. */
+export const LEAK_ERROR = /DETECTED LEAKED SENSITIVE CONFIG - (\S+)/;
 
 const explainedLoggers = new WeakSet<Logger>();
 

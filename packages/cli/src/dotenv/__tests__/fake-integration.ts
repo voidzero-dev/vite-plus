@@ -5,6 +5,11 @@ import type { Plugin } from 'vite';
 import type { LoadedEnvGraph, VarlockIntegration, VarlockPluginOptions } from '../integration.ts';
 import { currentLoadRequest } from '../load-request.ts';
 
+const INIT_MODULES = new Map([
+  ['\0varlock-ssr-init', 'the resolved env'],
+  ['\0virtual:varlock-client-init', 'globalThis.isReady = true;'],
+]);
+
 export interface FakeLoad {
   root: string | undefined;
   /** The environment that Vite+ requested for the load. */
@@ -25,12 +30,15 @@ export interface FakeVarlock {
   options: Array<VarlockPluginOptions | undefined>;
   /** Whether the integration keeps its HTML hook, which it removes for SvelteKit. */
   keepsHtmlHook: boolean;
+  /** Whether an env file changed after the last load. */
+  hasChangedFile: boolean;
 }
 
 export function createFakeVarlock(): FakeVarlock {
   let loadedRoot: string | undefined;
   const load = (root?: string) => {
     loadedRoot = root;
+    fake.hasChangedFile = false;
     const request = currentLoadRequest();
     fake.loads.push({
       root,
@@ -53,8 +61,8 @@ export function createFakeVarlock(): FakeVarlock {
         return { build: { rollupOptions: { external: ['cloudflare:workers'] } } };
       },
       configureServer() {},
-      resolveId: (id) => (id === '\0varlock-ssr-init' ? id : undefined),
-      load: (id) => (id === '\0varlock-ssr-init' ? 'the resolved env' : undefined),
+      resolveId: (id) => (INIT_MODULES.has(id) ? id : undefined),
+      load: (id) => INIT_MODULES.get(id),
       transform() {},
       transformIndexHtml() {},
     };
@@ -67,7 +75,7 @@ export function createFakeVarlock(): FakeVarlock {
       varlockVitePlugin,
       refreshVarlockEnv: load,
       ensureVarlockEnvFresh(root) {
-        const isStale = root !== loadedRoot;
+        const isStale = root !== loadedRoot || fake.hasChangedFile;
         if (isStale) {
           load(root);
         }
@@ -79,6 +87,7 @@ export function createFakeVarlock(): FakeVarlock {
     loads: [],
     options: [],
     keepsHtmlHook: true,
+    hasChangedFile: false,
   };
   return fake;
 }

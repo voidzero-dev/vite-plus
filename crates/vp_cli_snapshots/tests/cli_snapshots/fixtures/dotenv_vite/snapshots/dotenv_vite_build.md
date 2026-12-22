@@ -105,7 +105,7 @@ an invalid env config fails the build
 
 error during build:
   Plugin: vite-plus:dotenv
-  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts. If a server gets the value of STRIPE_SECRET_KEY when it starts, mark the item `@dynamic=boot`. The build then accepts a missing value.] {
+  [Error: The env config failed validation, so nothing was built. Fix the varlock errors above, or set `dotenv.schema: false` in vite.config.ts. If a server gets the value of STRIPE_SECRET_KEY when it starts, mark the item `@dynamic=boot`. The build then accepts a missing value, but no other item can use the item in its value.] {
     plugin: 'vite-plus:dotenv',
     hook: 'config'
   }

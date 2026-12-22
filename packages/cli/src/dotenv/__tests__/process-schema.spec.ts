@@ -6,6 +6,7 @@ import type { ConfigEnv, InlineConfig, Plugin, UserConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  allowOtherSchema,
   claimResolution,
   configRoot,
   directoryToLoad,
@@ -168,11 +169,21 @@ describe('the loaded schema', () => {
     );
   });
 
+  it('can be another one after a restart of `vp dev`', () => {
+    const [a, b] = ['a', 'b'].map((name) => withSchema(name));
+    recordLoadedSchema(a, varlock);
+    allowOtherSchema();
+    expect(directoryToLoad(a)).toBe(a);
+    expect(directoryToLoad(b)).toBe(b);
+    recordLoadedSchema(b, varlock);
+    expect(() => directoryToLoad(a)).toThrow('Two configs in one vp process');
+  });
+
   it('is shared by the copies of vite-plus in one process', async () => {
     recordLoadedSchema(root, varlock);
     vi.resetModules();
     const copy = await import('../process-schema.ts');
-    expect(copy.loadedSchemaRoot).not.toBe(isSchemaLoaded);
+    expect(copy.isSchemaLoaded).not.toBe(isSchemaLoaded);
     expect(copy.loadedSchemaRoot()).toBe(root);
   });
 });

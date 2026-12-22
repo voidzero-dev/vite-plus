@@ -29,6 +29,8 @@ interface ProcessSchema {
   root: string;
   /** The modules that loaded it. */
   varlock: VarlockModules;
+  /** Whether the next config can load another one (`allowOtherSchema`). */
+  isReplaceable?: boolean;
 }
 
 /** What the test projects of a run take from its root config. */
@@ -78,6 +80,17 @@ export function loadedSchemaRoot(): string | undefined {
 /** Record that `varlock` loaded the schema of `root` into this process. */
 export function recordLoadedSchema(root: string, varlock: VarlockModules): void {
   processState().schema = { root, varlock };
+}
+
+/**
+ * Let the next config load another schema. `vp dev` restarts with one config,
+ * and the user can move the schema or change `envDir` before that.
+ */
+export function allowOtherSchema(): void {
+  const { schema } = processState();
+  if (schema !== undefined) {
+    schema.isReplaceable = true;
+  }
 }
 
 /** Record that this process has no schema any more. */
@@ -137,6 +150,9 @@ export function isSchemaLoaded(root: string): boolean {
 export function directoryToLoad(root: string): string {
   const { schema } = processState();
   if (schema !== undefined && !isSchemaLoaded(root)) {
+    if (schema.isReplaceable) {
+      return root;
+    }
     throw hookError(
       `Two configs in one vp process load different ${DOTENV_SCHEMA_FILE} files: ${schema.root} and ${root}. varlock keeps one loaded env per process, so the second would replace the values of the first. Add a ${DOTENV_SCHEMA_FILE} at the workspace root that imports both with \`@import\`, or run vp separately for each one.`,
     );

@@ -72,5 +72,6 @@ describe('the local types of the varlock Vite integration', () => {
     expectTypeOf<LoadedItem['envStr']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<LoadedItem['preventLeaks']>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<LoadedItem['isDynamic']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<NonNullable<LoadedItem['boot']>['required']>().toEqualTypeOf<boolean>();
   });
 });

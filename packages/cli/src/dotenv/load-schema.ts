@@ -58,6 +58,32 @@ function loadFirst(
 }
 
 /**
+ * Whether a load for a config with these options accepts a missing value of an
+ * item with `@dynamic=boot`. A build does, because varlock checks the value when
+ * the server starts. A server with the values in its output has no such check.
+ * After a build, a dev server of the same process does too: a framework can
+ * start one in a build, and with the same mode, it uses the env of the build.
+ */
+function acceptsMissingBootValues({ isBuild, outputHasSecrets }: LoadOptions): boolean {
+  return (
+    outputHasSecrets !== true &&
+    (isBuild === true || currentLoadRequest()?.allowsMissingBootValues === true)
+  );
+}
+
+/** Whether the last load was the one for a config with `options`. */
+function isLastLoad(schemaRoot: string, options: LoadOptions): boolean {
+  const last = currentLoadRequest();
+  return (
+    loadedSchemaRoot() === schemaRoot &&
+    last !== undefined &&
+    (options.isProvisional === true ||
+      (last.environment === options.mode &&
+        last.allowsMissingBootValues === acceptsMissingBootValues(options)))
+  );
+}
+
+/**
  * Resolve the env for a config with `mode`.
  *
  * The Vite mode is the environment of a schema without `@currentEnv`, so
@@ -65,30 +91,14 @@ function loadFirst(
  * `.env.local`, `.env.[mode]`, and `.env.[mode].local`. varlock ignores the
  * mode for a schema with `@currentEnv`.
  *
- * A build accepts a missing value of an item with `@dynamic=boot`, because
- * varlock checks it when the server starts. A server with the values in its
- * output has no such check.
- *
  * A later config with the same mode, such as the SSR build of a framework,
  * keeps the loaded env unless a file changed.
  */
-function resolveEnv(
-  varlock: VarlockModules,
-  schemaRoot: string,
-  { mode, isProvisional = false, isBuild, outputHasSecrets }: LoadOptions,
-): void {
+function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOptions): void {
   const { integration } = varlock;
+  const { mode, isProvisional = false } = options;
   const previous = currentLoadRequest();
-  // A framework can start a dev server in a build. It uses the env of the build.
-  const allowsMissingBootValues =
-    outputHasSecrets !== true && (isBuild === true || previous?.allowsMissingBootValues === true);
-  if (
-    loadedSchemaRoot() === schemaRoot &&
-    previous !== undefined &&
-    (isProvisional ||
-      (previous.environment === mode &&
-        previous.allowsMissingBootValues === allowsMissingBootValues))
-  ) {
+  if (previous !== undefined && isLastLoad(schemaRoot, options)) {
     requestLoad({ ...previous, isProvisional });
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
@@ -101,7 +111,7 @@ function resolveEnv(
   requestLoad({
     environment: mode,
     varlockDirectory: varlock.directory,
-    allowsMissingBootValues,
+    allowsMissingBootValues: acceptsMissingBootValues(options),
     isProvisional,
   });
   if (previous === undefined) {
@@ -123,5 +133,20 @@ export function loadSchema(
   const graph = integration.varlockLoadedEnv;
   if (graph !== undefined) {
     trackVariables(graph, { secrets: options.outputHasSecrets === true, userEnv: userEnv() });
+  }
+}
+
+/**
+ * Load the env of a build again when another config replaced it, such as the
+ * one of a dev server that a plugin started. A changed env file is no reason:
+ * the config of the build has the values of the first load.
+ */
+export function restoreSchema(
+  varlock: VarlockModules,
+  schemaRoot: string,
+  options: LoadOptions,
+): void {
+  if (!isLastLoad(schemaRoot, options)) {
+    loadSchema(varlock, schemaRoot, options);
   }
 }

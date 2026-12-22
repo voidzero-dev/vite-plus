@@ -5,8 +5,8 @@ import type { Plugin } from 'vite';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative } from '../utils/path.ts';
-import type { VarlockLoadState } from './integration.ts';
-import type { Leak } from './leak-scan.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import type { Leak, SensitiveItem } from './leak-scan.ts';
 import { findLeaks, leakLines, readText, sensitiveItems } from './leak-scan.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
@@ -32,8 +32,10 @@ interface ClientOutput {
 }
 
 /** The leaks in the files of `output` that changed since the last scan. */
-function scanOutput({ listFiles, scanned }: ClientOutput, state: VarlockLoadState): Array<Leak> {
-  const items = sensitiveItems(state.varlockLoadedEnv?.config ?? {});
+function scanOutput(
+  { listFiles, scanned }: ClientOutput,
+  items: ReadonlyArray<SensitiveItem>,
+): Array<Leak> {
   if (items.length === 0) {
     return [];
   }
@@ -69,16 +71,18 @@ function contains(directory: string, root: string): boolean {
 
 /**
  * The hooks that fail a build when its client output has the value of a
- * sensitive item. The scan reads the env that the build used, so it needs no
- * second load. It reads the files on disk, so it also covers `public/` and
- * files that a plugin writes itself.
+ * sensitive item of `graph`, the env of the build. The scan reads the files on
+ * disk, so it also covers `public/` and files that a plugin writes itself.
  *
  * It runs after each client bundle, before a plugin can upload the files in
  * `closeBundle`. A plugin can also write files later, for example the HTML
  * that a framework renders with the server bundle, so each `closeBundle`
  * scans the files that changed since.
  */
-export function scanHooks(state: VarlockLoadState): Pick<Plugin, 'writeBundle' | 'closeBundle'> {
+export function scanHooks(
+  graph: LoadedEnvGraph | undefined,
+): Pick<Plugin, 'writeBundle' | 'closeBundle'> {
+  const items = sensitiveItems(graph?.config ?? {});
   let root = '';
   const outputs = new Map<string, ClientOutput>();
   return {
@@ -106,7 +110,7 @@ export function scanHooks(state: VarlockLoadState): Pick<Plugin, 'writeBundle' |
           scanned: new Map(),
         };
         outputs.set(directory, output);
-        reportLeaks(scanOutput(output, state), root);
+        reportLeaks(scanOutput(output, items), root);
       },
     },
     closeBundle: {
@@ -116,7 +120,7 @@ export function scanHooks(state: VarlockLoadState): Pick<Plugin, 'writeBundle' |
         // Vite also calls this hook for a build that failed. Then no file
         // changed since the last scan, or there is no output yet.
         reportLeaks(
-          [...outputs.values()].flatMap((output) => scanOutput(output, state)),
+          [...outputs.values()].flatMap((output) => scanOutput(output, items)),
           root,
         );
       },

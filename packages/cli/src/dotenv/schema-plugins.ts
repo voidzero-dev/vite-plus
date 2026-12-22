@@ -8,12 +8,19 @@ import { mergeConfig } from 'vite';
 import { scanHooks } from './build-scan.ts';
 import type { RemovedKeys } from './client-env.ts';
 import { checkHtml, filterClientEnv, warnAboutRemovedKeys } from './client-env.ts';
-import { explainLeakErrors, watchEnvFiles } from './dev-server.ts';
-import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
-import type { VarlockPluginOptions } from './integration.ts';
-import { loadFailed } from './integration.ts';
-import { loadSchema } from './load-schema.ts';
 import {
+  CLIENT_INIT_TAG,
+  explainLeakErrors,
+  refreshBeforeRestart,
+  watchEnvFiles,
+} from './dev-server.ts';
+import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
+import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
+import { loadFailed } from './integration.ts';
+import type { LoadOptions } from './load-schema.ts';
+import { loadSchema, restoreSchema } from './load-schema.ts';
+import {
+  allowOtherSchema,
   checkFinalRoot,
   configRoot,
   directoryToLoad,
@@ -31,6 +38,8 @@ import {
   warnAboutSecondIntegration,
 } from './validation.ts';
 import { importVarlock } from './varlock-modules.ts';
+import { hasDotenvSchema } from './varlock.ts';
+import { unloadedEnvDir } from './vite-env-files.ts';
 
 /** The dotenv plugins of one config resolution. */
 export interface DotenvPlugins {
@@ -43,17 +52,18 @@ export interface DotenvPlugins {
 }
 
 /**
- * Load the schema of `root` for `config`, and give `plugins` their hooks.
+ * Load the schema in `directory` for `config`, and give `plugins` their hooks.
  * Returns the config that they add.
  */
 export async function applySchema(
   context: ConfigPluginContext,
   plugins: DotenvPlugins,
-  root: string,
+  directory: string,
   config: UserConfig,
   env: ConfigEnv,
 ): Promise<UserConfig> {
-  const varlock = await importVarlock(configRoot(context, config, env), root);
+  const root = configRoot(context, config, env);
+  const varlock = await importVarlock(root, directory);
   const { integration } = varlock;
   const isVitest = isVitestConfig(config);
   const isBuild = env.command === 'build';
@@ -66,18 +76,24 @@ export async function applySchema(
   const isProject = isTestProject(config);
   // The configs of a test run can have different schemas. That is an error only
   // when their tests run (`test-run.ts`).
-  const configSchema = isVitest ? root : directoryToLoad(root);
-  const schemaRoot = isProject ? schemaForProject(root) : configSchema;
+  const configSchema = isVitest ? directory : directoryToLoad(directory);
+  const schemaRoot = isProject ? schemaForProject(directory) : configSchema;
   const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
-  loadSchema(varlock, schemaRoot, {
+  const loadOptions: LoadOptions = {
     mode: env.mode,
     isProvisional: isProject,
     isBuild,
     outputHasSecrets,
-  });
+  };
+  const checkBuild = () => {
+    const envFiles = { root, envDir: config.envDir, mode: env.mode };
+    const unloaded = unloadedEnvDir(envFiles, integration.varlockLoadedEnv);
+    stopInvalidBuild(integration, { outputHasSecrets, unloaded });
+  };
+  loadSchema(varlock, schemaRoot, loadOptions);
   options.rootDir = schemaRoot;
   if (isBuild) {
-    stopInvalidBuild(integration, { outputHasSecrets });
+    checkBuild();
   }
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
@@ -93,20 +109,24 @@ export async function applySchema(
     serverInitHasSecrets: outputHasSecrets,
   });
   const { transformIndexHtml } = hooks;
+  // Another config can replace the env of the process, such as the one of a dev
+  // server that a plugin starts in a build.
+  const { varlockLoadedEnv, varlockLastError } = integration;
+  const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
 
   let removed: ReadonlyArray<RemovedKeys> = [];
-  const applyEnv = (resolved: ResolvedConfig) => {
+  const applyEnv = (resolved: ResolvedConfig, state: VarlockLoadState) => {
     const command = vpCommand(resolved, env);
     if (command !== 'preview') {
-      removed = filterClientEnv(resolved, integration, {
+      removed = filterClientEnv(resolved, state, {
         // varlock removed the values of an earlier load from `process.env`.
         isInEnvironment: (key) => (process.env[key] ?? hiddenVariable(key)) !== undefined,
         keepsUndeclared:
           isTestProject(resolved) && ownSchemaRoot(resolved, resolved.root) === undefined,
       });
-      warnAboutRemovedKeys(resolved, integration, removed);
+      warnAboutRemovedKeys(resolved, state, removed);
     }
-    checkLoadedEnv(integration, resolved, command);
+    checkLoadedEnv(state, resolved, command);
     warnAboutSecondIntegration(
       resolved,
       integrationPlugins.map(({ name }) => name),
@@ -114,7 +134,10 @@ export async function applySchema(
   };
 
   if (isVitest) {
-    const { main, adaptTransform } = testHooks(varlock, options, applyEnv);
+    // The projects of a run decide together what this process loads.
+    const { main, adaptTransform } = testHooks(varlock, options, (resolved) =>
+      applyEnv(resolved, integration),
+    );
     // The HTML page of a browser test is not a page of the app.
     delete hooks.transformIndexHtml;
     hooks.transform = adaptTransform(hooks.transform);
@@ -125,25 +148,48 @@ export async function applySchema(
       order: 'pre',
       handler(resolved) {
         checkFinalRoot(resolved);
-        applyEnv(resolved);
+        applyEnv(resolved, ownState);
         if (vpCommand(resolved, env) === 'dev') {
-          watchEnvFiles(resolved, integration.varlockLoadedEnv);
+          watchEnvFiles(resolved, varlockLoadedEnv);
           explainLeakErrors(resolved.logger);
         }
       },
     };
+    if (isBuild) {
+      plugins.main.buildStart = {
+        // After a plugin that starts a server here.
+        order: 'post',
+        sequential: true,
+        handler() {
+          restoreSchema(varlock, schemaRoot, loadOptions);
+          checkBuild();
+        },
+      };
+    } else if (!env.isPreview) {
+      plugins.main.configureServer = (server) =>
+        refreshBeforeRestart(server, () => {
+          allowOtherSchema();
+          // A load of a directory without a schema would give an empty env.
+          if (hasDotenvSchema(schemaRoot)) {
+            integration.ensureVarlockEnvFresh(schemaRoot);
+          }
+        });
+    }
     // The integration removes its own hook for SvelteKit, which warns about
     // every plugin that has one.
     if (transformIndexHtml !== undefined) {
       plugins.main.transformIndexHtml = {
         order: 'pre',
-        handler: (html, page) => checkHtml(html, page.path, removed),
+        handler(html, page) {
+          checkHtml(html, page.path, removed);
+          return page.server === undefined ? undefined : [CLIENT_INIT_TAG];
+        },
       };
     }
   }
   Object.assign(plugins.integration, hooks);
   if (isBuild && config.dotenv?.scanBuildOutput !== false) {
-    Object.assign(plugins.scan, scanHooks(integration));
+    Object.assign(plugins.scan, scanHooks(varlockLoadedEnv));
   }
 
   /** A build bundles a web worker with the plugins in `worker.plugins` only. */
