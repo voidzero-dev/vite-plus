@@ -8,6 +8,7 @@ use vt_path::AbsolutePath;
 use vt_workspace::find_workspace_root;
 
 pub(crate) const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmjs.org";
+const NPM_CONFIG_PREFIX: &str = "npm_config_";
 
 /// npm configuration for registry requests.
 /// Authentication values stay private and are only applied to matching URLs.
@@ -23,41 +24,71 @@ enum NpmAuth<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum ConfigSource {
+enum ConfigMode {
     Npm,
     PackageManager,
 }
 
-impl ConfigSource {
+impl ConfigMode {
     fn file_selector(self, name: &str) -> Option<String> {
-        match self {
+        let path = match self {
             Self::Npm => env_value(name),
             // npm exports project settings as lowercase npm_config_* variables.
             // Match the original key, even on Windows where getenv ignores case.
             Self::PackageManager => {
                 let key = vt_str::format!("NPM_CONFIG_{}", name.cow_to_ascii_uppercase());
-                npm_config_env()
-                    .find_map(|(k, v)| (k == key.as_str() && !v.is_empty()).then_some(v))
+                npm_config_env().find_map(|(name, value)| {
+                    (name == key.as_str() && !value.is_empty()).then_some(value)
+                })
             }
-        }
+        }?;
+        Some(self.expand(&path))
     }
 
     fn user_config_path(self, cwd: Option<&AbsolutePath>) -> Option<PathBuf> {
-        self.file_selector("userconfig").map(|path| config_path(&self.expand(&path), cwd))
+        self.file_selector("userconfig").map(|path| config_path(&path, cwd))
     }
 
+    fn expansion_var(self, name: &str) -> Option<String> {
+        // A reference in a trusted file must not re-import npm's project settings.
+        if matches!(self, Self::PackageManager) && is_npm_config_var(name) {
+            return None;
+        }
+        env::var(name).ok()
+    }
+
+    // parse_npmrc_value handles INI quoting. Keep any remaining quotes literal.
     fn expand(self, raw: &str) -> String {
-        expand_value_with(raw, |name| {
-            // A reference in a trusted file must not re-import npm's project settings.
-            if matches!(self, Self::PackageManager)
-                && name
-                    .get(.."npm_config_".len())
-                    .is_some_and(|s| s.eq_ignore_ascii_case("npm_config_"))
-            {
-                return None;
+        let mut rest = raw.trim();
+        let mut expanded = String::with_capacity(rest.len());
+        while let Some(start) = rest.find("${") {
+            let Some((expression, tail)) = rest[start + 2..].split_once('}') else {
+                break;
+            };
+            let (name, empty_if_missing) =
+                expression.strip_suffix('?').map_or((expression, false), |name| (name, true));
+            if name.is_empty() || name.contains(['$', '{', '?']) {
+                expanded.push_str(&rest[..start + 2]);
+                rest = &rest[start + 2..];
+                continue;
             }
-            env::var(name).ok()
-        })
+            let slashes = rest[..start].bytes().rev().take_while(|byte| *byte == b'\\').count();
+            expanded.push_str(&rest[..start - slashes]);
+            for _ in 0..slashes / 2 {
+                expanded.push('\\');
+            }
+            let literal = &rest[start..rest.len() - tail.len()];
+            if slashes % 2 == 1 {
+                expanded.push_str(literal);
+            } else if let Some(value) = self.expansion_var(name) {
+                expanded.push_str(&value);
+            } else if !empty_if_missing {
+                expanded.push_str(literal);
+            }
+            rest = tail;
+        }
+        expanded.push_str(rest);
+        expanded
     }
 }
 
@@ -65,12 +96,12 @@ impl NpmConfig {
     /// npm can forward a project's registry to child processes. Only
     /// VP_PM_REGISTRY may override the default registry from trusted files.
     pub(crate) fn load_for_package_manager() -> Self {
-        let source = ConfigSource::PackageManager;
-        let mut config = Self::load_files(None, None, source);
+        let mode = ConfigMode::PackageManager;
+        let mut config = Self::load_files(None, None, mode);
         if let Ok(registry) = env::var(env_vars::VP_PM_REGISTRY)
             && !registry.is_empty()
         {
-            config.values.insert("registry".into(), source.expand(&registry));
+            config.values.insert("registry".into(), mode.expand(&registry));
         }
         config
     }
@@ -91,22 +122,22 @@ impl NpmConfig {
     fn load_files(
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,
-        source: ConfigSource,
+        mode: ConfigMode,
     ) -> Self {
         let mut project_values = HashMap::new();
         if let Some(root) = project_root {
-            load_npmrc(root.join(".npmrc"), &mut project_values, source);
+            load_npmrc(root.join(".npmrc"), &mut project_values, mode);
         }
-        let user_config = source
+        let user_config = mode
             .user_config_path(cwd)
             .or_else(|| project_values.get("userconfig").map(|path| config_path(path, cwd)))
             .unwrap_or_else(|| EnvConfig::get().user_home.join(".npmrc").into_path_buf());
         let mut user_values = HashMap::new();
-        load_npmrc(user_config, &mut user_values, source);
+        load_npmrc(user_config, &mut user_values, mode);
 
         // Higher-priority layers select config files; merge their values from low to high.
         // Default global paths require npm, so only explicitly selected files are loaded.
-        let global_config = source.file_selector("globalconfig").map(|path| source.expand(&path));
+        let global_config = mode.file_selector("globalconfig");
         let mut values = HashMap::new();
         if let Some(path) = global_config
             .as_deref()
@@ -114,7 +145,7 @@ impl NpmConfig {
             .or_else(|| user_values.get("globalconfig").map(String::as_str))
             .filter(|path| !path.is_empty())
         {
-            load_npmrc(config_path(path, cwd), &mut values, source);
+            load_npmrc(config_path(path, cwd), &mut values, mode);
         }
         values.extend(user_values);
         values.extend(project_values);
@@ -125,30 +156,31 @@ impl NpmConfig {
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,
     ) -> Self {
-        let Self { mut values } = Self::load_files(project_root, cwd, ConfigSource::Npm);
+        let mode = ConfigMode::Npm;
+        let mut config = Self::load_files(project_root, cwd, mode);
         // npm_config_* is the highest-precedence npm config source available to vp.
         for (key, value) in npm_config_env() {
-            let raw_key = &key["npm_config_".len()..];
+            let raw_key = &key[NPM_CONFIG_PREFIX.len()..];
             if value.is_empty() {
                 continue;
             }
             // npm preserves registry-scoped ("nerf-darted") keys verbatim.
             let key = if raw_key.starts_with("//") {
-                normalize_key(&expand_value(raw_key))
+                normalize_key(&mode.expand(raw_key))
             } else {
                 raw_key.cow_replace('_', "-").cow_to_ascii_lowercase().into_owned()
             };
-            values.insert(key, expand_value(&value));
+            config.values.insert(key, mode.expand(&value));
         }
         // Keep the existing EnvConfig precedence when both spellings are set.
         if let Some(registry) = env_value("registry") {
-            values.insert("registry".to_string(), expand_value(&registry));
+            config.set_registry(&registry);
         }
-        Self { values }
+        config
     }
 
     pub(crate) fn set_registry(&mut self, registry: &str) {
-        self.values.insert("registry".to_string(), expand_value(registry));
+        self.values.insert("registry".to_string(), ConfigMode::Npm.expand(registry));
     }
 
     pub(crate) fn registry_for_package(&self, package: &str) -> String {
@@ -283,19 +315,24 @@ pub(crate) fn is_default_registry(url: &str) -> bool {
 }
 
 fn env_value(name: &str) -> Option<String> {
-    let lower = vt_str::format!("npm_config_{name}");
+    let lower = vt_str::format!("{NPM_CONFIG_PREFIX}{name}");
     let upper = vt_str::format!("NPM_CONFIG_{}", name.cow_to_ascii_uppercase());
     [lower.as_str(), upper.as_str()]
         .into_iter()
         .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
         .or_else(|| {
             npm_config_env().find_map(|(key, value)| {
-                key["npm_config_".len()..]
+                key[NPM_CONFIG_PREFIX.len()..]
                     .eq_ignore_ascii_case(name)
                     .then_some(value)
                     .filter(|value| !value.is_empty())
             })
         })
+}
+
+fn is_npm_config_var(name: &str) -> bool {
+    name.get(..NPM_CONFIG_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(NPM_CONFIG_PREFIX))
 }
 
 fn npm_config_env() -> impl Iterator<Item = (String, String)> {
@@ -308,7 +345,7 @@ fn npm_config_env_from(
     vars.filter_map(|(key, value)| {
         let key = key.into_string().ok()?;
         let value = value.into_string().ok()?;
-        key.get(.."npm_config_".len())?.eq_ignore_ascii_case("npm_config_").then_some((key, value))
+        is_npm_config_var(&key).then_some((key, value))
     })
 }
 
@@ -344,48 +381,7 @@ fn config_path(path: &str, cwd: Option<&AbsolutePath>) -> PathBuf {
     )
 }
 
-// INI quoting is handled by parse_npmrc_value; expansion must preserve literal quotes.
-fn expand_value(raw: &str) -> String {
-    ConfigSource::Npm.expand(raw)
-}
-
-fn expand_value_with(raw: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
-    let value = raw.trim();
-    let mut expanded = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(start) = rest.find("${") {
-        let Some(end) = rest[start + 2..].find('}') else {
-            break;
-        };
-        let expression = &rest[start + 2..start + 2 + end];
-        let (name, empty_if_missing) =
-            expression.strip_suffix('?').map_or((expression, false), |name| (name, true));
-        if name.is_empty() || name.contains(['$', '{', '?']) {
-            expanded.push_str(&rest[..start + 2]);
-            rest = &rest[start + 2..];
-            continue;
-        }
-        let slashes = rest[..start].bytes().rev().take_while(|byte| *byte == b'\\').count();
-        expanded.push_str(&rest[..start - slashes]);
-        for _ in 0..slashes / 2 {
-            expanded.push('\\');
-        }
-        if slashes % 2 == 1 {
-            expanded.push_str(&rest[start..start + 3 + end]);
-        } else {
-            match lookup(name) {
-                Some(value) => expanded.push_str(&value),
-                None if !empty_if_missing => expanded.push_str(&rest[start..start + 3 + end]),
-                None => {}
-            }
-        }
-        rest = &rest[start + 3 + end..];
-    }
-    expanded.push_str(rest);
-    expanded
-}
-
-fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>, source: ConfigSource) {
+fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>, mode: ConfigMode) {
     let Ok(contents) = fs::read_to_string(path) else { return };
     for raw_line in contents.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
@@ -399,9 +395,9 @@ fn load_npmrc(path: PathBuf, values: &mut HashMap<String, String>, source: Confi
             None => continue,
         };
         // Expand before normalizing so case-sensitive environment names survive.
-        let key = normalize_key(&source.expand(&parse_npmrc_value(key)));
+        let key = normalize_key(&mode.expand(&parse_npmrc_value(key)));
         if !key.is_empty() {
-            values.insert(key, source.expand(&parse_npmrc_value(value)));
+            values.insert(key, mode.expand(&parse_npmrc_value(value)));
         }
     }
 }
@@ -490,7 +486,7 @@ pub fn npm_global_install_fingerprint(package: &str) -> Option<String> {
 /// When supplied, `cwd` anchors relative paths; otherwise they remain relative.
 #[must_use]
 pub fn npm_user_config_path(cwd: Option<&AbsolutePath>) -> Option<PathBuf> {
-    ConfigSource::Npm.user_config_path(cwd)
+    ConfigMode::Npm.user_config_path(cwd)
 }
 
 /// Resolve the `Authorization` header value npm would send to `url` from the npm config at `cwd`.
@@ -1263,7 +1259,7 @@ mod tests {
                         (r"${TEST{EXPANSION}", "${TEST{EXPANSION}"),
                         (r"${$TEST_EXPANSION}", "${$TEST_EXPANSION}"),
                     ] {
-                        assert_eq!(expand_value(input), expected, "{input}");
+                        assert_eq!(ConfigMode::Npm.expand(input), expected, "{input}");
                     }
                     let project = project_with_npmrc(
                         "//registry.example/:_authToken=literal\\${TEST_EXPANSION}\n",

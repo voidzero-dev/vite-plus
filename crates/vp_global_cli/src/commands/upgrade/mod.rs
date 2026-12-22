@@ -566,11 +566,12 @@ mod tests {
         use sha2::{Digest, Sha512};
 
         let mirror = MockServer::start_async().await;
+        let version = "9.0.0";
         let tarball = platform_tarball("#!/bin/sh\nexit 0\n");
         let digest = base64_simd::STANDARD.encode_to_string(Sha512::digest(&tarball));
         let suffix = platform::detect_platform_suffix().unwrap();
         let metadata = serde_json::json!({
-            "version": "9.0.0",
+            "version": version,
             "dist": {
                 "tarball": mirror.url("/cli.tgz"),
                 "integrity": format!("sha512-{digest}"),
@@ -582,7 +583,7 @@ mod tests {
             then.json_body(metadata.clone());
         });
         let platform = mirror.mock(|when, then| {
-            when.path(format!("/@voidzero-dev/vite-plus-cli-{suffix}/9.0.0"));
+            when.path(format!("/@voidzero-dev/vite-plus-cli-{suffix}/{version}"));
             then.json_body(metadata);
         });
         let cli = mirror.mock(|when, then| {
@@ -596,45 +597,38 @@ mod tests {
         });
 
         let url = mirror.base_url();
-        for (env_registry, registry) in
-            [(url.as_str(), None), ("http://127.0.0.1:9", Some(url.clone()))]
-        {
-            let home = tempfile::tempdir().unwrap();
-            let home = home.path().to_str().unwrap();
-            let error = EnvConfig::with_vars_async(
-                [
-                    ("HOME", Some(home)),
-                    (env_vars::VP_HOME, Some(home)),
-                    (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")),
-                    (env_vars::VP_ENV_FORBIDDEN, None),
-                    (env_vars::VP_PM_REGISTRY, None),
-                    (env_vars::NPM_CONFIG_REGISTRY, None),
-                    (env_vars::NPM_CONFIG_REGISTRY_UPPER, Some(env_registry)),
-                    ("NPM_CONFIG_USERCONFIG", None),
-                    ("NPM_CONFIG_GLOBALCONFIG", None),
-                ],
-                |_| async move {
-                    Box::pin(execute(UpgradeOptions {
-                        version: None,
-                        tag: "latest".into(),
-                        check: false,
-                        rollback: false,
-                        force: true,
-                        silent: true,
-                        registry,
-                        background_check: false,
-                    }))
-                    .await
-                    .unwrap_err()
-                },
-            )
-            .await;
+        let cases = [(url.as_str(), None), ("http://127.0.0.1:9", Some(url.as_str()))];
+        for (env_registry, flag_registry) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().to_str().unwrap();
+            let vars = [
+                ("HOME", Some(home)),
+                (env_vars::VP_HOME, Some(home)),
+                (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, Some(env_registry)),
+                ("NPM_CONFIG_USERCONFIG", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ];
+            let options = UpgradeOptions {
+                version: None,
+                tag: "latest".into(),
+                check: false,
+                rollback: false,
+                force: true,
+                silent: true,
+                registry: flag_registry.map(str::to_owned),
+                background_check: false,
+            };
+            let error =
+                EnvConfig::with_vars_async(vars, |_| Box::pin(execute(options))).await.unwrap_err();
             assert!(error.to_string().contains("Failed to install pnpm"), "{error}");
         }
-        main.assert_calls(2);
-        platform.assert_calls(2);
-        cli.assert_calls(2);
-        pnpm.assert_calls(2);
+        for request in [main, platform, cli, pnpm] {
+            request.assert_calls(cases.len());
+        }
     }
 
     #[tokio::test]

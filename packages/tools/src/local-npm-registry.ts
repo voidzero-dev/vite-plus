@@ -836,13 +836,11 @@ const server = createServer((req, res) => {
   });
 });
 
-// Registry env for every package manager, each of which reads its own
-// spelling: Vite+ uses VP_PM_REGISTRY to download the managers themselves.
-// npm and bun honor NPM_CONFIG_REGISTRY, pnpm >= 10.6 only reads
-// PNPM_CONFIG_* (pnpm 11.0 requires lowercase pnpm_config_*; older pnpm
-// read the lowercase npm_config_* form), and Yarn
-// Berry only reads YARN_-prefixed settings and refuses plain-http registries
-// unless the host is whitelisted.
+// Vite+ uses VP_PM_REGISTRY to download package managers. Each manager
+// reads its own settings for dependencies. npm and Bun use NPM_CONFIG_REGISTRY.
+// pnpm >= 10.6 reads PNPM_CONFIG_* (11.0 requires lowercase pnpm_config_*).
+// Older pnpm reads npm_config_*. Yarn Berry only reads YARN_* and requires
+// an explicit host allowlist for HTTP registries.
 //
 // Yarn Berry persists packuments (with our ephemeral-port tarball URLs) in
 // its global folder, and bun's install cache trusts name@version without
