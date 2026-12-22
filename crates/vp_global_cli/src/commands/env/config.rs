@@ -1384,7 +1384,8 @@ mod tests {
     async fn test_resolve_global_version_prefers_session_over_default() {
         let temp_dir = TempDir::new().unwrap();
         let home = (env_vars::VP_HOME, temp_dir.path().as_os_str());
-        with_mock_node_index([home], || async {
+        let no_node_override = (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new(""));
+        with_mock_node_index([home, no_node_override], || async {
             assert_eq!(resolve_global_version().await.unwrap(), "24.11.0");
 
             let config =
