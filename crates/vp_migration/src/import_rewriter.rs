@@ -2252,7 +2252,7 @@ pub struct RewriteImportsOptions {
     pub oxlint_owner_dirs: Vec<PathBuf>,
     /// Directories of the packages that migration covers, or `None` for all of
     /// them. Migration leaves the manifests of other packages alone, such as
-    /// those excluded from the workspace, so they keep their `oxfmt`.
+    /// those excluded from the workspace, so they keep their `oxfmt` and `tsdown`.
     pub project_dirs: Option<Vec<PathBuf>>,
 }
 
@@ -2469,7 +2469,8 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
                 || has_package("dependencies", "vitest"),
             skip_vitest_browser: declares_runtime("@vitest/browser"),
             skip_vitest_browser_preview: declares_runtime("@vitest/browser-preview"),
-            skip_tsdown: declares_runtime("tsdown"),
+            skip_tsdown: declares_runtime("tsdown")
+                || (!covered && has_package("devDependencies", "tsdown")),
             skip_oxfmt: declares_runtime("oxfmt")
                 || (!covered && has_package("devDependencies", "oxfmt")),
             skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
@@ -3081,15 +3082,16 @@ import { defineConfig as pack } from 'tsdown';
     }
 
     #[test]
-    fn packages_outside_the_migration_keep_the_oxfmt_they_declare() {
+    fn packages_outside_the_migration_keep_the_tools_they_declare() {
         let temp = tempdir().unwrap();
         let root = temp.path();
-        let source = "import { format } from 'oxfmt';\n";
-        let manifest = r#"{"devDependencies":{"oxfmt":"*"}}"#;
+        let source =
+            "import { format } from 'oxfmt';\nimport { defineConfig } from 'tsdown/config';\n";
+        let manifest = r#"{"devDependencies":{"oxfmt":"*","tsdown":"*"}}"#;
         for (dir, package_json) in [
             ("packages/app", manifest),
             ("packages/fixtures", manifest),
-            // Migration removes the root `oxfmt` that these scripts use.
+            // Migration removes the root tools that these scripts use.
             ("scripts", r#"{"type":"commonjs"}"#),
         ] {
             write_pack_fixture(root, &format!("{dir}/package.json"), package_json);
@@ -3107,7 +3109,8 @@ import { defineConfig as pack } from 'tsdown';
         .unwrap();
 
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-        let rewritten = source.replace("oxfmt", "vite-plus/fmt");
+        let rewritten =
+            source.replace("oxfmt", "vite-plus/fmt").replace("tsdown/config", "vite-plus/pack");
         assert!(result.errors.is_empty());
         assert_eq!(read("packages/fixtures/format.ts"), source);
         assert_eq!(read("packages/app/format.ts"), rewritten);
