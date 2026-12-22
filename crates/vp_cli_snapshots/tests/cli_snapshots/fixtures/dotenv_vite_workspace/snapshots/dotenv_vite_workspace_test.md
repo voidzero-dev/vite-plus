@@ -29,7 +29,6 @@ two packages with different schemas, and no schema for both
 one project uses its own schema
 
 ```
-12:21:58 PM [vite] `vp build` removes VITE_SITE_URL from import.meta.env, because varlock has no value for VITE_SITE_URL. Tests that run in Node.js still read the values. Set the value in a file that varlock loads, so that varlock validates it and `ENV` has it too.
 
  RUN  <version> <workspace>
 
