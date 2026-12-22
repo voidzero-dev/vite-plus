@@ -53,6 +53,28 @@ describe('runCommandAndDetectProjectDir', () => {
     expect(result).toEqual({ exitCode: 0, projectDir: '.' });
   });
 
+  it.each([
+    ['examples/old-package.json', undefined],
+    ['app/node_modules/dep/package.json', undefined],
+    ['node_modules-demo/package.json', 'node_modules-demo'],
+  ])('detects the project directory for a write to %s', async (filePath, projectDir) => {
+    mockRunCommand.mockResolvedValueOnce({
+      exitCode: 0,
+      pathAccesses: {
+        [filePath]: { read: false, write: true, readDir: false },
+      },
+    });
+
+    const result = await runCommandAndDetectProjectDir({
+      command: 'node',
+      args: ['create.js'],
+      cwd: '/tmp/workspace',
+      envs: {},
+    });
+
+    expect(result.projectDir).toBe(projectDir);
+  });
+
   it('prefers a generated child directory over the current directory', async () => {
     mockRunCommand.mockResolvedValueOnce({
       exitCode: 0,
