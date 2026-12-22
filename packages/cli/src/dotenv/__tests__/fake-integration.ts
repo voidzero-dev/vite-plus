@@ -11,6 +11,8 @@ export interface FakeLoad {
   environment: string | undefined;
   /** Set when the load accepts a missing value of an item with `@dynamic=boot`. */
   allowsMissingBootValues?: true;
+  /** Set when the load prints no errors, because its test project can be left out. */
+  isProvisional?: true;
 }
 
 export interface FakeVarlock {
@@ -34,6 +36,7 @@ export function createFakeVarlock(): FakeVarlock {
       root,
       environment: request?.environment,
       ...(request?.allowsMissingBootValues && { allowsMissingBootValues: true }),
+      ...(request?.isProvisional && { isProvisional: true }),
     });
     fake.integration.varlockLoadedEnv = fake.graph;
     fake.integration.varlockLastError = fake.error;

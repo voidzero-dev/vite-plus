@@ -13,7 +13,7 @@ import { resolveTestConfig } from './test-config.ts';
 let root: string;
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-client-'));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-client-')));
 });
 
 afterEach(() => {
@@ -23,7 +23,9 @@ afterEach(() => {
 interface FilterOptions extends Partial<ClientEnvOptions> {
   config?: InlineConfig;
   command?: 'build' | 'serve';
-  /** The files that varlock loaded. */
+  /** The schema. The default one declares each item of the graph. */
+  schema?: string;
+  /** The files that varlock loaded, without the schema. */
   sources?: Array<string>;
   /** The output of varlock, when the load failed. */
   error?: string;
@@ -40,8 +42,14 @@ interface Filtered {
 async function filter(
   env: Record<string, string>,
   items: Record<string, LoadedEnvItem>,
-  { config, command = 'build', sources = [], error, ...options }: FilterOptions = {},
+  { config, command = 'build', schema, sources = [], error, ...options }: FilterOptions = {},
 ): Promise<Filtered> {
+  const text =
+    schema ??
+    Object.keys(items)
+      .map((key) => `${key}=\n`)
+      .join('');
+  fs.writeFileSync(path.join(root, '.env.schema'), text);
   const inline = { root, ...config };
   const { resolved, warnings } = await resolveTestConfig(inline, { command, mode: 'production' });
   const { BASE_URL, MODE, DEV, PROD } = resolved.env;
@@ -49,7 +57,7 @@ async function filter(
   const varlockLoadedEnv = {
     basePath: root,
     config: items,
-    sources: sources.map((file) => ({ path: file })),
+    sources: ['.env.schema', ...sources].map((file) => ({ path: file })),
   };
   const state: VarlockLoadState = { varlockLastError: error, varlockLoadedEnv };
   const defaults = { isInEnvironment: () => false, keepsUndeclared: false };
@@ -78,6 +86,22 @@ describe('filterClientEnv', () => {
     expect(env).toEqual({ VITE_API_URL: 'https://api', VITE_PORT: '3000', VITE_LIST: 'a,b' });
     expect(warnings).toEqual([
       "Removed VITE_SECRET from import.meta.env, because varlock treats VITE_SECRET as sensitive. Mark an item whose value is not a secret `@public` in .env.schema, or set `@defaultSensitive=inferFromPrefix('VITE_')` in its header. Read a secret in server code only, through `ENV` from varlock/env.",
+    ]);
+  });
+
+  it('says why a key with the public prefix is sensitive', async () => {
+    fs.writeFileSync(path.join(root, '.env.local'), 'VITE_NEW=1\nVITE_KEY=sk_live\n');
+    const { warnings } = await filter(
+      { VITE_NEW: '1', VITE_KEY: 'sk_live' },
+      { VITE_NEW: { value: 1, isSensitive: true }, VITE_KEY: SENSITIVE },
+      {
+        schema: "# @defaultSensitive=inferFromPrefix('VITE_')\n# ---\n\n# @sensitive\nVITE_KEY=\n",
+        sources: ['.env.local'],
+      },
+    );
+    expect(warnings).toEqual([
+      'Removed VITE_NEW from import.meta.env, because .env.schema does not declare VITE_NEW, and varlock treats an undeclared variable as sensitive. Declare such a variable in .env.schema, with `@public` when its value is not a secret.',
+      'Removed VITE_KEY from import.meta.env, because varlock treats VITE_KEY as sensitive. Mark an item whose value is not a secret `@public` in .env.schema. Read a secret in server code only, through `ENV` from varlock/env.',
     ]);
   });
 

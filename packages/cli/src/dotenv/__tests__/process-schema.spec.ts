@@ -10,17 +10,20 @@ import {
   configRoot,
   directoryToLoad,
   flattenPlugins,
+  includesSchema,
   isSchemaLoaded,
   ownSchemaRoot,
   recordLoadedSchema,
 } from '../process-schema.ts';
-import { resetProcessState } from './fake-integration.ts';
+import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
+
+const varlock = { integration: createFakeVarlock().integration, userEnv: () => ({}) };
 
 let root: string;
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-process-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-process-')));
   resetProcessState();
 });
 
@@ -29,11 +32,20 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A directory below `root` with an empty `.env.schema`. */
-function withSchema(name: string): string {
+/** A directory below `root` with a `.env.schema`, whose header has `decorators`. */
+function withSchema(name: string, decorators = ''): string {
   const directory = path.join(root, name);
   fs.mkdirSync(directory, { recursive: true });
-  fs.writeFileSync(path.join(directory, '.env.schema'), '');
+  fs.writeFileSync(path.join(directory, '.env.schema'), decorators && `# ${decorators}\n# ---\n`);
+  return directory;
+}
+
+/** A directory below `root` whose `package.json` has a `varlock.loadPath`. */
+function withLoadPath(name: string, loadPath: string): string {
+  const directory = path.join(root, name);
+  fs.mkdirSync(directory, { recursive: true });
+  const manifest = JSON.stringify({ varlock: { loadPath } });
+  fs.writeFileSync(path.join(directory, 'package.json'), manifest);
   return directory;
 }
 
@@ -61,11 +73,18 @@ async function rootOf(config: InlineConfig): Promise<string | undefined> {
 }
 
 describe('configRoot', () => {
-  it('prefers `test.root`, then `root`, then the working directory', async () => {
-    const testRoot = path.join(root, 'test');
-    expect(await rootOf({ root, test: { root: testRoot } })).toBe(testRoot);
+  const vitest: Plugin = { name: 'vitest:config' };
+
+  it('is `root`, or else the working directory', async () => {
     expect(await rootOf({ root })).toBe(root);
     expect(await rootOf({})).toBe(process.cwd());
+  });
+
+  it('is `test.root` for Vitest only', async () => {
+    const testRoot = path.join(root, 'test');
+    const config = { root, test: { root: testRoot } };
+    expect(await rootOf({ ...config, plugins: [vitest] })).toBe(testRoot);
+    expect(await rootOf(config)).toBe(root);
   });
 
   it('applies the hooks of Vitest that set the root', async () => {
@@ -78,8 +97,8 @@ describe('configRoot', () => {
     const other = rootPlugin('other', (config) => {
       config.root = path.join(root, 'other');
     });
-    expect(await rootOf({ root: 'packages/app', plugins: [cli, other] })).toBe(root);
-    expect(await rootOf({ root: 'packages/app', plugins: [project, other] })).toBe(root);
+    expect(await rootOf({ root: 'packages/app', plugins: [vitest, cli, other] })).toBe(root);
+    expect(await rootOf({ root: 'packages/app', plugins: [vitest, project, other] })).toBe(root);
   });
 });
 
@@ -96,12 +115,48 @@ describe('ownSchemaRoot', () => {
   });
 });
 
+describe('includesSchema', () => {
+  it.each([
+    ['@import(../packages/env/)', true],
+    ['@import("../packages/env/", allowMissing=true)', true],
+    // Without the env files next to the schema.
+    ['@import(../packages/env/.env.schema)', false],
+    ['@import(../packages/env/, pick=[TOKEN])', false],
+    ['@import(../packages/env/, omit=[TOKEN])', false],
+    ['@import(../packages/env/, enabled=forEnv(test))', false],
+    ['@import(../packages/env/, TOKEN)', false],
+    ['@import(../packages/)', false],
+    ['', false],
+  ])('is right for the header %j', (decorators, expected) => {
+    const app = withSchema('app', decorators);
+    expect(includesSchema(app, withSchema('packages/env'))).toBe(expected);
+  });
+
+  it('follows the imports of an imported schema, also in a circle', () => {
+    const env = withSchema('env', '@import(../app/)');
+    const shared = withSchema('shared', '@import(../env/)');
+    const app = withSchema('app', '@import(../shared/)');
+    expect(includesSchema(app, env)).toBe(true);
+    expect(includesSchema(app, shared)).toBe(true);
+    expect(includesSchema(app, withSchema('other'))).toBe(false);
+  });
+
+  it('is right for packages that share a `varlock.loadPath`', () => {
+    withSchema('env');
+    const [a, b] = ['a', 'b'].map((name) => withLoadPath(name, '../env/'));
+    expect(includesSchema(a, b)).toBe(true);
+    expect(includesSchema(withLoadPath('c', '../env/.env.schema'), a)).toBe(false);
+    expect(includesSchema(a, withLoadPath('d', '../env/.env.schema'))).toBe(true);
+  });
+});
+
 describe('the loaded schema', () => {
-  it('covers the directories whose schema files it includes', () => {
+  it('covers the directories that it imports', () => {
+    withSchema('.', '@import(./packages/app/)');
     const app = withSchema('packages/app');
     const other = withSchema('packages/other');
     expect(directoryToLoad(app)).toBe(app);
-    recordLoadedSchema(root, [path.join(root, '.env.schema'), path.join(app, '.env.schema')]);
+    recordLoadedSchema(root, varlock);
     expect([root, app, other].map(isSchemaLoaded)).toEqual([true, true, false]);
     expect(directoryToLoad(app)).toBe(root);
     expect(() => directoryToLoad(other)).toThrow(
@@ -109,23 +164,8 @@ describe('the loaded schema', () => {
     );
   });
 
-  it('is the same for packages that share a `varlock.loadPath`', () => {
-    const env = withSchema('env');
-    const packages = ['a', 'b'].map((name) => {
-      const directory = path.join(root, name);
-      fs.mkdirSync(directory);
-      fs.writeFileSync(
-        path.join(directory, 'package.json'),
-        JSON.stringify({ varlock: { loadPath: '../env/' } }),
-      );
-      return directory;
-    });
-    recordLoadedSchema(packages[0], [path.join(env, '.env.schema')]);
-    expect(packages.map(isSchemaLoaded)).toEqual([true, true]);
-  });
-
   it('is shared by the copies of vite-plus in one process', async () => {
-    recordLoadedSchema(root, []);
+    recordLoadedSchema(root, varlock);
     vi.resetModules();
     const copy = await import('../process-schema.ts');
     expect(copy.loadedSchemaRoot).not.toBe(isSchemaLoaded);

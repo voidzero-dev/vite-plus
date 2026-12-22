@@ -30,7 +30,7 @@ export default defineConfig({
 the Vite mode selects .env.production
 
 ```
-This build loads .env.production for the Vite mode "production". A server that starts with `vp dotenv exec` loads it only with `--env production`, or when .env.schema selects the environment with `@currentEnv`.
+.env.production sets STRIPE_SECRET_KEY, which server code reads at run time. A server loads that file only when it starts with `vp dotenv exec --env production`, or when .env.schema selects the environment with `@currentEnv`.
 ✓ 3 modules transformed.
 computing gzip size...
 dist/server.js  <size> kB │ gzip: <size> kB
@@ -80,7 +80,7 @@ https://prod.example.com 24
 a Vite command below `vp dotenv exec` uses the same env
 
 ```
-This build loads .env.production for the Vite mode "production". A server that starts with `vp dotenv exec` loads it only with `--env production`, or when .env.schema selects the environment with `@currentEnv`.
+.env.production sets STRIPE_SECRET_KEY, which server code reads at run time. A server loads that file only when it starts with `vp dotenv exec --env production`, or when .env.schema selects the environment with `@currentEnv`.
 ✓ 3 modules transformed.
 computing gzip size...
 dist/server.js  <size> kB │ gzip: <size> kB

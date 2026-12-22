@@ -6,6 +6,7 @@ import type { Plugin, UserConfig } from 'vite';
 import { build, createServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { errorMessage } from '../../utils/error.ts';
 import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
 import { resolveTestConfig } from './test-config.ts';
 
@@ -70,13 +71,16 @@ describe('integrationHooks', () => {
   });
 
   it('has every hook but `config`', () => {
-    const hooks = Object.keys(integrationHooks(plugins, []));
+    const hooks = Object.keys(
+      integrationHooks(plugins, { externals: [], serverInitHasSecrets: true }),
+    );
     expect(hooks.toSorted()).toEqual(['load', 'resolveId', 'transform']);
   });
 
   it('leaves the external ids out of a bundle, next to an `external` function', async () => {
     fs.writeFileSync(path.join(root, 'entry.mjs'), "import 'cloudflare:workers';\nimport 'vue';\n");
-    const hooks = integrationHooks(plugins, ['cloudflare:workers']);
+    const externals = ['cloudflare:workers'];
+    const hooks = integrationHooks(plugins, { externals, serverInitHasSecrets: false });
     await build({
       root,
       configFile: false,
@@ -91,20 +95,26 @@ describe('integrationHooks', () => {
     ]);
   });
 
-  it('does not serve the server init module to the browser', async () => {
+  it.each([
+    ['', true, 'The browser cannot load the server init module of varlock'],
+    [', unless it has no secrets', false, undefined],
+  ])('keeps the server init module from the browser%s', async (_, serverInitHasSecrets, error) => {
+    const hooks = integrationHooks(plugins, { externals: [], serverInitHasSecrets });
     const server = await createServer({
       root,
       configFile: false,
       logLevel: 'silent',
       server: { middlewareMode: true, ws: false },
-      plugins: [{ name: 'varlock', ...integrationHooks(plugins, []) }],
+      plugins: [{ name: 'varlock', ...hooks }],
     });
     try {
       const { client, ssr } = server.environments;
       expect((await ssr.transformRequest(INIT_MODULE))?.code).toContain('the resolved env');
-      await expect(client.transformRequest(INIT_MODULE)).rejects.toThrow(
-        'The browser cannot load the server init module of varlock',
+      const failure = await client.transformRequest(INIT_MODULE).then(
+        () => undefined,
+        (error_: unknown) => errorMessage(error_),
       );
+      expect(failure?.split(',')[0]).toBe(error);
     } finally {
       await server.close();
     }

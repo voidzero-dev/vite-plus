@@ -34,7 +34,7 @@ describe('migrateViteConfig', () => {
   }
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'vp-varlock-config-'));
+    dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'vp-varlock-config-'));
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
     write('.env.schema', 'APP_PORT=5432\n');
   });

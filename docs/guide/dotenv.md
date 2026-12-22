@@ -231,6 +231,7 @@ export default defineConfig({
 Without the import, the config file runs before the schema loads, so `ENV` and `process.env` do not have the values. Plugins need no import: their hooks run later. The import has costs:
 
 - Every command that runs `vite.config.ts` loads the schema, also `vp lint`, `vp fmt`, `vp run`, and `vp staged` when they cannot read their settings from the text of the file. When the env is invalid, `varlock/auto-load` prints the errors and ends the process, so these commands fail too. `vp dev` then shows no error in the browser.
+- `vp build` then needs a value for each `@dynamic=boot` item too, because the import does not know which command runs.
 - The import loads the schema of the working directory and does not know the Vite mode. When `.env.[mode]` files exist, a warning says that the config did not get their values. [Select the environment in the schema](#select-the-environment-in-the-schema) to load the same files in both places.
 - varlock sends [anonymous usage data](https://varlock.dev/guides/telemetry/) when the config file or a script starts it. The `vp` commands turn that off only for the runs that they start themselves. Set `VARLOCK_TELEMETRY_DISABLED=1` to turn it off everywhere.
 

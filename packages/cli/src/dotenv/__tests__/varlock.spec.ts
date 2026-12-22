@@ -145,7 +145,7 @@ describe('package lookups', () => {
 
   beforeEach(() => {
     // Module resolution returns real paths, and the macOS temp dir is a symlink.
-    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-')));
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-')));
   });
 
   afterEach(() => {
@@ -267,7 +267,7 @@ describe('the command that adds varlock', () => {
   let dir: string;
 
   beforeEach(() => {
-    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-add-varlock-')));
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-add-varlock-')));
   });
 
   afterEach(() => {

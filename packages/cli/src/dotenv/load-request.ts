@@ -7,6 +7,11 @@ export interface LoadRequest {
    * schema says that the server gets it when it starts.
    */
   allowsMissingBootValues: boolean;
+  /**
+   * Whether the load is for a test project, which `vp test --project` can leave
+   * out. Its errors stay silent until the project runs.
+   */
+  isProvisional: boolean;
 }
 
 let request: LoadRequest | undefined;

@@ -9,6 +9,7 @@ import {
   modeMismatchWarning,
   setsCurrentEnv,
   setTypesFilePath,
+  wholeImports,
 } from '../schema-header.ts';
 
 // The header that `varlock init` writes in a project with a package.json.
@@ -240,6 +241,23 @@ describe('a decorator in the header', () => {
     ['in a comment', `# @defaultRequired=false # ${selector}\n`, false],
   ])('counts %s', (_, header, counts) => {
     expect(setsCurrentEnv(`${header}# ---\nAPP_ENV=\n`)).toBe(counts);
+  });
+});
+
+describe('wholeImports', () => {
+  it('lists the paths of the imports that take each item', () => {
+    const header = [
+      '# @import(./a/) @import("./b c/", allowMissing=true)',
+      "# @import('./.env.d')",
+      '# @import(./e/, pick=[TOKEN]) @import(./f/, omit=[TOKEN]) @import(./g/, TOKEN)',
+      '# @import(./h/, enabled=forEnv(test)) @import(./i/, allowMissing=true, pick=[TOKEN])',
+      '# A text about @import(./j/)',
+      '# ---',
+      '# @import(./k/)',
+      'TOKEN=',
+    ];
+    expect(wholeImports(header.join('\n'))).toEqual(['./a/', './b c/', './.env.d']);
+    expect(wholeImports('TOKEN=')).toEqual([]);
   });
 });
 

@@ -11,6 +11,7 @@ import type {
 
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { hookError } from '../utils/error.ts';
+import { restoreClientEnv, unloadUnusedSchema } from './own-env.ts';
 import {
   checkFinalRoot,
   claimResolution,
@@ -20,10 +21,10 @@ import {
   isVitestConfig,
   ownSchemaRoot,
   recordRootConfig,
-  rootConfigSchema,
+  rootConfig,
 } from './process-schema.ts';
 import type { DotenvPlugins } from './schema-plugins.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 export interface DotenvOptions {
@@ -61,12 +62,13 @@ function findSchema(
   const root = configRoot(context, config, env);
   const own = ownSchemaRoot(config, root);
   if (!isProject) {
-    recordRootConfig({ isSchemaOff: config.dotenv?.schema === false, schemaRoot: own });
+    const isOff = config.dotenv?.schema === false;
+    recordRootConfig({ isSchemaOff: isOff, schemaRoot: own, mode: env.mode });
   }
   if (isSchemaOff(config)) {
     return undefined;
   }
-  const schemaRoot = own ?? (isProject ? rootConfigSchema() : undefined);
+  const schemaRoot = own ?? (isProject ? rootConfig()?.schemaRoot : undefined);
   if (schemaRoot === undefined && config.dotenv?.schema === true) {
     throw hookError(
       `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` there to create one.`,
@@ -80,8 +82,8 @@ function findSchema(
  * because its root is another directory.
  */
 function warnAboutUnusedSchema(config: ResolvedConfig): void {
-  const root = path.resolve(config.root);
-  const directory = process.cwd();
+  const root = realPath(config.root);
+  const directory = realPath(process.cwd());
   if (root !== directory && hasDotenvSchema(directory)) {
     const envDir = path.relative(root, directory).split(path.sep).join('/');
     warnOnce(
@@ -91,22 +93,20 @@ function warnAboutUnusedSchema(config: ResolvedConfig): void {
   }
 }
 
-/** The hook of a config that can have a schema, and has none now. */
-function withoutSchema(env: ConfigEnv): Plugin['configResolved'] {
-  return (config) => {
-    checkFinalRoot(config);
-    if (isTestProject(config)) {
-      return;
+/** Check a config that can have a schema, and has none now. */
+function checkWithoutSchema(config: ResolvedConfig, env: ConfigEnv): void {
+  checkFinalRoot(config);
+  if (isTestProject(config)) {
+    return;
+  }
+  warnAboutUnusedSchema(config);
+  if (env.command === 'serve' && !env.isPreview && !isVitestConfig(config)) {
+    // `vp dev` restarts when `vp dotenv init` creates the schema.
+    const directories = new Set([config.root, config.envDir || config.root]);
+    for (const directory of directories) {
+      config.configFileDependencies.push(`${directory}/${DOTENV_SCHEMA_FILE}`);
     }
-    warnAboutUnusedSchema(config);
-    if (env.command === 'serve' && !env.isPreview && !isVitestConfig(config)) {
-      // `vp dev` restarts when `vp dotenv init` creates the schema.
-      const directories = new Set([config.root, config.envDir || config.root]);
-      for (const directory of directories) {
-        config.configFileDependencies.push(`${directory}/${DOTENV_SCHEMA_FILE}`);
-      }
-    }
-  };
+  }
 }
 
 /**
@@ -136,7 +136,20 @@ function createDotenvPlugins(): Array<Plugin> {
       try {
         const schemaRoot = findSchema(this, config, env);
         if (schemaRoot === undefined) {
-          main.configResolved = isSchemaOff(config) ? undefined : withoutSchema(env);
+          const isOff = isSchemaOff(config);
+          main.configResolved = {
+            // Before a plugin that copies `config.env`.
+            order: 'pre',
+            handler(resolved) {
+              restoreClientEnv(resolved);
+              if (!isOff) {
+                checkWithoutSchema(resolved, env);
+              }
+            },
+          };
+          if (isTestProject(config)) {
+            main.configureVitest = ({ vitest }) => unloadUnusedSchema(vitest.projects);
+          }
           return undefined;
         }
         // Other projects do not pay for the modules that load a schema.

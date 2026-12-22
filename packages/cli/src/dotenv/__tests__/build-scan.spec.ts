@@ -14,7 +14,7 @@ const LEAK = `console.log('${SECRET}');`;
 let root: string;
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-scan-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-scan-')));
 });
 
 afterEach(() => {

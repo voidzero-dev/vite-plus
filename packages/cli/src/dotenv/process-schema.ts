@@ -4,25 +4,38 @@
 // runtime env lives in `process.env` and on `globalThis`, so one process can
 // hold one schema.
 
+import fs from 'node:fs';
 import path from 'node:path';
 
 import type { ConfigEnv, ConfigPluginContext, Plugin, ResolvedConfig, UserConfig } from 'vite';
+import type { TestProject } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath, schemaEntryFiles } from './varlock.ts';
+import { wholeImports } from './schema-header.ts';
+import type { VarlockModules } from './varlock-modules.ts';
+import type { SchemaEntry } from './varlock.ts';
+import {
+  DOTENV_SCHEMA_FILE,
+  hasDotenvSchema,
+  realPath,
+  schemaEntries,
+  schemaEntry,
+} from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
+/** The schema that this process has. */
 interface ProcessSchema {
   /** The directory that varlock loads from. */
   root: string;
-  /** The env files that varlock loaded, without symbolic links. */
-  files: ReadonlySet<string>;
+  /** The modules that loaded it. */
+  varlock: VarlockModules;
 }
 
 /** What the test projects of a run take from its root config. */
 interface RootConfig {
   isSchemaOff: boolean;
   schemaRoot: string | undefined;
+  mode: string;
 }
 
 interface ProcessState {
@@ -52,28 +65,68 @@ export function claimResolution(env: ConfigEnv): boolean {
   return isFirst;
 }
 
+/** The schema that this process loaded, if any. */
+export function loadedSchema(): ProcessSchema | undefined {
+  return processState().schema;
+}
+
 /** The directory of the schema that this process loaded, if any. */
 export function loadedSchemaRoot(): string | undefined {
   return processState().schema?.root;
 }
 
-/** Record that this process loaded the schema of `root`, with `files`. */
-export function recordLoadedSchema(root: string, files: ReadonlyArray<string>): void {
-  processState().schema = { root, files: new Set(files.map(realPath)) };
+/** Record that `varlock` loaded the schema of `root` into this process. */
+export function recordLoadedSchema(root: string, varlock: VarlockModules): void {
+  processState().schema = { root, varlock };
+}
+
+/** Record that this process has no schema any more. */
+export function forgetSchema(): void {
+  processState().schema = undefined;
+}
+
+/** The files and directories whose items and values the schema of `root` has. */
+function includedPaths(root: string): ReadonlySet<string> {
+  const included = new Set<string>();
+  const include = ({ file, directory }: SchemaEntry) => {
+    const schema = realPath(file);
+    const isNew = !included.has(schema);
+    included.add(schema);
+    if (directory !== undefined) {
+      included.add(realPath(directory));
+    }
+    if (isNew && fs.existsSync(file)) {
+      for (const imported of wholeImports(fs.readFileSync(file, 'utf8'))) {
+        include(schemaEntry(path.resolve(path.dirname(file), imported), imported.endsWith('/')));
+      }
+    }
+  };
+  for (const entry of schemaEntries(root)) {
+    include(entry);
+  }
+  return included;
 }
 
 /**
- * Whether this process has loaded the schema of `root`: as its own schema,
- * through a `varlock.loadPath` that several packages share, or through an
- * `@import` in the schema of a workspace root.
+ * Whether the schema of `root` has every item and value of the one of `other`:
+ * both have the same `varlock.loadPath`, or an `@import` loads the directory of
+ * the other one as a whole. An `@import` of a file leaves out the env files next
+ * to it.
  */
-export function isSchemaLoaded(root: string): boolean {
-  const { schema } = processState();
-  return (
-    schema !== undefined &&
-    (schema.root === root ||
-      schemaEntryFiles(root).every((file) => schema.files.has(realPath(file))))
+export function includesSchema(root: string, other: string): boolean {
+  if (root === other) {
+    return true;
+  }
+  const included = includedPaths(root);
+  return schemaEntries(other).every(({ file, directory }) =>
+    included.has(realPath(directory ?? file)),
   );
+}
+
+/** Whether the schema that this process loaded has the one of `root`. */
+export function isSchemaLoaded(root: string): boolean {
+  const loaded = loadedSchemaRoot();
+  return loaded !== undefined && includesSchema(loaded, root);
 }
 
 /**
@@ -122,13 +175,13 @@ export function isTestProject(config: ConfigWithPlugins): boolean {
 }
 
 /** Record the config that the test projects after it belong to. */
-export function recordRootConfig(rootConfig: RootConfig): void {
-  processState().rootConfig = rootConfig;
+export function recordRootConfig(config: RootConfig): void {
+  processState().rootConfig = config;
 }
 
-/** The schema of the root config, which test projects without a schema use too. */
-export function rootConfigSchema(): string | undefined {
-  return processState().rootConfig?.schemaRoot;
+/** The config that the test projects belong to. */
+export function rootConfig(): RootConfig | undefined {
+  return processState().rootConfig;
 }
 
 /**
@@ -152,6 +205,10 @@ export function configRoot(
   config: UserConfig,
   env: ConfigEnv,
 ): string {
+  if (!isVitestConfig(config)) {
+    // `test.root` is for `vp test`.
+    return path.resolve(config.root ?? process.cwd());
+  }
   // The plugins of Vitest follow those of the config file, so their hooks run
   // after the one of Vite+. They change only this copy.
   const view: UserConfig = { ...config, test: { ...config.test } };
@@ -176,16 +233,52 @@ export function ownSchemaRoot(
   return directories.find((candidate) => hasDotenvSchema(candidate));
 }
 
+/** The projects of a test run. */
+export type TestProjects = ReadonlyArray<TestProject>;
+
+/** The schemas that test projects use, and the modes of those projects. */
+interface UsedSchemas {
+  roots: ReadonlyArray<string>;
+  modes: ReadonlyArray<string>;
+}
+
+/** The hook of each project asks for all of them. */
+const usedByProjects = new WeakMap<TestProjects, UsedSchemas>();
+
+/** The schemas that `projects` use: their own ones, or else the one of the root config. */
+export function usedSchemas(projects: TestProjects): UsedSchemas {
+  const known = usedByProjects.get(projects);
+  if (known !== undefined) {
+    return known;
+  }
+  const roots = new Set<string>();
+  const modes = new Set<string>();
+  for (const { vite } of projects) {
+    const { config } = vite;
+    const root = isSchemaOff(config)
+      ? undefined
+      : (ownSchemaRoot(config, config.root) ?? rootConfig()?.schemaRoot);
+    if (root !== undefined) {
+      roots.add(root);
+      modes.add(config.mode);
+    }
+  }
+  const used = { roots: [...roots], modes: [...modes] };
+  usedByProjects.set(projects, used);
+  return used;
+}
+
 /**
  * Stop a build whose final root has a schema that is not loaded: a plugin set
- * `root` after Vite+ looked for the schema. The other commands warn.
+ * `root` or `envDir` after Vite+ looked for the schema. The other commands warn.
  */
 export function checkFinalRoot(config: ResolvedConfig): void {
   const own = ownSchemaRoot(config, config.root);
   if (own === undefined || isSchemaLoaded(own)) {
     return;
   }
-  const message = `A plugin set the Vite root to ${config.root} after Vite+ looked for ${DOTENV_SCHEMA_FILE}, so ${path.join(own, DOTENV_SCHEMA_FILE)} is not loaded. Set \`root\` in vite.config.ts or on the command line.`;
+  const option = path.resolve(config.root) === own ? 'root' : 'envDir';
+  const message = `A plugin set \`${option}\` to ${own} after Vite+ looked for ${DOTENV_SCHEMA_FILE}, so the ${DOTENV_SCHEMA_FILE} there is not loaded. Set \`${option}\` in vite.config.ts.`;
   if (config.command === 'build') {
     throw hookError(message);
   }

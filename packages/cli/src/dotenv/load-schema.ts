@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
 import type { VarlockIntegration } from './integration.ts';
-import { environmentFiles, loadedEnvironment, loadedPaths } from './integration.ts';
+import { environmentFiles, loadedEnvironment } from './integration.ts';
 import { currentLoadRequest, requestLoad } from './load-request.ts';
 import { loadedSchemaRoot, recordLoadedSchema } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
@@ -17,10 +17,11 @@ export interface LoadOptions {
   /** The Vite mode. */
   mode: string;
   /**
-   * Whether Vitest resolves the config. The projects of a test run share one
-   * env, so the mode of the first one stays.
+   * Whether the config is a test project. The projects share one env, and
+   * `loadForProjects` decides about it later. Until then, the mode of the first
+   * load stays, and errors are silent.
    */
-  isTestRun?: boolean;
+  isProvisional?: boolean;
   isBuild?: boolean;
   /** Whether the output of the command has the resolved secrets. */
   outputHasSecrets?: boolean;
@@ -71,7 +72,7 @@ function loadFirst(integration: VarlockIntegration, schemaRoot: string, mode: st
 function resolveEnv(
   integration: VarlockIntegration,
   schemaRoot: string,
-  { mode, isTestRun, isBuild, outputHasSecrets }: LoadOptions,
+  { mode, isProvisional = false, isBuild, outputHasSecrets }: LoadOptions,
 ): void {
   const previous = currentLoadRequest();
   // A framework can start a dev server in a build. It uses the env of the build.
@@ -80,10 +81,11 @@ function resolveEnv(
   if (
     loadedSchemaRoot() === schemaRoot &&
     previous !== undefined &&
-    (isTestRun ||
+    (isProvisional ||
       (previous.environment === mode &&
         previous.allowsMissingBootValues === allowsMissingBootValues))
   ) {
+    requestLoad({ ...previous, isProvisional });
     integration.ensureVarlockEnvFresh(schemaRoot);
     return;
   }
@@ -92,7 +94,7 @@ function resolveEnv(
       `varlock cannot load the env files of the Vite mode "${mode}". Use a mode of letters, digits, and ".", "_", or "-".`,
     );
   }
-  requestLoad({ environment: mode, allowsMissingBootValues });
+  requestLoad({ environment: mode, allowsMissingBootValues, isProvisional });
   if (previous === undefined) {
     loadFirst(integration, schemaRoot, mode);
   } else {
@@ -102,13 +104,14 @@ function resolveEnv(
 
 /** Load the schema in `schemaRoot` into this process. */
 export function loadSchema(
-  { integration, userEnv }: VarlockModules,
+  varlock: VarlockModules,
   schemaRoot: string,
   options: LoadOptions,
 ): void {
+  const { integration, userEnv } = varlock;
   resolveEnv(integration, schemaRoot, options);
+  recordLoadedSchema(schemaRoot, varlock);
   const graph = integration.varlockLoadedEnv;
-  recordLoadedSchema(schemaRoot, graph === undefined ? [] : loadedPaths(graph));
   if (graph !== undefined) {
     trackVariables(graph, { secrets: options.outputHasSecrets === true, userEnv: userEnv() });
   }

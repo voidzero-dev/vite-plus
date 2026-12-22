@@ -73,10 +73,10 @@ describe('@varlock/vite-integration', () => {
   });
 
   it('gives the server init module under the id that the browser must not load', async () => {
-    const { resolveId, load } = integrationHooks(
-      flattenPlugins(integration.varlockVitePlugin()),
-      [],
-    );
+    const { resolveId, load } = integrationHooks(flattenPlugins(integration.varlockVitePlugin()), {
+      externals: [],
+      serverInitHasSecrets: true,
+    });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-varlock-'));
     const server = await createServer({
       root,
@@ -110,7 +110,7 @@ describe('vitest', () => {
   let directory: string;
 
   beforeEach(() => {
-    directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-vitest-')));
+    directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-vitest-')));
   });
 
   afterEach(() => {

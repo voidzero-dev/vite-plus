@@ -7,9 +7,10 @@ import { parseEnv } from 'node:util';
 import type { ResolvedConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
-import type { VarlockLoadState } from './integration.ts';
-import { loadedPaths, loadedText, loadFailed } from './integration.ts';
+import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
+import { loadedEnvironment, loadedPaths, loadedText, loadFailed } from './integration.ts';
 import { isVitestConfig } from './process-schema.ts';
+import { itemNames } from './schema-items.ts';
 import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
@@ -56,12 +57,43 @@ function viteEnvFiles({ envDir, mode }: ResolvedConfig, state: VarlockLoadState)
   return files;
 }
 
-function sensitiveKeys(keys: ReadonlyArray<string>, prefix: string): RemovedKeys {
-  return {
-    keys,
-    reason: (names) => `varlock treats ${names} as sensitive`,
-    fix: `Mark an item whose value is not a secret \`@public\` in ${DOTENV_SCHEMA_FILE}, or set \`@defaultSensitive=inferFromPrefix('${prefix}')\` in its header. Read a secret in server code only, through \`ENV\` from varlock/env.`,
-  };
+/** The texts of the schema and of the files that it imports: all but the files with values. */
+function schemaTexts(graph: LoadedEnvGraph): Array<string> {
+  const environment = loadedEnvironment(graph);
+  const valueFiles = new Set(
+    ['.env', `.env.${environment}`].flatMap((name) => [name, `${name}.local`]),
+  );
+  return loadedPaths(graph).flatMap((file) =>
+    valueFiles.has(path.basename(file)) || !fs.existsSync(file)
+      ? []
+      : fs.readFileSync(file, 'utf8'),
+  );
+}
+
+/** The reasons for `keys`, which varlock treats as sensitive. */
+function sensitiveKeys(
+  keys: ReadonlyArray<string>,
+  graph: LoadedEnvGraph,
+  prefix: string,
+): Array<RemovedKeys> {
+  const schemas = schemaTexts(graph);
+  const declared = new Set(schemas.flatMap(itemNames));
+  const header = schemas.some((schema) => schema.includes('inferFromPrefix('))
+    ? ''
+    : `, or set \`@defaultSensitive=inferFromPrefix('${prefix}')\` in its header`;
+  return [
+    {
+      keys: keys.filter((key) => !declared.has(key)),
+      reason: (names) =>
+        `${DOTENV_SCHEMA_FILE} does not declare ${names}, and varlock treats an undeclared variable as sensitive`,
+      fix: `Declare such a variable in ${DOTENV_SCHEMA_FILE}, with \`@public\` when its value is not a secret.`,
+    },
+    {
+      keys: keys.filter((key) => declared.has(key)),
+      reason: (names) => `varlock treats ${names} as sensitive`,
+      fix: `Mark an item whose value is not a secret \`@public\` in ${DOTENV_SCHEMA_FILE}${header}. Read a secret in server code only, through \`ENV\` from varlock/env.`,
+    },
+  ];
 }
 
 /**
@@ -127,7 +159,8 @@ export function filterClientEnv(
   state: VarlockLoadState,
   { isInEnvironment, keepsUndeclared }: ClientEnvOptions,
 ): Array<RemovedKeys> {
-  const items = state.varlockLoadedEnv?.config ?? {};
+  const graph = state.varlockLoadedEnv;
+  const items = graph?.config ?? {};
   const prefixes = [config.envPrefix ?? 'VITE_'].flat();
   const defined = definedKeys(config);
   const sensitive: Array<string> = [];
@@ -155,9 +188,12 @@ export function filterClientEnv(
     }
   }
   const files = withoutValue.length > 0 ? viteEnvFiles(config, state) : [];
-  return [sensitiveKeys(sensitive, prefixes[0]), ...keysWithoutValue(withoutValue, files)].filter(
-    ({ keys }) => keys.length > 0,
-  );
+  return [
+    ...(graph === undefined || sensitive.length === 0
+      ? []
+      : sensitiveKeys(sensitive, graph, prefixes[0])),
+    ...keysWithoutValue(withoutValue, files),
+  ].filter(({ keys }) => keys.length > 0);
 }
 
 /** Say which keys `filterClientEnv` removed, unless the errors of varlock come first. */

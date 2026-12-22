@@ -208,6 +208,27 @@ export function generatedOutputs(schema: string): Array<GeneratedOutput> {
   return outputs;
 }
 
+const IMPORT_DECORATOR = onDecoratorLine(/@import\(/g);
+// Of the options, only `allowMissing` keeps every item. `pick` and `omit` leave
+// some out, and `enabled` can turn the import off.
+const WHOLE_IMPORT =
+  /^\s*(?:"([^"]*)"|'([^']*)'|([^\s,"'()]+))[\s,]*(?:allowMissing\s*=\s*\w+[\s,]*)?$/;
+
+/**
+ * The paths in the header that `@import` loads with all items, relative to the
+ * schema. A path that ends with `/` is a directory.
+ */
+export function wholeImports(schema: string): Array<string> {
+  const header = schemaHeader(schema) ?? '';
+  return [...header.matchAll(IMPORT_DECORATOR)].flatMap((match) => {
+    const start = match.index + match[0].length;
+    // The call can have line breaks, each with the `#` of the next line.
+    const args = header.slice(start, argumentsEnd(header, start)).replaceAll('\n#', ' ');
+    const [, double, single, bare] = WHOLE_IMPORT.exec(args) ?? [];
+    return double ?? single ?? bare ?? [];
+  });
+}
+
 /** `schema` with the `path` of the types decorator in the header set to `file`. */
 export function setTypesFilePath(schema: string, file: string): string {
   const header = schemaHeader(schema);

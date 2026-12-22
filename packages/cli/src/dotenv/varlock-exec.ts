@@ -70,8 +70,11 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     );
   } catch (error) {
     // Without this class, the integration would not print the reason.
-    throw error instanceof VarlockExecError
-      ? error
-      : new VarlockExecError(errorMessage(error), '', '', 1);
+    const failure =
+      error instanceof VarlockExecError
+        ? error
+        : new VarlockExecError(errorMessage(error), '', '', 1);
+    // The integration prints nothing for an error without a text.
+    throw request.isProvisional ? new VarlockExecError('', failure.stdout, '', 1) : failure;
   }
 }

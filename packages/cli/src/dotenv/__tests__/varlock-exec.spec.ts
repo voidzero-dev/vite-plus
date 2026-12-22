@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pkgRoot } from '../../utils/path.ts';
-import type { requestLoad as RequestLoad } from '../load-request.ts';
+import type { LoadRequest, requestLoad as RequestLoad } from '../load-request.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
 
 interface ExecOptions {
@@ -53,6 +53,14 @@ beforeEach(async () => {
   ({ execSyncVarlock } = await import('../varlock-exec.ts'));
 });
 
+const request = (changes: Partial<LoadRequest> = {}) =>
+  requestLoad({
+    environment: 'production',
+    allowsMissingBootValues: false,
+    isProvisional: false,
+    ...changes,
+  });
+
 const load = (env: NodeJS.ProcessEnv = {}) =>
   execSyncVarlock('load --format json-full', { fullResult: true, env });
 
@@ -71,7 +79,7 @@ describe('execSyncVarlock', () => {
   });
 
   it('loads for the environment of the request', () => {
-    requestLoad({ environment: 'staging', allowsMissingBootValues: false });
+    request({ environment: 'staging' });
     expect(load({ A: '1' }).stdout).toBe('{}');
     expect(cli.runs).toEqual([
       {
@@ -85,7 +93,7 @@ describe('execSyncVarlock', () => {
   });
 
   it('lets a build pass without the values that a server gets when it starts', () => {
-    requestLoad({ environment: 'production', allowsMissingBootValues: true });
+    request({ allowsMissingBootValues: true });
     load();
     expect(cli.runs.map(({ command }) => command)).toEqual([
       'load --format json-full --env production --defer-boot-required',
@@ -96,7 +104,7 @@ describe('execSyncVarlock', () => {
     ['a load that passes', (graph: string) => graph],
     ['a load that fails', (graph: string) => new VarlockExecError('invalid', graph, '', 1)],
   ])('loads again with the variables that a cached task hides, after %s', (_, result) => {
-    requestLoad({ environment: 'production', allowsMissingBootValues: false });
+    request();
     cli.hidden = { TOKEN: 'shell', OTHER: 'not in the schema' };
     const complete = '{"config":{"TOKEN":{"value":"shell"}},"overrideKeys":["TOKEN"]}';
     cli.results = [result('{"config":{"TOKEN":{}}}'), complete];
@@ -109,7 +117,7 @@ describe('execSyncVarlock', () => {
   });
 
   it('keeps the reason of a failure', () => {
-    requestLoad({ environment: 'production', allowsMissingBootValues: false });
+    request();
     const invalid = new VarlockExecError('invalid', '{"config":{}}', 'the errors', 1);
     cli.results = [invalid, new Error('no varlock binary')];
     expect(() => load()).toThrow(invalid);
@@ -117,5 +125,13 @@ describe('execSyncVarlock', () => {
     expect(() => load()).toThrow(
       expect.objectContaining({ message: 'no varlock binary', exitCode: 1 }),
     );
+  });
+
+  it('has no text for the failure of a test project that can be left out', () => {
+    request({ isProvisional: true });
+    cli.results = [new VarlockExecError('invalid', '{"config":{}}', 'the errors', 1)];
+    // The integration still takes the graph.
+    const expected = { message: '', stdout: '{"config":{}}', stderr: '' };
+    expect(() => load()).toThrow(expect.objectContaining(expected));
   });
 });

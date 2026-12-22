@@ -9,7 +9,8 @@ vp dotenv init on a schema that the project already has: the schema and the env.
 # @generateTsTypes(path=types/env.d.ts)
 # ---
 
-API_URL="https://example.com
+API_URL=https://example.com
+API TOKEN=example
 '`
 
 
@@ -23,11 +24,11 @@ varlock cannot read this schema, so init fails and changes nothing
 -- Problems encountered in .env.schema --
 📁 <workspace>/app/.env.schema
 
-- ❌ Parse error: Expected "\\\"", "\n", ["], or [^"\n] but end of input found.
+- ❌ Parse error: Expected "=" or [ \t] but "T" found.
 
-📂 <workspace>/app/.env.schema:6:1
-
-^
+📂 <workspace>/app/.env.schema:6:5
+API TOKEN=example
+----^
 
 error: varlock cannot write the types of .env.schema.
 ```
@@ -41,7 +42,8 @@ unchanged
 # @generateTsTypes(path=types/env.d.ts)
 # ---
 
-API_URL="https://example.com
+API_URL=https://example.com
+API TOKEN=example
 ```
 
 ## `vpt write-file .env.schema '# @defaultSensitive=inferFromPrefix('\''VITE_'\'')

@@ -20,7 +20,7 @@ let defineConfig: (config: UserConfig) => InlineConfig;
 let defineProject: (config: UserConfig) => InlineConfig;
 
 beforeEach(async () => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-')));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-')));
   vi.stubEnv(CONFIG_METADATA_ENV, undefined);
   // The modules keep what a process loaded, and a process loads one schema.
   vi.resetModules();
@@ -83,7 +83,12 @@ const IDLE = {
   'vite-plus:dotenv-integration': [],
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild'],
 };
-const OFF = { ...IDLE, 'vite-plus:dotenv': ['config'] };
+/** A test project without a schema can run next to one that has a schema. */
+const IDLE_PROJECT = {
+  ...IDLE,
+  'vite-plus:dotenv': ['config', 'configResolved', 'configureVitest'],
+};
+const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
 const INTEGRATION_HOOKS = [
   'configureServer',
   'resolveId',
@@ -114,9 +119,9 @@ describe('a config without a schema', () => {
 
   it('does not load a schema for config metadata or with `dotenv.schema: false`', async () => {
     write('.env.schema');
-    expect((await resolve(defineConfig({ root, dotenv: { schema: false } }))).hooks).toEqual(OFF);
+    expect((await resolve(defineConfig({ root, dotenv: { schema: false } }))).hooks).toEqual(IDLE);
     vi.stubEnv(CONFIG_METADATA_ENV, '1');
-    expect((await resolve(defineConfig({ root }))).hooks).toEqual(OFF);
+    expect((await resolve(defineConfig({ root }))).hooks).toEqual(METADATA);
     expect(imports).toEqual([]);
   });
 
@@ -148,7 +153,7 @@ describe('a config without a schema', () => {
     await expect(resolve(config)).rejects.toThrow(
       `\`dotenv.schema\` is true, but ${root} has no .env.schema and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` there to create one.`,
     );
-    expect((await resolve(mergeConfig(config, { dotenv: { schema: false } }))).hooks).toEqual(OFF);
+    expect((await resolve(mergeConfig(config, { dotenv: { schema: false } }))).hooks).toEqual(IDLE);
   });
 });
 
@@ -186,6 +191,17 @@ describe('a config with a schema', () => {
     expect(varlock.options).toMatchObject([{ rootDir: path.join(root, 'app') }]);
   });
 
+  // Vite gives the root the spelling on disk. The short names of Windows, such
+  // as `RUNNER~1`, are another spelling too.
+  it.skipIf(!fs.existsSync(import.meta.filename.toUpperCase()))(
+    'has the schema of a root in another letter case',
+    async () => {
+      write('app/.env.schema');
+      const { hooks } = await resolve(defineConfig({ root: path.join(root, 'APP') }));
+      expect(hooks).toEqual(LOADED);
+    },
+  );
+
   it('has a schema that `varlock.loadPath` in package.json names', async () => {
     write('package.json', JSON.stringify({ varlock: { loadPath: './env/' } }));
     expect((await resolve(defineConfig({ root }))).hooks).toEqual(LOADED);
@@ -212,11 +228,16 @@ describe('a config with a schema', () => {
     expect(served.hooks['vite-plus:dotenv-scan-build-output']).toEqual(['sharedDuringBuild']);
   });
 
-  it('has one set of active plugins when configs compose', async () => {
+  it('has one set of plugins when configs compose', async () => {
     write('.env.schema');
     const config = mergeConfig(defineConfig({ root }), defineConfig({}));
     const { resolved } = await resolve(config);
     expect(resolved.plugins.filter(isActive)).toHaveLength(1);
+    // Vitest warns about a plugin that a project applies twice.
+    const names = resolved.plugins
+      .map(({ name }) => name)
+      .filter((name) => name.startsWith('vite-plus:'));
+    expect(names).toEqual([...new Set(names)]);
     const once = defineConfig({ root }).plugins ?? [];
     expect(defineConfig(defineConfig({ root })).plugins).toHaveLength(once.length);
   });
@@ -231,7 +252,7 @@ describe('a config with a schema', () => {
       resolve(shared),
       resolve(mergeConfig(shared, off)),
     ]);
-    expect(results.map(({ hooks }) => hooks)).toEqual([LOADED, OFF, LOADED, OFF]);
+    expect(results.map(({ hooks }) => hooks)).toEqual([LOADED, IDLE, LOADED, IDLE]);
   });
 
   it('runs before a `config` hook that reads the env', async () => {
@@ -246,8 +267,10 @@ describe('a config with a schema', () => {
   });
 
   it('filters the client env before a `configResolved` hook that copies it', async () => {
-    write('.env.schema');
+    write('.env.schema', 'VITE_SECRET=\nVITE_PUBLIC=\n');
     varlock.graph = {
+      basePath: root,
+      sources: [{ enabled: true, path: '.env.schema' }],
       config: { VITE_SECRET: { isSensitive: true, value: 'sk' }, VITE_PUBLIC: { value: 'p' } },
     };
     vi.stubEnv('VITE_SECRET', 'sk');
@@ -325,28 +348,30 @@ describe('several configs in one process', () => {
   });
 
   it('accepts a schema that the loaded one imports', async () => {
-    write('.env.schema');
+    write('.env.schema', '# @import(./packages/app/)\n# ---\n');
     const app = write('packages/app/.env.schema');
-    varlock.graph = {
-      basePath: root,
-      sources: [{ enabled: true, path: 'packages/app/.env.schema' }],
-      config: {},
-    };
     await resolve(defineConfig({ root }));
     expect((await resolve(defineConfig({ root: app }))).hooks).toEqual(LOADED);
     expect(varlock.loads).toHaveLength(1);
     expect(varlock.options).toMatchObject([{ rootDir: root }, { rootDir: root }]);
   });
 
-  it('stops a build when a plugin sets a root with another schema', async () => {
+  it.each(['root', 'envDir'])('stops a build when a plugin sets another `%s`', async (option) => {
     const app = write('app/.env.schema');
-    const plugin: Plugin = { name: 'move', config: () => ({ root: app }) };
-    const message = `A plugin set the Vite root to ${app} after Vite+ looked for .env.schema`;
+    const plugin: Plugin = { name: 'move', config: () => ({ [option]: app }) };
+    const message = `A plugin set \`${option}\` to ${app} after Vite+ looked for .env.schema`;
     await expect(resolve(defineConfig({ root, plugins: [plugin] }))).rejects.toThrow(message);
     const { warnings } = await resolve(defineConfig({ root, plugins: [plugin] }), 'serve');
     expect(warnings).toEqual([expect.stringContaining(message)]);
+  });
+
+  it('stops a build when a plugin moves the root from one schema to another', async () => {
     write('.env.schema');
-    await expect(resolve(defineConfig({ root, plugins: [plugin] }))).rejects.toThrow(message);
+    const app = write('app/.env.schema');
+    const plugin: Plugin = { name: 'move', config: () => ({ root: app }) };
+    await expect(resolve(defineConfig({ root, plugins: [plugin] }))).rejects.toThrow(
+      `A plugin set \`root\` to ${app}`,
+    );
   });
 });
 
@@ -383,7 +408,7 @@ describe('the configs of a test run', () => {
     const rootConfig = { root, plugins: testRun, dotenv: { schema: false } };
     await resolve(defineConfig(rootConfig), 'serve');
     const project = { root: app, plugins: testProject };
-    expect((await resolve(defineProject(project), 'serve')).hooks).toEqual(OFF);
+    expect((await resolve(defineProject(project), 'serve')).hooks).toEqual(IDLE_PROJECT);
     const own = defineProject({ ...project, dotenv: { schema: true } });
     expect((await resolve(own, 'serve')).hooks['vite-plus:dotenv']).toEqual(TEST_HOOKS);
   });

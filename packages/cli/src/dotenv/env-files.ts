@@ -7,7 +7,7 @@ import { parseEnvGraph } from './env-graph.ts';
 import { loadedText } from './integration.ts';
 import { loadGraphArgs } from './varlock.ts';
 
-const ENV_FILE = /^\.env(?:\.|$)/;
+export const ENV_FILE = /^\.env(?:\.|$)/;
 /** varlock takes these for notes and types, and not for env files. */
 const OTHER_FILE = /\.(?:md|d\.ts)$/;
 const EXAMPLE_FILE = /^\.env\.(?:example|sample)/;
