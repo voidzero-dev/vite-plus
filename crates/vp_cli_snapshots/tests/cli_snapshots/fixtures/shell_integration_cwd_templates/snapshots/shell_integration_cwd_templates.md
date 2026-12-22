@@ -260,11 +260,14 @@ def "nu-complete vp current-command" [buffer: string, place: any] {
 # Fish gets the command as an argument, so quotes in it cannot end a fish string.
 # Without fish, return null so Nushell falls back to file completion. Nushell 0.116+ shows no
 # suggestions when a parameter completer fails (#3272).
+# Nushell 0.118 deprecated `from tsv --no-infer` because fields are strings by default now.
+# Do not pass it. Nushell before 0.118 infers numeric-looking fields as ints, so coerce the
+# completion value to a string for the quoting and path checks below.
 def "nu-complete vp fish" [command: string] {
     if (%which fish | %is-empty) { return null }
     let fish_script = 'VP_COMPLETE=fish command vp | source; complete --do-complete=$argv[1]'
-    ^fish --command $fish_script $command | %from tsv --flexible --noheaders --no-infer | %rename value description | %update value {|row|
-        let value = $row.value
+    ^fish --command $fish_script $command | %from tsv --flexible --noheaders | %rename value description | %update value {|row|
+        let value = ($row.value | %into string)
         let need_quote = ['\' ',' '[' ']' '(' ')' ' ' '\t' "'" '"' "`"] | %any {$in in $value}
         if ($need_quote and ($value | %path exists)) {
             let expanded_path = if ($value starts-with ~) {$value | %path expand --no-symlink} else {$value}

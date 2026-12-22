@@ -1092,11 +1092,14 @@ def "nu-complete vp current-command" [buffer: string, place: any] {
 # Fish gets the command as an argument, so quotes in it cannot end a fish string.
 # Without fish, return null so Nushell falls back to file completion. Nushell 0.116+ shows no
 # suggestions when a parameter completer fails (#3272).
+# Nushell 0.118 deprecated `from tsv --no-infer` because fields are strings by default now.
+# Do not pass it. Nushell before 0.118 infers numeric-looking fields as ints, so coerce the
+# completion value to a string for the quoting and path checks below.
 def "nu-complete vp fish" [command: string] {
     if (%which fish | %is-empty) { return null }
     let fish_script = 'VP_COMPLETE=fish command vp | source; complete --do-complete=$argv[1]'
-    ^fish --command $fish_script $command | %from tsv --flexible --noheaders --no-infer | %rename value description | %update value {|row|
-        let value = $row.value
+    ^fish --command $fish_script $command | %from tsv --flexible --noheaders | %rename value description | %update value {|row|
+        let value = ($row.value | %into string)
         let need_quote = ['\' ',' '[' ']' '(' ')' ' ' '\t' "'" '"' "`"] | %any {$in in $value}
         if ($need_quote and ($value | %path exists)) {
             let expanded_path = if ($value starts-with ~) {$value | %path expand --no-symlink} else {$value}
@@ -2053,6 +2056,18 @@ mod tests {
                 assert!(sigil.contains("| %update value {|row|"), "got: {sigil}");
                 assert!(sigil.contains(r#"("/tmp/vp%home" | %path expand"#), "got: {sigil}");
                 assert!(sigil.contains("^fish --command"), "got: {sigil}");
+                // Nushell 0.118 deprecated `from tsv --no-infer` (#4020); fields are
+                // strings by default now. Older Nushell infers numeric-looking fields,
+                // so the completion value needs an explicit string coercion.
+                assert!(!sigil.contains("from tsv --flexible --noheaders --no-infer"), "got: {sigil}");
+                assert!(
+                    sigil.contains("%from tsv --flexible --noheaders | %rename value description"),
+                    "got: {sigil}"
+                );
+                assert!(
+                    sigil.contains("let value = ($row.value | %into string)"),
+                    "got: {sigil}"
+                );
                 // Completers must not cause the Nushell 0.116 positional-input warning (#3127).
                 assert!(sigil.contains(r#"def "nu-complete vp" [buffer: string, place: any]"#));
                 assert!(sigil.contains(r#"def "nu-complete vpr" [buffer: string, place: any]"#));
@@ -2061,6 +2076,12 @@ mod tests {
                 let legacy = render_env_content(EnvShell::Nu, &config, NuSyntax::Legacy);
                 assert!(legacy.contains("| update value {|row|"), "got: {legacy}");
                 assert!(legacy.contains("^fish --command"), "got: {legacy}");
+                // The deprecated flag must be gone in the legacy variant too (#4020).
+                assert!(!legacy.contains("from tsv --flexible --noheaders --no-infer"), "got: {legacy}");
+                assert!(
+                    legacy.contains("let value = ($row.value | into string)"),
+                    "got: {legacy}"
+                );
                 // CI runs only a newer Nushell, so check the legacy fish guard here (#3272).
                 assert!(legacy.contains("if (which fish | is-empty) { return null }"));
                 assert_eq!(
