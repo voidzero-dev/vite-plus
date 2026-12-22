@@ -221,7 +221,7 @@ DATABASE_URL=
 
 ### Values in tests
 
-Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files. varlock validates both. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
+Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files and the variables of your shell. varlock validates both. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
 
 To change a secret or a `@dynamic` item in one test file, mock the module:
 

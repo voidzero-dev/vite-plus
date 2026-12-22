@@ -153,7 +153,10 @@ function hasSameTestEnv(integration: VarlockIntegration, testEnv: NodeJS.Process
   const last = currentLoadRequest()?.testEnv ?? {};
   const items = { ...integration.varlockLoadedEnv?.config, ...appliedGraph()?.config };
   return Object.keys({ ...last, ...testEnv }).every(
-    (name) => last[name] === testEnv[name] || !Object.hasOwn(items, name),
+    (name) =>
+      !Object.hasOwn(items, name) ||
+      // `undefined` takes the variable of the shell away.
+      (last[name] === testEnv[name] && name in last === name in testEnv),
   );
 }
 

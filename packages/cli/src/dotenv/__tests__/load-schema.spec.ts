@@ -152,6 +152,9 @@ describe('loadSchema', () => {
     load('test');
     expect(varlock.loads.at(-1)).toEqual(test);
     expect(varlock.loads).toHaveLength(3);
+    // The tests get no value of the shell for it.
+    load('test', { testEnv: { STAGE: undefined } });
+    expect(varlock.loads.at(-1)).toStrictEqual({ ...test, testEnv: { STAGE: undefined } });
   });
 
   it('takes no value of an earlier load for one that vite.config.ts set', () => {

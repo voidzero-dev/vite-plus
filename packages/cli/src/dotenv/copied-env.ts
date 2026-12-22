@@ -10,6 +10,7 @@ import type { LoadedEnvGraph } from './integration.ts';
 import { loadedEnvironment, loadedText } from './integration.ts';
 import { appliedGraph } from './load-request.ts';
 import { envFileDirectories, startEnvironment } from './process-schema.ts';
+import { hiddenVariable } from './task-env.ts';
 import { realPath } from './varlock.ts';
 import { readViteEnvFiles, withEnvironment } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
@@ -101,23 +102,42 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
 
 /**
  * The variables of `testEnv`, which a config sets in `test.env`, without the
- * copies of the env files, such as the result of `loadEnv`. A text that a file
- * with a higher precedence overrides stays: it changes what the tests get.
+ * copies of the env files, such as the result of `loadEnv`. A text stays when
+ * it changes what the tests get: a file with a higher precedence, or `shell`,
+ * has another one.
+ *
+ * Only varlock can resolve a function or a reference. When `shell` has another
+ * text, such a variable is `undefined`, so varlock gets the one of the file.
  */
 export function withoutCopies(
   testEnv: Readonly<NodeJS.ProcessEnv>,
   schemaRoot: string,
   mode: string,
+  shell: Readonly<NodeJS.ProcessEnv>,
 ): NodeJS.ProcessEnv {
   const own = { ...testEnv };
+  const start = startEnvironment();
+  // `loadEnv(mode, directory, '')` prefers the shell. In a cached task, it does
+  // not see a variable that the task hides, and gives the text of the file.
+  const isFromLoadEnv = Object.keys(start).every((name) => name in own);
   const directories = Object.keys(own).length > 0 ? envFileDirectories(schemaRoot) : [];
   for (const directory of directories) {
     for (const [name, { files, expanded }] of textsInFiles(directory, mode)) {
       const value = own[name];
+      if (value === undefined) {
+        continue;
+      }
       const isResult = value === expanded || value === files.at(-1)?.text;
-      const isUnresolved = value !== undefined && UNRESOLVED_TEXT.test(value);
-      if (isResult || (isUnresolved && files.some(({ text }) => text === value))) {
+      const isUnresolved = UNRESOLVED_TEXT.test(value);
+      if (!isResult && !(isUnresolved && files.some(({ text }) => text === value))) {
+        continue;
+      }
+      const ofShell =
+        isFromLoadEnv && !(name in start) ? undefined : (shell[name] ?? hiddenVariable(name));
+      if (ofShell === undefined || ofShell === value) {
         delete own[name];
+      } else if (isUnresolved) {
+        own[name] = undefined;
       }
     }
   }

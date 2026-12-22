@@ -95,7 +95,8 @@ function detectPlatform(env: NodeJS.ProcessEnv): {
 /**
  * The variables of the shell that the load of `graph` with `env` needs and did
  * not get: those of an imported schema, which `addHiddenVariables` does not
- * read, and those of the CI platform.
+ * read, and those of the CI platform. The load must not get a variable that is
+ * `undefined` in `env`.
  */
 export function variablesHiddenFrom(
   graph: LoadedEnvGraph,
@@ -111,7 +112,8 @@ export function variablesHiddenFrom(
   const unset = [...others, ...ofPlatform].filter((name) => env[name] === undefined);
   const hidden: Record<string, string> = {};
   for (const name of new Set([...items, ...unset])) {
-    const value = hiddenVariable(name);
+    const isTakenAway = name in env && env[name] === undefined;
+    const value = isTakenAway ? undefined : hiddenVariable(name);
     if (value !== undefined && value !== env[name]) {
       hidden[name] = value;
     }
