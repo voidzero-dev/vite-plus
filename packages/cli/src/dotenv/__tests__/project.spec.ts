@@ -1,0 +1,82 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { hasClientApp, readProject } from '../project.ts';
+
+let dir: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-project-'));
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function writePackageJson(packageJson: object) {
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(packageJson));
+}
+
+describe('readProject', () => {
+  it('finds the package and the Vite config above the working directory', () => {
+    writePackageJson({ name: 'app' });
+    fs.writeFileSync(path.join(dir, 'vite.config.ts'), 'export default {};\n');
+    fs.mkdirSync(path.join(dir, 'env'));
+    const project = readProject(path.join(dir, 'env'));
+    expect(project.directory).toBe(dir);
+    expect(project.packageJson).toEqual({ name: 'app' });
+    expect(project.config?.file).toBe(path.join(dir, 'vite.config.ts'));
+  });
+
+  it('reads a package.json with errors as an empty one', () => {
+    fs.writeFileSync(path.join(dir, 'package.json'), '{');
+    expect(readProject(dir)).toEqual({ directory: dir, packageJson: {}, config: undefined });
+  });
+});
+
+function isClientApp(packageJson: object, variables: Array<string> = []): boolean {
+  writePackageJson(packageJson);
+  return hasClientApp(readProject(dir), variables);
+}
+
+describe('hasClientApp', () => {
+  it('finds a client app in the Vite commands', () => {
+    for (const command of [
+      'vp dev',
+      'vp build && vp preview',
+      'vite build',
+      'vite',
+      'vite --port 3000',
+      'concurrently "vite" "node server.js"',
+      "concurrently 'vp dev' 'node server.js'",
+    ]) {
+      expect(isClientApp({ scripts: { script: command } }), command).toBe(true);
+    }
+  });
+
+  it('finds a client app in the packages, the variables, or an index.html', () => {
+    expect(isClientApp({ dependencies: { 'react-dom': '^19.0.0' } })).toBe(true);
+    expect(isClientApp({ devDependencies: { astro: '^6.0.0' } })).toBe(true);
+    expect(isClientApp({}, ['DATABASE_URL', 'VITE_API_URL'])).toBe(true);
+    fs.writeFileSync(path.join(dir, 'index.html'), '');
+    expect(isClientApp({})).toBe(true);
+  });
+
+  it('tells a server or a library from a client app', () => {
+    const scripts = { dev: 'egg-bin dev', test: 'egg-bin test', lint: 'vp lint', fmt: 'vp fmt' };
+    expect(isClientApp({ scripts, dependencies: { egg: '^4.0.0' } }, ['PORT'])).toBe(false);
+    for (const command of [
+      'vp test',
+      'vitest run',
+      'vp run build',
+      'vitepress dev',
+      'vite-node a.ts',
+    ]) {
+      expect(isClientApp({ scripts: { script: command } }), command).toBe(false);
+    }
+    expect(isClientApp({ scripts: [], dependencies: 'none' })).toBe(false);
+  });
+});

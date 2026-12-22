@@ -1,0 +1,12 @@
+{
+  "name": "dotenv-init-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.js"
+  },
+  "dependencies": {
+    "varlock": "1.26.0"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

@@ -15,18 +15,14 @@ VITE_API_URL=https://example.com
 '`
 
 
-## `vp dotenv init --no-interactive`
+## `vp dotenv init`
 
 init does not run varlock codegen, which would replace env.d.ts, and names the decorator to change
 
 ```
-🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
-It looks like you already have a .env.schema file 🎉
-This init helper is meant to help you get a new project set up.
-If you need to make changes to your schema or values, you can update your files directly.
-See more docs at https://varlock.dev/guides/schema
-warn: env.d.ts is your own file, but .env.schema writes the ENV types to it, so any command that loads the schema, such as `vp dev`, `vp build`, or `vp dotenv check`, replaces it. Change the `path` of that `@generateTsTypes(...)` in .env.schema to env.varlock.d.ts, then run `vp dotenv init` again.
-The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
+pass: Kept .env.schema
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
+warn: env.d.ts is your own file, but .env.schema writes the types to it, so each command that loads the schema replaces it. Change the `path` of `@generateTsTypes(...)` to env.varlock.d.ts, then run `vp dotenv init` again.
 ```
 
 ## `vpt print-file env.d.ts`
@@ -55,18 +51,14 @@ VITE_API_URL=https://example.com
 '`
 
 
-## `vp dotenv init --no-interactive`
+## `vp dotenv init`
 
 init cannot read a path that a function returns, so it writes no file
 
 ```
-🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
-It looks like you already have a .env.schema file 🎉
-This init helper is meant to help you get a new project set up.
-If you need to make changes to your schema or values, you can update your files directly.
-See more docs at https://varlock.dev/guides/schema
-warn: `vp dotenv init` cannot read the `path` of `@generateTsTypes(...)` in .env.schema, because it is not a plain value, so it cannot tell which file varlock writes. It did not run `varlock codegen`, which could replace a file of yours, and did not set up the types file. Any command that loads the schema, such as `vp dev` or `vp dotenv check`, writes the file. Use a plain `path`, then run `vp dotenv init` again.
-The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
+pass: Kept .env.schema
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
+warn: `vp dotenv init` cannot read the `path` of `@generateTsTypes(...)` in .env.schema, so it did not write that file, which can be one of yours. Use a plain `path`, then run `vp dotenv init` again.
 ```
 
 ## `vpt print-file env.d.ts`
@@ -87,21 +79,14 @@ VITE_API_URL=https://example.com
 '`
 
 
-## `vp dotenv init --no-interactive`
+## `vp dotenv init`
 
 with the path that init named, it writes and sets up both types files
 
 ```
-🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
-It looks like you already have a .env.schema file 🎉
-This init helper is meant to help you get a new project set up.
-If you need to make changes to your schema or values, you can update your files directly.
-See more docs at https://varlock.dev/guides/schema
-Added types/env.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
-Added types/env.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
-Added env.varlock.d.ts to the `include` of tsconfig.app.json, so TypeScript applies the ENV types.
-Added env.varlock.d.ts to `fmt.ignorePatterns` in vite.config.ts, because varlock rewrites it on every load.
-The Vite commands load .env.production in the Vite mode of the same name, as Vite does. The `vp dotenv` commands load it with `--env`, for example `vp dotenv check --env production`.
+pass: Kept .env.schema, and set up the project for its types
+  changed          types/env.d.ts, env.varlock.d.ts, tsconfig.app.json, vite.config.ts
+The Vite commands load .env.production in the Vite mode of the same name. The `vp dotenv` commands load it with `--env`, as in `vp dotenv check --env production`.
 Run `vp dotenv check` to validate the values.
 ```
 

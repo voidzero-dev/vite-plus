@@ -4,8 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { DotenvArgs } from '../../../binding/index.js';
-import type { AddWorkspace } from '../varlock.ts';
+import type { AddWorkspace, VarlockCommandArgs } from '../varlock.ts';
 import {
   addVarlockArgs,
   addVarlockCommand,
@@ -28,14 +27,15 @@ import {
   withVarlockDefaults,
 } from '../varlock.ts';
 
-function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>): DotenvArgs {
+function dotenvArgs(
+  overrides: Partial<VarlockCommandArgs> & Pick<VarlockCommandArgs, 'command'>,
+): VarlockCommandArgs {
   return {
     format: 'env',
     reveal: false,
     targets: [],
     staged: false,
     includeIgnored: false,
-    interactive: true,
     execCommand: [],
     redact: true,
     keychainArgs: [],
@@ -44,14 +44,6 @@ function dotenvArgs(overrides: Partial<DotenvArgs> & Pick<DotenvArgs, 'command'>
 }
 
 describe('varlockArgs', () => {
-  it('runs varlock init without prompts when they are off', () => {
-    expect(varlockArgs(dotenvArgs({ command: 'init' }))).toEqual(['init']);
-    expect(varlockArgs(dotenvArgs({ command: 'init', interactive: false }))).toEqual([
-      'init',
-      '--agent',
-    ]);
-  });
-
   const load = ['load', '--format', 'json-full', '--compact'];
 
   it('validates every item without its value', () => {

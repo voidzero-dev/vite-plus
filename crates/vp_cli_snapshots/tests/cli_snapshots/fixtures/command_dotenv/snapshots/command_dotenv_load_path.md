@@ -40,7 +40,7 @@ varlock init would write a schema that varlock does not load
 **Exit code:** 1
 
 ```
-error: package.json sets `varlock.loadPath` to config, but `varlock init` writes .env.schema here, where varlock does not look. `vp dotenv init` does not support this layout yet: write the schema there yourself and run `vp add varlock@^1.26.0`, or remove `varlock.loadPath`.
+error: package.json sets `varlock.loadPath` to config, so varlock does not look for .env.schema here. `vp dotenv init` does not support this layout yet: write the schema there yourself and run `vp add varlock@^1.26.0`, or remove `varlock.loadPath`.
 ```
 
 ## `vpt write-file package.json '{ "name": "app", "varlock": { "loadPath": ["./shared/", "./config/"] } }

@@ -78,7 +78,6 @@ describe('JavaScript command NAPI arguments', () => {
       targets: [],
       staged: false,
       includeIgnored: false,
-      interactive: true,
       execCommand: [],
       redact: true,
       keychainArgs: [],

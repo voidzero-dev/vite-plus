@@ -128,12 +128,12 @@ function envArgs(env: string | undefined): Array<string> {
   return env ? ['--env', env] : [];
 }
 
+/** The arguments of a `vp dotenv` command that runs varlock once. `init` runs it several times. */
+export type VarlockCommandArgs = DotenvArgs & { command: Exclude<DotenvArgs['command'], 'init'> };
+
 /** The arguments of the varlock CLI for a `vp dotenv` command. */
-export function varlockArgs(args: DotenvArgs): Array<string> {
+export function varlockArgs(args: VarlockCommandArgs): Array<string> {
   switch (args.command) {
-    case 'init':
-      // `--agent` is varlock's non-interactive mode: default answers, no prompts.
-      return args.interactive ? ['init'] : ['init', '--agent'];
     case 'check':
       return loadGraphArgs(args.env, '--agent', '--include-internal');
     case 'print':
@@ -300,7 +300,7 @@ export type AddWorkspace = Pick<
 >;
 
 /** The nearest directory with a `package.json`, from `dir` up, or `dir`. */
-function packageDirectory(dir: string): string {
+export function packageDirectory(dir: string): string {
   for (const parent of directoriesFrom(dir)) {
     if (fs.existsSync(path.join(parent, 'package.json'))) {
       return parent;

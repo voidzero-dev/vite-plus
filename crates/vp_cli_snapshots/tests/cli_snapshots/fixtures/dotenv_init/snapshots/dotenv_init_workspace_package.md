@@ -5,16 +5,12 @@ vp dotenv init in a workspace package with a schema: the fmt setting belongs in 
 ## `vp install --ignore-scripts`
 
 
-## `cd workspace/apps/web && vp dotenv init --no-interactive`
+## `cd workspace/apps/web && vp dotenv init`
 
 ```
-🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
-It looks like you already have a .env.schema file 🎉
-This init helper is meant to help you get a new project set up.
-If you need to make changes to your schema or values, you can update your files directly.
-See more docs at https://varlock.dev/guides/schema
-Added env.d.ts to the `include` of tsconfig.json, so TypeScript applies the ENV types.
-warn: Add 'apps/web/env.d.ts' to `fmt.ignorePatterns` in ../../vite.config.ts, so that `vp check` does not report the format of the file that varlock generates.
+pass: Kept .env.schema, and set up the project for its types
+  changed          env.d.ts, tsconfig.json
+warn: Add 'apps/web/env.d.ts' to `fmt.ignorePatterns` in ../../vite.config.ts, because varlock writes that file in its own format.
 Run `vp dotenv check` to validate the values.
 ```
 
@@ -69,15 +65,11 @@ All matched files use the correct format.
 Finished in <duration> on 6 files using <n> threads.
 ```
 
-## `cd workspace/apps/web && vp dotenv init --no-interactive`
+## `cd workspace/apps/web && vp dotenv init`
 
 the setup is done
 
 ```
-🧙 Hello and welcome to Varlock 🔒🔥Agent mode enabled: running init non-interactively with deterministic defaults.
-It looks like you already have a .env.schema file 🎉
-This init helper is meant to help you get a new project set up.
-If you need to make changes to your schema or values, you can update your files directly.
-See more docs at https://varlock.dev/guides/schema
+pass: Kept .env.schema, and set up the project for its types
 Run `vp dotenv check` to validate the values.
 ```

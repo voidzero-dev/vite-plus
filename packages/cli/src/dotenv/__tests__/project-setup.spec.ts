@@ -7,16 +7,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addFmtIgnorePattern,
   availableTypesFile,
-  configExport,
   ignoreInFormatter,
-  unloadedSchemaWarning,
-  usesOtherConfigTypes,
   ignoresFile,
   includeCovers,
   includeInTsconfig,
   isOutsideRoot,
   isUserFile,
+  sourceOfTypesFile,
   typesFileState,
+  usesOtherConfigTypes,
 } from '../project-setup.ts';
 
 let dir: string;
@@ -82,6 +81,15 @@ describe('types file name', () => {
     expect(availableTypesFile(dir, 'env.py')).toBe('env.varlock.py');
     // A name that another decorator writes is not free.
     expect(availableTypesFile(dir, 'env.d.ts', ['env.varlock2.d.ts'])).toBe('env.varlock3.d.ts');
+  });
+
+  it('finds a source file that hides the types from TypeScript', () => {
+    expect(sourceOfTypesFile(dir, 'env.d.ts')).toBeUndefined();
+    write('env.ps1', '');
+    expect(sourceOfTypesFile(dir, 'env.d.ts')).toBeUndefined();
+    write('env.ts', '');
+    expect(sourceOfTypesFile(dir, 'env.d.ts')).toBe('env.ts');
+    expect(sourceOfTypesFile(dir, 'env.varlock.d.ts')).toBeUndefined();
   });
 
   it('tells where the types of a schema go', () => {
@@ -222,24 +230,82 @@ describe('includeInTsconfig', () => {
     // The default `include` skips it too, and Vite+ does not write one in its place.
     write('tsconfig.json', '{ "compilerOptions": {} }\n');
     expect(includeInTsconfig(dir, '.varlock/env.d.ts')).toEqual({
-      status: 'unknown',
+      status: 'manual',
       tsconfig: 'tsconfig.json',
+      key: 'include',
+      file: '.varlock/env.d.ts',
     });
   });
 
-  it('cannot tell for an inherited include or a list of files', () => {
+  it('asks the user to add the file to a list of files', () => {
+    write('tsconfig.json', '{ "files": [], "references": [{ "path": "./tsconfig.web.json" }] }\n');
+    const manual = { status: 'manual', tsconfig: 'tsconfig.json', key: 'files', file: 'env.d.ts' };
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual(manual);
+    expect(read('tsconfig.json')).toContain('"files": []');
+    write('tsconfig.json', '{ "files": ["./env.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+  });
+
+  it('follows `extends` to the config that sets the include', () => {
+    write('config/base.json', '{ "include": ["../src"] }\n');
+    write('tsconfig.json', '{ "extends": "./config/base.json" }\n');
+    // Its own `files` adds to the inherited `include`, which an `include` would replace.
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+      status: 'manual',
+      tsconfig: 'tsconfig.json',
+      key: 'files',
+      file: 'env.d.ts',
+    });
+    write('config/base.json', '{ "include": ["../*.d.ts"] }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    write('config/base.json', '{ "compilerOptions": {} }\n');
+    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'covered' });
+    expect(read('tsconfig.json')).toBe('{ "extends": "./config/base.json" }\n');
+  });
+
+  it('asks the user to check a config whose `extends` it cannot read', () => {
     write('tsconfig.json', '{ "extends": "./.svelte-kit/tsconfig.json" }\n');
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
-      status: 'unknown',
+      status: 'manual',
       tsconfig: 'tsconfig.json',
+      file: 'env.d.ts',
     });
-    write('tsconfig.json', '{ "files": [], "references": [{ "path": "./tsconfig.web.json" }] }\n');
-    expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
-      status: 'unknown',
-      tsconfig: 'tsconfig.json',
-    });
-    expect(read('tsconfig.json')).toContain('"files": []');
   });
+
+  it('sets up the tsconfig of the project for a schema in a directory of it', () => {
+    write('tsconfig.json', '{ "include": ["src"] }\n');
+    fs.mkdirSync(path.join(dir, 'env'));
+    expect(includeInTsconfig(path.join(dir, 'env'), 'env.d.ts', dir)).toEqual({
+      status: 'added',
+      tsconfig: '../tsconfig.json',
+    });
+    expect(read('tsconfig.json')).toBe('{ "include": ["src", "env/env.d.ts"] }\n');
+  });
+
+  it('keeps CRLF line endings', () => {
+    write('tsconfig.json', '{\r\n  "include": [\r\n    "src"\r\n  ]\r\n}\r\n');
+    includeInTsconfig(dir, 'env.d.ts');
+    expect(read('tsconfig.json')).toBe(
+      '{\r\n  "include": [\r\n    "src",\r\n    "env.d.ts"\r\n  ]\r\n}\r\n',
+    );
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'asks the user to edit a file that is read-only',
+    () => {
+      write('tsconfig.json', '{ "include": ["src"] }\n');
+      write('vite.config.ts', 'export default {};\n');
+      fs.chmodSync(path.join(dir, 'tsconfig.json'), 0o444);
+      fs.chmodSync(path.join(dir, 'vite.config.ts'), 0o444);
+      expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({
+        status: 'manual',
+        tsconfig: 'tsconfig.json',
+        key: 'include',
+        file: 'env.d.ts',
+      });
+      expect(ignoreInFormatter(dir, 'env.d.ts')).toMatchObject({ status: 'manual' });
+    },
+  );
 
   it('reports a project without tsconfig', () => {
     expect(includeInTsconfig(dir, 'env.d.ts')).toEqual({ status: 'none' });
@@ -388,6 +454,12 @@ describe('addFmtIgnorePattern', () => {
     // The `fmt` under `lint` is not the formatter config.
     expect(add('export default { lint: { fmt: {} } };\n')).toBe(
       'export default { fmt: { ignorePatterns: ["env.d.ts"] }, lint: { fmt: {} } };\n',
+    );
+  });
+
+  it('keeps CRLF line endings', () => {
+    expect(add("export default {\r\n  plugins: ['a'],\r\n};\r\n")).toBe(
+      "export default {\r\n  fmt: { ignorePatterns: ['env.d.ts'] },\r\n  plugins: ['a'],\r\n};\r\n",
     );
   });
 
@@ -564,7 +636,7 @@ describe('ignoreInFormatter', () => {
 
   it('asks the user when there is no config or no fmt object literal', () => {
     expect(ignoreInFormatter(dir, 'env.d.ts')).toEqual({
-      status: 'manual',
+      status: 'no-config',
       configFile: 'vite.config.ts',
       pattern: 'env.d.ts',
     });
@@ -595,7 +667,7 @@ describe('ignoreInFormatter', () => {
     // The root config of a workspace has the same reason.
     const app = path.join(dir, 'apps/web');
     fs.mkdirSync(app, { recursive: true });
-    expect(ignoreInFormatter(app, 'env.d.ts', dir)).toEqual({
+    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({
       status: 'manual',
       configFile: path.join('..', '..', 'vite.config.ts'),
       pattern: 'apps/web/env.d.ts',
@@ -611,7 +683,7 @@ describe('ignoreInFormatter', () => {
     write('vite.config.ts', rootConfig);
     write('apps/web/vite.config.ts', packageConfig);
     const app = path.join(dir, 'apps/web');
-    expect(ignoreInFormatter(app, 'env.d.ts', dir)).toEqual({
+    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({
       status: 'manual',
       configFile: path.join('..', '..', 'vite.config.ts'),
       pattern: 'apps/web/env.d.ts',
@@ -619,15 +691,26 @@ describe('ignoreInFormatter', () => {
     expect(read('vite.config.ts')).toBe(rootConfig);
     expect(read('apps/web/vite.config.ts')).toBe(packageConfig);
     write('vite.config.ts', "export default { fmt: { ignorePatterns: ['**/env.d.ts'] } };\n");
-    expect(ignoreInFormatter(app, 'env.d.ts', dir)).toEqual({
+    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({
       status: 'present',
       configFile: path.join('..', '..', 'vite.config.ts'),
     });
   });
 
+  it('edits the config of the project for a schema in a directory of it', () => {
+    write('vite.config.ts', "export default { envDir: 'env' };\n");
+    const env = path.join(dir, 'env');
+    fs.mkdirSync(env);
+    expect(ignoreInFormatter(env, 'env.d.ts', dir)).toEqual({
+      status: 'added',
+      configFile: path.join('..', 'vite.config.ts'),
+    });
+    expect(read('vite.config.ts')).toContain("fmt: { ignorePatterns: ['env/env.d.ts'] }");
+  });
+
   it('asks the user when the workspace root is unknown', () => {
     write('vite.config.ts', 'export default {};\n');
-    expect(ignoreInFormatter(dir, 'env.d.ts', null)).toEqual({ status: 'unknown-root' });
+    expect(ignoreInFormatter(dir, 'env.d.ts', dir, null)).toEqual({ status: 'unknown-root' });
     expect(read('vite.config.ts')).toBe('export default {};\n');
   });
 
@@ -639,112 +722,5 @@ describe('ignoreInFormatter', () => {
       status: 'outside-root',
     });
     expect(read('vite.config.ts')).toBe('export default {};\n');
-  });
-});
-
-describe('configExport', () => {
-  it('finds the defineConfig of vite-plus as the default export', () => {
-    for (const source of [
-      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ plugins: [] });\n",
-      "import { defineConfig as define } from 'vite-plus';\nexport default define(() => ({}));\n",
-      "import { defineConfig } from 'vite-plus';\nimport type { UserConfig } from 'vite';\nexport default (defineConfig({}) satisfies UserConfig);\n",
-      "import { defineConfig } from 'vite-plus';\nconst config = defineConfig({});\nexport default config;\n",
-    ]) {
-      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'vite-plus' });
-    }
-  });
-
-  it('names the module of another defineConfig', () => {
-    expect(
-      configExport(
-        'vite.config.ts',
-        "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
-      ),
-    ).toEqual({ kind: 'other-define-config', module: 'vite' });
-    expect(
-      configExport(
-        'vite.config.ts',
-        "import { defineConfig } from 'vitest/config';\nexport default defineConfig({});\n",
-      ),
-    ).toEqual({ kind: 'other-define-config', module: 'vitest/config' });
-  });
-
-  it('finds an export without defineConfig', () => {
-    for (const source of [
-      'export default { plugins: [] };\n',
-      "import type { UserConfig } from 'vite-plus';\nexport default { plugins: [] } satisfies UserConfig;\n",
-      "import type { UserConfig } from 'vite';\nconst config: UserConfig = {};\nexport default config;\n",
-      'export default ({ mode }) => ({ define: { MODE: mode } });\n',
-      'export default function () {\n  return {};\n}\n',
-    ]) {
-      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'plain' });
-    }
-  });
-
-  it('does not guess for other shapes', () => {
-    for (const source of [
-      "import { defineConfig, mergeConfig } from 'vite-plus';\nexport default mergeConfig(defineConfig({}), {});\n",
-      "import { withBase } from './base.ts';\nexport default withBase({});\n",
-      "import config from './base.ts';\nexport default config;\n",
-      'module.exports = { plugins: [] };\n',
-    ]) {
-      expect(configExport('vite.config.ts', source), source).toEqual({ kind: 'unknown' });
-    }
-  });
-});
-
-describe('unloadedSchemaWarning', () => {
-  const COMMANDS = '`vp dev`, `vp build`, `vp preview`, and `vp test` do not load the schema';
-  const VITE_PLUS_CONFIG =
-    "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n";
-  const VITE_CONFIG = "import { defineConfig } from 'vite';\n\nexport default defineConfig({});\n";
-  const PLAIN_CONFIG = 'export default { plugins: [] };\n';
-
-  it('gives no warning for a config that exports the defineConfig of vite-plus', () => {
-    write('vite.config.ts', VITE_PLUS_CONFIG);
-    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
-  });
-
-  it('warns about a defineConfig of vite', () => {
-    write('vite.config.mjs', VITE_CONFIG);
-    const warning = unloadedSchemaWarning(dir, true);
-    expect(warning).toContain('vite.config.mjs gets `defineConfig` from `vite`');
-    expect(warning).toContain(COMMANDS);
-    expect(warning).toContain('Import it from `vite-plus` instead (`vp migrate` does that)');
-    expect(warning).toContain('`vp dotenv check` validates the values without it.');
-  });
-
-  it('warns about an export without defineConfig', () => {
-    write('vite.config.ts', PLAIN_CONFIG);
-    const warning = unloadedSchemaWarning(dir, true);
-    expect(warning).toContain('vite.config.ts exports its config without `defineConfig`');
-    expect(warning).toContain(COMMANDS);
-    expect(warning).toContain(
-      'Pass the config to `defineConfig` from `vite-plus` and export the result.',
-    );
-  });
-
-  it('warns about a project without a Vite config', () => {
-    const warning = unloadedSchemaWarning(dir, true);
-    expect(warning).toContain('This project has no Vite config');
-    expect(warning).toContain(COMMANDS);
-    expect(warning).toContain(
-      'Add a vite.config.ts that exports `defineConfig({})` from `vite-plus`',
-    );
-  });
-
-  it('gives no warning for a server without a client bundle', () => {
-    expect(unloadedSchemaWarning(dir, false)).toBeUndefined();
-    for (const source of [VITE_CONFIG, PLAIN_CONFIG]) {
-      write('vite.config.ts', source);
-      expect(unloadedSchemaWarning(dir, false)).toBeUndefined();
-    }
-  });
-
-  it('gives no warning when it cannot tell, or cannot parse the config', () => {
-    write('vite.config.ts', "import config from './base.ts';\nexport default config;\n");
-    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
-    write('vite.config.ts', 'export default {\n');
-    expect(unloadedSchemaWarning(dir, true)).toBeUndefined();
   });
 });

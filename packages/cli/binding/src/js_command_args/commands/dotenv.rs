@@ -46,13 +46,6 @@ enum DotenvSubcommand {
 
 #[derive(Debug, Args)]
 struct InitArgs {
-    #[arg(
-        long = "no-interactive",
-        action = ArgAction::SetTrue,
-        help = "Use the default answers instead of prompting"
-    )]
-    no_interactive: bool,
-
     #[arg(short = 'h', long, action = ArgAction::Help, help = "Show this help message")]
     help: Option<bool>,
 }
@@ -216,7 +209,6 @@ pub struct DotenvArgs {
     pub targets: Vec<String>,
     pub staged: bool,
     pub include_ignored: bool,
-    pub interactive: bool,
     pub exec_command: Vec<String>,
     pub redact: bool,
     pub file: Option<String>,
@@ -234,7 +226,6 @@ impl DotenvArgs {
             targets: Vec::new(),
             staged: false,
             include_ignored: false,
-            interactive: true,
             exec_command: Vec::new(),
             redact: true,
             file: None,
@@ -246,9 +237,7 @@ impl DotenvArgs {
 impl From<DotenvCliArgs> for DotenvArgs {
     fn from(value: DotenvCliArgs) -> Self {
         match value.command {
-            DotenvSubcommand::Init(args) => {
-                Self { interactive: !args.no_interactive, ..Self::new("init") }
-            }
+            DotenvSubcommand::Init(_) => Self::new("init"),
             DotenvSubcommand::Check(args) => Self { env: args.env, ..Self::new("check") },
             DotenvSubcommand::Print(args) => Self {
                 env: args.env,
@@ -348,10 +337,7 @@ mod tests {
 
     #[test]
     fn parses_init_and_check() {
-        let args = parsed(&["init"]);
-        assert_eq!(args.command, "init");
-        assert!(args.interactive);
-        assert!(!parsed(&["init", "--no-interactive"]).interactive);
+        assert_eq!(parsed(&["init"]).command, "init");
 
         let args = parsed(&["check", "--env", "production"]);
         assert_eq!(args.command, "check");

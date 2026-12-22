@@ -3,14 +3,14 @@
 
 import type { ArrayExpression, Node, ObjectExpression, Program, Span } from '@oxc-project/types';
 
-import { isString, parseSource, propertyName } from '../migration/ast-utils.ts';
+import { isString, memberName, parseSource, propertyName } from '../migration/ast-utils.ts';
 import { walk } from '../utils/ast.ts';
 
 // Expressions that wrap a config object without changing it.
 const TRANSPARENT_PARENTS = new Set([
-  'ParenthesizedExpression',
   'TSSatisfiesExpression',
   'TSAsExpression',
+  'TSNonNullExpression',
 ]);
 
 /** The nearest ancestor that does not just wrap its child, starting at `node`. */
@@ -22,15 +22,27 @@ function unwrapParents(node: Node | undefined, parents: ReadonlyMap<Node, Node>)
   return current;
 }
 
+const CONFIG_HELPERS = new Set(['defineConfig', 'defineProject']);
+
+/** Whether `name` is a function of `vite-plus`, `vite`, or `vitest/config` that takes a config. */
+export function isConfigHelper(name: string | undefined): boolean {
+  return name !== undefined && CONFIG_HELPERS.has(name);
+}
+
+/** Whether `node` is a call such as `defineConfig(...)` or `vite.defineConfig(...)`. */
 function isDefineConfigCall(node: Node | undefined): boolean {
   return (
     node?.type === 'CallExpression' &&
-    node.callee.type === 'Identifier' &&
-    node.callee.name === 'defineConfig'
+    isConfigHelper(node.callee.type === 'Identifier' ? node.callee.name : memberName(node.callee))
   );
 }
 
-const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
+/** The node types of functions with a body. */
+export const FUNCTIONS: ReadonlySet<string> = new Set([
+  'ArrowFunctionExpression',
+  'FunctionExpression',
+  'FunctionDeclaration',
+]);
 
 /**
  * Whether `object` is a Vite config: the argument of `defineConfig(...)`, the
@@ -118,10 +130,11 @@ export function propertyValues(objects: ReadonlyArray<ObjectExpression>, key: st
   );
 }
 
-/** The indentation of the line that contains `offset`. */
-export function lineIndent(source: string, offset: number): string {
+/** A line break as `source` has them, and the indentation of the line that contains `offset`. */
+export function newLineAt(source: string, offset: number): string {
   const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
-  return /^[ \t]*/.exec(source.slice(lineStart))?.[0] ?? '';
+  const indent = /^[ \t]*/.exec(source.slice(lineStart))?.[0] ?? '';
+  return `${source.includes('\r\n') ? '\r\n' : '\n'}${indent}`;
 }
 
 /**
@@ -183,7 +196,7 @@ function insertFirstEntry(
     return `${source.slice(0, literal.start)}${open}${entry}${close}${source.slice(literal.end)}`;
   }
   const anchor = leading?.start ?? firstStart ?? end;
-  const separator = multiline ? `\n${lineIndent(source, anchor)}` : ' ';
+  const separator = multiline ? newLineAt(source, anchor) : ' ';
   return insert(anchor, `${entry},${separator}`);
 }
 

@@ -88,51 +88,30 @@ function schemaHeader(schema: string): string | undefined {
  *
  * - `@generateTsTypes(...)` gets `importMetaEnv=none`, because Vite exposes
  *   only `VITE_*` variables on `import.meta.env`, and `vite/client` types them.
- * - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`,
- *   so that, like in Vite, only `VITE_*` variables are public by default.
- *   `inferVitePrefix: false` keeps it for a project without a client bundle,
- *   where every variable would become sensitive.
+ * - `@defaultSensitive=false` becomes `@defaultSensitive=inferFromPrefix('VITE_')`
+ *   in a project with a client app, so that, like in Vite, only `VITE_*`
+ *   variables are public by default.
+ * - In a project without one, it gets `@defaultDynamic=true`: a build would
+ *   otherwise put the public values of the build machine into server code.
  *
  * A schema without a header stays unchanged.
  */
-export function adoptViteSchemaHeader(
-  schema: string,
-  options: { inferVitePrefix?: boolean } = {},
-): string {
+export function adoptViteSchemaHeader(schema: string, clientApp: boolean): string {
   const header = schemaHeader(schema);
   if (header === undefined) {
     return schema;
   }
-  let adopted = header.replace(TS_TYPES_DECORATOR, (match, args: string) => {
+  const adopted = header.replace(TS_TYPES_DECORATOR, (match, args: string) => {
     if (/\bimportMetaEnv\s*=/.test(args)) {
       return match;
     }
     const options = args.trim() ? `${args}, ` : '';
     return `@generateTsTypes(${options}importMetaEnv=none)`;
   });
-  if (options.inferVitePrefix !== false) {
-    adopted = adopted.replace(PUBLIC_BY_DEFAULT, "@defaultSensitive=inferFromPrefix('VITE_')");
-  }
-  return adopted + schema.slice(header.length);
-}
-
-// The placeholder item that `varlock init` always writes after the header,
-// with the blank lines after it.
-const EXAMPLE_PLACEHOLDER =
-  /^# example env variable injected by `varlock init`[^\n]*\n#[^\n]*\nEXAMPLE_ITEM="delete me!"[ \t]*\r?\n(?:[ \t]*\r?\n)*/m;
-
-/** Remove the `EXAMPLE_ITEM` placeholder that `varlock init` writes, when it is unchanged. */
-export function removeExamplePlaceholder(schema: string): string {
-  return schema.replace(EXAMPLE_PLACEHOLDER, '');
-}
-
-/**
- * Whether `schema` still has the unchanged `EXAMPLE_ITEM` placeholder, so it
- * is the draft of a `varlock init` that stopped before `vp dotenv init` could
- * adapt it.
- */
-export function hasExamplePlaceholder(schema: string): boolean {
-  return EXAMPLE_PLACEHOLDER.test(schema);
+  const sensitivity = clientApp
+    ? "@defaultSensitive=inferFromPrefix('VITE_')"
+    : '@defaultSensitive=false @defaultDynamic=true';
+  return adopted.replace(PUBLIC_BY_DEFAULT, sensitivity) + schema.slice(header.length);
 }
 
 const TYPES_PATH_ARGUMENT = /(?:^|[\s,])path\s*=\s*(?:'([^']*)'|"([^"]*)"|([^,\s)]+))/;
@@ -250,156 +229,6 @@ export function setTypesFilePath(schema: string, file: string): string {
 export function isPublicByDefault(schema: string): boolean {
   const header = schemaHeader(schema);
   return header !== undefined && PUBLIC_BY_DEFAULT.test(header);
-}
-
-// Env files that are not the values of one environment.
-const NOT_ENVIRONMENTS = new Set([
-  'schema',
-  'local',
-  'example',
-  'sample',
-  'template',
-  'dist',
-  'default',
-  'defaults',
-]);
-
-/**
- * The environments that have their own env files among `fileNames`, as
- * `production` for `.env.production` or `.env.production.local`.
- */
-export function environmentsWithEnvFiles(fileNames: ReadonlyArray<string>): Array<string> {
-  const environments = new Set<string>();
-  for (const fileName of fileNames) {
-    const name = /^\.env\.([^.]+)(?:\.local)?$/.exec(fileName)?.[1];
-    if (name !== undefined && !NOT_ENVIRONMENTS.has(name)) {
-      environments.add(name);
-    }
-  }
-  return [...environments].toSorted();
-}
-
-const ITEM_LINE = /^([A-Za-z_][\w.-]*)[ \t]*=/;
-const SENSITIVITY_DECORATOR = /@(?:sensitive|public)\b/;
-const SENSITIVITY_ABOVE_ITEM = onDecoratorLine(SENSITIVITY_DECORATOR);
-
-interface SchemaItem {
-  key: string;
-  /** The index of the item line in `lines`. */
-  line: number;
-  /** Whether the item sets `@sensitive` or `@public`. */
-  setsSensitivity: boolean;
-}
-
-interface SchemaItems {
-  /** The offset where the lines after the header start. */
-  start: number;
-  /** The lines after the header. */
-  lines: Array<string>;
-  items: Array<SchemaItem>;
-}
-
-/** The result of `markItemsPublic`. */
-export interface MarkedSchema {
-  schema: string;
-  /** The keys of the items that got `@public`. */
-  marked: Array<string>;
-}
-
-/**
- * The items after the header. The decorators of an item are the comment
- * lines directly above it and a comment after its value.
- */
-function schemaItems(schema: string): SchemaItems {
-  const start = findHeader(schema)?.end ?? 0;
-  const lines = schema.slice(start).split('\n');
-  const items: Array<SchemaItem> = [];
-  let decorators = '';
-  for (const [index, line] of lines.entries()) {
-    if (BLANK_LINE.test(line) || DIVIDER_LINE.test(line)) {
-      decorators = '';
-      continue;
-    }
-    if (line.startsWith('#')) {
-      decorators += `${line}\n`;
-      continue;
-    }
-    const key = ITEM_LINE.exec(line)?.[1];
-    if (key !== undefined) {
-      const setsSensitivity =
-        SENSITIVITY_ABOVE_ITEM.test(decorators) || SENSITIVITY_DECORATOR.test(line);
-      items.push({ key, line: index, setsSensitivity });
-    }
-    decorators = '';
-  }
-  return { start, lines, items };
-}
-
-/** The names of the items in `schema`. */
-export function itemNames(schema: string): Array<string> {
-  return schemaItems(schema).items.map((item) => item.key);
-}
-
-/**
- * The items that `@defaultSensitive=inferFromPrefix(prefix)` makes sensitive:
- * those without the prefix that set neither `@sensitive` nor `@public`.
- */
-export function itemsSensitiveByDefault(schema: string, prefix: string): Array<string> {
-  return schemaItems(schema)
-    .items.filter((item) => !item.key.startsWith(prefix) && !item.setsSensitivity)
-    .map((item) => item.key);
-}
-
-/**
- * Keys that Vite or Node.js tools set, not the project: Vite puts `MODE`,
- * `DEV`, `PROD`, `SSR`, and `BASE_URL` on `import.meta.env`, and tools set
- * `NODE_ENV`. The code scan of `varlock init` adds them as items when the
- * code reads them. Sensitive, `NODE_ENV=development` would fail varlock's
- * leak detection in every module that Vite serves.
- */
-export const RUNTIME_ENV_KEYS: ReadonlyArray<string> = [
-  'NODE_ENV',
-  'MODE',
-  'DEV',
-  'PROD',
-  'SSR',
-  'BASE_URL',
-];
-
-/**
- * `schema` with `# @public` above each item in `keys` that sets neither
- * `@sensitive` nor `@public`, and the keys of those items.
- */
-export function markItemsPublic(schema: string, keys: ReadonlyArray<string>): MarkedSchema {
-  const { start, lines, items } = schemaItems(schema);
-  const targets = items.filter((item) => keys.includes(item.key) && !item.setsSensitivity);
-  for (const item of targets.toReversed()) {
-    const eol = lines[item.line].endsWith('\r') ? '\r' : '';
-    lines.splice(item.line, 0, `# @public${eol}`);
-  }
-  return {
-    schema: schema.slice(0, start) + lines.join('\n'),
-    marked: targets.map((item) => item.key),
-  };
-}
-
-// A Vite command that serves or builds a client app, as in `vp build`,
-// `vite build`, or `vite` with options or a root. Not `vp run build`, which
-// names a task, or `vite-node` and `vitepress`.
-const CLIENT_APP_COMMAND =
-  /(?:^|[\s;&|(])(?:vp|vite-plus)\s+(?:dev|build|preview)\b|(?:^|[\s;&|(])vite(?=\s*$|\s*[;&|)]|\s+(?:dev|serve|build|preview)\b|\s+[-./])/;
-
-/**
- * Whether a project serves or builds a client app with Vite, from its
- * `package.json` scripts and whether it has an `index.html`. Only then does
- * `VITE_*` reach the browser. A server, such as an Express or egg app, has no
- * client bundle.
- */
-export function servesClientApp(
-  scripts: Readonly<Record<string, string>>,
-  hasIndexHtml: boolean,
-): boolean {
-  return hasIndexHtml || Object.values(scripts).some((command) => CLIENT_APP_COMMAND.test(command));
 }
 
 /**

@@ -451,21 +451,61 @@ export function readTsconfigBooleanOption(
   tsconfigPath: string,
   option: string,
 ): boolean | undefined {
-  const value = readOption(tsconfigPath, option, new Set());
+  const value = readInherited(
+    tsconfigPath,
+    ({ compilerOptions }) => {
+      const own = isObjectValue(compilerOptions) ? compilerOptions[option] : undefined;
+      // `null` resets an inherited value to the default, which is `false`.
+      return typeof own === 'boolean' || own === null ? own === true : undefined;
+    },
+    new Set(),
+  );
   return value === UNREADABLE ? undefined : value === true;
+}
+
+/** A top-level setting such as `include`, with the tsconfig that has it. */
+export interface TsconfigSetting {
+  file: string;
+  value: JsonValue;
+}
+
+/**
+ * The effective value of a top-level setting that `extends` passes on, such as
+ * `include` or `files`. `undefined` when no file of the chain has it, and
+ * `unreadable` when a file in the chain cannot be read or resolved.
+ */
+export function findTsconfigSetting(
+  tsconfigPath: string,
+  key: string,
+): TsconfigSetting | 'unreadable' | undefined {
+  const setting = readInherited<TsconfigSetting>(
+    tsconfigPath,
+    (tsconfig, file) => {
+      const value = tsconfig[key];
+      return value === undefined ? undefined : { file, value };
+    },
+    new Set(),
+  );
+  return setting === UNREADABLE ? 'unreadable' : setting;
 }
 
 const UNREADABLE = Symbol('unreadable');
 
-type OptionValue = boolean | undefined | typeof UNREADABLE;
-
-/** `ancestors` holds the files on the current `extends` path, so a shared base is not a cycle. */
-function readOption(file: string, option: string, ancestors: Set<string>): OptionValue {
+/**
+ * The value that `read` finds in `file` or in the files that it extends.
+ * `ancestors` holds the files on the current `extends` path, so a shared base
+ * is not a cycle.
+ */
+function readInherited<T>(
+  file: string,
+  read: (tsconfig: JsonObject, file: string) => T | undefined,
+  ancestors: Set<string>,
+): T | undefined | typeof UNREADABLE {
   if (ancestors.has(file)) {
     return UNREADABLE;
   }
   ancestors.add(file);
-  const value = readOwnOrInheritedOption(file, option, ancestors);
+  const value = readOwnOrInherited(file, read, ancestors);
   ancestors.delete(file);
   return value;
 }
@@ -482,23 +522,18 @@ function readTsconfig(file: string): JsonObject | undefined {
   return errors.length === 0 && isJsonObject(tsconfig) ? tsconfig : undefined;
 }
 
-function readOwnOrInheritedOption(
+function readOwnOrInherited<T>(
   file: string,
-  option: string,
+  read: (tsconfig: JsonObject, file: string) => T | undefined,
   ancestors: Set<string>,
-): OptionValue {
+): T | undefined | typeof UNREADABLE {
   const tsconfig = readTsconfig(file);
   if (!tsconfig) {
     return UNREADABLE;
   }
-
-  const { compilerOptions } = tsconfig;
-  if (isObjectValue(compilerOptions)) {
-    const value = compilerOptions[option];
-    // `null` resets an inherited value to the default, which is `false`.
-    if (typeof value === 'boolean' || value === null) {
-      return value === true;
-    }
+  const own = read(tsconfig, file);
+  if (own !== undefined) {
+    return own;
   }
 
   const extendsValue = tsconfig.extends;
@@ -514,7 +549,7 @@ function readOwnOrInheritedOption(
     if (parent === undefined) {
       return UNREADABLE;
     }
-    const value = readOption(parent, option, ancestors);
+    const value = readInherited(parent, read, ancestors);
     if (value !== undefined) {
       return value;
     }
