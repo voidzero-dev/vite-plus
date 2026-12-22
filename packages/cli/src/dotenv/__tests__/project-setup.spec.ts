@@ -738,25 +738,29 @@ describe('ignoreInFormatter', () => {
     });
   });
 
-  it('leaves the configs of a workspace to the user, with a pattern for the root', () => {
-    const rootConfig =
-      "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  fmt: { singleQuote: true },\n});\n";
+  it('adds the path from the workspace root to the root config', () => {
     const packageConfig =
       "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  plugins: [],\n});\n";
-    write('vite.config.ts', rootConfig);
+    write(
+      'vite.config.ts',
+      "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  fmt: { singleQuote: true },\n});\n",
+    );
     write('apps/web/vite.config.ts', packageConfig);
     const app = path.join(dir, 'apps/web');
-    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({
-      status: 'manual',
-      configFile: path.join('..', '..', 'vite.config.ts'),
-      pattern: 'apps/web/env.d.ts',
-    });
-    expect(read('vite.config.ts')).toBe(rootConfig);
+    const configFile = path.join('..', '..', 'vite.config.ts');
+    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({ status: 'added', configFile });
+    expect(read('vite.config.ts')).toBe(
+      "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({\n  fmt: { ignorePatterns: ['apps/web/env.d.ts'], singleQuote: true },\n});\n",
+    );
+    // A `fmt` block there would replace the settings of the root in `vp fmt`.
     expect(read('apps/web/vite.config.ts')).toBe(packageConfig);
     write('vite.config.ts', "export default { fmt: { ignorePatterns: ['**/env.d.ts'] } };\n");
+    expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({ status: 'present', configFile });
+    write('vite.config.ts', "import fmt from './fmt';\nexport default { fmt };\n");
     expect(ignoreInFormatter(app, 'env.d.ts', app, dir)).toEqual({
-      status: 'present',
-      configFile: path.join('..', '..', 'vite.config.ts'),
+      status: 'manual',
+      configFile,
+      pattern: 'apps/web/env.d.ts',
     });
   });
 

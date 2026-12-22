@@ -589,11 +589,10 @@ export function isOutsideRoot(pattern: string, platformPath: path.PlatformPath =
  * Add `typesFile`, a path from `cwd`, to `fmt.ignorePatterns` in the Vite
  * config of `projectDir`.
  *
- * In a workspace package, the setting belongs to the root config: `vp check`
+ * In a workspace package, the pattern goes into the root config: `vp check`
  * reads `fmt` from it, and a `fmt` block in the package would replace the
- * root settings in `vp fmt` there. Vite+ leaves the root config to the user
- * and returns the pattern relative to the root. `workspaceRoot` is `null`
- * when the root is unknown.
+ * root settings in `vp fmt` there. `workspaceRoot` is `null` when the root is
+ * unknown.
  */
 export function ignoreInFormatter(
   cwd: string,
@@ -605,7 +604,6 @@ export function ignoreInFormatter(
     return { status: 'unknown-root' };
   }
   const root = path.resolve(workspaceRoot);
-  const inPackage = root !== path.resolve(projectDir);
   const configPath = findViteConfig(root);
   const configFile = path.relative(cwd, configPath ?? path.join(root, 'vite.config.ts'));
   const pattern = path.relative(root, path.resolve(cwd, typesFile)).split(path.sep).join('/');
@@ -631,7 +629,7 @@ export function ignoreInFormatter(
   if (otherTypes) {
     return { status: 'manual', configFile, pattern, reason: 'other-config-types' };
   }
-  return updated !== undefined && !inPackage && writeIfAllowed(configPath, updated)
+  return updated !== undefined && writeIfAllowed(configPath, updated)
     ? { status: 'added', configFile }
     : { status: 'manual', configFile, pattern };
 }

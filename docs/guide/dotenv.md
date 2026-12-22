@@ -436,10 +436,10 @@ Next.js, Nuxt, and Astro do not read `vite.config.ts`, so they do not load the s
 | `.gitignore`                           | Adds `!.env.schema` when Git would ignore the schema.                                                                                                                                          |
 | `env.d.ts`                             | Writes the types of `ENV`. When the project has its own `env.d.ts`, the types go to `env.varlock.d.ts`.                                                                                        |
 | `tsconfig.json` or `tsconfig.app.json` | Adds that file to `include` when nothing there covers it. A warning names an entry of `exclude` that covers it.                                                                                |
-| `vite.config.ts`                       | Adds that file to `fmt.ignorePatterns`, because varlock writes it in its own format on each load.                                                                                              |
+| `vite.config.ts`                       | Adds that file to `fmt.ignorePatterns`, because varlock writes it in its own format on each load. In a workspace, the pattern goes into the config at the root.                                |
 | `bunfig.toml`                          | Sets `env = false` when the project uses Bun, so that Bun does not load the env files itself.                                                                                                  |
 
-When `init` cannot change a file, it prints what to add. In a workspace, the format setting belongs in the root config, so `init` prints the pattern for it.
+When `init` cannot change a file, it prints what to add.
 
 With an existing `.env.schema`, `init` keeps the file, writes the types, and sets up the project. It does not write types over a file of yours: it names the decorator whose `path` to change.
 
