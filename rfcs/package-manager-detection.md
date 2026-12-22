@@ -141,7 +141,9 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 
 ### Registry selection
 
-For managed package-manager metadata and downloads, `NpmConfig::load_for_package_manager()` reads the explicitly selected global file, the user file (default `~/.npmrc`), and npm environment variables in increasing order of priority. It skips the project and workspace `.npmrc` entirely, including scoped registries, credentials, and `userconfig` or `globalconfig` selectors. Dependency requests retain their usual project configuration.
+For managed package-manager metadata and downloads, `NpmConfig::load_for_package_manager()` reads the selected global file and the user file (default `~/.npmrc`). `VP_PM_REGISTRY` overrides the default registry from those files. Scoped registries and credentials come from the trusted files.
+
+npm can pass project settings to child processes. Vite+ skips project and workspace `.npmrc` files and ignores `NPM_CONFIG_REGISTRY` in any letter case for managed downloads. The only npm environment settings it reads are the exact uppercase file selectors `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_GLOBALCONFIG`. It also excludes npm configuration variables from interpolation. Dependency requests retain their usual project configuration.
 
 ## Integrity Hashes
 
