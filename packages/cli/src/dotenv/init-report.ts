@@ -3,10 +3,11 @@
 
 import { log, warnMsg } from '../utils/terminal.ts';
 import type { Exposure } from './classify.ts';
-import { hasPublicPrefix, isShortValue } from './classify.ts';
+import { hasPublicPrefix, hasSecretName, isShortValue } from './classify.ts';
 import type { EnvFiles, EnvFileValues } from './env-files.ts';
 import { environmentsOf } from './env-files.ts';
 import type { LoadedEnvGraph } from './integration.ts';
+import type { ItemSource } from './new-schema.ts';
 import { setsCurrentEnv } from './schema-header.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
@@ -27,15 +28,19 @@ export function listed(names: ReadonlyArray<string>): string {
 
 const MOST_NAMES = 6;
 
+/** The first of `names`, and the number of the others, such as `3 more`. */
+function shortened(names: ReadonlyArray<string>): ReadonlyArray<string> {
+  // One more name is as long as the text about it.
+  return names.length > MOST_NAMES + 1
+    ? [...names.slice(0, MOST_NAMES), `${names.length - MOST_NAMES} more`]
+    : names;
+}
+
 /** A line with `names`, below the first line of the report. */
 function row(label: string, names: ReadonlyArray<string>): Array<string> {
-  if (names.length === 0) {
-    return [];
-  }
-  // One more name is as long as the text about it.
-  const shown = names.length > MOST_NAMES + 1 ? names.slice(0, MOST_NAMES) : names;
-  const rest = names.length - shown.length;
-  return [`  ${label.padEnd(16)} ${shown.join(', ')}${rest > 0 ? `, and ${rest} more` : ''}`];
+  const shown = shortened(names);
+  const text = shown === names ? names.join(', ') : listed(shown);
+  return names.length === 0 ? [] : [`  ${label.padEnd(16)} ${text}`];
 }
 
 /** Print what `init` collected, below the `rows` about the items. */
@@ -49,18 +54,23 @@ export function printReport(report: Report, rows: ReadonlyArray<string> = []): v
   }
 }
 
-/** The first line for a new schema, which has the items `keys`. */
+/** The first line for a new schema, whose items `varlock init` found in `sources`. */
 export function createdMessage(
-  keys: ReadonlyArray<string>,
+  sources: ReadonlyMap<string, ItemSource>,
   files: EnvFiles,
-  { values, examples }: EnvFileValues,
+  { values }: EnvFileValues,
 ): string {
-  const sources = [...files.examples.slice(0, 1), ...files.loaded];
-  if (keys.some((key) => !values.has(key) && !examples.has(key))) {
-    sources.push('the source code');
+  const [example, ...otherExamples] = files.examples;
+  const names = [...(example === undefined ? [] : [example]), ...files.loaded];
+  if ([...sources].some(([key, source]) => source === 'env-files' && !values.has(key))) {
+    names.push(...otherExamples, ...files.others);
   }
-  const count = keys.length === 1 ? '1 item' : `${keys.length} items`;
-  return `Created ${DOTENV_SCHEMA_FILE} with ${count} from ${listed(sources)}`;
+  if ([...sources.values()].includes('code')) {
+    names.push('the source code');
+  }
+  const count = sources.size === 1 ? '1 item' : `${sources.size} items`;
+  const from = names.length === 0 ? '' : ` from ${listed(names)}`;
+  return `Created ${DOTENV_SCHEMA_FILE} with ${count}${from}`;
 }
 
 export interface ExposureText {
@@ -112,14 +122,25 @@ export function describeExposures(
   };
 }
 
-/** The note about `keys`, whose value was an example. */
-export function exampleValuesNote(keys: ReadonlyArray<string>): Array<string> {
-  const isOne = keys.length === 1;
-  return keys.length === 0
-    ? []
-    : [
-        `The example ${isOne ? 'value' : 'values'} of ${listed(keys)} ${isOne ? 'is an' : 'are'} \`@example\` now, because varlock uses a value in the schema as the default.`,
-      ];
+/** The notes about the items whose value was an example: those with an `@example` now, and the others. */
+export function exampleValuesNote(
+  moved: ReadonlyArray<string>,
+  removed: ReadonlyArray<string>,
+): Array<string> {
+  const notes: Array<string> = [];
+  if (moved.length > 0) {
+    const [value, are] = moved.length === 1 ? ['value', 'is an'] : ['values', 'are'];
+    notes.push(
+      `The example ${value} of ${listed(shortened(moved))} ${are} \`@example\` now, because varlock uses a value in the schema as the default.`,
+    );
+  }
+  if (removed.length > 0) {
+    const [value, reason] = removed.length === 1 ? ['value', 'it does'] : ['values', 'they do'];
+    notes.push(
+      `The schema has no example ${value} for ${listed(shortened(removed))}, because ${reason} not fit into an \`@example\`.`,
+    );
+  }
+  return notes;
 }
 
 /** How the commands select the env files of an environment, for a schema without `@currentEnv`. */
@@ -142,16 +163,32 @@ export function environmentNote(
   ];
 }
 
-/** The warnings about secrets that client code had until now, or whose text is also in other code. */
+/**
+ * The warnings about secrets that client code had until now, that it can still
+ * have because of their name, or whose text is also in other code.
+ */
 export function secretWarnings(
-  secrets: ReadonlyArray<string>,
+  exposures: ReadonlyArray<[string, Exposure]>,
   { values }: EnvFileValues,
 ): Array<string> {
+  const keysOf = (exposure: Exposure) =>
+    exposures.flatMap(([key, value]) => (value === exposure ? [key] : []));
+  const secrets = keysOf('sensitive');
   const warnings: Array<string> = [];
   const exposed = secrets.filter(hasPublicPrefix);
   if (exposed.length > 0) {
     warnings.push(
-      `${listed(exposed)} ${exposed.length === 1 ? 'has' : 'have'} a public prefix, but the value looks like a secret, so client code cannot read it now. If it is no secret, mark it \`@public\`. If it is one, use it only in server code, under a name without the prefix, and replace it: the builds until now contain it.`,
+      `${listed(shortened(exposed))} ${exposed.length === 1 ? 'has' : 'have'} a public prefix, but the value looks like a secret, so client code cannot read it now. If it is no secret, mark it \`@public\`. If it is one, use it only in server code, under a name without the prefix, and replace it: the builds until now contain it.`,
+    );
+  }
+  const isSwitch = (key: string) =>
+    values.get(key)?.some((value) => value === 'true' || value === 'false') ?? false;
+  const named = keysOf('public').filter((key) => hasSecretName(key) && !isSwitch(key));
+  if (named.length > 0) {
+    warnings.push(
+      named.length === 1
+        ? `${named[0]} has the name of a secret, but the prefix makes it public, so the build puts the value into client code. If it is a secret, use it only in server code, under a name without the prefix, and replace it.`
+        : `${listed(shortened(named))} have names of secrets, but the prefix makes them public, so the build puts the values into client code. Use each secret among them only in server code, under a name without the prefix, and replace it.`,
     );
   }
   const short = secrets.filter((key) =>
@@ -159,10 +196,26 @@ export function secretWarnings(
   );
   if (short.length > 0) {
     warnings.push(
-      `${listed(short)} ${short.length === 1 ? 'has a short value' : 'have short values'}. varlock stops each response of \`vp dev\` and each build that has the text of a secret, also as a part of other text. Use a longer value.`,
+      `${listed(shortened(short))} ${short.length === 1 ? 'has a short value' : 'have short values'}. varlock stops each response of \`vp dev\` and each build that has the text of a secret, also as a part of other text. Use a longer value.`,
     );
   }
   return warnings;
+}
+
+/** The warning about `files`, which Git has although they have the values of the secrets `keys`. */
+export function trackedSecretsWarning(
+  files: ReadonlyArray<string>,
+  keys: ReadonlyArray<string>,
+): Array<string> {
+  if (files.length === 0) {
+    return [];
+  }
+  const [have, file] = files.length === 1 ? ['has', 'file'] : ['have', 'files'];
+  const [value, it, secret] =
+    keys.length === 1 ? ['value', 'it', 'secret'] : ['values', 'them', 'secrets'];
+  return [
+    `Git does not ignore ${listed(files)}, which ${have} the ${value} of ${listed(shortened(keys))}. Add the ${file} to .gitignore, or keep the ${value} in a file that Git ignores. If a commit has ${it} already, replace the ${secret}.`,
+  ];
 }
 
 /**

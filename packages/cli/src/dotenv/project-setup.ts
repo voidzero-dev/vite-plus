@@ -12,8 +12,11 @@ import { minimatch } from 'minimatch';
 
 import { isString, propertyName } from '../migration/ast-utils.ts';
 import { errorCode } from '../utils/error.ts';
+import type { JsonValue } from '../utils/json-value.ts';
+import { isObjectValue } from '../utils/json-value.ts';
 import { appendMissingJsoncArrayItems, detectFormattingOptions } from '../utils/json.ts';
 import { displayRelative } from '../utils/path.ts';
+import type { TsconfigSetting } from '../utils/tsconfig.ts';
 import { findTsconfigSetting, includePatternCoversDotFiles } from '../utils/tsconfig.ts';
 import { findViteConfig } from '../utils/vite-config-lookup.ts';
 import type { ConfigSource } from './config-edit.ts';
@@ -192,10 +195,92 @@ export type TsconfigIncludeResult =
   /** The project has no tsconfig. */
   | { status: 'none' };
 
+/** The list at `key` of `tsconfig` itself, without what it inherits. */
+function ownList(tsconfig: string, key: string): ReadonlyArray<JsonValue> | undefined {
+  const setting = findTsconfigSetting(tsconfig, key);
+  return setting !== undefined &&
+    setting !== 'unreadable' &&
+    setting.file === tsconfig &&
+    Array.isArray(setting.value)
+    ? setting.value
+    : undefined;
+}
+
+/** The files that `tsconfig` references, when it has no files of its own. */
+function referencedTsconfigs(tsconfig: string): Array<string> {
+  if (ownList(tsconfig, 'files')?.length !== 0 || ownList(tsconfig, 'include') !== undefined) {
+    return [];
+  }
+  const references = ownList(tsconfig, 'references') ?? [];
+  return references.flatMap((reference) => {
+    const target = isObjectValue(reference) ? reference.path : undefined;
+    if (typeof target !== 'string') {
+      return [];
+    }
+    const file = path.resolve(path.dirname(tsconfig), target);
+    return [file.endsWith('.json') ? file : path.join(file, 'tsconfig.json')];
+  });
+}
+
+/**
+ * The tsconfig files that can type-check the app in `projectDir`:
+ * `tsconfig.app.json`, which Vite's templates reference from `tsconfig.json`, or
+ * else `tsconfig.json`. One that only references others stands for those.
+ */
+function appTsconfigs(projectDir: string): Array<string> {
+  const main = ['tsconfig.app.json', 'tsconfig.json']
+    .map((name) => path.join(projectDir, name))
+    .find((file) => fs.existsSync(file));
+  if (main === undefined) {
+    return [];
+  }
+  const references = referencedTsconfigs(main).filter(
+    // This one has the config files of the tools.
+    (file) => path.basename(file) !== 'tsconfig.node.json' && fs.existsSync(file),
+  );
+  return references.length > 0 ? references : [main];
+}
+
+/** `file` as an entry of `tsconfig`. */
+function entryFor(tsconfig: string, file: string): string {
+  return path.relative(path.dirname(tsconfig), file).split(path.sep).join('/');
+}
+
+interface TsconfigFiles {
+  include: TsconfigSetting | undefined;
+  files: TsconfigSetting | undefined;
+  /** Whether the types file is one of them. */
+  hasTypes: boolean;
+}
+
+/** The files of `tsconfig`, also from its `extends`, or `undefined` when Vite+ cannot read them. */
+function readTsconfigFiles(tsconfig: string, typesPath: string): TsconfigFiles | undefined {
+  const include = findTsconfigSetting(tsconfig, 'include');
+  const files = findTsconfigSetting(tsconfig, 'files');
+  if (include === 'unreadable' || files === 'unreadable') {
+    return undefined;
+  }
+  const lists = (setting: typeof include, covers: (entry: string, target: string) => boolean) =>
+    setting !== undefined &&
+    Array.isArray(setting.value) &&
+    setting.value.some(
+      (entry) => typeof entry === 'string' && covers(entry, entryFor(setting.file, typesPath)),
+    );
+  // The default `include`, `**/*`, skips a file with a hidden segment.
+  const isInDefault =
+    include === undefined &&
+    files === undefined &&
+    !includePatternCoversDotFiles(entryFor(tsconfig, typesPath));
+  return {
+    include,
+    files,
+    hasTypes: isInDefault || lists(include, includeCovers) || lists(files, isSamePath),
+  };
+}
+
 /**
  * Add `typesFile` to the `include` of the tsconfig that type-checks the app in
- * `projectDir`: `tsconfig.app.json`, which Vite's templates reference from
- * `tsconfig.json`, or else `tsconfig.json`.
+ * `projectDir`.
  *
  * A tsconfig without `include` and `files`, also in its `extends`, covers every
  * file outside hidden directories. An `include` that it inherits stays: its own
@@ -206,41 +291,31 @@ export function includeInTsconfig(
   typesFile: string,
   projectDir: string = cwd,
 ): TsconfigIncludeResult {
-  const tsconfig = ['tsconfig.app.json', 'tsconfig.json']
-    .map((name) => path.join(projectDir, name))
-    .find((file) => fs.existsSync(file));
-  if (tsconfig === undefined) {
+  const typesPath = path.resolve(cwd, typesFile);
+  const tsconfigs = appTsconfigs(projectDir);
+  if (tsconfigs.length === 0) {
     return { status: 'none' };
   }
-  const name = displayRelative(tsconfig, cwd);
-  const typesPath = path.resolve(cwd, typesFile);
-  const fileFrom = (config: string) =>
-    path.relative(path.dirname(config), typesPath).split(path.sep).join('/');
-  const file = fileFrom(tsconfig);
-  const include = findTsconfigSetting(tsconfig, 'include');
-  const files = findTsconfigSetting(tsconfig, 'files');
-  if (include === 'unreadable' || files === 'unreadable') {
-    return { status: 'manual', tsconfig: name, file };
-  }
-  const lists = (setting: typeof include, covers: (entry: string, target: string) => boolean) =>
-    setting !== undefined &&
-    Array.isArray(setting.value) &&
-    setting.value.some(
-      (entry) => typeof entry === 'string' && covers(entry, fileFrom(setting.file)),
-    );
-  if (lists(include, includeCovers) || lists(files, isSamePath)) {
+  if (tsconfigs.some((config) => readTsconfigFiles(config, typesPath)?.hasTypes === true)) {
     return { status: 'covered' };
   }
+  const [tsconfig] = tsconfigs;
+  const file = entryFor(tsconfig, typesPath);
+  const name = tsconfigs.map((config) => displayRelative(config, cwd)).join(' or ');
+  if (tsconfigs.length > 1) {
+    return { status: 'manual', tsconfig: name, key: 'include', file };
+  }
+  const settings = readTsconfigFiles(tsconfig, typesPath);
+  if (settings === undefined) {
+    return { status: 'manual', tsconfig: name, file };
+  }
+  const { include, files } = settings;
   if (include === undefined) {
-    // The default `include`, `**/*`, skips a file with a hidden segment.
-    if (files === undefined && !includePatternCoversDotFiles(file)) {
-      return { status: 'covered' };
-    }
     return {
       status: 'manual',
       tsconfig: files === undefined ? name : displayRelative(files.file, cwd),
       key: files === undefined ? 'include' : 'files',
-      file: files === undefined ? file : fileFrom(files.file),
+      file: files === undefined ? file : entryFor(files.file, typesPath),
     };
   }
   if (include.file !== tsconfig || !Array.isArray(include.value)) {

@@ -102,6 +102,45 @@ export function itemNames(schema: string): Array<string> {
   return readLines(schema).items.map((item) => item.key);
 }
 
+/** The value that an item has in the schema. */
+export interface ItemDefault {
+  /** The value without its quotes, `''` for none. */
+  text: string;
+  /** Whether varlock computes the value from references, commands, or calls in the text. */
+  isComputed: boolean;
+}
+
+/** A reference such as `$NAME` or `${NAME}`, or a command in `$(…)`. A `\` before it makes it a text. */
+const EXPANSION = /(?<!\\)\$(?:[A-Za-z_]|\{[A-Za-z_]|\()/;
+
+/** Whether `text` is one call, such as `exec("op read x")`. */
+export function isCall(text: string): boolean {
+  const start = /^(?:\$|[A-Za-z_]\w*)(?=\()/.exec(text)?.[0];
+  return start !== undefined && closingBracket(text, start.length) === text.length - 1;
+}
+
+/** Read `value` as varlock does: without quotes, and without the `\` that keeps a character. */
+function readDefault(value: string): ItemDefault {
+  const raw = value.trim();
+  const quote = QUOTED.exec(raw)?.[1] ?? '';
+  const inner = raw.slice(quote.length, raw.length - quote.length);
+  const text = quote === '' ? inner : inner.replaceAll(`\\${quote[0]}`, quote[0]);
+  if (quote === "'") {
+    return { text, isComputed: false };
+  }
+  const withDollars = text.replaceAll(String.raw`\$`, '$');
+  return {
+    text:
+      quote === '"' || quote === '`' ? withDollars.replaceAll(String.raw`\n`, '\n') : withDollars,
+    isComputed: EXPANSION.test(text) || (quote === '' && isCall(text)),
+  };
+}
+
+/** The value of each item in `schema`, by key. */
+export function itemDefaults(schema: string): ReadonlyMap<string, ItemDefault> {
+  return new Map(readLines(schema).items.map(({ key, value }) => [key, readDefault(value)]));
+}
+
 /** The names that `value` refers to: `$NAME`, `${NAME}`, and `ref(NAME)`. */
 export function references(value: string): Array<string> {
   return Array.from(

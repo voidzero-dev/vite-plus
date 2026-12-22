@@ -196,6 +196,11 @@ const IMPORT_DECORATOR = onDecoratorLine(/@import\(/g);
 const WHOLE_IMPORT =
   /^\s*(?:"([^"]*)"|'([^']*)'|([^\s,"'()]+))[\s,]*(?:allowMissing\s*=\s*\w+[\s,]*)?$/;
 
+/** Whether the header has an `@import`, which can bring items from another file. */
+export function importsSchema(schema: string): boolean {
+  return (schemaHeader(schema) ?? '').search(IMPORT_DECORATOR) !== -1;
+}
+
 /**
  * The paths in the header that `@import` loads with all items, relative to the
  * schema. A path that ends with `/` is a directory.

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ItemEdit } from '../schema-items.ts';
-import { editItems, itemDecorators, itemNames, itemReferences } from '../schema-items.ts';
+import {
+  editItems,
+  itemDecorators,
+  itemDefaults,
+  itemNames,
+  itemReferences,
+} from '../schema-items.ts';
 
 const SCHEMA = `# @defaultSensitive=false
 # ---
@@ -57,6 +63,26 @@ describe('itemReferences', () => {
     expect(itemReferences(schema, 'H')).toEqual([]);
     expect(itemReferences(schema, 'MISSING')).toEqual([]);
     expect(itemReferences('A=b # not $C\n', 'A')).toEqual([]);
+  });
+});
+
+describe('itemDefaults', () => {
+  it.each<[string, string, boolean]>([
+    ['', '', false],
+    ['plain text', 'plain text', false],
+    [String.raw`"a \"quote\"\nand \$5"`, 'a "quote"\nand $5', false],
+    ["'pa$word'", 'pa$word', false],
+    ["`it's`", "it's", false],
+    ['"""\na\nb\n"""', '\na\nb\n', false],
+    ['[1, 2]', '[1, 2]', false],
+    ['$OTHER', '$OTHER', true],
+    ['"http://${HOST}:$PORT"', 'http://${HOST}:$PORT', true],
+    ['$(openssl rand -hex 32)', '$(openssl rand -hex 32)', true],
+    ['exec(`op read x`)', 'exec(`op read x`)', true],
+  ])('reads KEY=%s', (value, text, isComputed) => {
+    const [other, item] = [...itemDefaults(`OTHER=1\nKEY=${value} # comment\n`).values()];
+    expect(item).toEqual({ text, isComputed });
+    expect(other).toEqual({ text: '1', isComputed: false });
   });
 });
 

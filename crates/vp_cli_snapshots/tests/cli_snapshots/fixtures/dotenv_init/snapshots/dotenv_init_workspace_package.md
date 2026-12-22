@@ -73,3 +73,30 @@ the setup is done
 pass: Kept .env.schema, and set up the project for its types
 Run `vp dotenv check` to validate the values.
 ```
+
+## `vpt mkdir shared`
+
+
+## `vpt write-file shared/.env.schema '# @defaultSensitive=false
+# ---
+
+API_URL=https://example.com
+'`
+
+
+## `vpt write-file apps/web/.env.schema '# @import(../../shared/)
+# @generateTsTypes(path=env.shared.d.ts, importMetaEnv=none)
+# ---
+'`
+
+
+## `cd workspace/apps/web && vp dotenv init`
+
+a schema that has only the items of another one
+
+```
+pass: Kept .env.schema, and set up the project for its types
+  changed          env.shared.d.ts, tsconfig.json
+warn: Add 'apps/web/env.shared.d.ts' to `fmt.ignorePatterns` in ../../vite.config.ts, because varlock writes that file in its own format.
+Run `vp dotenv check` to validate the values.
+```
