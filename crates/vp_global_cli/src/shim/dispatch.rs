@@ -1708,7 +1708,7 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, vp_home.as_path().as_os_str()),
-                ("NPM_CONFIG_REGISTRY", std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 let result = resolve_package_manager_tool(&cwd, "yarn").await;
