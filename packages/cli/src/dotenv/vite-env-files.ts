@@ -27,6 +27,19 @@ export interface ViteEnvFile {
   isLoaded: boolean;
 }
 
+/** The env files in `directory` that Vite reads for `mode`, the one with the lowest precedence first. */
+export function readEnvFiles(
+  directory: string,
+  mode: string,
+): Array<{ file: string; variables: NodeJS.Dict<string> }> {
+  return ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`].flatMap((name) => {
+    const file = path.join(directory, name);
+    return fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true
+      ? [{ file, variables: parseEnv(fs.readFileSync(file, 'utf8')) }]
+      : [];
+  });
+}
+
 /** The env files that exist in the `envDir` of a config, or else in its root. */
 export function viteEnvFiles(
   { root, envDir, mode }: EnvFileOptions,
@@ -36,14 +49,11 @@ export function viteEnvFiles(
     return [];
   }
   const loaded = new Set((graph === undefined ? [] : loadedPaths(graph)).map(realPath));
-  return ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`].flatMap((name) => {
-    const file = path.resolve(root, envDir ?? '', name);
-    if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
-      return [];
-    }
-    const keys = new Set(Object.keys(parseEnv(fs.readFileSync(file, 'utf8'))));
-    return { name: displayRelative(file, root), keys, isLoaded: loaded.has(realPath(file)) };
-  });
+  return readEnvFiles(path.resolve(root, envDir ?? ''), mode).map(({ file, variables }) => ({
+    name: displayRelative(file, root),
+    keys: new Set(Object.keys(variables)),
+    isLoaded: loaded.has(realPath(file)),
+  }));
 }
 
 /**

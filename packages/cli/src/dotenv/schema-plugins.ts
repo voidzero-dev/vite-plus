@@ -8,6 +8,7 @@ import { mergeConfig } from 'vite';
 import { scanHooks } from './build-scan.ts';
 import type { RemovedKeys } from './client-env.ts';
 import { checkHtml, filterClientEnv, warnAboutRemovedKeys } from './client-env.ts';
+import { removeCopiedVariables } from './copied-env.ts';
 import {
   CLIENT_INIT_TAG,
   explainLeakErrors,
@@ -63,6 +64,8 @@ export async function applySchema(
   env: ConfigEnv,
 ): Promise<UserConfig> {
   const root = configRoot(context, config, env);
+  // Before the modules of varlock copy `process.env`.
+  removeCopiedVariables(directory, env.mode);
   const varlock = await importVarlock(root, directory);
   const { integration } = varlock;
   const isVitest = isVitestConfig(config);

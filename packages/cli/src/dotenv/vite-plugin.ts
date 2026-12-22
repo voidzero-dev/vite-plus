@@ -22,10 +22,14 @@ import {
   ownSchemaRoot,
   recordRootConfig,
   rootConfig,
+  startEnvironment,
 } from './process-schema.ts';
 import type { DotenvPlugins } from './schema-plugins.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath, schemaEntryFiles } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
+
+// The import of this module runs before the code of vite.config.ts.
+startEnvironment();
 
 export interface DotenvOptions {
   /**

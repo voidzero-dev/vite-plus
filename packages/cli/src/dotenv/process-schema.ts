@@ -41,6 +41,8 @@ interface RootConfig {
 }
 
 interface ProcessState {
+  /** The environment before vite.config.ts changed it. */
+  startEnvironment: Readonly<NodeJS.ProcessEnv>;
   schema?: ProcessSchema;
   rootConfig?: RootConfig;
   /** The config resolutions that have their dotenv plugins. */
@@ -52,7 +54,18 @@ const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');
 /** Kept on `globalThis`, so every vite-plus copy in the process sees the same state. */
 function processState(): ProcessState {
   const holder: typeof globalThis & { [PROCESS_STATE]?: ProcessState } = globalThis;
-  return (holder[PROCESS_STATE] ??= { resolutions: new WeakSet() });
+  return (holder[PROCESS_STATE] ??= {
+    startEnvironment: { ...process.env },
+    resolutions: new WeakSet(),
+  });
+}
+
+/**
+ * The environment of this process before vite.config.ts changed it. The first
+ * call records it, so `vite-plugin.ts` makes one when the config imports it.
+ */
+export function startEnvironment(): Readonly<NodeJS.ProcessEnv> {
+  return processState().startEnvironment;
 }
 
 /**
@@ -118,6 +131,13 @@ function includedPaths(root: string): ReadonlySet<string> {
     include(entry);
   }
   return included;
+}
+
+/** The directories whose env files the schema of `root` loads, without those of a partial import. */
+export function envFileDirectories(root: string): Array<string> {
+  return [...includedPaths(root)].filter(
+    (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true,
+  );
 }
 
 /**
