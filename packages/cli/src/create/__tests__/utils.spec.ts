@@ -268,7 +268,8 @@ describe('ensureDefaultGitignoreEntries', () => {
     '.env*\n!.env.*\n.env.local\n.env.*.local\n',
     '.env\n!.env.*\n*.local\n',
     '.env*\n!.env.*\n!.env.local\n.env.local\n/.env.production.local\n',
-  ])('keeps the local env files out of Git with the rules %j', (rules) => {
+    '!.env.example\n.env*\n',
+  ])('keeps only the local env files out of Git with the rules %j', (rules) => {
     execFileSync('git', ['init', '-q'], { cwd: projectDir });
     const names = ['.env.example', '.env.local', '.env.production.local', '.env.schema'];
     for (const name of names) {
