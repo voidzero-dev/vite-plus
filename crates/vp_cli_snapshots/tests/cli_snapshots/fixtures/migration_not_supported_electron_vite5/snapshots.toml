@@ -1,0 +1,9 @@
+[[case]]
+name = "migration_not_supported_electron_vite5"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/vite/package.json", "{\"name\":\"vite\",\"version\":\"7.3.7\"}"], comment = "stub the installed vite so migrate reads a supported version offline", snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/electron-vite/package.json", "{\"name\":\"electron-vite\",\"version\":\"5.0.0\"}"], comment = "stub the installed electron-vite so migrate reads the unsupported version offline", snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration should fail because electron-vite version is not supported", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "check package.json is not updated", continue-on-failure = true },
+]
