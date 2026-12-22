@@ -26,7 +26,7 @@ import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
-import { setUserAgent } from './utils/user-agent.ts';
+import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
 
@@ -148,6 +148,16 @@ if (args[0]?.startsWith('-C')) {
 if (path.basename(process.argv[1] ?? '') === 'vpr') {
   args = ['run', ...args];
   process.argv = process.argv.slice(0, 2).concat(args);
+}
+
+// Strip the private marker before dlx parses its arguments.
+const isCreateDlx = args[0] === CREATE_DLX && args[1] === 'dlx';
+if (isCreateDlx) {
+  process.argv.splice(2, 1);
+  args = process.argv.slice(2);
+}
+if (args[0] === 'create' || isCreateDlx) {
+  setUserAgent('create');
 }
 
 // The list the Rust CLI parses: after the -C and vpr rewrites above (both
