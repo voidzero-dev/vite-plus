@@ -47,6 +47,7 @@ interface ProcessState {
   rootConfig?: RootConfig;
   /** The config resolutions that have their dotenv plugins. */
   resolutions: WeakSet<ConfigEnv>;
+  isAutoLoaded?: boolean;
 }
 
 const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');
@@ -106,6 +107,16 @@ export function allowOtherSchema(): void {
   }
 }
 
+/** Record that vite.config.ts loaded the env itself, with `varlock/auto-load`. */
+export function recordAutoLoad(): void {
+  processState().isAutoLoaded = true;
+}
+
+/** Whether vite.config.ts loaded the env itself, so that its code reads the resolved values. */
+export function isAutoLoaded(): boolean {
+  return processState().isAutoLoaded === true;
+}
+
 /** Record that this process has no schema any more. */
 export function forgetSchema(): void {
   processState().schema = undefined;
@@ -131,6 +142,13 @@ function includedPaths(root: string): ReadonlySet<string> {
     include(entry);
   }
   return included;
+}
+
+/** The schema files of `root`, without those of a partial import. */
+export function schemaFiles(root: string): Array<string> {
+  return [...includedPaths(root)].filter(
+    (target) => fs.statSync(target, { throwIfNoEntry: false })?.isFile() === true,
+  );
 }
 
 /** The directories whose env files the schema of `root` loads, without those of a partial import. */
@@ -272,10 +290,11 @@ export function ownSchemaRoot(
 /** The projects of a test run. */
 export type TestProjects = ReadonlyArray<TestProject>;
 
-/** The schemas that test projects use, and the modes of those projects. */
+/** The schemas that test projects use, those projects, and their modes. */
 interface UsedSchemas {
   roots: ReadonlyArray<string>;
   modes: ReadonlyArray<string>;
+  users: TestProjects;
 }
 
 /** The hook of each project asks for all of them. */
@@ -289,17 +308,19 @@ export function usedSchemas(projects: TestProjects): UsedSchemas {
   }
   const roots = new Set<string>();
   const modes = new Set<string>();
-  for (const { vite } of projects) {
-    const { config } = vite;
+  const users: Array<TestProject> = [];
+  for (const project of projects) {
+    const { config } = project.vite;
     const root = isSchemaOff(config)
       ? undefined
       : (ownSchemaRoot(config, config.root) ?? rootConfig()?.schemaRoot);
     if (root !== undefined) {
       roots.add(root);
       modes.add(config.mode);
+      users.push(project);
     }
   }
-  const used = { roots: [...roots], modes: [...modes] };
+  const used = { roots: [...roots], modes: [...modes], users };
   usedByProjects.set(projects, used);
   return used;
 }

@@ -25,6 +25,11 @@ export interface LoadRequest {
    */
   variables: Readonly<Record<string, string>>;
   /**
+   * The variables of `test.env`, for a load that the tests of a run use. They
+   * win over all others there, as Vitest does it.
+   */
+  testEnv?: Readonly<NodeJS.ProcessEnv>;
+  /**
    * The graph of an earlier load, for a config that needs its env again. The
    * next load then takes it, without a run of varlock.
    */

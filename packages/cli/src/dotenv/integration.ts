@@ -5,6 +5,16 @@ import type { PluginOption } from 'vite';
 
 import type { JsonValue } from '../utils/json-value.ts';
 
+/** The variables in which varlock keeps the whole resolved graph and its settings. */
+export const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
+
+/**
+ * The variable that the integration sets for a build, and that stays after it.
+ * With it, `ENV` refuses a public item with `@dynamic`, whose value only a
+ * server has.
+ */
+export const BUILD_PHASE = '__VARLOCK_EXECUTION_PHASE';
+
 /** An item of the env graph that the integration loaded: the fields that Vite+ reads. */
 export interface LoadedEnvItem {
   value?: JsonValue;

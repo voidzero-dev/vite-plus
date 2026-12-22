@@ -40,6 +40,10 @@ afterEach(() => {
   resetProcessState();
 });
 
+/** Some variables of this process. */
+const variables = () =>
+  Object.fromEntries(['TITLE', 'GONE', 'OTHER', 'ADDED'].map((name) => [name, process.env[name]]));
+
 describe('loadSchema', () => {
   it('loads again only for another mode or another schema', () => {
     load('production');
@@ -131,6 +135,25 @@ describe('loadSchema', () => {
     });
   });
 
+  it('gives varlock the variables of `test.env`, for the tests only', () => {
+    const test = { root, environment: 'test' };
+    varlock.graph = { config: { STAGE: { value: 'one' }, PORT: { value: 1 } } };
+    load('test', { testEnv: { STAGE: 'one', TZ: 'UTC' } });
+    expect(varlock.loads).toEqual([{ ...test, testEnv: { STAGE: 'one', TZ: 'UTC' } }]);
+    // A variable outside the schema has no effect on the env.
+    load('test', { testEnv: { STAGE: 'one', TZ: 'CET' } });
+    // The config of a project does not know those of the root config.
+    load('test', { isProvisional: true });
+    load('test', { testEnv: { STAGE: 'one' } });
+    expect(varlock.loads).toHaveLength(1);
+    load('test', { testEnv: { STAGE: 'two' } });
+    expect(varlock.loads.at(-1)).toEqual({ ...test, testEnv: { STAGE: 'two' } });
+    // A build in a global setup, or a restart without `test.env`.
+    load('test');
+    expect(varlock.loads.at(-1)).toEqual(test);
+    expect(varlock.loads).toHaveLength(3);
+  });
+
   it('takes no value of an earlier load for one that vite.config.ts set', () => {
     varlock.graph = { config: { API_URL: { value: 'http://a.test' } } };
     vi.stubEnv('API_URL', 'http://a.test');
@@ -147,6 +170,53 @@ describe('loadSchema', () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it.each(['3000', 'abc'])(
+    'loads the value that vite.config.ts repairs, after a start with %s',
+    (first) => {
+      userEnv = { PORT: first };
+      const start = (port: string) => {
+        const isValid = port === '3000';
+        varlock.error = isValid ? undefined : 'PORT is no number';
+        varlock.graph = { config: { PORT: { value: isValid ? 3000 : port } } };
+        vi.stubEnv('PORT', port);
+        load('development');
+        return varlock.loads.at(-1)?.variables;
+      };
+      start(first);
+      // The config sets the variable again before each restart.
+      expect(start('def')).toEqual({ PORT: 'def' });
+      expect(start('3000')).toEqual({ PORT: '3000' });
+      expect(varlock.integration.varlockLastError).toBeUndefined();
+      const { length } = varlock.loads;
+      start('3000');
+      expect(varlock.loads).toHaveLength(length);
+    },
+  );
+
+  it('keeps the variables outside the schema, which varlock sets back', () => {
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      development: { config: { TITLE: { value: 'dev' }, GONE: { value: 'dev' } } },
+      production: { config: { TITLE: { value: 'prod' } } },
+    };
+    vi.stubEnv('OTHER', 'first');
+    for (const name of ['ADDED', 'TITLE', 'GONE']) {
+      vi.stubEnv(name, undefined);
+    }
+    load('development', { isBuild: true });
+    const ensureOwnEnv = keepEnv();
+    expect(variables()).toEqual({ TITLE: 'dev', GONE: 'dev', OTHER: 'first' });
+    vi.stubEnv('OTHER', 'second');
+    vi.stubEnv('ADDED', 'added');
+    load('production', { isBuild: true });
+    expect(variables()).toEqual({ TITLE: 'prod', OTHER: 'second', ADDED: 'added' });
+    ensureOwnEnv();
+    expect(variables()).toEqual({ TITLE: 'dev', GONE: 'dev', OTHER: 'second', ADDED: 'added' });
+    vi.stubEnv('OTHER', undefined);
+    load('production', { isBuild: true });
+    expect(variables()).toEqual({ TITLE: 'prod', ADDED: 'added' });
   });
 
   it('refuses a mode that the command line of varlock would split', () => {
@@ -182,6 +252,13 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     expect(warnings).toEqual([
       expect.stringContaining('so the config did not see the values of .env.production.'),
     ]);
+  });
+
+  it('gives `loadEnv` the resolved values', async () => {
+    const { isAutoLoaded } = await import('../process-schema.ts');
+    expect(isAutoLoaded()).toBe(false);
+    load('production', { root: directory });
+    expect(isAutoLoaded()).toBe(true);
   });
 
   it('gets the variables that the config set after it', () => {

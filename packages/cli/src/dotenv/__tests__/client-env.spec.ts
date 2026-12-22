@@ -6,7 +6,12 @@ import type { InlineConfig, ResolvedConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { ClientEnvOptions, RemovedKeys } from '../client-env.ts';
-import { checkHtml, filterClientEnv, warnAboutRemovedKeys } from '../client-env.ts';
+import {
+  checkHtml,
+  filterClientEnv,
+  replaceHtmlKeys,
+  warnAboutRemovedKeys,
+} from '../client-env.ts';
 import type { LoadedEnvItem, VarlockLoadState } from '../integration.ts';
 import { resolveTestConfig } from './test-config.ts';
 
@@ -221,5 +226,18 @@ describe('checkHtml', () => {
     expect(() => checkHtml('<p>%VITE_PAGE_SECRET%</p>', '/index.html', removed)).toThrow(
       '/index.html has %VITE_PAGE_SECRET%, but varlock treats VITE_PAGE_SECRET as sensitive.',
     );
+  });
+});
+
+describe('replaceHtmlKeys', () => {
+  it('writes the values of the client env into a page', () => {
+    const env = { MODE: 'staging', PROD: true, VITE_TITLE: 'a $& b', VITE_EMPTY: '' };
+    const define = { 'import.meta.env.MODE': '"defined"' };
+    const page = '<p>%VITE_TITLE%|%VITE_EMPTY%|%PROD%|%MODE%|%VITE_OTHER%|%ENV.KEY%|100%</p>';
+    expect(replaceHtmlKeys(page, { env, define })).toBe(
+      // Vite replaces the rest, and warns about a key that it does not know.
+      '<p>a $& b||true|%MODE%|%VITE_OTHER%|%ENV.KEY%|100%</p>',
+    );
+    expect(replaceHtmlKeys('%MODE%', { env })).toBe('staging');
   });
 });

@@ -3,17 +3,21 @@
 import path from 'node:path';
 
 import type { Plugin, ResolvedConfig } from 'vite';
+import { normalizePath } from 'vite';
 import type { TestProject } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
-import { displayRelative } from '../utils/path.ts';
+import { displayRelative, pkgRoot } from '../utils/path.ts';
+import { withoutCopies } from './copied-env.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
-import { isInlined } from './integration.ts';
-import { loadSchema } from './load-schema.ts';
+import { BUILD_PHASE, isInlined } from './integration.ts';
+import { keepLoadedEnv, loadSchema } from './load-schema.ts';
 import type { TestProjects } from './process-schema.ts';
 import { includesSchema, loadedSchemaRoot, rootConfig, usedSchemas } from './process-schema.ts';
+import ensureTestEnv, { recordTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { warnOnce } from './warn-once.ts';
 
 /**
  * The schema to load for a test project that has the one of `root`. Vitest
@@ -54,6 +58,44 @@ function schemaConflict(roots: ReadonlyArray<string>): Error {
   );
 }
 
+/** The names of the items that not all of `environments` set to the same value. */
+function differentItems(
+  { integration, userEnv }: VarlockModules,
+  environments: ReadonlyArray<NodeJS.ProcessEnv>,
+): Array<string> {
+  const shell = userEnv();
+  return Object.keys(integration.varlockLoadedEnv?.config ?? {}).filter(
+    (name) => new Set(environments.map((testEnv) => testEnv[name] ?? shell[name])).size > 1,
+  );
+}
+
+/**
+ * Load the schema of `projects` for their tests, with the variables that they
+ * set in `test.env`. Vitest gives those of the root config to all projects.
+ */
+function loadForTests(
+  varlock: VarlockModules,
+  schemaRoot: string,
+  mode: string,
+  projects: TestProjects,
+): void {
+  const environments = projects.map(({ config, vitest }) =>
+    withoutCopies({ ...vitest.config.env, ...config.env }, schemaRoot, mode),
+  );
+  const testEnv: NodeJS.ProcessEnv = {};
+  for (const environment of environments.toReversed()) {
+    Object.assign(testEnv, environment);
+  }
+  loadSchema(varlock, schemaRoot, { mode, testEnv });
+  const names = differentItems(varlock, environments);
+  if (names.length > 0) {
+    warnOnce(
+      projects[0].vite.config,
+      `Not all test projects have the same ${names.join(', ')} in \`test.env\`. A test run has one env, so each test gets the value of the first project that sets it. To test a project with its own values, run it alone: \`vp test --project <name>\`.`,
+    );
+  }
+}
+
 /** The projects whose schema is loaded. A restart of `vp test --watch` makes a new list. */
 const checkedProjects = new WeakSet<TestProjects>();
 
@@ -69,7 +111,7 @@ function loadForProjects(projects: TestProjects, varlock: VarlockModules): void 
   if (checkedProjects.has(projects)) {
     return;
   }
-  const { roots, modes } = usedSchemas(projects);
+  const { roots, modes, users } = usedSchemas(projects);
   if (roots.length > 0) {
     const schemaRoot = commonSchema(roots);
     if (schemaRoot === undefined) {
@@ -77,9 +119,35 @@ function loadForProjects(projects: TestProjects, varlock: VarlockModules): void 
     }
     const rootMode = rootConfig()?.mode;
     const mode = rootMode !== undefined && modes.includes(rootMode) ? rootMode : modes[0];
-    loadSchema(varlock, schemaRoot, { mode });
+    loadForTests(varlock, schemaRoot, mode, users);
   }
   checkedProjects.add(projects);
+}
+
+/** The last global setup of a run (test-env-setup.ts). */
+const TEST_ENV_SETUP = normalizePath(path.join(pkgRoot, 'dist/dotenv/test-env-setup.js'));
+
+/**
+ * Give the tests the env of this run also after a global setup that calls
+ * `build()`, `preview()`, or `createServer()`. Each of them loads the env of
+ * its own mode into this process, which gives its env to the test workers.
+ */
+function keepTestEnv(
+  varlock: VarlockModules,
+  schemaRoot: string,
+  projects: ReadonlyArray<TestProject>,
+): void {
+  const ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
+  recordTestEnv(() => {
+    ensureLoaded();
+    delete process.env[BUILD_PHASE];
+  });
+  for (const { config } of projects) {
+    const files = config.globalSetup;
+    if (Array.isArray(files) && files.length > 0 && !files.includes(TEST_ENV_SETUP)) {
+      files.push(TEST_ENV_SETUP);
+    }
+  }
 }
 
 const inlinedValues = new WeakMap<LoadedEnvGraph, string>();
@@ -137,6 +205,10 @@ export function testHooks(
     configureVitest({ project, vitest, defineCacheKeyGenerator }) {
       loadForProjects(vitest.projects, varlock);
       options.rootDir = loadedSchemaRoot();
+      if (options.rootDir !== undefined) {
+        // Vitest runs the setup of the root config last, and calls no hook for it.
+        keepTestEnv(varlock, options.rootDir, [project, vitest.getRootProject()]);
+      }
       applyEnv(project.vite.config);
       projects.add(project);
       defineCacheKeyGenerator(({ sourceCode }) => {
@@ -164,6 +236,8 @@ export function testHooks(
       return (
         transform &&
         function (code, id, context) {
+          // A server that a global setup started can load its env again.
+          ensureTestEnv();
           const isServerCode = context?.ssr === true || entries.get(id) === true;
           return transform.call(this, code, id, context && { ...context, ssr: isServerCode });
         }

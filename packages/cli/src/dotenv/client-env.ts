@@ -7,7 +7,13 @@ import type { ResolvedConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
 import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
-import { loadedEnvironment, loadedPaths, loadedText, loadFailed } from './integration.ts';
+import {
+  loadedEnvironment,
+  loadedPaths,
+  loadedText,
+  loadFailed,
+  VARLOCK_VARIABLE,
+} from './integration.ts';
 import { isVitestConfig } from './process-schema.ts';
 import { itemNames } from './schema-items.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
@@ -32,9 +38,6 @@ export interface ClientEnvOptions {
    */
   keepsUndeclared: boolean;
 }
-
-// varlock keeps the whole resolved graph and its settings in these variables.
-const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
 
 /** The texts of the schema and of the files that it imports: all but the files with values. */
 function schemaTexts(graph: LoadedEnvGraph): Array<string> {
@@ -207,4 +210,20 @@ export function checkHtml(html: string, page: string, removed: ReadonlyArray<Rem
       throw hookError(`${page} has ${reads}, but ${reason(used.join(', '))}. ${fix}`);
     }
   }
+}
+
+/**
+ * Replace `%KEY%` in the page of a build with the value of the client env.
+ * Vite would use the copy that `checkHtml` describes. Its values come from
+ * `process.env`, where another build can have its own ones at that time.
+ */
+export function replaceHtmlKeys(
+  html: string,
+  { define = {}, env }: Pick<ResolvedConfig, 'define' | 'env'>,
+): string {
+  return html.replaceAll(/%(\S+?)%/g, (text, key: string) =>
+    Object.hasOwn(env, key) && !Object.hasOwn(define, `import.meta.env.${key}`)
+      ? String(env[key])
+      : text,
+  );
 }

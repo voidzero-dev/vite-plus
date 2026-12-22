@@ -1285,6 +1285,7 @@ export function defineProject(config: UserProjectConfigExport): UserProjectConfi
 }
 
 export { withConfigMetadataResolution };
+export { loadEnv } from './dotenv/own-env.ts';
 
 // The bundled core's internal parameters are not part of its public type
 // contract. Keep this bridge private to the helper.

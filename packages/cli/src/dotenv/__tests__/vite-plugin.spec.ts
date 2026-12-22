@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
 import { build, createServer, loadEnv, mergeConfig } from 'vite';
@@ -105,6 +106,11 @@ const IDLE_PROJECT = {
   ...IDLE,
   'vite-plus:dotenv': ['config', 'configResolved', 'configureVitest'],
 };
+/** A build without a schema, in a process that has the values of another config. */
+const IDLE_BUILD = {
+  ...IDLE,
+  'vite-plus:dotenv': ['config', 'configResolved', 'transformIndexHtml'],
+};
 const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
 const INTEGRATION_HOOKS = [
   'configureServer',
@@ -115,7 +121,13 @@ const INTEGRATION_HOOKS = [
   'transformIndexHtml',
 ];
 const LOADED = {
-  'vite-plus:dotenv': ['config', 'configResolved', 'buildStart', 'transformIndexHtml'],
+  'vite-plus:dotenv': [
+    'config',
+    'configResolved',
+    'configEnvironment',
+    'buildStart',
+    'transformIndexHtml',
+  ],
   'vite-plus:dotenv-integration': INTEGRATION_HOOKS,
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild', 'writeBundle', 'closeBundle'],
 };
@@ -479,6 +491,111 @@ describe('a build that resolves another config', () => {
   });
 });
 
+/** Build the page of `directory` with `config`. Returns the page and the code of its script. */
+async function buildOutput(directory: string, config: InlineConfig): Promise<string> {
+  const outDir = path.join(directory, 'dist', config.mode ?? '');
+  const inline = { configFile: false, logLevel: 'silent', ...config } as const;
+  await build({ ...inline, build: { outDir, modulePreload: { polyfill: false } } });
+  const files = fs.readdirSync(outDir, { recursive: true, encoding: 'utf8' });
+  return files
+    .filter((file) => /\.(?:html|js)$/.test(file))
+    .toSorted((a, b) => b.localeCompare(a))
+    .map((file) => fs.readFileSync(path.join(outDir, file), 'utf8'))
+    .join('');
+}
+
+describe('several builds in one process', () => {
+  const PAGE =
+    '<title>%VITE_STAGE%|%VITE_ONLY%</title><script type="module" src="/main.js"></script>';
+  const SCRIPT = 'console.log(import.meta.env.VITE_STAGE, import.meta.env.VITE_ONLY);';
+
+  beforeEach(() => {
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      staging: { config: { VITE_STAGE: { value: 'staging' }, VITE_ONLY: { value: '' } } },
+      production: { config: { VITE_STAGE: { value: 'production' }, VITE_ONLY: { value: 'live' } } },
+    };
+    vi.stubEnv('VITE_STAGE', undefined);
+    vi.stubEnv('VITE_ONLY', undefined);
+  });
+
+  it.each(['no other plugin', 'a plugin with an async `config` hook'])(
+    'have the values of their own modes when they run in parallel, with %s',
+    async (name) => {
+      write('.env.schema');
+      write('index.html', PAGE);
+      write('main.js', SCRIPT);
+      const slow: Plugin = {
+        name: 'slow',
+        async config() {
+          await setImmediate();
+        },
+      };
+      const plugins = name.startsWith('no') ? [] : [slow];
+      const modes = ['staging', 'production', 'staging', 'production'];
+      const outputs = await Promise.all(
+        modes.map((mode, index) => {
+          const config = defineConfig({ root, mode, plugins });
+          return buildOutput(path.join(root, `out-${index}`), config);
+        }),
+      );
+      for (const [index, mode] of modes.entries()) {
+        const only = mode === 'staging' ? '' : 'live';
+        expect(outputs[index]).toContain(`<title>${mode}|${only}</title>`);
+        expect(outputs[index]).toContain(`console.log(\`${mode}\`,\`${only}\`)`);
+      }
+    },
+  );
+
+  it('load their schemas one after the other', async () => {
+    write('.env.schema');
+    const modes = ['staging', 'production'];
+    await Promise.all(
+      modes.map((mode) => resolveTestConfig(defineConfig({ root }), { command: 'build', mode })),
+    );
+    // The integration ends the process when it finds an invalid env in its
+    // `config` hook, also the env of another build.
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual(modes);
+    expect(varlock.configured).toEqual([1, 2]);
+  });
+
+  it('keep their own page without a schema', async () => {
+    write('web/.env.schema');
+    for (const app of ['web', 'docs']) {
+      write(`${app}/index.html`, PAGE);
+      write(`${app}/main.js`, SCRIPT);
+    }
+    const docs = write('docs/.env', 'VITE_STAGE=docs\n');
+    const web = path.join(root, 'web');
+    const mode = 'production';
+    expect(await buildOutput(web, defineConfig({ root: web, mode }))).toContain(
+      '<title>production|live</title>',
+    );
+    const define = { 'import.meta.env.VITE_ONLY': '"defined"' };
+    const output = await buildOutput(docs, defineConfig({ root: docs, mode, define }));
+    expect(output).toContain('<title>docs|defined</title>');
+    expect(output).toContain('console.log(`docs`,`defined`)');
+  });
+});
+
+describe('a copy of an env file in vite.config.ts', () => {
+  it('gets a warning when another file overrides it', async () => {
+    write('.env.schema');
+    write('.env', 'VITE_API=https://staging.test\nVITE_FLAG=false\n');
+    write('.env.production', 'VITE_API=https://live.test\nVITE_FLAG=true\n');
+    varlock.graph = {
+      config: { VITE_API: { value: 'https://live.test' }, VITE_FLAG: { value: true } },
+    };
+    const config = defineConfig({ root });
+    vi.stubEnv('VITE_API', 'https://staging.test');
+    vi.stubEnv('VITE_FLAG', 'false');
+    const { warnings } = await resolve(config);
+    expect(warnings).toEqual([
+      'vite.config.ts sets VITE_API, VITE_FLAG to the text of .env. That counts as a copy of the file, so .env.production decides. Remove the copy, or set the variable in the shell to override the env files.',
+    ]);
+  });
+});
+
 describe('several configs in one process', () => {
   it('fails for a second schema', async () => {
     write('.env.schema');
@@ -534,6 +651,15 @@ describe('the configs of a test run', () => {
     expect(varlock.options).toMatchObject([{ ssrInjectMode: 'init-only' }]);
   });
 
+  it('give varlock the variables of `test.env`, which `vp build` does not use', async () => {
+    write('.env.schema');
+    const testEnv = { STAGE: 'test' };
+    const config = { root, test: { env: testEnv } };
+    await resolve(defineConfig({ ...config, plugins: testRun }), 'serve');
+    await resolve(defineConfig(config));
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([testEnv, undefined]);
+  });
+
   it('share the schema of the root config', async () => {
     write('.env.schema');
     const app = path.join(root, 'packages/app');
@@ -543,7 +669,7 @@ describe('the configs of a test run', () => {
     expect(hooks['vite-plus:dotenv']).toEqual(TEST_HOOKS);
     expect(varlock.loads).toMatchObject([{ root }]);
     // Another config of the process has no schema.
-    expect((await resolve(defineConfig({ root: app }))).hooks).toEqual(IDLE);
+    expect((await resolve(defineConfig({ root: app }))).hooks).toEqual(IDLE_BUILD);
   });
 
   it('follow `dotenv.schema: false` of the root config, unless a project sets `true`', async () => {

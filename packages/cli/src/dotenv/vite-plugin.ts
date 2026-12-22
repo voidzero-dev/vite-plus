@@ -19,6 +19,7 @@ import {
   isSchemaOff,
   isTestProject,
   isVitestConfig,
+  loadedSchema,
   ownSchemaRoot,
   recordRootConfig,
   rootConfig,
@@ -142,10 +143,12 @@ function createDotenvPlugins(): Array<Plugin> {
         const schemaRoot = findSchema(this, config, env);
         if (schemaRoot === undefined) {
           const isOff = isSchemaOff(config);
+          let ownConfig: ResolvedConfig | undefined;
           main.configResolved = {
             // Before a plugin that copies `config.env`.
             order: 'pre',
             handler(resolved) {
+              ownConfig = resolved;
               restoreClientEnv(resolved);
               if (!isOff) {
                 checkWithoutSchema(resolved, env);
@@ -154,6 +157,13 @@ function createDotenvPlugins(): Array<Plugin> {
           };
           if (isTestProject(config)) {
             main.configureVitest = ({ vitest }) => unloadUnusedSchema(vitest.projects);
+          }
+          if (env.command === 'build' && loadedSchema() !== undefined) {
+            const { replaceHtmlKeys } = await import('./client-env.ts');
+            main.transformIndexHtml = {
+              order: 'pre',
+              handler: (html) => ownConfig && replaceHtmlKeys(html, ownConfig),
+            };
           }
           return undefined;
         }

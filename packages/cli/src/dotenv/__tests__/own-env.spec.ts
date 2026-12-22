@@ -5,8 +5,9 @@ import path from 'node:path';
 import type { InlineConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
-import { loadedSchemaRoot, recordLoadedSchema } from '../process-schema.ts';
+import { requestLoad } from '../load-request.ts';
+import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
+import { loadedSchemaRoot, recordAutoLoad, recordLoadedSchema } from '../process-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
@@ -95,5 +96,53 @@ describe('unloadUnusedSchema', () => {
     vi.stubEnv('SHELL_VALUE', 'new');
     unloadUnusedSchema([]);
     expect(process.env.SHELL_VALUE).toBe('new');
+  });
+});
+
+describe('loadEnv', () => {
+  it('has no value that varlock resolved for an earlier config', () => {
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nVITE_KEY=own\n');
+    fs.writeFileSync(path.join(root, '.env.staging'), 'VITE_RATE=1.20\n');
+    vi.stubEnv('VITE_SHELL', 'shell');
+    const own = { VITE_API: 'own', VITE_KEY: 'shell', VITE_RATE: '1.20', VITE_SHELL: 'shell' };
+    vi.stubEnv('VITE_KEY', 'shell');
+    expect(loadEnv('staging', root)).toEqual(own);
+    const values = { VITE_API: 'schema', VITE_KEY: 'schema', VITE_SCHEMA: 'schema' };
+    loadSchemaWith(values, { VITE_KEY: 'shell' });
+    expect(loadEnv('staging', root)).toEqual(own);
+    expect(process.env).toMatchObject(values);
+  });
+
+  it('has the variables that the earlier config set', () => {
+    loadSchemaWith({ VITE_VERSION: '1.2.3', VITE_API: 'schema' });
+    requestLoad({
+      environment: 'production',
+      varlockDirectory: root,
+      allowsMissingBootValues: false,
+      isProvisional: false,
+      variables: { VITE_VERSION: '1.2.3' },
+    });
+    expect(loadEnv('production', root)).toEqual({ VITE_VERSION: '1.2.3' });
+  });
+
+  it('sets the variables that Vite reads later', () => {
+    fs.writeFileSync(path.join(root, '.env'), 'NODE_ENV=production\nBROWSER=none\n');
+    vi.stubEnv('VITE_USER_NODE_ENV', undefined);
+    vi.stubEnv('BROWSER', undefined);
+    vi.stubEnv('BROWSER_ARGS', '--incognito');
+    loadSchemaWith({ VITE_API: 'schema' });
+    loadEnv('production', root);
+    expect(process.env).toMatchObject({
+      VITE_USER_NODE_ENV: 'production',
+      BROWSER: 'none',
+      BROWSER_ARGS: '--incognito',
+    });
+  });
+
+  it('has the resolved values in a config with `varlock/auto-load`', () => {
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\n');
+    loadSchemaWith({ VITE_API: 'schema' });
+    recordAutoLoad();
+    expect(loadEnv('production', root)).toEqual({ VITE_API: 'schema' });
   });
 });
