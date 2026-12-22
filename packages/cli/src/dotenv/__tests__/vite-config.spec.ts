@@ -129,6 +129,24 @@ describe('vitePlusIntegration', () => {
     });
   });
 
+  it.each([
+    "path.resolve(import.meta.dirname, 'web/env')",
+    "resolve(__dirname, 'web', 'env')",
+    "join(import.meta.dirname, './web', 'env')",
+    "fileURLToPath(new URL('./web/env', import.meta.url))",
+    "path.join(path.dirname(fileURLToPath(import.meta.url)), 'web/env')",
+    "resolve('web/env')",
+  ])('reads the directory %s', (directory) => {
+    const env = path.join(dir, 'web/env');
+    expect(integration(`{ envDir: ${directory} }`)).toMatchObject({ envDirectory: env });
+    expect(integration(`{ root: ${directory} }`)).toMatchObject({ root: env });
+    // `resolve()` starts in the working directory, also for a relative `envDir`.
+    expect(integration(`{ root: 'app', envDir: ${directory} }`)).toMatchObject({
+      root: path.join(dir, 'app'),
+      envDirectory: env,
+    });
+  });
+
   it('is off only when each config turns it off', () => {
     expect(integration('{ dotenv: { schema: false } }')).toEqual({ state: 'off' });
     expect(integration('{ dotenv: { schema: true } }')).toMatchObject({ state: 'no-schema' });
@@ -139,7 +157,19 @@ describe('vitePlusIntegration', () => {
   it('names the option that it cannot read', () => {
     expect(integration('{ dotenv }')).toEqual({ state: 'unknown', option: 'dotenv' });
     expect(integration('{ root: webRoot }')).toEqual({ state: 'unknown', option: 'root' });
-    expect(integration('{ envDir: `${dir}/env` }')).toEqual({ state: 'unknown', option: 'envDir' });
+    for (const envDir of [
+      '`${dir}/env`',
+      'resolve(root, "env")',
+      'resolve(...parts)',
+      'find("env")',
+      'fileURLToPath(url)',
+      'fileURLToPath(new URL("env", base))',
+    ]) {
+      expect(integration(`{ envDir: ${envDir} }`), envDir).toEqual({
+        state: 'unknown',
+        option: 'envDir',
+      });
+    }
     // A schema in the root wins over the `envDir`.
     write('.env.schema');
     expect(integration('{ envDir: `${dir}/env` }')).toMatchObject({ state: 'loads' });
