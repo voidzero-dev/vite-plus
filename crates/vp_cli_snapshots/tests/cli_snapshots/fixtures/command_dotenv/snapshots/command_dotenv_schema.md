@@ -85,7 +85,7 @@ warn: varlock has warnings for 1 item: LOG_LEVEL. Run `vp dotenv explain` to see
 a shell runs nothing of a value
 
 ```
-export API_URL=http://localhost:3000
+export API_URL='http://localhost:3000'
 export STRIPE_SECRET_KEY='sk▒▒▒▒▒'
 export LOG_LEVEL='in▒▒▒▒▒'
 export GREETING='it is $(date), `whoami`'

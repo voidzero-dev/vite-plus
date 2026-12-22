@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
+import { isatty } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 import spawn from 'cross-spawn';
@@ -19,16 +20,20 @@ export interface RunCommandOptions {
 /** Options of the runners that keep the child attached to the terminal. */
 export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
   /**
-   * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
-   * child runs, so the caller can clean up after the child exits. The terminal
-   * sends Ctrl-C to the child too; SIGTERM and SIGHUP pass on to the child.
+   * Keep this process alive when it gets a signal while the child runs, so the
+   * caller can clean up after the child exits. The signal passes on to the
+   * child, except for Ctrl-C, which a terminal sends to the child too.
    */
   outliveSignals?: boolean;
 }
 
-const FORWARDED_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
-// A SIGINT listener stops Node.js from exiting on Ctrl-C.
-function ignoreInterrupt() {}
+/** Whether this process has a terminal. `process.stdin` would change a pipe that the child gets too. */
+function hasTerminal(): boolean {
+  return [0, 1, 2].some((descriptor) => isatty(descriptor));
+}
+
+// A listener stops Node.js from exiting on the signal.
+function ignoreSignal() {}
 
 export interface ExecutionResult {
   exitCode: number;
@@ -121,18 +126,28 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
 }
 
 /** Install the `outliveSignals` handlers for `child`. Returns the function that removes them. */
-export function outliveSignalsWith(child: Pick<ChildProcess, 'kill'>): () => void {
+export function outliveSignalsWith(
+  child: Pick<ChildProcess, 'kill'>,
+  isInTerminal: boolean = hasTerminal(),
+): () => void {
   const forward = (signal: NodeJS.Signals) => {
     child.kill(signal);
   };
-  process.on('SIGINT', ignoreInterrupt);
-  for (const signal of FORWARDED_SIGNALS) {
-    process.on(signal, forward);
+  // A terminal sends SIGINT and SIGQUIT to the whole process group. Another
+  // sender, such as `docker stop`, sends a signal to this process only.
+  const fromTerminal = isInTerminal ? ignoreSignal : forward;
+  const listeners: ReadonlyArray<[NodeJS.Signals, NodeJS.SignalsListener]> = [
+    ['SIGINT', fromTerminal],
+    ['SIGQUIT', fromTerminal],
+    ['SIGTERM', forward],
+    ['SIGHUP', forward],
+  ];
+  for (const [signal, listener] of listeners) {
+    process.on(signal, listener);
   }
   return () => {
-    process.off('SIGINT', ignoreInterrupt);
-    for (const signal of FORWARDED_SIGNALS) {
-      process.off(signal, forward);
+    for (const [signal, listener] of listeners) {
+      process.off(signal, listener);
     }
   };
 }

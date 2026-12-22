@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +23,12 @@ describe('sensitiveItems', () => {
       ALLOWED: { value: 'a-value-in-the-output', isSensitive: true, preventLeaks: false },
       EMPTY: { isSensitive: true },
       REGION: { value: 'eu-1', isSensitive: true },
+      // Code has `false` and round numbers everywhere.
+      ENABLE_CACHE: { value: false, isSensitive: true },
+      TIMEOUT: { value: 30_000, isSensitive: true },
+      ACCOUNT: { value: 482_617_350_912, isSensitive: true },
     });
-    expect(items.map(({ key }) => key)).toEqual(['SECRET']);
+    expect(items.map(({ key }) => key)).toEqual(['SECRET', 'ACCOUNT']);
   });
 
   it('looks for long entries of a list or an object', () => {
@@ -49,7 +54,18 @@ describe('findLeaks', () => {
     ['a string with single quotes', singleQuoted],
     ['HTML', '<p>sk_live_&quot;51&#39;H&lt;$&amp;/x</p>'],
     ['HTML text', '<p>sk_live_"51\'H&lt;$&amp;/x</p>'],
+    ['HTML of React', '<p>sk_live_&quot;51&#x27;H&lt;$&amp;/x</p>'],
+    ['HTML of Preact', "<p>sk_live_&quot;51'H&lt;$&amp;/x</p>"],
+    [
+      'the state of a server that serialize-javascript writes',
+      String.raw`{"key":"sk_live_\"51'H\u003C$&\u002Fx"}`,
+    ],
+    [
+      'the state of a server that Next.js writes',
+      String.raw`{"key":"sk_live_\"51'H\u003c$\u0026/x"}`,
+    ],
     ['a URL', `/?key=${encodeURIComponent(SECRET)}`],
+    ['a URL of URLSearchParams', `/?${new URLSearchParams({ key: SECRET }).toString()}`],
     ['a source map', JSON.stringify({ sourcesContent: [`const key = ${singleQuoted};`] })],
     [
       'an inline source map',
@@ -64,12 +80,41 @@ describe('findLeaks', () => {
     expect(leakedKeys('`a\\`b\\${c}\\\\d-long`', template)).toEqual(['SECRET']);
   });
 
-  it('finds one line of a key in PEM format', () => {
-    const line = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
-    const value = `-----BEGIN PRIVATE KEY-----\n${line}\n-----END PRIVATE KEY-----\n`;
+  it('finds text that only Svelte leaves without an entity', () => {
+    const password = { SECRET: { value: 'a&b<c>d-long', isSensitive: true } };
+    expect(leakedKeys('<p>a&amp;b&lt;c>d-long</p>', password)).toEqual(['SECRET']);
+  });
+
+  it('finds a value without the line break at its end', () => {
+    const items = { SECRET: { value: 'a-secret-from-a-file\n', isSensitive: true } };
+    expect(leakedKeys("const a = 'a-secret-from-a-file';", items)).toEqual(['SECRET']);
+  });
+
+  const KEY_LINE = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+  const PEM = `-----BEGIN PRIVATE KEY-----\n${KEY_LINE}\n-----END PRIVATE KEY-----\n`;
+
+  it.each([
+    ['in PEM format', PEM],
+    ['with `\\n` for each line break', PEM.replaceAll('\n', String.raw`\n`)],
+    ['in the JSON of a service account', JSON.stringify({ private_key: PEM })],
+  ])('finds one line of a key %s', (_, value) => {
     const key = { KEY: { value, isSensitive: true } };
-    expect(leakedKeys(`["-----BEGIN PRIVATE KEY-----","${line}"].join("")`, key)).toEqual(['KEY']);
+    const code = `["-----BEGIN PRIVATE KEY-----","${KEY_LINE}"].join("")`;
+    expect(leakedKeys(code, key)).toEqual(['KEY']);
+    expect(leakedKeys(PEM, key)).toEqual(['KEY']);
     expect(leakedKeys('-----BEGIN PRIVATE KEY-----', key)).toEqual([]);
+  });
+
+  it('does not take another OpenSSH key for the one of the env', () => {
+    // The first line has the format and the type of the key.
+    const start = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW';
+    const keyWith = (line: string) =>
+      `-----BEGIN OPENSSH PRIVATE KEY-----\n${start}\n${line}\n-----END OPENSSH PRIVATE KEY-----\n`;
+    const line = 'QyNTUxOQAAACDPqJH4v2sHkqXgQ3bq0m9oYxTn8f1rLw5e7dZc6uVbNAAAAJjGk2WTxpNl';
+    const key = { KEY: { value: keyWith(line), isSensitive: true } };
+    expect(leakedKeys(keyWith(line).replaceAll('\n', '\r\n'), key)).toEqual(['KEY']);
+    const other = 'QyNTUxOQAAACBq8m1VZ0sYw3c5n7Kf2dXhR9uTgL4eJpAoBiCkDlEmFnGAAAAJhRt7Yc';
+    expect(leakedKeys(keyWith(other), key)).toEqual([]);
   });
 
   it('gives the first place of each item', () => {
@@ -79,10 +124,6 @@ describe('findLeaks', () => {
       { key: 'SECRET', file: 'app.js', line: 4, column: 1 },
       { key: 'OTHER', file: 'app.js', line: 2, column: 12 },
     ]);
-  });
-
-  it('skips binary content', () => {
-    expect(leakedKeys(`\0${SECRET}`, items)).toEqual([]);
   });
 });
 
@@ -105,6 +146,23 @@ describe('readText', () => {
     expect(readText(file)?.toString()).toBe('');
     fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x00, 0x01]));
     expect(readText(file)).toBeUndefined();
+    const long = 'line\n'.repeat(5000);
+    fs.writeFileSync(file, long);
+    expect(readText(file)?.toString()).toBe(long);
+  });
+
+  it('gives the text of a UTF-16 file, which `>` writes in Windows PowerShell', () => {
+    const file = path.join(directory, 'file');
+    const text = `KEY=é\n${SECRET.repeat(1000)}`;
+    fs.writeFileSync(file, Buffer.from(`\uFEFF${text}`, 'utf16le'));
+    expect(readText(file)?.toString()).toBe(text);
+  });
+
+  it.skipIf(process.platform === 'win32')('reads a pipe from its start', () => {
+    const pipe = path.join(directory, 'pipe');
+    spawnSync('mkfifo', [pipe]);
+    spawn('sh', ['-c', `printf '%s' "$TEXT" > "${pipe}"`], { env: { TEXT: SECRET } });
+    expect(readText(pipe)?.toString()).toBe(SECRET);
   });
 });
 

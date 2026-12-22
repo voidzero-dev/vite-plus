@@ -9,6 +9,7 @@ import {
   loadedFiles,
   parseEnvGraph,
   renderValues,
+  unmaskedNumbersWarning,
   unmatchedEnvWarning,
 } from '../env-graph.ts';
 import type { LoadedEnvGraph, LoadedEnvItem } from '../integration.ts';
@@ -114,6 +115,9 @@ describe('renderValues', () => {
     GREETING: { value: 'hello "world"' },
     PRICE: { value: '$5' },
     WINDOWS: { value: String.raw`C:\new` },
+    DIRECTORY: { value: 'C:\\Program Files\\' },
+    ACCOUNT: { value: '{\n  "key": "A\\nB"\n}' },
+    QUOTES: { value: `it's "fine"` },
     QUOTE: { value: `it's $5\n"fine"` },
     LIST: { value: ['a', 'b'], envStr: 'a,b' },
     EMPTY: {},
@@ -127,20 +131,48 @@ describe('renderValues', () => {
       `GREETING='hello "world"'`,
       "PRICE='$5'",
       String.raw`WINDOWS='C:\new'`,
+      // A backslash before the closing quote would escape it.
+      'DIRECTORY=C:\\Program Files\\',
+      "ACCOUNT='{",
+      String.raw`  "key": "A\nB"`,
+      "}'",
+      String.raw`QUOTES="it's \"fine\""`,
       String.raw`QUOTE="it's \$5\n\"fine\""`,
       'LIST=a,b',
       'EMPTY=',
     ]);
   });
 
+  it('names the items whose value has no notation in an env file', () => {
+    const items = {
+      OK: { value: "it's" },
+      TEXT: { value: String.raw`it's C:\new` },
+      END: { value: "it's\\" },
+    };
+    expect(() => renderValues(graph(items), 'env', false)).toThrow(
+      'An env file has no notation for the value of TEXT, END. Use `--format json`.',
+    );
+  });
+
+  it('warns about sensitive numbers, which varlock run does not mask', () => {
+    const items = {
+      PIN: { value: 987_654, isSensitive: true },
+      PORT: { value: 3000 },
+      KEY: { value: '987654', isSensitive: true },
+    };
+    expect(unmaskedNumbersWarning(graph(items))).toContain('can show PIN, because');
+    expect(unmaskedNumbersWarning(graph({ PORT: items.PORT, KEY: items.KEY }))).toBeUndefined();
+  });
+
   it('renders shell exports, without the variables that have no value', () => {
-    const items = { A: { value: "it's" }, B: { value: 'plain' }, C: {} };
-    const lines = [String.raw`export A='it'\''s'`, 'export B=plain'];
+    // zsh replaces `=ls` with the path of the command.
+    const items = { A: { value: "it's" }, B: { value: '=ls' }, C: {} };
+    const lines = [String.raw`export A='it'\''s'`, "export B='=ls'"];
     expect(renderValues(graph(items), 'shell', false).split('\n')).toEqual(lines);
     const settings = { injectUndefinedAsEmpty: true };
     expect(renderValues({ ...graph(items), settings }, 'shell', false).split('\n')).toEqual([
       ...lines,
-      'export C=',
+      "export C=''",
     ]);
   });
 

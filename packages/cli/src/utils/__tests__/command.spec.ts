@@ -142,22 +142,27 @@ describe('command runners', () => {
   });
 });
 
+const SIGNALS = ['SIGINT', 'SIGQUIT', 'SIGTERM', 'SIGHUP'] as const;
+
 function signalListenerCounts(): Array<number> {
-  return (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((signal) => process.listenerCount(signal));
+  return SIGNALS.map((signal) => process.listenerCount(signal));
 }
 
 describe('outliveSignalsWith', () => {
-  it('waits on SIGINT, forwards SIGTERM and SIGHUP, and removes its handlers', () => {
+  it.each<[string, boolean, Array<NodeJS.Signals>]>([
+    ['only the signals that the terminal does not send to the child', true, ['SIGTERM', 'SIGHUP']],
+    ['every signal without a terminal', false, [...SIGNALS]],
+  ])('passes on %s, and removes its handlers', (_, isInTerminal, forwarded) => {
     const before = signalListenerCounts();
     const child = { kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => true) };
 
-    const stop = outliveSignalsWith(child);
-    process.emit('SIGINT', 'SIGINT');
-    process.emit('SIGTERM', 'SIGTERM');
-    process.emit('SIGHUP', 'SIGHUP');
+    const stop = outliveSignalsWith(child, isInTerminal);
+    for (const signal of SIGNALS) {
+      process.emit(signal, signal);
+    }
     stop();
 
-    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGHUP']]);
+    expect(child.kill.mock.calls.flat()).toEqual(forwarded);
     expect(signalListenerCounts()).toEqual(before);
   });
 });
