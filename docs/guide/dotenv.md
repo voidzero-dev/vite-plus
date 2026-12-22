@@ -101,7 +101,7 @@ varlock reads these files from the directory of the schema. A later file overrid
 5. `.env.[env].local`: values of your machine for one environment, which Git ignores
 6. The process environment: a variable that your shell or CI sets always wins
 
-`KEY=` sets no value, so it does not override an earlier file. Write `KEY=""` for an empty value.
+`KEY=` sets no value, so it does not override an earlier file. `KEY=""` sets an empty value, which counts as missing for a required item. An item with a default in the schema is required, unless it has `@optional`.
 
 Your `.gitignore` decides which files Git ignores. A project from `vp create` ignores `.env` and each `.env.*` file, except `.env.example` and `.env.schema`. To commit a file without secrets, add an exception such as `!.env.production`. Without it, a build in CI uses the defaults of the schema.
 
@@ -172,7 +172,7 @@ An item is a secret when the schema marks it `@sensitive`, or through `@defaultS
 These are guardrails against accidents, not a sandbox: the process still has the plaintext. To log a value on purpose, use `revealSensitiveConfig()` from `varlock/env`. A response with that value still fails, and `vp dotenv exec` still masks it in output to a pipe or a file. Know these limits:
 
 - varlock masks only text. The console shows a number or a boolean that is sensitive by default, and `@sensitive` on one is an error. Give such a secret `@type=string`.
-- `process.stdout.write` and the assertion errors of `vp test` print the plaintext. To mask everything that does not go to a terminal, such as the log of a CI job, add `# @redact={stdout=true}` to the header of the schema.
+- `process.stdout.write` and the assertion errors of `vp test` print the plaintext. In a test, so do `console.dir()` and `console.log()` of a `Map`, a `Headers`, or an instance of a class. To mask everything that does not go to a terminal, such as the log of a CI job, add `# @redact={stdout=true}` to the header of the schema.
 - The checks of the console and of responses look for the exact value. They miss a value that JSON escapes, and the HTTP/2 responses of an HTTPS dev server.
 - A short secret, such as `localhost`, also occurs in other text, and then a response of `vp dev` or of your server fails. Mark the item `@public` when the value is no secret.
 - In your own server, `res.write()` or `res.end()` throws for a response with a secret. Catch the errors of your request handlers: an uncaught error ends the server process.
@@ -249,6 +249,8 @@ export default defineConfig({
 
 Without the import, the config file runs before the schema loads, so `ENV` and `process.env` do not have the values. Most plugins need no import, because their hooks run later. In `vp build`, a hook reads a public `@dynamic` item from `process.env`, because `ENV` throws an error there. A plugin needs the import when it reads `process.env` as the config calls it, such as `sentryVitePlugin()` without `authToken`, or `sveltekit()` when `svelte.config.js` reads a value.
 
+For the types of `ENV` in this file, one tsconfig must include both `vite.config.ts` and `env.d.ts`. In a project from a Vite template, add `env.d.ts` to `include` in `tsconfig.node.json`. When the template has only a `tsconfig.json`, add `vite.config.ts` to `include` there.
+
 The import has costs:
 
 - Every command that runs `vite.config.ts` loads the schema, also `vp lint`, `vp fmt`, `vp run`, and `vp staged` when they cannot read their settings from the text of the file. When the env is invalid, `varlock/auto-load` prints the errors and ends the process, so these commands fail too. `vp dev` then shows no error in the browser.
@@ -260,7 +262,7 @@ Prefer `ENV` to `loadEnv()`, which reads the env files without the schema. It do
 
 You do not need to copy the result of `loadEnv()` into `process.env`: the Vite commands put the validated values there. Such a copy counts as a part of its env file, not as a variable of your shell. A warning names each copied variable that another env file overrides.
 
-A variable that `vite.config.ts` sets in `process.env` counts as one of your shell: it overrides the env files, and varlock validates it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`. The `vp dotenv` commands do not run the config, so make the item optional when no file has a value for it. A `define` for `import.meta.env.VITE_COMMIT` does not change `ENV.VITE_COMMIT`.
+A variable that `vite.config.ts` sets in `process.env` counts as one of your shell: it overrides the env files, and varlock validates it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`. The `vp dotenv` commands do not run the config, so make the item optional when no file has a value for it. A `define` for `import.meta.env.VITE_COMMIT` does not change `ENV.VITE_COMMIT` in `vp dev` and `vp build`. It does in `vp test`, because Vitest puts the value into `process.env`.
 
 ## Add a variable
 
@@ -656,7 +658,7 @@ vp run -r test
 
 - If the tests need no env, set `dotenv: { schema: false }` in the root config.
 
-A project without a schema uses the one of the root config. If the root has none either, or the project sets `dotenv: { schema: false }`, Vite reads the env files of that project for `import.meta.env`. All projects of a run share `process.env`, so its tests can still read the values of another project there.
+A project without a schema uses the one of the root config. If the root has none either, or the project sets `dotenv: { schema: false }`, Vite reads the env files of that project for `import.meta.env`. All projects of a run share `process.env`, which is also `import.meta.env` in a test that runs in Node.js. So its tests can still read a variable that only another project sets.
 
 All projects of a run get the env files of one mode, and one value for each variable in `test.env`. When a project sets another `mode` that has env files, or another value, a warning names the files or the variables. Run that project alone with `--project`.
 
@@ -676,4 +678,6 @@ Do not keep both: a config that adds `varlockVitePlugin()` runs the integration 
 
 ## Disabling
 
-Delete `.env.schema`, and the Vite commands read `.env` files as Vite does. To keep the file and not load it, set [`dotenv.schema: false`](/config/dotenv#schema) in `vite.config.ts`.
+`ENV` has no values without a schema, so first replace it in your code, for example with `import.meta.env`. Then delete `.env.schema`, and the Vite commands read `.env` files as Vite does. To keep the file and not load it, set [`dotenv.schema: false`](/config/dotenv#schema) in `vite.config.ts`.
+
+`vp dev` and `vp build` print a warning while client code imports `varlock/env`, because each value is `undefined` there. In a test, and in a server that starts without `varlock run`, `ENV` throws an error.
