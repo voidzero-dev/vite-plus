@@ -4,7 +4,7 @@ const { lstatSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const [version, pin] = require('./package.json').packageManager.slice('yarn@'.length).split('+');
-const registry = process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || 'https://registry.npmjs.org';
+const registry = process.env.VP_PM_REGISTRY || 'https://registry.npmjs.org';
 
 // The verified cache key includes the byte length of each UTF-8 field.
 const hash = createHash('sha256');
