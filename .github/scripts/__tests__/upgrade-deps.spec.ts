@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -19,13 +20,6 @@ import { readJsonObject as readJson, requireJsonObject } from '../../../scripts/
 
 vi.mock('node:child_process', { spy: true });
 
-/** The snapshot fixtures that install the real varlock package. */
-const VARLOCK_FIXTURE_MANIFESTS = [
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/app/package.json',
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/workspace/apps/web/package.json',
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite/package.json',
-];
-
 test.each([false, true])(
   'runs the upgrade pipeline and retains metadata (install fails: %s)',
   async (failInstall) => {
@@ -39,6 +33,11 @@ test.each([false, true])(
       vi.resetModules();
     });
 
+    // The snapshot fixtures that install the real varlock package.
+    const varlockManifests = globSync(
+      'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_*/**/package.json',
+      { cwd: root },
+    ).filter((file) => readFileSync(join(root, file), 'utf8').includes('"varlock"'));
     for (const file of [
       'pnpm-workspace.yaml',
       'packages/tools/.upstream-versions.json',
@@ -50,7 +49,7 @@ test.each([false, true])(
       'packages/cli/install-legacy.ps1',
       'packages/cli/package.json',
       'docs/guide/dotenv.md',
-      ...VARLOCK_FIXTURE_MANIFESTS,
+      ...varlockManifests,
     ]) {
       mkdirSync(dirname(join(tempDir, file)), { recursive: true });
       copyFileSync(join(root, file), join(tempDir, file));
@@ -239,7 +238,8 @@ test.each([false, true])(
     expect(readFileSync(join(tempDir, 'docs/guide/dotenv.md'), 'utf8')).toContain(
       '`vp add varlock@^1.27.0`',
     );
-    for (const file of VARLOCK_FIXTURE_MANIFESTS) {
+    expect(varlockManifests).toHaveLength(6);
+    for (const file of varlockManifests) {
       expect(readJson(join(tempDir, file))).toHaveProperty(['dependencies', 'varlock'], '1.27.4');
     }
     expect(readFileSync(nodeVersionPath, 'utf8')).toBe('24.10.2\n');

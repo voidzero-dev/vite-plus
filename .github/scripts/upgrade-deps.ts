@@ -485,14 +485,19 @@ function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
 }
 
 // ============ Update the varlock peer range ============
-// Files outside the catalog that pin a `varlock` version: these snapshot
-// fixtures install the real package.
-const VARLOCK_FIXTURE_MANIFESTS = [
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/app/package.json',
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_init/workspace/apps/web/package.json',
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite/package.json',
-  'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_vite_workspace/package.json',
-];
+const VARLOCK_PIN = /"varlock": "(\d+\.\d+\.\d+)"/;
+
+/** The manifests of the snapshot fixtures that install the real `varlock` package. */
+function varlockFixtureManifests(): Array<string> {
+  const pattern = 'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_*/**/package.json';
+  const manifests = fs
+    .globSync(pattern, { cwd: ROOT })
+    .filter((file) => VARLOCK_PIN.test(fs.readFileSync(path.join(ROOT, file), 'utf8')));
+  if (manifests.length === 0) {
+    throw new Error(`No package.json in ${pattern} pins a varlock version`);
+  }
+  return manifests;
+}
 
 /** Replace each match of `pattern` in `file`, and return the first captured old value. */
 function replaceInFile(file: string, pattern: RegExp, replacement: string): string {
@@ -528,8 +533,8 @@ function updateVarlockPeerRange({ range, varlock }: VarlockVersions): void {
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 
   replaceInFile('docs/guide/dotenv.md', /vp add varlock@([^\s`]+)/g, `vp add varlock@${range}`);
-  for (const file of VARLOCK_FIXTURE_MANIFESTS) {
-    replaceInFile(file, /"varlock": "(\d+\.\d+\.\d+)"/, `"varlock": "${varlock}"`);
+  for (const file of varlockFixtureManifests()) {
+    replaceInFile(file, VARLOCK_PIN, `"varlock": "${varlock}"`);
   }
   console.log('Updated the varlock peer range, the guide, and the fixtures');
 }
