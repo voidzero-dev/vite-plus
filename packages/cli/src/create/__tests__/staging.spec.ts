@@ -199,7 +199,6 @@ describe('mergeIntoTarget', () => {
     execFileSync('git', ['init', '-q'], { cwd: rootDir });
     write(scope === 'local' ? targetDir : rootDir, '.gitignore', '.env.*\n.vscode/\n');
     write(targetDir, 'api/.env.example', 'mine');
-    write(targetDir, 'api/.env.schema', 'mine');
     write(targetDir, 'api/.vscode/settings.json', 'mine');
     write(targetDir, '.vscode/settings.json', 'mine');
     write(sourceDir, '.env.example', 'template');
@@ -227,6 +226,30 @@ describe('mergeIntoTarget', () => {
     );
   });
 
+  it.each(['', '.env.local\n', '.env*\n', undefined])(
+    'lets Git track each existing schema next to the rules %j',
+    (rules) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      if (rules !== undefined) {
+        write(targetDir, '.gitignore', rules);
+      }
+      write(targetDir, '.env.local', 'mine');
+      write(targetDir, '.env.schema', 'mine');
+      write(targetDir, 'api/.env.schema', 'mine');
+      write(sourceDir, 'package.json', '{}');
+      ensureDefaultGitignoreEntries(sourceDir);
+
+      mergeIntoTarget(sourceDir, targetDir);
+
+      expect(
+        execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.env.*'], {
+          cwd: targetDir,
+          encoding: 'utf8',
+        }),
+      ).toBe('.env.schema\napi/.env.schema\n');
+    },
+  );
+
   it('keeps env files with an exception visible after adding the default exclusion', () => {
     execFileSync('git', ['init', '-q'], { cwd: rootDir });
     write(targetDir, '.gitignore', '.env*\n!/.env.example\n!/\\[a]/.env.example\n!.env.defaults\n');
@@ -243,7 +266,7 @@ describe('mergeIntoTarget', () => {
           'node_modules',
           '.env',
           '.env.*',
-          '!/.env.schema',
+          '!.env.schema',
           '!/.env.example',
           String.raw`!/\[a]/.env.example`,
           '!.env.defaults',

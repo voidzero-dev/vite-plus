@@ -263,6 +263,17 @@ describe('ensureDefaultGitignoreEntries', () => {
       }),
     ).toBe('.env.defaults\n.env.example\n.env.schema\n.envrc\n.gitignore\n');
   });
+
+  it.each(['', '.env.*\n'])(
+    'keeps the exception for `.env` of a template with the rules %j',
+    (rules) => {
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), `node_modules\n${rules}!.env\n`);
+      ensureDefaultGitignoreEntries(projectDir);
+      expect(gitignore().split('\n').lastIndexOf('!.env')).toBeGreaterThan(
+        gitignore().split('\n').lastIndexOf('.env'),
+      );
+    },
+  );
 });
 
 describe('ensureGitignoreVsCodeEditorConfigs', () => {
@@ -541,6 +552,12 @@ describe('appendMissingGitignorePatterns', () => {
     appendMissingGitignorePatterns(gitignorePath, 'dist\n');
 
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
+  });
+
+  it.each(['!.env', '!/.env', '!apps/web/.env'])('repeats %s after a new `.env`', (exception) => {
+    fs.writeFileSync(gitignorePath, `${exception}\n`);
+
+    expect(appendMissingGitignorePatterns(gitignorePath, '.env\n')).toEqual(['.env', exception]);
   });
 
   it('preserves existing coverage rules', () => {
