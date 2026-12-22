@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
-import { build, createServer, mergeConfig } from 'vite';
+import { build, createServer, loadEnv, mergeConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
@@ -16,6 +16,8 @@ let root: string;
 let varlock: FakeVarlock;
 /** The modules of varlock that Vite+ imported. */
 let imports: Array<string>;
+/** The environment that varlock takes for the one of the shell. */
+let userEnv: NodeJS.ProcessEnv;
 let defineConfig: (config: UserConfig) => InlineConfig;
 let defineProject: (config: UserConfig) => InlineConfig;
 /** The dev servers that a test started. */
@@ -32,7 +34,8 @@ beforeEach(async () => {
   imports = [];
   vi.doMock('varlock/env', () => {
     imports.push('varlock/env');
-    return { getPreInjectionProcessEnv: () => ({}) };
+    userEnv = { ...process.env };
+    return { getPreInjectionProcessEnv: () => userEnv };
   });
   vi.doMock('@varlock/vite-integration', () => {
     imports.push('@varlock/vite-integration');
@@ -198,6 +201,16 @@ describe('a config with a schema', () => {
     ]);
     await resolve(defineConfig({ root }), 'serve');
     expect(varlock.loads.at(-1)).toMatchObject({ root, environment: 'development' });
+  });
+
+  it('lets varlock read the env files that the config copies into `process.env`', async () => {
+    write('.env.schema');
+    write('.env.production', 'VITE_KEY=exec("get-key")\n');
+    vi.stubEnv('VITE_KEY', loadEnv('production', root).VITE_KEY);
+    vi.stubEnv('VITE_VERSION', '1.2.3');
+    await resolve(defineConfig({ root }));
+    expect(userEnv).toMatchObject({ VITE_VERSION: '1.2.3' });
+    expect(userEnv).not.toHaveProperty('VITE_KEY');
   });
 
   it('needs every value in a build that writes them into the server output', async () => {
