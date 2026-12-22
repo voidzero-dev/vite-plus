@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { InlineConfig, Plugin, ResolvedConfig, UserConfig } from 'vite';
-import { mergeConfig } from 'vite';
+import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
+import { build, createServer, mergeConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
@@ -18,6 +18,8 @@ let varlock: FakeVarlock;
 let imports: Array<string>;
 let defineConfig: (config: UserConfig) => InlineConfig;
 let defineProject: (config: UserConfig) => InlineConfig;
+/** The dev servers that a test started. */
+const servers: Array<ViteDevServer> = [];
 
 beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-')));
@@ -41,7 +43,8 @@ beforeEach(async () => {
   defineProject = config.defineProject;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetProcessState();
@@ -78,6 +81,17 @@ async function resolve(
   return { ...test, hooks: Object.fromEntries(hooks) };
 }
 
+async function startServer(config: InlineConfig): Promise<ViteDevServer> {
+  const server = await createServer({
+    configFile: false,
+    logLevel: 'silent',
+    server: { middlewareMode: true, ws: false },
+    ...config,
+  });
+  servers.push(server);
+  return server;
+}
+
 const IDLE = {
   'vite-plus:dotenv': ['config', 'configResolved'],
   'vite-plus:dotenv-integration': [],
@@ -97,7 +111,7 @@ const INTEGRATION_HOOKS = [
   'transformIndexHtml',
 ];
 const LOADED = {
-  'vite-plus:dotenv': ['config', 'configResolved', 'transformIndexHtml'],
+  'vite-plus:dotenv': ['config', 'configResolved', 'buildStart', 'transformIndexHtml'],
   'vite-plus:dotenv-integration': INTEGRATION_HOOKS,
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild', 'writeBundle', 'closeBundle'],
 };
@@ -148,10 +162,25 @@ describe('a config without a schema', () => {
     ]);
   });
 
+  it('names the file that `varlock.loadPath` in the working directory sets', async () => {
+    write('config/.env.schema');
+    write('package.json', JSON.stringify({ varlock: { loadPath: './config/' } }));
+    fs.mkdirSync(path.join(root, 'app'));
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    const { warnings } = await resolve(defineConfig({ root: path.join(root, 'app') }));
+    expect(warnings).toEqual([
+      expect.stringContaining(`${path.join(root, 'config', '.env.schema')} has no effect`),
+    ]);
+  });
+
   it('fails with `dotenv.schema: true`, unless a merged config changes it', async () => {
     const config = defineConfig({ root, dotenv: { schema: true } });
     await expect(resolve(config)).rejects.toThrow(
       `\`dotenv.schema\` is true, but ${root} has no .env.schema and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` there to create one.`,
+    );
+    // The env files are there, so `vp dotenv init` refuses the root.
+    await expect(resolve(mergeConfig(config, { envDir: 'env' }))).rejects.toThrow(
+      `but ${path.join(root, 'env')} has no .env.schema`,
     );
     expect((await resolve(mergeConfig(config, { dotenv: { schema: false } }))).hooks).toEqual(IDLE);
   });
@@ -333,6 +362,96 @@ describe('a config with a schema', () => {
     await expect(resolve(defineConfig({ root }))).rejects.toThrow(
       `${root} has .env.schema, but varlock is not installed.`,
     );
+  });
+});
+
+describe('`vp dev`', () => {
+  it('loads a changed env before a restart runs the config', async () => {
+    write('.env.schema');
+    const loads: Array<number> = [];
+    // Vite calls this hook after the config file and before the one of Vite+.
+    const reader: Plugin = {
+      name: 'reader',
+      enforce: 'pre',
+      config: { order: 'pre', handler: () => void loads.push(varlock.loads.length) },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [reader] }));
+    await server.restart();
+    varlock.hasChangedFile = true;
+    await server.restart();
+    expect(loads).toEqual([0, 1, 2]);
+    expect(varlock.loads).toHaveLength(2);
+  });
+
+  it('follows a schema that moved to another directory', async () => {
+    const directories = ['a', 'b'].map((name) => write(`${name}/.env.schema`));
+    let [envDir] = directories;
+    const mover: Plugin = {
+      name: 'mover',
+      enforce: 'pre',
+      config: { order: 'pre', handler: () => ({ envDir }) },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [mover] }));
+    [, envDir] = directories;
+    fs.rmSync(path.join(directories[0], '.env.schema'));
+    await server.restart();
+    expect(varlock.loads.map((load) => load.root)).toEqual(directories);
+  });
+
+  it.each(['/', '/app/'])('sets up `ENV` first in a page, with the base %s', async (base) => {
+    write('.env.schema');
+    const server = await startServer(defineConfig({ root, base }));
+    const page = '<head><script type="module">run()</script></head>';
+    const html = await server.transformIndexHtml('/about.html', page);
+    const scripts = html.matchAll(/<script type="module" src="([^"]*)"/g);
+    const sources = Array.from(scripts, ([, src]) => src);
+    expect(sources.filter((src) => !src.endsWith('/@vite/client'))).toEqual([
+      `${base}@id/__x00__virtual:varlock-client-init`,
+      // Vite serves the inline script as a module.
+      expect.stringContaining('/about.html?html-proxy'),
+    ]);
+  });
+});
+
+/** Build a page that has a secret in its script. */
+async function buildPage(plugin: Plugin): Promise<void> {
+  write('.env.schema');
+  write('index.html', '<script type="module" src="/main.js"></script>');
+  write('main.js', "console.log('a-secret-of-production');");
+  const config = defineConfig({ root, plugins: [plugin] });
+  await build({ configFile: false, logLevel: 'silent', ...config });
+}
+
+/** Resolve the config of a dev server, as a plugin can do in a build. */
+async function serve(): Promise<void> {
+  await resolve(defineConfig({ root }), 'serve');
+}
+
+describe('a build that resolves another config', () => {
+  it.each(['configResolved', 'buildStart'] as const)(
+    'in `%s` loads its env again',
+    async (hook) => {
+      await buildPage({ name: 'nested', [hook]: serve });
+      expect(varlock.loads.map(({ environment }) => environment)).toEqual([
+        'production',
+        'development',
+        'production',
+      ]);
+    },
+  );
+
+  it('looks for its own secrets in the output', async () => {
+    varlock.graph = {
+      config: { TOKEN: { value: 'a-secret-of-production', isSensitive: true } },
+    };
+    const nested: Plugin = {
+      name: 'nested',
+      async generateBundle() {
+        varlock.graph = { config: {} };
+        await serve();
+      },
+    };
+    await expect(buildPage(nested)).rejects.toThrow('TOKEN: dist/assets/index-');
   });
 });
 

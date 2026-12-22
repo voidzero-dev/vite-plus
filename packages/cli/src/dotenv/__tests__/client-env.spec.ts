@@ -126,6 +126,15 @@ describe('filterClientEnv', () => {
     ]);
   });
 
+  it('names a file in `envDir` with its path', async () => {
+    fs.mkdirSync(path.join(root, 'env'));
+    fs.writeFileSync(path.join(root, 'env', '.env'), 'VITE_SITE=x\n');
+    const { warnings } = await filter({}, {}, { config: { envDir: 'env' } });
+    expect(warnings).toEqual([
+      expect.stringContaining('because varlock does not load env/.env, which sets VITE_SITE.'),
+    ]);
+  });
+
   it('removes a value that varlock does not give, such as the one of an `@internal` item', async () => {
     fs.writeFileSync(path.join(root, '.env'), 'VITE_INTERNAL=x\n');
     const { env, warnings } = await filter({}, {}, { sources: ['.env'] });

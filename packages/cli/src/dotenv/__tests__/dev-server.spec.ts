@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createLogger, normalizePath } from 'vite';
+import type { Plugin } from 'vite';
+import { createLogger, createServer, normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { explainLeakErrors, watchEnvFiles } from '../dev-server.ts';
+import { explainLeakErrors, refreshBeforeRestart, watchEnvFiles } from '../dev-server.ts';
 import { resolveTestConfig } from './test-config.ts';
 
 describe('watchEnvFiles', () => {
@@ -58,5 +59,35 @@ describe('explainLeakErrors', () => {
       'Other',
       'No error',
     ]);
+  });
+});
+
+describe('refreshBeforeRestart', () => {
+  it('runs before the config of each restarted server', async () => {
+    const root = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-restart-')),
+    );
+    const events: Array<string> = [];
+    // Vite calls the hooks of this one plugin object for each server.
+    const plugin: Plugin = {
+      name: 'probe',
+      config: () => void events.push('config'),
+      configureServer: (server) => refreshBeforeRestart(server, () => events.push('refresh')),
+    };
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, ws: false },
+      plugins: [plugin],
+    });
+    try {
+      await server.restart();
+      await server.restart();
+      expect(events).toEqual(['config', 'refresh', 'config', 'refresh', 'config']);
+    } finally {
+      await server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -5,8 +5,10 @@ import path from 'node:path';
 
 import type { JsonObject } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
+import { displayRelative } from '../utils/path.ts';
 import { hasPublicPrefix } from './classify.ts';
-import { packageDirectory } from './varlock.ts';
+import type { EnvFiles } from './env-files.ts';
+import { DOTENV_SCHEMA_FILE, packageDirectory } from './varlock.ts';
 import type { ProjectConfig } from './vite-config.ts';
 import { readProjectConfig } from './vite-config.ts';
 
@@ -65,4 +67,31 @@ export function hasClientApp(project: Project, variables: ReadonlyArray<string>)
         isObjectValue(packages) && Object.keys(packages).some((name) => CLIENT_PACKAGE.test(name)),
     )
   );
+}
+
+/** Why `init` cannot create a schema in `cwd`, which has the env files `files`. */
+export function layoutProblem(cwd: string, project: Project, files: EnvFiles): string | undefined {
+  const isCwd = (directory: string) => path.resolve(directory) === path.resolve(cwd);
+  const hasEnvFiles = files.loaded.length > 0 || files.examples.length > 0;
+  const integration = project.config?.integration;
+  // The place where the Vite commands look for a schema that does not exist yet.
+  const isEnvDirectory = integration?.state === 'no-schema' && isCwd(integration.envDirectory);
+  if (!isCwd(project.directory) && !hasEnvFiles && !isEnvDirectory) {
+    return `${path.basename(cwd)} has no package.json and no env files. Run \`vp dotenv init\` in ${project.directory}.`;
+  }
+  const [folder] = files.directories;
+  if (folder !== undefined) {
+    return `${folder} is a directory, but varlock reads each \`.env.*\` entry as a file. Rename it, then run \`vp dotenv init\` again.`;
+  }
+  if (integration?.state !== 'loads' && integration?.state !== 'no-schema') {
+    return undefined;
+  }
+  const source = integration.state === 'loads' ? integration.schemaRoot : integration.envDirectory;
+  // A schema in the root would take the place of the one in the `envDir`. In
+  // another directory, the env files there can be those of a server.
+  if (isCwd(source) || (!isCwd(integration.root) && hasEnvFiles)) {
+    return undefined;
+  }
+  const config = displayRelative(project.config?.file ?? '', cwd);
+  return `${config} reads its env files from ${displayRelative(source, cwd)}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there. Run \`vp dotenv init\` in that directory.`;
 }

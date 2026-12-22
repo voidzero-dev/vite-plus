@@ -4,14 +4,17 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { loadSchema as LoadSchema, LoadOptions } from '../load-schema.ts';
+import type { LoadOptions } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
 
 const root = path.join(os.tmpdir(), 'vp-dotenv-load');
 
+type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string }) => void;
+
 let varlock: FakeVarlock;
-let load: (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string }) => void;
+let load: Load;
+let restore: Load;
 
 beforeEach(async () => {
   // The modules keep the last load of the process.
@@ -19,10 +22,12 @@ beforeEach(async () => {
   resetProcessState();
   const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
-  const { loadSchema }: { loadSchema: typeof LoadSchema } = await import('../load-schema.ts');
+  const { loadSchema, restoreSchema } = await import('../load-schema.ts');
   const modules = { integration: varlock.integration, userEnv: () => ({}), directory: root };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
+  restore = (mode, { root: schemaRoot = root, ...options } = {}) =>
+    restoreSchema(modules, schemaRoot, { mode, ...options });
 });
 
 afterEach(() => {
@@ -61,6 +66,23 @@ describe('loadSchema', () => {
     expect(varlock.loads).toEqual([lenient]);
     load('production', { isBuild: true, outputHasSecrets: true });
     expect(varlock.loads).toEqual([lenient, { root, environment: 'production' }]);
+  });
+
+  it('loads the env of a build again only when another config replaced it', () => {
+    const build = { isBuild: true };
+    load('production', build);
+    varlock.hasChangedFile = true;
+    // A rebuild of `vp build --watch`: the rest of the config has the old values.
+    restore('production', build);
+    expect(varlock.loads).toHaveLength(1);
+    // The config of a dev server that a plugin starts in the build.
+    load('development');
+    restore('production', build);
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual([
+      'production',
+      'development',
+      'production',
+    ]);
   });
 
   it('refuses a mode that the command line of varlock would split', () => {

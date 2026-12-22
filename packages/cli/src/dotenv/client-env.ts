@@ -2,7 +2,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseEnv } from 'node:util';
 
 import type { ResolvedConfig } from 'vite';
 
@@ -11,7 +10,9 @@ import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
 import { loadedEnvironment, loadedPaths, loadedText, loadFailed } from './integration.ts';
 import { isVitestConfig } from './process-schema.ts';
 import { itemNames } from './schema-items.ts';
-import { DOTENV_SCHEMA_FILE, realPath } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import type { ViteEnvFile } from './vite-env-files.ts';
+import { envPrefixes, isClientKey, viteEnvFiles } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
 
 /** Keys that Vite+ removed from the client env for one reason. */
@@ -34,28 +35,6 @@ export interface ClientEnvOptions {
 
 // varlock keeps the whole resolved graph and its settings in these variables.
 const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
-
-/** An env file that Vite reads for the client env. */
-interface ViteEnvFile {
-  name: string;
-  keys: ReadonlySet<string>;
-  /** Whether varlock loaded it too. */
-  isLoaded: boolean;
-}
-
-function viteEnvFiles({ envDir, mode }: ResolvedConfig, state: VarlockLoadState) {
-  const graph = state.varlockLoadedEnv;
-  const loaded = new Set((graph === undefined ? [] : loadedPaths(graph)).map(realPath));
-  const files: Array<ViteEnvFile> = [];
-  for (const name of ['.env', '.env.local', `.env.${mode}`, `.env.${mode}.local`]) {
-    const file = path.join(envDir || '.', name);
-    if (envDir !== false && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      const keys = new Set(Object.keys(parseEnv(fs.readFileSync(file, 'utf8'))));
-      files.push({ name, keys, isLoaded: loaded.has(realPath(file)) });
-    }
-  }
-  return files;
-}
 
 /** The texts of the schema and of the files that it imports: all but the files with values. */
 function schemaTexts(graph: LoadedEnvGraph): Array<string> {
@@ -161,12 +140,11 @@ export function filterClientEnv(
 ): Array<RemovedKeys> {
   const graph = state.varlockLoadedEnv;
   const items = graph?.config ?? {};
-  const prefixes = [config.envPrefix ?? 'VITE_'].flat();
   const defined = definedKeys(config);
   const sensitive: Array<string> = [];
   const withoutValue: Array<string> = [];
   for (const key of new Set([...Object.keys(config.env), ...Object.keys(items)])) {
-    if (!prefixes.some((prefix) => key.startsWith(prefix))) {
+    if (!isClientKey(key, config)) {
       continue;
     }
     const item = Object.hasOwn(items, key) ? items[key] : undefined;
@@ -187,11 +165,11 @@ export function filterClientEnv(
       (item?.isSensitive ? sensitive : withoutValue).push(key);
     }
   }
-  const files = withoutValue.length > 0 ? viteEnvFiles(config, state) : [];
+  const files = withoutValue.length > 0 ? viteEnvFiles(config, graph) : [];
   return [
     ...(graph === undefined || sensitive.length === 0
       ? []
-      : sensitiveKeys(sensitive, graph, prefixes[0])),
+      : sensitiveKeys(sensitive, graph, envPrefixes(config)[0])),
     ...keysWithoutValue(withoutValue, files),
   ].filter(({ keys }) => keys.length > 0);
 }

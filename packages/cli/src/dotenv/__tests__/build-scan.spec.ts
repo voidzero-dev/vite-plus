@@ -28,9 +28,8 @@ function configWith(files: Record<string, string>, options: InlineConfig = {}): 
     fs.writeFileSync(file, text);
   }
   const { plugins, ...rest } = options;
-  const config = { SESSION_SECRET: { value: SECRET, isSensitive: true } };
-  const state = { varlockLastError: undefined, varlockLoadedEnv: { config } };
-  const scan: Plugin = { name: 'scan', sharedDuringBuild: true, ...scanHooks(state) };
+  const graph = { config: { SESSION_SECRET: { value: SECRET, isSensitive: true } } };
+  const scan: Plugin = { name: 'scan', sharedDuringBuild: true, ...scanHooks(graph) };
   return {
     root,
     configFile: false,

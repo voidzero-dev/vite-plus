@@ -82,7 +82,7 @@ describe('an invalid env', () => {
   const invalid = loaded({ config: {}, errors: { configItems: { TOKEN: 'is required' } } });
 
   it('stops a build and a test run', async () => {
-    const options = { outputHasSecrets: false };
+    const options = { outputHasSecrets: false, unloaded: undefined };
     expect(() => stopInvalidBuild(invalid, options)).toThrow('so nothing was built');
     expect(() => stopInvalidBuild(loaded({ config: {} }), options)).not.toThrow();
     const { resolved } = await resolveFor('serve', 'test');
@@ -100,11 +100,19 @@ describe('an invalid env', () => {
       errors: { configItems: { VITE_ID: required, DATABASE_URL: 'Invalid URL', TOKEN: required } },
     });
     const hint =
-      'If a server gets the value of TOKEN when it starts, mark the item `@dynamic=boot`.';
-    expect(() => stopInvalidBuild(state, { outputHasSecrets: false })).toThrow(hint);
+      'If a server gets the value of TOKEN when it starts, mark the item `@dynamic=boot`. The build then accepts a missing value, but no other item can use the item in its value.';
+    const options = { outputHasSecrets: false, unloaded: undefined };
+    expect(() => stopInvalidBuild(state, options)).toThrow(hint);
     // Such a server has no other source for the value.
-    expect(() => stopInvalidBuild(state, { outputHasSecrets: true })).not.toThrow(hint);
-    expect(() => stopInvalidBuild(state, { outputHasSecrets: true })).toThrow('nothing was built');
+    const embedded = { ...options, outputHasSecrets: true };
+    expect(() => stopInvalidBuild(state, embedded)).not.toThrow(hint);
+    expect(() => stopInvalidBuild(state, embedded)).toThrow('nothing was built');
+  });
+
+  it('can come from env files that varlock does not load', () => {
+    const unloaded = 'varlock does not load env/.env.local.';
+    const options = { outputHasSecrets: false, unloaded };
+    expect(() => stopInvalidBuild(invalid, options)).toThrow(unloaded);
   });
 
   it('gives a warning in `vp preview`, and leaves `vp dev` to its error page', async () => {
@@ -113,7 +121,7 @@ describe('an invalid env', () => {
     expect(warnings).toEqual([]);
     checkLoadedEnv(invalid, resolved, 'preview');
     expect(warnings).toEqual([
-      'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+      'The env config failed validation. The preview serves the existing build output.',
     ]);
   });
 });
@@ -214,6 +222,11 @@ describe('a server build', () => {
     expect(await buildWarnings('production', graph, SERVER)).toEqual([
       '.env.production sets PORT, TOKEN, which server code reads at run time. A server loads that file only when it starts with `vp dotenv exec --env production`, or when .env.schema selects the environment with `@currentEnv`.',
     ]);
+    // This server loads the schema itself.
+    const loads: InlineConfig = { ...SERVER, dotenv: { ssrInjectMode: 'auto-load' } };
+    expect(await buildWarnings('production', graph, loads)).toEqual([
+      '.env.production sets PORT, TOKEN, which server code reads at run time. A server that starts with `node` does not load that file. To load it there, select the environment with `@currentEnv` in .env.schema.',
+    ]);
   });
 
   it('gives a warning when a cached task stores the secrets of the bundle', async () => {
@@ -228,6 +241,66 @@ describe('a server build', () => {
     expect(await buildWarnings('production', graph, config)).toEqual([
       expect.stringContaining('the cache of `vp run` stores that output'),
     ]);
+  });
+});
+
+describe('a value that a server gets when it starts', () => {
+  const boot = { required: true };
+
+  it('is `undefined` in client code', async () => {
+    const config = {
+      VITE_URL: { isDynamic: true, boot },
+      VITE_ID: { isDynamic: true, boot },
+      VITE_DEFAULT: { value: 'a', isDynamic: true, boot },
+      VITE_OPTIONAL: { isDynamic: true, boot: { required: false } },
+      VITE_SECRET: { isSensitive: true, boot },
+      TOKEN: { isSensitive: true, boot },
+    };
+    const graph = graphFor(undefined, { config });
+    expect(await buildWarnings('production', graph)).toEqual([
+      'This build has no value for VITE_URL, VITE_ID (`@dynamic=boot`), so client code reads `undefined` from import.meta.env.VITE_URL, import.meta.env.VITE_ID.',
+    ]);
+    // The server code of the build reads the value from `ENV`.
+    expect(await buildWarnings('staging', graph, SERVER)).toEqual([]);
+    const { resolved, warnings } = await resolveFor('serve', 'development');
+    checkLoadedEnv(loaded(graph), resolved, 'dev');
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe('env files in an `envDir` that varlock does not load', () => {
+  beforeEach(() => {
+    fs.writeFileSync(path.join(root, '.env.schema'), 'A=1\n');
+    fs.mkdirSync(path.join(root, 'env'));
+  });
+
+  const config: InlineConfig = { envDir: 'env' };
+
+  it('have a warning', async () => {
+    const graph = graphFor('production');
+    expect(await buildWarnings('production', graph, config)).toEqual([]);
+    fs.writeFileSync(path.join(root, 'env', '.env.production'), 'A=2\n');
+    expect(await buildWarnings('staging', graph, config)).toEqual([]);
+    expect(await buildWarnings('production', graph, config)).toEqual([
+      'varlock does not load env/.env.production, because .env.schema is in another directory. Move .env.schema to the directory of that file, or add that directory to `varlock.loadPath` in package.json.',
+    ]);
+    expect(await buildWarnings('production', graph, { envDir: false })).toEqual([]);
+  });
+
+  it('have no warning when varlock looks in that directory too', async () => {
+    fs.writeFileSync(path.join(root, 'env', '.env'), 'A=2\n');
+    // `varlock.loadPath: ['./', './env/']`, or an `@import` of the directory.
+    const loads = graphFor(undefined, { absentSourcePaths: ['env/.env.schema'] });
+    expect(await buildWarnings('production', loads, config)).toEqual([]);
+  });
+
+  it('have no warning for a test project without its own schema', async () => {
+    fs.writeFileSync(path.join(root, 'env', '.env'), 'A=2\n');
+    const { resolved, warnings } = await resolveFor('serve', 'test', {
+      root: path.join(root, 'env'),
+    });
+    checkLoadedEnv(loaded(graphFor('test')), resolved, 'test');
+    expect(warnings).toEqual([]);
   });
 });
 

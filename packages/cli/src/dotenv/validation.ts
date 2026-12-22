@@ -16,9 +16,10 @@ import {
   loadedPaths,
   loadFailed,
 } from './integration.ts';
-import { isVitestConfig } from './process-schema.ts';
+import { isVitestConfig, ownSchemaRoot } from './process-schema.ts';
 import { currentEnvVariable, modeMismatchWarning } from './schema-header.ts';
 import { DOTENV_SCHEMA_FILE, environmentSelector } from './varlock.ts';
+import { isClientKey, unloadedEnvDir } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
 
 export type VpCommand = 'dev' | 'build' | 'preview' | 'test';
@@ -50,25 +51,34 @@ function missingRuntimeItem({ varlockLoadedEnv: graph }: VarlockLoadState): stri
   })?.[0];
 }
 
+interface InvalidBuildOptions {
+  outputHasSecrets: boolean;
+  /** The message about env files that varlock does not load (`unloadedEnvDir`). */
+  unloaded: string | undefined;
+}
+
+/** What can give the build the values that it does not have. */
+function missingValueHint(
+  state: VarlockLoadState,
+  { outputHasSecrets, unloaded }: InvalidBuildOptions,
+): string | undefined {
+  const item = outputHasSecrets ? undefined : missingRuntimeItem(state);
+  return unloaded === undefined && item !== undefined
+    ? `If a server gets the value of ${item} when it starts, mark the item \`@dynamic=boot\`. The build then accepts a missing value, but no other item can use the item in its value.`
+    : unloaded;
+}
+
 /**
  * Stop a build with an invalid env, before the integration ends the process,
  * which it does also for a script that calls `build()`.
  */
-export function stopInvalidBuild(
-  state: VarlockLoadState,
-  { outputHasSecrets }: { outputHasSecrets: boolean },
-): void {
-  if (!loadFailed(state)) {
-    return;
+export function stopInvalidBuild(state: VarlockLoadState, options: InvalidBuildOptions): void {
+  if (loadFailed(state)) {
+    const hint = missingValueHint(state, options);
+    throw hookError(
+      `The env config failed validation, so nothing was built. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.${hint === undefined ? '' : ` ${hint}`}`,
+    );
   }
-  const item = outputHasSecrets ? undefined : missingRuntimeItem(state);
-  const hint =
-    item === undefined
-      ? ''
-      : ` If a server gets the value of ${item} when it starts, mark the item \`@dynamic=boot\`. The build then accepts a missing value.`;
-  throw hookError(
-    `The env config failed validation, so nothing was built. Fix the varlock errors above, or set \`dotenv.schema: false\` in vite.config.ts.${hint}`,
-  );
 }
 
 /**
@@ -82,6 +92,13 @@ export function checkLoadedEnv(
   config: ResolvedConfig,
   command: VpCommand,
 ): void {
+  const graph = state.varlockLoadedEnv;
+  // The env files of a test project without a schema are its own business.
+  const unloaded =
+    ownSchemaRoot(config, config.root) === undefined ? undefined : unloadedEnvDir(config, graph);
+  if (unloaded !== undefined) {
+    warnOnce(config, unloaded);
+  }
   if (loadFailed(state)) {
     if (command === 'test') {
       throw hookError(
@@ -90,19 +107,19 @@ export function checkLoadedEnv(
     }
     if (command === 'preview') {
       config.logger.warn(
-        'The env config failed validation. The preview serves the existing build output; fix the varlock errors above before the next build.',
+        'The env config failed validation. The preview serves the existing build output.',
         { timestamp: true },
       );
     }
     return;
   }
-  const graph = state.varlockLoadedEnv;
   if (config.dotenv?.schema === true) {
     requireLoadedFiles(graph, config);
   }
   if (graph !== undefined) {
     checkEnvironment(graph, config, command);
     warnAboutCachedSecrets(graph, config, command);
+    warnAboutMissingBootValues(graph, config, command);
   }
 }
 
@@ -129,7 +146,7 @@ export function warnAboutSecondIntegration(
   if (config.plugins.some((plugin) => names.includes(plugin.name))) {
     warnOnce(
       config,
-      'The config adds an integration of varlock, and Vite+ adds one too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it). For another integration, such as varlockCloudflareVitePlugin(), set `dotenv: { schema: false }` to keep only yours. Vite+ then does not look for secrets in the client code and in the build output.',
+      'The config adds an integration of varlock, and Vite+ adds one too, so it runs twice. Remove varlockVitePlugin() and its import (`vp migrate --full` does it for a call in the config file). For another integration, such as varlockCloudflareVitePlugin(), set `dotenv: { schema: false }` to keep only yours. Vite+ then does not look for secrets in the client code and in the build output.',
     );
   }
 }
@@ -179,16 +196,22 @@ function checkEnvironment(graph: LoadedEnvGraph, config: ResolvedConfig, command
         `A project of this test run has the Vite mode "${mode}", but varlock does not load ${modeFiles.join(' and ')}. The projects of a run share one env, and its mode is "${environment}". To test with the files of "${mode}", run the project alone: \`vp test --project <name>\`.`,
       );
     }
-    if (buildsServer(config, command) && config.dotenv?.ssrInjectMode !== 'resolved-env') {
+    const ssrInjectMode = config.dotenv?.ssrInjectMode;
+    if (buildsServer(config, command) && ssrInjectMode !== 'resolved-env') {
       const names = new Set([`.env.${mode}`, `.env.${mode}.local`]);
       const files = loaded.filter((file) => names.has(path.basename(file)));
       const items = runtimeItems(graph, files);
       if (items.length > 0) {
         const list = files.map((file) => path.basename(file)).join(' and ');
-        const [sets, file] = files.length === 1 ? ['sets', 'that file'] : ['set', 'those files'];
+        const [sets, file, it] =
+          files.length === 1 ? ['sets', 'that file', 'it'] : ['set', 'those files', 'them'];
+        const advice =
+          ssrInjectMode === 'auto-load'
+            ? `A server that starts with \`node\` does not load ${file}. To load ${it} there, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`
+            : `A server loads ${file} only when it starts with \`vp dotenv exec --env ${mode}\`, or when ${DOTENV_SCHEMA_FILE} selects the environment with \`@currentEnv\`.`;
         warnOnce(
           config,
-          `${list} ${sets} ${items.join(', ')}, which server code reads at run time. A server loads ${file} only when it starts with \`vp dotenv exec --env ${mode}\`, or when ${DOTENV_SCHEMA_FILE} selects the environment with \`@currentEnv\`.`,
+          `${list} ${sets} ${items.join(', ')}, which server code reads at run time. ${advice}`,
         );
       }
     }
@@ -236,6 +259,27 @@ function warnAboutCachedSecrets(
     warnOnce(
       config,
       "`dotenv.ssrInjectMode: 'resolved-env'` writes the secrets into the server output, and the cache of `vp run` stores that output, also in a remote cache. Set `cache: false` for this task, or encrypt the embedded env with `@encryptInjectedEnv`.",
+    );
+  }
+}
+
+/** Warn about public values that only a server gets, when it starts. */
+function warnAboutMissingBootValues(
+  graph: LoadedEnvGraph,
+  config: ResolvedConfig,
+  command: VpCommand,
+): void {
+  if (command !== 'build' || config.build.ssr) {
+    return;
+  }
+  const keys = Object.entries(graph.config).flatMap(([key, { boot, value, isSensitive }]) =>
+    boot?.required && value === undefined && !isSensitive && isClientKey(key, config) ? [key] : [],
+  );
+  if (keys.length > 0) {
+    const reads = keys.map((key) => `import.meta.env.${key}`).join(', ');
+    warnOnce(
+      config,
+      `This build has no value for ${keys.join(', ')} (\`@dynamic=boot\`), so client code reads \`undefined\` from ${reads}.`,
     );
   }
 }

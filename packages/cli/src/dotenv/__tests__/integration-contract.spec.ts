@@ -7,6 +7,7 @@ import { createServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
+import { LEAK_ERROR } from '../dev-server.ts';
 import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
 import type { VarlockIntegration } from '../integration.ts';
 import { configRoot, flattenPlugins, isTestProject, isVitestConfig } from '../process-schema.ts';
@@ -22,8 +23,13 @@ describe('@varlock/vite-integration', () => {
   let integration: VarlockIntegration;
 
   beforeEach(async () => {
-    // With this graph, the import does not start the CLI of varlock.
-    vi.stubGlobal('__varlockLoadedEnv', { basePath: os.tmpdir(), sources: [], config: {} });
+    // With this graph, the import does not start the CLI of varlock. The first
+    // import reads it, so it has what all cases need.
+    vi.stubGlobal('__varlockLoadedEnv', {
+      basePath: process.cwd(),
+      sources: [],
+      config: { DB_HOST: { value: 'db.internal.example.com', isSensitive: true } },
+    });
     integration = await import('@varlock/vite-integration');
   });
 
@@ -72,7 +78,14 @@ describe('@varlock/vite-integration', () => {
     });
   });
 
-  it('gives the server init module under the id that the browser must not load', async () => {
+  it('names the item when it stops a response with a secret', async () => {
+    const { scanForLeaks } = await import('varlock/env');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(() => scanForLeaks('<p>db.internal.example.com</p>')).toThrow(LEAK_ERROR);
+    error.mockRestore();
+  });
+
+  it('gives the init modules under the ids that Vite+ uses', async () => {
     const { resolveId, load } = integrationHooks(flattenPlugins(integration.varlockVitePlugin()), {
       externals: [],
       serverInitHasSecrets: true,
@@ -92,6 +105,9 @@ describe('@varlock/vite-integration', () => {
       await expect(client.transformRequest(id)).rejects.toThrow(
         'The browser cannot load the server init module',
       );
+      // The page of `vp dev` names this one (`clientInitTag`).
+      const clientInit = await client.transformRequest('\0virtual:varlock-client-init');
+      expect(clientInit?.code).toContain('__varlockThrowOnMissingKeys = true');
     } finally {
       await server.close();
       fs.rmSync(root, { recursive: true, force: true });

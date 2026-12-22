@@ -38,7 +38,7 @@ import {
   typesFileState,
 } from './project-setup.ts';
 import type { Project } from './project.ts';
-import { hasClientApp, readProject } from './project.ts';
+import { hasClientApp, layoutProblem, readProject } from './project.ts';
 import { isPublicByDefault, setTypesFilePath } from './schema-header.ts';
 import { itemNames } from './schema-items.ts';
 import { installArgs, installCommand, varlockCommand, warnForVersion } from './varlock-cli.ts';
@@ -66,32 +66,6 @@ interface InitContext {
 
 const ADD_ITEMS =
   'Add your variables to it, then run `vp dotenv init` again, which writes their types.';
-
-/** Why `init` cannot create a schema in `cwd`, found before it changes anything. */
-function layoutProblem(cwd: string, project: Project, files: EnvFiles): string | undefined {
-  const hasEnvFiles = files.loaded.length > 0 || files.examples.length > 0;
-  if (path.resolve(project.directory) !== path.resolve(cwd) && !hasEnvFiles) {
-    return `${path.basename(cwd)} has no package.json and no env files. Run \`vp dotenv init\` in ${project.directory}.`;
-  }
-  const [folder] = files.directories;
-  if (folder !== undefined) {
-    return `${folder} is a directory, but varlock reads each \`.env.*\` entry as a file. Rename it, then run \`vp dotenv init\` again.`;
-  }
-  const integration = project.config?.integration;
-  if (integration?.state !== 'loads' && integration?.state !== 'no-schema') {
-    return undefined;
-  }
-  const { root } = integration;
-  const source = integration.state === 'loads' ? integration.schemaRoot : integration.envDirectory;
-  // A schema in the root would take the place of the one in the `envDir`. In
-  // another directory, the env files there can be those of a server.
-  const isRoot = path.resolve(root) === path.resolve(cwd);
-  if (path.resolve(source) === path.resolve(cwd) || (!isRoot && hasEnvFiles)) {
-    return undefined;
-  }
-  const config = displayRelative(project.config?.file ?? '', cwd);
-  return `${config} reads its env files from ${displayRelative(source, cwd)}, so the Vite commands look for ${DOTENV_SCHEMA_FILE} there. Run \`vp dotenv init\` in that directory.`;
-}
 
 /**
  * Make `package.json` in `directory` list varlock in `dependencies`, and install

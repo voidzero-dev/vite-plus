@@ -24,7 +24,7 @@ import {
   rootConfig,
 } from './process-schema.ts';
 import type { DotenvPlugins } from './schema-plugins.ts';
-import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath } from './varlock.ts';
+import { DOTENV_SCHEMA_FILE, hasDotenvSchema, realPath, schemaEntryFiles } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
 
 export interface DotenvOptions {
@@ -70,8 +70,9 @@ function findSchema(
   }
   const schemaRoot = own ?? (isProject ? rootConfig()?.schemaRoot : undefined);
   if (schemaRoot === undefined && config.dotenv?.schema === true) {
+    const directory = path.resolve(root, config.envDir || '');
     throw hookError(
-      `\`dotenv.schema\` is true, but ${root} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` there to create one.`,
+      `\`dotenv.schema\` is true, but ${directory} has no ${DOTENV_SCHEMA_FILE} and its package.json sets no \`varlock.loadPath\`. Run \`vp dotenv init\` there to create one.`,
     );
   }
   return schemaRoot;
@@ -88,7 +89,7 @@ function warnAboutUnusedSchema(config: ResolvedConfig): void {
     const envDir = path.relative(root, directory).split(path.sep).join('/');
     warnOnce(
       config,
-      `${path.join(directory, DOTENV_SCHEMA_FILE)} has no effect, because the Vite root is ${root}. Vite+ loads the schema of the root, or else of \`envDir\`. To use this one, set \`envDir: '${envDir}'\` in vite.config.ts. If the app needs no schema, set \`dotenv: { schema: false }\`.`,
+      `${schemaEntryFiles(directory)[0]} has no effect, because the Vite root is ${root}. Vite+ loads the schema of the root, or else of \`envDir\`. To use this one, set \`envDir: '${envDir}'\` in vite.config.ts. If the app needs no schema, set \`dotenv: { schema: false }\`.`,
     );
   }
 }
