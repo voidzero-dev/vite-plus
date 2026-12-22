@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { InlineConfig } from 'vite';
+import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LoadedEnvGraph, VarlockLoadState } from '../integration.ts';
@@ -132,7 +133,7 @@ describe('`dotenv.schema: true`', () => {
     const disabled = graphFor(undefined, { sources: [{ path: '.env.schema', enabled: false }] });
     for (const graph of [undefined, graphFor(undefined), disabled]) {
       await expect(buildWarnings('production', graph, config)).rejects.toThrow(
-        `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${root}, so no value has validation.`,
+        `\`dotenv.schema\` is true, but varlock loaded no .env.schema or env file from ${normalizePath(root)}, so no value has validation.`,
       );
     }
     // An env file without a schema gives varlock values to check.

@@ -66,11 +66,12 @@ describe('restoreClientEnv', () => {
   });
 
   it('keeps the variables of the shell, and those that the config file set', async () => {
-    fs.writeFileSync(path.join(root, '.env'), 'APP_SHELL=file\nAPP_CONFIG=file\n');
-    loadSchemaWith({ APP_SHELL: 'schema', APP_CONFIG: 'schema' }, { APP_SHELL: 'shell' });
-    vi.stubEnv('APP_CONFIG', 'config');
-    const { after } = await clientEnv({ envPrefix: ['VITE_', 'APP_'] });
-    expect(after).toEqual({ APP_SHELL: 'shell', APP_CONFIG: 'config' });
+    // No variable of the machine has this prefix. A CI image can set `APP_UID`.
+    fs.writeFileSync(path.join(root, '.env'), 'OWN_SHELL=file\nOWN_CONFIG=file\n');
+    loadSchemaWith({ OWN_SHELL: 'schema', OWN_CONFIG: 'schema' }, { OWN_SHELL: 'shell' });
+    vi.stubEnv('OWN_CONFIG', 'config');
+    const { after } = await clientEnv({ envPrefix: ['VITE_', 'OWN_'] });
+    expect(after).toEqual({ OWN_SHELL: 'shell', OWN_CONFIG: 'config' });
   });
 
   it('changes nothing without a loaded schema', async () => {
