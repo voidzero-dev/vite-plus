@@ -78,7 +78,10 @@ async function selectTemplateRelease(
     const node = range
       ? await selectTemplateNode({ template, range, cwd, interactive, silent })
       : undefined;
-    return { specifier, node };
+    // Without another Node.js, let the package manager select the version. For a specifier
+    // without one, npm prefers a release that supports the current Node.js.
+    const canRun = node !== undefined || range === undefined || matchesCurrentNode(range);
+    return { specifier: canRun ? specifier : template, node };
   };
   const selection = await select(envs);
   const usesNodeNpm = usesBundledNpm(workspaceInfo) || isYarnClassicWorkspace(workspaceInfo);
@@ -182,8 +185,8 @@ export async function executeRemoteTemplate(
   } else if (defaultNode && !templateNode && exitCode !== 0) {
     log.info(
       [
-        `The template ran on ${defaultNode}.`,
-        `${gray('•')} If it needs a newer version, run ${accent('vp env default lts')} to change that default`,
+        `vp create used ${defaultNode}.`,
+        `${gray('•')} If the template needs a newer version, run ${accent('vp env default lts')} to change that default`,
         `${gray('•')} Run ${accent('vp env current')} to see which version Vite+ uses and why`,
       ].join('\n'),
     );

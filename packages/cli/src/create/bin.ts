@@ -90,6 +90,7 @@ import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import { showCreateSummary } from './summary.ts';
+import type { ProjectNode } from './template-node.ts';
 import { readProjectNodeVersion, updateBundledNpm } from './template-node.ts';
 import {
   executeBuiltinTemplate,
@@ -982,7 +983,16 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const finishProject = async (
     staging: StagingArea | undefined,
     fullPath: string,
-    hookPackages?: Array<WorkspacePackage>,
+    {
+      isNewPin,
+      templateNode,
+      hookPackages,
+    }: {
+      /** Whether `vp create` declared the package manager, not the template. */
+      isNewPin: boolean;
+      templateNode?: ProjectNode;
+      hookPackages?: Array<WorkspacePackage>;
+    },
   ) => {
     let merged: MergeResult | undefined;
     if (staging) {
@@ -997,6 +1007,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await writeAgentGuidance(fullPath);
       trackVsCodeConfigs(fullPath, merged);
     }
+    // Only now, because a version file that the target already had can select another npm.
+    const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
+    const node = templateNode ?? npmNode;
     const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
     if (hooksSetUp) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
@@ -1008,6 +1021,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installArgs,
       getInstallOptions(merged, hooksSetUp),
     );
+    if (node && !node.undeclared && installSummary.status !== 'skipped') {
+      // The install ran on the version that the project declares, also when it failed.
+      node.version = (await readProjectNodeVersion(fullPath)) ?? node.version;
+    }
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
     if (shouldGenerateRoutes) {
       await generateTanStackRoutes(workspaceInfo, fullPath, installSummary.status);
@@ -1015,7 +1032,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // A scaffold around existing files formats only the files that it added.
     const formatPaths = merged?.written;
     const fmtSummary = await formatProject(fullPath, installSummary, formatPaths);
-    return { installSummary, fmtSummary, formatPaths };
+    return { node, installSummary, fmtSummary, formatPaths };
   };
 
   // Their migration needs an install first, which a staging area does not get.
@@ -1095,7 +1112,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const fullPath = path.join(workspaceInfo.rootDir, projectDir);
     // A staged monorepo is set up in the staging area, then copied into fullPath.
     const workPath = staging?.projectPath ?? fullPath;
-    await updateBundledNpm(workspaceInfo, fullPath, staging?.projectPath);
     const scaffoldedWorkspace = await detectWorkspace(workPath);
     workspaceInfo.isMonorepo = true;
     workspaceInfo.workspacePatterns = scaffoldedWorkspace.workspacePatterns;
@@ -1123,7 +1139,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packages,
       );
     rewriteMonorepo(workspaceInfo, skipStagedMigration, compactOutput);
-    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    const isNewPin = setPackageManager(workPath, workspaceInfo.downloadPackageManager);
     if (bundled?.monorepo) {
       // Wire `create.defaultTemplate: '<scope>'` into the new workspace's
       // vite.config.ts so a bare `vp create` from inside it opens the
@@ -1134,7 +1150,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       injectCreateDefaultTemplate(workPath, bundled.scope, compactOutput);
     }
     workspaceInfo.rootDir = fullPath;
-    const finished = await finishProject(staging, fullPath, workspaceInfo.packages);
+    const finished = await finishProject(staging, fullPath, {
+      isNewPin,
+      hookPackages: workspaceInfo.packages,
+    });
     clearCreateProgress();
     showCreateSummary({
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
@@ -1206,9 +1225,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   if (!isDirectScaffoldTemplate) {
     await resolveProjectSetup(fullPath);
   }
-  if (!isMonorepo) {
-    await updateBundledNpm(workspaceInfo, fullPath, staging?.projectPath);
-  }
 
   if (!staging) {
     await writeAgentGuidance(isMonorepo ? workspaceInfo.rootDir : fullPath);
@@ -1244,6 +1260,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     refuseStagedLintFmtTools();
   }
 
+  let { node } = result;
+  let isNewPin = false;
   let installSummary: CommandRunSummary | undefined;
   let fmtSummary: CommandRunSummary | undefined;
   // For the retry of a failed install: the format targets when they are not the full
@@ -1259,7 +1277,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // signal is present) and force yarn's classic node_modules layout
   // (Plug'n'Play zip entries break @oxlint/migrate's fileURLToPath resolution).
   const installAndMigrate = async (installCwd: string) => {
-    setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
+    isNewPin ||= setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
+    if (!isMonorepo) {
+      const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
+      node ??= npmNode;
+    }
     if (workspaceInfo.packageManager === PackageManager.yarn) {
       const yarnrcPath = path.join(fullPath, '.yarnrc.yml');
       if (!fs.existsSync(yarnrcPath)) {
@@ -1475,19 +1497,16 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         widenTsconfigInclude(workPath);
       }
     }
-    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    isNewPin ||= setPackageManager(workPath, workspaceInfo.downloadPackageManager);
     for (const framework of detectFramework(workPath)) {
       if (!hasFrameworkShim(workPath, framework)) {
         addFrameworkShim(workPath, framework);
       }
     }
-    ({ installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath));
-  }
-
-  const { node } = result;
-  if (node && !node.undeclared && installSummary?.status !== 'skipped') {
-    // The install ran on the version that the project declares, also when it failed.
-    node.version = (await readProjectNodeVersion(fullPath)) ?? node.version;
+    ({ node, installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath, {
+      isNewPin,
+      templateNode: node,
+    }));
   }
 
   clearCreateProgress();

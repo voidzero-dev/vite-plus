@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -9,6 +11,7 @@ import { PackageManager } from '../../types/index.ts';
 import type { RunCommandOptions } from '../../utils/command.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import {
   applyTemplateNode,
   getFallbackSource,
@@ -330,50 +333,65 @@ const npmOf = ({ packageManagerVersion, downloadPackageManager }: WorkspaceInfo)
   downloadPackageManager.binPaths.npm,
 ];
 
-/** The directories in which `vp exec` ran. */
-const execDirectories = () =>
-  vi
-    .mocked(runCommandSilently)
-    .mock.calls.filter(([{ args }]) => args[0] === 'exec')
-    .map(([options]) => options.cwd);
+const pin = (version?: string) => ({
+  devEngines: { packageManager: { name: 'npm', ...(version && { version }), onFail: 'download' } },
+});
 
 describe('updateBundledNpm', () => {
+  // For a range, `vp env current` can name a newer release than the one that runs commands.
   const answers = {
+    'current node --json': { node: { version: '90.2.0', source: 'engines.node' } },
     'npm --version': '11.19.1\n',
+    'node -p process.versions.node': '90.1.0\n',
     'node -p process.execPath': `${nodePath('90.1.0')}\n`,
   };
   const bundled = path.join(nodeDir, 'npm');
+  let project: string;
 
-  it('uses the npm that installs the new project', async () => {
+  beforeEach(() => {
+    project = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-pin-'));
+    writeJsonFile(path.join(project, 'package.json'), pin('10.9.9'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  const readManifest = () => readJsonFile(path.join(project, 'package.json'));
+
+  // `vp env off npm` ignores the version in `VP_PACKAGE_MANAGER`.
+  it.each([undefined, 'npm@10.9.9'])(
+    'declares the npm that installs the new project with the override %s',
+    async (packageManagerOverride) => {
+      mockVpEnv(answers);
+      const info = workspace(nodeDir, { packageManagerOverride });
+
+      expect(await updateBundledNpm(info, project, true)).toEqual({ version: '90.1.0' });
+      const npm = path.join(path.dirname(nodePath('90.1.0')), 'npm');
+      expect(npmOf(info)).toEqual(['11.19.1', '11.19.1', npm]);
+      expect(readManifest()).toEqual(pin('11.19.1'));
+    },
+  );
+
+  it('keeps the version that the template declares', async () => {
     mockVpEnv(answers);
     const info = workspace(nodeDir);
-    await updateBundledNpm(info, '/workspace/app');
+    await updateBundledNpm(info, project, false);
 
-    const npm = path.join(path.dirname(nodePath('90.1.0')), 'npm');
-    expect(npmOf(info)).toEqual(['11.19.1', '11.19.1', npm]);
-    expect(execDirectories()).toEqual(['/workspace/app', '/workspace/app']);
+    expect(readManifest()).toEqual(pin('10.9.9'));
+    expect(info.packageManagerVersion).toBe('11.19.1');
   });
 
-  // The files of a staged template are not in the project directory yet.
-  it.each([
-    ['the staged template when it declares a version', '.node-version', '/staging/app'],
-    ['the project directory when the staged template declares none', 'default', '/workspace/app'],
-  ])('reads npm from %s', async (_, source, expected) => {
-    mockVpEnv({ ...answers, 'current node --json': { node: { version: '90.1.0', source } } });
-    await updateBundledNpm(workspace(nodeDir), '/workspace/app', '/staging/app');
-
-    expect(execDirectories()).toEqual([expected, expected]);
-  });
-
+  const managed = path.resolve('/package_manager/npm/10.9.9/bin');
   it.each<[string, WorkspaceInfo]>([
-    ['npm does not come with Node.js', workspace(path.resolve('/package_manager/npm/12.2.3/bin'))],
-    ['the user selects the version', workspace(nodeDir, { packageManagerOverride: 'npm@10.9.9' })],
+    ['Vite+ manages npm', workspace(managed, { packageManagerOverride: 'npm@10.9.9' })],
     ['the project uses pnpm', workspace(nodeDir, { packageManager: PackageManager.pnpm })],
-  ])('keeps the version when %s', async (_, info) => {
+  ])('changes nothing when %s', async (_, info) => {
     mockVpEnv(answers);
-    await updateBundledNpm(info, '/workspace/app');
 
+    expect(await updateBundledNpm(info, project, true)).toBeUndefined();
     expect(npmOf(info).slice(0, 2)).toEqual(['10.9.9', '10.9.9']);
+    expect(readManifest()).toEqual(pin('10.9.9'));
     expect(commands).toEqual([]);
   });
 
@@ -381,18 +399,21 @@ describe('updateBundledNpm', () => {
     const node = { version: process.versions.node, source: 'default' };
     mockVpEnv({ ...answers, 'current node --json': { node } });
     const info = workspace(nodeDir);
-    await updateBundledNpm(info, '/workspace/app');
 
+    expect(await updateBundledNpm(info, project, true)).toBeUndefined();
     expect(npmOf(info)).toEqual(['10.9.9', '10.9.9', bundled]);
+    expect(readManifest()).toEqual(pin('10.9.9'));
     expect(commands).toEqual(['current node --json']);
   });
 
-  it('keeps the version when the command fails', async () => {
-    mockVpEnv({});
+  // A later `vp install` can download the Node.js release, and its npm rejects `10.9.9`.
+  it('declares npm without a version when the Node.js of the project is not available', async () => {
+    mockVpEnv({ 'current node --json': answers['current node --json'] });
     const info = workspace(nodeDir);
-    await updateBundledNpm(info, '/workspace/app');
 
+    expect(await updateBundledNpm(info, project, true)).toBeUndefined();
     expect(npmOf(info)).toEqual(['10.9.9', '10.9.9', bundled]);
+    expect(readManifest()).toEqual(pin());
   });
 });
 

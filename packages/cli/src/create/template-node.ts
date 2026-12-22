@@ -10,6 +10,7 @@ import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommandSilently } from '../utils/command.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
+import { editJsonFile } from '../utils/json.ts';
 import { splitPackageSpecifier } from '../utils/package.ts';
 import { isSamePath } from '../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../utils/spinner.ts';
@@ -24,7 +25,7 @@ export interface TemplateNode {
   range: string;
 }
 
-/** The Node.js version of a new project whose template did not run on the fallback version. */
+/** The Node.js version of a new project that does not use the version that runs `vp create`. */
 export interface ProjectNode {
   version: string;
   /** Whether the project declares no version, so that Vite+ uses the fallback version in it. */
@@ -264,43 +265,64 @@ export async function readProjectNodeVersion(projectPath: string): Promise<strin
 
 /**
  * Whether the package manager is the npm that comes with the current Node.js, as after
- * `vp env off npm`. Another Node.js release then has another npm.
+ * `vp env off npm`. Another Node.js release then has another npm, also when
+ * `VP_PACKAGE_MANAGER` selects a version, because only an npm that Vite+ manages applies it.
  */
 export function usesBundledNpm(workspaceInfo: WorkspaceInfo): boolean {
-  const { packageManager, packageManagerOverride, downloadPackageManager } = workspaceInfo;
+  const { packageManager, downloadPackageManager } = workspaceInfo;
   return (
     packageManager === PackageManager.npm &&
-    packageManagerOverride === undefined &&
     isSamePath(downloadPackageManager.binPrefix, path.dirname(process.execPath))
   );
 }
 
+/** Set the npm version that `vp create` declared in a project. Without a version, each npm matches. */
+function setNpmPin(projectPath: string, version?: string) {
+  editJsonFile<{ devEngines: JsonObject }>(path.join(projectPath, 'package.json'), (pkg) => {
+    pkg.devEngines.packageManager = {
+      name: PackageManager.npm,
+      ...(version && { version }),
+      onFail: 'download',
+    };
+    return pkg;
+  });
+}
+
 /**
- * Update `workspaceInfo` to the bundled npm that installs a new project. `vp create`
- * writes its version to the project, and npm rejects a different one.
+ * Update `workspaceInfo` and a new `devEngines.packageManager` to the bundled npm that
+ * installs the project, because npm rejects the version of another npm. Call this when the
+ * project declares npm: otherwise a `pnpm-workspace.yaml` makes `vp exec` download pnpm.
  *
- * `stagedPath` has the files of a template that are not in `projectPath` yet.
+ * Returns the Node.js version of the project when it is not the one that runs `vp create`.
  */
 export async function updateBundledNpm(
   workspaceInfo: WorkspaceInfo,
   projectPath: string,
-  stagedPath?: string,
-) {
+  isNewPin: boolean,
+): Promise<ProjectNode | undefined> {
   if (!usesBundledNpm(workspaceInfo)) {
-    return;
+    return undefined;
   }
-  // Without a version in the template, the parents of `projectPath` can select one.
-  const cwd = stagedPath && !(await usesFallbackNode(stagedPath)) ? stagedPath : projectPath;
-  const current = await readCurrentNode(cwd);
+  const current = await readCurrentNode(projectPath);
   if (isFallbackSource(current.source) && current.version === process.versions.node) {
     // The Node.js that runs this process installs the project too.
-    return;
+    return undefined;
+  }
+  if (isNewPin) {
+    // A failed download must not leave a version that a later install rejects.
+    setNpmPin(projectPath);
   }
   // These commands download the Node.js release that the project declares, like the install.
-  const version = await readProjectCommand(cwd, ['npm', '--version']);
-  const node = await readProjectCommand(cwd, ['node', '-p', 'process.execPath']);
+  const version = await readProjectCommand(projectPath, ['npm', '--version']);
+  const [node, nodeVersion] = await Promise.all([
+    readProjectCommand(projectPath, ['node', '-p', 'process.execPath']),
+    readProjectNodeVersion(projectPath),
+  ]);
   if (!version || !isValid(version) || !node) {
-    return;
+    return undefined;
+  }
+  if (isNewPin) {
+    setNpmPin(projectPath, version);
   }
   const { downloadPackageManager } = workspaceInfo;
   const binPrefix = path.dirname(node);
@@ -317,4 +339,5 @@ export async function updateBundledNpm(
     binPrefix,
     binPaths,
   };
+  return nodeVersion ? { version: nodeVersion } : undefined;
 }

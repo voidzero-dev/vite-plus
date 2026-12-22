@@ -356,8 +356,8 @@ describe('executeRemoteTemplate', () => {
       `Using ${defaultNode}`,
       running,
       [
-        `The template ran on ${defaultNode}.`,
-        '• If it needs a newer version, run vp env default lts to change that default',
+        `vp create used ${defaultNode}.`,
+        '• If the template needs a newer version, run vp env default lts to change that default',
         '• Run vp env current to see which version Vite+ uses and why',
       ].join('\n'),
     ]);
@@ -487,6 +487,24 @@ describe('executeRemoteTemplate with a Node.js range', () => {
       template: 'create-app@1.0.0',
       binDir,
       lookups: [fallbackDir],
+    });
+  });
+
+  // Without a version, npm can select an older release that supports the current Node.js.
+  it.each([
+    ['the selected version', { '2.0.0': '91' }, ['2.0.0'], {}],
+    [
+      'the version that the npm of the other Node.js selects',
+      { '1.0.0': '91', '2.0.0': '90' },
+      ['2.0.0', '1.0.0'],
+      yarnClassic,
+    ],
+  ])('passes the original specifier when no Node.js runs %s', async (_, ranges, releases, info) => {
+    mockRegistry(ranges);
+
+    expect(await generateLatest(releases, info)).toMatchObject({
+      template: 'create-app@latest',
+      binDir: fallbackDir,
     });
   });
 
