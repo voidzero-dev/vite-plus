@@ -64,6 +64,8 @@ D=fallback(
   $B
 )
 E = plain text\u0020
+F=http://a.test/#/start
+G=#fff
 A=2
 `;
     expect(Object.fromEntries(itemValues(schema))).toEqual({
@@ -73,6 +75,8 @@ A=2
       C: '',
       D: 'fallback(\n  $A, # three\n  $B\n)',
       E: 'plain text',
+      F: 'http://a.test/',
+      G: '',
     });
   });
 });

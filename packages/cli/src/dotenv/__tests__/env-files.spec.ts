@@ -81,19 +81,46 @@ describe('localEnvFiles', () => {
   it('reads the plain values of the files for this machine, of each environment', () => {
     write({
       '.env': 'A=1\n',
-      '.env.local': 'B="two" # two\nC=exec("op read x")\nD=$B\n',
+      '.env.local': 'B="two" # two\nC=exec("op read x")\nD=$B\nG=[1, 2]\nH="[1, 2]"\n',
       '.env.production.local': 'E=5\n',
       '.env.test': 'F=6\n',
     });
     const files = localEnvFiles(dir).map(({ file, variables }) => [
       path.basename(file),
-      Object.fromEntries(variables),
+      Object.fromEntries(variables ?? []),
     ]);
     expect(files).toEqual([
-      ['.env.local', { B: 'two' }],
+      ['.env.local', { B: 'two', C: undefined, D: undefined, G: undefined, H: '[1, 2]' }],
       ['.env.production.local', { E: '5' }],
     ]);
   });
+
+  it('reads a value in quotes as varlock does', () => {
+    const json = String.raw`"{\"token\":\"a\"}"`;
+    const pem = '"""\n-----BEGIN KEY-----\nabc\n"""';
+    write({ '.env.local': `A='pa$$word'\nB='kQ(7'\nC=${json}\nD=${pem}\nE='$A'\nF="$A"\n` });
+    expect(Object.fromEntries(localEnvFiles(dir)[0].variables ?? [])).toEqual({
+      A: 'pa$$word',
+      B: 'kQ(7',
+      C: '{"token":"a"}',
+      D: '\n-----BEGIN KEY-----\nabc\n',
+      E: '$A',
+    });
+  });
+
+  // Windows needs a privilege for a symbolic link and has no such file modes.
+  // The root user can read every file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'knows no values of a file that this user cannot read, and skips a link without its target',
+    () => {
+      write({ '.env.production.local': 'E=5\n' });
+      fs.chmodSync(path.join(dir, '.env.production.local'), 0o000);
+      fs.symlinkSync('../.env.local', path.join(dir, '.env.local'));
+      expect(localEnvFiles(dir)).toEqual([
+        { file: path.join(dir, '.env.production.local'), variables: undefined },
+      ]);
+    },
+  );
 });
 
 /** The output of varlock for a parse error in `file`, with the `source` lines below the position. */

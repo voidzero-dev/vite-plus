@@ -13,13 +13,15 @@ import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { displayRelative } from '../utils/path.ts';
 import { errorMsg, log, noteMsg, passMsg, warnMsg } from '../utils/terminal.ts';
-import { ENV_FILE, localEnvFiles } from './env-files.ts';
+import type { LocalEnvFile } from './env-files.ts';
+import { ENV_FILE, environmentOf, localEnvFiles } from './env-files.ts';
 import { ignoreRulesEnv } from './git-ignore.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedPaths } from './integration.ts';
 import type { Leak, SensitiveItem } from './leak-scan.ts';
-import { findLeaks, leakLines, readText, sensitiveItems, textOf } from './leak-scan.ts';
-import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { findLeaks, isSecret, leakLines, readText, sensitiveItems, textOf } from './leak-scan.ts';
+import { itemNames } from './schema-items.ts';
+import { DOTENV_SCHEMA_FILE, readSchemas } from './varlock.ts';
 
 export interface ScanOptions {
   cwd: string;
@@ -40,6 +42,15 @@ export interface ScanReport {
   frozen: Array<string>;
   /** The files and directories that the scan could not read. */
   unreadable: Array<string>;
+  /** The env files of other environments with secrets that the scan does not know. */
+  unknown: ReadonlyArray<UnknownSecrets>;
+}
+
+/** The secrets of an env file that the scan does not look for. */
+interface UnknownSecrets {
+  file: string;
+  /** Those that varlock has to resolve. `undefined` when this user cannot read the file. */
+  keys: ReadonlyArray<string> | undefined;
 }
 
 interface TextFile {
@@ -258,6 +269,42 @@ function isPlaintextFrozenEnv({ file, content }: TextFile): boolean {
 }
 
 /**
+ * The items that only `localFiles` have. Each one is a secret, as for varlock.
+ * An item of the schema that the graph leaves out, such as an `@internal` one,
+ * does not count: it can be public.
+ */
+function undeclaredItems(
+  graph: LoadedEnvGraph,
+  localFiles: ReadonlyArray<LocalEnvFile>,
+): LoadedEnvGraph['config'] {
+  const schemas = readSchemas(loadedPaths(graph));
+  const declared = new Set(schemas.flatMap(({ schema }) => itemNames(schema)));
+  const items: LoadedEnvGraph['config'] = {};
+  for (const name of localFiles.flatMap(({ variables }) => [...(variables?.keys() ?? [])])) {
+    if (!declared.has(name)) {
+      items[name] = { isSensitive: true };
+    }
+  }
+  return items;
+}
+
+/** The secrets of `config` in `files` that the scan does not look for. */
+function unknownSecrets(
+  config: LoadedEnvGraph['config'],
+  files: ReadonlyArray<LocalEnvFile>,
+): Array<UnknownSecrets> {
+  return files.flatMap(({ file, variables }): Array<UnknownSecrets> => {
+    if (variables === undefined) {
+      return [{ file, keys: undefined }];
+    }
+    const keys = Array.from(variables).flatMap(([key, value]) =>
+      value === undefined && isSecret(config[key]) ? [key] : [],
+    );
+    return keys.length === 0 ? [] : [{ file, keys }];
+  });
+}
+
+/**
  * Look for the values of the sensitive items in the files that `options` names:
  * those of `graph`, which has one environment, and those in the env files of
  * the others. Throws when it cannot list the files.
@@ -266,11 +313,22 @@ export function scanProject(options: ScanOptions, graph: LoadedEnvGraph): ScanRe
   const loaded = loadedPaths(graph);
   const directories = new Set(loaded.map((file) => path.dirname(file)));
   const localFiles = Array.from(directories, localEnvFiles).flat();
+  const config = { ...undeclaredItems(graph, localFiles), ...graph.config };
   const items = sensitiveItems(
-    graph.config,
-    localFiles.map(({ variables }) => variables),
+    config,
+    localFiles.flatMap(({ variables }) => variables ?? []),
   );
-  const report: ScanReport = { items, scanned: 0, leaks: [], frozen: [], unreadable: [] };
+  const report: ScanReport = {
+    items,
+    scanned: 0,
+    leaks: [],
+    frozen: [],
+    unreadable: [],
+    unknown: unknownSecrets(
+      config,
+      localFiles.filter(({ file }) => !loaded.includes(file)),
+    ),
+  };
   const sources = new Set([...loaded, ...localFiles.map(({ file }) => file)]);
   const files = options.staged
     ? readStagedFiles(options.cwd)
@@ -285,11 +343,25 @@ export function scanProject(options: ScanOptions, graph: LoadedEnvGraph): ScanRe
   return report;
 }
 
-/** Say which sensitive items of `graph` the scan does not look for, and why. */
+/** Say which secrets in the env files of other environments the scan does not look for. */
+function reportUnknownSecrets({ file, keys }: UnknownSecrets, cwd: string): void {
+  const name = displayRelative(file, cwd);
+  if (keys === undefined) {
+    warnMsg(`The scan does not look for the values in ${name}, because it cannot read the file.`);
+    return;
+  }
+  const environment = environmentOf(path.basename(file));
+  const scan = environment === undefined ? '' : ` Scan with \`--env ${environment}\` too.`;
+  noteMsg(
+    `The scan does not look for ${keys.join(', ')} in ${name}, because varlock has to resolve the value.${scan}`,
+  );
+}
+
+/** Say which secrets of `graph` the scan does not look for, and why. */
 function reportSkippedItems(graph: LoadedEnvGraph, items: ReadonlyArray<SensitiveItem>): void {
   const searched = new Set(items.map(({ key }) => key));
   const skipped = Object.entries(graph.config).filter(
-    ([key, item]) => item.isSensitive && item.preventLeaks !== false && !searched.has(key),
+    ([key, item]) => isSecret(item) && !searched.has(key),
   );
   const errors = graph.errors?.configItems ?? {};
   const withoutValue = skipped.flatMap(([key, item]) => (item.value === undefined ? [key] : []));
@@ -325,10 +397,13 @@ export function reportScan(options: ScanOptions, graph: LoadedEnvGraph): number 
     errorMsg(errorMessage(error));
     return 1;
   }
-  const { items, scanned, leaks, frozen, unreadable } = report;
+  const { items, scanned, leaks, frozen, unreadable, unknown } = report;
   reportSkippedItems(graph, items);
   // Git gives the paths of staged files from the root of the repository.
   const displayPath = (file: string) => (staged ? file : displayRelative(file, cwd) || '.');
+  for (const secrets of unknown) {
+    reportUnknownSecrets(secrets, cwd);
+  }
   if (unreadable.length > 0) {
     errorMsg(`The scan could not read ${unreadable.map(displayPath).join(', ')}.`);
   }

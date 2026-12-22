@@ -502,9 +502,9 @@ vp dotenv scan dist         # a directory, also when Git ignores it
 
 `--staged` reads the content in the Git index, for the whole repository. A scan of a directory leaves out `node_modules` and the env files of your machine, because they are the place of the values. It does search a copy of an env file in the output of a build. `--include-ignored` adds the other files that Git ignores to a scan without a path.
 
-The scan looks for the values of the loaded env. It also looks for the plain values in the env files of your machine for other environments, such as `.env.production.local`. A value that varlock has to resolve for an environment, such as an `exec()` in `.env.production`, needs `--env production`.
+The scan looks for the values of the loaded env, which also decides which items are secrets. It adds the plain values in the env files of your machine for other environments, such as `.env.production.local`. A value there that varlock has to resolve, such as an `exec()` or a list, needs `--env production`.
 
-The scan finds the same forms of a value as [the scan of the build output](#the-scan-of-the-build-output), and skips the same values. It names each item that it does not look for: one that varlock cannot resolve, one without a value, or one with a short value. The exit code is also 1 when the scan cannot read a file.
+The scan finds the same forms of a value as [the scan of the build output](#the-scan-of-the-build-output), and skips the same values. It names each secret that it does not look for: one that varlock has to resolve, one without a value, or one with a short value. The exit code is also 1 when the scan cannot read a file.
 
 ### `vp dotenv exec`
 

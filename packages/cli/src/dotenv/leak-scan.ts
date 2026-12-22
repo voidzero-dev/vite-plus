@@ -4,7 +4,7 @@
 import { constants } from 'node:buffer';
 import fs from 'node:fs';
 
-import type { LoadedEnvGraph } from './integration.ts';
+import type { LoadedEnvGraph, LoadedEnvItem } from './integration.ts';
 import { loadedText } from './integration.ts';
 
 /** The first place of a sensitive value in one file. */
@@ -98,17 +98,21 @@ function writtenForms(text: string): Array<string> {
   return [...forms, ...forms.map(escapeJson), ...keyLines];
 }
 
+/** Whether no file may have the value of `item`. `@sensitive={preventLeaks=false}` allows it. */
+export function isSecret(item: LoadedEnvItem | undefined): boolean {
+  return item?.isSensitive === true && item.preventLeaks !== false;
+}
+
 /**
- * The sensitive items of `config` that have a text to look for, with the values
- * that `otherValues` has for them. `@sensitive={preventLeaks=false}` turns the
- * scan off for one item.
+ * The secrets of `config` that have a text to look for, with the values that
+ * `otherValues` has for them.
  */
 export function sensitiveItems(
   config: LoadedEnvGraph['config'],
-  otherValues: ReadonlyArray<ReadonlyMap<string, string>> = [],
+  otherValues: ReadonlyArray<ReadonlyMap<string, string | undefined>> = [],
 ): Array<SensitiveItem> {
   return Object.entries(config)
-    .filter(([, item]) => item.isSensitive && item.preventLeaks !== false)
+    .filter(([, item]) => isSecret(item))
     .map(([key, item]) => {
       const values = [loadedText(item), ...otherValues.map((variables) => variables.get(key))];
       const texts = [
