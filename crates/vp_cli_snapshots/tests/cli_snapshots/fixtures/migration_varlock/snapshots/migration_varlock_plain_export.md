@@ -21,7 +21,7 @@ VITE+ - The Unified Toolchain for the Web
 • 1 config update applied
 • Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
 ! Warnings:
-  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only to `export default defineConfig(...)` from `vite-plus`, and this config exports something else. To switch, export the config through `defineConfig` and remove the call.
+  - Kept varlockVitePlugin(...) in vite.config.ts: Vite+ adds its varlock integration only to `defineConfig(...)` from `vite-plus`, and this config does not use it. To move the call to Vite+, export the config through that `defineConfig`, then run `vp migrate --full`.
   - Kept the @varlock/vite-integration dependency in package.json: vite.config.ts still uses it.
 ```
 
