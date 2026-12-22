@@ -11,7 +11,14 @@ import { isObjectValue, isStringRecord } from '../../cli/src/utils/json-value.ts
 import type { YamlMapping } from '../../cli/src/utils/yaml-value.ts';
 import { isYamlMapping } from '../../cli/src/utils/yaml-value.ts';
 import upstreamVersions from '../.upstream-versions.json' with { type: 'json' };
-import { parseCargoOxcVersions, replaceCargoCrateVersion } from './cargo-toml.ts';
+import {
+  findWorkspaceDependencies,
+  parseCargoOxcVersions,
+  parseInheritedDependencies,
+  replaceCargoCrateVersion,
+  syncCargoRolldownDependencies,
+} from './cargo-toml.ts';
+import { mergeViteCanary } from './merge-vite-canary.ts';
 import type { PackageManifest as PackageJson } from './package-manifest.ts';
 import { dependencyFields, readPackageManifest } from './package-manifest.ts';
 import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
@@ -902,16 +909,12 @@ export interface CargoOxcChange {
 export function syncCargoOxcVersions(mainCargoSrc: string, rolldownCargoSrc: string) {
   const changes: Array<CargoOxcChange> = [];
 
-  const header = '[workspace.dependencies]';
-  const headerIdx = mainCargoSrc.indexOf(header);
-  if (headerIdx < 0) {
+  const bounds = findWorkspaceDependencies(mainCargoSrc);
+  if (!bounds) {
     return { content: mainCargoSrc, changes };
   }
-  const afterHeader = headerIdx + header.length;
-  const nextHeader = mainCargoSrc.slice(afterHeader).search(/\n\[[^\]\n]+\]/);
-  const sectionEnd = nextHeader < 0 ? mainCargoSrc.length : afterHeader + nextHeader;
 
-  let section = mainCargoSrc.slice(headerIdx, sectionEnd);
+  let section = mainCargoSrc.slice(bounds.start, bounds.end);
 
   const mainVersions = parseCargoOxcVersions(section);
   const rolldownVersions = parseCargoOxcVersions(rolldownCargoSrc);
@@ -937,33 +940,38 @@ export function syncCargoOxcVersions(mainCargoSrc: string, rolldownCargoSrc: str
     return { content: mainCargoSrc, changes };
   }
 
-  const content = mainCargoSrc.slice(0, headerIdx) + section + mainCargoSrc.slice(sectionEnd);
+  const content = mainCargoSrc.slice(0, bounds.start) + section + mainCargoSrc.slice(bounds.end);
   return { content, changes };
 }
 
-// Rewrite the root Cargo.toml oxc pins in place to match the freshly cloned
-// rolldown, so the bumped rolldown source compiles against the same oxc release.
-function syncCargoOxcWithRolldown(rootDir: string): void {
+// Rewrite the root Cargo.toml in place to match the freshly cloned rolldown, so the
+// bumped rolldown source finds every dependency it inherits and compiles against the
+// same oxc release.
+function syncCargoWithRolldown(rootDir: string): void {
   const mainCargoPath = join(rootDir, 'Cargo.toml');
   const rolldownCargoPath = join(rootDir, ROLLDOWN_DIR, 'Cargo.toml');
   if (!existsSync(mainCargoPath) || !existsSync(rolldownCargoPath)) {
     return;
   }
 
-  const { content, changes } = syncCargoOxcVersions(
-    readFileSync(mainCargoPath, 'utf8'),
-    readFileSync(rolldownCargoPath, 'utf8'),
+  const rolldownCargoSrc = readFileSync(rolldownCargoPath, 'utf8');
+  const inherited = new Set(
+    globSync(`${ROLLDOWN_DIR}/crates/*/Cargo.toml`, { cwd: rootDir }).flatMap((file) =>
+      parseInheritedDependencies(readFileSync(join(rootDir, file), 'utf8')),
+    ),
   );
-  if (changes.length === 0) {
-    log('✓ Cargo.toml oxc versions already in sync');
+  const oxc = syncCargoOxcVersions(readFileSync(mainCargoPath, 'utf8'), rolldownCargoSrc);
+  const shared = syncCargoRolldownDependencies(oxc.content, rolldownCargoSrc, inherited);
+  if (oxc.changes.length === 0 && shared.changes.length === 0) {
+    log('✓ Cargo.toml already in sync with rolldown');
     return;
   }
 
-  writeFileSync(mainCargoPath, content, 'utf8');
-  for (const change of changes) {
-    log(`  ${change.key}: ${change.from} -> ${change.to}`);
+  writeFileSync(mainCargoPath, shared.content, 'utf8');
+  for (const change of [...oxc.changes, ...shared.changes]) {
+    log(`  ${change.key}: ${change.from ?? '(new)'} -> ${change.to}`);
   }
-  log('✓ Cargo.toml oxc versions updated; run `cargo update` to refresh Cargo.lock');
+  log('✓ Cargo.toml updated; run `cargo update --workspace` to refresh Cargo.lock');
 }
 
 export async function syncRemote() {
@@ -1009,9 +1017,10 @@ export async function syncRemote() {
   for (const [dir, { repo, branch, hash }] of upstreamRepos) {
     cloneOrResetRepo(repo, join(rootDir, dir), branch, hash);
   }
+  mergeViteCanary(rootDir);
 
   // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
-  syncCargoOxcWithRolldown(rootDir);
+  syncCargoWithRolldown(rootDir);
   patchOxcNode(rootDir);
 
   log('Reading pnpm-workspace.yaml files...');
