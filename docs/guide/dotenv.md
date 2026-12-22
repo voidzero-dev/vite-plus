@@ -221,7 +221,7 @@ DATABASE_URL=
 
 ### Values in tests
 
-Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files and the variables of your shell. varlock validates both. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
+Put the values for all tests in `.env.test`, or in [`test.env`](https://vitest.dev/config/env) of `vite.config.ts`, which overrides the env files and the variables of your shell. A [`globalSetup`](https://vitest.dev/config/globalsetup) file can also set a variable in `process.env`, such as the URL of a test container. That overrides the env files and the shell, but not `test.env`. varlock validates all these values. A test run has one env: when several projects set a variable to different values in `test.env`, each test gets the value of the first project, with a warning.
 
 To change a secret or a `@dynamic` item in one test file, mock the module:
 
@@ -231,7 +231,7 @@ import { vi } from 'vite-plus/test';
 vi.mock('varlock/env', () => ({ ENV: { STRIPE_SECRET_KEY: 'sk_test_other' } }));
 ```
 
-The mock replaces `ENV` in this file, so give it each secret and `@dynamic` item that the code reads. It does not change another public item, because its value is already in the code. `vi.stubEnv()` changes `import.meta.env` and `process.env`, but not `ENV`.
+The mock replaces `ENV` in this file, so give it each secret and `@dynamic` item that the code reads. It does not change another public item, because its value is already in the code. `vi.stubEnv()` changes `import.meta.env` and `process.env`, but not `ENV`. The same applies to a setup file that writes to `process.env`.
 
 ### Using `ENV` in `vite.config.ts`
 
@@ -262,7 +262,7 @@ Prefer `ENV` to `loadEnv()`, which reads the env files without the schema. It do
 
 You do not need to copy the result of `loadEnv()` into `process.env`: the Vite commands put the validated values there. Such a copy counts as a part of its env file, not as a variable of your shell. A warning names each copied variable that another env file overrides.
 
-A variable that `vite.config.ts` sets in `process.env` counts as one of your shell: it overrides the env files, and varlock validates it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`. The `vp dotenv` commands do not run the config, so make the item optional when no file has a value for it. A `define` for `import.meta.env.VITE_COMMIT` does not change `ENV.VITE_COMMIT` in `vp dev` and `vp build`. It does in `vp test`, because Vitest puts the value into `process.env`.
+A variable that `vite.config.ts` sets in `process.env` counts as one of your shell: it overrides the env files, and varlock validates it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`. If you merge configs, also write `defineConfig(mergeConfig(shared, app))`, because the first `defineConfig` loads the schema. The `vp dotenv` commands do not run the config, so make the item optional when no file has a value for it. A `define` for `import.meta.env.VITE_COMMIT` does not change `ENV.VITE_COMMIT` in `vp dev` and `vp build`. It does in `vp test`, because Vitest puts the value into `process.env`.
 
 ## Add a variable
 
