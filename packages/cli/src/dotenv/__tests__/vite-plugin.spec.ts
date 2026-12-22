@@ -90,6 +90,8 @@ async function startServer(config: InlineConfig): Promise<ViteDevServer> {
     configFile: false,
     logLevel: 'silent',
     server: { middlewareMode: true, ws: false },
+    // The optimizer goes on after the test, which removes its files.
+    optimizeDeps: { noDiscovery: true },
     ...config,
   });
   servers.push(server);
