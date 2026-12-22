@@ -1190,7 +1190,7 @@ jobs:
         uses: hustcer/setup-nu@eacad52a4634c4f8d17a94916f93be6856861b9c # v3.29
         with:
           # renovate: datasource=github-releases depName=nushell/nushell
-          version: '0.117.0'
+          version: '0.118.0'
 
       - uses: ./.github/actions/setup-ci-node
 
