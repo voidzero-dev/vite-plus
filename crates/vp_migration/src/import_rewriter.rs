@@ -3577,7 +3577,24 @@ import { defineConfig as pack } from 'tsdown';
                 "tsdown.config.ts",
                 "export default { external: ['b'] };",
                 "{ config: file, skipNodeModulesBundle: true }",
-                Some("{ config: file, deps: { neverBundle: true } }"),
+                None,
+            ),
+            ("tsdown.config.ts", "export default {};", "{ config: file, noExternal: ['a'] }", None),
+            // The call builds other packages, which can load a config of their own.
+            (
+                "packages/lib/tsdown.config.ts",
+                "export default { external: ['b'] };",
+                "{ workspace: ['packages/lib'], skipNodeModulesBundle: true }",
+                None,
+            ),
+            ("tsdown.config.ts", "export default { workspace: true };", skip, None),
+            ("tsdown.config.ts", "export default { workspace: false };", skip, Some(upgraded)),
+            ("tsdown.config.ts", "export default { cwd: './packages/lib' };", skip, None),
+            (
+                "tsdown.config.ts",
+                "export default { cwd: './packages/lib' };",
+                "{ cwd: '.', skipNodeModulesBundle: true }",
+                Some("{ cwd: '.', deps: { neverBundle: true } }"),
             ),
             (
                 "tsdown.config.ts",
@@ -3691,7 +3708,12 @@ import { defineConfig as pack } from 'tsdown';
             "packages/lib/vite.config.ts",
             "export default { pack: { deps: { skipNodeModulesBundle: true } } };",
         );
-        // A script at the root can build each package through `cwd`.
+        write_pack_fixture(
+            root,
+            "packages/lib/tsdown.config.ts",
+            "export default { entry: 'src/index.ts' };",
+        );
+        // A script at the root can build each package through `cwd` or `config`.
         write_pack_fixture(
             root,
             "package.json",
@@ -3700,7 +3722,7 @@ import { defineConfig as pack } from 'tsdown';
         write_pack_fixture(
             root,
             "scripts/build.ts",
-            "import { build } from 'tsdown';\nawait build({ cwd: './packages/lib', skipNodeModulesBundle: true });\nawait build({ cwd: './packages/production', skipNodeModulesBundle: true });\nawait build({ cwd, skipNodeModulesBundle: true });\n",
+            "import { build } from 'tsdown';\nawait build({ cwd: './packages/lib', skipNodeModulesBundle: true });\nawait build({ cwd: './packages/production', skipNodeModulesBundle: true });\nawait build({ cwd, skipNodeModulesBundle: true });\nawait build({ config: './packages/lib/tsdown.config.ts', skipNodeModulesBundle: true });\nawait build({ config: './packages/lib', skipNodeModulesBundle: true });\n",
         );
         assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
         let deps = "deps: { alwaysBundle: ['@repo/shared', '@repo/shared/**', '@repo/utils'], neverBundle: true }";
@@ -3712,7 +3734,9 @@ import { defineConfig as pack } from 'tsdown';
         for expected in [
             &format!("build({{ cwd: './packages/lib', {deps} }})"),
             "build({ cwd: './packages/production', deps: { neverBundle: true } })",
-            "build({ cwd, deps: { neverBundle: true } })",
+            "build({ cwd, skipNodeModulesBundle: true })",
+            &format!("build({{ config: './packages/lib/tsdown.config.ts', {deps} }})"),
+            &format!("build({{ config: './packages/lib', {deps} }})"),
         ] {
             assert!(actual.contains(expected), "{actual}");
         }
@@ -3756,6 +3780,72 @@ import { defineConfig as pack } from 'tsdown';
         assert!(actual.contains("alwaysBundle: ['@repo/shared', '@repo/utils']"), "{actual}");
         // The declarations keep their own setting.
         assert!(actual.contains("dts: { alwaysBundle: [], neverBundle: true }"), "{actual}");
+    }
+
+    #[test]
+    fn migrate_skip_node_modules_keeps_workspace_packages_in_declarations() {
+        let migrate = |dts: &str, config: &str, import: &str| {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            write_tsdown_fixture(root, "0.23.0");
+            let script = format!(
+                "import {{ build }} from 'vite-plus/pack';\nawait build({{ deps: {{ dts: {dts} }}, skipNodeModulesBundle: true }});\n",
+            );
+            let index = format!("export * from '{import}';\n");
+            for (file, content) in [
+                ("packages/lib/package.json", r#"{ "devDependencies": { "@repo/shared": "*" } }"#),
+                ("packages/lib/index.ts", &index),
+                ("packages/lib/tsdown.config.ts", config),
+                ("packages/lib/scripts/build.ts", &script),
+                ("packages/shared/package.json", r#"{ "name": "@repo/shared" }"#),
+            ] {
+                write_pack_fixture(root, file, content);
+            }
+            let options = RewriteImportsOptions {
+                project_dirs: Some(["lib", "shared"].map(|n| root.join("packages").join(n)).into()),
+                ..RewriteImportsOptions::default()
+            };
+            let result = rewrite_imports_in_directory_with_options(root, options).unwrap();
+            let actual =
+                std::fs::read_to_string(root.join("packages/lib/scripts/build.ts")).unwrap();
+            assert_eq!(result.warnings.is_empty(), actual != script, "{dts} {config}: {actual}");
+            (actual != script).then_some(actual)
+        };
+        let no_rules = "export default {};";
+        for (dts, expected) in [
+            // The declarations bundle what `deps.alwaysBundle` lists.
+            ("{}", "{}"),
+            ("{ neverBundle: ['a'] }", "{ neverBundle: ['a'] }"),
+            // Their own list replaces it.
+            ("{ alwaysBundle: [] }", "{ alwaysBundle: ['@repo/shared'] }"),
+            (
+                "{ alwaysBundle: ['a', /b/, /* c */], neverBundle: ['d'] }",
+                "{ alwaysBundle: ['a', /b/, '@repo/shared', /* c */], neverBundle: ['d'] }",
+            ),
+            ("{ alwaysBundle: 'a' }", "{ alwaysBundle: ['a', '@repo/shared'] }"),
+            // They bundle no other package.
+            ("{ neverBundle: true }", "{ alwaysBundle: [], neverBundle: true }"),
+            (
+                "{ alwaysBundle: ['a'], neverBundle: true }",
+                "{ alwaysBundle: ['a'], neverBundle: true }",
+            ),
+        ] {
+            let actual = migrate(dts, no_rules, "@repo/shared").unwrap();
+            assert!(actual.contains("alwaysBundle: ['@repo/shared'], "), "{actual}");
+            assert!(actual.contains(&format!("dts: {expected}")), "{dts}: {actual}");
+        }
+        for (dts, config) in [
+            ("{ alwaysBundle: (id) => id === 'a' }", no_rules),
+            ("{ alwaysBundle(id) { return id === 'a' } }", no_rules),
+            ("{ ...rules }", no_rules),
+            ("rules", no_rules),
+            ("{}", "export default { deps: { dts: { alwaysBundle: ['a'] } } };"),
+            ("{}", "export default { deps: { dts: { neverBundle: true } } };"),
+        ] {
+            assert_eq!(migrate(dts, config, "@repo/shared"), None, "{dts} {config}");
+            // Without a workspace package to bundle, the rules keep their meaning.
+            assert!(migrate(dts, config, "react").is_some(), "{dts} {config}");
+        }
     }
 
     #[test]

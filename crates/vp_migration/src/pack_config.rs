@@ -9,7 +9,7 @@ use std::{
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
-use loaded_config::conflicts_with_loaded_config;
+use loaded_config::build_call_blocker;
 pub use native_preview::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
@@ -33,12 +33,13 @@ pub(crate) struct PackFile<'a> {
 
 impl<'a> PackFile<'a> {
     /// The directory of the package that owns the file, where its scripts run.
-    fn package(self) -> Option<&'a Path> {
+    fn package(self) -> &'a Path {
         self.path
             .ancestors()
             .skip(1)
             .take_while(|directory| directory.starts_with(self.root))
             .find(|directory| directory.join("package.json").is_file())
+            .unwrap_or(self.root)
     }
 }
 
@@ -76,13 +77,12 @@ pub(crate) fn rewrite_pack_build_options(
         if !is_pack_build_object(object) {
             return false;
         }
-        let warning = if external_skip_needs_manual_migration(object) {
-            EXTERNAL_SKIP_WARNING
-        } else if conflicts_with_loaded_config(object, file) {
-            LOADED_CONFIG_WARNING
+        let blocker = if external_skip_needs_manual_migration(object) {
+            Some(EXTERNAL_SKIP_WARNING)
         } else {
-            return true;
+            build_call_blocker(object, file)
         };
+        let Some(warning) = blocker else { return true };
         if !warnings.iter().any(|existing| existing == warning) {
             warnings.push(warning.to_owned());
         }
@@ -359,13 +359,27 @@ fn path_option<D: Doc>(options: &Node<'_, D>, name: &str, base: &Path) -> Option
     Some(path)
 }
 
-/// The directory that the options build in. None if they set a `cwd` that is not a string literal.
+/// The directory that the options build in. Without `cwd`, tsdown builds where a config that
+/// `config` names is. None if they set the directory without a string literal.
 fn build_directory<D: Doc>(options: &Node<'_, D>, file: PackFile<'_>) -> Option<PathBuf> {
-    let package = file.package()?;
-    if find_property(options, "cwd").is_none() {
-        return Some(package.to_path_buf());
+    let package = file.package();
+    if find_property(options, "cwd").is_some() {
+        return path_option(options, "cwd", package);
     }
-    path_option(options, "cwd", package)
+    if let Some(config) = find_property(options, "config")
+        && config
+            .field("value")
+            .is_none_or(|value| !matches!(value.kind().as_ref(), "true" | "false"))
+    {
+        let path = path_option(options, "config", package)?;
+        if path.is_file() {
+            return path.parent().map(Path::to_path_buf);
+        }
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    Some(package.to_path_buf())
 }
 
 /// Edits only direct properties. Spreads, duplicate keys and computed keys make
@@ -472,6 +486,12 @@ const LOADED_CONFIG_WARNING: &str = concat!(
     "options of the call were left unchanged. ",
     "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
 );
+const UNKNOWN_PACKAGES_WARNING: &str = concat!(
+    "Cannot safely upgrade the options of a build() call, because migration cannot tell which ",
+    "packages it builds or bundles. Migrate them manually; apart from dts, the options of the ",
+    "call were left unchanged. ",
+    "See https://tsdown.dev/options/dependencies#migration-from-deprecated-options",
+);
 const EXTERNAL_SKIP_WARNING: &str = concat!(
     "Cannot safely combine external with skipNodeModulesBundle. ",
     "Migrate this pack config manually; its options were left unchanged. ",
@@ -501,6 +521,27 @@ fn skips_node_modules<D: Doc>(config: &Node<'_, D>) -> bool {
             deps.kind() == "object"
                 && property_value(&deps, "skipNodeModulesBundle")
                     .is_some_and(|value| value.kind() == "true")
+        })
+}
+
+/// Whether `deps.dts` can hold rules that decide which packages the declarations bundle, in a form
+/// that `keep_workspace_packages_bundled` cannot extend.
+fn has_unknown_dts_rules<D: Doc>(options: &Node<'_, D>) -> bool {
+    let Some(dts) = property_value(options, "deps").and_then(|deps| find_property(&deps, "dts"))
+    else {
+        return false;
+    };
+    let Some(dts) = dts.field("value").filter(|dts| dts.kind() == "object" && can_edit_object(dts))
+    else {
+        return true;
+    };
+    let never_bundles =
+        property_value(&dts, "neverBundle").is_some_and(|value| value.kind() == "true");
+    !never_bundles
+        && find_property(&dts, "alwaysBundle").is_some_and(|list| {
+            list.field("value").is_none_or(|list| {
+                !matches!(list.kind().as_ref(), "array" | "string" | "regex" | "undefined" | "null")
+            })
         })
 }
 
@@ -751,24 +792,46 @@ fn keep_workspace_packages_bundled<D: Doc>(
                 return;
             }
             let patterns = bundled_workspace_imports(&directory, file.root, file.project_dirs);
-            if !patterns.is_empty() {
-                let patterns: Vec<_> =
-                    patterns.iter().map(|pattern| format!("'{pattern}'")).collect();
-                deps.set_default(
-                    "alwaysBundle",
-                    &format!("alwaysBundle: [{}]", patterns.join(", ")),
-                );
-                // `deps.dts` falls back to the `alwaysBundle` of `deps`.
-                if let Some(dts) = deps.value("dts").filter(|dts| dts.kind() == "object") {
-                    let dts = edit_object(&dts.text(), |dts| {
+            if patterns.is_empty() {
+                return;
+            }
+            let patterns: Vec<_> = patterns.iter().map(|pattern| format!("'{pattern}'")).collect();
+            let patterns = patterns.join(", ");
+            deps.set_default("alwaysBundle", &format!("alwaysBundle: [{patterns}]"));
+            if let Some(dts) = deps.value("dts").filter(|dts| dts.kind() == "object") {
+                let dts = edit_object(&dts.text(), |dts| {
+                    // An own `alwaysBundle` replaces the one of `deps`, and either one wins over
+                    // `neverBundle: true`.
+                    if dts.value("neverBundle").is_some_and(|value| value.kind() == "true") {
                         dts.set_default("alwaysBundle", "alwaysBundle: []");
-                    });
-                    deps.replace_value("dts", dts);
-                }
+                    } else if let Some(list) = dts.value("alwaysBundle")
+                        && let Some(list) = extend_list(&list, &patterns)
+                    {
+                        dts.replace_value("alwaysBundle", list);
+                    }
+                });
+                deps.replace_value("dts", dts);
             }
         });
         config.replace_value("deps", updated);
     })
+}
+
+/// Add `items` to a list that can also be written as a single string or regular expression.
+fn extend_list<D: Doc>(list: &Node<'_, D>, items: &str) -> Option<String> {
+    let text = list.text();
+    match list.kind().as_ref() {
+        "string" | "regex" => Some(format!("[{text}, {items}]")),
+        "array" => {
+            let last = list.children().filter(|node| node.is_named() && node.kind() != "comment");
+            let (position, items) = match last.last() {
+                Some(last) => (last.range().end, format!(", {items}")),
+                None => (list.range().start + 1, items.to_owned()),
+            };
+            Some(apply_edits(&text, vec![(position..position, items)], list.range().start))
+        }
+        _ => None,
+    }
 }
 
 fn move_option(
