@@ -115,13 +115,33 @@ export interface ItemValue {
   isComputed: boolean;
 }
 
-/** A reference such as `$NAME` or `${NAME}`, or a command in `$(…)`. A `\` before it makes it a text. */
-const EXPANSION = /(?<!\\)\$(?:[A-Za-z_]|\{[A-Za-z_]|\()/;
+/**
+ * A reference: `$NAME`, `${NAME}`, or `${NAME:-text}`. A `\` before it makes it a
+ * text, as does another end of the braces. A match has no `text`, which can have
+ * references too.
+ */
+const REFERENCE = /(?<!\\)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_][\w.]*)(?=(?::?-[^}]+)?\}))/g;
+/** A reference in a call, such as `ref(NAME)` in `fallback(ref(NAME), 1)`. */
+const REFERENCE_IN_CALL = new RegExp(
+  String.raw`${REFERENCE.source}|\bref\(\s*["']?([A-Za-z_]\w*)`,
+  'g',
+);
+/** The start of a command, such as `$(openssl rand -hex 32)`. */
+const COMMAND = /(?<!\\)\$\(/;
 
 /** Whether `text` is one call, such as `exec("op read x")`. */
 export function isCall(text: string): boolean {
   const start = /^(?:\$|[A-Za-z_]\w*)(?=\()/.exec(text)?.[0];
   return start !== undefined && closingBracket(text, start.length) === text.length - 1;
+}
+
+/** Whether `text`, which is not in single quotes, has a reference or a command. */
+function hasExpansion(text: string): boolean {
+  const command = COMMAND.exec(text);
+  return (
+    text.search(REFERENCE) !== -1 ||
+    (command !== null && closingBracket(text, command.index + 1) !== undefined)
+  );
 }
 
 /** Read a value of `itemValues` as varlock does: without the quotes, and without the `\` before a character. */
@@ -136,22 +156,26 @@ export function readValue(raw: string): ItemValue {
   return {
     text:
       quote === '"' || quote === '`' ? withDollars.replaceAll(String.raw`\n`, '\n') : withDollars,
-    isComputed: EXPANSION.test(text) || (quote === '' && isCall(text)),
+    isComputed: hasExpansion(text) || (quote === '' && isCall(text)),
   };
 }
 
-/**
- * The names that `value` refers to: `$NAME`, `${NAME}`, and `ref(NAME)`. A text in
- * single quotes has none.
- */
+/** The names that `text` refers to, a text with calls such as `fallback($A, ref(B))`. */
+export function referencesInCalls(text: string): Array<string> {
+  return Array.from(
+    text.matchAll(REFERENCE_IN_CALL),
+    ([, name, inBraces, argument]) => name ?? inBraces ?? argument,
+  );
+}
+
+/** The names that the value `value` of an item refers to. A text in single quotes has none. */
 export function references(value: string): Array<string> {
   if (value.startsWith("'")) {
     return [];
   }
-  return Array.from(
-    value.matchAll(/(?<!\\)\$\{?([A-Za-z_]\w*)|\bref\(\s*["']?([A-Za-z_]\w*)/g),
-    ([, variable, argument]) => variable ?? argument,
-  );
+  return isCall(value)
+    ? referencesInCalls(value)
+    : Array.from(value.matchAll(REFERENCE), ([, name, inBraces]) => name ?? inBraces);
 }
 
 /**

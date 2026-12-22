@@ -93,7 +93,12 @@ describe('readValue', () => {
     [String.raw`pa\$word`, 'pa$word', false],
     ['$OTHER', '$OTHER', true],
     ['"http://${HOST}:$PORT"', 'http://${HOST}:$PORT', true],
+    ['${HOST:-localhost}', '${HOST:-localhost}', true],
     ['$(openssl rand -hex 32)', '$(openssl rand -hex 32)', true],
+    // Without its end, an expansion is a text.
+    ['pa${word', 'pa${word', false],
+    ['pa${word:text}', 'pa${word:text}', false],
+    ['pa$(word', 'pa$(word', false],
     ['exec(`op read x`)', 'exec(`op read x`)', true],
     // Text behind the call makes it a text.
     ['https(x)://a', 'https(x)://a', false],
@@ -106,13 +111,20 @@ describe('references', () => {
   it('reads the names in a value', () => {
     expect(references('fallback(\n  $B,\n  ref(C)\n)')).toEqual(['B', 'C']);
     expect(references('${E}-$A')).toEqual(['E', 'A']);
-    expect(references('"$G ref(\'H\')"')).toEqual(['G', 'H']);
+    expect(references('${A:-$B} ${C-text} ${app.host}')).toEqual(['A', 'B', 'C', 'app.host']);
     expect(references('plain')).toEqual([]);
   });
 
   it('finds none in single quotes, and none behind a backslash', () => {
     expect(references("'$A and ${B}'")).toEqual([]);
     expect(references(String.raw`"pa\$A"`)).toEqual([]);
+  });
+
+  it('finds none in a text that only looks like a reference', () => {
+    expect(references('pa${word!9%aa')).toEqual([]);
+    expect(references('"pa${word:text}"')).toEqual([]);
+    expect(references('a ref(B)')).toEqual([]);
+    expect(references('"ref(B)"')).toEqual([]);
   });
 });
 
