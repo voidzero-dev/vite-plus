@@ -1451,8 +1451,10 @@ pub(crate) fn resolve_external_node_executable(
         return Err(format!("Failed to query Node executable: {}", output.status));
     }
     let executable = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
-    AbsolutePathBuf::new(executable.trim().into())
-        .ok_or_else(|| format!("Invalid Node executable path: {}", executable.trim()))
+    let executable = AbsolutePathBuf::new(executable.trim().into())
+        .ok_or_else(|| format!("Invalid Node executable path: {}", executable.trim()))?;
+    // Callers look for bundled tools beside the executable.
+    Ok(vp_js_runtime::resolve_binary_only_link(vp_js_runtime::JsRuntimeType::Node, executable))
 }
 
 /// Locate `tool` among the system tools on PATH, or return `None` to select

@@ -1511,6 +1511,7 @@ When `--node` **is provided**:
 1. **Version Resolution**: Specified versions are resolved to exact versions
 2. **Auto-Install**: If the version isn't installed, it's downloaded automatically
 3. **PATH Construction**: Constructs PATH with specified version's bin directory
+   - A system-first package manager keeps precedence over the npm bundled with that version. If its directory also contains `node`, a directory with only the specified `node` goes first on PATH.
 4. **Tool Tracking**: Records the supplied tools in `VP_PATH_INJECTED_TOOLS`, together with the new PATH
 
 ### Examples
