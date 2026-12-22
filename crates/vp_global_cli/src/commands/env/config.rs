@@ -181,6 +181,17 @@ pub async fn resolve_version(cwd: &AbsolutePath) -> Result<VersionResolution, Er
     resolve_version_from_files(cwd).await
 }
 
+/// Resolve the Node.js version that global packages use.
+///
+/// Global packages belong to no project, so this skips project files:
+/// the session override wins, then the user default, then the latest LTS.
+pub async fn resolve_global_version() -> Result<String, Error> {
+    if let Some(session) = resolve_session_version().await? {
+        return Ok(session.version);
+    }
+    Ok(resolve_default_version(&NodeProvider::new()).await?.version)
+}
+
 /// Resolve the session override set by `vp env use`, if any.
 ///
 /// The `VP_NODE_VERSION` env var takes precedence over the
@@ -251,10 +262,15 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
         });
     }
 
+    resolve_default_version(&provider).await
+}
+
+/// Resolve the user default, or the latest LTS when none is set.
+async fn resolve_default_version(provider: &NodeProvider) -> Result<VersionResolution, Error> {
     // CLI-specific: Check user default from config
     let config = load_config().await?;
     if let Some(default_version) = config.default_node_version {
-        let resolved = resolve_version_alias(&default_version, &provider).await?;
+        let resolved = resolve_version_alias(&default_version, provider).await?;
         let is_alias = default_version.eq_ignore_ascii_case("lts")
             || NodeProvider::is_latest_alias(&default_version);
         return Ok(VersionResolution {
@@ -1361,6 +1377,24 @@ mod tests {
                 assert_eq!(resolution_from_files.source, ".node-version");
             },
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_global_version_prefers_session_over_default() {
+        let temp_dir = TempDir::new().unwrap();
+        let home = (env_vars::VP_HOME, temp_dir.path().as_os_str());
+        with_mock_node_index([home], || async {
+            assert_eq!(resolve_global_version().await.unwrap(), "24.11.0");
+
+            let config =
+                Config { default_node_version: Some("20.18.0".to_string()), ..Default::default() };
+            save_config(&config).await.unwrap();
+            assert_eq!(resolve_global_version().await.unwrap(), "20.18.0");
+
+            write_session_version("22.20.0").await.unwrap();
+            assert_eq!(resolve_global_version().await.unwrap(), "22.20.0");
+        })
         .await;
     }
 
