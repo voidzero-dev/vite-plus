@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "tool that only the managed node directory has"

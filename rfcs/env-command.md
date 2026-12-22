@@ -524,7 +524,8 @@ selected Node runtime, while an independently selected npm keeps its own bin
 directory ahead of the runtime's bundled npm.
 A system-first npm on PATH keeps its position: neither the bundled npm nor the
 npm that the project pins goes before it. For a managed runtime, a directory with
-only the selected `node` then goes first on PATH.
+only the selected `node` then goes first on PATH. The bin directory of the runtime
+goes last, so its other tools, such as Corepack, stay available.
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.

@@ -104,11 +104,11 @@ steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/npm/.cache-v1/10.5.0/$VPT_REGISTRY_KEY"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pinned-npm", "$VP_HOME/package_manager/npm/.cache-v1/10.5.0/$VPT_REGISTRY_KEY/npm"], snapshot = false },
   { argv = ["vp", "env", "off", "npm"], snapshot = false },
-  { argv = ["node", "sh", "-c", "node; npm run; npx tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Children of the node shim get the selected Node.js and the system npm." },
+  { argv = ["node", "sh", "-c", "node; npm run; npx tool; bundled-tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Children of the node shim get the selected Node.js, the system npm, and the other tools of the managed Node.js." },
   { argv = ["node", "sh", "-c", "$VP_HOME/bin/node npm run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "A child that starts the shim again gets the same tools." },
   { argv = ["node", "npm", "run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Without a system npm, the bundled npm runs." },
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@10.5.0"], snapshot = false },
-  { argv = ["node", "sh", "-c", "node; npm run; npx tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The system npm also wins over the npm that the project pins." },
+  { argv = ["node", "sh", "-c", "node; npm run; npx tool; bundled-tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The system npm also wins over the npm that the project pins." },
   { argv = ["node", "sh", "-c", "$VP_HOME/bin/node npm run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The nested shim gets the same tools here too." },
   { argv = ["node", "npm", "run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Without a system npm, the pinned npm runs." },
 ]

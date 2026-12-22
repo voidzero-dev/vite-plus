@@ -857,7 +857,8 @@ async fn prepare_js_child_path(
 ///
 /// The directory of a system package manager can also contain `node`. The bin
 /// directory of `runtime` before it would replace the system npm too, so only
-/// `node` goes first.
+/// `node` goes first. The bin directory goes last, where its other tools, such
+/// as Corepack and packages that npm installed there, stay available.
 pub(crate) fn keep_selected_node_first(
     child_env: &mut ToolPathEnv,
     runtime: &vp_js_runtime::JsRuntime,
@@ -873,9 +874,10 @@ pub(crate) fn keep_selected_node_first(
     }
     let node_dir = runtime.create_binary_only_dir().unwrap_or_else(|error| {
         tracing::debug!("Failed to link the selected Node.js: {error}");
-        bin_dir
+        bin_dir.clone()
     });
     child_env.prepend(node_dir, &["node"], PrependOptions::default())?;
+    child_env.append(bin_dir)?;
     Ok(())
 }
 
@@ -3347,7 +3349,8 @@ mod tests {
     }
 
     /// Only the selected `node` goes before a system-first npm, also when the
-    /// project pins npm. A system Node.js changes nothing on the child PATH.
+    /// project pins npm. The bin directory of the selected Node.js goes last.
+    /// A system Node.js changes nothing on the child PATH.
     #[tokio::test]
     async fn test_prepare_js_child_path_keeps_a_system_first_npm() {
         let layout = ForbiddenLayout::new();
@@ -3389,7 +3392,8 @@ mod tests {
             let mut dirs = std::env::split_paths(&child_path);
             let node_dir = dirs.next().unwrap();
             assert!(node_dir.join(exe("node")).is_file(), "{manifest}");
-            assert_eq!(std::env::join_paths(dirs).unwrap(), path, "{manifest}");
+            let expected = [&shims, &layout.system_bin, &layout.managed_bin];
+            assert!(dirs.eq(expected.into_iter().cloned()), "{manifest}: {child_path:?}");
             let npm = vp_command::resolve_bin("npm", Some(&child_path), &layout.cwd).unwrap();
             assert_eq!(npm.parent().unwrap().as_path(), layout.system_bin, "{manifest}");
             assert_eq!(child_tools, "node", "{manifest}");

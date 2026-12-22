@@ -17,14 +17,15 @@ The directory of the system npm and the managed Node.js each contain node, npm, 
 ## `vp env off npm`
 
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c 'node; npm run; npx tool'`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c 'node; npm run; npx tool; bundled-tool'`
 
-Children of the node shim get the selected Node.js and the system npm.
+Children of the node shim get the selected Node.js, the system npm, and the other tools of the managed Node.js.
 
 ```
 node selected by the project
 system npm, running on: node selected by the project
 system npx, running on: node selected by the project
+tool that only the managed node directory has
 ```
 
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c '$VP_HOME/bin/node npm run'`
@@ -46,7 +47,7 @@ npm bundled with the selected node
 ## `vpt json-edit package.json packageManager npm@10.5.0`
 
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c 'node; npm run; npx tool'`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c 'node; npm run; npx tool; bundled-tool'`
 
 The system npm also wins over the npm that the project pins.
 
@@ -54,6 +55,7 @@ The system npm also wins over the npm that the project pins.
 node selected by the project
 system npm, running on: node selected by the project
 system npx, running on: node selected by the project
+tool that only the managed node directory has
 ```
 
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin node sh -c '$VP_HOME/bin/node npm run'`
