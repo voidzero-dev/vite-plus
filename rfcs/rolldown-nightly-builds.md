@@ -108,15 +108,14 @@ A pull request that adds a patch runs the `resolve` and `build` jobs with it, so
 
 The script then runs the steps of a normal upgrade: install, `tool sync-remote`, dedupe, and the sync of bundled dependencies. These steps resolve the lockfile again, so a transitive dependency can move too. The nightly pull request lists each of these versions and each catalog range that moved. A run that fails after this step has the same list as `pr-body.md` in its `rolldown-nightly` artifact. `build-upstream` compiles the Linux x64 target with the `ci` profile, and the job runs the unit tests.
 
-No AI step repairs a failed build. The nightly measures whether `main` of Vite+ builds with the next Rolldown and Vite, and a repair would hide the answer. Fixes come from two reviewed places: `rolldown-canary` for Vite, and the patch directory for Vite+.
+No AI step repairs a failed build. The nightly measures whether `main` of Vite+ builds with the next Rolldown and Vite, and a repair would hide the answer. Fixes come from two places: `rolldown-canary` for Vite, and the patch directory for Vite+, where each patch passes a review.
 
-Five parts of the existing pipeline assumed released versions. This RFC changes them:
+Four parts of the existing pipeline assumed released versions. This RFC changes them:
 
 - **Cargo dependencies.** The vendored Rolldown crates inherit from the root `Cargo.toml`. `sync-remote` copied the Oxc versions only, so a new Rolldown crate or registry dependency broke `cargo` until somebody added it by hand. It now adds each dependency that a Rolldown crate inherits and raises a requirement that is older than Rolldown's. It keeps the features of the root manifest and each requirement with an operator, such as `walkdir = "=2.5.0"`. The daily upgrade uses the same code.
 - **Native binding for the build.** The JavaScript build of Vite+ runs Rolldown. `download-rolldown-binaries` fetched the binding from npm by the version in the Rolldown source, and an unreleased commit still has the version of the last release. The action now reads `"preview": true` from `.upstream-versions.json` and downloads the binding of the pinned commit from pkg.pr.new. Only a nightly build sets that field.
 - **Upgrade script.** `upgrade-deps.ts` selected new versions for all dependencies at once. It can now update the subset in the table to given versions.
 - **Vite source.** The preview build checks out Vite once per platform, so each checkout needs the same changes. The pin in `.upstream-versions.json` records the range of `rolldown-canary` commits, and `merge-vite-canary.ts` applies it after each checkout. A pin without that range leaves Vite as it is.
-- **Vite patches.** `brand-vite` patches the declaration build of Vite for the runtime chunk of Rolldown. `rolldown-canary` contains its own fix on the same line, which stopped the build. `brand-vite` now keeps that fix.
 
 ### 3. Publish through a pull request
 
@@ -124,7 +123,7 @@ The registry bridge accepts packages from `publish-preview-register.yml` on `mai
 
 1. Apply the patches from `main` and the changes of the `build` job on top of `main`, and update the `nightly/rolldown` pull request.
 2. Remove the `preview-build` label and add it again. `publish-preview.yml` starts on the `labeled` event, which GitHub does not send for a label that is already present.
-3. `publish-preview.yml` builds all platforms, and `publish-preview-register.yml` publishes them. The two workflows take about 40 minutes.
+3. `publish-preview.yml` builds all platforms, and `publish-preview-register.yml` publishes them. Together, the two workflows took 33 minutes in the first trial run and 20 minutes in the second.
 
 The bridge receives the packages of a preview in two phases and moves the `pr-<n>` tag of the pull request after the second one. The tag therefore names the last complete nightly.
 
@@ -146,13 +145,13 @@ The `report` job keeps at most one open issue, with the `rolldown-nightly` label
 | No job failed, and the previous nightly has a complete preview and passing ecosystem tests | Comment and close the issue                                                                  |
 | No job failed, but one of the two results of the previous nightly is not known             | Leave the issue as it is                                                                     |
 
-The preview build and the ecosystem tests of a nightly finish after its workflow run ends, so the next run reports them. The third row covers a failed ecosystem project and a failed platform of the preview build, such as Windows. It leaves out the other checks of the pull request, such as the security analysis, because they can fail for a reason that the nightly does not change.
+The preview build and the ecosystem tests of a nightly finish after its workflow run ends, so the next run reports them. The third row covers a failed ecosystem project and a failed platform of the preview build, such as Windows. A job that exceeds its time limit counts as failed. The row leaves out the other checks of the pull request, such as the security analysis, because they can fail for a reason that the nightly does not change.
 
 A successful `publish` job shows only that the run requested a preview, so it does not close the issue. The job closes the issue when the registry has the tag of the previous nightly and the newest run of its ecosystem tests passed, also in a run that skips the build because no input changed. In each other case without a failure, the issue stays as it is: the registry bridge does not answer, the tests still run, or the commit has no run of the tests. A failed run stays a problem while a later run for the same commit is in progress. If no previous nightly exists, a published build closes the issue.
 
 A failed nightly means one of two things: one of the inputs has a regression, or Vite+ must adapt to a change in one of them. For the second case, a fix that also works with the current releases goes to the source on `main`. Each other fix goes to the patch directory.
 
-[hyfdev](https://github.com/hyfdev) triages the issue and reports or fixes each regression that comes from Rolldown.
+The `report` job assigns each new issue to [hyfdev](https://github.com/hyfdev), who triages it and reports or fixes each regression that comes from Rolldown.
 
 ## Consumer contract
 
@@ -164,13 +163,19 @@ A consumer pulls the nightly. This repository does not need to know which suites
    pr=$(gh api 'repos/voidzero-dev/vite-plus/pulls?state=open&head=voidzero-dev:nightly/rolldown' --jq '.[0].number')
    ```
 
-2. Read the version behind the `pr-<n>` tag. The tag names a complete build at all times: the bridge moves it after it has each package of a nightly, and a failed night leaves it on the last good one.
+2. Read the version behind the `pr-<n>` tag. The tag names a complete build at all times: the bridge moves it after it has each package of a nightly, and a failed night leaves it on the last nightly with a complete preview.
 
    ```bash
    version=$(npm view "vite-plus@pr-$pr" version --registry https://registry-bridge.viteplus.dev)
    ```
 
-3. Install the build as described in [Preview Builds](../docs/guide/upgrade.md#preview-builds): `VP_PR_VERSION=$pr` for the global `vp`, and `$version` through the bridge registry for a project.
+3. Install the build. A project needs both `vite-plus` and the `vite` alias to `@voidzero-dev/vite-plus-core` at this exact version. With `vite-plus` alone, `vp test` and each import of `vite` use the released Vite and Rolldown, so the suite does not test the nightly.
+
+   `vp migrate` sets both. Install the [global `vp` preview](../docs/guide/upgrade.md#global-vp-preview) with `VP_PR_VERSION=$pr`, then [run `vp migrate`](../docs/guide/upgrade-project.md#preview-builds) in the project. Before the tests, check the result in the directory of each package that declares `vite`:
+
+   ```bash
+   test "$(node -p "require('./node_modules/vite/package.json').version")" = "$version"
+   ```
 
 4. Record the upstream versions next to the test result. The version ends with the commit of the nightly, and `pnpm-workspace.yaml` of that commit has the tsdown version:
 
@@ -200,12 +205,18 @@ If the first row applies, start a manual run with `from-nightly` set to the last
 
 The `build` job runs upstream code that nobody in this repository reviewed. It has a read-only token and no secrets.
 
-A scheduled run belongs to `main`, and release builds restore caches from the scope of `main`. Code in a job can save a cache under a key of its choice, so different cache keys do not protect a release build. The `build` job therefore has `cache-mode: read`: GitHub gives it a cache token that can restore a cache and cannot save one. The job restores the Cargo cache that the CI build on `main` saves, and it saves no cache of its own.
+A scheduled run belongs to `main`, and release builds read two caches that a job on `main` can write:
 
-The `publish` job holds the app token. It applies two inputs and does not install or run anything from them:
+- **GitHub caches in the scope of `main`.** Code in a job can save a cache under a key of its choice, so different cache keys do not protect a release build. The `build` job therefore has `cache-mode: read`: GitHub gives it a cache token that can restore a cache and cannot save one. The job restores the Cargo cache that the CI build on `main` saves, and it saves no cache of its own.
+- **The cache volume of a Namespace runner profile.** Each job that uses the profile mounts the volume, and `cache-mode` does not control it. The `build` job therefore runs on a GitHub-hosted runner.
+
+The preview build and the ecosystem tests of the nightly run upstream code on Namespace runners, like those of each other pull request. The settings of a profile select the branches that can update its volume. They are not part of this repository, and they must allow `main` only.
+
+The `publish` job holds the app token. It uses three inputs and does not install or run anything from them:
 
 - The patches in `.github/nightly-patches`. The job reads them from its own checkout of `main`, where they passed a review.
-- The changes of the `build` job. The job accepts changes to eight files that contain pins, lockfiles, and generated bindings, and rejects a change to any other file. Upstream code therefore cannot change a workflow or a script in this repository.
+- The changes of the `build` job. The job accepts changes to eight files that contain pins, lockfiles, and generated bindings, and rejects a change to any other file. Upstream code therefore cannot change a workflow, an action, or a CI script in this repository.
+- `pr-body.md` from the `build` job. It becomes the text of the pull request.
 
 The eight files still decide what the preview contains, because a pin or a lockfile can select other code. The check protects this repository and its tokens, not the content of the preview.
 
@@ -219,7 +230,7 @@ A fork cannot use a branch name to skip CI. The condition in `ci.yml` also check
 
 Each night uses:
 
-- one Linux build with unit tests, which takes about 8 minutes without a cache
+- one Linux build with unit tests
 - one preview build of 8 platforms, with its registration and its Docker image
 - one run of the ecosystem tests on Linux and Windows
 - the other workflows that run for each pull request, such as the security analysis
@@ -233,14 +244,14 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 - **Changes in Vite+.** An Oxc upgrade in Rolldown can change the AST that Vite+ Rust code uses. A fix that does not compile with the current Rolldown release needs a patch file, and the nightly fails until somebody adds one. Of 27 Rolldown upgrades since June 2026, up to 9 needed a change in Vite+ Rust code or build scripts.
 - **tsdown and oxc-node.** Both move with each run, so a failure can come from them. tsdown 0.23.11 changed a TypeScript peer range, and a unit test of Vite+ failed on the day of that release. The report lists each version that moved.
 - **TypeScript and catalog ranges.** They follow Vite and Rolldown, so a failure can come from them. TypeScript 7.1 in Vite `main` changed the API that a unit test of Vite+ calls, and the nightly failed before the daily upgrade brought TypeScript 7.1 and the new test code to `main`. The nightly pull request lists each range that moved.
-- **oxc-node lag.** The nightly fails between an Oxc upgrade in Rolldown and the matching upgrade in oxc-node, which took about 7 hours for Oxc 0.163.
+- **oxc-node lag.** The build compiles oxc-node with the Oxc version of Rolldown. If Oxc changed an API that oxc-node uses, the nightly fails until oxc-node adapts. From the end of October to mid-December 2026, oxc-node followed 7 of 8 Oxc upgrades of Rolldown after 7 to 83 hours. It skipped Oxc 0.161 and stayed behind for 7 days.
 - **Cargo features.** `sync-remote` does not change the features of a dependency that the root manifest already declares. A crate that needs a new feature fails to compile until a patch file adds the feature.
 - **Rust toolchain.** The nightly keeps the toolchain of Vite+. It fails if Rolldown needs a newer one.
 - **Vite patches.** `brand-vite` fails when Vite changes a patched line. The daily upgrade has the same limit.
 - **Conflicts with `rolldown-canary`.** The nightly fails when the changes on that branch conflict with Vite `main`, until somebody rebases the branch. This applied to 1 of the 88 nights above.
 - **Test scope.** The unit tests on Linux x64 gate the preview. The ecosystem tests run on Linux and Windows after the workflow requests the preview, so a consumer can install a nightly that fails them. No job runs the binaries of the other platforms.
 - **One run per day.** The nightly tests the last versions of a day. The issue lists the range of each input, and manual runs can bisect it within these limits:
-  - pkg.pr.new has a build for about one in three Rolldown commits, so a bisect ends at a range of commits.
+  - pkg.pr.new has a build for about half of the Rolldown commits, so a bisect ends at a range of commits.
   - Each run resolves the lockfile again, so a transitive dependency can differ from an earlier nightly.
   - A new label cancels the preview build in progress, so wait for each preview before the next manual run.
   - The source and the patch files of `main` support the newest versions only. A manual run with an earlier Vite or Rolldown commit can fail on a change that `main` already adapted to, and then it publishes no preview. A Vite commit from before TypeScript 7.1 is an example: the TypeScript range follows Vite, and the unit test of the `exports` map calls the 7.1 API.
@@ -279,6 +290,6 @@ A preview saves a native build cache of 20 to 25 MB per platform in the scope of
 
 ## Rollout
 
-1. Merge the workflow. GitHub runs `schedule` and `workflow_dispatch` only for workflows on the default branch. A pull request that changes the workflow runs the `resolve` and `build` jobs, so a reviewer can check the patch before the merge.
+1. Merge the workflow. GitHub runs `schedule` only on the default branch, and only a run on `main` publishes and reports. A pull request that changes the workflow runs the `resolve` and `build` jobs, so a reviewer can check the patch before the merge.
 2. Start the workflow from `workflow_dispatch` without inputs. This run does the work of a scheduled run, so it moves `nightly/rolldown` and updates the issue. Check the pull request, the preview, the ecosystem tests, and the issue handling.
 3. Point the first external suite at the `pr-<n>` tag.
