@@ -44,7 +44,7 @@ The commands below describe project operations. Global mode is described under [
 | `--filter <pattern>`           | 7.14.0 or later   | Yes               | No           | No          | Yes |                                                                           |
 | `-w, --workspace-root`         | 8.1.0 or later    | Yes               | No           | No          | No  |                                                                           |
 | `-P, --prod`                   | 7 or later        | Yes               | No           | No          | Yes |                                                                           |
-| `-D, --dev`                    | Yes               | Yes               | No           | No          | No  |                                                                           |
+| `-D, --dev`                    | Yes               | Yes               | No           | No          | No  | pnpm checks only devDependencies.                                         |
 | `--no-optional`                | 7 or later        | Yes               | No           | No          | Yes |                                                                           |
 | `--compatible`                 | No                | Yes               | No           | No          | No  |                                                                           |
 | `--sort-by <field>`            | No                | Yes               | No           | No          | No  |                                                                           |

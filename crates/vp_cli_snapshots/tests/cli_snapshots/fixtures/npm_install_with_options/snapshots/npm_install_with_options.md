@@ -14,8 +14,8 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -P, --prod                       Do not install devDependencies
-  -D, --dev                        Install devDependencies (install) / Save to devDependencies (add)
+  -P, --prod                       Skip devDependencies, or save to dependencies
+  -D, --dev                        Include or save to devDependencies
       --no-optional                Do not install optionalDependencies
       --frozen-lockfile            Fail if lockfile needs to be updated (CI mode)
       --no-frozen-lockfile         Allow lockfile updates (opposite of --frozen-lockfile)

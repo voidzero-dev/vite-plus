@@ -22,7 +22,7 @@ Options:
                      - nvmrc:           .nvmrc
                      - dev-engines:     package.json#devEngines (runtime or packageManager)
                      - package-manager: package.json#packageManager
-  -h, --help         Print help (see a summary with '-h')
+  -h, --help         Print help
 
 Examples:
   vp env pin lts                       # Pin Node.js to latest LTS
@@ -63,7 +63,7 @@ Options:
                      - nvmrc:           .nvmrc
                      - dev-engines:     package.json#devEngines (runtime or packageManager)
                      - package-manager: package.json#packageManager
-  -h, --help         Print help (see a summary with '-h')
+  -h, --help         Print help
 
 Notes:
   Alias for pin --unpin. Node.js pins use the current directory.

@@ -44,7 +44,7 @@ The commands below describe project operations. Global mode is described under [
 | `--long`                  | Yes             | Yes              | No           | No          | No             |                                                                   |
 | `--parseable`             | Yes             | Yes              | No           | No          | No             |                                                                   |
 | `-P, --prod`              | Yes             | Yes              | Yes          | No          | 1.4.4 or later | npm 6 uses `--production`, which also excludes peer dependencies. |
-| `-D, --dev`               | Yes             | Yes              | Yes          | No          | No             |                                                                   |
+| `-D, --dev`               | Yes             | Yes              | Yes          | No          | No             | pnpm lists only devDependencies.                                  |
 | `--no-optional`           | 7 or later      | Yes              | No           | No          | 1.4.4 or later |                                                                   |
 | `--exclude-peers`         | 7 or later      | Yes              | No           | No          | 1.4.4 or later |                                                                   |
 | `--only-projects`         | No              | Yes              | No           | No          | No             |                                                                   |
