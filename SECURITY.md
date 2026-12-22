@@ -13,7 +13,7 @@ Please report vulnerabilities in upstream tools directly to their maintainers, u
 Vite+ assumes that users control their local environment, configuration, installation directories, and caches.
 
 - **Project commands require a trusted workspace.** Commands such as `vp install`, `vp run`, `vp dlx`, `vp create`, and `vp migrate` may execute project code, load configuration, install dependencies, and run external tools using project registry settings.
-- **Managed tools have a separate trust boundary.** Projects can select runtime and package manager versions. Project configuration must not redirect downloads of Vite+ itself or its managed executables, or compromise their integrity across projects.
+- **Managed tools have a separate trust boundary.** Projects can select runtime and package manager versions. Project configuration must not redirect downloads of the global `vp` CLI or the executables it manages, or compromise their integrity across projects.
 - **Passive inspection must not execute project code.** Shell completion and package metadata inspection must not implicitly execute repository-controlled code.
 
 Reports that demonstrate a violation of these boundaries are in scope.
