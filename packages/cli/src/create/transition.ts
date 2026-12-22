@@ -246,21 +246,68 @@ function dropUnignoredDirectories(gitRoot: string, entries: Array<string>) {
   );
 }
 
+/** Copies of the ignore rules, which `checkIgnoredPaths` reads instead of the current ones. */
+interface SavedIgnoreRules {
+  /** A directory that holds only the `.gitignore` files. */
+  workTree: string;
+  /** Set when `core.excludesFile` is configured, also when that file does not exist. */
+  excludesFile?: string;
+}
+
+/** Copy the ignore rules, with their uncommitted edits, before the generator can change them. */
+async function saveIgnoreRules(
+  gitRoot: string,
+  tempDir: string,
+  ignored: Array<string>,
+  envs: NodeJS.ProcessEnv,
+): Promise<SavedIgnoreRules> {
+  const workTree = path.join(tempDir, 'ignore');
+  fs.mkdirSync(workTree);
+  const ignoreFiles = await gitOrFail(
+    gitRoot,
+    ['ls-files', '-z', '--', ':(glob)**/.gitignore'],
+    'Could not record the files before the transition',
+    { envs },
+  );
+  // An ignored .gitignore still controls the files beside it.
+  for (const file of [...ignoreFiles.split('\0'), ...ignored]) {
+    if (path.posix.basename(file) !== '.gitignore') {
+      continue;
+    }
+    const source = path.join(gitRoot, file);
+    if (fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
+      const dest = path.join(workTree, file);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(source, dest);
+    }
+  }
+  // Git resolves a relative core.excludesFile from the work tree, and the generator can edit the file.
+  const configuredExcludes = (
+    await git(gitRoot, ['config', '--type=path', '--get', 'core.excludesFile'])
+  ).stdout.trim();
+  if (!configuredExcludes) {
+    return { workTree };
+  }
+  const excludesFile = path.join(tempDir, 'excludes-file');
+  const source = path.resolve(gitRoot, configuredExcludes);
+  // Git reads no rules from a missing file or /dev/null, and none from a missing copy.
+  if (fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
+    fs.copyFileSync(source, excludesFile);
+  }
+  return { workTree, excludesFile };
+}
+
 function checkIgnoredPaths(
   gitRoot: string,
   files: Array<string>,
-  {
-    before,
-    workTree,
-    excludesFile,
-  }: { before?: string; workTree?: string; excludesFile?: string } = {},
+  { before, rules }: { before?: string; rules?: SavedIgnoreRules } = {},
 ) {
   if (files.length === 0) {
     return new Set<string>();
   }
-  const args = workTree ? [`--work-tree=${workTree}`] : [];
-  if (excludesFile) {
-    args.push('-c', `core.excludesFile=${excludesFile}`);
+  const args = rules ? [`--work-tree=${rules.workTree}`] : [];
+  if (rules?.excludesFile) {
+    args.push('-c', `core.excludesFile=${rules.excludesFile}`);
   }
   const result = spawnSync('git', [...args, 'check-ignore', '--no-index', '--stdin', '-z'], {
     cwd: gitRoot,
@@ -336,39 +383,7 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
       excludeFile,
       ignored.map((entry) => `${exactIgnorePattern(entry)}\n`).join(''),
     );
-    // Give check-ignore a work tree with the original rules, including uncommitted edits.
-    const ignoreRoot = path.join(tempDir, 'ignore');
-    fs.mkdirSync(ignoreRoot);
-    const ignoreFiles = await gitOrFail(
-      gitRoot,
-      ['ls-files', '-z', '--', ':(glob)**/.gitignore'],
-      recordFailed,
-      { envs },
-    );
-    // An ignored .gitignore still controls the files beside it.
-    for (const file of [...ignoreFiles.split('\0'), ...ignored]) {
-      if (path.posix.basename(file) !== '.gitignore') {
-        continue;
-      }
-      const source = path.join(gitRoot, file);
-      if (fs.lstatSync(source, { throwIfNoEntry: false })?.isFile()) {
-        const dest = path.join(ignoreRoot, file);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(source, dest);
-      }
-    }
-    // Git resolves a relative core.excludesFile from the work tree, and the generator can edit the file.
-    const configuredExcludes = (
-      await git(gitRoot, ['config', '--type=path', '--get', 'core.excludesFile'])
-    ).stdout.trim();
-    const excludesFile = configuredExcludes ? path.join(tempDir, 'excludes-file') : undefined;
-    if (excludesFile) {
-      const source = path.resolve(gitRoot, configuredExcludes);
-      // Git reads no rules from a missing file or /dev/null, and none from a missing copy.
-      if (fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
-        fs.copyFileSync(source, excludesFile);
-      }
-    }
+    const preRunRules = await saveIgnoreRules(gitRoot, tempDir, ignored, envs);
     const newFilesFile = path.join(tempDir, 'new-files');
     const before = await writeTree(gitRoot, envs);
     const afterRun = { envs, before };
@@ -387,8 +402,7 @@ export async function snapshotRun(gitRoot: string): Promise<RunSnapshot> {
         const candidates = untracked.split('\0').filter((file) => file && !isIgnoredBefore(file));
         const ignoredBefore = checkIgnoredPaths(gitRoot, candidates, {
           before,
-          workTree: ignoreRoot,
-          excludesFile,
+          rules: preRunRules,
         });
         const additions = candidates.filter((file) => !ignoredBefore.has(file));
         // Never force-add newly ignored files. Their contents would remain in the object database.
