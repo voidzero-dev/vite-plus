@@ -27,7 +27,7 @@ export interface ViteEnvFile {
   isLoaded: boolean;
 }
 
-/** Run `action` with `environment` as `process.env`, which `loadEnv` of Vite reads and changes. */
+/** Run `action` with `environment` as `process.env`, which also gets the changes of `action`. */
 export function withEnvironment<T>(environment: NodeJS.ProcessEnv, action: () => T): T {
   const before = process.env;
   try {

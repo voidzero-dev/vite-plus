@@ -13,7 +13,7 @@ import {
 } from '../load-request.ts';
 
 const INIT_MODULES = new Map([
-  ['\0varlock-ssr-init', 'the resolved env'],
+  ['\0varlock-ssr-init', 'initVarlockRuntime();'],
   ['\0virtual:varlock-client-init', 'globalThis.isReady = true;'],
 ]);
 
@@ -33,13 +33,16 @@ export interface FakeLoad {
 
 export interface FakeVarlock {
   integration: VarlockIntegration;
+  /** Import the integration, which then loads the env as soon as Vite+ allows it. */
+  importIntegration: () => VarlockIntegration;
   /** What the next load finds. */
   graph: LoadedEnvGraph;
   /** What a load for one of these environments finds, in place of `graph`. */
   graphs: Record<string, LoadedEnvGraph>;
   /**
    * Whether a load writes its values into `process.env`. As varlock does, it
-   * first sets each variable back to its value before the first load.
+   * first sets each variable back to its value before the first load. A load that
+   * fails writes only the graph, from which the test workers get their env.
    */
   injectsEnv: boolean;
   error: string | undefined;
@@ -60,20 +63,31 @@ export function createFakeVarlock(): FakeVarlock {
   let loadedRoot: string | undefined;
   let firstEnv: NodeJS.ProcessEnv | undefined;
   let injected: Array<string> = [];
+  const realEnv = process.env;
+  const setVariable = (name: string, value: string | undefined) => {
+    if (process.env === realEnv) {
+      vi.stubEnv(name, value);
+    } else if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
   const inject = (graph: LoadedEnvGraph) => {
     if (!fake.injectsEnv) {
       return;
     }
     firstEnv ??= { ...process.env };
     for (const key of injected) {
-      vi.stubEnv(key, undefined);
+      setVariable(key, undefined);
     }
     for (const [key, value] of Object.entries(firstEnv)) {
-      vi.stubEnv(key, value);
+      setVariable(key, value);
     }
     for (const [key, item] of Object.entries(graph.config)) {
-      vi.stubEnv(key, loadedText(item));
+      setVariable(key, loadedText(item));
     }
+    setVariable('__VARLOCK_ENV', JSON.stringify(graph));
     injected = Object.keys(graph.config);
   };
   const load = (root?: string) => {
@@ -98,6 +112,9 @@ export function createFakeVarlock(): FakeVarlock {
       ...(Object.keys(request?.testEnv ?? {}).length > 0 && { testEnv: request?.testEnv }),
     });
     const graph = fake.graphs[request?.environment ?? ''] ?? fake.graph;
+    if (fake.injectsEnv) {
+      setVariable('__VARLOCK_ENV', JSON.stringify(graph));
+    }
     fake.integration.varlockLoadedEnv = { ...graph };
     fake.integration.varlockLastError = fake.error;
     if (fake.error === undefined) {
@@ -145,6 +162,12 @@ export function createFakeVarlock(): FakeVarlock {
         }
         return isStale;
       },
+    },
+    importIntegration() {
+      if (currentLoadRequest() !== undefined) {
+        load();
+      }
+      return fake.integration;
     },
     graph: { config: {} },
     graphs: {},

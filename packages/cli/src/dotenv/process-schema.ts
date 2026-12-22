@@ -112,9 +112,14 @@ export function isAutoLoaded(): boolean {
   return processState().isAutoLoaded === true;
 }
 
+/** Record that this process has `schema` again, a result of `loadedSchema()`. */
+export function restoreSchema(schema: ProcessSchema | undefined): void {
+  processState().schema = schema;
+}
+
 /** Record that this process has no schema any more. */
 export function forgetSchema(): void {
-  processState().schema = undefined;
+  restoreSchema(undefined);
 }
 
 /** The files and directories whose items and values the schema of `root` has. */

@@ -82,10 +82,7 @@ describe('integrationHooks', () => {
     fs.writeFileSync(path.join(root, 'a.js'), 'console.log(1);');
     let hasOwnEnv = false;
     const calls = new Set<string>();
-    const record = (name: string) => () => {
-      calls.add(`${name}: ${hasOwnEnv}`);
-      hasOwnEnv = false;
-    };
+    const record = (name: string) => () => void calls.add(`${name}: ${hasOwnEnv}`);
     const main: Plugin = {
       name: 'main',
       load: record('load'),
@@ -93,13 +90,15 @@ describe('integrationHooks', () => {
       renderChunk: record('renderChunk'),
       transformIndexHtml: record('transformIndexHtml'),
     };
-    const ensureOwnEnv = () => {
-      hasOwnEnv = true;
-    };
     const hooks = integrationHooks([main], {
       externals: [],
       serverInitHasSecrets: false,
-      ensureOwnEnv,
+      withOwnEnv(action) {
+        hasOwnEnv = true;
+        const result = action();
+        hasOwnEnv = false;
+        return result;
+      },
     });
     await build({
       root,

@@ -9,13 +9,26 @@ import type { TestProject, Vitest } from 'vitest/node';
 import { hookError } from '../utils/error.ts';
 import { displayRelative, pkgRoot } from '../utils/path.ts';
 import { unresolvedCopies, withoutCopies } from './copied-env.ts';
+import { handlerOf } from './integration-hooks.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, isInlined, loadFailed } from './integration.ts';
-import { currentLoadRequest } from './load-request.ts';
-import { keepLoadedEnv, loadSchema, loadAfterSetups } from './load-schema.ts';
+import {
+  keepInheritedEnv,
+  keepLoadedEnv,
+  loadSchema,
+  loadSetupVariables,
+  requestVariables,
+  returnToTests,
+} from './load-schema.ts';
 import type { TestProjects } from './process-schema.ts';
-import { includesSchema, loadedSchemaRoot, rootConfig, usedSchemas } from './process-schema.ts';
-import { ensureTestEnv, recordTestEnv } from './test-env-setup.ts';
+import {
+  includesSchema,
+  loadedSchemaRoot,
+  rootConfig,
+  startEnvironment,
+  usedSchemas,
+} from './process-schema.ts';
+import { ensureTestEnv, recordTestEnv, runWithTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
@@ -130,38 +143,44 @@ function loadForProjects(projects: TestProjects, varlock: VarlockModules): void 
 const TEST_ENV_SETUP = normalizePath(path.join(pkgRoot, 'dist/dotenv/test-env-setup.js'));
 
 /**
- * Give the tests the env of this run also after the global setups, with the
- * variables that these set. The test workers get the env of this process, and
- * there varlock writes the values of the last load over the other ones. A setup
- * can also call `build()`, `preview()`, or `createServer()`, and each of them
- * loads the env of its own mode.
+ * Keep the env of the tests, with the variables that the global setups set. The
+ * test workers get the env of this process after the setups, and there varlock
+ * writes the values of the last load over the other ones.
  */
 function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest): void {
-  let ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
-  let request = currentLoadRequest();
+  const loaded = keepLoadedEnv(varlock, schemaRoot);
+  if (loaded === undefined) {
+    // Each project reports the error (`checkLoadedEnv`).
+    return;
+  }
+  const { environment, variables } = loaded.request;
+  const start = startEnvironment();
+  const given = { ...varlock.userEnv(), ...variables };
+  const isOfConfig = (name: string) => given[name] !== start[name];
+  const copiesOf = (added: NodeJS.ProcessEnv) => unresolvedCopies(added, schemaRoot, environment);
+  let tests = loaded;
   const ensure = () => {
-    ensureLoaded();
+    const names = loadSetupVariables(varlock, schemaRoot, { tests, isOfConfig, copiesOf });
+    if (names.length > 0) {
+      const next = keepLoadedEnv(varlock, schemaRoot);
+      if (next === undefined) {
+        throw hookError(
+          `A global setup sets ${names.join(', ')}, and the env is not valid with that. Fix the varlock errors above.`,
+        );
+      }
+      tests = next;
+    }
+    tests.ensure();
     delete process.env[BUILD_PHASE];
   };
   recordTestEnv({
     ensure,
-    afterSetups() {
-      if (request !== undefined) {
-        const { environment } = request;
-        const names = loadAfterSetups(varlock, schemaRoot, request, (variables) =>
-          unresolvedCopies(variables, schemaRoot, environment),
-        );
-        if (names.length > 0) {
-          if (loadFailed(varlock.integration)) {
-            throw hookError(
-              `A global setup sets ${names.join(', ')}, and the env is not valid with that. Fix the varlock errors above.`,
-            );
-          }
-          ensureLoaded = keepLoadedEnv(varlock, schemaRoot);
-          request = currentLoadRequest();
-        }
+    run(action) {
+      if (loadFailed(varlock.integration)) {
+        // `run` cannot give a failed load back, and no command uses its env.
+        ensure();
       }
-      ensure();
+      return tests.run(action);
     },
   });
   // Vitest runs the setups of the root config last, and calls no hook for it.
@@ -172,9 +191,90 @@ function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest
   }
 }
 
+/** Whether this process runs test files. A process that a test starts has no mark. */
+export const isTestWorker = (): boolean => '__vitest_worker__' in globalThis;
+
+/**
+ * Keep the env of the tests, `graph`, in a worker, where a test file calls a
+ * command. A command starts and ends with the variables that the test set, as in
+ * a shell.
+ */
+export function keepWorkerEnv(
+  varlock: VarlockModules,
+  schemaRoot: string,
+  graph: LoadedEnvGraph,
+): void {
+  const tests = keepInheritedEnv(varlock, schemaRoot, graph);
+  if (tests !== undefined) {
+    recordTestEnv({
+      startCommand: () => requestVariables(tests),
+      ensure() {
+        returnToTests(varlock, tests);
+        delete process.env[BUILD_PHASE];
+      },
+      run: tests.run,
+    });
+  }
+}
+
+/** The builds in this test process that run now: what gives each one its env. */
+const runningBuilds = new Set<() => void>();
+
+/** End the env of a command in a test process: a build that runs gets its own, or else the tests. */
+export function endCommandEnv(): void {
+  const ensure = [...runningBuilds].at(-1) ?? ensureTestEnv;
+  ensure();
+}
+
+/** The plugins that get the first and the last hook of a command. */
+type OuterPlugins = Record<'main' | 'integration', Plugin>;
+
+/**
+ * End the env of a build in a test process when its output is complete. The
+ * global setup or the test goes on then. For example, it fills the database of
+ * the tests, and must not find the one of `.env.production` in `process.env`.
+ */
+export function endEnvAfterBuild(
+  { main, integration }: OuterPlugins,
+  ensureOwnEnv: () => void,
+): void {
+  main.buildStart = {
+    order: 'post',
+    sequential: true,
+    handler() {
+      runningBuilds.add(ensureOwnEnv);
+      ensureOwnEnv();
+    },
+  };
+  // After the plugins that render pages in this hook.
+  integration.closeBundle = {
+    order: 'post',
+    sequential: true,
+    handler() {
+      runningBuilds.delete(ensureOwnEnv);
+      endCommandEnv();
+    },
+  };
+}
+
+/**
+ * End the env of a dev server in a test process when Vite has its config. The
+ * server code runs next to the tests, and reads the same variables. `onEnd` runs
+ * before the process gets the other env.
+ */
+export function endEnvAfterConfig({ integration }: OuterPlugins, onEnd: () => void): void {
+  const configResolved = handlerOf(integration.configResolved);
+  integration.configResolved = async function (config) {
+    // Vite calls this hook of the other plugins before this one goes on.
+    await configResolved?.call(this, config);
+    onEnd();
+    endCommandEnv();
+  };
+}
+
 /** The values that the integration writes into code, as a part of a cache key. */
-function inlinedValuesKey(graph: LoadedEnvGraph): string {
-  const inlined = Object.entries(graph.config).filter(([, item]) => isInlined(item));
+function inlinedValuesKey(graph: LoadedEnvGraph | undefined): string {
+  const inlined = Object.entries(graph?.config ?? {}).filter(([, item]) => isInlined(item));
   return JSON.stringify(inlined.map(([name, { value }]) => [name, value]));
 }
 
@@ -225,12 +325,11 @@ export function testHooks(
       }
       applyEnv(project.vite.config);
       projects.add(project);
-      defineCacheKeyGenerator(({ sourceCode }) => {
-        const graph = varlock.integration.varlockLoadedEnv;
-        return graph !== undefined && /\bENV\b/.test(sourceCode)
-          ? inlinedValuesKey(graph)
-          : undefined;
-      });
+      defineCacheKeyGenerator(({ sourceCode }) =>
+        /\bENV\b/.test(sourceCode)
+          ? runWithTestEnv(() => inlinedValuesKey(varlock.integration.varlockLoadedEnv))
+          : undefined,
+      );
     },
     transform: {
       order: 'pre',
@@ -250,8 +349,6 @@ export function testHooks(
       return (
         transform &&
         function (code, id, context) {
-          // A server that a global setup started can load its env again.
-          ensureTestEnv();
           const isServerCode = context?.ssr === true || entries.get(id) === true;
           return transform.call(this, code, id, context && { ...context, ssr: isServerCode });
         }

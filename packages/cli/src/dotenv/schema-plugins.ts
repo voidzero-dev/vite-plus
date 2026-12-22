@@ -19,7 +19,12 @@ import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
-import { keepLoadedEnv, keepOtherVariables, loadSchema } from './load-schema.ts';
+import {
+  keepLoadedEnv,
+  keepOtherVariables,
+  loadSchema,
+  recordInheritedEnv,
+} from './load-schema.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -31,8 +36,16 @@ import {
   ownSchemaRoot,
 } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
-import { hasTestEnv } from './test-env-setup.ts';
-import { schemaForProject, testHooks } from './test-run.ts';
+import { hasTestEnv, runWithTestEnv, SERVER_INIT_CODE, startCommandEnv } from './test-env-setup.ts';
+import {
+  endCommandEnv,
+  endEnvAfterBuild,
+  endEnvAfterConfig,
+  isTestWorker,
+  keepWorkerEnv,
+  schemaForProject,
+  testHooks,
+} from './test-run.ts';
 import {
   checkLoadedEnv,
   stopInvalidBuild,
@@ -76,13 +89,31 @@ async function applyNow(
   config: UserConfig,
   env: ConfigEnv,
 ): Promise<UserConfig> {
+  const isVitest = isVitestConfig(config);
+  const isBuild = env.command === 'build';
+  const inherited = !isVitest && isTestWorker() ? recordInheritedEnv() : undefined;
+  /** Whether a global setup or a test file of `vp test` calls this command. */
+  const isInTests = !isVitest && (inherited !== undefined || hasTestEnv());
+  // A command in a test process gives the env back. The configs of a test run
+  // can have different schemas too: that is an error only when their tests run
+  // (`test-run.ts`).
+  const configSchema = isVitest || isInTests ? directory : directoryToLoad(directory);
   const root = configRoot(context, config, env);
   // Before the modules of varlock copy `process.env`.
   const copies = removeCopiedVariables(directory, env.mode);
   const varlock = await importVarlock(root, directory);
+  if (inherited !== undefined) {
+    keepWorkerEnv(varlock, configSchema, inherited);
+  }
+  if (isInTests && env.isPreview) {
+    // Only server code reads the env, and it runs next to the tests.
+    endCommandEnv();
+    return {};
+  }
+  if (isInTests) {
+    startCommandEnv();
+  }
   const { integration } = varlock;
-  const isVitest = isVitestConfig(config);
-  const isBuild = env.command === 'build';
   const options: VarlockPluginOptions = {
     // Test workers get the env through `process.env`. With `'resolved-env'`,
     // the module cache of Vitest would store the secrets on disk.
@@ -90,9 +121,6 @@ async function applyNow(
     ssrEntryModuleIds: [],
   };
   const isProject = isTestProject(config);
-  // The configs of a test run can have different schemas. That is an error only
-  // when their tests run (`test-run.ts`).
-  const configSchema = isVitest ? directory : directoryToLoad(directory);
   const schemaRoot = isProject ? schemaForProject(directory) : configSchema;
   const outputHasSecrets = options.ssrInjectMode === 'resolved-env';
   const testEnv = config.test?.env ?? {};
@@ -110,16 +138,24 @@ async function applyNow(
     const unloaded = unloadedEnvDir(envFiles, integration.varlockLoadedEnv);
     stopInvalidBuild(integration, { outputHasSecrets, unloaded });
   }
-  // The tests of a run have their own way (`test-run.ts`). A dev server that a
-  // global setup keeps open must not take their env away.
-  const hasOtherOwner = isVitest || env.isPreview || (!isBuild && hasTestEnv());
-  let keepEnv =
-    hasOtherOwner || loadFailed(integration) ? undefined : keepLoadedEnv(varlock, schemaRoot);
+  let ownEnv = isVitest || env.isPreview ? undefined : keepLoadedEnv(varlock, schemaRoot);
+  /** Whether the process has the env of the tests, next to this dev server. */
+  let isGuest = false;
   const ensureOwnEnv = () => {
-    keepEnv?.();
+    if (isGuest) {
+      return;
+    }
+    ownEnv?.ensure();
     if (!isBuild) {
       delete process.env[BUILD_PHASE];
     }
+  };
+  const withOwnEnv = <T>(action: () => T): T => {
+    if (isVitest) {
+      return runWithTestEnv(action);
+    }
+    ensureOwnEnv();
+    return isGuest && ownEnv !== undefined ? ownEnv.run(action) : action();
   };
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
@@ -133,7 +169,9 @@ async function applyNow(
   const hooks = integrationHooks(integrationPlugins, {
     externals: isBuild ? externals : [],
     serverInitHasSecrets: outputHasSecrets,
-    ensureOwnEnv,
+    // A server with the resolved secrets has its own env.
+    serverInitCode: (isVitest || isInTests) && !outputHasSecrets ? SERVER_INIT_CODE : undefined,
+    withOwnEnv,
   });
   const { transformIndexHtml } = hooks;
   // Another config can replace the env of the process, such as the one of a dev
@@ -187,7 +225,7 @@ async function applyNow(
         }
       },
     };
-    if (keepEnv !== undefined) {
+    if (ownEnv !== undefined) {
       // The last hook before Vite reads `process.env` for the client env.
       plugins.main.configEnvironment = { order: 'post', handler: () => ensureOwnEnv() };
       // After a plugin that starts a server here, for those that read
@@ -206,7 +244,7 @@ async function applyNow(
           });
           refreshBeforeRestart(server, () => {
             // The hooks of this server run on while the next config loads its env.
-            keepEnv = undefined;
+            ownEnv = undefined;
             allowOtherSchema();
             // A load of a directory without a schema would give an empty env.
             if (hasDotenvSchema(schemaRoot)) {
@@ -232,6 +270,13 @@ async function applyNow(
     }
   }
   Object.assign(plugins.integration, hooks);
+  if (isInTests && isBuild) {
+    endEnvAfterBuild(plugins, ensureOwnEnv);
+  } else if (isInTests) {
+    endEnvAfterConfig(plugins, () => {
+      isGuest = true;
+    });
+  }
   if (isBuild && config.dotenv?.scanBuildOutput !== false) {
     Object.assign(plugins.scan, scanHooks(varlockLoadedEnv));
   }
@@ -241,7 +286,7 @@ async function applyNow(
     const { resolveId, load, transform, renderChunk } = integrationHooks(createIntegration(), {
       externals,
       serverInitHasSecrets: outputHasSecrets,
-      ensureOwnEnv,
+      withOwnEnv,
     });
     return {
       name: 'vite-plus:dotenv-worker',
