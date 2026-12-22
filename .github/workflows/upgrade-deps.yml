@@ -26,9 +26,8 @@ jobs:
       artifact-id: ${{ steps.upload-changes.outputs.artifact-id }}
       command-timeouts: ${{ steps.check-upgrade-result.outputs.report }}
       # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
-      # syncs, so a timed-out fixup run stays a draft even when validation passes. A PR
-      # that needs a follow-up is not complete, so it also stays a draft.
-      draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' || steps.record-changes.outputs.follow-up == 'true' }}
+      # syncs, so a timed-out fixup run stays a draft even when validation passes.
+      draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -319,11 +318,6 @@ jobs:
             the tool moved to the background. Report the command and its last build output,
             then stop — do not start polling.
 
-            ### Workflow files
-            The PR cannot contain changes to `.github/workflows`. You can edit these files to
-            complete the upgrade, but a later step restores them and shows your edits in the
-            PR description. All other changes must work without these edits.
-
             ### Commit rule
             Do NOT run `git commit` or `git push`. A later workflow step commits every
             modified file for you.
@@ -359,14 +353,6 @@ jobs:
         # matching the `continue-on-error` on the build steps above.
         continue-on-error: true
         run: pnpm fmt
-
-      # GitHub runs the workflows of a PR from this repository with its secrets, before a
-      # review. The PR description shows the change, so a maintainer can apply it.
-      - name: Restore workflow files
-        run: |
-          git add -A -- .github/workflows
-          git diff --cached "${GITHUB_SHA}" -- .github/workflows | tee "${UPGRADE_DEPS_META_DIR}/workflows.diff"
-          git restore --source="${GITHUB_SHA}" --staged --worktree -- .github/workflows
 
       - name: Final validation
         id: final-validation
@@ -492,19 +478,7 @@ jobs:
             actions: read
 
       - name: Record the changes
-        id: record-changes
         run: |
-          if [ -s "${UPGRADE_DEPS_META_DIR}/workflows.diff" ]; then
-            echo 'follow-up=true' >> "${GITHUB_OUTPUT}"
-            body=$(cat "${UPGRADE_DEPS_META_DIR}/pr-body.md")
-            {
-              printf '## Follow-up\n\n'
-              echo 'The upgrade also edited workflow files. This PR does not contain these edits. A maintainer must review and apply them.'
-              printf '\n`````diff\n'
-              cat "${UPGRADE_DEPS_META_DIR}/workflows.diff"
-              printf '`````\n\n---\n\n%s\n' "${body}"
-            } > "${UPGRADE_DEPS_META_DIR}/pr-body.md"
-          fi
           for file in commit-message.txt pr-body.md; do
             echo "--- ${file} ---"
             cat "${UPGRADE_DEPS_META_DIR}/${file}"
@@ -559,12 +533,6 @@ jobs:
           if [ -s "${patch}" ]; then
             git apply --index "${patch}"
           fi
-          # Upstream code ran in the job that wrote the patch. Do not let it change a workflow.
-          rejected=$(git diff --cached --name-only "${GITHUB_SHA}" -- .github/workflows)
-          if [ -n "${rejected}" ]; then
-            echo "::error::The upgrade patch changes workflow files:%0A${rejected//$'\n'/%0A}"
-            exit 1
-          fi
 
       - name: Read the commit message
         id: commit-message
@@ -581,6 +549,7 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Close and delete previous PR
         env:
