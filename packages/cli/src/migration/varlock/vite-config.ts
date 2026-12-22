@@ -12,14 +12,14 @@ import type {
   Span,
 } from '@oxc-project/types';
 
-import { newLineAt, parseConfig } from '../../dotenv/config-edit.ts';
+import { isOtherConfigModule, newLineAt, parseConfig } from '../../dotenv/config-edit.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema } from '../../dotenv/varlock.ts';
 import type { VitePlusIntegration } from '../../dotenv/vite-config.ts';
 import { configExport, vitePlusIntegration } from '../../dotenv/vite-config.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { isString, objectProperty, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
-import type { EnvUse } from './env-reads.ts';
+import type { ConfigPackage, EnvUse } from './env-reads.ts';
 import { configEnvUse } from './env-reads.ts';
 
 export const VITE_INTEGRATION = '@varlock/vite-integration';
@@ -43,16 +43,6 @@ export type ConfigMigration =
 
 function keep(reason: string): ConfigMigration {
   return { action: 'keep', reason };
-}
-
-/** What the migration knows about the package of a config. */
-export interface ConfigPackage {
-  /** The project directory, where the commands run. */
-  dir: string;
-  /** Whether `vp migrate` moves the imports of a module to `vite-plus` in the package. */
-  importsVitePlus: (module: string) => boolean;
-  /** The names of the packages in the workspace. */
-  packageNames: ReadonlySet<string>;
 }
 
 interface PluginUse {
@@ -167,14 +157,41 @@ function dotenvOptions(editor: SourceEditor, call: CallExpression): string | und
     : undefined;
 }
 
-/** `start` to `end`, or the whole line when it has nothing else. */
-function wholeLine({ source }: SourceEditor, start: number, end: number): Span {
+/** The lines of `span`, or `undefined` when they have something else too. */
+function ownLines({ source }: SourceEditor, { start, end }: Span): Span | undefined {
   const lineStart = source.lastIndexOf('\n', start - 1) + 1;
   const newline = source.indexOf('\n', end);
   const lineEnd = newline === -1 ? source.length : newline;
   return source.slice(lineStart, start).trim() === '' && source.slice(end, lineEnd).trim() === ''
     ? { start: lineStart, end: newline === -1 ? lineEnd : newline + 1 }
-    : { start, end };
+    : undefined;
+}
+
+/** Remove `span`, and its lines when they have nothing else. */
+function removeSpan(editor: SourceEditor, span: Span): void {
+  const { start, end } = ownLines(editor, span) ?? span;
+  editor.edit(start, end, '');
+}
+
+function isInside(span: Span, outer: Span | null): boolean {
+  return outer !== null && outer.start <= span.start && span.end <= outer.end;
+}
+
+/**
+ * Whether `node` has a comment on its own lines outside of `items`. A comment
+ * next to an item is about the item.
+ */
+function hasOwnComment(
+  editor: SourceEditor,
+  node: Span,
+  items: ReadonlyArray<Span | null>,
+): boolean {
+  return editor.comments.some(
+    (comment) =>
+      isInside(comment, node) &&
+      !items.some((item) => isInside(comment, item)) &&
+      ownLines(editor, comment) !== undefined,
+  );
 }
 
 /** The items of `list`, and the offsets between its brackets. */
@@ -226,18 +243,19 @@ function removeItems(
       const comma = editor.commaBetween(items[first - 1]?.end ?? open, start);
       if (comma !== undefined && source.slice(comma + 1, start).trim() === '') {
         start = comma;
-      } else if (comma !== undefined) {
+      } else if (comma !== undefined && editor.offsetBetween('(', comma, start) === undefined) {
         // A comment is between them, which can be about the item that stays.
         editor.edit(comma, comma + 1, '');
       }
+      // The empty parentheses of `[a(), (item)]` do not parse, so the config
+      // stays as it is. Without the comma, they would call `a()`.
     } else {
       end = following + 1;
       while (/[ \t]/.test(source[end] ?? '')) {
         end++;
       }
     }
-    const span = wholeLine(editor, start, end);
-    editor.edit(span.start, span.end, '');
+    removeSpan(editor, { start, end });
   }
 }
 
@@ -255,8 +273,7 @@ function removeImport(editor: SourceEditor, declaration: ImportDeclaration, spec
   if (declaration.specifiers.length > 1) {
     removeItems(editor, declaration, [specifier]);
   } else {
-    const { start, end } = wholeLine(editor, declaration.start, declaration.end);
-    editor.edit(start, end, '');
+    removeSpan(editor, declaration);
   }
 }
 
@@ -267,7 +284,9 @@ function moveItems(
   { items, list, dotenv }: { items: Array<Node>; list: ArrayExpression; dotenv: string },
 ): void {
   const property = objectProperty(config, 'plugins');
-  const isEmptied = list.elements.every((element) => element === null || items.includes(element));
+  const isEmptied =
+    list.elements.every((element) => element === null || items.includes(element)) &&
+    !hasOwnComment(editor, list, list.elements);
   if (property === undefined || !isEmptied) {
     if (dotenv !== '') {
       editor.add(config, 'dotenv', dotenv);
@@ -283,7 +302,7 @@ function moveItems(
   // No plugin is left, so the config does not keep an empty list.
   if (dotenv !== '') {
     editor.replace(property, `dotenv: ${dotenv}`);
-  } else if (config.properties.length === 1) {
+  } else if (config.properties.length === 1 && !hasOwnComment(editor, config, [property])) {
     editor.edit(config.start + 1, config.end - 1, '');
   } else {
     removeItems(editor, config, [property]);
@@ -299,14 +318,14 @@ function otherIntegration(
   file: string,
   source: string,
   integration: Exclude<VitePlusIntegration, { state: 'off' }>,
-  importsVitePlus: ConfigPackage['importsVitePlus'],
 ): string | undefined {
   const exported = configExport(file, source);
-  if (exported.kind === 'unknown') {
-    return `the migration cannot read the default export of the config, so it cannot tell if Vite+ adds its varlock integration. ${IF_BOTH_RUN}`;
-  }
-  if (exported.kind === 'plain' || !importsVitePlus(exported.module)) {
+  const module = exported.kind === 'define-config' ? exported.module : undefined;
+  if (exported.kind === 'plain' || (module !== undefined && isOtherConfigModule(module))) {
     return 'Vite+ adds its varlock integration only to `defineConfig(...)` from `vite-plus`, and this config does not use it. To move the call to Vite+, export the config through that `defineConfig`, then run `vp migrate --full`.';
+  }
+  if (module === undefined || !VITE_PLUS_MODULES.has(module)) {
+    return `the migration cannot read the default export of the config, so it cannot tell if Vite+ adds its varlock integration. ${IF_BOTH_RUN}`;
   }
   switch (integration.state) {
     case 'no-schema': {
@@ -332,7 +351,7 @@ function otherIntegration(
 export function migrateViteConfig(
   file: string,
   source: string,
-  { dir, importsVitePlus, packageNames }: ConfigPackage,
+  pkg: ConfigPackage,
 ): ConfigMigration {
   let editor: SourceEditor;
   try {
@@ -341,11 +360,11 @@ export function migrateViteConfig(
     return keep('the migration cannot parse the config.');
   }
   const { calls, imports, other } = pluginUse(editor);
-  const integration = vitePlusIntegration(file, source, dir);
+  const integration = vitePlusIntegration(file, source, pkg.dir);
   if ((calls.length === 0 && !other) || integration.state === 'off') {
     return { action: 'none' };
   }
-  const reason = otherIntegration(file, source, integration, importsVitePlus);
+  const reason = otherIntegration(file, source, integration);
   if (reason !== undefined) {
     return keep(reason);
   }
@@ -374,8 +393,7 @@ export function migrateViteConfig(
   const loadsEarly = editor.ast.body.some(
     (statement) => statement.type === 'ImportDeclaration' && statement.source.value === AUTO_LOAD,
   );
-  let envUse =
-    hasDotenvSchema(dir) && !loadsEarly ? configEnvUse(editor, dir, packageNames) : undefined;
+  let envUse = hasDotenvSchema(pkg.dir) && !loadsEarly ? configEnvUse(editor, pkg) : undefined;
   let autoLoad: EnvUse | undefined;
   for (const { declaration, specifier } of imports) {
     if (envUse !== undefined) {

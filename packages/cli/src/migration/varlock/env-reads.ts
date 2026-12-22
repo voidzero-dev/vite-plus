@@ -11,7 +11,7 @@ import { ResolverFactory } from '../../../binding/index.js';
 import { itemNames } from '../../dotenv/schema-items.ts';
 import { realPath, varlockLoadPaths } from '../../dotenv/varlock.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { isString, memberName, propertyName } from '../ast-utils.ts';
+import { isString, memberName, propertyName, unwrapTypeExpression } from '../ast-utils.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 
 const VARLOCK_ENV = 'varlock/env';
@@ -22,7 +22,11 @@ const PROCESS_MODULES = new Set(['node:process', 'process']);
 const MODULE_LIMIT = 100;
 
 const SCRIPT_EXTENSIONS = ['.ts', '.mts', '.cts', '.tsx', '.js', '.mjs', '.cjs', '.jsx'];
-const IMPORT_DECORATOR = /^#.*@import\b/m;
+/** The module of `sveltekit()`, which imports one of these files when the config calls it. */
+const SVELTEKIT_MODULE = '@sveltejs/kit/vite';
+const SVELTE_CONFIG_FILES = ['svelte.config.js', 'svelte.config.ts'];
+/** An `@import`, or an option with which `@setValuesBulk` also sets variables that no file names. */
+const OTHER_SOURCE = /^#.*(?:@import\b|\bcreateMissing\s*=(?!\s*false\b))/m;
 /** An import of a file: a path, or `#name` from the `imports` in package.json. */
 const FILE_IMPORT = /^[./#]/;
 /** The package in an import, such as `@acme/config` in `@acme/config/vite`. */
@@ -30,8 +34,8 @@ const PACKAGE_NAME = /^(?:@[^/]+\/)?[^/]+/;
 
 interface LoadedKeys {
   keys: Set<string>;
-  /** Whether an env file imports other files, which can set more variables. */
-  importsFiles: boolean;
+  /** Whether the schema has a source that the scan does not read, which can set more variables. */
+  hasOtherSource: boolean;
 }
 
 /** The env files that varlock can load in `root`: those of each `varlock.loadPath` entry, or of `root`. */
@@ -52,24 +56,30 @@ function envFiles(root: string): Array<string> {
 /** The variables that the env files in `root` set, which varlock writes into `process.env`. */
 function loadedKeys(root: string): LoadedKeys {
   const keys = new Set<string>();
-  let importsFiles = false;
+  let hasOtherSource = false;
   for (const file of envFiles(root)) {
     let content: string;
     try {
+      if (fs.statSync(file).isFIFO()) {
+        // The `.env` of 1Password, which asks the user when a process reads it.
+        hasOtherSource = true;
+        continue;
+      }
       content = fs.readFileSync(file, 'utf8');
     } catch {
       continue;
     }
-    importsFiles ||= IMPORT_DECORATOR.test(content);
+    hasOtherSource ||= OTHER_SOURCE.test(content);
     for (const key of itemNames(content)) {
       keys.add(key);
     }
   }
-  return { keys, importsFiles };
+  return { keys, hasOtherSource };
 }
 
-/** Whether `node` is `process`: the global one, or the default import of `node:process`. */
-function isProcess(editor: SourceEditor, node: Node): boolean {
+/** Whether `value` is `process`: the global one, or the default import of `node:process`. */
+function isProcess(editor: SourceEditor, value: Node): boolean {
+  const node = unwrapTypeExpression(value);
   if (node.type !== 'Identifier') {
     // `globalThis.process`
     return memberName(node) === 'process';
@@ -169,6 +179,11 @@ function objectFunction(editor: SourceEditor, node: Node): string | undefined {
   return undefined;
 }
 
+/** The module in `file`. Throws when it does not parse. */
+function readModule(file: string): SourceEditor {
+  return new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+}
+
 /** What the scan found in one module. */
 interface ModuleUse {
   /** What reads a variable that varlock loads. */
@@ -183,10 +198,12 @@ interface ModuleUse {
 function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): ModuleUse {
   const use: ModuleUse = { imports: [] };
   const follow = (node: { source: Node | null; importKind?: string; exportKind?: string }) => {
-    if (!isString(node.source) || node.importKind === 'type' || node.exportKind === 'type') {
+    if (node.source === null || node.importKind === 'type' || node.exportKind === 'type') {
       return;
     }
-    if (node.source.value === VARLOCK_ENV) {
+    if (!isString(node.source)) {
+      use.unsure ??= `${name} imports a module without a fixed name`;
+    } else if (node.source.value === VARLOCK_ENV) {
       use.read ??= `${name} imports \`${VARLOCK_ENV}\``;
     } else {
       use.imports.push(node.source.value);
@@ -203,8 +220,8 @@ function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): Modu
       use.read ??= `${name} reads \`${object}.${key}\``;
     } else if (keys.includes(undefined)) {
       use.unsure ??= `${name} uses \`${object}\` without a fixed variable name`;
-    } else if (loaded.importsFiles && keys.length > 0) {
-      use.unsure ??= `${name} reads \`${object}.${keys[0]}\`, which an imported env file can set`;
+    } else if (loaded.hasOtherSource && keys.length > 0) {
+      use.unsure ??= `${name} reads \`${object}.${keys[0]}\`, which a source that the migration does not read can set`;
     }
   };
   const visit = (node: Node) => {
@@ -225,6 +242,11 @@ function moduleUse(editor: SourceEditor, name: string, loaded: LoadedKeys): Modu
     ExportNamedDeclaration: follow,
     ExportAllDeclaration: follow,
     ImportExpression: follow,
+    CallExpression({ callee, arguments: [source] }) {
+      if (callee.type === 'Identifier' && callee.name === 'require' && source !== undefined) {
+        follow({ source });
+      }
+    },
     MemberExpression: visit,
     Identifier: visit,
     ObjectPattern(pattern) {
@@ -250,15 +272,27 @@ export interface EnvUse {
   unsure: boolean;
 }
 
+/** What the migration knows about the package of a config. */
+export interface ConfigPackage {
+  /** The project directory, where the commands run. */
+  dir: string;
+  /** The Vite and Vitest configs in `dir` that do not use the integration. */
+  otherConfigs: ReadonlyArray<string>;
+  /** The names of the packages in the workspace. */
+  packageNames: ReadonlySet<string>;
+}
+
 /**
  * How the `config` reads a variable of the env files in `dir` when it loads,
  * or `undefined` when it reads none. The scan follows the imports of files and
  * of the workspace packages `packageNames`, and leaves out all other packages.
+ *
+ * A config that imports this one counts too, such as a `vitest.config.ts` with
+ * `mergeConfig(viteConfig, ...)`: its code runs after its imports.
  */
 export function configEnvUse(
   config: SourceEditor,
-  dir: string,
-  packageNames: ReadonlySet<string>,
+  { dir, otherConfigs, packageNames }: ConfigPackage,
 ): EnvUse | undefined {
   const loaded = loadedKeys(dir);
   const resolver = new ResolverFactory({
@@ -272,14 +306,27 @@ export function configEnvUse(
     },
     conditionNames: ['node', 'import', 'module-sync', 'default'],
   });
-  const files = new Set([config.file]);
+  const resolve = (file: string, specifier: string) =>
+    resolver.sync(path.dirname(file), specifier).path;
+  const importers = otherConfigs.filter((file) => {
+    try {
+      const { imports } = moduleUse(readModule(file), file, loaded);
+      const imported = imports.flatMap((name) =>
+        FILE_IMPORT.test(name) ? resolve(file, name) : [],
+      );
+      return imported.includes(realPath(config.file));
+    } catch {
+      return false;
+    }
+  });
+  const files = new Set([config.file, ...importers]);
   let unsure: string | undefined;
   for (const file of files) {
     const name = file === config.file ? 'it' : displayRelative(file, realPath(process.cwd()));
     let editor = config;
     if (file !== config.file) {
       try {
-        editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+        editor = readModule(file);
       } catch {
         unsure ??= `the migration cannot parse ${name}`;
         continue;
@@ -290,6 +337,12 @@ export function configEnvUse(
       return { reason: use.read, unsure: false };
     }
     unsure ??= use.unsure;
+    if (use.imports.includes(SVELTEKIT_MODULE)) {
+      const svelteConfig = SVELTE_CONFIG_FILES.find((base) => fs.existsSync(path.join(dir, base)));
+      if (svelteConfig !== undefined) {
+        files.add(path.join(realPath(dir), svelteConfig));
+      }
+    }
     for (const specifier of use.imports) {
       if (
         !FILE_IMPORT.test(specifier) &&
@@ -297,7 +350,7 @@ export function configEnvUse(
       ) {
         continue;
       }
-      const target = resolver.sync(path.dirname(file), specifier).path;
+      const target = resolve(file, specifier);
       if (target === undefined) {
         // A generated file, or a package that no install linked or that has no build output yet.
         unsure ??= `${name} imports \`${specifier}\`, which the migration cannot find`;
