@@ -280,6 +280,60 @@ fi
   });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /system-npx-ran/);
+} else if (scenario === 'shim-child-npm') {
+  // The managed `node` shim adds the selected Node.js to the child PATH. The npm
+  // bundled with it, or the npm that the project pins, must not replace the
+  // system npm that the shell finds.
+  run(['env', 'on', 'node']);
+  const version = process.versions.node;
+  writeFileSync('.node-version', `${version}\n`);
+  // Build a private runtime, so that the case does not write to the shared seed.
+  const runtimes = join(env.VP_HOME, 'js_runtime');
+  const seed = join(env.VP_HOME, 'runtime-seed');
+  renameSync(runtimes, seed);
+  const runtime = join(runtimes, 'node', version);
+  mkdirSync(join(runtime, 'bin'), { recursive: true });
+  symlinkSync(join(seed, 'node', version, 'bin/node'), join(runtime, 'bin/node'));
+  const pinned = join(env.VP_HOME, 'package_manager/npm/.cache-v1/10.5.0', process.env.VPT_REGISTRY_KEY, 'npm/bin');
+  mkdirSync(pinned, { recursive: true });
+  const systemNpm = join(root, 'system-npm-bin');
+  mkdirSync(systemNpm);
+  executable(join(systemNpm, 'node'), '#!/bin/sh\necho shadowed-by-system-npm-dir\nexit 1\n');
+  for (const tool of ['npm', 'npx']) {
+    executable(join(runtime, 'bin', tool), `#!/bin/sh\necho bundled-${tool}\n`);
+    executable(join(pinned, tool), `#!/bin/sh\necho pinned-${tool}\n`);
+    executable(
+      join(systemNpm, tool),
+      `#!/bin/sh\nnode -p "'system-${tool}:' + process.version"\n`,
+    );
+  }
+
+  const nodeShim = join(env.VP_HOME, 'bin/node');
+  const script = (command, ...args) =>
+    `process.stdout.write(require('child_process').execFileSync(${JSON.stringify(command)}, ${JSON.stringify(args)}))`;
+  const child = (systemDirs, ...command) => {
+    const path = [dirname(nodeShim), ...systemDirs, '/usr/bin', '/bin', join(env.VP_HOME, 'fallback-bin')];
+    const result = spawnSync(nodeShim, ['-e', script(...command)], {
+      env: { ...env, PATH: path.join(delimiter) },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, `${command.join(' ')}\n${result.stdout}\n${result.stderr}`);
+    return result.stdout.trim();
+  };
+
+  const manifest = { name: 'system-first-path', private: true };
+  for (const packageManager of [undefined, 'npm@10.5.0']) {
+    writeFileSync('package.json', JSON.stringify({ ...manifest, packageManager }));
+    assert.equal(child([systemNpm], 'node', '-p', 'process.version'), `v${version}`);
+    assert.equal(child([systemNpm], 'npm', 'run'), `system-npm:v${version}`);
+    assert.equal(child([systemNpm], 'npx', 'tool'), `system-npx:v${version}`);
+    // A child that starts the shim again gets the same selection.
+    assert.equal(child([systemNpm], nodeShim, '-e', script('npm', 'run')), `system-npm:v${version}`);
+    // Without a system npm, the pinned npm or the bundled npm applies.
+    if (!existsSync('/usr/bin/npm') && !existsSync('/bin/npm')) {
+      assert.equal(child([], 'npm', 'run'), packageManager ? 'pinned-npm' : 'bundled-npm');
+    }
+  }
 } else if (scenario === 'system-pm') {
   assert.match(run(['install']), /selected Node and original PATH precedence preserved/);
   run(['env', 'on', 'node']);
