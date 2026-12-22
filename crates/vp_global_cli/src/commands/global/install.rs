@@ -94,7 +94,7 @@ pub(crate) fn is_vp_shim_target(shim_path: &vt_path::AbsolutePath) -> bool {
                     .is_some_and(|name| name == vp_shared::VP_BINARY_NAME || name == "vp")
             } else {
                 let expected = package_shim_target();
-                let resolved = shim_path.parent().map(|parent| parent.join(&target).clean());
+                let resolved = shim_path.parent().and_then(|parent| parent.join(&target).clean());
                 resolved.as_ref().is_some_and(|path| path.as_path() == expected.as_path())
                     || (target.file_name().is_some_and(|name| name == "vp")
                         && std::fs::exists(shim_path.as_path()).unwrap_or(false))
@@ -1224,7 +1224,9 @@ pub(crate) fn extract_binaries(
         }
     }
 
-    let package_root = package_dir.clean();
+    let Some(package_root) = package_dir.clean() else {
+        return Vec::new();
+    };
     bins.retain_mut(|bin| {
         if bin.name.starts_with('@') {
             if let Some((_, name)) = bin.name.split_once('/') {
@@ -1233,7 +1235,10 @@ pub(crate) fn extract_binaries(
         }
         // Like pnpm, check lexical containment without requiring the target to exist.
         validate_bin_name(&bin.name).is_ok()
-            && package_dir.join(&bin.path).clean().as_path().starts_with(package_root.as_path())
+            && package_dir
+                .join(&bin.path)
+                .clean()
+                .is_some_and(|p| p.as_path().starts_with(package_root.as_path()))
     });
     // Match npm: later valid entries overwrite earlier targets for the same command.
     bins.into_iter()
