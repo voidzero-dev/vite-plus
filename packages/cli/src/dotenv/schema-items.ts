@@ -28,8 +28,8 @@ const DIVIDER = /^[ \t]*#[ \t]*[-=*#]{3,}/;
 const QUOTED = /^[ \t]*("""|```|["'`])(?:\\[\s\S]|(?!\1)[\s\S])*(?:\1|$)/;
 /** The start of a call, an object, or a list. */
 const OPEN_BRACKET = /^[ \t]*(?:[A-Za-z_]\w*\(|[[{])/;
-/** A line without the comment at its end. */
-const PLAIN = /^.*?(?=[ \t]+#|[ \t]*$)/m;
+/** A line without the comment at its end. As in varlock, each `#` starts one. */
+const PLAIN = /^[^#\r\n]*?(?=[ \t]*(?:#|$))/m;
 const ONLY_COMMENT = /^[ \t]*(?:#.*)?(?:\r?\n|$)/;
 /** A bracket, or a text in which brackets do not count: a quoted value or a comment. */
 const BRACKETS = /[()[\]{}]|(["'`])(?:\\[\s\S]|(?!\1)[\s\S])*\1|(?<=\s)#.*/g;
@@ -227,10 +227,12 @@ export function editItems(schema: string, edits: ReadonlyMap<string, ItemEdit>):
     edited.push(...lines.slice(next, first));
     next = last + 1;
     const { remove = [], add = [], value } = edits.get(key) ?? {};
+    // In `KEY=a#b`, the `#b` is a comment for varlock, and a part of the value for its author.
+    const comment = rest.startsWith('#') ? '' : rest;
     edited.push(
       ...withoutDecorators(lines.slice(first, line), remove),
       ...(add.length > 0 ? [`# ${add.join(' ')}`] : []),
-      ...(value === undefined ? lines.slice(line, last + 1) : [`${key}=${value}${rest}`]),
+      ...(value === undefined ? lines.slice(line, last + 1) : [`${key}=${value}${comment}`]),
     );
   }
   return [...edited, ...lines.slice(next)].join('\n');

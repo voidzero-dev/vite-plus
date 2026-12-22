@@ -2,14 +2,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseEnv } from 'node:util';
 
 import type { RunCommandResult } from '../utils/command.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import { ignoredFiles } from './git-ignore.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedText } from './integration.ts';
-import { itemValues } from './schema-items.ts';
+import { itemValues, readValue } from './schema-items.ts';
 import { withTemporaryDirectory } from './temporary-directory.ts';
 import { DOTENV_SCHEMA_FILE, loadGraphArgs } from './varlock.ts';
 
@@ -66,7 +65,7 @@ function exampleRank(name: string): number | undefined {
 }
 
 /** The environment of an env file, such as `production` for `.env.production.local`. */
-function environmentOf(fileName: string): string | undefined {
+export function environmentOf(fileName: string): string | undefined {
   const name = /^\.env\.([^.]+)(?:\.local)?$/.exec(fileName)?.[1];
   const isOther =
     name === undefined || NO_ENVIRONMENT.test(name) || exampleRank(fileName) !== undefined;
@@ -99,9 +98,6 @@ export function findEnvFiles(directory: string): EnvFiles {
   };
 }
 
-/** A function, such as `exec("…")`, or a reference, such as `$PORT`. */
-export const UNRESOLVED_TEXT = /^\w+\(|\$/;
-
 /** The text of `file`, `''` when this user cannot read it. varlock then says so. */
 function readText(file: string): string {
   try {
@@ -114,8 +110,18 @@ function readText(file: string): string {
 /** An env file that stays on this machine. */
 export interface LocalEnvFile {
   file: string;
-  /** The variables whose text is the value. varlock resolves the other ones. */
-  variables: ReadonlyMap<string, string>;
+  /**
+   * Each variable with its value, `undefined` for a text that varlock has to
+   * resolve: a reference, a call, a list, or an object. No map when this user
+   * cannot read the file.
+   */
+  variables: ReadonlyMap<string, string | undefined> | undefined;
+}
+
+/** The value that `raw` has without varlock. */
+function plainValue(raw: string): string | undefined {
+  const { text, isComputed } = readValue(raw);
+  return isComputed || /^[[{]/.test(raw) ? undefined : text;
 }
 
 /**
@@ -126,22 +132,24 @@ export interface LocalEnvFile {
 export function localEnvFiles(directory: string): Array<LocalEnvFile> {
   const names = findEnvFiles(directory).loaded;
   const ignored = ignoredFiles(directory, names);
-  return names.flatMap((name) => {
+  return names.flatMap((name): Array<LocalEnvFile> => {
     if (!name.endsWith('.local') && ignored?.has(name) !== true) {
       return [];
     }
     const file = path.join(directory, name);
-    if (!fs.statSync(file).isFile()) {
-      // A named pipe, such as the `.env` of 1Password, which asks the user.
+    if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() !== true) {
+      // A link without its target, or a named pipe, such as the `.env` of
+      // 1Password, which asks the user.
       return [];
     }
-    const variables = new Map<string, string>();
-    for (const [key, text = ''] of Object.entries(parseEnv(fs.readFileSync(file, 'utf8')))) {
-      if (!UNRESOLVED_TEXT.test(text)) {
-        variables.set(key, text);
-      }
+    try {
+      const values = itemValues(fs.readFileSync(file, 'utf8'));
+      return [
+        { file, variables: new Map(Array.from(values, ([key, raw]) => [key, plainValue(raw)])) },
+      ];
+    } catch {
+      return [{ file, variables: undefined }];
     }
-    return [{ file, variables }];
   });
 }
 

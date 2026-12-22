@@ -122,10 +122,23 @@ describe('vp dotenv scan', () => {
 
     it('does not look for a text in an env file that varlock has to resolve', () => {
       const texts = ['exec("read-secret api-key")', '$OTHER_KEY-suffix'];
-      write('.env.production.local', `API_KEY='${texts[0]}'\n`);
+      write('.env.production.local', `API_KEY=${texts[0]}\n`);
       write('.env.staging.local', `API_KEY=${texts[1]}\n`);
       write('src/a.ts', texts.join('\n'));
       expect(leaks()).toEqual([]);
+      write('.env.staging.local', `API_KEY='${texts[1]}'\n`);
+      expect(leaks()).toEqual(['src/a.ts']);
+    });
+
+    it('takes a variable that only an env file of another environment has for a secret', () => {
+      // The graph has no `@internal` item. Whether it is a secret is not known.
+      write('.env.schema', 'API_KEY=\n# @internal @public\nVAULT_ACCOUNT=\n');
+      write(
+        '.env.production.local',
+        'STRIPE_KEY=sk_of_production\nPORT=43210\nVAULT_ACCOUNT=acme-production\n',
+      );
+      write('src/a.ts', 'sk_of_production, 43210, acme-production');
+      expect(scan().leaks.map(({ key }) => key)).toEqual(['STRIPE_KEY']);
     });
 
     it('reports an env file of another environment that Git does not ignore', () => {
@@ -271,6 +284,20 @@ describe('vp dotenv scan', () => {
       expect(info).not.toHaveBeenCalled();
     });
 
+    it('says which secrets of other environments it does not look for', () => {
+      const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
+      vi.spyOn(console, 'log').mockReturnValue(undefined);
+      const texts = ['API_KEY=exec("op read x")', 'TOKENS=[one, two]', 'PORT=$OTHER', 'NAME=plain'];
+      // The scan has the values of this file from varlock.
+      write('.env.local', texts.join('\n'));
+      graph.config.TOKENS = { value: ['a-long-entry-1', 'a-long-entry-2'], isSensitive: true };
+      write('.env.production.local', texts.join('\n'));
+      expect(reportScan(options({ targets: ['src/clean.ts'] }), graph)).toBe(0);
+      expect(error.mock.calls.map(([, message]) => String(message))).toEqual([
+        'The scan does not look for API_KEY, TOKENS in .env.production.local, because varlock has to resolve the value. Scan with `--env production` too.',
+      ]);
+    });
+
     it('fails when it cannot read a file that it should scan', () => {
       const error = vi.spyOn(console, 'error').mockReturnValue(undefined);
       vi.spyOn(fs, 'openSync').mockImplementation(() => {
@@ -326,6 +353,15 @@ describe('vp dotenv scan', () => {
       expect(unreadable).toEqual([path.join(dir, 'data'), path.join(dir, 'secret.txt')]);
       fs.chmodSync(path.join(dir, 'secret.txt'), 0o600);
       expect(leaks()).toEqual(['data/file', 'secret.txt']);
+      // An env file of another environment is no reason to stop each commit.
+      const warn = vi.spyOn(console, 'error').mockReturnValue(undefined);
+      write('.env.staging.local', '');
+      fs.chmodSync(path.join(dir, '.env.staging.local'), 0o000);
+      fs.symlinkSync('../.env', path.join(dir, '.env.test.local'));
+      expect(reportScan(options({ targets: ['.env.schema'] }), graph)).toBe(0);
+      expect(warn.mock.calls.flat().join('\n')).toContain(
+        'The scan does not look for the values in .env.staging.local, because it cannot read the file.',
+      );
     },
   );
 });
