@@ -1238,6 +1238,45 @@ describe('enable / disable / status', () => {
     },
   );
 
+  it('disable keeps a `_` directory that Vite+ did not generate', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'hooks-disable-user-dir-'));
+    const originalCwd = process.cwd();
+    try {
+      execSync('git init', { cwd: tmp, stdio: 'ignore' });
+      const notes = join(tmp, 'tools', '_', 'notes.txt');
+      mkdirSync(join(tmp, 'tools', '_'), { recursive: true });
+      writeFileSync(notes, 'mine\n');
+      process.chdir(tmp);
+
+      const result = disable('tools');
+      expect(result.isError).toBe(false);
+      expect(result.message).not.toContain('removed');
+      expect(readFileSync(notes, 'utf8')).toBe('mine\n');
+      expect(isHooksUserDisabled()).toBe(true);
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('status does not report a preserved Husky dispatcher as installed', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'hooks-status-husky-'));
+    const originalCwd = process.cwd();
+    try {
+      execSync('git init', { cwd: tmp, stdio: 'ignore' });
+      mkdirSync(join(tmp, '.husky', '_'), { recursive: true });
+      writeFileSync(join(tmp, '.husky', '_', 'h'), HUSKY_DISPATCHER);
+      process.chdir(tmp);
+
+      expect(disable('.husky').isError).toBe(false);
+      expect(existsSync(join(tmp, '.husky', '_', 'h'))).toBe(true);
+      expect(status().message).toContain('Dispatcher:     missing (.husky/_)');
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
     'disable leaves a foreign core.hooksPath alone but still records preference',
     () => {
@@ -1249,7 +1288,7 @@ describe('enable / disable / status', () => {
         mkdirSync(join(tmp, '.husky', '_'), { recursive: true });
         writeFileSync(join(tmp, '.husky', 'pre-commit'), 'npm test\n');
         mkdirSync(join(tmp, '.vite-hooks', '_'), { recursive: true });
-        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), 'stale\n');
+        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), hookScript('.vite-hooks'));
         process.chdir(tmp);
 
         const result = disable();
@@ -1425,7 +1464,7 @@ describe('enable / disable / status', () => {
 
         // Pre-`vp hooks` clone: dispatcher + core.hooksPath, no vp.hooks.* keys.
         mkdirSync(join(tmp, '.vite-hooks', '_'), { recursive: true });
-        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), '#!/usr/bin/env sh\n');
+        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), hookScript('.vite-hooks'));
         writeFileSync(join(tmp, '.vite-hooks', '_', 'pre-commit'), '#!/usr/bin/env sh\n');
         execSync('git config core.hooksPath .vite-hooks/_', { cwd: tmp });
 
@@ -1530,7 +1569,7 @@ describe('enable / disable / status', () => {
         execSync('git config --local core.hooksPath .vite-hooks/_', { cwd: tmp });
         execSync('git config --worktree core.hooksPath .husky/_', { cwd: tmp });
         mkdirSync(join(tmp, '.vite-hooks', '_'), { recursive: true });
-        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), 'stale\n');
+        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), hookScript('.vite-hooks'));
         process.chdir(tmp);
 
         const result = disable();
@@ -1564,7 +1603,7 @@ describe('enable / disable / status', () => {
         execSync('git config --local core.hooksPath .husky/_', { cwd: tmp });
         execSync('git config --worktree core.hooksPath .vite-hooks/_', { cwd: tmp });
         mkdirSync(join(tmp, '.vite-hooks', '_'), { recursive: true });
-        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), 'stale\n');
+        writeFileSync(join(tmp, '.vite-hooks', '_', 'h'), hookScript('.vite-hooks'));
         process.chdir(tmp);
 
         const result = disable();
