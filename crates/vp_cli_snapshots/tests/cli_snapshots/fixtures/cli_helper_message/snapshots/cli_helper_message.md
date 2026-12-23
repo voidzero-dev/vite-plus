@@ -47,7 +47,7 @@ Build:
 Manage Dependencies:
   add                        Add packages to dependencies
   remove, rm, un, uninstall  Remove packages from dependencies
-  update, up                 Update packages to their latest versions
+  update, up                 Update packages
   dedupe                     Deduplicate dependencies by removing older versions
   outdated                   Check for outdated packages
   list, ls                   List installed packages
@@ -113,8 +113,8 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -P, --prod                   Do not install devDependencies
-  -D, --dev                    Install devDependencies (install) / Save to devDependencies (add)
+  -P, --prod                   Skip devDependencies, or save new packages to dependencies
+  -D, --dev                    Include devDependencies, or save new packages there
   --no-optional                Do not install optionalDependencies
   --frozen-lockfile            Fail if lockfile needs to be updated (CI mode)
   --no-frozen-lockfile         Allow lockfile updates (opposite of --frozen-lockfile)
@@ -226,14 +226,14 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp update [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 
-Update packages to their latest versions
+Update packages
 
 Arguments:
   [PACKAGES]...           Packages to update (optional - updates all if omitted)
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -L, --latest                 Update to latest version (ignore semver range)
+  -L, --latest                 Update to the latest versions, ignoring version ranges
   -g, --global                 Update global packages
   --concurrency <CONCURRENCY>  Number of global package updates to run in parallel (only with -g)
   --reinstall-node-mismatch    Reinstall up-to-date global packages installed with a different Node.js version
@@ -564,7 +564,7 @@ Arguments:
   [VERSION]  Target version (e.g., "0.2.0"). Defaults to latest
 
 Options:
-  --tag <TAG>            npm dist-tag to install (default: "latest", also: "alpha") [default: latest]
+  --tag <TAG>            npm dist-tag to install [default: latest]
   --check                Check for updates without installing
   --rollback             Revert to the previously active version
   --force                Force reinstall even if already on the target version

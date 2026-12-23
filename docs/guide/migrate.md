@@ -126,7 +126,7 @@ imports from `tsdown` to `vite-plus/pack`.
 
 Before running the migration:
 
-- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first
+- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first, and to electron-vite 6+ if the project uses it
 - Make sure you understand any existing lint, format, or test setup that should be preserved
 
 After running the migration:
@@ -256,7 +256,7 @@ Follow the [Jest migration guide](./migrate-jest.md) to move `jest.config.*` int
 
 ### ESLint
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) converts the root ESLint flat config (`eslint.config.*`) into the `lint` block in `vite.config.ts` using `@oxlint/migrate` (with `--with-nursery` so nursery rules such as `no-undef` are preserved, plus `--type-aware` when root `tsconfig*.json` files do not use `baseUrl`), removes replaced ESLint dependencies and config files across the workspace, and rewrites `eslint` scripts to `vp lint`. In monorepos with package-level ESLint configs not imported by the root config, save those package-specific rules before migrating and add them to root `lint.overrides` afterward (adding a custom `lint` block before running `vp migrate` causes it to leave the converted root config in `.oxlintrc.json` for manual merging).
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) converts the root ESLint flat config (`eslint.config.*`) into the `lint` block in `vite.config.ts` using `@oxlint/migrate` (with `--with-nursery` so nursery rules such as `no-undef` are preserved, plus `--type-aware` when root `tsconfig*.json` files do not use `baseUrl`), removes replaced ESLint dependencies that project files do not import and ESLint config files across the workspace, and rewrites `eslint` scripts to `vp lint`. In monorepos with package-level ESLint configs not imported by the root config, save those package-specific rules before migrating and add them to root `lint.overrides` afterward (adding a custom `lint` block before running `vp migrate` causes it to leave the converted root config in `.oxlintrc.json` for manual merging).
 
 When migrating an ESLint flat config manually:
 
@@ -289,7 +289,7 @@ See the [Lint guide](/guide/lint) for configuration details and JS plugin suppor
 
 ### Prettier
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies` unless project files import them, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
 
 Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
 

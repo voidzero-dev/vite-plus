@@ -82,6 +82,12 @@ Run `vp create --list` to see the built-in templates and the common shorthand te
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
 
+Templates and generators can check [`VP_USER_AGENT`](/guide/global-cli#vp-user-agent) to avoid duplicate setup prompts. This check returns `false` for a direct `vp dlx` call and for older versions without the command field.
+
+```js
+const fromCreate = process.env.VP_USER_AGENT?.split(' ').includes('command/create') ?? false;
+```
+
 ::: tip Svelte without SvelteKit
 The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
 :::
@@ -364,7 +370,9 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 
 When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
 
-The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes before the run, also when the generator changes `.gitignore`. `vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, diff, and restore exclude ignored files that existed before the run, and new files that the ignore rules match both before and after it. If the generator creates a file and adds a rule to ignore it, `vp create` lists its path in the summary and removes it on restore. It does not store the file's contents in Git or show them in the diff.
+
+`vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. To undo a transition you kept, `vp create` suggests `git stash --include-untracked` when the repository had no uncommitted changes, or `git restore` from the files before the run under `--allow-dirty`. Neither command removes newly ignored files. Delete those files separately. When the generator changes nothing, `vp create` reports that the package has no changes.
 
 Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the target package or the root `package.json` depends on. At the root of a monorepo, it asks for the package first, so an installed generator resolves from that package. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
 

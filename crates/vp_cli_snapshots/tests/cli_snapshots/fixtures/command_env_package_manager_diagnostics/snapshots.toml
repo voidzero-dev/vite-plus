@@ -6,8 +6,8 @@ steps = [
   { argv = ["vp", "env", "current", "pm", "--json"], comment = "current reports the npm packageManager pin" },
   { argv = ["vp", "env", "current", "pm"], comment = "current lists every binary exposed by the selected package-manager family" },
   { argv = ["vp", "env", "which", "npm"], comment = "which reports the npm packageManager pin" },
-  { argv = ["vp", "env", "which", "npx"], comment = "the npx alias reports the same npm packageManager pin" },
-  { argv = ["vp", "env", "which", "npx"], envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]], comment = "the same npx alias is unavailable after switching registries" },
+  { argv = ["vp", "env", "which", "npx"], envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]], comment = "changing the dependency registry keeps the cached npx alias available" },
+  { argv = ["vp", "env", "which", "npx"], envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]], comment = "the same npx alias is unavailable after switching registries" },
 ]
 
 [[case]]

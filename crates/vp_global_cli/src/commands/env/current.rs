@@ -328,9 +328,11 @@ mod tests {
                 (env_vars::VP_HOME, Some(temp.path().as_os_str())),
                 (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some(std::ffi::OsStr::new("1"))),
                 (env_vars::VP_PNPM_VERSION, None),
+                (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-                ("npm_config_userconfig", Some(user_config.as_os_str())),
+                // Windows preserves the first spelling of a variable until it is removed.
+                ("npm_config_userconfig", None),
                 ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
                 ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", None),
