@@ -94,7 +94,6 @@ import {
   hasFrameworkShim,
   hasStandaloneOxcConfigs,
   detectLegacyGitHooksMigrationCandidate,
-  inheritedReleaseAgeArgs,
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
@@ -852,7 +851,6 @@ async function runMigrationInstall(
   workspace: WorkspaceInfoOptional,
   interactive: boolean,
   packageManager: PackageManager | undefined,
-  report: MigrationReport,
   options:
     | { refreshLockfile: false; skip: boolean }
     | { refreshLockfile: true; typeScriptPinDirs: ReadonlyArray<string> },
@@ -867,7 +865,6 @@ async function runMigrationInstall(
         ? ['--force']
         : ['--no-frozen-lockfile'];
   }
-  const releaseAgeArgs = inheritedReleaseAgeArgs(workspace.rootDir, packageManager);
   // A skipped install still reconciles the preview registry, but must not move packages or prune the lockfile.
   const preparation =
     options.refreshLockfile && packageManager === PackageManager.npm && !process.env.VP_SKIP_INSTALL
@@ -877,17 +874,6 @@ async function runMigrationInstall(
           options.typeScriptPinDirs,
         )
       : undefined;
-  if (releaseAgeArgs.length > 0) {
-    installArgs = [...(installArgs ?? []), '--', ...releaseAgeArgs];
-    const [file, setting] =
-      packageManager === PackageManager.npm
-        ? ['.npmrc', 'min-release-age-exclude']
-        : ['bunfig.toml', 'minimumReleaseAgeExcludes'];
-    addMigrationWarning(
-      report,
-      `${packageManager} reads \`${setting}\` from this project's ${file} and ignores the list in your user config. Add the packages that this project needs from your list to ${file}.`,
-    );
-  }
   let summary: CommandRunSummary | undefined;
   try {
     summary = await runViteInstall(workspace.rootDir, interactive, installArgs, {
@@ -1012,7 +998,6 @@ async function executeMigrationPlan(
     workspaceInfo,
     interactive,
     workspaceInfo.packageManager,
-    report,
     { refreshLockfile: false, skip: skipInitialInstall },
   );
 
@@ -1187,7 +1172,6 @@ async function executeMigrationPlan(
     workspaceInfo,
     interactive,
     workspaceInfo.packageManager,
-    report,
     { refreshLockfile: true, typeScriptPinDirs },
   );
 
@@ -1843,7 +1827,6 @@ async function main() {
         workspaceInfoOptional,
         options.interactive,
         packageManager,
-        report,
         { refreshLockfile: true, typeScriptPinDirs },
       );
       if (installSummary.status === 'failed') {

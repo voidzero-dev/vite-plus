@@ -2,72 +2,127 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
-import { inheritedReleaseAgeArgs } from '../migrator/release-age.ts';
+import { rewriteReleaseAgeExclusions } from '../migrator/release-age.ts';
+import { createMigrationReport } from '../report.ts';
+
+interface Source {
+  from: string;
+  userFile: string;
+  /** Lines that the project's own file needs to select it. */
+  extra?: string;
+  env?: Record<string, string>;
+}
 
 let project: string;
 let home: string;
 
 beforeEach(() => {
-  project = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-release-age-'));
-  home = path.join(project, 'home');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-release-age-'));
+  project = path.join(root, 'project');
+  home = path.join(root, 'home');
+  fs.mkdirSync(project);
   fs.mkdirSync(home);
+  fs.writeFileSync(path.join(project, 'package.json'), '{"name":"test"}');
+  for (const name of Object.keys(process.env)) {
+    if (/^npm_config_/i.test(name)) {
+      vi.stubEnv(name, undefined);
+    }
+  }
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
   vi.stubEnv('XDG_CONFIG_HOME', undefined);
-  vi.stubEnv('npm_config_userconfig', undefined);
-  vi.stubEnv('NPM_CONFIG_USERCONFIG', undefined);
-  vi.stubEnv('NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE', undefined);
+  vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(home, 'no-global.npmrc'));
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  fs.rmSync(project, { recursive: true, force: true });
+  fs.rmSync(path.dirname(project), { recursive: true, force: true });
 });
 
-it.each([
+describe.each([
   {
     packageManager: PackageManager.npm,
     file: '.npmrc',
-    userFile: '.npmrc',
+    gate: 'min-release-age=7\n',
+    userHeader: '',
     list: (name: string) => `min-release-age-exclude[]=${name}\n`,
-    args: ['--min-release-age-exclude=vite-plus', '--min-release-age-exclude=@acme/widget'],
+    sources: [
+      { from: 'the user config', userFile: '.npmrc' },
+      {
+        from: 'a user config that the project selects',
+        userFile: 'enterprise.npmrc',
+        extra: 'userconfig=../home/enterprise.npmrc\n',
+      },
+      {
+        from: 'NPM_CONFIG_USERCONFIG',
+        userFile: 'enterprise.npmrc',
+        env: { NPM_CONFIG_USERCONFIG: '~/enterprise.npmrc' },
+      },
+      {
+        from: 'NPM_CONFIG_GLOBALCONFIG',
+        userFile: 'global.npmrc',
+        env: { NPM_CONFIG_GLOBALCONFIG: '~/global.npmrc' },
+      },
+      {
+        from: 'the environment',
+        userFile: 'unused',
+        env: { NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE: '@acme/*' },
+      },
+    ] as Array<Source>,
   },
   {
     packageManager: PackageManager.bun,
     file: 'bunfig.toml',
-    userFile: '.bunfig.toml',
-    list: (name: string) => `[install]\nminimumReleaseAgeExcludes = ["${name}"]\n`,
-    args: ['--minimum-release-age-excludes=vite-plus,@acme/widget'],
+    gate: '[install]\nminimumReleaseAge = 604800\n',
+    userHeader: '[install]\n',
+    list: (name: string) => `minimumReleaseAgeExcludes = ["${name}"]\n`,
+    sources: [
+      { from: 'the user config', userFile: '.bunfig.toml' },
+      {
+        from: 'XDG_CONFIG_HOME',
+        userFile: 'config/.bunfig.toml',
+        env: { XDG_CONFIG_HOME: 'config' },
+      },
+    ] as Array<Source>,
   },
 ])(
-  'passes the $packageManager list of the user config to the install only when migration created the project list',
-  ({ packageManager, file, userFile, list, args }) => {
-    fs.writeFileSync(path.join(project, file), list('vite-plus'));
-    expect(inheritedReleaseAgeArgs(project, packageManager)).toEqual([]);
+  'release-age list of $packageManager',
+  ({ packageManager, file, gate, userHeader, list, sources }) => {
+    const read = () => fs.readFileSync(path.join(project, file), 'utf8');
 
-    fs.writeFileSync(path.join(home, userFile), list('@acme/widget'));
-    expect(inheritedReleaseAgeArgs(project, packageManager)).toEqual(args);
+    it.each(sources)('keeps the list from $from', ({ userFile, extra = '', env = {} }) => {
+      const source = gate + extra;
+      fs.writeFileSync(path.join(project, file), source);
+      fs.mkdirSync(path.dirname(path.join(home, userFile)), { recursive: true });
+      fs.writeFileSync(path.join(home, userFile), userHeader + list('@acme/widget'));
+      for (const [name, value] of Object.entries(env)) {
+        vi.stubEnv(name, name === 'XDG_CONFIG_HOME' ? path.join(home, value) : value);
+      }
 
-    fs.writeFileSync(path.join(project, file), list('my-package'));
-    expect(inheritedReleaseAgeArgs(project, packageManager)).toEqual([]);
+      expect(rewriteReleaseAgeExclusions(project, packageManager, { dryRun: true })).toBe(false);
+      const report = createMigrationReport();
+      expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(false);
+      expect(read()).toBe(source);
+      expect(report.warnings).toEqual([expect.stringContaining(`${file} is unchanged`)]);
+    });
+
+    it('adds to the list of the project without the names of the user', () => {
+      fs.writeFileSync(path.join(project, file), gate + list('vitest'));
+      fs.writeFileSync(path.join(home, sources[0].userFile), userHeader + list('@acme/widget'));
+      const report = createMigrationReport();
+      expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(true);
+      expect(read()).toContain('vite-plus');
+      expect(read()).not.toContain('@acme');
+      expect(report.warnings).toEqual([]);
+    });
+
+    it('writes the first list when there is no other', () => {
+      fs.writeFileSync(path.join(project, file), gate);
+      expect(rewriteReleaseAgeExclusions(project, packageManager)).toBe(true);
+      expect(read()).toContain('vite-plus');
+    });
   },
 );
-
-it('reads the npm user config that NPM_CONFIG_USERCONFIG selects', () => {
-  fs.writeFileSync(path.join(project, '.npmrc'), 'min-release-age-exclude[]=vite-plus\n');
-  fs.writeFileSync(
-    path.join(project, 'ci.npmrc'),
-    'min-release-age-exclude[]=@acme/widget # internal\n',
-  );
-  vi.stubEnv('NPM_CONFIG_USERCONFIG', 'ci.npmrc');
-  expect(inheritedReleaseAgeArgs(project, PackageManager.npm)).toEqual([
-    '--min-release-age-exclude=vite-plus',
-    '--min-release-age-exclude=@acme/widget',
-  ]);
-
-  vi.stubEnv('NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE', '@acme/*');
-  expect(inheritedReleaseAgeArgs(project, PackageManager.npm)).toEqual([]);
-});

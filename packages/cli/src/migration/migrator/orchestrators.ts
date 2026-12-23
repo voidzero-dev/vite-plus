@@ -344,7 +344,7 @@ export function rewriteStandaloneProject(
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
   }
-  rewriteReleaseAgeExclusions(projectPath, packageManager);
+  rewriteReleaseAgeExclusions(projectPath, packageManager, { report });
 
   // Merge extracted staged config into vite.config.ts, then remove lint-staged from package.json
   if (extractedStagedConfig) {
@@ -517,7 +517,7 @@ export function rewriteMonorepo(
       catalogAdditions,
     );
   }
-  rewriteReleaseAgeExclusions(workspaceInfo.rootDir, workspaceInfo.packageManager);
+  rewriteReleaseAgeExclusions(workspaceInfo.rootDir, workspaceInfo.packageManager, { report });
   // (mergeViteConfigFiles below will sanitize the merged lint config
   // against this workspace's full package set.)
 

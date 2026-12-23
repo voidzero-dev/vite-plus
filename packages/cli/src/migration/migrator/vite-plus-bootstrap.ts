@@ -736,7 +736,7 @@ export function detectVitePlusBootstrapPending(
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
-  if (rewriteReleaseAgeExclusions(projectPath, packageManager, true)) {
+  if (rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true })) {
     return true;
   }
   if (packageManager === PackageManager.yarn) {
@@ -1303,7 +1303,7 @@ export function ensureVitePlusBootstrap(
     const after = fs.readFileSync(packageJsonPath, 'utf8');
     result.packageJson = result.packageJson || before !== after;
   }
-  if (rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager)) {
+  if (rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, { report })) {
     result.packageManagerConfig = true;
   }
 

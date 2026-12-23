@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,11 +10,11 @@ import { PackageManager } from '../../types/index.ts';
 import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
+import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
-import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled } from './shared.ts';
+import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
 
 const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
-const NPM_EXCLUSION_ENV_RE = /^npm_config_min_release_age_exclude$/i;
 const BUN_EXCLUSIONS_START_RE = /^[ \t]*["']?minimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
 
 function readNpmExclusions(source: string): Set<string> {
@@ -100,6 +101,25 @@ function addBunExclusions(source: string): string {
   return source.slice(0, start) + added + source.slice(start);
 }
 
+/** Whether npm or Bun reads a list from outside the project, such as from the user's own config. */
+function inheritsExclusions(projectPath: string, isNpm: boolean): boolean {
+  if (isNpm) {
+    // npm knows every place that a config can come from.
+    const { stdout } = spawnSync('npm', ['config', 'get', 'min-release-age-exclude'], {
+      cwd: projectPath,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    });
+    return !['', 'undefined', 'null'].includes(stdout?.trim() ?? '');
+  }
+  const configHome = process.env.XDG_CONFIG_HOME ?? '';
+  const file = path.join(path.isAbsolute(configHome) ? configHome : os.homedir(), '.bunfig.toml');
+  return (
+    fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true &&
+    readBunExclusions(fs.readFileSync(file, 'utf8')).size > 0
+  );
+}
+
 /**
  * Exempt the Vite+-managed packages from the release-age gate that the project sets
  * in `.npmrc` or `bunfig.toml`. Returns whether the file changed, or would change
@@ -109,7 +129,7 @@ function addBunExclusions(source: string): string {
 export function rewriteReleaseAgeExclusions(
   projectPath: string,
   packageManager: PackageManager | undefined,
-  dryRun = false,
+  { dryRun = false, report }: { dryRun?: boolean; report?: MigrationReport } = {},
 ): boolean {
   if (packageManager !== PackageManager.npm && packageManager !== PackageManager.bun) {
     return false;
@@ -124,48 +144,22 @@ export function rewriteReleaseAgeExclusions(
   if (updated === source) {
     return false;
   }
+  // npm and Bun read one list only, so a first list in the project would hide the user's.
+  const projectList = isNpm ? readNpmExclusions(source) : readBunExclusions(source);
+  if (projectList.size === 0 && inheritsExclusions(projectPath, isNpm)) {
+    if (!dryRun) {
+      const [name, setting] = isNpm
+        ? ['npm', 'min-release-age-exclude']
+        : ['Bun', 'minimumReleaseAgeExcludes'];
+      warnMigration(
+        `${path.basename(file)} is unchanged, because ${name} reads one \`${setting}\` list only and you have one outside this project. If the install rejects a Vite+ package as too new, add the package to your list.`,
+        report,
+      );
+    }
+    return false;
+  }
   if (!dryRun) {
     fs.writeFileSync(file, updated);
   }
   return true;
-}
-
-/**
- * npm and Bun read one list only, so a list that migration created in the project
- * hides the one in the user's own config. Returns the arguments that apply both to
- * the migration's install. The user's names stay out of the project.
- */
-export function inheritedReleaseAgeArgs(
-  projectPath: string,
-  packageManager: PackageManager | undefined,
-): Array<string> {
-  if (packageManager !== PackageManager.npm && packageManager !== PackageManager.bun) {
-    return [];
-  }
-  const isNpm = packageManager === PackageManager.npm;
-  // A list in the environment replaces both files, and an argument would replace that list.
-  if (isNpm && Object.keys(process.env).some((name) => NPM_EXCLUSION_ENV_RE.test(name))) {
-    return [];
-  }
-  const read = (file: string): Array<string> => {
-    const isFile = fs.statSync(file, { throwIfNoEntry: false })?.isFile();
-    const source = isFile ? fs.readFileSync(file, 'utf8') : '';
-    return [...(isNpm ? readNpmExclusions(source) : readBunExclusions(source))];
-  };
-  const project = read(path.join(projectPath, isNpm ? '.npmrc' : 'bunfig.toml'));
-  const npmUserConfig = process.env.npm_config_userconfig ?? process.env.NPM_CONFIG_USERCONFIG;
-  const user = read(
-    isNpm
-      ? path.resolve(projectPath, npmUserConfig || path.join(os.homedir(), '.npmrc'))
-      : path.join(process.env.XDG_CONFIG_HOME || os.homedir(), '.bunfig.toml'),
-  );
-  // A name that migration does not add means that the project had its own list.
-  const added = isNpm ? new Set<string>(RELEASE_AGE_EXEMPT_PACKAGES) : collectBunExemptPackages();
-  if (user.length === 0 || project.length === 0 || project.some((name) => !added.has(name))) {
-    return [];
-  }
-  const names = [...new Set([...project, ...user])];
-  return isNpm
-    ? names.map((name) => `--min-release-age-exclude=${name}`)
-    : [`--minimum-release-age-excludes=${names.join(',')}`];
 }
