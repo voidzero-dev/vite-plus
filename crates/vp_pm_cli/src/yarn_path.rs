@@ -40,7 +40,9 @@ pub async fn effective_version(cwd: &AbsolutePath, manager: &PackageManager) -> 
     }
 }
 
-pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+/// Whether a Yarn launcher that starts in `cwd` can hand over to another release.
+/// This check does not run Yarn, so `effective_version` gives the final answer.
+pub fn project_may_delegate(cwd: &AbsolutePath) -> bool {
     may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
 }
 
