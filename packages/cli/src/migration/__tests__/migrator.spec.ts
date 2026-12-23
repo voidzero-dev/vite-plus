@@ -82,11 +82,13 @@ const {
   mergeTsdownConfigFile,
   oxlintMigrationMarker,
   resolveOxlintConfigExtends,
+  migrateEslintToOxlint,
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
   detectIncompatibleEslintIntegration,
+  checkElectronViteVersion,
   hasExistingViteHooksPolicy,
   installGitHooks,
   preflightGitHooksSetup,
@@ -1116,6 +1118,48 @@ describe('runtime tools keep their standalone configs', () => {
     expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
   });
 
+  it.each<[string, string, Array<string>, (workspaceInfo: WorkspaceInfo) => void]>([
+    [
+      'a standalone project',
+      'vite',
+      [],
+      (workspaceInfo) => rewriteStandaloneProject(tmpDir, workspaceInfo, true, true),
+    ],
+    [
+      'a workspace',
+      'vite',
+      ['packages/app'],
+      (workspaceInfo) => rewriteMonorepo(workspaceInfo, true, true),
+    ],
+    [
+      'an existing Vite+ workspace',
+      'vite-plus',
+      ['packages/app'],
+      (workspaceInfo) => finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true),
+    ],
+  ])('leaves a package outside %s unchanged', (_name, tool, packages, migrate) => {
+    const source = "import { format } from 'oxfmt';\n";
+    const covered = ['.', ...packages];
+    for (const dir of [...covered, 'fixtures']) {
+      writePkgAt(path.join(tmpDir, dir), { devDependencies: { [tool]: '*', oxfmt: '*' } });
+      fs.writeFileSync(path.join(tmpDir, dir, 'format.ts'), source);
+    }
+    const manifest = fs.readFileSync(path.join(tmpDir, 'fixtures/package.json'), 'utf8');
+
+    migrate({
+      ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      packages: packages.map((dir) => ({ name: path.basename(dir), path: dir })),
+    });
+
+    expect(fs.readFileSync(path.join(tmpDir, 'fixtures/package.json'), 'utf8')).toBe(manifest);
+    expect(fs.readFileSync(path.join(tmpDir, 'fixtures/format.ts'), 'utf8')).toBe(source);
+    for (const dir of covered) {
+      expect(fs.readFileSync(path.join(tmpDir, dir, 'format.ts'), 'utf8')).toBe(
+        source.replace('oxfmt', 'vite-plus/fmt'),
+      );
+    }
+  });
+
   it('keeps a runtime oxfmt command in a standalone lint-staged config', () => {
     writePkgAt(tmpDir, {
       name: 'library',
@@ -1373,7 +1417,7 @@ describe('rewriteEslintPackageJson', () => {
     // When @oxlint/migrate translates a real ESLint plugin into a
     // lint.jsPlugins reference, Oxlint will `import()` the package at
     // lint time. If we strip it from package.json the lint config we
-    // just generated is invalidated. The preserveJsPlugins set guards
+    // just generated is invalidated. The preserved set guards
     // against that.
     const pkgPath = writePkg({
       devDependencies: {
@@ -1404,7 +1448,7 @@ describe('rewriteEslintPackageJson', () => {
     });
   });
 
-  it('preserveJsPlugins overrides every cleanup pattern (named, prefix, scope, regex)', () => {
+  it('preserved names override every cleanup pattern (named, prefix, scope, regex)', () => {
     // Stress-test each branch of isEslintEcosystemDep against the
     // preserve set so a future contributor adding a new cleanup branch
     // can't accidentally bypass the carve-out.
@@ -1431,7 +1475,7 @@ describe('rewriteEslintPackageJson', () => {
     });
   });
 
-  it('does not invent preserveJsPlugins entries — only what the caller asked for', () => {
+  it('preserves only the names that the caller passes', () => {
     // Sanity: an empty preserve set behaves identically to the default
     // (no carve-out), so the new parameter can't accidentally weaken
     // the cleanup for existing callers.
@@ -1445,6 +1489,58 @@ describe('rewriteEslintPackageJson', () => {
     rewriteEslintPackageJson(pkgPath, new Set());
     const pkg = readJson(pkgPath);
     expect(pkg.devDependencies).toEqual({ vite: '^7.0.0' });
+  });
+
+  it('keeps ESLint packages that files other than ESLint configs import', async () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0', '@eslint/js': '^9.0.0', 'typescript-eslint': '^8.0.0' },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'eslint.config.js'),
+      "import js from '@eslint/js';\nimport tseslint from 'typescript-eslint';\n",
+    );
+    const pluginDir = path.join(tmpDir, 'packages/plugin');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginDir, 'package.json'),
+      JSON.stringify({
+        devDependencies: {
+          '@types/eslint': '^9.0.0',
+          '@typescript-eslint/rule-tester': '^8.0.0',
+          eslint: '^9.0.0',
+          'eslint-plugin-import': '^2.0.0',
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'eslint.config.js'),
+      "import importPlugin from 'eslint-plugin-import';\n",
+    );
+    fs.writeFileSync(
+      path.join(pluginDir, 'rule.test.ts'),
+      "import type { Rule } from 'eslint';\nimport { RuleTester } from '@typescript-eslint/rule-tester';\n",
+    );
+    const report = createMigrationReport();
+
+    await migrateEslintToOxlint(
+      tmpDir,
+      false,
+      undefined,
+      [{ name: 'plugin', path: 'packages/plugin' }],
+      { silent: true, report },
+    );
+
+    expect(readJson(pkgPath).devDependencies).toBeUndefined();
+    expect(readJson(path.join(pluginDir, 'package.json')).devDependencies).toEqual({
+      '@types/eslint': '^9.0.0',
+      '@typescript-eslint/rule-tester': '^8.0.0',
+      eslint: '^9.0.0',
+    });
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^Kept devDependencies in .*plugin\/package\.json .*: eslint \(.*\), @types\/eslint \(.*\), @typescript-eslint\/rule-tester \(.*rule\.test\.ts\)\./,
+      ),
+    ]);
   });
 });
 
@@ -1489,7 +1585,7 @@ describe('collectInstalledPackageCounts', () => {
     expect(counts.get('vite')).toBe(1);
 
     const config = { jsPlugins: ['eslint-plugin-only-peer'] };
-    sanitizeMigratedOxlintConfig(config, counts);
+    sanitizeMigratedOxlintConfig(config, counts, tmpDir);
     expect(config.jsPlugins).toEqual([]);
   });
 });
@@ -1554,7 +1650,7 @@ describe('sanitizeMigratedOxlintConfig', () => {
     };
     const report = createMigrationReport();
 
-    sanitizeMigratedOxlintConfig(config, new Set(), report);
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
 
     expect(config.rules).toEqual({ 'no-console': 'error' });
     expect(report.warnings).toEqual([
@@ -1585,9 +1681,97 @@ describe('sanitizeMigratedOxlintConfig', () => {
       rules: { ...rules },
     };
 
-    sanitizeMigratedOxlintConfig(config, new Set());
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir());
 
     expect(config.rules).toEqual(rules);
+  });
+
+  it.each([
+    ['a literal export', "export default { meta: { name: 'custom-ns' }, rules: {} };\n"],
+    [
+      'a plugin that throws if loaded',
+      "throw new Error('plugin evaluated during migration');\n" +
+        "const plugin = { meta: { name: 'custom-ns' }, rules: {} };\nexport default plugin;\n",
+    ],
+  ])('keeps statically named local jsPlugin rules for %s', (_description, source) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'lint', 'custom.mjs'), source);
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'runtime.mjs'),
+        "const meta = { name: 'stale-ns' };\nmeta.name = ['runtime', 'ns'].join('-');\n" +
+          'export default { meta, rules: {} };\n',
+      );
+
+      const config: OxlintConfig = {
+        jsPlugins: ['./lint/custom.mjs', './lint/runtime.mjs'],
+        rules: {
+          'custom-ns/no-foo': 'error',
+          'runtime-ns/no-bar': 'error',
+          'stale-ns/no-bar': 'error',
+          'orphan/no-rule': 'error',
+          'no-debugger': 'error',
+        },
+      };
+
+      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir);
+
+      expect(config.jsPlugins).toEqual(['./lint/custom.mjs', './lint/runtime.mjs']);
+      expect(config.rules).toEqual({
+        'custom-ns/no-foo': 'error',
+        'no-debugger': 'error',
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps local jsPlugin rules in overrides while stripping unknown plugins entries', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-plugins-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'custom.cjs'),
+        "module.exports = { meta: { name: 'custom-ns' }, rules: {} };\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'lint', 'override.mjs'),
+        "const definePlugin = (plugin) => plugin;\nconst meta = { name: 'override-ns' };\n" +
+          'export default definePlugin({ meta, rules: {} });\n',
+      );
+
+      const config: OxlintConfig = JSON.parse(`{
+        "jsPlugins": ["./lint/custom.cjs"],
+        "plugins": ["eslint", "custom-ns"],
+        "rules": { "custom-ns/no-foo": "error" },
+        "overrides": [
+          {
+            "files": ["**/*.ts"],
+            "jsPlugins": ["./lint/override.mjs"],
+            "plugins": ["eslint", "custom-ns", "override-ns"],
+            "rules": { "custom-ns/no-foo": "off", "override-ns/no-bar": "error" }
+          }
+        ]
+      }`);
+      const report = createMigrationReport();
+
+      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir, report);
+
+      expect(config.plugins).toEqual(['eslint']);
+      expect(config.overrides?.[0]?.plugins).toEqual(['eslint']);
+      expect(config.overrides?.[0]?.rules).toEqual({
+        'custom-ns/no-foo': 'off',
+        'override-ns/no-bar': 'error',
+      });
+      expect(report.warnings).toEqual([
+        expect.stringContaining('Stripped unknown plugin reference(s)'),
+      ]);
+      expect(report.warnings[0]).toContain('custom-ns');
+      expect(report.warnings[0]).toContain('override-ns');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1739,6 +1923,45 @@ describe('detectIncompatibleEslintIntegration', () => {
 
   it('returns undefined when package.json is missing', () => {
     expect(detectIncompatibleEslintIntegration(tmpDir)).toBeUndefined();
+  });
+});
+
+function installElectronVite(dir: string, version: string) {
+  writePkgAt(path.join(dir, 'node_modules/electron-vite'), { name: 'electron-vite', version });
+}
+
+describe('checkElectronViteVersion', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-electron-vite-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects an installed electron-vite before 6.0.0 that the package lists', () => {
+    writePkgAt(tmpDir, { devDependencies: { 'electron-vite': '^5.0.0' } });
+    installElectronVite(tmpDir, '5.0.0');
+    expect(checkElectronViteVersion([tmpDir])).toBe(false);
+  });
+
+  it('accepts electron-vite 6 and projects without electron-vite', () => {
+    writePkgAt(tmpDir, { devDependencies: { 'electron-vite': '^6.0.0' } });
+    installElectronVite(tmpDir, '6.0.0');
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+    writePkgAt(tmpDir, {});
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+  });
+
+  it('checks the workspace package that lists electron-vite', () => {
+    writePkgAt(tmpDir, { name: 'root' });
+    installElectronVite(tmpDir, '5.0.0');
+    const appDir = path.join(tmpDir, 'apps/desktop');
+    writePkgAt(appDir, { name: 'desktop', devDependencies: { 'electron-vite': '^5.0.0' } });
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+    expect(checkElectronViteVersion([tmpDir, appDir])).toBe(false);
   });
 });
 
@@ -10257,6 +10480,7 @@ export default defineConfig({
       expect(viteConfig.match(/^\s*(fmt|lint)\s*:/gm)).toHaveLength(2);
       expect(viteConfig).toContain('"eqeqeq": "error"');
       expect(viteConfig).toContain('"vite-plus/prefer-vite-plus-imports": "error"');
+      expect(viteConfig).toMatch(/"vite-plus\/vitest-matcher-types"\s*:\s*"error"/);
       expect(viteConfig).toContain('"semi":false');
       expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(false);
       expect(fs.existsSync(path.join(tmpDir, '.oxfmtrc.json'))).toBe(false);
@@ -10291,6 +10515,37 @@ export default defineConfig({
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(viteConfigSource);
     expect(firstReport.warnings).toEqual([]);
     expect(rerunReport.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['ts', "export const externals = ['vue', 'export default'];"],
+    ['js', '// export default {};\nexport function createConfig() { return {}; }'],
+    ['mts', "export * from './shared.js';"],
+    ['ts', "export { default as helper } from './shared.js';"],
+  ])('keeps a .%s tsdown config with only named ESM exports (%s)', (extension, tsdownConfig) => {
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const tsdownConfigPath = path.join(tmpDir, `tsdown.config.${extension}`);
+    const viteConfig =
+      "import { defineConfig } from 'vite-plus';\nexport default defineConfig({});\n";
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    fs.writeFileSync(tsdownConfigPath, tsdownConfig);
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toBe(tsdownConfig);
+    expect(report.tsdownImportCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
+  });
+
+  it('skips a named-exports-only tsdown config without creating vite.config.ts', () => {
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), "export const externals = ['vue'];\n");
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'vite.config.ts'))).toBe(false);
+    expect(report.createdViteConfigCount).toBe(0);
+    expect(report.manualSteps).toEqual([]);
   });
 
   it.each([
@@ -11509,6 +11764,38 @@ describe('source-tree scan read amplification (#2420)', () => {
       [0, 0, 2],
       [0, 0, 2],
     ]);
+  });
+
+  it('checks nested tsconfigs without listing directories again after a full source scan', () => {
+    const dir = path.join(tmpDir, 'config');
+    fs.mkdirSync(dir);
+    const config = path.join(dir, 'tsconfig.test.json');
+    fs.writeFileSync(config, JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }));
+    const sourceScans = createPackageSourceScanCache();
+    const reads = vi.spyOn(fs, 'readFileSync');
+    expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(false);
+    expect(reads).not.toHaveBeenCalled();
+
+    const listings = vi.spyOn(fs, 'readdirSync');
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    expect(listings).not.toHaveBeenCalled();
+  });
+
+  it('checks tsconfigs before reading more sources when a scan stops early', () => {
+    const files = writeSourceFiles(tmpDir, 3);
+    for (const file of files) {
+      fs.writeFileSync(file, "import '@vitest/browser/context';\n");
+    }
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest'] } }),
+    );
+    const sourceScans = createPackageSourceScanCache();
+    const [reads] = countSourceFileReads([files], () => {
+      expect(usesVitestBrowserMode(tmpDir, sourceScans)).toBe(true);
+      expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
+    });
+    expect(reads).toEqual([0, 0, 1]);
   });
 
   it('gives each reader the answer and the reads of its own scan in any request order', () => {

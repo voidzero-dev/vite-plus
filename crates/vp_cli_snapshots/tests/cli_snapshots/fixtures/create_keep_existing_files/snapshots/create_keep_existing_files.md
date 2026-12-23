@@ -29,7 +29,7 @@ Target directory "<workspace>/my-app" is not empty
 ● Using package name: my-app
 ● Skipped Git hooks setup in the existing repository. Pass --hooks to set them up
 ● Kept existing files instead of the template versions: public/favicon.svg
-● Added 19 template patterns to .gitignore
+● Added 20 template patterns to .gitignore
 ◇ Scaffolded . with Vite application
 • Node <version>  pnpm <version>
 → Next: vp run
@@ -62,12 +62,11 @@ the existing README is not formatted
 *  kept as written
 ```
 
-## `vpt grep-file my-app/.gitignore node_modules`
-
-the template patterns are appended to the existing .gitignore
+## `cd my-app && git check-ignore node_modules/example/index.js coverage/index.html`
 
 ```
-my-app/.gitignore: found "node_modules"
+node_modules/example/index.js
+coverage/index.html
 ```
 
 ## `vpt grep-file my-app/index.html <title>my-app</title>`
@@ -149,7 +148,7 @@ VS Code setup runs around the existing editor settings
 ● Using package name: editor-app
 ● Skipped Git hooks setup in the existing repository. Pass --hooks to set them up
 ● Kept existing files instead of the template versions: .vscode/settings.json
-● Added 20 template patterns to .gitignore
+● Added 21 template patterns to .gitignore
 ◇ Scaffolded . with Vite application
 • Node <version>  pnpm <version>
 → Next: vp run

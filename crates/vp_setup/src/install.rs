@@ -5,7 +5,7 @@
 
 use std::{
     env,
-    io::{Cursor, Read as _},
+    io::Cursor,
     path::Path,
     process::{self, Output},
     time::{SystemTime, UNIX_EPOCH},
@@ -93,11 +93,10 @@ pub async fn extract_platform_package(
             }
 
             if PLATFORM_BINARY_NAMES.contains(&file_name) {
-                // Binary goes to bin/
+                // Writing into a running binary makes macOS kill every later exec of it.
+                // Replace the file instead.
                 let target = bin_dir_clone.join(file_name);
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
-                std::fs::write(&target, &buf)?;
+                vp_shared::replace_file_durably(&target, &mut entry)?;
 
                 // Set executable permission on Unix
                 #[cfg(unix)]
@@ -505,6 +504,10 @@ async fn prepare_install_runtime(
     node_version: Option<NodeVersion<'_>>,
     registry: Option<&str>,
 ) -> Result<(vp_js_runtime::JsRuntime, AbsolutePathBuf), Error> {
+    // Use the CLI mirror for the installer's pinned pnpm. Leave the registry
+    // unset when neither --registry nor the environment selects a mirror.
+    let env_registry = EnvConfig::npm_registry_from_env();
+    let registry = registry.or(env_registry.as_deref());
     let pnpm_dir = bootstrap_pnpm(PINNED_PNPM_VERSION, PINNED_PNPM_INTEGRITY, registry)
         .await
         .map_err(|error| {
@@ -1315,6 +1318,38 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reinstalling_a_binary_replaces_the_file_instead_of_writing_into_it() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        use flate2::{Compression, write::GzEncoder};
+
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        archive.append_data(&mut header, "package/vp", &b"new"[..]).unwrap();
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let directory = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let binary = directory.join("bin/vp");
+        std::fs::create_dir_all(directory.join("bin")).unwrap();
+        std::fs::write(&binary, b"old").unwrap();
+        let original = std::fs::metadata(&binary).unwrap().ino();
+
+        EnvConfig::with_vars_async([("VP_SETUP_SKIP_INSTALL_LOCKFILE", None::<&str>)], |_| async {
+            extract_platform_package(&archive, &directory).await.unwrap();
+        })
+        .await;
+
+        let installed = std::fs::metadata(&binary).unwrap();
+        assert_ne!(installed.ino(), original);
+        assert_eq!(installed.permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read(&binary).unwrap(), b"new");
     }
 
     #[tokio::test]

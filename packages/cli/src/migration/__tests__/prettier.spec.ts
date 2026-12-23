@@ -19,7 +19,8 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 
 import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
-import { migratePrettierToOxfmt } from '../migrator/prettier.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import { detectPrettierProject, migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
@@ -44,6 +45,21 @@ describe('Prettier migration', () => {
     vi.unstubAllEnvs();
     fs.rmSync(projectPath, { recursive: true, force: true });
     mockRunCommandSilently.mockReset();
+  });
+
+  it('detects .prettierrc.json5 as the Prettier config', () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json5'), '{ semi: false }\n');
+
+    expect(detectPrettierProject(projectPath)).toEqual({
+      hasDependency: true,
+      configFile: '.prettierrc.json5',
+    });
+  });
+
+  it('does not detect .prettierrc.jsonc, which Prettier does not load', () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.jsonc'), '{ "semi": false }\n');
+
+    expect(detectPrettierProject(projectPath).configFile).toBeUndefined();
   });
 
   it.each([
@@ -76,6 +92,128 @@ describe('Prettier migration', () => {
       JSON.stringify(packageJson),
     );
     expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+    expect(report.prettierMigrated).toBe(false);
+    expect(report.removedConfigCount).toBe(0);
+  });
+
+  function writeProjectFile(file: string, content: string | object) {
+    const filePath = path.join(projectPath, file);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, typeof content === 'string' ? content : JSON.stringify(content));
+  }
+
+  function readDevDependencies(dir = '.') {
+    const pkg = readJsonFile(path.join(projectPath, dir, 'package.json'));
+    return Object.keys(pkg.devDependencies ?? {});
+  }
+
+  it.each([
+    ['scripts/format.ts', "import { format } from 'prettier';"],
+    ['scripts/format.ts', "import type { Options } from 'prettier';"],
+    ['scripts/format.mjs', "const prettier = await import(/* @vite-ignore */ 'prettier');"],
+    ['scripts/format.cjs', "const { format } = require('prettier');"],
+    ['src/Code.vue', "<script>\nimport { format } from 'prettier/standalone';\n</script>"],
+  ])('keeps the prettier dependency for %s with %s', async (file, source) => {
+    writeProjectFile(file, source);
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, undefined, {
+      silent: true,
+      report,
+    });
+
+    expect(readDevDependencies()).toEqual(['prettier']);
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        new RegExp(`^Kept devDependencies in .*package\\.json .*: prettier \\(.*${file}\\)\\.`),
+      ),
+    ]);
+  });
+
+  it('removes prettier when only its config or ignored files import it', async () => {
+    writeProjectFile('prettier.config.mjs', "/** @type {import('prettier').Config} */");
+    writeProjectFile('.gitignore', 'dist\n');
+    writeProjectFile('dist/format.js', "import 'prettier';");
+    writeProjectFile('src/index.ts', "import './prettier';\nimport 'prettier-linter-helpers';");
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, undefined, {
+      silent: true,
+      report,
+    });
+
+    expect(readDevDependencies()).toEqual([]);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('keeps only the workspace dependency that supplies an import', async () => {
+    const devDependencies = { prettier: '^3.0.0' };
+    writeProjectFile('packages/app/package.json', { name: 'app' });
+    writeProjectFile('packages/app/format.js', "import 'prettier';");
+    writeProjectFile('packages/own/package.json', { name: 'own', devDependencies });
+    writeProjectFile('packages/own/format.js', "import 'prettier';");
+    writeProjectFile('packages/unused/package.json', { name: 'unused', devDependencies });
+    const example = { 'prettier-plugin-example': '^1.0.0' };
+    writeProjectFile('package.json', { devDependencies: { ...devDependencies, ...example } });
+    writeProjectFile('examples/own/package.json', { name: 'example', devDependencies: example });
+    writeProjectFile('examples/own/format.js', "import 'prettier-plugin-example';");
+    const packages = ['app', 'own', 'unused'].map((name) => ({ name, path: `packages/${name}` }));
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, packages, {
+      silent: true,
+      report,
+    });
+
+    expect(readDevDependencies()).toEqual(['prettier']);
+    expect(readDevDependencies('packages/own')).toEqual(['prettier']);
+    expect(readDevDependencies('packages/unused')).toEqual([]);
+    expect(report.warnings).toHaveLength(2);
+  });
+
+  it('keeps a hoisted dependency that only another workspace package declares', async () => {
+    writeProjectFile('package.json', { name: 'root' });
+    writeProjectFile('scripts/format.js', "import 'prettier';");
+    writeProjectFile('packages/app/package.json', {
+      name: 'app',
+      devDependencies: { prettier: '^3.0.0' },
+    });
+
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      undefined,
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report: createMigrationReport() },
+    );
+
+    expect(readDevDependencies('packages/app')).toEqual(['prettier']);
+  });
+
+  it('keeps Prettier when an Oxfmt config already exists', async () => {
+    const config = '{ semi: false }\n';
+    const oxfmtConfig = '{}\n';
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json5'), config);
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), oxfmtConfig);
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 1,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from('Oxfmt config file already exists.\nRemove it and re-run.'),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json5', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(fs.readFileSync(path.join(projectPath, '.prettierrc.json5'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, '.oxfmtrc.json'), 'utf8')).toBe(oxfmtConfig);
+    expect(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')).toBe(
+      JSON.stringify(packageJson),
+    );
     expect(report.prettierMigrated).toBe(false);
     expect(report.removedConfigCount).toBe(0);
   });

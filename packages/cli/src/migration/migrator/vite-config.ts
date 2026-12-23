@@ -36,6 +36,8 @@ import {
   createDefaultVitePlusLintConfig,
   ensureVitePlusImportRuleDefaults,
   PREFER_VITE_PLUS_IMPORTS_RULE,
+  VITE_PLUS_LINT_RULES,
+  VITEST_MATCHER_TYPES_RULE,
 } from '../../oxlint-plugin-config.ts';
 import type { WorkspaceInfo, WorkspacePackage } from '../../types/index.ts';
 import {
@@ -5709,6 +5711,32 @@ function exportedConfigGuaranteesPack(
   return exprGuaranteesPack(rootExport, false, new Set());
 }
 
+// Named exports may be helpers shared by package configs. Files without ESM exports may use CommonJS.
+export function hasOnlyNamedTsdownExports(filePath: string): boolean {
+  if (filePath.endsWith('.json')) {
+    return false;
+  }
+  try {
+    const { program } = parseSource(filePath, fs.readFileSync(filePath, 'utf8'));
+    const exportStatements = program.body.filter(
+      (stmt) =>
+        stmt.type === 'ExportDefaultDeclaration' ||
+        stmt.type === 'ExportNamedDeclaration' ||
+        stmt.type === 'ExportAllDeclaration',
+    );
+    return (
+      exportStatements.length > 0 &&
+      exportStatements.every((stmt) =>
+        stmt.type === 'ExportNamedDeclaration'
+          ? stmt.specifiers.every((spec) => propertyName(spec.exported) !== 'default')
+          : stmt.type === 'ExportAllDeclaration' && propertyName(stmt.exported) !== 'default',
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -5725,6 +5753,12 @@ export function mergeTsdownConfigFile(
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
+    return false;
+  }
+  if (
+    !options?.preserveExisting &&
+    hasOnlyNamedTsdownExports(path.join(projectPath, configs.tsdownConfig))
+  ) {
     return false;
   }
   const preserveExisting = options?.preserveExisting === true;
@@ -6050,11 +6084,16 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing inheritance tree can declare JS plugins in another layer,
-  // including local plugins whose namespace is only known at runtime. The
-  // ESLint migration sanitizer cannot validate these rules independently.
+  // A pre-existing `extends` tree can declare JS plugins in another layer,
+  // whose namespaces are not resolved across inherited files here. The ESLint
+  // migration sanitizer cannot validate those rules independently.
   if (!oxlintJson.extends?.length) {
-    sanitizeMigratedOxlintConfig(oxlintJson, availablePackages, report);
+    sanitizeMigratedOxlintConfig(
+      oxlintJson,
+      availablePackages,
+      path.dirname(file.filename),
+      report,
+    );
   } else {
     sanitizeInheritedJsPlugins(
       sourceConfig,
@@ -6066,13 +6105,13 @@ function mergeOxlintConfigFile(
   for (const layer of layers) {
     ensureSvelteRuneGlobals(layer);
   }
-  const hasInheritedImportRule = layers.some(
-    (layer) => layer.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] !== undefined,
-  );
   const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  if (hasInheritedImportRule && oxlintJson.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE] === undefined) {
-    // Keep the shared rule live: copying its value into the root would mask later edits.
-    delete normalizedOxlintConfig.rules?.[PREFER_VITE_PLUS_IMPORTS_RULE];
+  for (const rule of VITE_PLUS_LINT_RULES) {
+    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+      // Keep the shared rule live: copying its value into the root would mask later edits.
+      delete normalizedOxlintConfig.rules?.[rule];
+    }
   }
   try {
     const plan: OxlintModulePlan =
@@ -6485,6 +6524,14 @@ export function readInjectedDefaults(
       configKey === 'lint' && !onlyIgnores
         ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
         : {};
+    if (defaults.rules) {
+      // Older generated lint configs predate the matcher rule. Compare them
+      // against those defaults without treating an explicit override as generated.
+      const rules = objectProperty(existing, 'rules')?.value;
+      if (rules?.type === 'ObjectExpression' && !objectProperty(rules, VITEST_MATCHER_TYPES_RULE)) {
+        delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
+      }
+    }
     const expected = parseConfigObject(
       `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
     );
@@ -7050,6 +7097,8 @@ export function rewriteAllImports(
     // Capture package owners before migration removes oxlint from their manifests.
     oxlintOwnerDirs?: Array<string>;
     importRuleConfig?: string;
+    // Packages that migration covers. Others keep their `oxfmt` dependency and imports.
+    projectPaths?: Array<string>;
   } = {},
 ): boolean {
   const result = rewriteImportsInDirectory(
@@ -7057,6 +7106,7 @@ export function rewriteAllImports(
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
+    options.projectPaths,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;

@@ -139,6 +139,7 @@ Options:
   --vite-plus <src>    local: pack the checkout build (default; run \`pnpm build\` first)
                        npm: use the published vite-plus
   --skip-pack          reuse evals/.tarballs from the last local run
+  --pack-only          pack the checkout into evals/.tarballs and exit
   --reference          run \`vp migrate --no-interactive\` instead of an agent
   --dry                set up each case and check its baseline only
   --keep               keep the sandbox directories for inspection
@@ -205,6 +206,7 @@ const { values, positionals } = parseArgs({
     'max-turns': { type: 'string', default: '80' },
     'vite-plus': { type: 'string', default: 'local' },
     'skip-pack': { type: 'boolean', default: false },
+    'pack-only': { type: 'boolean', default: false },
     reference: { type: 'boolean', default: false },
     dry: { type: 'boolean', default: false },
     keep: { type: 'boolean', default: false },
@@ -244,6 +246,14 @@ const effort = effortValue;
 const vitePlusSource = values['vite-plus'];
 if (vitePlusSource !== 'local' && vitePlusSource !== 'npm') {
   fail('--vite-plus must be "local" or "npm"');
+}
+if (values['pack-only']) {
+  if (vitePlusSource !== 'local') {
+    fail('--pack-only requires --vite-plus local');
+  }
+  await packCheckout(REPO_ROOT, TARBALL_DIR, values['skip-pack']);
+  console.log(`Packed Vite+ packages: ${path.relative(REPO_ROOT, TARBALL_DIR)}`);
+  process.exit(0);
 }
 const mode = values.dry ? 'dry' : values.reference ? 'reference' : 'agent';
 
@@ -456,6 +466,10 @@ async function runTrial(
         result.error = `vp migrate exited with ${migrate.code}`;
       }
       await killStrayProcesses(sandbox, result);
+      if (migrate.code !== 0) {
+        result.passed = false;
+        return result;
+      }
     } else {
       if (!isVariantName(variant) || credential === undefined) {
         throw new Error(`No agent configuration for the ${variant} variant`);

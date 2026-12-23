@@ -119,6 +119,15 @@ vp staged --fail-on-changes
 vp staged
 ```
 
+Hooks run in the root of the Git repository. If the project root is a subfolder, such as `web/`, change to it first:
+
+```sh [.vite-hooks/pre-commit]
+cd web
+vp staged
+```
+
+In a workspace where only `web/` defines `staged`, use `vp staged --cwd web` instead.
+
 #### Testing hooks without committing
 
 ```bash
@@ -141,7 +150,9 @@ export default defineConfig({
 });
 ```
 
-This is the default Vite+ approach and should replace separate `lint-staged` configuration in most projects. When you opt into hooks during `vp create`, Vite+ scaffolds both this configuration and the corresponding pre-commit hook. During `vp migrate`, existing hook policy is preserved, and the default is introduced only when no existing hook policy is found. Because `vp staged` reads from `vite.config.ts`, your staged-file checks stay in the same place as your lint, format, test, build, and task-runner config.
+When you opt into hooks during `vp create`, Vite+ scaffolds this configuration and the corresponding pre-commit hook. `vp migrate` adds the default only when the project has no existing hook policy.
+
+If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
 
 `vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function and passes task functions to `lint-staged`. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
 
@@ -173,6 +184,16 @@ export VP_GIT_HOOKS=0
 ```
 
 Because the hook itself reads this file, it works even when the committing process does not inherit your shell environment, for example if a daemon or web server is making commits.
+
+The init script can also set `PATH` by loading the Vite+ environment file. Without it, hooks cannot find `node` when Node.js comes only from Vite+ and you commit from a GUI Git client or editor that does not load your shell profile:
+
+```sh [~/.config/vite-plus/hooks-init.sh]
+if [ -f "$HOME/.config/vite-plus/env" ]; then
+  . "$HOME/.config/vite-plus/env"
+fi
+```
+
+The `env` file is in `$XDG_CONFIG_HOME/vite-plus` if you set that variable, and in `<VP_HOME>` or `~/.vite-plus` for an installation there.
 
 ## Removing commit hooks
 

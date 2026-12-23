@@ -131,7 +131,7 @@ Vite+ automatically wraps your package manager (pnpm, npm, Yarn, or Bun) based o
 
 - **add** - Add packages to dependencies
 - **remove** (`rm`, `un`, `uninstall`) - Remove packages from dependencies
-- **update** (`up`) - Update packages to latest versions
+- **update** (`up`) - Update packages
 - **dedupe** - Deduplicate dependencies
 - **outdated** - Check outdated packages
 - **list** (`ls`) - List installed packages
@@ -194,7 +194,7 @@ See [Automatic Version Updates](https://viteplus.dev/guide/ci#automatic-version-
 
 Without global `vp`, run `npx --package=vite-plus vp migrate --no-interactive` (add `--no-hooks --no-agent --no-editor` to skip optional setup files) before adding `vite-plus` to `package.json`.
 
-Full bundled documentation lives in `node_modules/vite-plus/docs/` — start with `docs/guide/migrate.md` for the manual migration checklist. Rewrite `vite` config imports to `vite-plus`, `vitest` test imports to `vite-plus/test`, `tsdown` imports to `vite-plus/pack`, and `tsx` commands to `vpx`.
+Full bundled documentation lives in `node_modules/vite-plus/docs/` — start with `docs/guide/migrate.md` for the manual migration checklist. Rewrite `vite` config imports to `vite-plus`, `vitest` test imports to `vite-plus/test` (and `vitest/reporters` or `vitest/coverage` to `vite-plus/test/node`), `tsdown` imports to `vite-plus/pack`, and `tsx` commands to `vpx`. Migrating from Vitest 4 also requires reviewing Vitest 5 breaking changes in `docs/guide/vitest-v5.md` (matcher generics `Assertion<R, T>` / `Matchers<R, T>`, `jest-dom` types, unawaited `resolves`/`rejects`, and `perFile` coverage thresholds). Migrating from Jest requires manual work — follow `docs/guide/migrate-jest.md` (`jest.config.*` to `test` in `vite.config.ts`, `jest.*` to `vi` from `vite-plus/test`, and removing Jest packages).
 
 If you are manually migrating a project to Vite+, install these dev dependencies first:
 
