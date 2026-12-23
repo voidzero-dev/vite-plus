@@ -277,19 +277,40 @@ export function updatePackageJsonWithDeps(
   });
 }
 
-// Update workspace configuration to include new project
-export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
-  // Check if project path matches any workspace pattern
-  for (const pattern of workspaceInfo.workspacePatterns) {
-    if (minimatch(projectPath, pattern)) {
-      return;
-    }
-  }
-
-  // Derive pattern from project path (e.g., "packages/my-app" -> "packages/*", "website" -> "website", "foo/bar/app" -> "foo/bar/*")
+function getWorkspacePatternToAdd(
+  projectPath: string,
+  { packageManager, workspacePatterns }: WorkspaceInfo,
+): string | undefined {
   const parentDir = path.dirname(projectPath);
-  // path.dirname returns '.' for single-segment paths, treat that as no parent
-  const pattern = parentDir === '.' ? projectPath : `${parentDir}/*`;
+  let patternToAdd = parentDir === '.' ? projectPath : `${parentDir}/*`;
+
+  // Strip ./ (or / for npm) while preserving the negation marker.
+  const prefix = packageManager === PackageManager.npm ? /^(!?)\.?\/+/ : /^(!?)\.\//;
+  const packageJsonPath = `${projectPath}/package.json`;
+  const isPnpm = packageManager === PackageManager.pnpm;
+  for (const rawPattern of workspacePatterns) {
+    const pattern = rawPattern.replace(prefix, '$1');
+    if (!minimatch(packageJsonPath, `${pattern}/package.json`, { flipNegate: true })) {
+      continue;
+    }
+
+    // pnpm matches manifests. Other managers may need the directory itself.
+    if (pattern.startsWith('!') || isPnpm || minimatch(projectPath, pattern)) {
+      return undefined;
+    }
+
+    // For example, Yarn 4 needs an explicit tools entry for tools/**.
+    // Keep checking for later includes or exclusions before adding it.
+    patternToAdd = projectPath;
+  }
+  return patternToAdd;
+}
+
+export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo): void {
+  const pattern = getWorkspacePatternToAdd(projectPath, workspaceInfo);
+  if (pattern === undefined) {
+    return;
+  }
 
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     editYamlFile(path.join(workspaceInfo.rootDir, 'pnpm-workspace.yaml'), (doc) => {
