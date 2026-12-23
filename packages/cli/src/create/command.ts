@@ -41,42 +41,27 @@ export async function runCommandAndDetectProjectDir(
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
   let projectDir: string | undefined;
-  let currentDirPackageJsonWritten = false;
   let minDepth = Infinity;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
-    // Look for package.json writes
-    if (
-      pathAccess.write &&
-      filePath.endsWith('package.json') &&
-      !filePath.includes('node_modules')
-    ) {
-      // Extract directory from package.json path
-      const dir = path.dirname(filePath);
+    // The binding returns slash-separated relative paths even on Windows.
+    if (pathAccess.write && path.posix.basename(filePath) === 'package.json') {
+      const dir = path.posix.dirname(filePath);
 
-      // Defer current directory until after checking for a generated child directory.
       if (dir === '.' || dir === '') {
-        currentDirPackageJsonWritten = true;
+        projectDir ??= '.';
         continue;
       }
-      // Skip if this is an existing directory (created before the command ran)
-      if (existingDirs.has(dir)) {
+      const segments = dir.split('/');
+      if (segments.includes('node_modules') || existingDirs.has(dir)) {
         continue;
       }
 
-      // Calculate depth (number of path segments)
-      const depth = dir.split(path.sep).length;
-
-      // Keep the closest (shallowest) directory
-      if (depth < minDepth) {
-        minDepth = depth;
+      if (segments.length < minDepth) {
+        minDepth = segments.length;
         projectDir = dir;
       }
     }
-  }
-
-  if (!projectDir && currentDirPackageJsonWritten) {
-    projectDir = '.';
   }
 
   // If parentDir is provided, join it with the project directory

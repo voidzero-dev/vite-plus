@@ -22,8 +22,7 @@ def "str join" [] { }
 def describe [] { }
 def "path expand" [] { }
 def "path exists" [] { }
-def "from tsv" [] { }
-def rename [] { }
+def "split column" [] { }
 def any [] { }
 def which [] { }
 def is-empty [] { }

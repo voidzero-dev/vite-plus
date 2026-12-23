@@ -12,7 +12,7 @@ System-first inspection commands must use an available system manager without re
 ## `vp env off pnpm`
 
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} NPM_CONFIG_REGISTRY=http://127.0.0.1:9 node print-doctor-configuration.cjs pnpm`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_PM_REGISTRY=http://127.0.0.1:9 node print-doctor-configuration.cjs pnpm`
 
 doctor reports the system pnpm binary without resolving the declared range
 
@@ -34,7 +34,7 @@ Package Manager Resolution
   ✓ PM binary         <workspace>/system-bin/pnpm
 ```
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env current pnpm --json`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_PM_REGISTRY=http://127.0.0.1:9 vp env current pnpm --json`
 
 current reports the same system pnpm selection
 
@@ -54,7 +54,7 @@ current reports the same system pnpm selection
 }
 ```
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env print pnpm`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_PM_REGISTRY=http://127.0.0.1:9 vp env print pnpm`
 
 print exports the system pnpm directory
 

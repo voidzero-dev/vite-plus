@@ -18,3 +18,12 @@ steps = [
   { argv = ["vp", "create", "vite:application", "--no-interactive", "--directory", "my-react-ts", "--", "--template", "react-ts"], comment = "create vite app with react-ts template", snapshot = false, continue-on-failure = true },
   { argv = ["vpt", "list-dir", "my-react-ts/package.json"], comment = "check package.json", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_unknown_editor"
+vp = "global"
+steps = [
+  { argv = ["vp", "create", "vite:library", "--directory", "unknown-editor", "--no-interactive", "--no-git", "--no-hooks", "--no-agent", "--editor", "cursor"], comment = "an unknown editor name shows the supported names, and the project is still created" },
+  ["vpt", "stat-file", "unknown-editor/package.json", "--assert", "file"],
+  ["vpt", "stat-file", "unknown-editor/.vscode", "--assert", "missing"],
+]
