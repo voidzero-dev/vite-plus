@@ -426,7 +426,7 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 
 The range of the version that the registry reports for the tag decides whether a selection is necessary. A package manager can run another version of the template: it can reuse a cached version, or hold back a new one with a minimum release age. If the range excludes the resolved Node.js version, `vp create` therefore asks the package manager for its version with `vp add --save-exact --lockfile-only`. This command runs in a temporary directory with the project settings that `vp dlx` applies, and runs no install script. `vp create` then selects Node.js for the range of that version, and passes the exact version to `vp dlx`. If the package manager reports no exact version, `vp create` uses the range from the registry.
 
-When the template runs with the npm of the selected Node.js release (Yarn Classic, or npm after `vp env off npm` without a system npm), `vp create` asks that npm too. An older npm ignores newer settings such as `min-release-age`, so the two can select different versions.
+Without a system npm, the npm of the selected Node.js release runs the template for Yarn Classic, and for npm after `vp env off npm`. `vp create` then asks that npm too. An older npm ignores newer settings such as `min-release-age`, so the two can select different versions.
 
 After `vp env off npm`, a system npm on PATH goes before the npm of each Node.js release. It keeps that position on the selected release, whichever package manager the new project uses. A new npm project gets the version of that system npm.
 

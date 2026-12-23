@@ -76,7 +76,7 @@ async function selectTemplateRelease(
         ? await fetchPublishedRelease(release)
         : published;
     const node = range
-      ? await selectTemplateNode({ template, range, cwd, envs, interactive, silent })
+      ? await selectTemplateNode({ template, range, cwd, interactive, silent })
       : undefined;
     // Without another Node.js, let the package manager select the version. For a specifier
     // without one, npm prefers a release that supports the current Node.js.
@@ -85,7 +85,7 @@ async function selectTemplateRelease(
   };
   const selection = await select(envs);
   const usesNodeNpm = usesBundledNpm(workspaceInfo) || isYarnClassicWorkspace(workspaceInfo);
-  if (selection.node && usesNodeNpm) {
+  if (selection.node && !selection.node.nodeOnlyDir && usesNodeNpm) {
     // The npm of the selected Node.js runs the template. It can reject this version, because
     // an older npm ignores a setting such as `min-release-age`. So ask that npm too.
     const nodeEnvs = { ...envs };

@@ -433,9 +433,12 @@ describe('executeRemoteTemplate with a Node.js range', () => {
     'current node --json': JSON.stringify({ node: { version: '90.2.0', source: 'engines.node' } }),
   };
   let vpEnv: Record<string, string>;
+  /** `PATH` in the output of `vp env exec`. */
+  let selectedDirs: Array<string>;
 
   beforeEach(() => {
     vpEnv = { ...defaultVpEnv };
+    selectedDirs = [selectedDir];
     vi.stubEnv('VP_CLI_BIN', '/vite-plus/bin/vp');
     vi.stubEnv('VP_RESOLVE_SOURCE', 'default');
     vi.spyOn(log, 'step').mockImplementation(() => {});
@@ -445,7 +448,9 @@ describe('executeRemoteTemplate with a Node.js range', () => {
       const session = envs.VP_NODE_VERSION ? ` (${envs.VP_NODE_VERSION})` : '';
       const stdout =
         args[1] === 'exec' && args[2] === 'node'
-          ? [envs.VP_NODE_VERSION, selectedDir, envs.PATH].join(path.delimiter)
+          ? [envs.VP_NODE_VERSION, path.join(selectedDir, 'node'), ...selectedDirs].join(
+              path.delimiter,
+            )
           : vpEnv[`${args.slice(1).join(' ')}${session}`];
       return {
         exitCode: stdout ? 0 : 1,
@@ -527,6 +532,19 @@ describe('executeRemoteTemplate with a Node.js range', () => {
       template: 'create-app@1.0.0',
       binDir: fallbackDir,
       lookups: [fallbackDir, selectedDir],
+    });
+  });
+
+  it('asks a system npm only once', async () => {
+    const parent = process.platform === 'win32' ? '.' : '..';
+    const nodeOnlyDir = path.resolve(selectedDir, parent, 'binary-only');
+    selectedDirs = [nodeOnlyDir, selectedDir];
+    mockRegistry({ '2.0.0': '90' });
+
+    expect(await generateLatest(['2.0.0'], yarnClassic)).toEqual({
+      template: 'create-app@2.0.0',
+      binDir: nodeOnlyDir,
+      lookups: [fallbackDir],
     });
   });
 

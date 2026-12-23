@@ -22,8 +22,10 @@ export interface TemplateNode {
   version: string;
   /** The `engines.node` of the template that selected the release. */
   range: string;
-  /** `PATH` for the commands that run on the release. */
-  path: string;
+  /** The directory with `node` and the npm of the release. */
+  binDir: string;
+  /** The directory with only `node`. It is set when a system npm must stay before the one in `binDir`. */
+  nodeOnlyDir?: string;
 }
 
 /** The Node.js version of a new project that does not use the version that runs `vp create`. */
@@ -73,27 +75,40 @@ async function readOutput(
   }
 }
 
-/**
- * `PATH` without the Node.js that runs this process. After `vp env off node`, `vp env`
- * reports the first `node` on `PATH` as the one of the system.
- */
-function getPathWithoutCurrentNode(envs: NodeJS.ProcessEnv): string | undefined {
-  const binDir = path.dirname(process.execPath);
+/** The directories that Vite+ puts on `PATH` for a Node.js install: `binDir` and `nodeOnlyDir`. */
+function getNodeDirs(execPath: string): [binDir: string, nodeOnlyDir: string] {
+  const binDir = path.dirname(execPath);
   const installDir = process.platform === 'win32' ? binDir : path.dirname(binDir);
-  // Vite+ puts `binary-only` first when a system npm must stay before the npm in `binDir`.
-  const nodeDirs = [binDir, path.join(installDir, 'binary-only')];
-  return envs[getPathKey(envs)]
-    ?.split(path.delimiter)
-    .filter((dir) => !nodeDirs.some((nodeDir) => isSamePath(dir, nodeDir)))
-    .join(path.delimiter);
+  return [binDir, path.join(installDir, 'binary-only')];
+}
+
+/** The directories on `PATH` without the Node.js that runs this process. */
+function getOtherDirs(envs: NodeJS.ProcessEnv): Array<string> {
+  const nodeDirs = getNodeDirs(process.execPath);
+  const directories = envs[getPathKey(envs)]?.split(path.delimiter) ?? [];
+  return directories.filter((dir) => !nodeDirs.some((nodeDir) => isSamePath(dir, nodeDir)));
+}
+
+/**
+ * The output of a `vp env` command. After `vp env off node`, `vp env` uses the first `node`
+ * on `PATH` as the one of the system, so hide the Node.js that runs this process.
+ */
+async function readVpEnv(
+  options: Pick<RunCommandOptions, 'args' | 'cwd' | 'timeoutMs'> & { envs?: NodeJS.ProcessEnv },
+): Promise<string | undefined> {
+  const PATH = getOtherDirs(process.env).join(path.delimiter);
+  return await readOutput({
+    ...options,
+    ...getVpCommand(['env', ...options.args]),
+    envs: { ...options.envs, PATH },
+  });
 }
 
 /** The `node` value in the JSON output of a `vp env` command, or `undefined` when it fails. */
 async function readVpEnvNode(args: Array<string>, cwd: string): Promise<JsonValue | undefined> {
-  const output = await readOutput({
-    ...getVpCommand(['env', ...args, '--json']),
+  const output = await readVpEnv({
+    args: [...args, '--json'],
     cwd,
-    envs: { PATH: getPathWithoutCurrentNode(process.env) },
     // A slow request for the Node.js index must not block a template that can run without it.
     timeoutMs: 10_000,
   });
@@ -148,22 +163,29 @@ export function matchesCurrentNode(range: string): boolean {
 }
 
 /**
- * `PATH` of `envs` with an installed release first, or `undefined` when the release does not
- * start on this system. `vp env exec` keeps a system npm before the npm of the release.
+ * The directories of an installed release, or `undefined` when it does not start on this
+ * system. `vp env exec` puts `nodeOnlyDir` on `PATH` when a system npm must stay first.
  */
-async function readPathWithNode(
+async function findNodeDirs(
   version: string,
   cwd: string,
-  envs: NodeJS.ProcessEnv,
-): Promise<string | undefined> {
-  const script = '[process.versions.node, process.env.PATH].join(path.delimiter)';
-  const output = await readOutput({
-    ...getVpCommand(['env', 'exec', 'node', '-p', script]),
+): Promise<Pick<TemplateNode, 'binDir' | 'nodeOnlyDir'> | undefined> {
+  const script = '[process.versions.node, process.execPath, process.env.PATH].join(path.delimiter)';
+  const output = await readVpEnv({
+    args: ['exec', 'node', '-p', script],
     cwd,
-    envs: { PATH: getPathWithoutCurrentNode(envs), VP_NODE_VERSION: version },
+    // `VP_BYPASS` ignores the version.
+    envs: { VP_NODE_VERSION: version, VP_BYPASS: undefined },
   });
-  const prefix = `${version}${path.delimiter}`;
-  return output?.startsWith(prefix) ? output.slice(prefix.length) : undefined;
+  const [current, execPath, ...directories] = output?.split(path.delimiter) ?? [];
+  if (current !== version || !execPath) {
+    return undefined;
+  }
+  // `execPath` has no symbolic links, but Vite+ compares the directories on PATH with its home.
+  const [binDir, nodeOnlyDir] = getNodeDirs(execPath).map((nodeDir) =>
+    directories.find((dir) => isSamePath(dir, nodeDir)),
+  );
+  return binDir ? { binDir, ...(nodeOnlyDir && { nodeOnlyDir }) } : undefined;
 }
 
 /**
@@ -178,12 +200,10 @@ export async function selectTemplateNode(options: {
   template: string;
   range: string;
   cwd: string;
-  /** The environment of the template. */
-  envs: NodeJS.ProcessEnv;
   interactive?: boolean;
   silent?: boolean;
 }): Promise<TemplateNode | undefined> {
-  const { template, range, cwd, envs, interactive, silent = false } = options;
+  const { template, range, cwd, interactive, silent = false } = options;
   if (matchesCurrentNode(range)) {
     return undefined;
   }
@@ -209,9 +229,9 @@ export async function selectTemplateNode(options: {
     spinner.stop(`Node.js ${version} installed`);
   }
 
-  const pathWithNode = await readPathWithNode(version, cwd, envs);
-  if (pathWithNode) {
-    return { version, range, path: pathWithNode };
+  const nodeDirs = await findNodeDirs(version, cwd);
+  if (nodeDirs) {
+    return { version, range, ...nodeDirs };
   }
   if (!silent) {
     log.warn(`Node.js ${version} does not start on this system`);
@@ -232,9 +252,14 @@ export function logTemplateNode({ version, range }: TemplateNode, template: stri
 }
 
 /** Make child processes with `envs` use `node`, like `vp env exec --node`. */
-export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
-  envs[getPathKey(envs)] = node.path;
-  envs.VP_NODE_VERSION = node.version;
+export function applyTemplateNode(
+  { version, binDir, nodeOnlyDir }: TemplateNode,
+  envs: NodeJS.ProcessEnv,
+) {
+  const others = getOtherDirs(envs);
+  const directories = nodeOnlyDir ? [nodeOnlyDir, ...others, binDir] : [binDir, ...others];
+  envs[getPathKey(envs)] = directories.join(path.delimiter);
+  envs.VP_NODE_VERSION = version;
 }
 
 /**
