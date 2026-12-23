@@ -64,3 +64,21 @@ export default defineConfig({
 ```
 
 For the full Vitest configuration reference, see the [Vitest config docs](https://vitest.dev/config/).
+
+## Browser mode
+
+`vp install` does not download the browsers that Vitest [browser mode](https://vitest.dev/guide/browser/) uses with Playwright. To download them after each install, add `playwright install` to the `prepare` script. For example, for headless Chromium:
+
+```json [package.json]
+{
+  "scripts": {
+    "prepare": "vp config && playwright install --only-shell chromium"
+  }
+}
+```
+
+This runs the project's own Playwright, so it installs the browser revision your tests expect. If the download fails, `vp install` fails too.
+
+Yarn 2+ does not run `prepare` on install. In private Yarn 2+ projects, use `postinstall` instead.
+
+For other browsers and options, see the [Playwright browsers docs](https://playwright.dev/docs/browsers). For CI and containers, see [Browser mode tests](/guide/docker#browser-mode-tests-vitest-playwright).
