@@ -14,6 +14,7 @@ import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
+import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
@@ -206,7 +207,6 @@ export function removeStandalonePnpmConfig(
   };
 }
 
-// Run a remote template command and support detect the created project directory
 export async function runRemoteTemplateCommand(
   workspaceInfo: WorkspaceInfo,
   cwd: string,
@@ -215,32 +215,30 @@ export async function runRemoteTemplateCommand(
   silent = false,
 ): Promise<ExecutionWithProjectDir> {
   autoFixRemoteTemplateCommand(templateInfo, workspaceInfo);
-  // `--` keeps the global CLI from reading a template's `--help` as its own.
+  // Keep template flags such as `--help` out of the CLI's own options.
   const dlxArgs = ['dlx', '--', templateInfo.command, ...templateInfo.args];
-  // `vp dlx` detects the package manager from cwd and defaults to pnpm outside a project.
-  // Pass the exact version so a tag such as `latest` is not resolved again from the new workspace's
-  // registry, and keep an override's hash so `dlx` reuses the verified install create downloaded.
-  const envs = {
-    ...templateInfo.envs,
-    VP_PACKAGE_MANAGER:
-      workspaceInfo.packageManagerOverride ??
-      `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`,
+  // Reuse the version and any integrity hash that `vp create` resolved.
+  // The new workspace's registry could resolve a tag differently.
+  const packageManager =
+    workspaceInfo.packageManagerOverride ??
+    `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`;
+  // An older global `vp` could pick a different Node.js outside the project.
+  const options = {
+    ...getLocalVpCommand([CREATE_DLX, ...dlxArgs]),
+    cwd,
+    envs: { ...templateInfo.envs, VP_PACKAGE_MANAGER: packageManager },
   };
-  // The global `vp` may be an older release and would pick its own Node.js outside a project.
-  const { command, args } = getLocalVpCommand(dlxArgs);
+
   if (!silent) {
     log.info(`Running: ${gray(`vp ${dlxArgs.join(' ')}`)}`);
   }
   if (detectCreatedProjectDir) {
-    return await runCommandAndDetectProjectDir(
-      { command, args, cwd, envs },
-      templateInfo.parentDir,
-    );
+    return await runCommandAndDetectProjectDir(options, templateInfo.parentDir);
   }
   if (silent) {
-    return await runCommandSilently({ command, args, cwd, envs });
+    return await runCommandSilently(options);
   }
-  return await runCommand({ command, args, cwd, envs });
+  return await runCommand(options);
 }
 
 export function autoFixRemoteTemplateCommand(

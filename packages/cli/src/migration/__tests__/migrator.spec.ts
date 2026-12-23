@@ -88,6 +88,7 @@ const {
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
   detectIncompatibleEslintIntegration,
+  checkElectronViteVersion,
   hasExistingViteHooksPolicy,
   installGitHooks,
   preflightGitHooksSetup,
@@ -1922,6 +1923,45 @@ describe('detectIncompatibleEslintIntegration', () => {
 
   it('returns undefined when package.json is missing', () => {
     expect(detectIncompatibleEslintIntegration(tmpDir)).toBeUndefined();
+  });
+});
+
+function installElectronVite(dir: string, version: string) {
+  writePkgAt(path.join(dir, 'node_modules/electron-vite'), { name: 'electron-vite', version });
+}
+
+describe('checkElectronViteVersion', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-electron-vite-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects an installed electron-vite before 6.0.0 that the package lists', () => {
+    writePkgAt(tmpDir, { devDependencies: { 'electron-vite': '^5.0.0' } });
+    installElectronVite(tmpDir, '5.0.0');
+    expect(checkElectronViteVersion([tmpDir])).toBe(false);
+  });
+
+  it('accepts electron-vite 6 and projects without electron-vite', () => {
+    writePkgAt(tmpDir, { devDependencies: { 'electron-vite': '^6.0.0' } });
+    installElectronVite(tmpDir, '6.0.0');
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+    writePkgAt(tmpDir, {});
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+  });
+
+  it('checks the workspace package that lists electron-vite', () => {
+    writePkgAt(tmpDir, { name: 'root' });
+    installElectronVite(tmpDir, '5.0.0');
+    const appDir = path.join(tmpDir, 'apps/desktop');
+    writePkgAt(appDir, { name: 'desktop', devDependencies: { 'electron-vite': '^5.0.0' } });
+    expect(checkElectronViteVersion([tmpDir])).toBe(true);
+    expect(checkElectronViteVersion([tmpDir, appDir])).toBe(false);
   });
 });
 

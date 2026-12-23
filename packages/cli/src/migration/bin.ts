@@ -60,6 +60,7 @@ import {
   addFrameworkShim,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
+  checkElectronViteVersion,
   checkVitestVersion,
   checkViteVersion,
   collectOxlintOwnerDirs,
@@ -1007,11 +1008,12 @@ async function executeMigrationPlan(
 
   const importRuleConfig = await resolveImportRuleConfig(workspaceInfo.rootDir, report);
 
-  // 4. Check vite and vitest version is supported by migration
+  // 4. Check that migration supports the installed Vite, Vitest and electron-vite
   updateMigrationProgress('Validating toolchain');
   const isViteSupported = checkViteVersion(workspaceInfo.rootDir);
   const isVitestSupported = checkVitestVersion(workspaceInfo.rootDir);
-  if (!isViteSupported || !isVitestSupported) {
+  const isElectronViteSupported = checkElectronViteVersion(getWorkspaceProjectPaths(workspaceInfo));
+  if (!isViteSupported || !isVitestSupported || !isElectronViteSupported) {
     failMigrationProgress('Migration failed');
     cancelAndExit('Vite+ cannot automatically migrate this project yet.', 1);
   }

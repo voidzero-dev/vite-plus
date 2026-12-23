@@ -126,7 +126,7 @@ imports from `tsdown` to `vite-plus/pack`.
 
 Before running the migration:
 
-- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first
+- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first, and to electron-vite 6+ if the project uses it
 - Make sure you understand any existing lint, format, or test setup that should be preserved
 
 After running the migration:

@@ -15,7 +15,12 @@ vp outdated -g
 
 Vite+ stores global packages in `packages/` under its resolved data directory, not in the underlying package manager's global installation directory.
 
-Without `--node`, a global install uses the Node.js version resolved for the current directory. A project's pin therefore takes precedence over `vp env default`. See [Node.js Selection](/guide/env#node-js-selection).
+Global packages belong to no project, so Vite+ ignores the Node.js version that the current project declares. `vp install -g`, `vp add -g`, `vp update -g`, and `vp outdated -g` use the first of these versions:
+
+1. `--node`, which only `install` and `add` accept
+2. The version set with `vp env use`
+3. The version set with `vp env default`
+4. The latest LTS
 
 `vp link` uses native package-manager links. It does not modify Vite+'s global package store, and those links do not appear in `vp list -g`.
 
