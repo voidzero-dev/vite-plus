@@ -9,7 +9,7 @@ A project that already uses Vite+ and has no lockfile. The user's own list lets 
 '`
 
 
-## `vpt write-file $HOME/.npmrc 'min-release-age-exclude[]=@acme/*
+## `vpt write-file $VP_HOME/../.npmrc 'min-release-age-exclude[]=@acme/*
 '`
 
 

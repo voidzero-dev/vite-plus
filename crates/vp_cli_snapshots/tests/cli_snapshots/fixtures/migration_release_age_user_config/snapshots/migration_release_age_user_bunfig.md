@@ -10,7 +10,7 @@ minimumReleaseAge = 604800
 '`
 
 
-## `vpt write-file $HOME/.bunfig.toml '[install]
+## `vpt write-file $VP_HOME/../.bunfig.toml '[install]
 minimumReleaseAgeExcludes = ["@acme/widget"]
 '`
 

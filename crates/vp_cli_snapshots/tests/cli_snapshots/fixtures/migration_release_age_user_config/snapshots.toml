@@ -7,7 +7,7 @@ unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@11.17.0"], snapshot = false },
   { argv = ["vpt", "write-file", ".npmrc", "min-release-age=7\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$HOME/.npmrc", "min-release-age-exclude[]=@acme/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/../.npmrc", "min-release-age-exclude[]=@acme/*\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
   ["vpt", "print-file", ".npmrc"],
   ["vpt", "stat-file", "node_modules/@acme/widget/package.json", "--assert", "file"],
@@ -22,7 +22,7 @@ unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "bun@1.4.5"], snapshot = false },
   { argv = ["vpt", "write-file", "bunfig.toml", "[install]\nminimumReleaseAge = 604800\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$HOME/.bunfig.toml", "[install]\nminimumReleaseAgeExcludes = [\"@acme/widget\"]\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/../.bunfig.toml", "[install]\nminimumReleaseAgeExcludes = [\"@acme/widget\"]\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
   { argv = ["vpt", "grep-file", "bunfig.toml", "@acme"], continue-on-failure = true, comment = "the project's list does not name the user's package" },
   ["vpt", "stat-file", "node_modules/@acme/widget/package.json", "--assert", "file"],
