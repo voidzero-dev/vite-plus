@@ -118,12 +118,20 @@ Behavior:
 
 Vitest browser mode with the Playwright provider needs browser binaries. `npm install` does not download them. `vp config --browsers` does:
 
-1. It asks Vitest which browsers the project uses and whether they run headless. This covers `test.browser` and each entry in `test.projects`.
-2. It runs `playwright install` from the project's own Playwright, because each Playwright version needs its own browser builds.
-3. For Chromium with `headless: true`, it installs only the headless shell.
+1. It resolves the Vitest config to find the browser and the `headless` value of each test project. This covers `test.browser` and each entry in `test.projects`. It starts no dev server and no browser.
+2. It runs `playwright install` from the Playwright that the project's `@vitest/browser-playwright` loads, because each Playwright version needs its own browser builds.
+3. For Chromium with `headless: true`, it installs only the headless shell. With `launchOptions.channel: 'chromium'`, it installs the full browser, because Playwright then runs the new headless mode.
 4. It passes `--no-remove`, so Playwright does not delete older browser builds that another project may use.
-5. If the installation fails, it prints a warning and exits with code 0. `npm install` then succeeds offline.
-6. It does nothing for other providers, such as WebdriverIO.
+5. If it cannot read the config, find Playwright, or install a browser, it prints a warning and exits with code 0. `npm install` then succeeds offline.
+
+It skips a test project that needs no browser from Playwright:
+
+- The project uses another provider, such as WebdriverIO.
+- `connectOptions` selects a remote browser.
+- `launchOptions.executablePath` selects a browser at a custom path.
+- `launchOptions.channel` selects an installed browser, such as `chrome` or `msedge`.
+
+If no test project remains, it prints `skip browsers (no test project needs a Playwright browser)`.
 
 `vp config` does not install browsers without the flag. Projects run it on every `npm install`, including CI jobs and Docker builds that run no browser tests. The Chromium headless shell and FFmpeg use 213 MB on disk with Playwright 1.66.1 on macOS arm64.
 
