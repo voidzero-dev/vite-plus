@@ -24,7 +24,7 @@ pub struct AddArgs {
     pub(crate) save_catalog: bool,
 
     /// A list of package names allowed to run postinstall
-    #[arg(long, value_name = "NAMES", value_delimiter = ',', conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', value_parser = clap::builder::NonEmptyStringValueParser::new(), conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
     pub(crate) allow_build: Vec<String>,
 
     /// Do not run lifecycle scripts
@@ -684,6 +684,15 @@ mod tests {
                 command.args,
                 vec!["add", "--allow-build=react", "--allow-build=napi", "react"]
             );
+        }
+    }
+
+    #[test]
+    fn allow_build_rejects_empty_package_names() {
+        for names in ["", "react,", ",react", "react,,napi"] {
+            let option = vt_str::format!("--allow-build={names}");
+            let error = parse_args::<AddArgs>(["react", option.as_str()]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue, "{names:?}");
         }
     }
 
