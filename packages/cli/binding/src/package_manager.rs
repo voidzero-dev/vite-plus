@@ -176,6 +176,19 @@ pub fn yarn_may_delegate(cwd: String) -> Result<bool> {
     Ok(vp_pm_cli::project_may_delegate(&cwd))
 }
 
+/// Return the version of the system package manager that `downloadPackageManager`
+/// uses in `cwd`, or `null` if it downloads one or finds none.
+///
+/// This check needs no download.
+#[napi]
+pub async fn system_package_manager_version(name: String, cwd: String) -> Result<Option<String>> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    let Some(kind) = PackageManagerType::from_name(&name) else { return Ok(None) };
+    let version =
+        vp_pm_cli::system_version_for_local_cli(&cwd, kind).await.map_err(anyhow::Error::from)?;
+    Ok(version.map(|version| version.to_string()))
+}
+
 /// List the package managers `downloadPackageManager` can provide.
 ///
 /// Without a global install, only the package managers on PATH are available.

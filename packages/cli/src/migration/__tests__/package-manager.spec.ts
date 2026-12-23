@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
-import { writeJsonFile } from '../../utils/json.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { downloadPackageManager, upgradeYarn } from '../../utils/prompts.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
 import { downloadSupportedPackageManager, withYarnPathVersion } from '../package-manager.ts';
@@ -22,6 +22,8 @@ const upgrade = vi.mocked(upgradeYarn);
 
 /** The Yarn that a project without a declaration gets. */
 const DEFAULT_YARN = '4.19.0';
+/** The Yarn that `yarn set version stable` selects. */
+const UPGRADED_YARN = '4.20.0';
 
 const yarn = (version: string) => ({ packageManager: `yarn@${version}` });
 const yarnDevEngines = (version: string) => ({
@@ -49,6 +51,14 @@ describe('the package manager of a migration', () => {
 
   /** Write a project, and let a fake launcher report the release that `yarnPath` selects. */
   const project = (manifest: JsonObject, files: Record<string, string>, yarnPath?: string) => {
+    let selected = yarnPath;
+    // Like `yarn set version stable`, pin the latest release and select it.
+    upgrade.mockImplementation(async () => {
+      const file = path.join(projectDir, 'package.json');
+      writeJsonFile(file, { ...readJsonFile(file), ...yarn(UPGRADED_YARN) });
+      selected &&= UPGRADED_YARN;
+      return true;
+    });
     writeJsonFile(path.join(projectDir, 'package.json'), { name: 'project', ...manifest });
     for (const [name, content] of Object.entries(files)) {
       fs.writeFileSync(path.join(projectDir, name), content);
@@ -63,7 +73,7 @@ describe('the package manager of a migration', () => {
       const launcher = version === 'default' ? DEFAULT_YARN : version;
       const binPrefix = path.join(dir, 'bin');
       fs.mkdirSync(binPrefix, { recursive: true });
-      const runs = yarnPath ?? launcher;
+      const runs = selected ?? launcher;
       fs.writeFileSync(path.join(binPrefix, 'yarn'), `#!/bin/sh\necho ${runs}\n`, { mode: 0o755 });
       fs.writeFileSync(path.join(binPrefix, 'yarn.cmd'), `@echo ${runs}\r\n`);
       return {
@@ -130,12 +140,19 @@ describe('the package manager of a migration', () => {
     ['only `yarnPath`', yarn('4.19.0'), '4.5.0'],
   ] as const)('upgrades a declared Yarn when %s has no catalogs', async (_, manifest, yarnPath) => {
     project(manifest, lockfile, yarnPath);
-    // The settings must also fit the old release, because the upgrade can fail.
-    expect((await prepare()).version).toBe('4.5.0');
+    // The install runs the new release, so the settings must fit it.
+    expect((await prepare()).version).toBe(UPGRADED_YARN);
     // PATH can have another Yarn, or none.
     expect(upgrade.mock.calls.map((args) => args.slice(0, 2))).toEqual([
       [projectDir, path.join(dir, 'bin', 'yarn')],
     ]);
+  });
+
+  it('keeps the version of the old Yarn if the upgrade fails', async () => {
+    project(yarn('4.5.0'), lockfile, '4.5.0');
+    upgrade.mockImplementation(async () => false);
+    expect((await prepare()).version).toBe('4.5.0');
+    expect(upgrade).toHaveBeenCalledOnce();
   });
 
   // `yarn set version` writes only the `packageManager` field.

@@ -4870,6 +4870,17 @@ export interface StagedArgs {
   verbose?: boolean;
 }
 
+/**
+ * Return the version of the system package manager that `downloadPackageManager`
+ * uses in `cwd`, or `null` if it downloads one or finds none.
+ *
+ * This check needs no download.
+ */
+export declare function systemPackageManagerVersion(
+  name: string,
+  cwd: string,
+): Promise<string | null>;
+
 /** Result of moving task cache settings under `cache` */
 export interface TaskCacheConfigResult {
   /** The updated vite config content */

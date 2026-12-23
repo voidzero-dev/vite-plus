@@ -30,8 +30,8 @@ the upgrade changed the only declaration
 ```
 {
   "devDependencies": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@<version>",
-    "vite-plus": "<version>"
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
   },
   "name": "migration-yarn-path",
   "packageManager": "yarn@4.19.0",
@@ -42,4 +42,29 @@ the upgrade changed the only declaration
     "prepare": "vp config"
   }
 }
+```
+
+## `vpt print-file .yarnrc.yml`
+
+the new Yarn checks the release age
+
+```
+yarnPath: .yarn/releases/yarn-4.19.0.cjs
+nodeLinker: node-modules
+npmPreapprovedPackages:
+  - vitest
+  - '@vitest/*'
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@<version>
+  vite-plus: <version>
+```
+
+## `vp migrate --no-interactive`
+
+one migration completes the project
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+This project is already using Vite+! Happy coding!
 ```

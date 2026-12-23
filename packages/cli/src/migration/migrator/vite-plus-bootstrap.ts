@@ -652,8 +652,8 @@ export function detectVitePlusBootstrapPending(
   if (!pending(packageManagerVersion)) {
     return false;
   }
-  // `default` can also be an older Yarn that `yarnPath` or PATH selects. The
-  // settings for a Yarn before catalogs work in every release, so keep them.
+  // `yarnPath` can select an older Yarn than `default`. The settings for a Yarn
+  // before catalogs work in every release, so keep them.
   const canBeOlderYarn =
     packageManager === PackageManager.yarn && packageManagerVersion === 'default';
   return !canBeOlderYarn || pending('4.9.0');

@@ -39,6 +39,21 @@ steps = [
   { argv = ["vpt", "rm", "-f", "../home/.vite-plus/bin/yarn", "../home/.vite-plus/bin/yarn.exe"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "the managed launcher runs the upgrade, because PATH has no Yarn" },
   { argv = ["vpt", "print-file", "package.json"], comment = "the upgrade changed the only declaration" },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"], comment = "the new Yarn checks the release age" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "one migration completes the project" },
+]
+
+[[case]]
+name = "migration_yarn_path_late_upgrade"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.0.cjs\nnodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@1.22.22"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "the project is up to date for Yarn 4.5, but the setup of the hooks upgrades Yarn" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"], comment = "the settings fit the new Yarn" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "one migration completes the project" },
 ]
 
 [[case]]
@@ -57,6 +72,7 @@ steps = [
 [[case]]
 name = "migration_yarn_path_without_launcher"
 vp = "local"
+skip-platforms = ["windows"] # The CI image has a system Yarn on PATH.
 steps = [
   { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
   { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },

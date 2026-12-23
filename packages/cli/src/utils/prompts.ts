@@ -219,13 +219,14 @@ export async function runViteFmt(
   }
 }
 
+/** Upgrade the Yarn of the project, and return whether that succeeded. */
 export async function upgradeYarn(
   cwd: string,
   // The executable, because PATH can have another Yarn than the project, or none.
   launcher: string,
   interactive?: boolean,
   silent = false,
-) {
+): Promise<boolean> {
   const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`Running yarn set version stable...`);
   const { exitCode, stderr, stdout } = await runCommandSilently({
@@ -241,6 +242,7 @@ export async function upgradeYarn(
     log.info(stdout.toString());
     log.error(stderr.toString());
   }
+  return exitCode === 0;
 }
 
 export async function promptGitHooks(options: {

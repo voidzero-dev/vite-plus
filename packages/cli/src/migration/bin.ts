@@ -121,7 +121,11 @@ import {
 } from './migrator.ts';
 import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
-import { downloadSupportedPackageManager, withYarnPathVersion } from './package-manager.ts';
+import {
+  downloadSupportedPackageManager,
+  withSystemPackageManagerVersion,
+  withYarnPathVersion,
+} from './package-manager.ts';
 import { addVitePlusRenovatePreset, findRenovateConfigToUpdate } from './renovate.ts';
 import type { MigrationReport } from './report.ts';
 import {
@@ -1285,6 +1289,9 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       importRuleConfig,
     );
     const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional);
+    // The system package manager can be older than the latest release, and then
+    // need other settings.
+    workspaceInfoOptional = await withSystemPackageManagerVersion(workspaceInfoOptional);
     let packageManager = workspaceInfoOptional.packageManager;
     let downloadedPackageManager: WorkspaceInfo['downloadPackageManager'] | undefined;
     let packageManagerVersion = workspaceInfoOptional.packageManagerVersion;
@@ -1325,6 +1332,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     if (vitePlusBootstrapPending) {
       await ensureExistingPackageManager();
     }
+    const checkedPackageManagerVersion = packageManagerVersion;
 
     updateMigrationProgress('Updating setup-vp workflows');
     if (migrateSetupVpVersion(workspaceInfoOptional.rootDir, report).length > 0) {
@@ -1786,6 +1794,20 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         didMigrate = true;
         needsInstall = true;
       }
+    }
+
+    // A step above, or the install, can be the first to resolve the package manager.
+    // That also upgrades Yarn, and the new release needs its own settings.
+    if (needsInstall) {
+      await ensureExistingPackageManager();
+    }
+    if (
+      packageManagerVersion !== checkedPackageManagerVersion &&
+      bootstrapPending(retainedImportDependencies) &&
+      (await reconcileBootstrap(retainedImportDependencies))
+    ) {
+      didMigrate = true;
+      needsInstall = true;
     }
 
     let installedAfterPnpConversion = false;

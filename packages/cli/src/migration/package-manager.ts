@@ -2,12 +2,17 @@ import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { satisfies } from 'verkit';
 
 import type { DownloadPackageManagerResult } from '../../binding/index.js';
-import { effectivePackageManagerVersion, yarnMayDelegate } from '../../binding/index.js';
+import {
+  effectivePackageManagerVersion,
+  systemPackageManagerVersion,
+  yarnMayDelegate,
+} from '../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { cancelAndExit } from '../utils/cli-prompts.ts';
 import { hasPackageManagerDeclaration, readNearestPackageJson } from '../utils/package.ts';
 import { downloadPackageManager, upgradeYarn } from '../utils/prompts.ts';
+import { detectWorkspace } from '../utils/workspace.ts';
 
 /**
  * Download the package manager that `vp install` starts in the project, and
@@ -61,6 +66,23 @@ export async function withYarnPathVersion(
 }
 
 /**
+ * If only a lockfile selects the package manager, return the workspace with the
+ * version of the system one that the install uses. Without a system one, the
+ * version stays `default`, which is the latest release.
+ *
+ * This downloads nothing, so an up-to-date project passes without a package manager.
+ */
+export async function withSystemPackageManagerVersion(
+  workspace: WorkspaceInfoOptional,
+): Promise<WorkspaceInfoOptional> {
+  if (!workspace.packageManager || workspace.packageManagerVersion !== 'default') {
+    return workspace;
+  }
+  const version = await systemPackageManagerVersion(workspace.packageManager, workspace.rootDir);
+  return version ? { ...workspace, packageManagerVersion: version } : workspace;
+}
+
+/**
  * Whether `yarn set version` can upgrade the Yarn of the project. It writes only
  * the `packageManager` field. That is a new pin in a project without one, and it
  * contradicts `devEngines.packageManager`.
@@ -94,7 +116,17 @@ export async function downloadSupportedPackageManager(options: {
     canUpgradeYarn(workspace.rootDir)
   ) {
     updateMigrationProgress('Upgrading Yarn');
-    await upgradeYarn(workspace.rootDir, downloadResult.binPaths.yarn, interactive, true);
+    if (await upgradeYarn(workspace.rootDir, downloadResult.binPaths.yarn, interactive, true)) {
+      // The upgrade wrote another declaration and `yarnPath`. The install follows them.
+      const { packageManagerVersion, packageManagerHash } = await detectWorkspace(
+        workspace.rootDir,
+      );
+      return await downloadProjectPackageManager(
+        { ...workspace, packageManagerVersion, packageManagerHash },
+        packageManager,
+        interactive,
+      );
+    }
   } else if (
     packageManager === PackageManager.pnpm &&
     satisfies(downloadResult.version, '< 9.5.0')

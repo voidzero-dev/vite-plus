@@ -127,12 +127,10 @@ const YARN_CATALOG_MIN_VERSION = '4.10.0';
 // Yarn's `catalog:` protocol (and the `.yarnrc.yml` `catalog`/`catalogs` fields)
 // ships ENABLED BY DEFAULT only from Yarn 4.10.0. `vp migrate` auto-upgrades an
 // in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable if the `packageManager`
-// field is the only declaration, but the version
-// this helper receives is the RECORDED (pre-upgrade) `downloadPackageManager.version`,
-// and an older Yarn (1.x/2.x/3.x) is left untouched. Gating catalog emission on
-// the recorded version keeps the migration safe in every case: a project that is
-// not (yet) provably on a catalog-capable Yarn gets concrete specs instead of
-// `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
+// field is the only declaration. This helper then receives the new version. If the
+// upgrade fails, and for an older Yarn (1.x/2.x/3.x), which is left untouched, it
+// receives the version that still runs. Such a project gets concrete specs instead
+// of `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
 export function yarnSupportsCatalog(version: string): boolean {
   return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['default', 'latest', 'next', 'stable']);
 }
@@ -141,7 +139,7 @@ const YARN_PREAPPROVED_PACKAGES_MIN_VERSION = '4.10.0';
 
 // `npmPreapprovedPackages` shipped in Yarn 4.10.0, and an older Yarn refuses to
 // run at all with an rc key it does not know. Like `yarnSupportsCatalog`, this
-// receives the recorded (pre-upgrade) version.
+// receives the version that runs after an upgrade.
 export function yarnSupportsPreapprovedPackages(version: string): boolean {
   return versionAtLeast(version, YARN_PREAPPROVED_PACKAGES_MIN_VERSION, [
     'default',

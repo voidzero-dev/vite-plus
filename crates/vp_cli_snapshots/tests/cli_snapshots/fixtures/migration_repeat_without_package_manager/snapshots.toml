@@ -13,9 +13,26 @@ steps = [
 [[case]]
 name = "migration_repeat_without_yarn"
 vp = "local"
+skip-platforms = ["windows"] # The CI image has a system Yarn on PATH.
 steps = [
   { argv = ["vpt", "write-file", "yarn.lock", "__metadata:\n  version: 8\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"] },
   { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no yarn" },
+]
+
+[[case]]
+name = "migration_repeat_with_older_system_pnpm"
+vp = "local"
+skip-platforms = ["windows"] # The system pnpm is a shell script.
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"@cloudflare/vitest-plugin":"1.8.4","vitest":"^5.0.0"}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the latest pnpm gives the Vite+ core to the `vite` peer of Vitest" },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "system-bin/pnpm"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "pnpm before 11.18.0 needs a direct `vite` for that" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]] },
 ]
