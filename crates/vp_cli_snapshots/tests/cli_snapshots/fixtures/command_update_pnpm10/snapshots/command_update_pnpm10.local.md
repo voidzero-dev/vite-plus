@@ -5,7 +5,7 @@
 should show help
 
 ```
-Update packages to their latest versions
+Update packages
 
 Usage: vp update [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 
@@ -14,7 +14,7 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -L, --latest                     Update to latest version (ignore semver range)
+  -L, --latest                     Update to the latest versions, ignoring version ranges
   -g, --global                     Update global packages
       --concurrency <CONCURRENCY>  Number of global package updates to run in parallel (only with -g)
       --reinstall-node-mismatch    Reinstall up-to-date global packages installed with a different Node.js version
