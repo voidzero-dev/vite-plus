@@ -8,7 +8,7 @@ import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
 
-import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
+import { ResolverFactory, parseLiteralCommands, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
@@ -32,6 +32,7 @@ import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  getCommandStartIndex,
   readPackageJsonIfExists,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
@@ -319,6 +320,7 @@ export async function migrateEslintToOxlint(
     rewriteEslintPackageJson(
       path.join(target, 'package.json'),
       new Set([...preserveJsPlugins, ...(imported.get(target)?.keys() ?? [])]),
+      options?.report,
     );
     rewriteEslintLintStagedConfigFiles(target, options?.report);
   }
@@ -447,9 +449,92 @@ function isEslintEcosystemDep(name: string): boolean {
  * and packages that project files still import. They override
  * `isEslintEcosystemDep` so the cleanup step doesn't break either.
  */
+type CommandScriptMap = Record<string, string | Array<string>>;
+
+/**
+ * Glob arguments of `eslint` (find = 'eslint') or leftover glob arguments of
+ * `vp lint` (find = 'vp-lint') commands in a script. ESLint expands glob and
+ * brace patterns in positional file arguments; Oxlint only accepts files and
+ * directories. The token after a flag belongs to that flag
+ * (`--ignore-pattern dist/**` is not a path), so it is skipped.
+ */
+function lintGlobArgs(script: string, find: 'eslint' | 'vp-lint'): Array<string> {
+  const segments = parseLiteralCommands(script, true);
+  if (!segments) {
+    return [];
+  }
+  const globs: Array<string> = [];
+  for (const tokens of segments) {
+    const argv = tokens.map((token) => token.value);
+    const start = getCommandStartIndex(argv);
+    const isMatch =
+      find === 'eslint'
+        ? argv[start] === 'eslint'
+        : argv[start] === 'vp' && argv[start + 1] === 'lint';
+    if (!isMatch) {
+      continue;
+    }
+    let afterFlag = false;
+    for (const arg of argv.slice(start + (find === 'eslint' ? 1 : 2))) {
+      if (arg.startsWith('-') && arg !== '--') {
+        afterFlag = true;
+        continue;
+      }
+      if (!afterFlag && (arg.startsWith('!') || /[*?[{]/.test(arg))) {
+        globs.push(arg);
+      }
+      afterFlag = false;
+    }
+  }
+  return globs;
+}
+
+/**
+ * Warn about script arguments the ESLint → `vp lint` rewrite had to change or
+ * could not convert. A glob with a literal prefix is rewritten to the
+ * directories it selects, which lints every lintable file under them; a glob
+ * without one stays in the script and `vp lint` finds no files.
+ */
+function warnEslintGlobRewrites(
+  before: CommandScriptMap,
+  after: CommandScriptMap,
+  label: (name: string) => string,
+  report?: MigrationReport,
+): void {
+  for (const [name, original] of Object.entries(before)) {
+    const originals = Array.isArray(original) ? original : [original];
+    const updated = after[name];
+    for (const [index, script] of originals.entries()) {
+      const globs = lintGlobArgs(script, 'eslint');
+      if (globs.length === 0) {
+        continue;
+      }
+      const rewritten = Array.isArray(updated) ? updated[index] : updated;
+      const remaining = rewritten ? lintGlobArgs(rewritten, 'vp-lint') : [];
+      if (remaining.length === 0) {
+        warnMigration(
+          `${label(name)} passed ${globs.map((glob) => `"${glob}"`).join(', ')} to ESLint. Oxlint does not expand glob patterns, so migration replaced them with the directories they select; vp lint now covers every lintable file under those directories. Review the script.`,
+          report,
+        );
+      } else {
+        warnMigration(
+          `${label(name)} passes ${remaining.map((glob) => `"${glob}"`).join(', ')} that vp lint cannot expand: Oxlint accepts only files and directories, not glob patterns, and these have no directory prefix to select instead. Update the script to pass explicit paths or directories.`,
+          report,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Rewrite ESLint scripts in a package.json: rename `eslint` → `vp lint`,
+ * strip ESLint-only flags, and turn glob arguments into the directories
+ * they select, warning about both changes.
+ */
 export function rewriteEslintPackageJson(
   packageJsonPath: string,
   preserved: ReadonlySet<string> = new Set(),
+  report?: MigrationReport,
 ): void {
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -474,7 +559,24 @@ export function rewriteEslintPackageJson(
     if (changed && Object.keys(pkg.devDependencies ?? {}).length === 0) {
       delete pkg.devDependencies;
     }
+    const beforeScripts: CommandScriptMap = { ...pkg.scripts };
+    const beforeStaged: CommandScriptMap = { ...pkg['lint-staged'] };
     const scriptsChanged = rewritePackageScriptFields(pkg, rewriteEslint);
+    if (scriptsChanged) {
+      const file = displayRelative(packageJsonPath);
+      warnEslintGlobRewrites(
+        beforeScripts,
+        { ...pkg.scripts },
+        (name) => `${file} script "${name}"`,
+        report,
+      );
+      warnEslintGlobRewrites(
+        beforeStaged,
+        { ...pkg['lint-staged'] },
+        (name) => `${file} lint-staged task "${name}"`,
+        report,
+      );
+    }
     return changed || scriptsChanged ? pkg : undefined;
   });
 }

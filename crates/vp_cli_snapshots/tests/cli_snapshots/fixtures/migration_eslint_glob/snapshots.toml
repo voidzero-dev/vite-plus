@@ -1,0 +1,8 @@
+[[case]]
+name = "migration_eslint_glob"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration should convert eslint globs to directories and warn", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "check glob scripts rewritten to directory paths, leftover glob kept", continue-on-failure = true },
+  { argv = ["vp", "run", "lint"], comment = "migrated brace-glob lint script must find the source files", continue-on-failure = true },
+]

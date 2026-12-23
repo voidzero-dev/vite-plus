@@ -24,6 +24,10 @@ pub struct ScriptRewriteConfig {
     pub(crate) value_flags: &'static [&'static str],
     /// Flags to convert to a different flag.
     pub(crate) flag_conversions: &'static [FlagConversion],
+    /// Rewrites a positional argument the target tool cannot interpret into
+    /// replacement arguments, or returns `None` to keep the token as-is.
+    /// Never called for flags or the value that follows one.
+    pub(crate) positional_rewrites: Option<fn(&str) -> Option<Vec<String>>>,
 }
 
 // Shell keywords after which a newline is cosmetic (not a statement terminator).
@@ -490,6 +494,10 @@ fn strip_flags_from_suffix(
     let mut skip_next = false;
     // One dedup tracker per flag conversion rule (no allocation when empty)
     let mut conversion_emitted = vec![false; config.flag_conversions.len()];
+    // Positional tokens are rewritten only when the previous token cannot have
+    // consumed them as a value. Unknown flags keep the next token verbatim:
+    // `--ignore-pattern dist/**` is a pattern for that flag, not a path.
+    let mut after_flag = false;
 
     for (_, item) in iter {
         if skip_next {
@@ -542,6 +550,23 @@ fn strip_flags_from_suffix(
             if converted {
                 continue;
             }
+
+            // Positional argument: rewrite tokens the target tool cannot
+            // interpret (e.g. an ESLint glob `"{src,apps}/**/*.ts"`), but
+            // never the value of an unknown flag such as `--ignore-pattern`.
+            if !after_flag
+                && let Some(rewrite) = config.positional_rewrites
+                && let Some(replacement) = rewrite(val)
+                && !replacement.is_empty()
+            {
+                for value in replacement {
+                    suffix.0.push(make_suffix_word(&value));
+                }
+                continue;
+            }
+            after_flag = val.starts_with('-') && val != "--";
+        } else {
+            after_flag = false;
         }
         suffix.0.push(item);
     }
@@ -640,6 +665,7 @@ mod tests {
             boolean_flags: &["--cache"],
             value_flags: &[],
             flag_conversions: &[],
+            positional_rewrites: None,
         };
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),

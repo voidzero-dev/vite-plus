@@ -35,7 +35,108 @@ const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--no-error-on-unmatched-pattern",
         dedup_flag: "--no-error-on-unmatched-pattern",
     }],
+    // ESLint expands glob and brace patterns in positional file arguments;
+    // Oxlint only walks directories and literal paths, so those arguments
+    // are rewritten to the directories they select.
+    positional_rewrites: Some(eslint_glob_paths),
 };
+
+/// Convert an ESLint glob file argument into path arguments Oxlint accepts.
+///
+/// ESLint expands globs and brace patterns (`"{src,apps}/**/*.ts"`), while
+/// `vp lint` documents `[PATH]... Single file, single path or list of paths`.
+/// Rewrite a pattern to its leading literal directories — `"{src,apps}/**/*.ts"`
+/// becomes `src apps` — so the linted set keeps covering every file the glob
+/// selected. Patterns without a literal prefix (`"**/*.ts"`, negations) return
+/// `None` and stay in the script, where the migration report flags them for
+/// review. Plain tokens also return `None` and are kept unchanged.
+pub(crate) fn eslint_glob_paths(arg: &str) -> Option<Vec<String>> {
+    let (quote, pattern) = split_quotes(arg);
+    let paths = expand_glob_paths(pattern)?;
+    Some(paths.iter().map(|path| quote_path(path, quote)).collect())
+}
+
+/// Split one pair of matching surrounding quotes, keeping the quote character
+/// so rewrites can restore the user's quoting style. Escaped or mismatched
+/// quotes keep the whole token.
+fn split_quotes(arg: &str) -> (char, &str) {
+    let Some(first) = arg.chars().next() else { return ('\0', arg) };
+    if (first != '"' && first != '\'') || arg.len() < 2 || !arg.ends_with(first) {
+        return ('\0', arg);
+    }
+    let inner = &arg[1..arg.len() - 1];
+    if inner.contains(first) {
+        return ('\0', arg);
+    }
+    (first, inner)
+}
+
+/// Expand a glob pattern to the directories it selects, or `None` when the
+/// pattern has no literal prefix to select with.
+fn expand_glob_paths(pattern: &str) -> Option<Vec<String>> {
+    let is_glob_char = |c: char| matches!(c, '*' | '?' | '[' | '{');
+    // A leading brace group expands when every alternative is a literal
+    // segment (`{src,apps}/**/*.ts` and `{src,test}` both expand).
+    if let Some(rest) = pattern.strip_prefix('{')
+        && let Some((group, tail)) = rest.split_once('}')
+    {
+        if !tail.is_empty() && !tail.starts_with('/') {
+            return None;
+        }
+        let mut paths = Vec::new();
+        for alternative in group.split(',') {
+            if alternative.is_empty()
+                || alternative.starts_with('!')
+                || alternative.contains(is_glob_char)
+                || alternative.contains('}')
+            {
+                return None;
+            }
+            if tail.is_empty() {
+                paths.push(alternative.to_owned());
+            } else {
+                paths.extend(expand_glob_paths(&format!("{alternative}{tail}"))?);
+            }
+        }
+        return Some(paths);
+    }
+
+    if !pattern.contains(is_glob_char) {
+        return None; // plain path: keep the token as-is
+    }
+    // Negated patterns exclude files; they have no directory to lint instead.
+    if pattern.starts_with('!') {
+        return None;
+    }
+    // Keep the literal directory prefix before the first glob segment and drop
+    // the glob tail: `src/**/*.ts` and `src/*.ts` both become `src`.
+    let mut prefix = String::new();
+    for segment in pattern.split_inclusive('/') {
+        if segment.contains(is_glob_char) || segment.contains('}') {
+            break;
+        }
+        prefix.push_str(segment);
+    }
+    while prefix.ends_with('/') {
+        prefix.pop();
+    }
+    (!prefix.is_empty()).then(|| vec![prefix])
+}
+
+/// Emit a rewritten path unquoted when the shell cannot reinterpret it, and
+/// otherwise keep the argument's original quoting.
+fn quote_path(path: &str, quote: char) -> String {
+    let bare = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '_' | '-' | '@' | '+'));
+    if bare {
+        return path.to_owned();
+    }
+    match quote {
+        '"' | '\'' => format!("{quote}{path}{quote}"),
+        _ => format!("'{path}'"),
+    }
+}
 
 /// Rewrite a single script: rename `eslint` → `vp lint` and strip ESLint-only flags.
 pub fn rewrite_eslint_script(script: &str) -> String {
@@ -113,6 +214,38 @@ mod tests {
 
         // edge case: value flag at end with no value
         assert_eq!(rewrite_eslint_script("eslint --ext"), "vp lint");
+
+        // ESLint globs are rewritten to the directories they select: Oxlint
+        // walks directories and literal paths instead of expanding patterns.
+        assert_eq!(
+            rewrite_eslint_script("eslint \"{src,apps,libs,test}/**/*.ts\" --max-warnings=0"),
+            "vp lint src apps libs test --max-warnings=0"
+        );
+        assert_eq!(
+            rewrite_eslint_script("eslint \"{src,apps,libs,test}/**/*.ts\" --fix"),
+            "vp lint src apps libs test --fix"
+        );
+        assert_eq!(rewrite_eslint_script("eslint \"src/**/*.ts\""), "vp lint src");
+        assert_eq!(rewrite_eslint_script("eslint 'src/*.ts' --fix"), "vp lint src --fix");
+        assert_eq!(rewrite_eslint_script("eslint src/**/*.ts"), "vp lint src");
+        assert_eq!(rewrite_eslint_script("eslint \"{src,test}\""), "vp lint src test");
+        assert_eq!(rewrite_eslint_script("eslint \"./src/**\""), "vp lint ./src");
+        // patterns without a literal prefix stay for the report to flag
+        assert_eq!(rewrite_eslint_script("eslint \"**/*.ts\""), "vp lint \"**/*.ts\"");
+        assert_eq!(rewrite_eslint_script("eslint \"*.ts\""), "vp lint \"*.ts\"");
+        assert_eq!(
+            rewrite_eslint_script("eslint \"!dist/**\" \"src/**/*.ts\""),
+            "vp lint \"!dist/**\" src"
+        );
+        // the value of an unknown flag is a pattern for that flag, not a path
+        assert_eq!(
+            rewrite_eslint_script("eslint --ignore-pattern \"dist/**\" \"src/**/*.ts\""),
+            "vp lint --ignore-pattern \"dist/**\" src"
+        );
+        // known value flags keep consuming their value before the next path
+        assert_eq!(rewrite_eslint_script("eslint --ext .ts \"src/**/*.ts\""), "vp lint src");
+        // quoting that the shell could reinterpret is preserved
+        assert_eq!(rewrite_eslint_script("eslint \"my dir/**\""), "vp lint \"my dir\"");
 
         // compound: only eslint segments rewritten, other commands untouched
         assert_eq!(

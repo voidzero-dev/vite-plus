@@ -1491,6 +1491,61 @@ describe('rewriteEslintPackageJson', () => {
     expect(pkg.devDependencies).toEqual({ vite: '^7.0.0' });
   });
 
+  it('rewrites ESLint glob arguments to the directories they select and warns', () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0' },
+      scripts: {
+        lint: 'eslint "{src,apps,libs,test}/**/*.ts" --max-warnings=0',
+        'lint:fix': 'eslint "{src,apps,libs,test}/**/*.ts" --fix',
+      },
+    });
+    const report = createMigrationReport();
+
+    rewriteEslintPackageJson(pkgPath, new Set(), report);
+
+    const pkg = readJson(pkgPath);
+    expect(pkg.scripts).toEqual({
+      lint: 'vp lint src apps libs test --max-warnings=0',
+      'lint:fix': 'vp lint src apps libs test --fix',
+    });
+    expect(report.warnings).toEqual([
+      expect.stringContaining('script "lint" passed "{src,apps,libs,test}/**/*.ts" to ESLint'),
+      expect.stringContaining('script "lint:fix" passed "{src,apps,libs,test}/**/*.ts"'),
+    ]);
+  });
+
+  it('keeps glob arguments without a directory prefix and warns to fix them', () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0' },
+      scripts: { lint: 'eslint "**/*.ts"' },
+    });
+    const report = createMigrationReport();
+
+    rewriteEslintPackageJson(pkgPath, new Set(), report);
+
+    expect(readJson(pkgPath).scripts).toEqual({ lint: 'vp lint "**/*.ts"' });
+    expect(report.warnings).toEqual([
+      expect.stringContaining('passes "**/*.ts" that vp lint cannot expand'),
+    ]);
+  });
+
+  it('does not warn about glob values that belong to a flag or about plain paths', () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0' },
+      scripts: { lint: 'eslint --ignore-pattern "dist/**" "src/**/*.ts" src/index.ts' },
+    });
+    const report = createMigrationReport();
+
+    rewriteEslintPackageJson(pkgPath, new Set(), report);
+
+    expect(readJson(pkgPath).scripts).toEqual({
+      lint: 'vp lint --ignore-pattern "dist/**" src src/index.ts',
+    });
+    expect(report.warnings).toEqual([
+      expect.stringContaining('script "lint" passed "src/**/*.ts" to ESLint'),
+    ]);
+  });
+
   it('keeps ESLint packages that files other than ESLint configs import', async () => {
     const pkgPath = writePkg({
       devDependencies: { eslint: '^9.0.0', '@eslint/js': '^9.0.0', 'typescript-eslint': '^8.0.0' },

@@ -56,6 +56,8 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--check",
         dedup_flag: "--check",
     }],
+    // Oxfmt expands glob patterns itself, so positional arguments stay as-is.
+    positional_rewrites: None,
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,

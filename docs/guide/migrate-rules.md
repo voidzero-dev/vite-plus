@@ -387,6 +387,8 @@ For commands launched through `bunx`, migration preserves `bunx` and its `--bun`
 
 Unrelated `bunx` commands and other package-executor forms remain unchanged.
 
+`eslint` script arguments are not all transferable: ESLint expands glob and brace patterns in positional file arguments, while Oxlint (behind `vp lint`) only walks directories and literal paths. A glob with a literal directory prefix is rewritten to those directories, so `eslint "{src,apps}/**/*.ts"` becomes `vp lint src apps`; the extension filter of the glob tail is dropped, and `vp lint` covers every lintable file under the directories. A pattern without a directory prefix (such as `"**/*.ts"`) or a negation (`"!dist/**"`) stays in the script. The migration report asks you to review the script in both cases. Flag values such as `--ignore-pattern "dist/**"` keep their pattern, because Oxlint applies them itself.
+
 When migration looks for tsx, oxnode, and ts-node uses to migrate, and when it rewrites their shebangs, it skips directories that `.gitignore` excludes, such as a vendored `bower_components`. It still reads them before it removes a runner's devDependency, because ignored files such as build output can load the runner.
 
 ### tsx to `vpx`
