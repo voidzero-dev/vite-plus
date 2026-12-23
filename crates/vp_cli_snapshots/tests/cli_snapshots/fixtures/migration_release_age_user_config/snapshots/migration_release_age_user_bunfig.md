@@ -20,32 +20,19 @@ minimumReleaseAgeExcludes = ["@acme/widget"]
 ```
 VITE+ - The Unified Toolchain for the Web
 
-● Formatting code...
-● Code formatted
 ◇ Updated . to Vite+ <version>
 • Node <version>  bun <version>
 • Dependencies:
     vite-plus  1.10.0 → <version>
     vite              → <version>
-✓ Dependencies installed in <duration>
 • Package manager settings configured
 ! Warnings:
-  - bun reads `minimumReleaseAgeExcludes` from this project's bunfig.toml and ignores the list in your user config. Add the packages that this project needs from your list to bunfig.toml.
+  - bunfig.toml is unchanged, because Bun reads one `minimumReleaseAgeExcludes` list only and you have one outside this project. If the install rejects a Vite+ package as too new, add the package to your list.
 ```
 
-## `vpt grep-file bunfig.toml @acme`
-
-the project's list does not name the user's package
-
-**Exit code:** 1
+## `vpt print-file bunfig.toml`
 
 ```
-bunfig.toml: missing "@acme"
-pattern not found
-```
-
-## `vpt stat-file node_modules/@acme/widget/package.json --assert file`
-
-```
-node_modules/@acme/widget/package.json: file
+[install]
+minimumReleaseAge = 604800
 ```
