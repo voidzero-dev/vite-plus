@@ -79,4 +79,6 @@ For the full Vitest configuration reference, see the [Vitest config docs](https:
 
 This runs the project's own Playwright, so it installs the browser revision your tests expect. If the download fails, `vp install` fails too.
 
+Yarn 2+ does not run `prepare` on install. In private Yarn 2+ projects, use `postinstall` instead.
+
 For other browsers and options, see the [Playwright browsers docs](https://playwright.dev/docs/browsers). For CI and containers, see [Browser mode tests](/guide/docker#browser-mode-tests-vitest-playwright).
