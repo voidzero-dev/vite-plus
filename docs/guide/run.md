@@ -85,6 +85,23 @@ $ node compile-legacy-app.js
 ✓ built in 69s
 ```
 
+::: info
+Cached scripts run in a [restricted environment](/guide/cache#environment-variables), even on a cache miss. For example, `compile-legacy-app.js` won't see `MARKET` from your shell.
+
+If `MARKET` affects the output, keep the `build` script and add a differently named task under [`run.tasks`](/config/run#run-tasks) in `vite.config.ts`:
+
+```ts [vite.config.ts]
+buildCached: {
+  command: 'node compile-legacy-app.js',
+  cache: { env: ['MARKET'] },
+},
+```
+
+Run `vp run buildCached` instead. [`cache.env`](/config/run#cache-env) passes `MARKET` to the command and includes its value in the cache key.
+
+For `vp build`, [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) includes `VITE_*` variables in the cache key but doesn't make them available in `process.env`. List any `VITE_*` variables your Vite config or plugins read directly from `process.env` in the task's `cache.env`. For example, if your config reads `process.env.VITE_BASE_URL`, add `VITE_BASE_URL`.
+:::
+
 If nothing changes, the output is replayed from the cache on the next run:
 
 ```
