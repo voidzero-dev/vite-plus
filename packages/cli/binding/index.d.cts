@@ -4548,6 +4548,7 @@ export interface MigrateArgs {
   hooks?: boolean;
   interactive?: boolean;
   full?: boolean;
+  strict?: boolean;
 }
 
 /**
