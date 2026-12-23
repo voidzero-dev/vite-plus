@@ -193,7 +193,8 @@ pub const VP_SCRIPT_TSCONFIG: &str = "VP_SCRIPT_TSCONFIG";
 /// Set by shim dispatch to record the active Node.js version.
 pub const VP_ACTIVE_NODE: &str = "VP_ACTIVE_NODE";
 
-/// Set by shim dispatch to record how the Node.js version was resolved.
+/// Set by shim dispatch to record how the Node.js version was resolved. The global
+/// CLI also sets it for `vp create`, which can then run a template on another version.
 pub const VP_RESOLVE_SOURCE: &str = "VP_RESOLVE_SOURCE";
 
 /// Set by shell wrapper scripts to indicate which tool is being shimmed.

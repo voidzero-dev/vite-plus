@@ -87,6 +87,16 @@ export function createMigrationReport(): MigrationReport {
   };
 }
 
+export function hasMigrationWarnings(report: MigrationReport): boolean {
+  return report.warnings.length > 0 || report.pendingBuilds.length > 0;
+}
+
+export function applyMigrationExitCode(report: MigrationReport, strict = false): void {
+  if (strict && hasMigrationWarnings(report)) {
+    process.exitCode ||= 1;
+  }
+}
+
 export function addMigrationWarning(report: MigrationReport | undefined, warning: string) {
   if (!report || report.warnings.includes(warning)) {
     return;

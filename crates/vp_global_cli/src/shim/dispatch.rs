@@ -6,13 +6,14 @@
 //! 3. Tool execution (core shims and package binaries)
 
 use vp_command::FirstPathMatch;
+use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{PackageManagerType, ensure_package_manager_bin};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     cache::{self, ResolveCache, ResolveCacheEntry},
-    exec, is_core_shim_tool,
+    exec, is_core_shim_tool, npm_launcher,
 };
 use crate::{
     commands::{
@@ -816,21 +817,19 @@ async fn prepare_js_child_path(
         return Ok(env);
     }
     // Look npm up before the bin directory of Node.js, and its bundled npm, is added.
-    let has_system_npm =
-        config::load_config().await?.package_manager_shim_mode_for(PackageManagerType::Npm)
-            == ShimMode::SystemFirst
-            && find_system_tool_on_path_in("npm", env.path(), cwd)
-                .is_some_and(|path| is_outside_vite_plus(&path));
-    if has_system_npm && let Some(version) = managed_version {
+    let system_npm = find_system_first_npm(&config::load_config().await?, env.path(), cwd);
+    if system_npm.is_some()
+        && let Some(version) = managed_version
+    {
         let runtime =
             vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, version);
-        keep_selected_node_first(&mut env, &runtime, cwd)?;
+        keep_selected_node_first(&mut env, &runtime, system_npm.as_deref(), cwd)?;
         return Ok(env);
     }
     // System Node is already reachable; promoting its directory also promotes unrelated tools.
     let node_options = PrependOptions { dedupe_anywhere: managed_version.is_none() };
     env.prepend(node_bin_dir, &["node"], node_options)?;
-    if has_system_npm {
+    if system_npm.is_some() {
         return Ok(env);
     }
     if let Some(npm_path) = resolve_package_manager_tool(cwd, "npm").await? {
@@ -853,24 +852,56 @@ async fn prepare_js_child_path(
     Ok(env)
 }
 
+/// Find the npm on `path` that keeps its position there: npm is system-first,
+/// and the first npm on `path` is from outside Vite+.
+///
+/// It wins over the npm bundled with a managed Node.js and over the npm that
+/// the project pins, whichever package manager the project selects. Call this
+/// before the bin directory of a managed Node.js is added to `path`.
+pub(crate) fn find_system_first_npm(
+    config: &config::Config,
+    path: &std::ffi::OsStr,
+    cwd: &AbsolutePath,
+) -> Option<AbsolutePathBuf> {
+    if config.package_manager_shim_mode_for(PackageManagerType::Npm) != ShimMode::SystemFirst {
+        return None;
+    }
+    find_system_tool_on_path_in("npm", path, cwd).filter(|path| is_outside_vite_plus(path))
+}
+
 /// Keep the `node` of `runtime` first on the child PATH.
 ///
 /// The directory of a system package manager can also contain `node`. The bin
 /// directory of `runtime` before it would replace the system npm too, so only
 /// `node` goes first. The bin directory goes last, where its other tools, such
 /// as Corepack and packages that npm installed there, stay available.
+///
+/// A `system_npm` that starts a fixed Node.js gets a launcher on PATH that runs
+/// it on the selected `node`. Returns the directory of that launcher, for a
+/// caller that starts npm by path.
 pub(crate) fn keep_selected_node_first(
     child_env: &mut ToolPathEnv,
     runtime: &vp_js_runtime::JsRuntime,
+    system_npm: Option<&AbsolutePath>,
     cwd: &AbsolutePath,
-) -> Result<(), Error> {
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    let launcher_dir = system_npm.and_then(|npm| {
+        npm_launcher::create(npm).unwrap_or_else(|error| {
+            tracing::debug!("Failed to write a launcher for {npm:?}: {error}");
+            None
+        })
+    });
+    if let Some(dir) = &launcher_dir {
+        // The launcher runs the system npm, so do not record npm as an injected tool.
+        child_env.prepend(dir, &[], PrependOptions::default())?;
+    }
     let bin_dir = runtime.get_bin_prefix();
     if vp_command::resolve_bin("node", Some(child_env.path()), cwd)
         .is_ok_and(|node| node.parent() == Some(bin_dir.as_absolute_path()))
     {
         // PATH stays the same; record `node` for the children.
         child_env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
-        return Ok(());
+        return Ok(launcher_dir);
     }
     let node_dir = runtime.create_binary_only_dir().unwrap_or_else(|error| {
         tracing::debug!("Failed to link the selected Node.js: {error}");
@@ -878,7 +909,7 @@ pub(crate) fn keep_selected_node_first(
     });
     child_env.prepend(node_dir, &["node"], PrependOptions::default())?;
     child_env.append(bin_dir)?;
-    Ok(())
+    Ok(launcher_dir)
 }
 
 /// Whether `VP_ENV_FORBIDDEN=1` restricts `tool` to the system.
@@ -1426,9 +1457,14 @@ async fn cached_project_source_still_current(
     };
 
     let current_source_path = current.source_path.as_path().display().to_string();
-    Ok(entry.source == current.source.as_str()
+    let same_source = entry.source == current.source.as_str()
         && entry.source_path.as_deref() == Some(current_source_path.as_str())
-        && entry.project_version_spec.as_deref() == Some(current.version.as_str()))
+        && entry.project_version_spec.as_deref() == Some(current.version.as_str());
+    if same_source && entry.is_range && !NodeProvider::is_version_alias(&current.version) {
+        let installed = NodeProvider::new().find_cached_version_offline(&current.version).await;
+        return Ok(installed.as_deref() == Some(entry.version.as_str()));
+    }
+    Ok(same_source)
 }
 
 /// Ensure Node.js is installed.

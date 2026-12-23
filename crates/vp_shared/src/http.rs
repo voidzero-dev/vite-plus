@@ -59,6 +59,23 @@ use vt_str::Str;
 
 use crate::{env_vars, error::format_error_chain, output};
 
+/// First delay of the exponential backoff between two attempts to download `url`.
+///
+/// Test builds, and downstream tests that enable `test-utils`, wait 1 ms for a
+/// mock server on the loopback address. The number of attempts does not change,
+/// so a test can still assert it. A real download in a test keeps `delay`.
+#[must_use]
+pub fn retry_min_delay(url: &str, delay: Duration) -> Duration {
+    if cfg!(any(test, feature = "test-utils"))
+        && reqwest::Url::parse(url)
+            .is_ok_and(|url| matches!(url.host_str(), Some("127.0.0.1" | "localhost")))
+    {
+        Duration::from_millis(1)
+    } else {
+        delay
+    }
+}
+
 /// The process-wide HTTP client could not be built.
 ///
 /// Building the client is where TLS and proxy configuration is first resolved,
