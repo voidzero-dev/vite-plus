@@ -261,8 +261,8 @@ catalogs:
       specifier: ^7.1.0
       version: 7.1.1
     cross-spawn:
-      specifier: ^7.0.5
-      version: 7.1.1
+      specifier: ^7.1.2
+      version: 7.1.2
     detect-indent:
       specifier: ^7.0.2
       version: 7.0.2
@@ -549,7 +549,7 @@ importers:
         version: 7.1.1
       cross-spawn:
         specifier: 'catalog:'
-        version: 7.1.1
+        version: 7.1.2
       detect-indent:
         specifier: 'catalog:'
         version: 7.0.2
@@ -4747,6 +4747,10 @@ packages:
 
   cross-spawn@7.1.1:
     resolution: {integrity: sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==}
+    engines: {node: '>= 8'}
+
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   crossws@0.4.17:
@@ -10540,6 +10544,12 @@ snapshots:
       readable-stream: 4.7.0
 
   cross-spawn@7.1.1:
+    dependencies:
+      path-key: 3.1.1
+      shebang-command: 2.0.0
+      which: 2.0.2
+
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
