@@ -18,7 +18,7 @@ Options:
   --unset                Remove session override (revert to file-based resolution)
   --no-install           Skip auto-installation if version not present
   --silent-if-unchanged  Suppress output if version is already active
-  -h, --help             Print help (see a summary with '-h')
+  -h, --help             Print help
 
 Examples:
   vp env use 22.19.0  # Override Node.js for this session

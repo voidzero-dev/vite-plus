@@ -16,7 +16,7 @@ use vt_path::AbsolutePathBuf;
 use crate::{
     commands::{
         self,
-        env::{config::resolve_version, package_metadata::PackageMetadata},
+        env::{config::resolve_global_version, package_metadata::PackageMetadata},
         global::{self, install::InstallTarget},
     },
     error::Error,
@@ -244,7 +244,7 @@ pub enum Commands {
         /// Target version (e.g., "0.2.0"). Defaults to latest.
         version: Option<String>,
 
-        /// npm dist-tag to install (default: "latest", also: "alpha")
+        /// npm dist-tag to install
         #[arg(long, default_value = "latest")]
         tag: String,
 
@@ -845,7 +845,7 @@ async fn managed_update(
             vp_shared::output::raw("No global packages installed.");
             return Ok(ExitStatus::default());
         }
-        current_node_version = get_current_node_version().await?;
+        current_node_version = resolve_global_version().await?;
 
         for metadata in &all {
             if latest && metadata.version_spec != metadata.latest_version_spec() {
@@ -868,7 +868,7 @@ async fn managed_update(
         None
     } else {
         let mut managed_specs = Vec::new();
-        current_node_version = get_current_node_version().await?;
+        current_node_version = resolve_global_version().await?;
 
         for package in packages {
             // Always update local packages
@@ -1067,11 +1067,6 @@ async fn managed_update(
     Ok(if incomplete { exit_status(1) } else { ExitStatus::default() })
 }
 
-async fn get_current_node_version() -> Result<String, Error> {
-    let cwd = vt_path::current_dir()?;
-    Ok(resolve_version(&cwd).await?.version)
-}
-
 fn should_reinstall_node_mismatches(
     packages: &[NodeMismatchPackage],
     current_node_version: &str,
@@ -1105,7 +1100,7 @@ fn prompt_reinstall_node_mismatches(
     output::info("Some global packages were installed with a different Node.js version.");
     output::raw("");
     output::raw(&format!(
-        "Current Node.js: {}",
+        "Node.js for global packages: {}",
         style(&display_node_version(current_node_version)).bold()
     ));
     output::raw("");
@@ -1119,7 +1114,7 @@ fn prompt_reinstall_node_mismatches(
     }
     output::raw("");
     Confirm::with_theme(&ColorfulTheme::default())
-        .with_prompt("Reinstall them with the current Node.js version?")
+        .with_prompt("Reinstall them with this Node.js version?")
         .default(false)
         .interact()
         .unwrap_or(false)
