@@ -88,6 +88,21 @@ after = [
 ]
 
 [[case]]
+name = "command_update_global_replaces_tarball"
+vp = "global"
+comment = "An explicit registry version replaces a package installed from a tarball. The update resolves it like any other explicit version."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "./tarballs/vp-test-engine-gate-1.1.0.tgz"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@^1.0.0"], comment = "should update to 1.2.0, not fall back to the engine-compatible 1.0.1", continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "./tarballs/vp-test-engine-gate-1.0.2.tgz"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@1.0.2"], comment = "should install the same version from the registry and print its deprecation message", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate"], comment = "should follow the registry now", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
 name = "command_update_global_range_deprecated"
 vp = "global"
 comment = "An update to a version range installs the newest version in the range and names its deprecation."
