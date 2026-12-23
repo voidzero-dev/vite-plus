@@ -1,9 +1,5 @@
 # migration_yarn_path_below_catalog
 
-## `vpt write-file .yarn/releases/yarn-4.5.0.cjs 'console.log('\''4.5.0'\'');
-'`
-
-
 ## `vpt write-file .yarnrc.yml 'yarnPath: .yarn/releases/yarn-4.5.0.cjs
 nodeLinker: node-modules
 '`

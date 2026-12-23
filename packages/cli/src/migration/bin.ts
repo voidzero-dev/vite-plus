@@ -1200,8 +1200,6 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     );
   }
 
-  workspaceInfoOptional = await withYarnPathVersion(workspaceInfoOptional, options.interactive);
-
   // Early return if already using Vite+ (only finalization/setup migrations may be needed)
   // In force-override mode (file: tgz overrides), skip this check and run full migration
   const rootPkg = readNearestPackageJson(workspaceInfoOptional.rootDir) as
@@ -1215,6 +1213,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
   const alreadyUsesVitePlus = hasVitePlusDependency(rootPkg);
   const fullSetup = !alreadyUsesVitePlus || options.full === true;
   if (alreadyUsesVitePlus && !isForceOverrideMode()) {
+    // An up-to-date project must not need a Yarn launcher. Ask it for the `yarnPath`
+    // release here only if the release decides on Plug'n'Play, the default since
+    // Yarn 2, or if the project files change next.
+    if (
+      vitestV5NeedsMigration(vitestV5Plan) ||
+      detectYarnPnpMode(workspaceInfoOptional.rootDir, 'latest')
+    ) {
+      workspaceInfoOptional = await withYarnPathVersion(workspaceInfoOptional, options.interactive);
+    }
     // Runs with the detected package manager, which may be undefined for an
     // existing Vite+ project that has no lockfile/`packageManager` pin. In that
     // case `confirmYarnNodeModulesMode` no-ops here and the guard is re-run
@@ -1266,11 +1273,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       }
     };
 
-    updateMigrationProgress('Updating setup-vp workflows');
-    if (migrateSetupVpVersion(workspaceInfoOptional.rootDir, report).length > 0) {
-      didMigrate = true;
-    }
-
+    updateMigrationProgress('Reading lint configuration');
     // Find the packages that supply preserved imports before bootstrap changes their
     // manifests. If the config needs missing dependencies, retry after the normal install.
     const importRuleConfig = await tryResolveImportRuleConfig(workspaceInfoOptional.rootDir);
@@ -1290,7 +1293,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         packageManagerVersion,
         dependencies,
       );
-    const vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);
+    let vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);
+    if (vitePlusBootstrapPending) {
+      workspaceInfoOptional = await withYarnPathVersion(workspaceInfoOptional, options.interactive);
+      if (packageManagerVersion !== workspaceInfoOptional.packageManagerVersion) {
+        // The `yarnPath` release can need other settings than the recorded Yarn.
+        packageManagerVersion = workspaceInfoOptional.packageManagerVersion;
+        vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);
+      }
+    }
     async function ensureExistingPackageManager() {
       packageManager ??= await selectPackageManager(
         options.interactive,
@@ -1310,6 +1321,11 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
 
     if (vitePlusBootstrapPending) {
       await ensureExistingPackageManager();
+    }
+
+    updateMigrationProgress('Updating setup-vp workflows');
+    if (migrateSetupVpVersion(workspaceInfoOptional.rootDir, report).length > 0) {
+      didMigrate = true;
     }
 
     // The package-manager download above starts the "Preparing migration"
@@ -1941,6 +1957,8 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     }
     return report;
   }
+
+  workspaceInfoOptional = await withYarnPathVersion(workspaceInfoOptional, options.interactive);
 
   // Phase 1: Collect all user decisions upfront
   const plan = await collectMigrationPlan(workspaceInfoOptional, options, fullSetup);

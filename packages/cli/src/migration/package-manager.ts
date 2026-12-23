@@ -38,12 +38,18 @@ async function downloadProjectPackageManager(
  * If `yarnPath` can select the Yarn release of the project, return the workspace
  * with the version of that release. The checks before the download, such as the
  * Plug'n'Play check, read this version. Other projects need no download here.
+ *
+ * This needs a Yarn launcher, so do not call it for a project that is up to date.
  */
 export async function withYarnPathVersion(
   workspace: WorkspaceInfoOptional,
   interactive: boolean,
 ): Promise<WorkspaceInfoOptional> {
-  if (workspace.packageManager !== PackageManager.yarn || !yarnMayDelegate(workspace.rootDir)) {
+  if (
+    workspace.downloadPackageManager ||
+    workspace.packageManager !== PackageManager.yarn ||
+    !yarnMayDelegate(workspace.rootDir)
+  ) {
     return workspace;
   }
   const download = await downloadProjectPackageManager(workspace, PackageManager.yarn, interactive);
@@ -52,6 +58,19 @@ export async function withYarnPathVersion(
     packageManagerVersion: download.version,
     downloadPackageManager: download,
   };
+}
+
+/**
+ * Whether `yarn set version` can upgrade the Yarn of the project. It writes only
+ * the `packageManager` field. That is a new pin in a project without one, and it
+ * contradicts `devEngines.packageManager`.
+ */
+function canUpgradeYarn(rootDir: string): boolean {
+  const pkg = readNearestPackageJson(rootDir);
+  return (
+    hasPackageManagerDeclaration(pkg) &&
+    !hasPackageManagerDeclaration({ devEngines: pkg?.devEngines })
+  );
 }
 
 export async function downloadSupportedPackageManager(options: {
@@ -72,12 +91,10 @@ export async function downloadSupportedPackageManager(options: {
   if (
     packageManager === PackageManager.yarn &&
     satisfies(downloadResult.version, '>=4.0.0 <4.10.0') &&
-    // `yarn set version` also writes a `packageManager` field. Migration adds no
-    // pin to a project without one, so the project keeps its Yarn release.
-    hasPackageManagerDeclaration(readNearestPackageJson(workspace.rootDir))
+    canUpgradeYarn(workspace.rootDir)
   ) {
     updateMigrationProgress('Upgrading Yarn');
-    await upgradeYarn(workspace.rootDir, interactive, true);
+    await upgradeYarn(workspace.rootDir, downloadResult.binPaths.yarn, interactive, true);
   } else if (
     packageManager === PackageManager.pnpm &&
     satisfies(downloadResult.version, '< 9.5.0')

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Like Corepack, pins a project that declares no package manager, and runs the `yarnPath` release.
+if [ "$COREPACK_ENABLE_AUTO_PIN" != 0 ] && ! grep -q packageManager package.json; then
+  printf '{\n  "packageManager": "yarn@4.19.0",%s\n' "$(tail -n +2 package.json)" >package.json.tmp
+  mv package.json.tmp package.json
+fi
+exec node .yarn/releases/yarn-3.8.7.cjs "$@"

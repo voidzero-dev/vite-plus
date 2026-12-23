@@ -24,9 +24,55 @@ steps = [
 name = "migration_yarn_path_below_catalog"
 vp = "global"
 steps = [
-  { argv = ["vpt", "write-file", ".yarn/releases/yarn-4.5.0.cjs", "console.log('4.5.0');\n"], snapshot = false },
   { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.0.cjs\nnodeLinker: node-modules\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "an upgrade of Yarn adds a `packageManager` pin, so a project without one keeps its release" },
   { argv = ["vpt", "print-file", "package.json"], comment = "Yarn 4.5 has no default catalogs" },
   { argv = ["vpt", "print-file", ".yarnrc.yml"] },
+]
+
+[[case]]
+name = "migration_yarn_path_upgrade"
+vp = "local"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@1.22.22"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.0.cjs\nnodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vpt", "rm", "-f", "../home/.vite-plus/bin/yarn", "../home/.vite-plus/bin/yarn.exe"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the managed launcher runs the upgrade, because PATH has no Yarn" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the upgrade changed the only declaration" },
+]
+
+[[case]]
+name = "migration_yarn_path_dev_engines"
+vp = "global"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devEngines", '{"packageManager":{"name":"yarn","version":"1.22.22"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.0.cjs\nnodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an upgrade of Yarn adds a `packageManager` field, which conflicts with `devEngines`" },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "0.2.0"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an upgrade of Vite+ also keeps the Yarn release" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "`devEngines` stays the only declaration" },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+]
+
+[[case]]
+name = "migration_yarn_path_without_launcher"
+vp = "local"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no Yarn" },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.vite-plus", "0.2.0"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an upgrade needs the version of the `yarnPath` release" },
+]
+
+[[case]]
+name = "migration_yarn_path_corepack"
+vp = "local"
+skip-platforms = ["windows"]
+prewarm-package-managers = false # The system Yarn is a fake; nothing may be downloaded.
+steps = [
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "system-bin/yarn"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Corepack can pin Yarn when Vite+ asks for its version" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the project still declares no package manager" },
 ]

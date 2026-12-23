@@ -24,6 +24,9 @@ const upgrade = vi.mocked(upgradeYarn);
 const DEFAULT_YARN = '4.19.0';
 
 const yarn = (version: string) => ({ packageManager: `yarn@${version}` });
+const yarnDevEngines = (version: string) => ({
+  devEngines: { packageManager: { name: 'yarn', version } },
+});
 const lockfile = { 'yarn.lock': '' };
 
 describe('the package manager of a migration', () => {
@@ -68,7 +71,7 @@ describe('the package manager of a migration', () => {
         version: launcher,
         installDir: dir,
         binPrefix,
-        binPaths: {},
+        binPaths: { yarn: path.join(binPrefix, 'yarn') },
         packageName: name,
       };
     });
@@ -129,11 +132,20 @@ describe('the package manager of a migration', () => {
     project(manifest, lockfile, yarnPath);
     // The settings must also fit the old release, because the upgrade can fail.
     expect((await prepare()).version).toBe('4.5.0');
-    expect(upgrade).toHaveBeenCalledOnce();
+    // PATH can have another Yarn, or none.
+    expect(upgrade.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+      [projectDir, path.join(dir, 'bin', 'yarn')],
+    ]);
   });
 
-  it('keeps the `yarnPath` release of an undeclared Yarn, because an upgrade adds a pin', async () => {
-    project({}, lockfile, '4.5.0');
+  // `yarn set version` writes only the `packageManager` field.
+  it.each([
+    ['no declaration', {}, '4.5.0'],
+    ['a `devEngines` declaration', yarnDevEngines('4.18.1'), '4.5.0'],
+    ['a `devEngines` declaration and no `yarnPath`', yarnDevEngines('4.5.0'), undefined],
+    ['both declarations', { ...yarn('4.18.1'), ...yarnDevEngines('4.18.1') }, '4.5.0'],
+  ] as const)('keeps the Yarn release of a project with %s', async (_, manifest, yarnPath) => {
+    project(manifest, lockfile, yarnPath);
     expect((await prepare()).version).toBe('4.5.0');
     expect(upgrade).not.toHaveBeenCalled();
   });

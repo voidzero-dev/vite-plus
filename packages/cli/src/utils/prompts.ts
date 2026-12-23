@@ -219,11 +219,17 @@ export async function runViteFmt(
   }
 }
 
-export async function upgradeYarn(cwd: string, interactive?: boolean, silent = false) {
+export async function upgradeYarn(
+  cwd: string,
+  // The executable, because PATH can have another Yarn than the project, or none.
+  launcher: string,
+  interactive?: boolean,
+  silent = false,
+) {
   const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`Running yarn set version stable...`);
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    command: 'yarn',
+    command: launcher,
     args: ['set', 'version', 'stable'],
     cwd,
     envs: process.env,
