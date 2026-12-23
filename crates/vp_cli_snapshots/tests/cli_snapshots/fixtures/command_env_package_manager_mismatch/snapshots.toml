@@ -35,7 +35,7 @@ seed-runtime = false
 steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true}\n"], snapshot = false },
   { argv = ["vpt", "touch-file", "pnpm-lock.yaml"], snapshot = false },
-  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "lockfile mismatch warning does not depend on registry resolution", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "lockfile mismatch warning does not depend on registry resolution", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]
@@ -49,7 +49,7 @@ steps = [
   { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
   { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
   { argv = ["vp", "env", "default", "pnpm@latest", "--no-install"], snapshot = false },
-  { argv = ["vp", "env", "list", "pnpm", "--json"], comment = "local listing remains available when a floating default cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "list", "pnpm", "--json"], comment = "local listing remains available when a floating default cannot reach the registry", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]

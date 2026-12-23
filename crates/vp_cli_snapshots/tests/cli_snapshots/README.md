@@ -314,8 +314,9 @@ A step is a bare argv array or a table:
 For paths that start with `$`, `vpt` expands a leading environment variable in
 each path component. Use `$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY`
 for a managed pnpm fixture. The runner sets `VPT_REGISTRY_KEY` to `r-` followed by the
-fingerprint of the step's default registry URL. It does not read project or scoped
-registry settings.
+fingerprint of the step's `VP_PM_REGISTRY` URL (default `https://registry.npmjs.org`).
+Use `VP_PM_REGISTRY` to redirect managed downloads and `NPM_CONFIG_REGISTRY`
+to redirect npm dependency requests.
 
 `argv[0]` may be `vpt`, a runner-approved shell (including system `cmd.exe`
 exposed as `cmd`), or any executable exposed by the case's Vite+ installation,
@@ -365,7 +366,11 @@ steps = [
 
 - `expect-milestone` blocks until the named milestone arrives, then captures
   the rendered screen into the snapshot.
-- `write` sends raw text, `write-line` adds the platform newline.
+- `write` sends raw text, `write-line` adds the platform newline. Answer a
+  program that reads a line with `write-line`, also for an empty line: the
+  conhost of Windows Server 2022 can miss the wakeup for such a read, so on
+  Windows the runner then sends a Shift key release every 500 ms until the
+  child exits.
 - `write-key` sends one of: `up`, `down`, `left`, `right`, `enter`,
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
