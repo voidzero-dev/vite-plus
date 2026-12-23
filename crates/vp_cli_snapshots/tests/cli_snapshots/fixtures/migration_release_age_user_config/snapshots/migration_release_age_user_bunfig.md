@@ -27,7 +27,7 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 ! Warnings:
-  - bunfig.toml is unchanged, because Bun reads one `minimumReleaseAgeExcludes` list only and you have one outside this project. If the install rejects packages as too new, add them to your list.
+  - bunfig.toml is unchanged, because Bun reads only one `minimumReleaseAgeExcludes` list, and one here would hide your own. If the install rejects packages as too new, add them to your own list.
 ```
 
 ## `vpt print-file bunfig.toml`

@@ -146,6 +146,18 @@ describe.each([
       expect(report.warnings).toEqual([]);
     });
 
+    it.runIf(packageManager === PackageManager.npm)(
+      'keeps the file when npm cannot tell whether there is a list',
+      () => {
+        vi.stubEnv('NPM_CONFIG_WORKSPACE', 'member');
+        fs.writeFileSync(path.join(project, file), gate);
+        const report = createMigrationReport();
+        expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(false);
+        expect(read()).toBe(gate);
+        expect(report.warnings).toEqual([expect.stringContaining('add these packages')]);
+      },
+    );
+
     it('writes the first list when there is no other', () => {
       fs.writeFileSync(path.join(project, file), gate);
       expect(rewriteReleaseAgeExclusions(project, packageManager)).toBe(true);

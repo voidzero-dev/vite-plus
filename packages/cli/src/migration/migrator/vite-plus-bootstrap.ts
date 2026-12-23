@@ -1303,7 +1303,12 @@ export function ensureVitePlusBootstrap(
     const after = fs.readFileSync(packageJsonPath, 'utf8');
     result.packageJson = result.packageJson || before !== after;
   }
-  if (rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, { report })) {
+  if (
+    rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
+      report,
+      npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    })
+  ) {
     result.packageManagerConfig = true;
   }
 

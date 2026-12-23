@@ -102,19 +102,23 @@ function addBunExclusions(source: string): string {
   return source.slice(0, start) + added + source.slice(start);
 }
 
-/** The list that npm or Bun reads for a project without its own, such as the one in the user's config. */
-function readInheritedExclusions(projectPath: string, isNpm: boolean): Set<string> {
-  if (isNpm) {
-    // npm knows every place that a config can come from. Without `--no-workspaces`,
-    // it refuses in a project that sets `workspaces=true`.
-    const { stdout } = spawn.sync(
-      'npm',
-      ['config', 'get', 'min-release-age-exclude', '--no-workspaces'],
-      { cwd: projectPath, encoding: 'utf8', timeout: 10_000 },
-    );
-    const value = stdout?.trim() ?? '';
-    return new Set(['', 'undefined', 'null'].includes(value) ? [] : value.split(/[\s,]+/));
+/** The list that npm reads for a project without its own, or `undefined` when npm cannot tell. */
+function readInheritedNpmExclusions(projectPath: string, npm: string): Set<string> | undefined {
+  // npm knows every place that a config can come from. Without `--no-workspaces`,
+  // it refuses in a project that sets `workspaces=true`.
+  const { status, stdout } = spawn.sync(
+    npm,
+    ['config', 'get', 'min-release-age-exclude', '--no-workspaces'],
+    { cwd: projectPath, encoding: 'utf8', timeout: 10_000 },
+  );
+  if (status !== 0) {
+    return undefined;
   }
+  const value = stdout.trim();
+  return new Set(['', 'undefined', 'null'].includes(value) ? [] : value.split(/[\s,]+/));
+}
+
+function readInheritedBunExclusions(): Set<string> {
   const configHome = process.env.XDG_CONFIG_HOME ?? '';
   const file = path.join(path.isAbsolute(configHome) ? configHome : os.homedir(), '.bunfig.toml');
   return fs.statSync(file, { throwIfNoEntry: false })?.isFile()
@@ -125,13 +129,17 @@ function readInheritedExclusions(projectPath: string, isNpm: boolean): Set<strin
 /**
  * Exempt the Vite+-managed packages from the release-age gate that the project sets
  * in `.npmrc` or `bunfig.toml`. Returns whether the file changed, or would change
- * with `dryRun`. pnpm and Yarn keep their lists in the YAML files that their own
- * writers handle.
+ * with `dryRun`. `npm` is the executable that installs the project. pnpm and Yarn
+ * keep their lists in the YAML files that their own writers handle.
  */
 export function rewriteReleaseAgeExclusions(
   projectPath: string,
   packageManager: PackageManager | undefined,
-  { dryRun = false, report }: { dryRun?: boolean; report?: MigrationReport } = {},
+  {
+    dryRun = false,
+    report,
+    npm = 'npm',
+  }: { dryRun?: boolean; report?: MigrationReport; npm?: string } = {},
 ): boolean {
   if (packageManager !== PackageManager.npm && packageManager !== PackageManager.bun) {
     return false;
@@ -148,25 +156,28 @@ export function rewriteReleaseAgeExclusions(
   }
   // npm and Bun read one list only, so a first list in the project would hide the user's.
   const hasList = (isNpm ? readNpmExclusions(source) : readBunExclusions(source)).size > 0;
-  const inherited = hasList ? new Set() : readInheritedExclusions(projectPath, isNpm);
-  if (inherited.size > 0) {
+  let inherited: Set<string> | undefined = new Set();
+  if (!hasList) {
+    inherited = isNpm ? readInheritedNpmExclusions(projectPath, npm) : readInheritedBunExclusions();
+  }
+  if (inherited?.size !== 0) {
     const missing = [...(isNpm ? RELEASE_AGE_EXEMPT_PACKAGES : collectBunExemptPackages())].filter(
-      (name) => !inherited.has(name),
+      (name) => !inherited?.has(name),
     );
     if (!dryRun && missing.length > 0) {
       const [name, setting, advice] = isNpm
         ? [
             'npm',
             'min-release-age-exclude',
-            `To let new Vite+ versions through, add these packages to your list: ${missing.join(', ')}`,
+            `To let new Vite+ versions through, add these packages to your own list: ${missing.join(', ')}`,
           ]
         : [
             'Bun',
             'minimumReleaseAgeExcludes',
-            'If the install rejects packages as too new, add them to your list.',
+            'If the install rejects packages as too new, add them to your own list.',
           ];
       warnMigration(
-        `${path.basename(file)} is unchanged, because ${name} reads one \`${setting}\` list only and you have one outside this project. ${advice}`,
+        `${path.basename(file)} is unchanged, because ${name} reads only one \`${setting}\` list, and one here would hide your own. ${advice}`,
         report,
       );
     }
