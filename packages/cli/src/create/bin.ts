@@ -113,6 +113,7 @@ import {
   formatTargetDir,
   shouldConfigureEditorsForCreate,
   withDownloadedPackageManager,
+  withProjectPackageManager,
 } from './utils.ts';
 
 const listTemplatesMessage = renderCliDoc({
@@ -328,6 +329,9 @@ async function main() {
   // in standalone mode, the project should be created relative to where the user is.
   if (!isMonorepo) {
     workspaceInfoOptional.rootDir = cwd;
+    // The new project pins only the version. With the hash, the setup would
+    // download a copy that the install of the new project does not use.
+    workspaceInfoOptional.packageManagerHash = undefined;
   }
   const cwdRelativeToRoot =
     isMonorepo && workspaceInfoOptional.rootDir !== cwd
@@ -655,38 +659,54 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     preferredPackageManager ??
     launcherPackageManager;
   // Only the non-interactive default is Vite+'s own choice, so only it may become npm when pnpm is unavailable.
-  const fallbackToNpm = chosenPackageManager === undefined && !options.interactive;
+  const isDefaultPackageManager = chosenPackageManager === undefined && !options.interactive;
   const selectedPackageManager =
     chosenPackageManager ??
     (await selectPackageManager(options.interactive, compactOutput, workspaceInfoOptional.rootDir));
   const shouldSilencePackageManagerInstallLog =
     compactOutput || (isMonorepo && workspaceInfoOptional.packageManager !== undefined);
   // ensure the package manager is installed by vite-plus
-  const workspaceInfo = await withDownloadedPackageManager(
+  let workspaceInfo = await withDownloadedPackageManager(
     workspaceInfoOptional,
     selectedPackageManager,
     packageManagerOverride,
     {
       interactive: options.interactive,
       silent: shouldSilencePackageManagerInstallLog,
-      fallbackToNpm,
+      fallbackToNpm: isDefaultPackageManager,
     },
   );
-  const { packageManager, packageManagerOverride: resolvedPackageManagerOverride } = workspaceInfo;
-  const installOptions = {
-    silent: compactOutput,
-    packageManager,
-    packageManagerOverride: resolvedPackageManagerOverride,
+  // A template can select another package manager for a new project, so read
+  // `workspaceInfo` after the template ran.
+  const adoptProjectPackageManager = async (projectPath: string) => {
+    workspaceInfo = await withProjectPackageManager(workspaceInfo, projectPath, {
+      interactive: options.interactive,
+      silent: shouldSilencePackageManagerInstallLog,
+      isDefault: isDefaultPackageManager,
+    });
   };
-  // Only the global CLI puts `vp` on PATH; launches through a package manager reach it through the project's package manager.
-  const viaLauncher = (command: string) =>
-    launcherPackageManager ? formatLocalVpCommand(packageManager, command) : command;
-  const summaryCommands = {
-    runCommand: viaLauncher('vp run'),
-    // `vp create` skips the format step after a failed install, so the summary suggests both commands.
-    // A launch through a package manager has no local `vp` until that package manager installs it.
-    installCommand: launcherPackageManager ? `${packageManager} install` : 'vp install',
-    formatCommand: viaLauncher('vp fmt'),
+  const pinPackageManager = (projectPath: string) =>
+    setPackageManager(projectPath, {
+      name: workspaceInfo.packageManager,
+      version: workspaceInfo.packageManagerPinVersion ?? workspaceInfo.packageManagerVersion,
+    });
+  const getBaseInstallOptions = () => ({
+    silent: compactOutput,
+    packageManager: workspaceInfo.packageManager,
+    packageManagerOverride: workspaceInfo.packageManagerOverride,
+  });
+  const getSummaryCommands = () => {
+    const { packageManager } = workspaceInfo;
+    // Only the global CLI puts `vp` on PATH; launches through a package manager reach it through the project's package manager.
+    const viaLauncher = (command: string) =>
+      launcherPackageManager ? formatLocalVpCommand(packageManager, command) : command;
+    return {
+      runCommand: viaLauncher('vp run'),
+      // `vp create` skips the format step after a failed install, so the summary suggests both commands.
+      // A launch through a package manager has no local `vp` until that package manager installs it.
+      installCommand: launcherPackageManager ? `${packageManager} install` : 'vp install',
+      formatCommand: viaLauncher('vp fmt'),
+    };
   };
 
   const shouldConfigureEditors = shouldConfigureEditorsForCreate({
@@ -902,7 +922,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // Without hook setup, a scaffold around existing files keeps lifecycle scripts
   // such as `prepare: vp config` from taking over the Git hooks of the target.
   const getInstallOptions = (merged: MergeResult | undefined, hooksSetUp: boolean) =>
-    merged && !hooksSetUp ? { ...installOptions, skipLifecycleSetup: true } : installOptions;
+    merged && !hooksSetUp
+      ? { ...getBaseInstallOptions(), skipLifecycleSetup: true }
+      : getBaseInstallOptions();
 
   // `vp fmt` loads `vite.config.ts`, and that file imports packages from `node_modules`.
   // After a failed install the import fails too, so skip the format step and let the
@@ -966,7 +988,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       editorId: selectedEditors,
       interactive,
       silent: compactOutput,
-      packageManager,
+      packageManager: workspaceInfo.packageManager,
     });
     resumeCreateProgress();
   };
@@ -1112,6 +1134,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const fullPath = path.join(workspaceInfo.rootDir, projectDir);
     // A staged monorepo is set up in the staging area, then copied into fullPath.
     const workPath = staging?.projectPath ?? fullPath;
+    await adoptProjectPackageManager(workPath);
     const scaffoldedWorkspace = await detectWorkspace(workPath);
     workspaceInfo.isMonorepo = true;
     workspaceInfo.workspacePatterns = scaffoldedWorkspace.workspacePatterns;
@@ -1139,7 +1162,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packages,
       );
     rewriteMonorepo(workspaceInfo, skipStagedMigration, compactOutput);
-    const isNewPin = setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    const isNewPin = pinPackageManager(workPath);
     if (bundled?.monorepo) {
       // Wire `create.defaultTemplate: '<scope>'` into the new workspace's
       // vite.config.ts so a bare `vp create` from inside it opens the
@@ -1159,7 +1182,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       description: describeScaffold(selectedTemplateName, selectedTemplateArgs),
       gitInitialized,
       ...finished,
-      ...summaryCommands,
+      ...getSummaryCommands(),
       packageManager: workspaceInfo.packageManager,
       packageManagerVersion: workspaceInfo.downloadPackageManager.version,
       projectDir,
@@ -1222,6 +1245,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const fullPath = path.join(workspaceInfo.rootDir, projectDir);
   // A staged project is set up in the staging area, then copied into fullPath.
   const workPath = staging?.projectPath ?? fullPath;
+  // A package in an existing monorepo uses the package manager of the monorepo.
+  if (!isMonorepo) {
+    await adoptProjectPackageManager(workPath);
+  }
   if (!isDirectScaffoldTemplate) {
     await resolveProjectSetup(fullPath);
   }
@@ -1277,7 +1304,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // signal is present) and force yarn's classic node_modules layout
   // (Plug'n'Play zip entries break @oxlint/migrate's fileURLToPath resolution).
   const installAndMigrate = async (installCwd: string) => {
-    isNewPin ||= setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
+    isNewPin ||= pinPackageManager(fullPath);
     if (!isMonorepo) {
       const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
       node ??= projectNode;
@@ -1293,7 +1320,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       installCwd,
       options.interactive,
       installArgs,
-      installOptions,
+      getBaseInstallOptions(),
     );
     if (installSummary.status !== 'installed') {
       return;
@@ -1307,7 +1334,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     pauseCreateProgress();
     const eslintMigrated = await promptEslintMigration(fullPath, /* interactive */ false);
     await promptPrettierMigration(fullPath, /* interactive */ false, undefined, eslintMigrated);
-    await promptTsupMigration(fullPath, /* interactive */ false, packageManager);
+    await promptTsupMigration(fullPath, /* interactive */ false, workspaceInfo.packageManager);
     resumeCreateProgress();
   };
 
@@ -1418,7 +1445,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await installAndMigrate(workspaceInfo.rootDir);
     }
     updateCreateProgress('Integrating into monorepo');
-    const { rootDir, packageManagerVersion: resolvedVersion } = workspaceInfo;
+    const { rootDir, packageManager, packageManagerVersion: resolvedVersion } = workspaceInfo;
     const skipStagedMigration = shouldSkipStagedMigrationForHooks(
       fullPath,
       shouldSetupHooks,
@@ -1463,7 +1490,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       rootDir,
       options.interactive,
       installArgs,
-      installOptions,
+      getBaseInstallOptions(),
     );
     await handleIgnoredBuilds(fullPath, rootDir, installSummary, templateBuildPolicy);
     if (shouldGenerateRoutes) {
@@ -1497,7 +1524,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         widenTsconfigInclude(workPath);
       }
     }
-    isNewPin ||= setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    isNewPin ||= pinPackageManager(workPath);
     for (const framework of detectFramework(workPath)) {
       if (!hasFrameworkShim(workPath, framework)) {
         addFrameworkShim(workPath, framework);
@@ -1517,7 +1544,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     fmtSummary,
     formatPaths,
     installDir,
-    ...summaryCommands,
+    ...getSummaryCommands(),
     node,
     packageManager: workspaceInfo.packageManager,
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,

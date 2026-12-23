@@ -4291,6 +4291,7 @@ export interface CreateArgs {
  * Returns a `DetectWorkspaceResult` containing:
  * - The name of the package manager
  * - The version of the package manager
+ * - The integrity hash that pins the package manager
  * - Whether the workspace is a monorepo
  * - The workspace root, where the package.json file is located.
  *
@@ -4309,6 +4310,8 @@ export declare function detectWorkspace(cwd: string): Promise<DetectWorkspaceRes
 export interface DetectWorkspaceResult {
   packageManagerName?: string;
   packageManagerVersion?: string;
+  /** The integrity hash that comes with the version, such as `sha512.<hex>`. */
+  packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
 }
@@ -4421,6 +4424,17 @@ export interface DownloadPackageManagerResult {
    */
   binPaths: Record<string, string>;
 }
+
+/**
+ * Return the version that runs in `cwd` when the package manager starts there.
+ *
+ * A Yarn launcher can hand over to another release through `yarnPath`, as
+ * `vp install` takes into account. Every other package manager runs itself.
+ */
+export declare function effectivePackageManagerVersion(
+  packageManager: DownloadPackageManagerResult,
+  cwd: string,
+): Promise<string>;
 
 /** Re-enable blocking stdio after Node.js has initialized its lazy standard streams. */
 export declare function ensureBlockingStdio(): void;

@@ -48,7 +48,9 @@ bun create vite-plus
 
 :::
 
-The new project uses the package manager that ran the command, unless you pass `--package-manager` or create it inside an existing workspace. Arguments are forwarded to `vp create` unchanged, so the first argument is the template, not the target directory:
+The package manager that ran the command also runs the template and installs the new project. `--package-manager`, an existing workspace, or the template can select another one. See [Package manager selection](#package-manager-selection).
+
+Arguments are forwarded to `vp create` unchanged, so the first argument is the template, not the target directory:
 
 ```bash
 pnpm create vite-plus vite:application --directory my-app
@@ -104,6 +106,28 @@ After the template finishes, the version comes from the new project. If its file
 
 `vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. In an existing monorepo, it runs the template on the version of that monorepo.
 
+## Package Manager Selection
+
+`vp create` selects a package manager to run the template, and then one to install the new project.
+
+To run the template, it uses the first of:
+
+1. The `VP_PACKAGE_MANAGER` environment variable
+2. The package manager of the existing monorepo
+3. `--package-manager`
+4. The package manager that the project in the current directory uses
+5. The package manager that ran the command, such as npm for `npm create vite-plus@latest`
+6. Your answer to the prompt. A run without prompts uses pnpm, or npm if pnpm is not available.
+
+To set up and install a project outside an existing monorepo, it uses the first of:
+
+1. The `VP_PACKAGE_MANAGER` environment variable
+2. The `packageManager` or `devEngines.packageManager` field in the `package.json` of the template. This field also takes priority over `--package-manager` and over the package manager that ran the command.
+3. The lockfile of the template, if the run has no prompts and only the default selected a package manager. A settings file such as `pnpm-workspace.yaml` does not select one.
+4. The package manager that ran the template
+
+Without the global `vp`, Vite+ does not download package managers. The package manager that the template selects must then be on your `PATH`, or `vp create` stops with an error.
+
 ## Options
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
@@ -114,7 +138,7 @@ After the template finishes, the version comes from the new project. If its file
 - `--no-editor` skips editor config setup
 - `--git` initializes a git repository
 - `--no-git` skips git repository initialization
-- `--package-manager <name>` uses a specified package manager (`pnpm`, `npm`, `yarn`, or `bun`)
+- `--package-manager <name>` uses a specified package manager (`pnpm`, `npm`, `yarn`, or `bun`). Outside an existing monorepo, a package manager that the template declares installs the project. See [Package manager selection](#package-manager-selection).
 - `--approve-builds` approves and runs gated dependency build scripts without prompting
 - `--no-interactive` runs without prompts
 - `--verbose` shows detailed scaffolding output
