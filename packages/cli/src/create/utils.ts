@@ -340,8 +340,13 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   }
 }
 
+// Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
+// ending. Other whitespace is part of the pattern, so that line has no effect.
 function hasNodeModulesGitignoreLine(content: string): boolean {
-  return /^\s*node_modules\/?\s*$/m.test(content);
+  return content
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .some((line) => /^(?:\*\*\/)?node_modules\/? *\r?$/.test(line));
 }
 
 function hasGitignoreLine(content: string, line: string): boolean {
@@ -414,7 +419,7 @@ export function appendMissingGitignorePatterns(
     if (line === '/coverage/' && hasCoverage) {
       continue;
     }
-    const present = /^node_modules\/?$/.test(line) ? hasNodeModules : existing.has(line);
+    const present = hasNodeModulesGitignoreLine(line) ? hasNodeModules : existing.has(line);
     if (!present) {
       added.push(line);
     }

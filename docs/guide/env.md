@@ -41,6 +41,8 @@ To select the project's Node.js version, Vite+ checks the current directory firs
 3. `engines.node` in `package.json`
 4. `.nvmrc` file
 
+When the version is a range, Vite+ uses the highest installed release that matches, preferring LTS releases. It downloads a release only when none matches. To get a newer one, run `vp env install <version>`.
+
 If no directory declares a version, Vite+ uses the global default (`vp env default`) and then the latest LTS. For a template that does not support this version, `vp create` can [select another one](/guide/create#node-js-version-for-npm-templates).
 
 The `lts` alias selects the newest LTS release. The `latest` alias selects the newest stable release, LTS or not, and skips pre-releases such as `27.0.0-alpha.0.0.0`. To use a pre-release, specify its exact version.

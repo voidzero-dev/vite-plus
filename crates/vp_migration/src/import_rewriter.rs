@@ -2499,7 +2499,7 @@ struct RewriteResult {
     pub updated: bool,
     /// Whether an upstream `vitest` specifier was intentionally preserved.
     pub preserved_vitest: bool,
-    /// Pack configurations that need manual migration.
+    /// Pack options that need manual migration.
     pub warnings: Vec<String>,
 }
 
@@ -2514,7 +2514,7 @@ pub struct BatchRewriteResult {
     pub preserved_vitest_files: Vec<PathBuf>,
     /// Files that had errors (path, error message)
     pub errors: Vec<(PathBuf, String)>,
-    /// Pack configurations that need manual migration.
+    /// Pack options that need manual migration.
     pub warnings: Vec<(PathBuf, String)>,
 }
 
@@ -2726,6 +2726,13 @@ fn rewrite_import(
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
+    }
+    if result.warnings.is_empty() {
+        result.warnings.extend(pack_config::removed_skip_warning(
+            &result.content,
+            is_tsdown_config && !skip_packages.skip_tsdown,
+            is_vite_config,
+        ));
     }
     Ok(result)
 }
@@ -3420,6 +3427,93 @@ import { defineConfig as pack } from 'tsdown';
         assert_eq!(result.warnings[0].0, file);
         assert!(result.warnings[0].1.contains("Migrate this pack config manually"));
         assert_eq!(std::fs::read_to_string(file).unwrap(), content);
+    }
+
+    #[test]
+    fn warns_about_skip_node_modules_bundle_that_migration_keeps() {
+        let warnings = |package: &str, name: &str, content: &str| {
+            let temp = tempfile::tempdir().unwrap();
+            std::fs::write(temp.path().join("package.json"), package).unwrap();
+            std::fs::write(temp.path().join(name), content).unwrap();
+            let result = rewrite_imports_in_directory(temp.path()).unwrap();
+            assert!(result.errors.is_empty());
+            result.warnings.into_iter().map(|(_, message)| message).collect::<Vec<_>>()
+        };
+        let build = "import { build } from 'tsdown';\n";
+        for (name, content) in [
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: true }});")),
+            // The config that the script loads can set `true`.
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: false }});")),
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle }});")),
+            ("build.ts", format!("{build}build({{ deps: {{ 'skipNodeModulesBundle': true }} }});")),
+            (
+                "vite.config.ts",
+                "export default { pack: { skipNodeModulesBundle: node } };".to_owned(),
+            ),
+            (
+                "build.js",
+                "const tsdown = require('tsdown');\nconst options = { skipNodeModulesBundle: true };\ntsdown.build(options);".to_owned(),
+            ),
+            (
+                "options.ts",
+                "import type { UserConfig } from 'tsdown';\nconst skipNodeModulesBundle = true;\nexport const base: UserConfig = { skipNodeModulesBundle };".to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "export default { pack: { deps: { skipNodeModulesBundle: true, neverBundle: ['a'] } } };"
+                    .to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "const deps = { skipNodeModulesBundle: true };\nexport default { pack: { deps } };"
+                    .to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "const shared = { deps: { skipNodeModulesBundle: true } };\nexport default { pack() { return { deps: shared.deps }; } };"
+                    .to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "const base = { skipNodeModulesBundle: true };\nconst options = { ...base };\nconst pack = [options];\nexport default defineConfig(() => ({ pack }));"
+                    .to_owned(),
+            ),
+        ] {
+            let actual = warnings("{}", name, &content);
+            assert_eq!(actual.len(), 1, "{content}");
+            assert!(actual[0].contains("ignores skipNodeModulesBundle"), "{actual:?}");
+        }
+
+        let skip = "await build({ skipNodeModulesBundle: true });";
+        for (package, name, content) in [
+            (
+                "{}",
+                "build.ts",
+                format!("{build}// skipNodeModulesBundle: true\nawait build({{}});"),
+            ),
+            ("{}", "build.ts", format!("import {{ build }} from 'tsup';\n{skip}")),
+            (
+                "{}",
+                "tsdown.config.ts",
+                "export default { skipNodeModulesBundle: true };".to_owned(),
+            ),
+            (
+                "{}",
+                "vite.config.ts",
+                "export default { plugins: [lib({ skipNodeModulesBundle: true })], pack: {} };"
+                    .to_owned(),
+            ),
+            (
+                "{}",
+                "vite.config.ts",
+                "const shared = { lib: { skipNodeModulesBundle: true }, deps: {} };\nexport default { plugins: [lib(shared.lib)], pack: { deps: shared.deps } };"
+                    .to_owned(),
+            ),
+            // The package keeps its own tsdown, which can still support the option.
+            (r#"{"dependencies":{"tsdown":"^0.22.0"}}"#, "build.ts", format!("{build}{skip}")),
+        ] {
+            assert!(warnings(package, name, &content).is_empty(), "{content}");
+        }
     }
 
     #[test]
