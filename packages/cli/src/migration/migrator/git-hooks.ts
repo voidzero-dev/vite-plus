@@ -7,7 +7,12 @@ import { globSync } from 'tinyglobby';
 import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
-import { parseConfigArgs, parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
+import {
+  parseConfigArgs,
+  parseLiteralCommands,
+  readLiteralConfig,
+  rewriteScripts,
+} from '../../../binding/index.js';
 import {
   findUnsafeHookInstallPath,
   HOOK_STUB_SCRIPT,
@@ -22,9 +27,11 @@ import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
+  readInjectedDefaults,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
@@ -429,7 +436,9 @@ export function installGitHooks(
         return false;
       }
     } else {
-      const stagedConfig = pkg['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
+      const stagedConfig =
+        pkg['lint-staged'] ??
+        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
@@ -706,6 +715,40 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 }
 
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
+const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+
+/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
+function formatsWithPrettier(
+  projectPath: string,
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(projectPath);
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
+  const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
+  // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
+  return (
+    settings === '{}' ||
+    (settings !== null &&
+      !('check' in JSON.parse(settings)) &&
+      !!readInjectedDefaults(viteConfigPath, 'fmt'))
+  );
+}
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
   const huskyDir = path.join(projectPath, dir);
