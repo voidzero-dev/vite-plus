@@ -428,7 +428,7 @@ The range of the version that the registry reports for the tag decides whether a
 
 When the template runs with the npm of the selected Node.js release (Yarn Classic, or npm after `vp env off npm`), `vp create` asks that npm too. An older npm ignores newer settings such as `min-release-age`, so the two can select different versions.
 
-After `vp env off npm`, a system npm can come before the npm of the current Node.js release on PATH, for example in a child process of the managed `node` shim. That system npm then runs the template on the selected release, and the new project gets its version.
+After `vp env off npm`, a system npm on PATH goes before the npm of each Node.js release. That system npm then runs the template on the selected release, and the new project gets its version.
 
 Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release, cannot download it, or cannot start it. If no release is available for the version that the package manager selected, `vp create` passes the original specifier to `vp dlx`. For a template without a version, npm can then select an older version that supports the resolved Node.js version.
 
