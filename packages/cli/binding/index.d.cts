@@ -4938,6 +4938,14 @@ export interface VpDirsJs {
  */
 export declare function wrapLazyPlugins(viteConfigPath: string): MergeJsonConfigResult;
 
+/**
+ * Whether `yarnPath` can select another Yarn release than the launcher in `cwd`.
+ *
+ * This check needs no download. If it returns `true`, `effectivePackageManagerVersion`
+ * gives the version that runs.
+ */
+export declare function yarnMayDelegate(cwd: string): boolean;
+
 export declare namespace oxcNode {
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);

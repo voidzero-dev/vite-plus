@@ -1,0 +1,32 @@
+# Each fake release prints its version, which is the only answer that `vp migrate` needs from it.
+[[case]]
+name = "migration_yarn_path"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the lockfile selects Yarn, and `yarnPath` selects Yarn 3" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "Yarn 3 has no catalogs" },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"], comment = "Yarn 3 rejects `npmPreapprovedPackages`" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "one migration completes the project" },
+]
+
+[[case]]
+name = "migration_yarn_path_classic_launcher"
+vp = "global"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@1.22.22"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-3.8.7.cjs\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "Yarn Classic has no Plug'n'Play, but Yarn 3 uses it by default" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"] },
+]
+
+[[case]]
+name = "migration_yarn_path_below_catalog"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".yarn/releases/yarn-4.5.0.cjs", "console.log('4.5.0');\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.0.cjs\nnodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an upgrade of Yarn adds a `packageManager` pin, so a project without one keeps its release" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "Yarn 4.5 has no default catalogs" },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"] },
+]

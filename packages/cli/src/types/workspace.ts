@@ -40,4 +40,6 @@ export interface WorkspaceInfoOptional extends Omit<
   'packageManager' | 'downloadPackageManager'
 > {
   packageManager?: PackageManager;
+  // Set when a step already downloaded the package manager to find its version
+  downloadPackageManager?: DownloadPackageManagerResult;
 }

@@ -121,9 +121,9 @@ export function pnpmSupportsCatalog(version: string): boolean {
 const YARN_CATALOG_MIN_VERSION = '4.10.0';
 
 // Yarn's `catalog:` protocol (and the `.yarnrc.yml` `catalog`/`catalogs` fields)
-// ships ENABLED BY DEFAULT only from Yarn 4.10.0. `vp migrate` auto-upgrades an
-// in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable, but the version this
-// helper receives is the RECORDED (pre-upgrade) `downloadPackageManager.version`,
+// ships ENABLED BY DEFAULT only from Yarn 4.10.0. `vp migrate` auto-upgrades a
+// declared in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable, but the version
+// this helper receives is the RECORDED (pre-upgrade) `downloadPackageManager.version`,
 // and an older Yarn (1.x/2.x/3.x) is left untouched. Gating catalog emission on
 // the recorded version keeps the migration safe in every case: a project that is
 // not (yet) provably on a catalog-capable Yarn gets concrete specs instead of

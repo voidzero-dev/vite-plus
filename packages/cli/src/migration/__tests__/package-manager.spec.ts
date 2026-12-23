@@ -1,0 +1,140 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PackageManager } from '../../types/index.ts';
+import type { JsonObject } from '../../utils/json.ts';
+import { writeJsonFile } from '../../utils/json.ts';
+import { downloadPackageManager, upgradeYarn } from '../../utils/prompts.ts';
+import { detectWorkspace } from '../../utils/workspace.ts';
+import { downloadSupportedPackageManager, withYarnPathVersion } from '../package-manager.ts';
+
+vi.mock(import('../../utils/prompts.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  downloadPackageManager: vi.fn<typeof downloadPackageManager>(),
+  upgradeYarn: vi.fn<typeof upgradeYarn>(),
+}));
+
+const download = vi.mocked(downloadPackageManager);
+const upgrade = vi.mocked(upgradeYarn);
+
+/** The Yarn that a project without a declaration gets. */
+const DEFAULT_YARN = '4.19.0';
+
+const yarn = (version: string) => ({ packageManager: `yarn@${version}` });
+const lockfile = { 'yarn.lock': '' };
+
+describe('the package manager of a migration', () => {
+  let dir: string;
+  let projectDir: string;
+
+  beforeEach(() => {
+    vi.stubEnv('YARN_IGNORE_PATH', undefined);
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-migrate-pm-')));
+    projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir);
+    download.mockReset();
+    upgrade.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Write a project, and let a fake launcher report the release that `yarnPath` selects. */
+  const project = (manifest: JsonObject, files: Record<string, string>, yarnPath?: string) => {
+    writeJsonFile(path.join(projectDir, 'package.json'), { name: 'project', ...manifest });
+    for (const [name, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(projectDir, name), content);
+    }
+    if (yarnPath) {
+      fs.appendFileSync(
+        path.join(projectDir, '.yarnrc.yml'),
+        `yarnPath: .yarn/releases/yarn-${yarnPath}.cjs\n`,
+      );
+    }
+    download.mockImplementation(async (name, version) => {
+      const launcher = version === 'default' ? DEFAULT_YARN : version;
+      const binPrefix = path.join(dir, 'bin');
+      fs.mkdirSync(binPrefix, { recursive: true });
+      const runs = yarnPath ?? launcher;
+      fs.writeFileSync(path.join(binPrefix, 'yarn'), `#!/bin/sh\necho ${runs}\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(binPrefix, 'yarn.cmd'), `@echo ${runs}\r\n`);
+      return {
+        name,
+        version: launcher,
+        installDir: dir,
+        binPrefix,
+        binPaths: {},
+        packageName: name,
+      };
+    });
+  };
+
+  const prepare = async () => {
+    const workspace = await withYarnPathVersion(await detectWorkspace(projectDir), false);
+    const result = await downloadSupportedPackageManager({
+      workspace,
+      packageManager: workspace.packageManager ?? PackageManager.pnpm,
+      interactive: false,
+      updateMigrationProgress: () => {},
+      failMigrationProgress: () => {},
+    });
+    return { workspace, version: result.version };
+  };
+
+  it.each([
+    ['an undeclared Yarn', {}, '3.8.7'],
+    ['a declared Yarn 4', yarn('4.19.0'), '3.8.7'],
+    // The launcher alone selects the automatic upgrade, but Yarn 3 stays untouched.
+    ['a declared Yarn 4 before catalogs', yarn('4.5.0'), '3.8.7'],
+    ['an older launcher', yarn('1.22.22'), '4.19.0'],
+    ['a launcher before catalogs', yarn('4.5.0'), '4.19.0'],
+  ] as const)('uses the release that `yarnPath` selects for %s', async (_, manifest, yarnPath) => {
+    project(manifest, lockfile, yarnPath);
+    const { workspace, version } = await prepare();
+    expect(version).toBe(yarnPath);
+    // The checks before the download read the version of the workspace.
+    expect(workspace.packageManagerVersion).toBe(yarnPath);
+    expect(upgrade).not.toHaveBeenCalled();
+    // The launcher stays the one that the project selects, and one download is enough.
+    expect(download.mock.calls.map((args) => args[1])).toEqual([
+      'packageManager' in manifest ? manifest.packageManager.slice('yarn@'.length) : 'default',
+    ]);
+  });
+
+  it('downloads nothing for the early checks without a `yarnPath`', async () => {
+    project({}, lockfile);
+    const workspace = await detectWorkspace(projectDir);
+    expect(await withYarnPathVersion(workspace, false)).toBe(workspace);
+    expect(download).not.toHaveBeenCalled();
+    expect((await prepare()).version).toBe(DEFAULT_YARN);
+  });
+
+  it('passes the hash of the declaration, so that the install shares the download', async () => {
+    project({ packageManager: 'pnpm@10.18.0+sha512.abc' }, {});
+    expect((await prepare()).version).toBe('10.18.0');
+    expect(download.mock.lastCall?.slice(0, 2)).toEqual(['pnpm', '10.18.0']);
+    expect(download.mock.lastCall?.[5]).toBe('sha512.abc');
+  });
+
+  it.each([
+    ['the launcher', yarn('4.5.0'), undefined],
+    ['the launcher and `yarnPath`', yarn('4.5.0'), '4.5.0'],
+    ['only `yarnPath`', yarn('4.19.0'), '4.5.0'],
+  ] as const)('upgrades a declared Yarn when %s has no catalogs', async (_, manifest, yarnPath) => {
+    project(manifest, lockfile, yarnPath);
+    // The settings must also fit the old release, because the upgrade can fail.
+    expect((await prepare()).version).toBe('4.5.0');
+    expect(upgrade).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the `yarnPath` release of an undeclared Yarn, because an upgrade adds a pin', async () => {
+    project({}, lockfile, '4.5.0');
+    expect((await prepare()).version).toBe('4.5.0');
+    expect(upgrade).not.toHaveBeenCalled();
+  });
+});
