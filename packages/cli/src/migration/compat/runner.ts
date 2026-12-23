@@ -193,10 +193,11 @@ export async function checkRolldownCompatibility(
     return undefined;
   }
   const loaderArgs = compatLoaderArgs(configFile);
+  const ssrBuild = hasSsrBuildScript(rootDir);
   try {
     const [client, ssr] = await Promise.all([
       runCompatWorker(rootDir, loaderArgs),
-      hasSsrBuildScript(rootDir)
+      ssrBuild
         ? runCompatWorker(rootDir, [...loaderArgs, 'ssr']).catch(() => undefined)
         : undefined,
     ]);
