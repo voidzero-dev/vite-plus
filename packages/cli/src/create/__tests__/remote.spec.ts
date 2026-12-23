@@ -7,6 +7,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import { resolveApproveBuildTargets } from '../../utils/approve-builds.ts';
 import { runCommandSilently } from '../../utils/command.ts';
@@ -15,6 +16,7 @@ import type { CommandRunSummary } from '../../utils/prompts.ts';
 import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { updateWorkspaceConfig } from '../../utils/workspace.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
+import { resolveTemplateRelease } from '../template-release.ts';
 import {
   executeRemoteTemplate,
   generateTanStackRoutes,
@@ -37,6 +39,11 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 vi.mock(import('../command.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
   runCommandAndDetectProjectDir: vi.fn<typeof runCommandAndDetectProjectDir>(),
+}));
+
+vi.mock(import('../template-release.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  resolveTemplateRelease: vi.fn<typeof resolveTemplateRelease>(),
 }));
 
 describe('removeStandalonePnpmConfig', () => {
@@ -331,6 +338,7 @@ describe('executeRemoteTemplate', () => {
   });
 
   const generate = async (nodeSource: string | undefined, exitCode: number) => {
+    vi.stubEnv('VP_CLI_BIN', '/vite-plus/bin/vp');
     vi.stubEnv('VP_RESOLVE_SOURCE', nodeSource);
     vi.mocked(runCommandAndDetectProjectDir).mockResolvedValueOnce({ exitCode });
     vi.spyOn(log, 'step').mockImplementation(() => {});
@@ -348,8 +356,8 @@ describe('executeRemoteTemplate', () => {
       `Using ${defaultNode}`,
       running,
       [
-        `The template ran on ${defaultNode}.`,
-        '• If it needs a newer version, run vp env default lts to change that default',
+        `vp create used ${defaultNode}.`,
+        '• If the template needs a newer version, run vp env default lts to change that default',
         '• Run vp env current to see which version Vite+ uses and why',
       ].join('\n'),
     ]);
@@ -357,6 +365,262 @@ describe('executeRemoteTemplate', () => {
 
   it.each(['lts', undefined])('does not name a default for the source %s', async (nodeSource) => {
     expect(await generate(nodeSource, 1)).toEqual([running]);
+  });
+});
+
+const fallbackDir = path.resolve('/24/bin');
+const selectedDir = path.resolve('/90/bin');
+
+/** Run a template from npm for a new project. */
+async function generateRemote(
+  command: string,
+  exitCode = 0,
+  overrides: Partial<WorkspaceInfo> = {},
+) {
+  vi.mocked(runCommandAndDetectProjectDir).mockResolvedValueOnce({
+    exitCode,
+    projectDir: exitCode === 0 ? 'app' : undefined,
+  });
+  const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+  const result = await executeRemoteTemplate(
+    makeWorkspaceInfo('/workspace', { isMonorepo: false, ...overrides }),
+    { command, args: [], envs: { PATH: fallbackDir }, type: 'remote' },
+  );
+  const options = vi.mocked(runCommandAndDetectProjectDir).mock.lastCall?.[0];
+  return {
+    result,
+    template: options?.args.at(-1),
+    envs: options?.envs,
+    messages: info.mock.calls.map(([message]) => stripVTControlCharacters(message)),
+  };
+}
+
+/** The registry reports `2.0.0` as the latest version. */
+function mockRegistry(ranges: Record<string, string | undefined>) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const tag = typeof url === 'string' ? url.slice(url.lastIndexOf('/') + 1) : '';
+    const version = tag === 'latest' ? '2.0.0' : tag;
+    return Response.json({ version, engines: { node: ranges[version] } });
+  });
+}
+
+const getBinDir = (envs?: NodeJS.ProcessEnv) => envs?.PATH?.split(path.delimiter)[0];
+
+/** Run `create-app@latest`. The package manager selects `releases`, one for each lookup. */
+async function generateLatest(releases: Array<string>, overrides?: Partial<WorkspaceInfo>) {
+  const lookups: Array<string | undefined> = [];
+  vi.mocked(resolveTemplateRelease).mockImplementation(async (template, _, envs) => {
+    expect(template).toBe('create-app@latest');
+    return `create-app@${releases[lookups.push(getBinDir(envs)) - 1]}`;
+  });
+  const { template, envs } = await generateRemote('create-app@latest', 0, overrides);
+  return { template, binDir: getBinDir(envs), lookups };
+}
+
+/** Run a version that declares `range`. */
+function generateWithRange(range: string, exitCode = 0, overrides?: Partial<WorkspaceInfo>) {
+  mockRegistry({ '1.0.0': range });
+  return generateRemote('create-app@1.0.0', exitCode, overrides);
+}
+
+describe('executeRemoteTemplate with a Node.js range', () => {
+  const yarnClassic = { packageManager: 'yarn', packageManagerVersion: '1.22.22' } as const;
+  const installed = JSON.stringify({
+    node: [{ version: '90.1.0', lts: 'Lithium', installed: true }],
+  });
+  const defaultVpEnv: Record<string, string> = {
+    'list-remote node --all --json': installed,
+    'current node --json': JSON.stringify({ node: { version: '90.2.0', source: 'engines.node' } }),
+  };
+  let vpEnv: Record<string, string>;
+  /** `PATH` in the output of `vp env exec`. */
+  let selectedDirs: Array<string>;
+
+  beforeEach(() => {
+    vpEnv = { ...defaultVpEnv };
+    selectedDirs = [selectedDir];
+    vi.stubEnv('VP_CLI_BIN', '/vite-plus/bin/vp');
+    vi.stubEnv('VP_RESOLVE_SOURCE', 'default');
+    vi.spyOn(log, 'step').mockImplementation(() => {});
+    vi.stubEnv('VP_NODE_VERSION', undefined);
+    vi.mocked(resolveTemplateRelease).mockReset();
+    vi.mocked(runCommandSilently).mockImplementation(async ({ args, envs }) => {
+      const session = envs.VP_NODE_VERSION ? ` (${envs.VP_NODE_VERSION})` : '';
+      const stdout =
+        args[1] === 'exec' && args[2] === 'node'
+          ? [envs.VP_NODE_VERSION, path.join(selectedDir, 'node'), ...selectedDirs].join(
+              path.delimiter,
+            )
+          : vpEnv[`${args.slice(1).join(' ')}${session}`];
+      return {
+        exitCode: stdout ? 0 : 1,
+        stdout: Buffer.from(stdout ?? ''),
+        stderr: Buffer.from(''),
+      };
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('runs the template on a release that it supports', async () => {
+    const { result, envs, messages } = await generateWithRange('90');
+
+    expect(envs?.PATH?.split(path.delimiter)).toEqual([selectedDir, fallbackDir]);
+    expect(envs?.VP_NODE_VERSION).toBe('90.1.0');
+    expect(result).toEqual({
+      exitCode: 0,
+      projectDir: 'app',
+      node: { version: '90.1.0', undeclared: false },
+    });
+    expect(messages).toEqual([
+      `Using Node.js 90.1.0 because create-app requires 90\nYour Vite+ global default stays ${process.versions.node}`,
+      'Running: vp dlx -- create-app@1.0.0',
+    ]);
+  });
+
+  // For example, pnpm holds back the latest version with its release-age policy.
+  it.each([
+    ['another range', '90', selectedDir],
+    ['a range that the global default matches', `^${process.versions.node}`, fallbackDir],
+    ['no range', undefined, fallbackDir],
+  ])('runs the version that the package manager selects, with %s', async (_, range, binDir) => {
+    mockRegistry({ '1.0.0': range, '2.0.0': '91' });
+
+    expect(await generateLatest(['1.0.0'])).toEqual({
+      template: 'create-app@1.0.0',
+      binDir,
+      lookups: [fallbackDir],
+    });
+  });
+
+  // Without a version, npm can select an older release that supports the current Node.js.
+  it.each([
+    ['the selected version', { '2.0.0': '91' }, ['2.0.0'], {}],
+    [
+      'the version that the npm of the other Node.js selects',
+      { '1.0.0': '91', '2.0.0': '90' },
+      ['2.0.0', '1.0.0'],
+      yarnClassic,
+    ],
+  ])('passes the original specifier when no Node.js runs %s', async (_, ranges, releases, info) => {
+    mockRegistry(ranges);
+
+    expect(await generateLatest(releases, info)).toMatchObject({
+      template: 'create-app@latest',
+      binDir: fallbackDir,
+    });
+  });
+
+  it('requests the range of the latest version only once', async () => {
+    const fetch = mockRegistry({ '2.0.0': '90' });
+
+    expect(await generateLatest(['2.0.0'])).toMatchObject({
+      template: 'create-app@2.0.0',
+      binDir: selectedDir,
+    });
+    expect(fetch.mock.calls.filter(([, init]) => init?.method !== 'HEAD')).toHaveLength(1);
+  });
+
+  // The npm of Node.js 90 applies a release-age setting that the npm of this process ignores.
+  it('asks the npm of the selected Node.js too when `npx` runs the template', async () => {
+    mockRegistry({ '1.0.0': `^${process.versions.node}`, '2.0.0': '90' });
+
+    expect(await generateLatest(['2.0.0', '1.0.0'], yarnClassic)).toEqual({
+      template: 'create-app@1.0.0',
+      binDir: fallbackDir,
+      lookups: [fallbackDir, selectedDir],
+    });
+  });
+
+  it('asks a system npm only once', async () => {
+    const parent = process.platform === 'win32' ? '.' : '..';
+    const nodeOnlyDir = path.resolve(selectedDir, parent, 'binary-only');
+    selectedDirs = [nodeOnlyDir, selectedDir];
+    mockRegistry({ '2.0.0': '90' });
+
+    expect(await generateLatest(['2.0.0'], yarnClassic)).toEqual({
+      template: 'create-app@2.0.0',
+      binDir: nodeOnlyDir,
+      lookups: [fallbackDir],
+    });
+  });
+
+  it('selects Node.js once when both npm versions select the same release', async () => {
+    mockRegistry({ '2.0.0': '90' });
+
+    expect(await generateLatest(['2.0.0', '2.0.0'], yarnClassic)).toEqual({
+      template: 'create-app@2.0.0',
+      binDir: selectedDir,
+      lookups: [fallbackDir, selectedDir],
+    });
+    const queries = vi
+      .mocked(runCommandSilently)
+      .mock.calls.filter(([{ args }]) => args.includes('list-remote'));
+    expect(queries).toHaveLength(1);
+  });
+
+  it('sets up a project that excludes the npm of that release on the global default', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-npm-'));
+    const version = '10.9.9';
+    vi.stubEnv('PATH', process.env.PATH);
+    vpEnv['current node --json'] = JSON.stringify({
+      node: { version: process.versions.node, source: 'default' },
+    });
+    vpEnv['current --json'] = JSON.stringify({
+      package_manager: { name: 'npm', mode: 'system_first' },
+    });
+    vpEnv['npm --version'] = version;
+    vpEnv['npm --version (90.1.0)'] = '11.19.1';
+    try {
+      fs.mkdirSync(path.join(root, 'app'));
+      writeJsonFile(path.join(root, 'app/package.json'), {
+        devEngines: { packageManager: { name: 'npm', version } },
+      });
+
+      const { result, messages } = await generateWithRange('90', 0, {
+        rootDir: root,
+      });
+
+      expect(result.node).toBeUndefined();
+      expect(messages.at(-1)).toBe(
+        `Using Node.js ${process.versions.node} for the new project because it excludes the npm version of Node.js 90.1.0`,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not suggest a new default after the template failed on that release', async () => {
+    const { result, messages } = await generateWithRange('90', 1);
+
+    expect(result).toEqual({ exitCode: 1 });
+    expect(messages.join('\n')).not.toContain('vp env default');
+  });
+
+  it.each([
+    ['the global default matches', `>=${process.versions.node}`, {}],
+    ['no release matches', '91', {}],
+    ['the template adds a package to a workspace', '90', { isMonorepo: true }],
+  ])('keeps the global default when %s', async (_, range, workspace) => {
+    const { result, envs, messages } = await generateWithRange(range, 0, workspace);
+
+    expect(envs?.PATH).toBe(fallbackDir);
+    expect(envs).not.toHaveProperty('VP_NODE_VERSION');
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app' });
+    expect(messages[0]).toBe(
+      `Using Node.js ${process.versions.node} from your Vite+ global default`,
+    );
+  });
+
+  it('requests no range when the session or a project selects Node.js', async () => {
+    vi.stubEnv('VP_RESOLVE_SOURCE', undefined);
+    const { result } = await generateWithRange('90');
+
+    expect(result).toEqual({ exitCode: 0, projectDir: 'app' });
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method)).toEqual(['HEAD']);
   });
 });
 
