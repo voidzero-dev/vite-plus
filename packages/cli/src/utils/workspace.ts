@@ -277,32 +277,40 @@ export function updatePackageJsonWithDeps(
   });
 }
 
-// Update workspace configuration to include new project
-export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
+function getWorkspacePatternToAdd(
+  projectPath: string,
+  { packageManager, workspacePatterns }: WorkspaceInfo,
+): string | undefined {
+  const parentDir = path.dirname(projectPath);
+  let patternToAdd = parentDir === '.' ? projectPath : `${parentDir}/*`;
+
   // Strip ./ (or / for npm) while preserving the negation marker.
-  const prefix = workspaceInfo.packageManager === PackageManager.npm ? /^(!?)\.?\/+/ : /^(!?)\.\//;
+  const prefix = packageManager === PackageManager.npm ? /^(!?)\.?\/+/ : /^(!?)\.\//;
   const packageJsonPath = `${projectPath}/package.json`;
-  let needsExplicitPath = false;
-  for (const rawPattern of workspaceInfo.workspacePatterns) {
+  const isPnpm = packageManager === PackageManager.pnpm;
+  for (const rawPattern of workspacePatterns) {
     const pattern = rawPattern.replace(prefix, '$1');
     if (!minimatch(packageJsonPath, `${pattern}/package.json`, { flipNegate: true })) {
       continue;
     }
-    if (
-      pattern.startsWith('!') ||
-      workspaceInfo.packageManager === PackageManager.pnpm ||
-      minimatch(projectPath, pattern)
-    ) {
-      return;
+
+    // pnpm matches manifests. Other managers may need the directory itself.
+    if (pattern.startsWith('!') || isPnpm || minimatch(projectPath, pattern)) {
+      return undefined;
     }
 
-    // tools/** matches tools/package.json, but Yarn 4 needs an explicit tools entry.
-    // Check the remaining patterns before adding just this directory.
-    needsExplicitPath = true;
+    // For example, Yarn 4 needs an explicit tools entry for tools/**.
+    // Keep checking for later includes or exclusions before adding it.
+    patternToAdd = projectPath;
   }
+  return patternToAdd;
+}
 
-  const parentDir = path.dirname(projectPath);
-  const pattern = parentDir === '.' || needsExplicitPath ? projectPath : `${parentDir}/*`;
+export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo): void {
+  const pattern = getWorkspacePatternToAdd(projectPath, workspaceInfo);
+  if (pattern === undefined) {
+    return;
+  }
 
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     editYamlFile(path.join(workspaceInfo.rootDir, 'pnpm-workspace.yaml'), (doc) => {

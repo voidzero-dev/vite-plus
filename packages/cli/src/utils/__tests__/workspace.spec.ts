@@ -3,9 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stringify } from 'yaml';
 
 import { makeWorkspaceInfo } from '../../create/__tests__/workspace-fixture.ts';
 import { DependencyType, PackageManager } from '../../types/index.ts';
+import type { JsonValue } from '../json.ts';
+import { readJsonFile } from '../json.ts';
 import {
   discoverWorkspacePackages,
   findPackageJsonFilesFromPatterns,
@@ -46,6 +49,31 @@ function writeJson(p: string, data: unknown) {
   fs.writeFileSync(p, JSON.stringify(data, null, 2));
 }
 
+function updatePnpmWorkspace(
+  projectPath: string,
+  workspacePatterns: Array<string>,
+): { file: string; original: string } {
+  const file = path.join(tmpDir, 'pnpm-workspace.yaml');
+  const original = stringify({ packages: workspacePatterns });
+  fs.writeFileSync(file, original);
+  updateWorkspaceConfig(projectPath, makeWorkspaceInfo(tmpDir, { workspacePatterns }));
+  return { file, original };
+}
+
+function updateJsonWorkspaces(
+  packageManager: PackageManager,
+  projectPath: string,
+  workspaces: Array<string>,
+): JsonValue | undefined {
+  const file = path.join(tmpDir, 'package.json');
+  writeJson(file, { name: 'root', workspaces });
+  updateWorkspaceConfig(
+    projectPath,
+    makeWorkspaceInfo(tmpDir, { packageManager, workspacePatterns: workspaces }),
+  );
+  return readJsonFile(file).workspaces;
+}
+
 describe('updateWorkspaceConfig pattern derivation', () => {
   it('derives "packages/*" from a nested project path (pnpm)', () => {
     fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
@@ -71,84 +99,46 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     expect(parsed?.packages).toEqual(['website']);
   });
 
-  it('adds a pattern when the workspace has a negated pattern (pnpm)', () => {
-    fs.writeFileSync(
-      path.join(tmpDir, 'pnpm-workspace.yaml'),
-      "packages:\n  - 'packages/*'\n  - '!**/test/**'\n",
-    );
-    updateWorkspaceConfig(
-      'tools/foo',
-      makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!**/test/**'] }),
-    );
-    const parsed = readYamlFile(path.join(tmpDir, 'pnpm-workspace.yaml'));
-    expect(parsed?.packages).toEqual(['packages/*', '!**/test/**', 'tools/*']);
+  it.each([
+    ['tools/foo', '!**/test/**'],
+    ['tools/test', '!/tools/test'],
+  ])('adds tools/* for %s when %s does not exclude it (pnpm)', (projectPath, exclude) => {
+    const patterns = ['packages/*', exclude];
+    const { file } = updatePnpmWorkspace(projectPath, patterns);
+    expect(readYamlFile(file)?.packages).toEqual([...patterns, 'tools/*']);
   });
 
-  it.each([
+  it.each(['tools/test', 'tools/test/foo'])('respects !**/test/** for %s (pnpm)', (projectPath) => {
+    const { file, original } = updatePnpmWorkspace(projectPath, ['packages/*', '!**/test/**']);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it.for([
     ['./packages/pkg-*', '!./packages/pkg-test'],
     ['packages/pkg-*/**', '!**/test/**'],
     ['packages/pkg-*/', '!**/test/**'],
-  ])('does not widen %s to include a sibling (pnpm)', (include, exclude) => {
-    const workspacePatterns = [include, exclude];
-    const workspaceYaml = `packages:\n  - '${include}'\n  - '${exclude}'\n`;
-    const file = path.join(tmpDir, 'pnpm-workspace.yaml');
-    fs.writeFileSync(file, workspaceYaml);
+  ])('does not widen %s to include a sibling (pnpm)', (patterns) => {
     for (const name of ['pkg-core', 'legacy', 'pkg-api']) {
       writeJson(path.join(tmpDir, 'packages', name, 'package.json'), { name });
     }
 
-    updateWorkspaceConfig('packages/pkg-api', makeWorkspaceInfo(tmpDir, { workspacePatterns }));
-
-    expect(fs.readFileSync(file, 'utf8')).toBe(workspaceYaml);
-    const members = discoverWorkspacePackages(workspacePatterns, tmpDir);
+    const { file, original } = updatePnpmWorkspace('packages/pkg-api', patterns);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    const members = discoverWorkspacePackages(patterns, tmpDir);
     expect(members.map((pkg) => pkg.name).toSorted()).toEqual(['pkg-api', 'pkg-core']);
   });
 
-  it.each(['tools/test', 'tools/test/foo'])(
-    'skips update when a negated pattern excludes %s (pnpm)',
-    (projectPath) => {
-      const workspaceYaml = "packages:\n  - 'packages/*'\n  - '!**/test/**'\n";
-      fs.writeFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), workspaceYaml);
-      updateWorkspaceConfig(
-        projectPath,
-        makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!**/test/**'] }),
-      );
-      expect(fs.readFileSync(path.join(tmpDir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
-    },
-  );
-
-  it.each([
-    [['./packages/**', '!./packages/private/*']],
-    [['./apps/*', '!./packages/private/*']],
-    [['/packages/**', '!/packages/private/*']],
-    [['/apps/*', '!/packages/private/*']],
-    [['/packages/private/foo', '!/packages/private/bar']],
-    [['packages/private/foo/**', '!packages/private/*']],
-    [['packages/private/foo/**', 'packages/private/*']],
-  ])('skips update when %j covers the project path (npm)', (workspaces) => {
-    writeJson(path.join(tmpDir, 'package.json'), { name: 'root', workspaces });
-    updateWorkspaceConfig(
-      'packages/private/foo',
-      makeWorkspaceInfo(tmpDir, {
-        packageManager: PackageManager.npm,
-        workspacePatterns: workspaces,
-      }),
-    );
-    const pkg = JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8'));
-    expect(pkg.workspaces).toEqual(workspaces);
-  });
-
-  it('adds a pattern when a negated pattern starts with a slash (pnpm)', () => {
-    fs.writeFileSync(
-      path.join(tmpDir, 'pnpm-workspace.yaml'),
-      "packages:\n  - 'packages/*'\n  - '!/tools/test'\n",
-    );
-    updateWorkspaceConfig(
-      'tools/test',
-      makeWorkspaceInfo(tmpDir, { workspacePatterns: ['packages/*', '!/tools/test'] }),
-    );
-    const parsed = readYamlFile(path.join(tmpDir, 'pnpm-workspace.yaml'));
-    expect(parsed?.packages).toEqual(['packages/*', '!/tools/test', 'tools/*']);
+  it.for([
+    ['./packages/**', '!./packages/private/*'],
+    ['./apps/*', '!./packages/private/*'],
+    ['/packages/**', '!/packages/private/*'],
+    ['/apps/*', '!/packages/private/*'],
+    ['/packages/private/foo', '!/packages/private/bar'],
+    ['packages/private/foo/**', '!packages/private/*'],
+    ['packages/private/foo/**', 'packages/private/*'],
+  ])('leaves %s and %s unchanged for packages/private/foo (npm)', (patterns) => {
+    const updated = updateJsonWorkspaces(PackageManager.npm, 'packages/private/foo', patterns);
+    expect(updated).toEqual(patterns);
   });
 
   it.each([
@@ -157,15 +147,9 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     [PackageManager.yarn, 'packages/pkg-api', ['packages/pkg-api/**', '!**/test/**']],
   ])(
     'adds only the directory named by a recursive pattern (%s, %s)',
-    (packageManager, projectPath, workspaces) => {
-      const file = path.join(tmpDir, 'package.json');
-      writeJson(file, { name: 'root', workspaces });
-      updateWorkspaceConfig(
-        projectPath,
-        makeWorkspaceInfo(tmpDir, { packageManager, workspacePatterns: workspaces }),
-      );
-      const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
-      expect(pkg.workspaces).toEqual([...workspaces, projectPath]);
+    (packageManager, projectPath, patterns) => {
+      const updated = updateJsonWorkspaces(packageManager, projectPath, patterns);
+      expect(updated).toEqual([...patterns, projectPath]);
     },
   );
 
