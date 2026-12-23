@@ -26,7 +26,7 @@ import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
 import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
 import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
-import { setUserAgent } from './utils/user-agent.ts';
+import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
 
@@ -150,6 +150,16 @@ if (path.basename(process.argv[1] ?? '') === 'vpr') {
   process.argv = process.argv.slice(0, 2).concat(args);
 }
 
+// Strip the private marker before dlx parses its arguments.
+const isCreateDlx = args[0] === CREATE_DLX && args[1] === 'dlx';
+if (isCreateDlx) {
+  process.argv.splice(2, 1);
+  args = process.argv.slice(2);
+}
+if (args[0] === 'create' || isCreateDlx) {
+  setUserAgent('create');
+}
+
 // The list the Rust CLI parses: after the -C and vpr rewrites above (both
 // are consumed/settled here), before the help transform below (the Rust CLI
 // applies `help [command]` itself and needs the untransformed list to tell
@@ -186,14 +196,9 @@ if (maybePrintCommandHelp(args)) {
   // All other commands — delegate to Rust core via NAPI binding
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
-    if (
-      initInspection.handled &&
-      initInspection.configKey &&
-      initInspection.hasExistingConfigKey &&
-      initInspection.existingViteConfigPath
-    ) {
+    if (initInspection.handled && initInspection.viteConfigPathWithExistingKey) {
       log(
-        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.existingViteConfigPath))}'.`,
+        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.viteConfigPathWithExistingKey))}'.`,
       );
       process.exit(0);
     }
@@ -222,23 +227,13 @@ if (maybePrintCommandHelp(args)) {
     let finalExitCode = exitCode;
     if (exitCode === 0) {
       try {
-        const result = await applyToolInitConfigToViteConfig(command, args.slice(1));
-        if (
-          result.handled &&
-          result.action === 'added' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        const result = await applyToolInitConfigToViteConfig(initInspection);
+        if (result.action === 'added') {
           log(
             `Added '${accent(result.configKey)}' to '${accent(path.basename(result.viteConfigPath))}'.`,
           );
         }
-        if (
-          result.handled &&
-          result.action === 'skipped-existing' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        if (result.action === 'skipped-existing') {
           log(
             `Skipped initialization: '${accent(result.configKey)}' already exists in '${accent(path.basename(result.viteConfigPath))}'.`,
           );

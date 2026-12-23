@@ -11,6 +11,7 @@ import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   cleanupDeprecatedTsconfigOptions,
+  replaceNode10ModuleResolution,
   collectCatalogAdditions,
   collectOxlintOwnerDirs,
   collectProjectDependencyNames,
@@ -56,6 +57,7 @@ import {
   rewriteLintStagedConfigFile,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
+  rewriteReleaseAgeExclusions,
   rewriteRootWorkspacePackageJson,
   rewriteTsconfigTypes,
   rewriteYarnrcYml,
@@ -343,6 +345,10 @@ export function rewriteStandaloneProject(
       yarnSupportsPreapprovedPackages(workspaceInfo.downloadPackageManager.version),
     );
   }
+  rewriteReleaseAgeExclusions(projectPath, packageManager, {
+    report,
+    npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+  });
 
   // Merge extracted staged config into vite.config.ts, then remove lint-staged from package.json
   if (extractedStagedConfig) {
@@ -355,6 +361,7 @@ export function rewriteStandaloneProject(
     rewriteLintStagedConfigFile(projectPath, report);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
+  replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
   injectLintTypeCheckDefaults(projectPath, silent, report);
@@ -362,7 +369,14 @@ export function rewriteStandaloneProject(
   injectFmtDefaults(projectPath, silent, report, directDependencies);
   mergeTsdownConfigFile(projectPath, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-  rewriteAllImports(projectPath, silent, report, { oxlintOwnerDirs, importRuleConfig });
+  rewriteAllImports(projectPath, silent, report, {
+    oxlintOwnerDirs,
+    importRuleConfig,
+    projectPaths: getWorkspaceProjectPaths({
+      rootDir: projectPath,
+      packages: workspaceInfo.packages,
+    }),
+  });
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
@@ -508,6 +522,10 @@ export function rewriteMonorepo(
       catalogAdditions,
     );
   }
+  rewriteReleaseAgeExclusions(workspaceInfo.rootDir, workspaceInfo.packageManager, {
+    report,
+    npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+  });
   // (mergeViteConfigFiles below will sanitize the merged lint config
   // against this workspace's full package set.)
 
@@ -541,6 +559,7 @@ export function rewriteMonorepo(
     rewriteLintStagedConfigFile(workspaceInfo.rootDir, report);
   }
   cleanupDeprecatedTsconfigOptions(workspaceInfo.rootDir, silent, report);
+  replaceNode10ModuleResolution(workspaceInfo, report);
   rewriteTsconfigTypes(workspaceInfo.rootDir, silent, report, workspaceInfo);
   mergeViteConfigFiles(
     workspaceInfo.rootDir,
@@ -556,7 +575,11 @@ export function rewriteMonorepo(
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
   mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-  rewriteAllImports(workspaceInfo.rootDir, silent, report, { oxlintOwnerDirs, importRuleConfig });
+  rewriteAllImports(workspaceInfo.rootDir, silent, report, {
+    oxlintOwnerDirs,
+    importRuleConfig,
+    projectPaths: getWorkspaceProjectPaths(workspaceInfo),
+  });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
@@ -706,7 +729,7 @@ export function rewriteMonorepoProject(
 
   if (!deferLazyPluginWrapping) {
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
-    rewriteAllImports(projectPath, silent, report);
+    rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);
     migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   }

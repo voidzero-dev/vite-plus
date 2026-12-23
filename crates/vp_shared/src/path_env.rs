@@ -105,6 +105,20 @@ impl ToolPathEnv {
         Ok(())
     }
 
+    /// Add `dir` as the last PATH entry, unless PATH already lists it.
+    ///
+    /// Every tool that another entry supplies keeps its precedence.
+    pub fn append(&mut self, dir: impl AsRef<Path>) -> io::Result<()> {
+        let dir = dir.as_ref();
+        let mut paths: Vec<PathBuf> = env::split_paths(&self.path).collect();
+        if !paths.iter().any(|path| path == dir) {
+            paths.push(dir.to_path_buf());
+            self.path = env::join_paths(paths)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        }
+        Ok(())
+    }
+
     /// The PATH entries after adding `dir`, or `None` when PATH already lists it.
     ///
     /// With `dedupe_anywhere`, a PATH lookup can also reach `dir` through a
@@ -135,6 +149,17 @@ impl ToolPathEnv {
         Some(paths)
     }
 
+    /// Set these values for the current process.
+    ///
+    /// Only call before spawning threads or when no other threads access the
+    /// process environment.
+    pub fn apply_to_process(self) {
+        for (key, value) in self.into_envs() {
+            // SAFETY: Caller ensures exclusive environment access, as for PATH initialization.
+            unsafe { env::set_var(key, value) };
+        }
+    }
+
     pub fn into_envs(self) -> [(&'static str, OsString); 2] {
         [
             ("PATH", self.path),
@@ -158,10 +183,7 @@ pub fn prepend_tools_to_path_env(
 ) -> io::Result<()> {
     let mut env = ToolPathEnv::from_env();
     env.prepend(dir, tools, options)?;
-    for (key, value) in env.into_envs() {
-        // SAFETY: Caller ensures exclusive environment access, as for PATH initialization.
-        unsafe { std::env::set_var(key, value) };
-    }
+    env.apply_to_process();
     Ok(())
 }
 
@@ -259,6 +281,19 @@ mod tests {
             child.entries_with(Path::new("/project/tools/bin"), keep, None).unwrap()[0],
             PathBuf::from("/project/tools/bin")
         );
+    }
+
+    #[test]
+    fn an_appended_directory_does_not_move_other_entries() {
+        let path = env::join_paths(["/system/bin", "/vp/bin"]).unwrap();
+        let mut child = ToolPathEnv::new(path, "node");
+        child.append("/system/bin").unwrap();
+        child.append("/node/bin").unwrap();
+        child.append("/node/bin").unwrap();
+        let envs = child.into_envs();
+        let expected = env::join_paths(["/system/bin", "/vp/bin", "/node/bin"]).unwrap();
+        assert_eq!(envs[0].1, expected);
+        assert_eq!(envs[1].1, "node");
     }
 
     #[test]

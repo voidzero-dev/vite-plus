@@ -39,7 +39,9 @@ To select the project's Node.js version, Vite+ checks the current directory firs
 3. `engines.node` in `package.json`
 4. `.nvmrc` file
 
-If no directory declares a version, Vite+ uses the global default (`vp env default`) and then the latest LTS.
+When the version is a range, Vite+ uses the highest installed release that matches, preferring LTS releases. It downloads a release only when none matches. To get a newer one, run `vp env install <version>`.
+
+If no directory declares a version, Vite+ uses the global default (`vp env default`) and then the latest LTS. For a template that does not support this version, `vp create` can [select another one](/guide/create#node-js-version-for-npm-templates).
 
 The `lts` alias selects the newest LTS release. The `latest` alias selects the newest stable release, LTS or not, and skips pre-releases such as `27.0.0-alpha.0.0.0`. To use a pre-release, specify its exact version.
 
@@ -225,7 +227,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 
   If Vite+ cannot confirm the older installation, it downloads and verifies the package manager. To prepare for offline use, run `vp env install pm` in the project while online.
 
-- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
+- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. A selector resolves against the Node.js release index, not the installed versions, and ranges prefer LTS releases, so prefer an exact version. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
 - `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
 - `vp env exec` runs a command in the resolved environment. Use `--node` and `--package-manager`; `--npm` is an alias for `--package-manager npm@…`.
 - `vp node` uses the resolved Node.js runtime and exposes the selected package-manager path to child processes. It runs Node.js as is, so TypeScript files get Node.js type stripping only; [`vpx <file>`](/guide/vpx#running-scripts) runs them on the same runtime with full TypeScript support.

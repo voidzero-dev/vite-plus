@@ -16,7 +16,7 @@ steps = [
   ["vpt", "stat-file", "$VP_HOME", "--assert", "dir"],
   { argv = ["vp", "implode"], comment = "Empty input cancels removal", interactions = [
     { expect-milestone = "text:implode:ready" },
-    { write-key = "enter" },
+    { write-line = "" },
   ] },
   ["vpt", "stat-file", "$VP_HOME", "--assert", "dir"],
   # Cleanup messages differ by platform; assert removal below.

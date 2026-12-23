@@ -107,10 +107,9 @@ fn resolve_default_package(
     };
     match value {
         vp_static_config::FieldValue::Json(serde_json::Value::String(dir)) => {
-            let target = cwd.join(&dir).clean();
-            if !target.as_path().is_dir() {
+            let Some(target) = cwd.join(&dir).clean().filter(|p| p.as_path().is_dir()) else {
                 return fail(&format!("defaultPackage points to a missing directory: {dir}"));
-            }
+            };
             output::note(&format!("vp {command}: using {dir} (defaultPackage in {config_file})"));
             AppTarget::Dir(target)
         }

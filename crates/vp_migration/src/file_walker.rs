@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use ignore::{
@@ -16,6 +16,17 @@ use vp_error::Error;
 /// the legacy reverse-migration rules also cover `require('vite-plus/test/browser-*')`
 /// calls that are most commonly found in `.cjs` / `vitest.config.cjs` files.
 const TS_JS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+
+/// Dot directories where projects keep source files. Tools write build output to others, such
+/// as `.output/` and `.vercel/`, so those stay hidden.
+const SOURCE_DOT_DIRS: &[&str] = &[".changeset", ".config", ".github", ".storybook", ".vitepress"];
+
+/// Whether `path` lies in one of the [`SOURCE_DOT_DIRS`] below `root`.
+pub fn is_in_source_dot_dir(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|path| {
+        path.iter().any(|name| SOURCE_DOT_DIRS.iter().any(|source_dir| name == *source_dir))
+    })
+}
 
 /// Result of walking TypeScript/JavaScript files
 #[derive(Debug)]
@@ -128,7 +139,8 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 /// - `.gitignore` files in the directory tree
 /// - Global gitignore configuration
 /// - `.git/info/exclude` files
-/// - Hidden files and directories are skipped
+/// - Hidden files and directories are skipped, except [`SOURCE_DOT_DIRS`] and paths that an
+///   ignore file re-includes; `.vitepress/cache` and `.vitepress/dist` are always skipped
 /// - `node_modules` directories below `root` are skipped, because installed
 ///   packages are not project sources even when `.gitignore` omits them
 ///
@@ -155,14 +167,36 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
     let mut files = Vec::new();
 
-    let walker = WalkBuilder::new(root)
-        // The root itself may be named node_modules, for example a package being tested in place.
-        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != "node_modules")
-        .hidden(true) // Skip hidden files/dirs
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false) // The filter below skips hidden files/dirs, with exceptions
         .git_ignore(true) // Respect .gitignore
         .git_global(true) // Respect global gitignore
         .git_exclude(true) // Respect .git/info/exclude
-        .require_git(false) // Work even if not a git repo
+        .require_git(false); // Work even if not a git repo
+    let rules = Mutex::new(builder.build_matchers().remove(0));
+    let walk_root = root.to_path_buf();
+    let walker = builder
+        .filter_entry(move |entry| {
+            // The root itself may be named node_modules, for example a package being tested in place.
+            if entry.depth() == 0 {
+                return true;
+            }
+            let path = entry.path();
+            match entry.file_name().to_string_lossy().as_ref() {
+                "node_modules" => false,
+                "cache" | "dist" => !path.parent().is_some_and(|dir| dir.ends_with(".vitepress")),
+                name if name.starts_with('.') && !SOURCE_DOT_DIRS.contains(&name) => {
+                    let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                    path.strip_prefix(&walk_root).is_ok_and(|path| {
+                        rules
+                            .lock()
+                            .is_ok_and(|mut rules| rules.matched(path, is_dir).is_whitelist())
+                    })
+                }
+                _ => true,
+            }
+        })
         .build();
 
     for entry in walker {
@@ -365,20 +399,42 @@ mod tests {
     }
 
     #[test]
-    fn test_find_ts_files_skips_hidden() {
+    fn test_find_ts_files_in_dot_directories() {
         let temp = tempdir().unwrap();
+        let sources = [
+            ".changeset/changelog.test.ts",
+            ".config/vitest.config.ts",
+            ".github/scripts/release.spec.ts",
+            ".tooling/build.ts",
+            "docs/.vitepress/config.ts",
+            "packages/web/.storybook/.preview.ts",
+            "packages/web/.storybook/vitest.setup.ts",
+            "src/.opt-in.ts",
+        ];
+        let skipped = [
+            ".git/hooks/pre-commit.js",
+            ".output/server/index.mjs",
+            ".pnp.cjs",
+            ".storybook/ignored.ts",
+            ".storybook/node_modules/dep/index.js",
+            "docs/.vitepress/cache/deps.js",
+            "docs/.vitepress/dist/index.js",
+            "src/.local.test.ts",
+        ];
+        for file in sources.iter().chain(&skipped) {
+            let path = temp.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::write(
+            temp.path().join(".gitignore"),
+            ".storybook/ignored.ts\n!.tooling/\n!src/.opt-in.ts\n!**/.storybook/.preview.ts\n",
+        )
+        .unwrap();
 
-        // Create visible file
-        fs::write(temp.path().join("visible.ts"), "").unwrap();
+        let mut files = find_ts_files(temp.path()).unwrap().files;
+        files.sort();
 
-        // Create hidden directory with ts file
-        fs::create_dir(temp.path().join(".hidden")).unwrap();
-        fs::write(temp.path().join(".hidden/secret.ts"), "").unwrap();
-
-        let result = find_ts_files(temp.path()).unwrap();
-
-        // Should only find visible.ts
-        assert_eq!(result.files.len(), 1);
-        assert!(result.files[0].ends_with("visible.ts"));
+        assert_eq!(files, sources.map(|file| temp.path().join(file)));
     }
 }

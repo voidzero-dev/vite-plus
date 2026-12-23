@@ -44,35 +44,46 @@ This creates two failure modes:
 
 ## Proposal
 
-Four parts:
+Five parts:
 
-1. Extract the docs build and deploy steps into a
-   `.github/actions/deploy-docs` composite action, the repo convention for
-   shared step sequences (see `.github/actions/clone`, `build-windows-cli`).
+1. Extract the docs build and deploy steps into the
+   `.github/actions/build-docs` and `.github/actions/deploy-docs` composite
+   actions, the repo convention for shared step sequences (see
+   `.github/actions/clone`, `build-windows-cli`).
 2. Reduce `deploy-docs.yml` to a manual (`workflow_dispatch`) production
    deploy that runs the composite.
 3. Add a `deploy-docs` job to `release.yml` that runs the composite after the
    release is published.
 4. Add `deploy-docs-main.yml`, which takes over the push trigger and deploys
    `main` to the `viteplus-main` preview project.
-5. Switch `deploy-docs-preview.yml` to the composite; its trigger, staging
-   target, and PR comment step stay as they are.
+5. Split `deploy-docs-preview.yml` into a build job and a deploy job. PR
+   previews still run on `pull_request`, but the action path filter changes
+   from `deploy-docs/**` to `build-docs/**`. The staging target and the PR
+   comment step stay as they are.
 
-### `.github/actions/deploy-docs`
+### `.github/actions/build-docs`
 
-The composite action holds the steps shared by every docs deploy: `setup-vp`,
-`vp run build` with the Vite Task remote cache, and `vpx void deploy`. Its
-inputs:
+This composite action holds the steps shared by every docs build: `setup-vp`
+and `vp run build` with the Vite Task remote cache. Its inputs:
 
-- `void-project`: the deploy target.
-- `void-token`: composite actions cannot read secrets, so the caller passes
-  `secrets.VOID_TOKEN`.
 - `site-origin` (optional): the deploy's origin when it is not production.
 - `remote-cache` (optional, default `read-write`): Vite Task remote cache
   access. Callers that upload grant `id-token: write` to authenticate; PR
   previews pass `read` so they reuse cached builds without uploading.
 
-Callers check out the repo first, then run the action.
+### `.github/actions/deploy-docs`
+
+This composite action runs `build-docs`, then `vpx void deploy`, in the job of
+the caller. Its inputs:
+
+- `void-project`: the deploy target.
+- `void-token`: composite actions cannot read secrets, so the caller passes
+  `secrets.VOID_TOKEN`.
+- `site-origin` (optional): passed to `build-docs`.
+
+Callers check out the repo first, then run the action. The build runs in the
+job that holds the token, so only workflows that deploy reviewed code use this
+action.
 
 ### `deploy-docs.yml`
 
@@ -168,6 +179,7 @@ on:
       - 'packages/cli/install.sh'
       - 'packages/cli/install.ps1'
       - '.github/workflows/deploy-docs-main.yml'
+      - '.github/actions/build-docs/**'
       - '.github/actions/deploy-docs/**'
 
 concurrency:
@@ -204,9 +216,33 @@ jobs:
   CNAME `main.viteplus.dev` -> `viteplus-main.void.app`, and attach the
   custom domain to the project.
 
-`deploy-docs-preview.yml` keeps its trigger, its `viteplus-staging.void.app`
-target, and its PR comment step, and now runs the same composite. Per-PR
-staging deploys remain the place to review docs changes before merge.
+### `deploy-docs-preview.yml`: PR previews
+
+`deploy-docs-preview.yml` keeps its `viteplus-staging.void.app` target and its
+PR comment step. Per-PR staging deploys remain the place to review docs changes
+before merge.
+
+PR previews still run on `pull_request`. The action path filter changes from
+`deploy-docs/**` to `build-docs/**`. Pushes to `main` trigger a preview for
+either action.
+
+This workflow starts before a person reviews the PR, and code that runs early
+in a job can change later steps through `GITHUB_ENV`, `GITHUB_PATH`, or files.
+It therefore uses two jobs:
+
+- `build` runs `build-docs` without the token and uploads `.vitepress/dist` as
+  an artifact.
+- `staging-deploy` holds the token. It has no checkout, runs no local action,
+  and restores no cache. It deploys the artifact from a directory that contains
+  nothing else, because `void deploy` executes `void.config.ts` and reads
+  `package.json`, Wrangler, and `.void` files from its working directory.
+
+The split does not stop a person with write access: a `pull_request` run uses
+the workflow file of the PR, so an edit to that file can still read the secret.
+
+Production and the `main` preview keep one job. They deploy commits that passed
+review, and their build output is what they publish: a hostile build could put
+its own `install.sh` on viteplus.dev without the token.
 
 ### Origin-aware install URLs in the docs
 
@@ -216,7 +252,7 @@ components. A preview deploy must point them at its own install scripts
 instead (for example `https://main.viteplus.dev/install.sh`), or readers of
 unreleased install docs run the production installer.
 
-The composite action passes its `site-origin` input to the docs build as
+The `build-docs` action passes its `site-origin` input to the docs build as
 `DOCS_SITE_ORIGIN`. When the variable is set:
 
 - A markdown-it rule in `.vitepress/config.mts` rewrites the install URLs in
@@ -305,8 +341,7 @@ after the deploy get the new script together with the new binaries.
   `.github/actions` composites are for. `workflow_call` also carries
   subtleties: the called workflow inherits the caller's `github` context and
   event, its workflow-level concurrency has no effect, and secrets must be
-  declared and forwarded. The composite avoids all three and also serves
-  `deploy-docs-preview.yml`.
+  declared and forwarded. The composite avoids all three.
 - **One workflow file for production and the `main` preview, with the project
   chosen by trigger.** Selecting `VOID_PROJECT` from `github.event_name` is
   implicit and fragile, and `release.yml` still needs its own release-gated

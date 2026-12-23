@@ -286,10 +286,10 @@ async fn install_platform_and_main(
     system_tools: Option<&install::SystemInstallTools>,
 ) -> Result<ExitStatus, Error> {
     let new_version = &resolved.version;
-    extract_binary(platform_data, version_dir).await?;
-
-    // Generate wrapper package.json that declares vite-plus as a dependency
+    // Generate wrapper package.json that declares vite-plus as a dependency.
+    // It comes first: it lets a retry reuse this directory when extraction is interrupted.
     install::generate_wrapper_package_json(version_dir, new_version).await?;
+    extract_binary(platform_data, version_dir).await?;
 
     // Install production dependencies (pnpm installs vite-plus + all transitive deps)
     let node_version = system_tools
@@ -558,6 +558,104 @@ mod tests {
             archive.append_data(&mut header, path, data.as_bytes()).unwrap();
         }
         archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn cold_upgrade_uses_the_same_registry_for_the_cli_and_pnpm() {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha512};
+
+        let mirror = MockServer::start_async().await;
+        let version = "9.0.0";
+        let tarball = platform_tarball("#!/bin/sh\nexit 0\n");
+        let digest = base64_simd::STANDARD.encode_to_string(Sha512::digest(&tarball));
+        let suffix = platform::detect_platform_suffix().unwrap();
+        let metadata = serde_json::json!({
+            "version": version,
+            "dist": {
+                "tarball": mirror.url("/cli.tgz"),
+                "integrity": format!("sha512-{digest}"),
+                "attestations": {"provenance": {"predicateType": "https://slsa.dev/provenance/v1"}}
+            }
+        });
+        let main = mirror.mock(|when, then| {
+            when.path("/vite-plus/latest");
+            then.json_body(metadata.clone());
+        });
+        let platform = mirror.mock(|when, then| {
+            when.path(format!("/@voidzero-dev/vite-plus-cli-{suffix}/{version}"));
+            then.json_body(metadata);
+        });
+        let cli = mirror.mock(|when, then| {
+            when.path("/cli.tgz");
+            then.body(tarball);
+        });
+        // Stop at the pinned pnpm request, before downloading Node.js or running an install.
+        let pnpm = mirror.mock(|when, then| {
+            when.path(format!("/pnpm/{}", vp_pm_cli::PINNED_PNPM_VERSION));
+            then.status(404);
+        });
+
+        let url = mirror.base_url();
+        let cases = [(url.as_str(), None), ("http://127.0.0.1:9", Some(url.as_str()))];
+        for (env_registry, flag_registry) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().to_str().unwrap();
+            let vars = [
+                ("HOME", Some(home)),
+                (env_vars::VP_HOME, Some(home)),
+                (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, Some(env_registry)),
+                ("NPM_CONFIG_USERCONFIG", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ];
+            let options = UpgradeOptions {
+                version: None,
+                tag: "latest".into(),
+                check: false,
+                rollback: false,
+                force: true,
+                silent: true,
+                registry: flag_registry.map(str::to_owned),
+                background_check: false,
+            };
+            let error =
+                EnvConfig::with_vars_async(vars, |_| Box::pin(execute(options))).await.unwrap_err();
+            assert!(error.to_string().contains("Failed to install pnpm"), "{error}");
+        }
+        for request in [main, platform, cli, pnpm] {
+            request.assert_calls(cases.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_extraction_can_be_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let version_dir = install_dir.join("1.2.3");
+        assert!(install::create_version_dir(&version_dir).await.unwrap());
+
+        // Stop at extraction, then leave the temporary file of a killed process.
+        Box::pin(install_platform_and_main(
+            b"not a tarball",
+            &version_dir,
+            &install_dir,
+            "1.2.3",
+            &resolved("1.2.3"),
+            "1.0.0",
+            true,
+            None,
+            None,
+        ))
+        .await
+        .unwrap_err();
+        std::fs::create_dir_all(version_dir.join("bin")).unwrap();
+        std::fs::write(version_dir.join("bin/.tmpAbCdEf"), "partial").unwrap();
+
+        assert!(!install::create_version_dir(&version_dir).await.unwrap());
     }
 
     #[tokio::test]

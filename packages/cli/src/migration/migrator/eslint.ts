@@ -18,6 +18,7 @@ import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
+import { detectWorkspace } from '../../utils/workspace.ts';
 import {
   isString,
   lookupProperty,
@@ -26,7 +27,7 @@ import {
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
-import { getWorkspaceProjectPaths } from '../migrator.ts';
+import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -110,11 +111,13 @@ export function detectEslintProject(projectPath: string, packages?: Array<Worksp
   const pkg = readJsonFile(packageJsonPath) as {
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
+    eslintConfig?: unknown;
   };
   let hasDependency = !!(pkg.devDependencies?.eslint || pkg.dependencies?.eslint);
   const configs = detectConfigs(projectPath);
   const configFile = configs.eslintConfig;
-  const legacyConfigFile = configs.eslintLegacyConfig;
+  const legacyConfigFile =
+    configs.eslintLegacyConfig ?? (pkg.eslintConfig ? 'package.json' : undefined);
 
   // If root doesn't have eslint dependency, check workspace packages
   if (!hasDependency && packages) {
@@ -302,13 +305,21 @@ export async function migrateEslintToOxlint(
   const cleanupTargets = [
     projectPath,
     ...(packages ?? []).map((p) => path.join(projectPath, p.path)),
-  ];
+  ].filter((target) => fs.existsSync(path.join(target, 'package.json')));
   for (const target of cleanupTargets) {
-    if (!fs.existsSync(path.join(target, 'package.json'))) {
-      continue;
-    }
     deleteEslintConfigFiles(target, options?.report, options?.silent);
-    rewriteEslintPackageJson(path.join(target, 'package.json'), preserveJsPlugins);
+  }
+  const imported = keepImportedDevDependencies(
+    { rootDir: projectPath, packages },
+    'ESLint',
+    (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
+    options?.report,
+  );
+  for (const target of cleanupTargets) {
+    rewriteEslintPackageJson(
+      path.join(target, 'package.json'),
+      new Set([...preserveJsPlugins, ...(imported.get(target)?.keys() ?? [])]),
+    );
     rewriteEslintLintStagedConfigFiles(target, options?.report);
   }
 
@@ -317,10 +328,9 @@ export async function migrateEslintToOxlint(
 
 /**
  * Read `<projectPath>/.oxlintrc.json` (if any) and collect the package
- * names referenced via `lint.jsPlugins[]` string entries. Object-form
- * entries (`{ name, specifier }`) and local-path specifiers (`./X`,
- * `../X`, `/X`) are excluded — neither maps to a `package.json` entry
- * we'd accidentally strip.
+ * names referenced via `lint.jsPlugins[]`. Local-path specifiers (`./X`,
+ * `../X`, `/X`) are excluded — they have no `package.json` entry we'd
+ * accidentally strip.
  */
 function collectJsPluginPackageNames(projectPath: string): Set<string> {
   const out = new Set<string>();
@@ -336,13 +346,10 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
   }
   const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
     for (const entry of jsPlugins ?? []) {
-      if (typeof entry !== 'string') {
-        continue;
+      const specifier = typeof entry === 'string' ? entry : entry.specifier;
+      if (!isLocalJsPluginPath(specifier)) {
+        out.add(specifier);
       }
-      if (entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/')) {
-        continue;
-      }
-      out.add(entry);
     }
   };
   collectFrom(config.jsPlugins);
@@ -435,14 +442,14 @@ function isEslintEcosystemDep(name: string): boolean {
  * be inconsistent with the rest of the flow (which already replaces
  * vite-related overrides and adds vite-plus across all packages).
  *
- * `preserveJsPlugins` names packages that `@oxlint/migrate` referenced
- * via `lint.jsPlugins` and that Oxlint will need to `import()` at lint
- * time. They override `isEslintEcosystemDep` so the generated config
- * isn't immediately invalidated by the cleanup step.
+ * `preserved` names packages that `@oxlint/migrate` referenced via
+ * `lint.jsPlugins` and that Oxlint will need to `import()` at lint time,
+ * and packages that project files still import. They override
+ * `isEslintEcosystemDep` so the cleanup step doesn't break either.
  */
 export function rewriteEslintPackageJson(
   packageJsonPath: string,
-  preserveJsPlugins: ReadonlySet<string> = new Set(),
+  preserved: ReadonlySet<string> = new Set(),
 ): void {
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -455,7 +462,7 @@ export function rewriteEslintPackageJson(
     let changed = false;
     for (const name of Object.keys(pkg.devDependencies ?? {})) {
       if (
-        !preserveJsPlugins.has(name) &&
+        !preserved.has(name) &&
         isEslintEcosystemDep(name) &&
         removeReplacedDevDependency(pkg, name)
       ) {
@@ -1026,7 +1033,14 @@ export function sanitizeMigratedOxlintConfig(
   }
 }
 
-export function warnPackageLevelEslint() {
+export function warnPackageLevelEslint(rootDir: string, packages?: Array<WorkspacePackage>) {
+  const hasPackageConfig = packages?.some((pkg) => {
+    const { configFile, legacyConfigFile } = detectEslintProject(path.join(rootDir, pkg.path));
+    return configFile || legacyConfigFile;
+  });
+  if (!hasPackageConfig) {
+    return;
+  }
   promptLog.warn(
     'ESLint detected in workspace packages but no root config found. Package-level ESLint must be migrated manually.',
   );
@@ -1128,7 +1142,7 @@ export async function promptEslintMigration(
   }
   if (!eslintProject.configFile) {
     // Packages have eslint but no root config → warn and skip
-    warnPackageLevelEslint();
+    warnPackageLevelEslint(projectPath, packages ?? (await detectWorkspace(projectPath)).packages);
     return false;
   }
   const confirmed = await confirmEslintMigration(interactive);

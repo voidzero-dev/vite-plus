@@ -329,7 +329,7 @@ function readWorkspacePatternsFromRoot(rootDir: string): Array<string> {
   return [];
 }
 
-function collectWorkspaceDirs(
+export function collectWorkspaceDirs(
   projectPath: string,
   context?: ExistingOxcConfigReferenceContext,
 ): Array<string> {
@@ -5711,6 +5711,32 @@ function exportedConfigGuaranteesPack(
   return exprGuaranteesPack(rootExport, false, new Set());
 }
 
+// Named exports may be helpers shared by package configs. Files without ESM exports may use CommonJS.
+export function hasOnlyNamedTsdownExports(filePath: string): boolean {
+  if (filePath.endsWith('.json')) {
+    return false;
+  }
+  try {
+    const { program } = parseSource(filePath, fs.readFileSync(filePath, 'utf8'));
+    const exportStatements = program.body.filter(
+      (stmt) =>
+        stmt.type === 'ExportDefaultDeclaration' ||
+        stmt.type === 'ExportNamedDeclaration' ||
+        stmt.type === 'ExportAllDeclaration',
+    );
+    return (
+      exportStatements.length > 0 &&
+      exportStatements.every((stmt) =>
+        stmt.type === 'ExportNamedDeclaration'
+          ? stmt.specifiers.every((spec) => propertyName(spec.exported) !== 'default')
+          : stmt.type === 'ExportAllDeclaration' && propertyName(stmt.exported) !== 'default',
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Merge tsdown.config.* into vite.config.ts
  * - For JSON files: merge content directly into `pack` field and delete the JSON file
@@ -5727,6 +5753,12 @@ export function mergeTsdownConfigFile(
 ): boolean {
   const configs = detectConfigs(projectPath);
   if (!configs.tsdownConfig || packageDeclaresRuntimeDependency(projectPath, 'tsdown')) {
+    return false;
+  }
+  if (
+    !options?.preserveExisting &&
+    hasOnlyNamedTsdownExports(path.join(projectPath, configs.tsdownConfig))
+  ) {
     return false;
   }
   const preserveExisting = options?.preserveExisting === true;
@@ -7065,6 +7097,10 @@ export function rewriteAllImports(
     // Capture package owners before migration removes oxlint from their manifests.
     oxlintOwnerDirs?: Array<string>;
     importRuleConfig?: string;
+    // Packages that migration covers. Others keep their `oxfmt` dependency and imports.
+    projectPaths?: Array<string>;
+    // Collects pack options to migrate by hand instead of adding them to the report.
+    manualWarnings?: Array<string>;
   } = {},
 ): boolean {
   const result = rewriteImportsInDirectory(
@@ -7072,13 +7108,19 @@ export function rewriteAllImports(
     options.preserveNuxtVitestImports ?? true,
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
+    options.projectPaths,
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;
 
-  for (const warning of result.warnings) {
-    warnMigration(`${displayRelative(warning.path)}: ${warning.message}`, report);
+  for (const { path: filePath, message } of result.warnings) {
+    const warning = `${displayRelative(filePath)}: ${message}`;
+    if (options.manualWarnings) {
+      options.manualWarnings.push(warning);
+    } else {
+      warnMigration(warning, report);
+    }
   }
 
   if (report) {

@@ -82,6 +82,39 @@ export interface ResolveFnOutput {
   importAttributes?: Record<string, string> | null;
 }
 
+/**
+ * An `import.meta.glob` call the transform expanded, as `@oxc-node/core/watch-report`
+ * sends it to the watcher in a `watch:glob` report.
+ */
+export interface WatchGlob {
+  /**
+   * The folder that the positive patterns share, and each link below it that leads back to
+   * a folder it is in and that a pattern names: a walk enters no such link by itself.
+   */
+  roots: Array<WatchGlobRoot>;
+  /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
+  include: Array<string>;
+  /**
+   * The negative patterns, absolute too and without their `!`. One that matches a folder
+   * excludes everything in it.
+   */
+  exclude?: Array<string>;
+  /** `exhaustive`: names that start with `.` and `node_modules` count too. */
+  dot?: boolean;
+  /** `caseSensitive: false`. */
+  nocase?: boolean;
+  /** The files the call listed, the importer included. */
+  files?: Array<string>;
+}
+
+/** A folder the watcher walks for one [`WatchGlob`]. */
+export interface WatchGlobRoot {
+  /** An absolute path with `/`. */
+  base: string;
+  /** Levels below `base` to walk: 1 for the files in it, absent for no limit. */
+  depth?: number;
+}
+
 export interface CodegenOptions {
   /**
    * Remove whitespace.
@@ -4169,7 +4202,7 @@ export interface BatchRewriteResult {
   preservedVitestFiles: Array<string>;
   /** Files that had errors */
   errors: Array<BatchRewriteError>;
-  /** Pack configurations that need manual migration */
+  /** Pack options that need manual migration */
   warnings: Array<BatchRewriteError>;
 }
 
@@ -4515,6 +4548,7 @@ export interface MigrateArgs {
   hooks?: boolean;
   interactive?: boolean;
   full?: boolean;
+  strict?: boolean;
 }
 
 /**
@@ -4635,6 +4669,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  * * `root` - The root directory to search for files
  * * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
  *   specifiers throughout packages that declare `@nuxt/test-utils`
+ * * `project_dirs` - Directories of the packages that migration covers; all of
+ *   them when omitted
  *
  * # Returns
  *
@@ -4657,6 +4693,7 @@ export declare function rewriteImportsInDirectory(
   preserveVitestInNuxtPackages?: boolean | undefined | null,
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**

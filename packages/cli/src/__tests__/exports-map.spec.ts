@@ -18,16 +18,17 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import type { Expression, Node, ObjectLiteralExpression } from 'typescript/unstable/ast';
+import type { Expression, Node, ObjectLiteralExpression } from 'typescript/ast';
 import {
   isExportAssignment,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isStringLiteral,
-} from 'typescript/unstable/ast';
-import type { Checker, Project } from 'typescript/unstable/sync';
-import { API } from 'typescript/unstable/sync';
+} from 'typescript/ast';
+import { serverFS } from 'typescript/fs';
+import type { Checker, Project } from 'typescript/sync';
+import { API } from 'typescript/sync';
 import { assert, describe, expect, it } from 'vitest';
 
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
@@ -81,12 +82,18 @@ function withTypeProject<T>(
   };
   const api = new API({
     fs: {
-      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')],
-      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : undefined),
+      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')] ?? serverFS.useOS,
+      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : serverFS.useOS),
+      directoryExists: serverFS.useOS,
+      getAccessibleEntries: serverFS.useOS,
+      realpath: serverFS.useOS,
+      stat: serverFS.useOS,
+      writeFile: serverFS.useOS,
+      removeFile: serverFS.useOS,
     },
   });
   try {
-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    const project = api.createSnapshot({ openProjects: [config] }).getConfiguredProject(config);
     expect(project).toBeDefined();
     return check(project!);
   } finally {
@@ -602,6 +609,11 @@ const invalidClick: UserEventClickOptions = { force: 'yes' };
   it('serves vite-plus/pack to CommonJS configs too', () => {
     // By default, Vite loads a CommonJS `vite.config.ts`, and the tsdown config it imports, through `require()`.
     expect(requireFromHere('vite-plus/pack').defineConfig).toBeTypeOf('function');
+  });
+
+  it('serves vite-plus/fmt to CommonJS scripts too', () => {
+    // `vp migrate` rewrites `oxfmt` imports in sources that compile to CommonJS.
+    expect(requireFromHere('vite-plus/fmt').format).toBe(requireFromHere('oxfmt').format);
   });
 
   it('browser-playwright declaration uses NodeNext-compatible relative specifiers', () => {

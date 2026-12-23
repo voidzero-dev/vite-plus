@@ -1,0 +1,7 @@
+{
+  "name": "migration-from-oxfmt",
+  "type": "module",
+  "devDependencies": {
+    "oxfmt": "^0.83.0"
+  }
+}

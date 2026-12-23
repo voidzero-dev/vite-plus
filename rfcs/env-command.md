@@ -318,6 +318,8 @@ vite-plus supports the following version specification formats, compatible with 
 | **Wildcard**        | `*`                               | Highest matching (prefers LTS) | time-based (1 hour) |
 | **Latest**          | `latest`                          | Absolute latest version        | time-based (1 hour) |
 
+When a project declares a range, an installed release that matches comes before a newer one from the release index.
+
 ### Exact Versions
 
 Exact three-part versions are used directly without network resolution:
@@ -391,7 +393,7 @@ New LTS codenames are added dynamically based on the Node.js release schedule. v
 
 ### Version Resolution Priority
 
-When resolving which Node.js version to use, vite-plus checks the following sources in order. 2–5 are checked in the current directory, walking up to the filesystem root; the first directory with any of them wins. 6–7 apply only when none is found:
+When resolving which Node.js version to use, vite-plus checks the following sources in order. 2–5 are checked in the current directory, walking up to the filesystem root; the first directory with any of them wins. 6–7 apply only when none is found. Global package commands skip 2–5:
 
 0. **`VP_NODE_VERSION` env var** (session override, highest priority)
    - Set by `vp env use` via shell wrapper eval
@@ -420,17 +422,32 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 7. **System default** (latest LTS)
    - Fallback when no version source is found
 
+### Node.js Selection for npm Templates in `vp create`
+
+`vp create` runs an npm template on the resolved version, with one exception. When that version comes from source 6 or 7 and is outside the `engines.node` range of the template, `vp create` selects a release that both the template and `vite-plus` support. It prefers an installed release, then the newest LTS, then the highest version.
+
+The range of the version that the registry reports for the tag decides whether a selection is necessary. A package manager can run another version of the template: it can reuse a cached version, or hold back a new one with a minimum release age. If the range excludes the resolved Node.js version, `vp create` therefore asks the package manager for its version with `vp add --save-exact --lockfile-only`. This command runs in a temporary directory with the project settings that `vp dlx` applies, and runs no install script. `vp create` then selects Node.js for the range of that version, and passes the exact version to `vp dlx`. If the package manager reports no exact version, `vp create` uses the range from the registry.
+
+Without a system npm, the npm of the selected Node.js release runs the template for Yarn Classic, and for npm after `vp env off npm`. `vp create` then asks that npm too. An older npm ignores newer settings such as `min-release-age`, so the two can select different versions.
+
+After `vp env off npm`, a system npm on PATH goes before the npm of each Node.js release. It keeps that position on the selected release, whichever package manager the new project uses. A new npm project gets the version of that system npm.
+
+Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release, cannot download it, or cannot start it. If no release is available for the version that the package manager selected, `vp create` passes the original specifier to `vp dlx`. For a template without a version, npm can then select an older version that supports the resolved Node.js version.
+
+The selection does not change the user default and writes no Node.js version to the new project. If the project declares no version, the summary suggests a `vp env pin` command. After `vp env off npm`, and without such a system npm, a new project gets the npm version of the Node.js release that installs it, also when `VP_PACKAGE_MANAGER` names another version. With `--keep-existing`, the version files that the target already has can select that release. If that release cannot be downloaded, `vp create` declares npm without a version, so a later install accepts its npm.
+
+After `vp env off npm`, and without such a system npm, a template can declare an npm version in `devEngines.packageManager` that excludes the npm of the selected release. If the npm of the resolved version matches, `vp create` runs only the template on the selected release. The resolved version then installs and formats the project, and the summary suggests no pin.
+
 ### Cache Behavior
 
 Version resolution results are cached for performance:
 
 - **Exact versions**: Cached until the source file mtime changes
-- **Range versions** (partial, semver, LTS aliases): Cached with 1-hour TTL, then re-resolved to pick up new releases
+- **Range versions** (partial, semver, LTS aliases): Cached with 1-hour TTL, or until the installed releases that match a project's range change
 
 This ensures that:
 
 - Exact version pins are fast and deterministic
-- Range specifications can pick up new releases (e.g., `20` will use a newly released `20.20.0`)
 - LTS aliases automatically use newer patch versions
 
 ### File Format Compatibility
@@ -522,6 +539,22 @@ Package-manager installations report the executables available in their bin
 directory; a system installation may lack an alias. Bundled npm follows the
 selected Node runtime, while an independently selected npm keeps its own bin
 directory ahead of the runtime's bundled npm.
+A system-first npm on PATH keeps its position, whichever package manager the
+project selects: neither the bundled npm nor the npm that the project pins goes
+before it. For a managed runtime, a directory with only the selected `node` then
+goes first on PATH. The bin directory of the runtime goes last, so its other
+tools, such as Corepack, stay available. The shims, the package-manager commands
+such as `vp install` and `vp dlx`, the commands that run in JavaScript such as
+`vp run` and `vp exec`, and `vp env exec` follow this rule. An npm version in the
+arguments of `vp env exec` wins over the system npm.
+
+The system npm runs on the selected `node`. Some npm installs start a fixed
+Node.js instead: on Windows, the launchers prefer the `node.exe` beside them, and
+Fedora writes the path of one Node.js into `npm-cli.js`. For these, a directory in
+`<CACHE>/npm-launcher` goes before the directory of the system npm. Its `npm` and
+`npx` start the same npm on the `node` of PATH, so `devEngines.runtime` and
+`npm_node_execpath` agree with the selected Node.js.
+
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.
@@ -1167,7 +1200,7 @@ Note: `npm install -g` passes through to the real npm (Node-version-specific). U
 
 ### How It Works
 
-`vp install -g` and `vp add -g` resolve Node.js from `--node` or the current directory.
+Global package commands resolve Node.js in the order listed in the [global packages guide](../docs/guide/package-management/global-packages.md).
 The [global package installer](../crates/vp_global_cli/src/commands/global/install.rs)
 then checks each requested package independently. Reusing an installation avoids
 resolving and unpacking its dependencies and running its lifecycle scripts again.
@@ -1242,7 +1275,7 @@ When running `tsc`:
 ### Installation with Specific Node.js Version
 
 ```bash
-# Install a global package (uses Node.js version from current directory)
+# Install a global package
 vp install -g typescript
 
 # Install with a specific Node.js version
@@ -1254,7 +1287,7 @@ vp install -g --node lts typescript
 vp install -g typescript eslint prettier
 ```
 
-The `--node` flag allows you to specify which Node.js version to use for installation. If not provided, it resolves the version from the current directory (same as shim behavior).
+The `--node` flag allows you to specify which Node.js version to use for installation. Without it, the order in [How It Works](#how-it-works) applies.
 
 ### Upgrade and Uninstall
 
@@ -1271,6 +1304,8 @@ vp remove -g typescript
 ```
 
 `vp update -g` resolves each package against the version specification recorded at install time (`versionSpec` in the package metadata, `latest` when absent) and installs the resolved version exactly. A routine update (no `--latest`, no explicit specification) installs the resolved release when it is not deprecated and its `engines.node` accepts the Node.js version the update uses. Otherwise, the update picks the newest qualifying release above the installed version and up to the resolved one. If no candidate qualifies, it keeps the installed version and prints a warning with the reason. Because a routine update follows the recorded tag or range, it installs an older release when a publisher moves the tag back. `--latest` and an explicit specification such as `typescript@6` install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.
+
+When a package comes from a folder, a tarball, Git, or a URL, its metadata records that source as `sourceSpec`. `vp update -g` and `vp outdated -g` skip such a package, because the registry package with the same name can be unrelated. An explicit source, such as `vp update -g ./my-tool`, reinstalls it. Metadata written by an older Vite+ has no `sourceSpec`: there, a link from `node_modules` to a folder outside the installation still identifies a folder install, but a tarball, Git, or URL install looks like a registry install and updates from the registry.
 
 ### Binary Conflict Handling
 
@@ -1511,6 +1546,8 @@ When `--node` **is provided**:
 1. **Version Resolution**: Specified versions are resolved to exact versions
 2. **Auto-Install**: If the version isn't installed, it's downloaded automatically
 3. **PATH Construction**: Constructs PATH with specified version's bin directory
+   - A system-first npm keeps precedence over the npm bundled with that version, also when the project selects another package manager. A directory with only the specified `node` then goes first on PATH, and the bin directory of that version goes last.
+   - `--npm` and `--package-manager npm@<version>` win over a system-first npm.
 4. **Tool Tracking**: Records the supplied tools in `VP_PATH_INJECTED_TOOLS`, together with the new PATH
 
 ### Examples
