@@ -413,10 +413,18 @@ impl PackageManagerBuilder {
         }
 
         if self.local_cli {
+            // `vp install` reports an invalid `VP_PACKAGE_MANAGER` itself; `vp run` ignores it.
+            let selected = if source == PackageManagerSource::LockfileOrConfig {
+                crate::version_for_lockfile(package_manager_type).await.unwrap_or_default()
+            } else {
+                None
+            };
+            let (version, hash) = selected
+                .unwrap_or_else(|| (version_or_req.to_string(), hash.map(|hash| hash.to_string())));
             let result = crate::provide_for_local_cli(
                 &self.cwd,
                 package_manager_type,
-                &version_or_req,
+                &version,
                 hash.as_deref(),
             )
             .await
@@ -4272,6 +4280,50 @@ mod tests {
         ] {
             fs::write(cwd.join("yarn.lock"), lockfile).unwrap();
             assert_eq!(detected_version(), version, "{lockfile:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_cli_uses_selected_version_for_yarn_classic_lockfile() {
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+
+        let server = httpmock::MockServer::start();
+        for (default, selected, expected) in [
+            (None, None, "1.22.22"),
+            (Some("4.0.0"), None, "4.0.0"),
+            (Some("4.0.0"), Some("yarn@4.1.0"), "4.1.0"),
+            (Some("4.0.0"), Some("pnpm@10.0.0"), "4.0.0"),
+            (None, Some("yarn"), "1.22.22"),
+        ] {
+            let vp_home = create_temp_dir();
+            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+            for version in ["1.22.22", "4.0.0", "4.1.0"] {
+                write_registry_install(
+                    &data_dir,
+                    "yarn",
+                    version,
+                    InstallState::Complete,
+                    &server.base_url(),
+                );
+            }
+            let mut config = crate::Config::default();
+            if let Some(default) = default {
+                config
+                    .set_default_package_manager_version(PackageManagerType::Yarn, default.into());
+            }
+            fs::write(data_dir.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+
+            let manager =
+                EnvConfig::with_vars_async([(env_vars::VP_PACKAGE_MANAGER, selected)], |_| {
+                    let builder = PackageManager::builder(&cwd).for_local_cli();
+                    build_with_registry(builder, &server, vp_home.path())
+                })
+                .await
+                .unwrap();
+            assert_eq!(manager.get_version(), expected, "{default:?} {selected:?}");
         }
     }
 
