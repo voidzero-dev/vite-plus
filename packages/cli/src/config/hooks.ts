@@ -1012,7 +1012,8 @@ export function disable(dir?: string): InstallResult {
     );
   }
 
-  if (hasInternalDir) {
+  // A mistyped --hooks-dir can point at a user's own `_` directory.
+  if (hasInternalDir && isVitePlusDispatcherScript(internalDir)) {
     rmSync(internalDir, { recursive: true, force: true });
     actions.push(`removed ${displayedDir}/_`);
   }
