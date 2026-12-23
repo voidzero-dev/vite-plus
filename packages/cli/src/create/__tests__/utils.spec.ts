@@ -316,9 +316,14 @@ describe('ensureDefaultGitignoreEntries', () => {
     '.env\n!.env.*\n*.local\n',
     '.env*\n!.env.*\n!.env.local\n.env.local\n/.env.production.local\n',
     '!.env.example\n.env*\n',
+    // Git keeps this whitespace in the pattern, so these lines have no effect.
+    '.env*\n !.env.local\n',
+    '.env*\n!.env.local\t\n',
+    '.env*\n !.env.schema\n',
+    ' .env\n\t.env.*\n',
   ])('keeps only the local env files out of Git with the rules %j', (rules) => {
     execFileSync('git', ['init', '-q'], { cwd: projectDir });
-    const names = ['.env.example', '.env.local', '.env.production.local', '.env.schema'];
+    const names = ['.env', '.env.example', '.env.local', '.env.production.local', '.env.schema'];
     for (const name of names) {
       fs.writeFileSync(path.join(projectDir, name), '');
     }
@@ -327,7 +332,7 @@ describe('ensureDefaultGitignoreEntries', () => {
       const file = path.join(projectDir, '.gitignore');
       fs.writeFileSync(file, existing);
       change(file);
-      const args = ['ls-files', '--others', '--exclude-standard', '--', '.env.*'];
+      const args = ['ls-files', '--others', '--exclude-standard', '--', '.env*'];
       return execFileSync('git', args, { cwd: projectDir, encoding: 'utf8' });
     };
     const expected = '.env.example\n.env.schema\n';
@@ -648,6 +653,17 @@ describe('appendMissingGitignorePatterns', () => {
 
     expect(appendMissingGitignorePatterns(gitignorePath, '.env\n')).toEqual(['.env', exception]);
   });
+
+  it.each([' !.env.local', '!.env.local\t', '!.env.local\r\r', 'Icon\r\r'])(
+    'adds no working rule for %j, which means something else to Git',
+    (line) => {
+      for (const content of [`.env*\n${line}\n`, '.env*\n']) {
+        fs.writeFileSync(gitignorePath, content);
+
+        expect(appendMissingGitignorePatterns(gitignorePath, `${line}\n.env\n`)).toEqual(['.env']);
+      }
+    },
+  );
 
   it('preserves existing coverage rules', () => {
     const content = 'coverage/*\n!coverage/.gitkeep\n';

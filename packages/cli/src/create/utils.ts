@@ -304,9 +304,8 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     lines.push('node_modules');
   }
 
-  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter(
-    (line) => !hasGitignoreLine(content, line),
-  );
+  const existing = gitignoreLines(content);
+  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter((line) => !existing.includes(line));
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
     if (lines.length > 0 || (startsDotenvSection && content.trim() !== '')) {
@@ -340,17 +339,23 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   }
 }
 
-// Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
-// ending. Other whitespace is part of the pattern, so that line has no effect.
-function hasNodeModulesGitignoreLine(content: string): boolean {
+/**
+ * The lines of a `.gitignore` as Git reads them. Git ignores a byte order mark,
+ * trailing spaces without a backslash, and the CR of a CRLF line ending. Other
+ * whitespace around a rule is part of the pattern: ` .env` does not match
+ * `.env`. Such lines are left out, because a copy without the whitespace would
+ * be another rule.
+ */
+function gitignoreLines(content: string): Array<string> {
   return content
     .replace(/^\uFEFF/, '')
     .split('\n')
-    .some((line) => /^(?:\*\*\/)?node_modules\/? *\r?$/.test(line));
+    .map((line) => line.replace(/(?<!\\) *\r?$/, ''))
+    .filter((line) => line === line.trim());
 }
 
-function hasGitignoreLine(content: string, line: string): boolean {
-  return content.split(/\r?\n/).some((entry) => entry.trim() === line);
+function hasNodeModulesGitignoreLine(content: string): boolean {
+  return gitignoreLines(content).some((line) => /^(?:\*\*\/)?node_modules\/?$/.test(line));
 }
 
 function isEnvFileRule(line: string): boolean {
@@ -370,7 +375,7 @@ function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
  * Such a rule can be `.env*`, so the tracked files get their exceptions again.
  */
 function envFileExceptions(content: string): Array<string> {
-  const lines = content.split(/\r?\n/).map((entry) => entry.trim());
+  const lines = gitignoreLines(content);
   const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
   const rules = first === -1 ? [] : lines.slice(first);
   const ofEnvFiles = rules.filter((line) =>
@@ -404,14 +409,13 @@ export function appendMissingGitignorePatterns(
   templateContent: string,
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const existing = new Set(gitignoreLines(content));
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const hasCoverage = [...existing].some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
   const added: Array<string> = [];
-  for (const rawLine of templateContent.split(/\r?\n/)) {
-    const line = rawLine.trim();
+  for (const line of gitignoreLines(templateContent)) {
     if (line === '' || line.startsWith('#')) {
       continue;
     }
