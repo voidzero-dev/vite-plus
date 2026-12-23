@@ -11,7 +11,10 @@ use std::{
 
 use serde::Deserialize;
 use vp_js_runtime::{JsRuntime, JsRuntimeType};
-use vp_pm_cli::{PackageManagerSource, PackageManagerType, get_package_manager_type_and_version};
+use vp_pm_cli::{
+    PackageManagerSource, PackageManagerType, get_package_manager_type_and_version,
+    version_for_lockfile,
+};
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_workspace::{WorkspaceRoot, find_workspace_root};
@@ -222,11 +225,18 @@ async fn get_package_manager_info(
     node: Option<&SelectedNode>,
 ) -> Option<String> {
     let (root, _) = find_workspace_root(cwd).ok()?;
-    let (kind, declared, _, source) = get_package_manager_type_and_version(&root, None).ok()?;
+    let (kind, mut declared, _, source) = get_package_manager_type_and_version(&root, None).ok()?;
     if let Some(manager) = config.and_then(|config| SystemFirstPackageManager::new(kind, config))
         && let Some(info) = manager.version_info(cwd, &root, source, node).await
     {
         return Some(info);
+    }
+
+    // As in `vp install`, a lockfile only selects the package manager, not its version.
+    if source == PackageManagerSource::LockfileOrConfig
+        && let Ok(Some((version, _))) = version_for_lockfile(kind).await
+    {
+        declared = version.into();
     }
 
     // Only exact versions get a prefix. Keep ranges such as 11.x as declared.
@@ -404,6 +414,33 @@ mod tests {
                 save_config(&config).await.unwrap();
                 let node = super::SelectedNode::select(&env.dirs.data, Some(&config)).await;
                 assert_eq!(node.unwrap().display_version(), "v24.0.0 (VP_NODE_VERSION)");
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn package_manager_from_lockfile_uses_default_version() {
+        use vp_pm_cli::{Config, PackageManagerType, save_config};
+        use vp_shared::{EnvConfig, env_vars};
+        use vt_path::AbsolutePathBuf;
+
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        std::fs::write(cwd.join("package.json"), "{}").unwrap();
+        std::fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+        EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, home.path().as_os_str())],
+            |_| async move {
+                let info = async || super::get_package_manager_info(&cwd, None, None).await;
+                assert_eq!(info().await.unwrap(), "yarn 1.x");
+
+                let mut config = Config::default();
+                config
+                    .set_default_package_manager_version(PackageManagerType::Yarn, "4.19.0".into());
+                save_config(&config).await.unwrap();
+                assert_eq!(info().await.unwrap(), "yarn v4.19.0");
             },
         )
         .await;
