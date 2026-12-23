@@ -21,6 +21,9 @@ use crate::{
 /// Directory in a managed install that contains only the runtime binary.
 const BINARY_ONLY_DIR: &str = "binary-only";
 
+/// Version of a [`JsRuntime`] that was found on the system, not downloaded.
+const SYSTEM_VERSION: &str = "system";
+
 /// Supported JavaScript runtime types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsRuntimeType {
@@ -143,6 +146,12 @@ impl JsRuntime {
         &self.version
     }
 
+    /// Whether [`Self::from_system`] created this runtime.
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.version == SYSTEM_VERSION
+    }
+
     /// Create a `JsRuntime` from a system-installed binary path.
     ///
     /// `get_bin_prefix()` returns the parent directory of `binary_path`.
@@ -157,7 +166,7 @@ impl JsRuntime {
         debug_assert!(!binary_filename.is_empty(), "binary_path has no filename: {binary_path:?}");
         Self {
             runtime_type,
-            version: "system".into(),
+            version: SYSTEM_VERSION.into(),
             install_dir,
             binary_relative_path: binary_filename,
             bin_dir_relative_path: Str::default(),
@@ -466,7 +475,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .retry(
         ExponentialBuilder::default()
             .with_jitter()
-            .with_min_delay(Duration::from_millis(200))
+            .with_min_delay(vp_shared::retry_min_delay(
+                &download_info.archive_url,
+                Duration::from_millis(200),
+            ))
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
@@ -1189,6 +1201,7 @@ mod tests {
 
         assert_eq!(runtime.runtime_type(), JsRuntimeType::Node);
         assert_eq!(runtime.version(), "system");
+        assert!(runtime.is_system());
         assert_eq!(runtime.get_binary_path(), binary_path);
 
         // bin prefix should be the directory containing the binary
@@ -1201,6 +1214,7 @@ mod tests {
         let vp_home = TempDir::new().unwrap();
         vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
             let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            assert!(!runtime.is_system());
             let binary = runtime.get_binary_path();
             std::fs::create_dir_all(runtime.get_bin_prefix()).unwrap();
             std::fs::write(&binary, "node").unwrap();

@@ -42,3 +42,20 @@ steps = [
   { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "install-repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
 ]
+
+# After `vp env off npm`, the existing `.node-version` selects npm 10.9.9 for the install.
+# The `engines.node` of the template alone would select a newer Node.js and npm.
+[[case]]
+name = "create_keep_existing_node_version"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vpt", "write-file", "node-repo/.node-version", "22.23.4\n"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", "node-repo", "--keep-existing"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "without a system npm, the install accepts the npm version that the project declares" },
+  { argv = ["vpt", "print-file", "node-repo/.node-version"], comment = "the existing version file stays" },
+  { argv = ["vpt", "grep-file", "node-repo/package.json", "10.9.9"], comment = "the project declares the npm of that Node.js version" },
+  { argv = ["vpt", "stat-file", "$VP_HOME/package_manager/pnpm", "--assert", "missing"], comment = "the `pnpm-workspace.yaml` of the template downloads no pnpm" },
+]

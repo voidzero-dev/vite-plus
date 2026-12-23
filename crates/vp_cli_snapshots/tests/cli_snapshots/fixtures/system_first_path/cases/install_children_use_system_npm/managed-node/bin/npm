@@ -1,0 +1,6 @@
+#!/bin/sh
+case "${1-}" in
+  --version) echo 10.9.9 ;;
+  install) node && npm run && npx tool && bundled-tool ;;
+  *) echo "npm bundled with the selected node" ;;
+esac
