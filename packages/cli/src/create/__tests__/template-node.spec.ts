@@ -15,11 +15,11 @@ import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import {
   applyTemplateNode,
   getFallbackSource,
-  hideFallbackNode,
   keepTemplateNode,
   logTemplateNode,
   readProjectNodeVersion,
   selectTemplateNode,
+  setUpProjectNode,
   updateBundledNpm,
 } from '../template-node.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
@@ -68,8 +68,9 @@ const installDir = (version: string) => path.resolve('/js_runtime/node', version
 const execPath = (version: string) =>
   path.join(installDir(version), isWindows ? 'node.exe' : 'bin/node');
 const joinPath = (...values: Array<string>) => values.join(path.delimiter);
-const envExec = (version: string) =>
-  `exec node -p [process.versions.node, process.execPath, process.env.PATH].join(path.delimiter) (${version})`;
+const execNode =
+  'node -p [process.versions.node, process.execPath, process.env.PATH].join(path.delimiter)';
+const envExec = (version: string) => `exec ${execNode} (${version})`;
 /** The answers for a release that starts on this system. */
 const starts = (version: string): Record<string, JsonValue> => ({
   [`install ${version}`]: '',
@@ -308,28 +309,6 @@ describe('applyTemplateNode', () => {
   });
 });
 
-describe('hideFallbackNode', () => {
-  const other = path.resolve('/other/bin');
-
-  beforeEach(() => {
-    vi.stubEnv('PATH', joinPath(currentNodeOnlyDir, other, nodeDir));
-  });
-
-  // After `vp env off`, `vp` commands use the first `node` on PATH before the project version.
-  it.each(['default', 'lts'])('removes the %s version from PATH', (source) => {
-    vi.stubEnv('VP_RESOLVE_SOURCE', source);
-    hideFallbackNode();
-    expect(process.env.PATH).toBe(other);
-  });
-
-  it.each(['session', 'system', undefined])('keeps a version with the source %s', (source) => {
-    vi.stubEnv('VP_RESOLVE_SOURCE', source);
-    const before = process.env.PATH;
-    hideFallbackNode();
-    expect(process.env.PATH).toBe(before);
-  });
-});
-
 const workspace = (binPrefix: string, override: Partial<WorkspaceInfo> = {}) => {
   const packageManager = override.packageManager ?? PackageManager.npm;
   return makeWorkspaceInfo(cwd, {
@@ -541,6 +520,53 @@ describe('updateBundledNpm', () => {
     expect(await updateBundledNpm(info, project, true)).toBeUndefined();
     expect(npmOf(info)).toEqual(['10.9.9', '10.9.9', bundled]);
     expect(readManifest()).toEqual(pin());
+  });
+});
+
+describe('setUpProjectNode', () => {
+  const other = path.resolve('/other/bin');
+  const { binDir } = selected('90.1.0', '');
+  const nodeOnlyDir = path.join(installDir('90.1.0'), 'binary-only');
+  const pnpm = workspace(nodeDir, { packageManager: PackageManager.pnpm });
+  const declares90 = (...directories: Array<string>) => ({
+    'current node --json': { node: { version: '90.2.0', source: 'engines.node' } },
+    [execNode]: joinPath('90.1.0', execPath('90.1.0'), ...directories),
+  });
+
+  beforeEach(() => {
+    vi.stubEnv('PATH', joinPath(nodeDir, other));
+  });
+
+  // After `vp env off`, `vp install` uses the first `node` on PATH before the project version.
+  it.each([
+    ['the project version first', [binDir, other], [binDir, other]],
+    ['a system npm first', [nodeOnlyDir, other, binDir], [nodeOnlyDir, other, binDir]],
+  ])('puts %s on PATH', async (_, directories, expected) => {
+    mockVpEnv(declares90(...directories));
+
+    expect(await setUpProjectNode(pnpm, cwd, true)).toEqual({ version: '90.1.0' });
+    expect(process.env.PATH).toBe(joinPath(...expected));
+    const paths = vi.mocked(runCommandSilently).mock.calls.map(([{ envs }]) => envs.PATH);
+    expect(paths).toEqual([other, other]);
+  });
+
+  it.each<[string, Record<string, string | undefined>, Record<string, JsonValue>]>([
+    [
+      'the project declares no version',
+      {},
+      { 'current node --json': { node: { version: process.versions.node, source: 'default' } } },
+    ],
+    ['the project version does not start', {}, { ...declares90(), [execNode]: '' }],
+    ['the user selected the current version', { VP_RESOLVE_SOURCE: 'session' }, declares90(binDir)],
+    ['the template already selected a version', { VP_NODE_VERSION: '90.1.0' }, declares90(binDir)],
+  ])('keeps PATH when %s', async (_, envs, answers) => {
+    for (const [name, value] of Object.entries(envs)) {
+      vi.stubEnv(name, value);
+    }
+    mockVpEnv(answers);
+
+    expect(await setUpProjectNode(pnpm, cwd, true)).toBeUndefined();
+    expect(process.env.PATH).toBe(joinPath(nodeDir, other));
   });
 });
 

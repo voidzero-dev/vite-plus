@@ -17,15 +17,19 @@ import { getSilentSpinner, getSpinner } from '../utils/spinner.ts';
 import { accent } from '../utils/terminal.ts';
 import { getPathKey } from './command.ts';
 
-/** The Node.js release that runs a template in place of the fallback version. */
-export interface TemplateNode {
+/** A Node.js release and its directories on `PATH`. */
+interface NodeInstall {
   version: string;
-  /** The `engines.node` of the template that selected the release. */
-  range: string;
   /** The directory with `node` and the npm of the release. */
   binDir: string;
   /** The directory with only `node`. It is set when a system npm must stay before the one in `binDir`. */
   nodeOnlyDir?: string;
+}
+
+/** The Node.js release that runs a template in place of the fallback version. */
+export interface TemplateNode extends NodeInstall {
+  /** The `engines.node` of the template that selected the release. */
+  range: string;
 }
 
 /** The Node.js version of a new project that does not use the version that runs `vp create`. */
@@ -90,24 +94,24 @@ function getOtherDirs(envs: NodeJS.ProcessEnv): Array<string> {
 }
 
 /**
- * The output of a `vp env` command. After `vp env off node`, `vp env` uses the first `node`
- * on `PATH` as the one of the system, so hide the Node.js that runs this process.
+ * The output of a `vp` command that selects Node.js. After `vp env off node`, `vp` uses the
+ * first `node` on `PATH` as the one of the system, so hide the Node.js that runs this process.
  */
-async function readVpEnv(
+async function readVpOutput(
   options: Pick<RunCommandOptions, 'args' | 'cwd' | 'timeoutMs'> & { envs?: NodeJS.ProcessEnv },
 ): Promise<string | undefined> {
   const PATH = getOtherDirs(process.env).join(path.delimiter);
   return await readOutput({
     ...options,
-    ...getVpCommand(['env', ...options.args]),
+    ...getVpCommand(options.args),
     envs: { ...options.envs, PATH },
   });
 }
 
 /** The `node` value in the JSON output of a `vp env` command, or `undefined` when it fails. */
 async function readVpEnvNode(args: Array<string>, cwd: string): Promise<JsonValue | undefined> {
-  const output = await readVpEnv({
-    args: [...args, '--json'],
+  const output = await readVpOutput({
+    args: ['env', ...args, '--json'],
     cwd,
     // A slow request for the Node.js index must not block a template that can run without it.
     timeoutMs: 10_000,
@@ -163,29 +167,29 @@ export function matchesCurrentNode(range: string): boolean {
 }
 
 /**
- * The directories of an installed release, or `undefined` when it does not start on this
- * system. `vp env exec` puts `nodeOnlyDir` on `PATH` when a system npm must stay first.
+ * The Node.js that `vp exec` or `vp env exec` starts, or `undefined` when it does not start on
+ * this system. These commands put `nodeOnlyDir` on `PATH` when a system npm must stay first.
  */
-async function findNodeDirs(
-  version: string,
-  cwd: string,
-): Promise<Pick<TemplateNode, 'binDir' | 'nodeOnlyDir'> | undefined> {
+async function readNodeInstall(
+  options: { args: ['exec'] | ['env', 'exec'] } & Pick<
+    Parameters<typeof readVpOutput>[0],
+    'cwd' | 'envs'
+  >,
+): Promise<NodeInstall | undefined> {
   const script = '[process.versions.node, process.execPath, process.env.PATH].join(path.delimiter)';
-  const output = await readVpEnv({
-    args: ['exec', 'node', '-p', script],
-    cwd,
-    // `VP_BYPASS` ignores the version.
-    envs: { VP_NODE_VERSION: version, VP_BYPASS: undefined },
+  const output = await readVpOutput({
+    ...options,
+    args: [...options.args, 'node', '-p', script],
   });
-  const [current, execPath, ...directories] = output?.split(path.delimiter) ?? [];
-  if (current !== version || !execPath) {
+  const [version, execPath, ...directories] = output?.split(path.delimiter) ?? [];
+  if (!version || !execPath) {
     return undefined;
   }
   // `execPath` has no symbolic links, but Vite+ compares the directories on PATH with its home.
   const [binDir, nodeOnlyDir] = getNodeDirs(execPath).map((nodeDir) =>
     directories.find((dir) => isSamePath(dir, nodeDir)),
   );
-  return binDir ? { binDir, ...(nodeOnlyDir && { nodeOnlyDir }) } : undefined;
+  return binDir ? { version, binDir, ...(nodeOnlyDir && { nodeOnlyDir }) } : undefined;
 }
 
 /**
@@ -229,9 +233,11 @@ export async function selectTemplateNode(options: {
     spinner.stop(`Node.js ${version} installed`);
   }
 
-  const nodeDirs = await findNodeDirs(version, cwd);
-  if (nodeDirs) {
-    return { version, range, ...nodeDirs };
+  // `VP_BYPASS` ignores the version.
+  const envs = { VP_NODE_VERSION: version, VP_BYPASS: undefined };
+  const install = await readNodeInstall({ args: ['env', 'exec'], cwd, envs });
+  if (install?.version === version) {
+    return { ...install, range };
   }
   if (!silent) {
     log.warn(`Node.js ${version} does not start on this system`);
@@ -251,26 +257,17 @@ export function logTemplateNode({ version, range }: TemplateNode, template: stri
   );
 }
 
-/** Make child processes with `envs` use `node`, like `vp env exec --node`. */
-export function applyTemplateNode(
-  { version, binDir, nodeOnlyDir }: TemplateNode,
-  envs: NodeJS.ProcessEnv,
-) {
+/** Put `node` on the `PATH` of `envs` in place of the Node.js that runs this process. */
+function replaceNodeOnPath({ binDir, nodeOnlyDir }: NodeInstall, envs: NodeJS.ProcessEnv) {
   const others = getOtherDirs(envs);
   const directories = nodeOnlyDir ? [nodeOnlyDir, ...others, binDir] : [binDir, ...others];
   envs[getPathKey(envs)] = directories.join(path.delimiter);
-  envs.VP_NODE_VERSION = version;
 }
 
-/**
- * Remove the fallback version that runs this process from `PATH`, so that the commands that
- * set up a new project select Node.js for that project. After `vp env off node`, they would
- * use this version as the one of the system, also when the project declares another one.
- */
-export function hideFallbackNode() {
-  if (getFallbackSource()) {
-    process.env[getPathKey(process.env)] = getOtherDirs(process.env).join(path.delimiter);
-  }
+/** Make child processes with `envs` use `node`, like `vp env exec --node`. */
+export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
+  replaceNodeOnPath(node, envs);
+  envs.VP_NODE_VERSION = node.version;
 }
 
 /**
@@ -379,6 +376,43 @@ export function usesBundledNpm(workspaceInfo: WorkspaceInfo): boolean {
     packageManager === PackageManager.npm &&
     isSamePath(downloadPackageManager.binPrefix, path.dirname(process.execPath))
   );
+}
+
+/**
+ * Use the Node.js version that a new project declares for the commands that set it up. After
+ * `vp env off node`, `vp install` would use the fallback version that runs this process,
+ * because it is first on `PATH`.
+ */
+async function applyDeclaredNode(projectPath: string): Promise<ProjectNode | undefined> {
+  // `applyTemplateNode()` sets `VP_NODE_VERSION` for a project that declares no version.
+  if (
+    !getFallbackSource() ||
+    process.env.VP_NODE_VERSION ||
+    (await usesFallbackNode(projectPath))
+  ) {
+    return undefined;
+  }
+  // This downloads the declared version, like the install.
+  const node = await readNodeInstall({ args: ['exec'], cwd: projectPath });
+  if (!node) {
+    return undefined;
+  }
+  replaceNodeOnPath(node, process.env);
+  return { version: node.version };
+}
+
+/**
+ * Prepare the commands that set up a new project for the Node.js and the npm of that project.
+ *
+ * Returns the Node.js version of the project when it can differ from the one that runs `vp create`.
+ */
+export async function setUpProjectNode(
+  workspaceInfo: WorkspaceInfo,
+  projectPath: string,
+  isNewPin: boolean,
+): Promise<ProjectNode | undefined> {
+  const declaredNode = await applyDeclaredNode(projectPath);
+  return (await updateBundledNpm(workspaceInfo, projectPath, isNewPin)) ?? declaredNode;
 }
 
 /** Set the npm version that `vp create` declared in a project. Without a version, each npm matches. */

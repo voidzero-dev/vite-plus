@@ -91,7 +91,7 @@ import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import { showCreateSummary } from './summary.ts';
 import type { ProjectNode } from './template-node.ts';
-import { hideFallbackNode, readProjectNodeVersion, updateBundledNpm } from './template-node.ts';
+import { readProjectNodeVersion, setUpProjectNode } from './template-node.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -1007,10 +1007,9 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await writeAgentGuidance(fullPath);
       trackVsCodeConfigs(fullPath, merged);
     }
-    hideFallbackNode();
-    // Only now, because a version file that the target already had can select another npm.
-    const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
-    const node = templateNode ?? npmNode;
+    // Only now, because the target can already have a version file that selects another Node.js.
+    const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
+    const node = templateNode ?? projectNode;
     const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
     if (hooksSetUp) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
@@ -1280,9 +1279,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const installAndMigrate = async (installCwd: string) => {
     isNewPin ||= setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
     if (!isMonorepo) {
-      hideFallbackNode();
-      const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
-      node ??= npmNode;
+      const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
+      node ??= projectNode;
     }
     if (workspaceInfo.packageManager === PackageManager.yarn) {
       const yarnrcPath = path.join(fullPath, '.yarnrc.yml');
