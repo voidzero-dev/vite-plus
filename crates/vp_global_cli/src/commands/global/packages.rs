@@ -33,8 +33,9 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
     }
 
     if json {
-        // The installer's configuration fingerprint is private to the package store.
+        // The source spec and the installer's configuration fingerprint are private to the package store.
         for package in &mut packages {
+            package.source_spec = None;
             package.registry_install = None;
         }
         let json_output = serde_json::to_string_pretty(&packages).map_err(Error::JsonError)?;
