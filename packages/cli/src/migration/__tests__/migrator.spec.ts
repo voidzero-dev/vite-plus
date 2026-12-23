@@ -11650,6 +11650,8 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['settings from another file', true, {}, '{ ...shared }', false],
     ['a check without Oxfmt', true, { lint: 'vp check --no-fmt && vp build' }, '{}', true],
     ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
+    ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
+    ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
   ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
     writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');

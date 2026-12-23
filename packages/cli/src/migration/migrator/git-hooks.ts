@@ -716,6 +716,7 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
 
 /** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
 function formatsWithPrettier(
@@ -727,7 +728,7 @@ function formatsWithPrettier(
   if (
     !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
     !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    /\bvp (fmt\b|check\b(?![^\n;&|]*--no-fmt\b))/.test(scripts)
+    RUNS_OXFMT.test(scripts)
   ) {
     return false;
   }
@@ -735,6 +736,10 @@ function formatsWithPrettier(
     return true;
   }
   const viteConfigPath = path.join(projectPath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
   const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
   // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
   return (
