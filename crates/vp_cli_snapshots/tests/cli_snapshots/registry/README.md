@@ -8,6 +8,8 @@ Metadata omits unused versions, their timestamps, and tags that refer to them.
 No package-manager or toolchain implementation is mocked.
 
 `packages/` contains dependency-free packages authored for the tests.
+`create-vp-test-agent` prints the `VP_USER_AGENT` that an initializer receives
+from `vp create` or an explicit `vp dlx`.
 `vp-test-echo` prints arguments or standard input; `vp-test-upper` converts
 standard input to uppercase. They replace unrelated public CLI dependencies in
 the `dlx`, `vpx`, global binary lookup, and native pnpm shim cases. Package

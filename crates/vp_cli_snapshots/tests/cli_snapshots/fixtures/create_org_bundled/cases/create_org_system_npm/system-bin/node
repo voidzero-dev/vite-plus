@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "node next to the system npm"

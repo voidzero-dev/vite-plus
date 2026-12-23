@@ -19,9 +19,8 @@ function rejectBeforeResolution(name: string) {
 
 /**
  * `resolveWorkspace` passes its context only to `loadConfig`. The loader in
- * `expandWorkspaceConfigs` reads only `rootConfig` and calls no config
- * function. Like tsdown's own context, `watch` rejects until the configs are
- * resolved.
+ * `expandWorkspaceConfigs` reads only `rootConfig`. Like tsdown's own context,
+ * `watch` rejects until the configs are resolved.
  */
 const LOADER_CONTEXT: UserConfigFnContext = {
   ci: false,
@@ -36,9 +35,10 @@ export interface ExpandWorkspaceOptions {
   flags?: InlineConfig;
   /**
    * Returns the `pack` configs from the package's own `vite.config.*`, or an
-   * empty array when the package has none.
+   * empty array when the package has none. A config function in that file
+   * receives `rootConfig`.
    */
-  loadPackageConfigs?: (packageDir: string) => Promise<Array<UserConfig>>;
+  loadPackageConfigs?: (packageDir: string, rootConfig?: UserConfig) => Promise<Array<UserConfig>>;
 }
 
 /**
@@ -95,7 +95,8 @@ export async function expandWorkspaceConfigs(
   // `format` object of the root block with a `--format` value. Leave that flag
   // to `mergeFlags`.
   const { format: _format, ...workspaceFlags } = flags;
-  const { configs } = await resolveWorkspace({ ...config }, workspaceFlags, LOADER_CONTEXT, {
+  const workspaceRoot = { ...config, cwd: path.resolve(config.cwd ?? '') };
+  const { configs } = await resolveWorkspace(workspaceRoot, workspaceFlags, LOADER_CONTEXT, {
     async loadConfig({ cwd: packageDir = process.cwd(), config: workspaceConfig }, context) {
       if (typeof workspaceConfig === 'string') {
         throw new Error(
@@ -105,7 +106,10 @@ export async function expandWorkspaceConfigs(
       const packageConfigs =
         workspaceConfig === false || !loadPackageConfigs
           ? []
-          : await loadPackageConfigs(packageDir);
+          : await loadPackageConfigs(packageDir, {
+              ...context.rootConfig,
+              format: rootConfig.format,
+            });
       const base = { ...context.rootConfig };
       // `resolveWorkspace` drops a config without an `entry` before tsdown
       // applies its default entry, so set the default here.

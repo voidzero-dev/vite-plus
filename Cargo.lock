@@ -8331,6 +8331,7 @@ dependencies = [
 name = "vp_global_cli"
 version = "1.11.1"
 dependencies = [
+ "base64-simd",
  "clap",
  "clap_complete",
  "console",
@@ -8345,6 +8346,7 @@ dependencies = [
  "indoc",
  "jiff",
  "js-semver",
+ "junction",
  "oxc_resolver",
  "pathdiff",
  "rustc-hash",
@@ -8352,6 +8354,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
+ "sha2",
  "tar",
  "temp-env",
  "tempfile",

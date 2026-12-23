@@ -6,11 +6,11 @@ use flate2::read::GzDecoder;
 use futures::StreamExt;
 use tar::Archive;
 use tokio::process::Command;
-use vp_shared::{PrependOptions, ToolPathEnv, progress::Progress};
+use vp_shared::{PrependOptions, RedactedUrl, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
 
 use self::outdated::OutdatedPackage;
-use crate::{commands::env::config::resolve_version, error::Error};
+use crate::{commands::env::config::resolve_global_version, error::Error};
 
 pub(crate) mod bin_lock;
 pub mod install;
@@ -68,13 +68,10 @@ struct NpmRegistry {
 
 impl NpmRegistry {
     async fn resolve() -> Result<Self, Error> {
-        let cwd = current_dir()?;
-        let resolution = resolve_version(&cwd).await?;
-        let runtime = vp_js_runtime::download_runtime(
-            vp_js_runtime::JsRuntimeType::Node,
-            &resolution.version,
-        )
-        .await?;
+        let node_version = resolve_global_version().await?;
+        let runtime =
+            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &node_version)
+                .await?;
 
         Ok(Self::new(runtime.get_bin_prefix()))
     }
@@ -276,11 +273,7 @@ pub(crate) fn deprecation_message(package_name: &str, version: &str, message: &s
 
 /// Return true for package specs that refer to local filesystem content.
 pub(crate) fn is_local_package_spec(spec: &str) -> bool {
-    spec == "."
-        || spec == ".."
-        || spec.starts_with("./")
-        || spec.starts_with("../")
-        || spec.starts_with('/')
+    spec.starts_with(['.', '/'])
         || spec.starts_with("file:")
         || (cfg!(windows)
             && spec.len() >= 3
@@ -339,6 +332,39 @@ pub(crate) fn update_version_spec(spec: &str) -> Option<String> {
     } else {
         Some(version_spec.to_owned())
     }
+}
+
+/// Spec that reinstalls a package from the folder, tarball, Git repository, or
+/// URL that `spec` names. `None` when `spec` names a registry package.
+///
+/// Local paths become absolute, so the result works from any directory. URL
+/// credentials are redacted, because the result is stored and printed.
+pub(crate) fn non_registry_spec(spec: &str) -> Option<String> {
+    let absolute = |path: &str| match resolve_local_package_path(path) {
+        // npm expands `~` in a `file:` spec, but the shell doesn't.
+        Ok(resolved) if !path.starts_with("file:~") => {
+            resolved.clean().unwrap_or(resolved).as_path().display().to_string()
+        }
+        _ => path.to_owned(),
+    };
+    if is_local_package_spec(spec) {
+        return Some(absolute(spec));
+    }
+    let (name, Some(selector)) = split_package_spec(spec) else { return None };
+    let is_alias = selector.get(..4).is_some_and(|scheme| scheme.eq_ignore_ascii_case("npm:"));
+    // npm reads `owner/repo.tgz` as a GitHub repository, and any other tarball path as a file.
+    let source = if is_local_package_spec(selector)
+        || (is_tarball_spec(selector)
+            && !selector.contains(':')
+            && selector.matches('/').count() != 1)
+    {
+        absolute(selector)
+    } else if is_alias || is_registry_selector(selector) {
+        return None;
+    } else {
+        RedactedUrl::new(selector).to_string()
+    };
+    Some(format!("{name}@{source}"))
 }
 
 fn is_registry_selector(selector: &str) -> bool {
@@ -623,6 +649,34 @@ mod tests {
         assert_eq!(update_version_spec("some-pkg@archive.tgz"), None);
         assert_eq!(update_version_spec("some-pkg@archive.tar.gz"), None);
         assert_eq!(update_version_spec("some-pkg@archive.tar"), None);
+    }
+
+    #[test]
+    fn non_registry_spec_reinstalls_from_any_directory() {
+        let absolute = |path| {
+            let path = current_dir().unwrap().join(path).clean().unwrap();
+            path.as_path().display().to_string()
+        };
+        assert_eq!(non_registry_spec("./pkg"), Some(absolute("pkg")));
+        assert_eq!(non_registry_spec("file:./dir/../pkg.tgz"), Some(absolute("pkg.tgz")));
+        assert_eq!(
+            non_registry_spec("@scope/pkg@file:./pkg"),
+            Some(format!("@scope/pkg@{}", absolute("pkg")))
+        );
+        for path in ["a.tgz", "a/b/c.tgz", ".local"] {
+            let expected = format!("pkg@{}", absolute(path));
+            assert_eq!(non_registry_spec(&format!("pkg@{path}")), Some(expected));
+        }
+        assert_eq!(
+            non_registry_spec("pkg@https://user:secret@example.org/pkg.tgz").as_deref(),
+            Some("pkg@https://***@example.org/pkg.tgz")
+        );
+        for spec in ["pkg@github:user/repo", "pkg@https://example.org/pkg.tgz", "pkg@file:~/pkg"] {
+            assert_eq!(non_registry_spec(spec).as_deref(), Some(spec));
+        }
+        for spec in ["pkg", "@scope/pkg", "pkg@^1", "pkg@npm:@scope/other@1", "pkg@NPM:other"] {
+            assert_eq!(non_registry_spec(spec), None, "{spec}");
+        }
     }
 
     #[test]

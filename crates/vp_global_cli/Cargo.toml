@@ -53,12 +53,17 @@ vt_workspace = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+junction = { workspace = true }
+
 [target.'cfg(windows)'.dev-dependencies]
 winreg = { workspace = true }
 
 [dev-dependencies]
+base64-simd = { workspace = true }
 httpmock = { workspace = true }
 serial_test = { workspace = true }
+sha2 = { workspace = true }
 tar = { workspace = true }
 temp-env = { workspace = true }
 vp_shared = { workspace = true, features = ["test-utils"] }

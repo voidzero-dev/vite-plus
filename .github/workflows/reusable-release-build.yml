@@ -35,22 +35,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Pull request jobs mount the cache volume of a Namespace runner profile, so a release
+          # build must not run tools from it. These labels select the machine directly and mount
+          # no volume. Do not add `-with-cache` or use a profile that has a volume.
           - target: aarch64-apple-darwin
-            os: namespace-profile-mac-default
+            os: nscloud-macos-sequoia-arm64-6x14
             rust-cache: true
           - target: x86_64-apple-darwin
-            os: namespace-profile-mac-default
+            os: nscloud-macos-sequoia-arm64-6x14
           - target: aarch64-unknown-linux-gnu
-            os: namespace-profile-linux-x64-default
+            os: nscloud-ubuntu-24.04-amd64-4x8
             rust-cache: true
           - target: aarch64-unknown-linux-musl
-            os: namespace-profile-linux-x64-default
+            os: nscloud-ubuntu-24.04-amd64-4x8
           - target: x86_64-unknown-linux-gnu
-            os: namespace-profile-linux-x64-default
+            os: nscloud-ubuntu-24.04-amd64-4x8
             upload-dist: true
           - target: x86_64-unknown-linux-musl
-            os: namespace-profile-linux-x64-default
+            os: nscloud-ubuntu-24.04-amd64-4x8
           # Windows builds the binding in parallel with the CLI, installer and shim.
+          # Its runner profile has no cache volume.
           - target: x86_64-pc-windows-msvc
             os: namespace-profile-windows-4c-8g
             part: cli

@@ -12,17 +12,23 @@ import { findGitRoot } from '../../utils/git.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
+import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
 import { projectUsesVitestDirectly } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
+  CODE_EXTENSIONS,
   DISABLED_IMPORT_RULE_CONFIG,
+  MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
+  packageDeclaresRuntimeDependency,
   packageOwnsOxlintApi,
   PLAYWRIGHT_PROVIDER,
   readPackageJsonIfExists,
   RETENTION_SCAN_SKIP_DIRS,
+  warnMigration,
 } from './shared.ts';
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
@@ -698,4 +704,85 @@ export function dropDeadOxlintPluginsDependency(
     });
   }
   return changed;
+}
+
+const IMPORTED_PACKAGE = new RegExp(
+  MODULE_REFERENCE_START + /((?:@[^/'"`]+\/)?[^/'"`]+)/.source,
+  'g',
+);
+
+/**
+ * Find the devDependencies of a replaced tool that project files still import, and report
+ * them. Maps each package directory to the names to keep, each with a file that imports it.
+ * Call this after the tool's config files are deleted, because their imports do not count.
+ */
+export function keepImportedDevDependencies(
+  workspace: WorkspaceProjects,
+  tool: string,
+  isReplaced: (name: string) => boolean,
+  report?: MigrationReport,
+): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
+  const installed = new Map<string, ReadonlySet<string>>();
+
+  function installs(dir: string, name: string): boolean {
+    let names = installed.get(dir);
+    if (!names) {
+      names = collectInstallDependencyNames(
+        readPackageJsonIfExists(path.join(dir, 'package.json')),
+      );
+      installed.set(dir, names);
+    }
+    return names.has(name);
+  }
+
+  function keepSuppliers(name: string, file: string): void {
+    let nearest = path.dirname(file);
+    while (nearest.length > workspace.rootDir.length && !installs(nearest, name)) {
+      nearest = path.dirname(nearest);
+    }
+    // Hoisting can supply a package that only another workspace package declares.
+    const suppliers = installs(nearest, name)
+      ? [nearest]
+      : projectPaths.filter((dir) => installs(dir, name));
+    for (const dir of suppliers) {
+      // A package outside the workspace has no entry: migration does not change its manifest.
+      const names = kept.get(dir);
+      if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
+        names.set(name, file);
+      }
+    }
+  }
+
+  // The callback never reports a match, so the walk visits every file.
+  sourceTreeMatches(
+    workspace.rootDir,
+    (content, file) => {
+      for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
+        for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
+          keepSuppliers(name, file);
+        }
+      }
+      return false;
+    },
+    {
+      crossPackageBoundaries: true,
+      extensions: CODE_EXTENSIONS,
+      includeExtensionless: true,
+      skipDirs: RETENTION_SCAN_SKIP_DIRS,
+      skipGitignoredDirs: true,
+    },
+  );
+
+  for (const [dir, names] of kept) {
+    if (names.size > 0) {
+      const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
+      warnMigration(
+        `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still import: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
+        report,
+      );
+    }
+  }
+  return kept;
 }

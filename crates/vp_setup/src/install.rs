@@ -504,6 +504,10 @@ async fn prepare_install_runtime(
     node_version: Option<NodeVersion<'_>>,
     registry: Option<&str>,
 ) -> Result<(vp_js_runtime::JsRuntime, AbsolutePathBuf), Error> {
+    // Use the CLI mirror for the installer's pinned pnpm. Leave the registry
+    // unset when neither --registry nor the environment selects a mirror.
+    let env_registry = EnvConfig::npm_registry_from_env();
+    let registry = registry.or(env_registry.as_deref());
     let pnpm_dir = bootstrap_pnpm(PINNED_PNPM_VERSION, PINNED_PNPM_INTEGRITY, registry)
         .await
         .map_err(|error| {
