@@ -39,7 +39,7 @@ pub async fn version_for_lockfile(
         _ => load_config()
             .await?
             .default_package_manager_version_for(kind)
-            .map(|version| parse_package_manager_spec(&format!("{kind}@{version}")))
+            .map(|version| parse_package_manager_spec(&vt_str::format!("{kind}@{version}")))
             .transpose()?,
     };
     Ok(spec.map(|(_, version, hash)| (version, hash)))
