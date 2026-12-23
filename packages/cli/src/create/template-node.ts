@@ -15,15 +15,15 @@ import { splitPackageSpecifier } from '../utils/package.ts';
 import { isSamePath } from '../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../utils/spinner.ts';
 import { accent } from '../utils/terminal.ts';
-import { prependToPathToEnvs } from './command.ts';
+import { getPathKey } from './command.ts';
 
 /** The Node.js release that runs a template in place of the fallback version. */
 export interface TemplateNode {
   version: string;
   /** The `engines.node` of the template that selected the release. */
   range: string;
-  /** The directory with `node` and its npm, or the whole `PATH` when a system npm must stay first. */
-  location: { binDir: string } | { path: string };
+  /** `PATH` for the commands that run on the release. */
+  path: string;
 }
 
 /** The Node.js version of a new project that does not use the version that runs `vp create`. */
@@ -73,24 +73,27 @@ async function readOutput(
   }
 }
 
-/** `PATH` without the Node.js that runs this process. */
-function getPathWithoutCurrentNode(): string | undefined {
+/**
+ * `PATH` without the Node.js that runs this process. After `vp env off node`, `vp env`
+ * reports the first `node` on `PATH` as the one of the system.
+ */
+function getPathWithoutCurrentNode(envs: NodeJS.ProcessEnv): string | undefined {
   const binDir = path.dirname(process.execPath);
-  const directories = process.env.PATH?.split(path.delimiter);
-  return directories?.filter((dir) => !isSamePath(dir, binDir)).join(path.delimiter);
+  const installDir = process.platform === 'win32' ? binDir : path.dirname(binDir);
+  // Vite+ puts `binary-only` first when a system npm must stay before the npm in `binDir`.
+  const nodeDirs = [binDir, path.join(installDir, 'binary-only')];
+  return envs[getPathKey(envs)]
+    ?.split(path.delimiter)
+    .filter((dir) => !nodeDirs.some((nodeDir) => isSamePath(dir, nodeDir)))
+    .join(path.delimiter);
 }
 
 /** The `node` value in the JSON output of a `vp env` command, or `undefined` when it fails. */
-async function readVpEnvNode(
-  args: Array<string>,
-  cwd: string,
-  envs?: NodeJS.ProcessEnv,
-): Promise<JsonValue | undefined> {
+async function readVpEnvNode(args: Array<string>, cwd: string): Promise<JsonValue | undefined> {
   const output = await readOutput({
     ...getVpCommand(['env', ...args, '--json']),
     cwd,
-    // After `vp env off node`, `vp env` reports the first `node` on PATH as the one of the system.
-    envs: { PATH: getPathWithoutCurrentNode(), ...envs },
+    envs: { PATH: getPathWithoutCurrentNode(process.env) },
     // A slow request for the Node.js index must not block a template that can run without it.
     timeoutMs: 10_000,
   });
@@ -102,8 +105,8 @@ async function readVpEnvNode(
 }
 
 /** The Node.js version that `vp env` selects in `cwd`. The object is empty after a failure. */
-async function readCurrentNode(cwd: string, envs?: NodeJS.ProcessEnv): Promise<JsonObject> {
-  const node = await readVpEnvNode(['current', 'node'], cwd, envs);
+async function readCurrentNode(cwd: string): Promise<JsonObject> {
+  const node = await readVpEnvNode(['current', 'node'], cwd);
   return isObjectValue(node) ? node : {};
 }
 
@@ -144,27 +147,20 @@ export function matchesCurrentNode(range: string): boolean {
   );
 }
 
-/** The path of an installed release that starts on this system. */
-async function findNodeBinary(version: string, cwd: string): Promise<string | undefined> {
-  const { bin_path: command } = await readCurrentNode(cwd, { VP_NODE_VERSION: version });
-  if (typeof command !== 'string') {
-    return undefined;
-  }
-  const output = await readOutput({ command, args: ['-p', 'process.versions.node'], cwd });
-  return output === version ? command : undefined;
-}
-
 /**
- * `PATH` with an installed release that starts on this system and with a system npm. The
- * directory of that npm can contain `node` too, so Vite+ puts only the `node` of the release
- * before it, as for each child process of its `node` shim.
+ * `PATH` of `envs` with an installed release first, or `undefined` when the release does not
+ * start on this system. `vp env exec` keeps a system npm before the npm of the release.
  */
-async function readPathWithSystemNpm(version: string, cwd: string): Promise<string | undefined> {
+async function readPathWithNode(
+  version: string,
+  cwd: string,
+  envs: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   const script = '[process.versions.node, process.env.PATH].join(path.delimiter)';
   const output = await readOutput({
     ...getVpCommand(['env', 'exec', 'node', '-p', script]),
     cwd,
-    envs: { VP_NODE_VERSION: version },
+    envs: { PATH: getPathWithoutCurrentNode(envs), VP_NODE_VERSION: version },
   });
   const prefix = `${version}${path.delimiter}`;
   return output?.startsWith(prefix) ? output.slice(prefix.length) : undefined;
@@ -182,12 +178,12 @@ export async function selectTemplateNode(options: {
   template: string;
   range: string;
   cwd: string;
-  /** Whether a system npm runs the template, as `usesSystemNpm()` returns. */
-  systemNpm?: boolean;
+  /** The environment of the template. */
+  envs: NodeJS.ProcessEnv;
   interactive?: boolean;
   silent?: boolean;
 }): Promise<TemplateNode | undefined> {
-  const { template, range, cwd, systemNpm, interactive, silent = false } = options;
+  const { template, range, cwd, envs, interactive, silent = false } = options;
   if (matchesCurrentNode(range)) {
     return undefined;
   }
@@ -213,16 +209,9 @@ export async function selectTemplateNode(options: {
     spinner.stop(`Node.js ${version} installed`);
   }
 
-  if (systemNpm) {
-    const pathWithNpm = await readPathWithSystemNpm(version, cwd);
-    if (pathWithNpm) {
-      return { version, range, location: { path: pathWithNpm } };
-    }
-  } else {
-    const binary = await findNodeBinary(version, cwd);
-    if (binary) {
-      return { version, range, location: { binDir: path.dirname(binary) } };
-    }
+  const pathWithNode = await readPathWithNode(version, cwd, envs);
+  if (pathWithNode) {
+    return { version, range, path: pathWithNode };
   }
   if (!silent) {
     log.warn(`Node.js ${version} does not start on this system`);
@@ -243,17 +232,9 @@ export function logTemplateNode({ version, range }: TemplateNode, template: stri
 }
 
 /** Make child processes with `envs` use `node`, like `vp env exec --node`. */
-export function applyTemplateNode(
-  { version, location }: Pick<TemplateNode, 'version' | 'location'>,
-  envs: NodeJS.ProcessEnv,
-) {
-  if ('binDir' in location) {
-    prependToPathToEnvs(location.binDir, envs, { moveToFront: true });
-  } else {
-    const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
-    envs[pathKey] = location.path;
-  }
-  envs.VP_NODE_VERSION = version;
+export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
+  envs[getPathKey(envs)] = node.path;
+  envs.VP_NODE_VERSION = node.version;
 }
 
 /**
@@ -361,20 +342,6 @@ export function usesBundledNpm(workspaceInfo: WorkspaceInfo): boolean {
   return (
     packageManager === PackageManager.npm &&
     isSamePath(downloadPackageManager.binPrefix, path.dirname(process.execPath))
-  );
-}
-
-/**
- * Whether the package manager is an npm on PATH that does not come with the current Node.js.
- * `vp env off npm` prefers it, so it must run on each Node.js release.
- */
-export function usesSystemNpm(workspaceInfo: WorkspaceInfo): boolean {
-  const { packageManager, downloadPackageManager } = workspaceInfo;
-  const directories = process.env.PATH?.split(path.delimiter) ?? [];
-  return (
-    packageManager === PackageManager.npm &&
-    !usesBundledNpm(workspaceInfo) &&
-    directories.some((dir) => isSamePath(dir, downloadPackageManager.binPrefix))
   );
 }
 

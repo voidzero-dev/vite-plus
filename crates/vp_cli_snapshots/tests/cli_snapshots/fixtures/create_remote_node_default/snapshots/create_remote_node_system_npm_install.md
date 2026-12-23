@@ -66,3 +66,25 @@ the system npm also installs the project after the pin
 
 ```
 ```
+
+## `VP_PACKAGE_MANAGER=pnpm@10.18.0 VP_SKIP_INSTALL=1 PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin vp create vp-test-node-range --no-interactive --no-agent --no-editor --no-git --no-hooks -- pnpm-app --show-npm`
+
+the generator of a pnpm project also gets the system npm
+
+```
+● pnpm@10.18.0 installing...
+● pnpm@10.18.0 installed
+◇ Generating project…
+● Using Node.js <version> because create-vp-test-node-range requires 24.22.1
+  Your Vite+ global default stays 22.23.4
+● Running: vp dlx -- create-vp-test-node-range@1.0.0 pnpm-app --show-npm
+create-vp-test-node-range: Created pnpm-app with Node.js 24.
+create-vp-test-node-range: Its child processes use npm 10.
+◆ ✔ Created vite.config.ts in pnpm-app/vite.config.ts
+● Formatting code...
+● Code formatted
+◇ Scaffolded pnpm-app
+• Node <version>  pnpm <version>
+! The project declares no Node.js version, so Vite+ would run it on 22.23.4
+→ Next: cd pnpm-app && vp env pin 24.22.1 --target node-version && vp run
+```

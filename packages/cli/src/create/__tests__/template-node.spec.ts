@@ -20,7 +20,6 @@ import {
   readProjectNodeVersion,
   selectTemplateNode,
   updateBundledNpm,
-  usesSystemNpm,
 } from '../template-node.ts';
 import { makeWorkspaceInfo } from './workspace-fixture.ts';
 
@@ -32,9 +31,8 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 const vp = '/vite-plus/bin/vp';
 const cwd = '/workspace';
 const nodeDir = path.dirname(process.execPath);
-const nodePath = (version: string) => path.resolve('/js_runtime/node', version, 'bin/node');
 
-/** Commands that ran: `vp env` commands without `vp env`, and `<path> <args>` for a Node.js release. */
+/** Commands that ran, without `vp env`. */
 const commands: Array<string> = [];
 let messages: Array<string> = [];
 
@@ -62,23 +60,27 @@ function mockVpEnv(answers: Record<string, JsonValue | Error | undefined>) {
 
 const listRemote = 'list-remote node --all --json';
 const list = 'list node --json';
+/** `PATH` when `vp env exec` puts the `node` of a release first. */
+const selectedPath = (version: string) =>
+  [path.resolve('/js_runtime/node', version, 'bin'), '/other/bin'].join(path.delimiter);
+const envExec = (version: string) =>
+  `exec node -p [process.versions.node, process.env.PATH].join(path.delimiter) (${version})`;
 /** The answers for a release that starts on this system. */
 const starts = (version: string): Record<string, JsonValue> => ({
   [`install ${version}`]: '',
-  [`current node --json (${version})`]: { node: { version, bin_path: nodePath(version) } },
-  [`${nodePath(version)} -p process.versions.node`]: `${version}\n`,
+  [envExec(version)]: `${version}${path.delimiter}${selectedPath(version)}\n`,
 });
 const selected = (version: string, range: string) => ({
   version,
   range,
-  location: { binDir: path.dirname(nodePath(version)) },
+  path: selectedPath(version),
 });
 const lts = (version: string, installed = false) => ({ version, lts: 'Lithium', installed });
 const nonLts = (version: string, installed = false) => ({ version, lts: null, installed });
 
 // Version 90 and later never match the Node.js that runs this test.
-const select = (range: string) =>
-  selectTemplateNode({ template: 'create-app@1.0.0', range, cwd, interactive: false });
+const select = (range: string, envs = process.env) =>
+  selectTemplateNode({ template: 'create-app@1.0.0', range, cwd, envs, interactive: false });
 
 beforeEach(() => {
   commands.length = 0;
@@ -136,7 +138,7 @@ describe('selectTemplateNode', () => {
     await select('90');
 
     const envs = vi.mocked(runCommandSilently).mock.calls.map(([options]) => options.envs);
-    expect(envs).toHaveLength(3);
+    expect(envs).toHaveLength(2);
     for (const env of envs) {
       expect(env.VP_LOG).toBeUndefined();
       expect(env.NODE_OPTIONS).toBeUndefined();
@@ -154,17 +156,24 @@ describe('selectTemplateNode', () => {
     expect(commands).toContain('install 90.1.0');
   });
 
-  // `vp env off node` makes `vp env` report the first `node` on PATH, which runs this process.
-  it('reads the releases without the current Node.js on PATH', async () => {
+  // After `vp env off node`, `vp env` uses the first `node` on PATH, which runs this process.
+  // Vite+ puts it in `binary-only` when a system npm must stay before the npm of that Node.js.
+  it('hides the current Node.js on PATH from Vite+', async () => {
     const other = path.resolve('/other/bin');
-    vi.stubEnv('PATH', [nodeDir, other].join(path.delimiter));
+    const template = path.resolve('/template/bin');
+    const nodeOnly = path.resolve(
+      nodeDir,
+      process.platform === 'win32' ? '.' : '..',
+      'binary-only',
+    );
+    const directories = [nodeOnly, other, nodeDir];
+    vi.stubEnv('PATH', directories.join(path.delimiter));
     mockVpEnv({ [listRemote]: { node: [lts('90.1.0', true)] }, ...starts('90.1.0') });
-    await select('90');
+    // The commands of the template have more directories, such as the one of the package manager.
+    await select('90', { Path: [template, ...directories].join(path.delimiter) });
 
-    const queries = vi
-      .mocked(runCommandSilently)
-      .mock.calls.filter(([{ command }]) => command === vp);
-    expect(queries.map(([{ envs }]) => envs.PATH)).toEqual([other, other]);
+    const paths = vi.mocked(runCommandSilently).mock.calls.map(([{ envs }]) => envs.PATH);
+    expect(paths).toEqual([other, [template, other].join(path.delimiter)]);
   });
 
   it('shows a download', async () => {
@@ -211,12 +220,12 @@ describe('selectTemplateNode', () => {
 
   it.each([
     ['fails', undefined],
-    ['is another version', '22.23.4'],
-  ])('keeps the fallback version when the binary of a release %s', async (_, output) => {
+    ['is another version', `22.23.4${path.delimiter}${selectedPath('90.1.0')}`],
+  ])('keeps the fallback version when a release %s', async (_, output) => {
     mockVpEnv({
       [listRemote]: { node: [lts('90.1.0', true)] },
       ...starts('90.1.0'),
-      [`${nodePath('90.1.0')} -p process.versions.node`]: output,
+      [envExec('90.1.0')]: output,
     });
 
     expect(await select('90')).toBeUndefined();
@@ -232,48 +241,6 @@ describe('selectTemplateNode', () => {
       'Node.js 90.1.0 is not available',
       'error: no such version',
     ]);
-  });
-});
-
-// After `vp env off npm`, a system npm goes before the npm that comes with a Node.js release.
-describe('a system npm', () => {
-  const systemBin = path.resolve('/system-npm/bin');
-  const nodeOnly = path.resolve('/js_runtime/node/90.1.0/binary-only');
-  const selectedPath = [nodeOnly, systemBin].join(path.delimiter);
-  const envExec =
-    'exec node -p [process.versions.node, process.env.PATH].join(path.delimiter) (90.1.0)';
-  const selectWithNpm = (output?: string) => {
-    mockVpEnv({ [listRemote]: { node: [lts('90.1.0', true)] }, [envExec]: output });
-    const options = { template: 'create-app', range: '90', cwd, interactive: false };
-    return selectTemplateNode({ ...options, systemNpm: true });
-  };
-
-  it('stays before the npm of the selected version', async () => {
-    const node = await selectWithNpm(`90.1.0${path.delimiter}${selectedPath}\n`);
-
-    expect(node).toEqual({ version: '90.1.0', range: '90', location: { path: selectedPath } });
-    const envs = { Path: systemBin };
-    applyTemplateNode(node!, envs);
-    expect(envs).toEqual({ Path: selectedPath, VP_NODE_VERSION: '90.1.0' });
-  });
-
-  it.each([
-    ['fails', undefined],
-    ['is another version', `22.23.4${path.delimiter}${selectedPath}`],
-  ])('keeps the fallback version when the selected version %s', async (_, output) => {
-    expect(await selectWithNpm(output)).toBeUndefined();
-    expect(messages).toEqual(['Node.js 90.1.0 does not start on this system']);
-  });
-
-  it.each<[string, string, Partial<WorkspaceInfo>, boolean]>([
-    ['npm on PATH', systemBin, {}, true],
-    ['the npm of the current Node.js', nodeDir, {}, false],
-    ['an npm that Vite+ manages', path.resolve('/package_manager/npm/bin'), {}, false],
-    ['pnpm on PATH', systemBin, { packageManager: PackageManager.pnpm }, false],
-  ])('for %s', (_, binPrefix, override, expected) => {
-    vi.stubEnv('PATH', [nodeDir, systemBin].join(path.delimiter));
-
-    expect(usesSystemNpm(workspace(binPrefix, override))).toBe(expected);
   });
 });
 
@@ -300,15 +267,11 @@ describe('logTemplateNode', () => {
 });
 
 describe('applyTemplateNode', () => {
-  it('puts the selected version before the fallback version', () => {
-    const [binDir, fallback, other] = ['90', '24', 'other'].map((dir) => path.resolve('/', dir));
-    const envs = { Path: [fallback, binDir, other].join(path.delimiter) };
-    applyTemplateNode({ version: '90.1.0', location: { binDir } }, envs);
+  it('replaces PATH with the one of the selected version', () => {
+    const envs = { Path: '/other/bin' };
+    applyTemplateNode(selected('90.1.0', '90'), envs);
 
-    expect(envs).toEqual({
-      Path: [binDir, fallback, other].join(path.delimiter),
-      VP_NODE_VERSION: '90.1.0',
-    });
+    expect(envs).toEqual({ Path: selectedPath('90.1.0'), VP_NODE_VERSION: '90.1.0' });
   });
 });
 
@@ -364,7 +327,7 @@ describe('keepTemplateNode', () => {
         undeclared: true,
       });
       expect(process.env.VP_NODE_VERSION).toBe('90.1.0');
-      expect(process.env.PATH?.split(path.delimiter)[0]).toBe(node.location.binDir);
+      expect(process.env.PATH).toBe(node.path);
     },
   );
 
@@ -447,12 +410,13 @@ const pin = (version?: string) => ({
 });
 
 describe('updateBundledNpm', () => {
+  const nodePath = path.resolve('/js_runtime/node/90.1.0/bin/node');
   // For a range, `vp env current` can name a newer release than the one that runs commands.
   const answers = {
     'current node --json': { node: { version: '90.2.0', source: 'engines.node' } },
     'npm --version': '11.19.1\n',
     'node -p process.versions.node': '90.1.0\n',
-    'node -p process.execPath': `${nodePath('90.1.0')}\n`,
+    'node -p process.execPath': `${nodePath}\n`,
   };
   const bundled = path.join(nodeDir, 'npm');
   let project: string;
@@ -476,7 +440,7 @@ describe('updateBundledNpm', () => {
       const info = workspace(nodeDir, { packageManagerOverride });
 
       expect(await updateBundledNpm(info, project, true)).toEqual({ version: '90.1.0' });
-      const npm = path.join(path.dirname(nodePath('90.1.0')), 'npm');
+      const npm = path.join(path.dirname(nodePath), 'npm');
       expect(npmOf(info)).toEqual(['11.19.1', '11.19.1', npm]);
       expect(readManifest()).toEqual(pin('11.19.1'));
     },

@@ -78,18 +78,19 @@ export async function runCommandAndDetectProjectDir(
   };
 }
 
+/** The name of `PATH` in a copy of `process.env`, for example `Path` on Windows. */
+export function getPathKey(envs: NodeJS.ProcessEnv): string {
+  return Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+}
+
 /**
  * Add a directory to the front of PATH. A listed directory keeps its position,
  * because the directory of a system package manager can also contain a Node.js,
- * which must not replace the selected one. `moveToFront` moves it.
+ * which must not replace the selected one.
  */
-export function prependToPathToEnvs(
-  extraPath: string,
-  envs: NodeJS.ProcessEnv,
-  options?: { moveToFront?: boolean },
-) {
+export function prependToPathToEnvs(extraPath: string, envs: NodeJS.ProcessEnv) {
   const delimiter = path.delimiter;
-  const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const pathKey = getPathKey(envs);
 
   const current = envs[pathKey] ?? '';
 
@@ -97,9 +98,6 @@ export function prependToPathToEnvs(
   const parts = current.split(delimiter).filter(Boolean);
   if (!parts.includes(extraPath)) {
     envs[pathKey] = extraPath + (current ? delimiter + current : '');
-  } else if (options?.moveToFront) {
-    const others = parts.filter((part) => part !== extraPath);
-    envs[pathKey] = [extraPath, ...others].join(delimiter);
   }
   return envs;
 }

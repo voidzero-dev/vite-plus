@@ -35,7 +35,6 @@ import {
   matchesCurrentNode,
   selectTemplateNode,
   usesBundledNpm,
-  usesSystemNpm,
 } from '../template-node.ts';
 import { getPackageManagerSpecifier, resolveTemplateRelease } from '../template-release.ts';
 import { ensureGitignoreFolder } from '../utils.ts';
@@ -63,7 +62,6 @@ async function selectTemplateRelease(
 ): Promise<TemplateSelection> {
   const { name } = splitPackageSpecifier(template);
   const cwd = workspaceInfo.rootDir;
-  const systemNpm = usesSystemNpm(workspaceInfo);
   const select = async (
     selectEnvs: NodeJS.ProcessEnv,
     previous?: TemplateSelection,
@@ -78,7 +76,7 @@ async function selectTemplateRelease(
         ? await fetchPublishedRelease(release)
         : published;
     const node = range
-      ? await selectTemplateNode({ template, range, cwd, systemNpm, interactive, silent })
+      ? await selectTemplateNode({ template, range, cwd, envs, interactive, silent })
       : undefined;
     // Without another Node.js, let the package manager select the version. For a specifier
     // without one, npm prefers a release that supports the current Node.js.

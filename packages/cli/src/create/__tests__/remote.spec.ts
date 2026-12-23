@@ -430,10 +430,6 @@ describe('executeRemoteTemplate with a Node.js range', () => {
   });
   const defaultVpEnv: Record<string, string> = {
     'list-remote node --all --json': installed,
-    'current node --json (90.1.0)': JSON.stringify({
-      node: { bin_path: path.join(selectedDir, 'node') },
-    }),
-    'process.versions.node': '90.1.0',
     'current node --json': JSON.stringify({ node: { version: '90.2.0', source: 'engines.node' } }),
   };
   let vpEnv: Record<string, string>;
@@ -447,7 +443,10 @@ describe('executeRemoteTemplate with a Node.js range', () => {
     vi.mocked(resolveTemplateRelease).mockReset();
     vi.mocked(runCommandSilently).mockImplementation(async ({ args, envs }) => {
       const session = envs.VP_NODE_VERSION ? ` (${envs.VP_NODE_VERSION})` : '';
-      const stdout = vpEnv[`${args.slice(1).join(' ')}${session}`];
+      const stdout =
+        args[1] === 'exec' && args[2] === 'node'
+          ? [envs.VP_NODE_VERSION, selectedDir, envs.PATH].join(path.delimiter)
+          : vpEnv[`${args.slice(1).join(' ')}${session}`];
       return {
         exitCode: stdout ? 0 : 1,
         stdout: Buffer.from(stdout ?? ''),

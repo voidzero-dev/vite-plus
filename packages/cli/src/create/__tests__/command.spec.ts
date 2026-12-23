@@ -131,12 +131,11 @@ describe('prependToPathToEnvs', () => {
   const [node, system, added] = ['node', 'system', 'added'].map((dir) => path.resolve('/', dir));
 
   it.each([
-    ['adds a new directory', added, undefined, joinDirs(added, node, system)],
+    ['adds a new directory', added, joinDirs(added, node, system)],
     // The directory of a system package manager can also contain another Node.js.
-    ['keeps the position of a listed directory', system, undefined, joinDirs(node, system)],
-    ['moves a listed directory on request', system, { moveToFront: true }, joinDirs(system, node)],
-  ])('%s', (_, dir, options, expected) => {
-    expect(prependToPathToEnvs(dir, { Path: joinDirs(node, system) }, options)).toEqual({
+    ['keeps the position of a listed directory', system, joinDirs(node, system)],
+  ])('%s', (_, dir, expected) => {
+    expect(prependToPathToEnvs(dir, { Path: joinDirs(node, system) })).toEqual({
       Path: expected,
     });
   });

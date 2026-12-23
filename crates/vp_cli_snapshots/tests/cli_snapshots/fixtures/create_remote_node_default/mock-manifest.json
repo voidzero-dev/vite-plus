@@ -35,7 +35,7 @@
         },
         "dist": {
           "tarball": "{REGISTRY}/create-vp-test-node-range/-/create-vp-test-node-range-1.0.0.tgz",
-          "integrity": "sha512-HPgPCCLTlB4hCb75RSSR46il+5vynx3Cn/TjqHkEP12x/5rtE6Cxo3nDvnrB6TmvScGF3ijC5mVc60+elcBfbA=="
+          "integrity": "sha512-7RyaOqjysZwMA8exCSkkzokIXwhgoQ8VzlG/AfKSKq3YQsaouqL8kHdfhTnBiCJyr5mfwq7AIhey8UYlieIXgA=="
         }
       }
     }
