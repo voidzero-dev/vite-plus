@@ -297,7 +297,7 @@ See the [Lint guide](/guide/lint) for configuration details and JS plugin suppor
 
 ### Prettier
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies` unless project files import them, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies` unless project files import them, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists. It also removes `eslint-plugin-prettier` and its `prettier/prettier` rule from the converted lint config. If ESLint stays in the project and that plugin is installed, `prettier` and its config files stay too.
 
 Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
 
@@ -305,7 +305,7 @@ When migrating manually:
 
 - **Options and defaults:** Move Prettier options into `fmt` in `vite.config.ts` and delete the standalone config file. Oxfmt defaults to `printWidth: 100` (Prettier: `80`) and `sortPackageJson: true` (Prettier: `false`), so set them explicitly if you want to preserve Prettier's defaults.
 - **Ignore patterns:** Oxfmt loads `.prettierignore` from the current working directory by default (unless `--ignore-path` is passed), so copying its entries into `fmt.ignorePatterns` in root `vite.config.ts` and removing `.prettierignore` is recommended when running `vp fmt` from subdirectories.
-- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
+- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`. If `lint.jsPlugins` contains `eslint-plugin-prettier`, remove that entry, the `prettier/prettier` rule, and the package too. Rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
