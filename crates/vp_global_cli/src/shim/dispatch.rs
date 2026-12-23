@@ -6,6 +6,7 @@
 //! 3. Tool execution (core shims and package binaries)
 
 use vp_command::FirstPathMatch;
+use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{PackageManagerType, ensure_package_manager_bin};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
@@ -1426,9 +1427,14 @@ async fn cached_project_source_still_current(
     };
 
     let current_source_path = current.source_path.as_path().display().to_string();
-    Ok(entry.source == current.source.as_str()
+    let same_source = entry.source == current.source.as_str()
         && entry.source_path.as_deref() == Some(current_source_path.as_str())
-        && entry.project_version_spec.as_deref() == Some(current.version.as_str()))
+        && entry.project_version_spec.as_deref() == Some(current.version.as_str());
+    if same_source && entry.is_range && !NodeProvider::is_version_alias(&current.version) {
+        let installed = NodeProvider::new().find_cached_version_offline(&current.version).await;
+        return Ok(installed.as_deref() == Some(entry.version.as_str()));
+    }
+    Ok(same_source)
 }
 
 /// Ensure Node.js is installed.

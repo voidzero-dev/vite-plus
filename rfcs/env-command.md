@@ -318,6 +318,8 @@ vite-plus supports the following version specification formats, compatible with 
 | **Wildcard**        | `*`                               | Highest matching (prefers LTS) | time-based (1 hour) |
 | **Latest**          | `latest`                          | Absolute latest version        | time-based (1 hour) |
 
+When a project declares a range, an installed release that matches comes before a newer one from the release index.
+
 ### Exact Versions
 
 Exact three-part versions are used directly without network resolution:
@@ -425,12 +427,11 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 Version resolution results are cached for performance:
 
 - **Exact versions**: Cached until the source file mtime changes
-- **Range versions** (partial, semver, LTS aliases): Cached with 1-hour TTL, then re-resolved to pick up new releases
+- **Range versions** (partial, semver, LTS aliases): Cached with 1-hour TTL, or until the installed releases that match a project's range change
 
 This ensures that:
 
 - Exact version pins are fast and deterministic
-- Range specifications can pick up new releases (e.g., `20` will use a newly released `20.20.0`)
 - LTS aliases automatically use newer patch versions
 
 ### File Format Compatibility
