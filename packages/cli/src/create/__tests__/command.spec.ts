@@ -14,7 +14,7 @@ vi.mock('../../../binding/index.js', () => ({
   runCommand: mockRunCommand,
 }));
 
-const { runCommandAndDetectProjectDir } = await import('../command.ts');
+const { prependToPathToEnvs, runCommandAndDetectProjectDir } = await import('../command.ts');
 
 const tempDirs: Array<string> = [];
 
@@ -119,6 +119,24 @@ describe('runCommandAndDetectProjectDir', () => {
       args: ['create.js'],
       envs: {},
       cwd: path.join(cwd, 'apps'),
+    });
+  });
+});
+
+function joinDirs(...dirs: Array<string>) {
+  return dirs.join(path.delimiter);
+}
+
+describe('prependToPathToEnvs', () => {
+  const [node, system, added] = ['node', 'system', 'added'].map((dir) => path.resolve('/', dir));
+
+  it.each([
+    ['adds a new directory', added, joinDirs(added, node, system)],
+    // The directory of a system package manager can also contain another Node.js.
+    ['keeps the position of a listed directory', system, joinDirs(node, system)],
+  ])('%s', (_, dir, expected) => {
+    expect(prependToPathToEnvs(dir, { Path: joinDirs(node, system) })).toEqual({
+      Path: expected,
     });
   });
 });

@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "npm selected with --npm"
