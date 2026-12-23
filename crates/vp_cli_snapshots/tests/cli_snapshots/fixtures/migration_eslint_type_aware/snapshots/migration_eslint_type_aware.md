@@ -47,13 +47,9 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
-    "plugins": [
-      "oxc",
-      "typescript",
-      "unicorn"
-    ],
+    "plugins": [],
     "categories": {
-      "correctness": "warn"
+      "correctness": "off"
     },
     "env": {
       "builtin": true

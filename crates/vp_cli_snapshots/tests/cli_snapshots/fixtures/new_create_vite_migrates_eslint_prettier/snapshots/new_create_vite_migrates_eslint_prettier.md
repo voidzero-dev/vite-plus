@@ -36,9 +36,9 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
-    plugins: ["oxc", "typescript", "unicorn"],
+    plugins: [],
     categories: {
-      correctness: "warn",
+      correctness: "off",
     },
     env: {
       builtin: true,
@@ -148,7 +148,7 @@ export default defineConfig({
             },
           ],
         },
-        plugins: ["react"],
+        plugins: ["typescript", "react"],
         env: {
           es2020: true,
           browser: true,

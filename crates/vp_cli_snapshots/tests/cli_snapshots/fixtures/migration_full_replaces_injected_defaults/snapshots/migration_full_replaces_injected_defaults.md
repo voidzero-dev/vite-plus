@@ -41,7 +41,7 @@ VITE+ - The Unified Toolchain for the Web
 the converted rules and format options replace the injected defaults. The default blocks hold no settings, so treating them as an existing config would lose every converted setting
 
 ```
-// vp migrate: merged .oxlintrc.json (a7a54b89d952577ec10ce2ffd3ab980e).
+// vp migrate: merged .oxlintrc.json (c16f18e5362b9ad8e5e15efb1375a736).
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
@@ -53,13 +53,9 @@ export default defineConfig({
     ignorePatterns: [],
   },
   lint: {
-  "plugins": [
-    "oxc",
-    "typescript",
-    "unicorn"
-  ],
+  "plugins": [],
   "categories": {
-    "correctness": "warn"
+    "correctness": "off"
   },
   "env": {
     "builtin": true

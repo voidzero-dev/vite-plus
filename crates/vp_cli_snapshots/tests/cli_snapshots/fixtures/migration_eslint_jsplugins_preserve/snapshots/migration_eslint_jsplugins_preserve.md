@@ -45,11 +45,7 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
-    "plugins": [
-      "oxc",
-      "typescript",
-      "unicorn"
-    ],
+    "plugins": [],
     "jsPlugins": [
       "eslint-plugin-survives",
       {
@@ -58,7 +54,7 @@ export default defineConfig({
       }
     ],
     "categories": {
-      "correctness": "warn"
+      "correctness": "off"
     },
     "env": {
       "builtin": true

@@ -28,11 +28,7 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
-    "plugins": [
-      "oxc",
-      "typescript",
-      "unicorn"
-    ],
+    "plugins": [],
     "jsPlugins": [
       {
         "name": "vite-plus",
@@ -40,7 +36,7 @@ export default defineConfig({
       }
     ],
     "categories": {
-      "correctness": "warn"
+      "correctness": "off"
     },
     "env": {
       "builtin": true

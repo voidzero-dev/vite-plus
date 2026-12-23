@@ -240,8 +240,17 @@ export async function migrateEslintToOxlint(
     // published version that is not newer than the pin.
     const { versions } = await import('../versions.js');
     const migratePackage = `@oxlint/migrate@${await resolveOxlintMigrateVersion(versions.oxlint)}`;
+    // `--merge` only merges into a pre-existing `.oxlintrc.json`; without
+    // one it has no effect except switching the converter to first-write-wins
+    // rule emission, which silently drops severity overrides from later ESLint
+    // config blocks (e.g. a final block demoting preset rules to `warn`/`off`
+    // — https://github.com/voidzero-dev/vite-plus/issues/4074). Pass it only
+    // when there is a config to merge into; otherwise the converter's default
+    // last-write-wins mode keeps the project's severities. Mirror the
+    // converter's own condition (`existsSync(<output file>)`), not
+    // `detectOxlintConfig`: it never merges into `.oxlintrc.jsonc`.
     const migrateArgs = [
-      '--merge',
+      ...(fs.existsSync(path.join(projectPath, '.oxlintrc.json')) ? ['--merge'] : []),
       ...(!hasBaseUrlInTsconfig(projectPath) ? ['--type-aware'] : []),
       '--with-nursery',
       '--details',

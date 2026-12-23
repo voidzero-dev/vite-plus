@@ -1,0 +1,7 @@
+[[case]]
+name = "migration_eslint_rule_overrides"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration must preserve severity overrides from later ESLint config blocks", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "check the override severities (warn kept, off dropped) merged into vite.config.ts", continue-on-failure = true },
+]

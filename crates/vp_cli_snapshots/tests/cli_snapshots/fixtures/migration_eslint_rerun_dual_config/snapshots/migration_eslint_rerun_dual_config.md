@@ -62,13 +62,9 @@ export default defineConfig({
     "*": "vp check --fix"
   },
   lint: {
-    "plugins": [
-      "oxc",
-      "typescript",
-      "unicorn"
-    ],
+    "plugins": [],
     "categories": {
-      "correctness": "warn"
+      "correctness": "off"
     },
     "env": {
       "builtin": true
