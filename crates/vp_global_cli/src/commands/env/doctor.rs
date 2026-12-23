@@ -1023,6 +1023,9 @@ async fn nvmrc_conflict_finding(
         // Check the same releases used for resolution. Exact pins stay offline.
         let lts = match resolution.project_index.as_deref() {
             Some(index) => NodeProvider::resolve_lts_alias_from_list(&declared, index).ok()?,
+            None if resolution.is_range => {
+                NodeProvider::new().resolve_lts_alias(&declared).await.ok()?
+            }
             None => NodeProvider::new().resolve_cached_alias(&declared).await?,
         };
         // An LTS alias covers the release line, including older patches.
@@ -1088,25 +1091,21 @@ async fn collect_dev_engines_findings(
         .then(|| pm_pkg.dev_engines.as_ref().and_then(|de| de.package_manager.as_ref()))
         .flatten();
 
-    // .node-version vs devEngines.runtime (semver-aware: only exact .node-version
-    // values can conflict with a declared range). Both sides follow the resolution
-    // walk: the check fires only when a .node-version actually wins resolution, and
-    // the devEngines.runtime declaration may live in an ancestor manifest rather
-    // than the nearest package.json.
+    // Keep checking an exact .node-version when a system Node.js or session override is active.
+    let resolved_from_file =
+        resolution.filter(|node| node.source == ".node-version").map(|node| node.version.as_str());
     if check_node
         && let Ok(Some(resolution)) = vp_js_runtime::resolve_node_version(cwd, true).await
         && resolution.source == vp_js_runtime::VersionSource::NodeVersionFile
-        && let Ok(version) = js_semver::Version::parse(&resolution.version)
+        && let Ok(version) =
+            js_semver::Version::parse(resolved_from_file.unwrap_or(&resolution.version))
         && let Some(declared) = find_nearest_dev_engines_node_version(cwd).await
         && let Ok(range) = js_semver::Range::parse(declared.as_str())
         && !range.satisfies(&version)
     {
         findings.push(DevEnginesFinding::warn(
             "Runtime",
-            format!(
-                ".node-version ({node_version}) does not satisfy devEngines.runtime \"{declared}\"",
-                node_version = resolution.version
-            ),
+            format!(".node-version ({version}) does not satisfy devEngines.runtime \"{declared}\""),
         ));
     }
 
@@ -1414,26 +1413,30 @@ mod tests {
     // npm-install-checks: "semver version is not in range" (via .node-version)
     #[tokio::test]
     async fn test_dev_engines_findings_node_version_conflict() {
-        let findings = dev_engines_findings_for(
-            &[
-                (".node-version", "20.18.0\n"),
-                (
-                    "package.json",
-                    r#"{"devEngines":{"runtime":{"name":"node","version":"^24.0.0"}}}"#,
-                ),
-            ],
-            None,
-        )
-        .await;
+        for (declared, resolved) in
+            [("20.18.0", None), (">=20", Some(("20.18.0", ".node-version")))]
+        {
+            let findings = dev_engines_findings_for(
+                &[
+                    (".node-version", declared),
+                    (
+                        "package.json",
+                        r#"{"devEngines":{"runtime":{"name":"node","version":"^24.0.0"}}}"#,
+                    ),
+                ],
+                resolved,
+            )
+            .await;
 
-        assert_eq!(findings.len(), 1, "findings: {:?}", messages(&findings));
-        assert!(findings[0].warn);
-        assert_eq!(findings[0].key, "Runtime");
-        assert!(
-            findings[0].message.contains(".node-version (20.18.0) does not satisfy"),
-            "got: {}",
-            findings[0].message
-        );
+            assert_eq!(findings.len(), 1, "findings: {:?}", messages(&findings));
+            assert!(findings[0].warn);
+            assert_eq!(findings[0].key, "Runtime");
+            assert!(
+                findings[0].message.contains(".node-version (20.18.0) does not satisfy"),
+                "got: {}",
+                findings[0].message
+            );
+        }
     }
 
     // npm-install-checks: "semver version is in range" (semver-aware: an exact
@@ -1597,6 +1600,17 @@ mod tests {
                 assert!(finding.message.contains(alias));
                 index.assert_calls_async(run + 1).await;
             }
+
+            let binary =
+                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, "24.22.1")
+                    .get_binary_path();
+            tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+            tokio::fs::write(binary, "node").await.unwrap();
+            let resolution = config::resolve_version_from_files(&cwd).await.unwrap();
+            assert!(resolution.project_index.is_none());
+            index.assert_calls_async(2).await;
+            assert!(nvmrc_conflict_finding(Some(&resolution)).await.unwrap().warn);
+            index.assert_calls_async(3).await;
         })
         .await;
     }
