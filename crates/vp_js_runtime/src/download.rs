@@ -156,7 +156,7 @@ pub async fn download_file(
 
         Ok(bytes_written)
     })
-    .retry(download_backoff())
+    .retry(download_backoff(url))
     .when(is_retryable_download_error)
     .notify(|_, delay| {
         tracing::warn!("Retrying {archive_filename} in {:.1}s", delay.as_secs_f64());
@@ -265,7 +265,7 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     tracing::debug!("Downloading {}", vp_shared::RedactedUrl::new(url));
 
     let content = (|| async { client.get(url).send().await?.error_for_status()?.bytes().await })
-        .retry(download_backoff())
+        .retry(download_backoff(url))
         .when(is_retryable_request_error)
         .await
         .map_err(|e| Error::DownloadFailed {
@@ -276,10 +276,10 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     Ok(content.into())
 }
 
-fn download_backoff() -> ExponentialBuilder {
+fn download_backoff(url: &str) -> ExponentialBuilder {
     ExponentialBuilder::default()
         .with_jitter()
-        .with_min_delay(Duration::from_millis(500))
+        .with_min_delay(vp_shared::retry_min_delay(url, Duration::from_millis(500)))
         .with_max_times(3)
 }
 
@@ -351,7 +351,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
             not_modified: false,
         })
     })
-    .retry(download_backoff())
+    .retry(download_backoff(url))
     .when(is_retryable_download_error)
     .await
     .map_err(|e| Error::DownloadFailed {
@@ -842,6 +842,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_only_statuses_that_can_clear() {
+        vp_shared::ensure_tls_provider();
         let server = MockServer::start_async().await;
         let client = reqwest::Client::new();
         for (status, retryable) in
