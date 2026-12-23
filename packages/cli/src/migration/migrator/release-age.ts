@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import spawn from 'cross-spawn';
 import { detectNewline } from 'detect-newline';
 import { minimatch } from 'minimatch';
 
@@ -15,7 +15,8 @@ import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
 
 const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
-const BUN_EXCLUSIONS_START_RE = /^[ \t]*["']?minimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
+// Also matches `install.minimumReleaseAgeExcludes` and an inline `install` table.
+const BUN_EXCLUSIONS_START_RE = /^[^#\n]*\bminimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
 
 function readNpmExclusions(source: string): Set<string> {
   return new Set(
@@ -101,23 +102,24 @@ function addBunExclusions(source: string): string {
   return source.slice(0, start) + added + source.slice(start);
 }
 
-/** Whether npm or Bun reads a list from outside the project, such as from the user's own config. */
-function inheritsExclusions(projectPath: string, isNpm: boolean): boolean {
+/** The list that npm or Bun reads for a project without its own, such as the one in the user's config. */
+function readInheritedExclusions(projectPath: string, isNpm: boolean): Set<string> {
   if (isNpm) {
-    // npm knows every place that a config can come from.
-    const { stdout } = spawnSync('npm', ['config', 'get', 'min-release-age-exclude'], {
-      cwd: projectPath,
-      encoding: 'utf8',
-      shell: process.platform === 'win32',
-    });
-    return !['', 'undefined', 'null'].includes(stdout?.trim() ?? '');
+    // npm knows every place that a config can come from. Without `--no-workspaces`,
+    // it refuses in a project that sets `workspaces=true`.
+    const { stdout } = spawn.sync(
+      'npm',
+      ['config', 'get', 'min-release-age-exclude', '--no-workspaces'],
+      { cwd: projectPath, encoding: 'utf8', timeout: 10_000 },
+    );
+    const value = stdout?.trim() ?? '';
+    return new Set(['', 'undefined', 'null'].includes(value) ? [] : value.split(/[\s,]+/));
   }
   const configHome = process.env.XDG_CONFIG_HOME ?? '';
   const file = path.join(path.isAbsolute(configHome) ? configHome : os.homedir(), '.bunfig.toml');
-  return (
-    fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true &&
-    readBunExclusions(fs.readFileSync(file, 'utf8')).size > 0
-  );
+  return fs.statSync(file, { throwIfNoEntry: false })?.isFile()
+    ? readBunExclusions(fs.readFileSync(file, 'utf8'))
+    : new Set();
 }
 
 /**
@@ -145,14 +147,26 @@ export function rewriteReleaseAgeExclusions(
     return false;
   }
   // npm and Bun read one list only, so a first list in the project would hide the user's.
-  const projectList = isNpm ? readNpmExclusions(source) : readBunExclusions(source);
-  if (projectList.size === 0 && inheritsExclusions(projectPath, isNpm)) {
-    if (!dryRun) {
-      const [name, setting] = isNpm
-        ? ['npm', 'min-release-age-exclude']
-        : ['Bun', 'minimumReleaseAgeExcludes'];
+  const hasList = (isNpm ? readNpmExclusions(source) : readBunExclusions(source)).size > 0;
+  const inherited = hasList ? new Set() : readInheritedExclusions(projectPath, isNpm);
+  if (inherited.size > 0) {
+    const missing = [...(isNpm ? RELEASE_AGE_EXEMPT_PACKAGES : collectBunExemptPackages())].filter(
+      (name) => !inherited.has(name),
+    );
+    if (!dryRun && missing.length > 0) {
+      const [name, setting, advice] = isNpm
+        ? [
+            'npm',
+            'min-release-age-exclude',
+            `To let new Vite+ versions through, add these packages to your list: ${missing.join(', ')}`,
+          ]
+        : [
+            'Bun',
+            'minimumReleaseAgeExcludes',
+            'If the install rejects packages as too new, add them to your list.',
+          ];
       warnMigration(
-        `${path.basename(file)} is unchanged, because ${name} reads one \`${setting}\` list only and you have one outside this project. If the install rejects a Vite+ package as too new, add the package to your list.`,
+        `${path.basename(file)} is unchanged, because ${name} reads one \`${setting}\` list only and you have one outside this project. ${advice}`,
         report,
       );
     }

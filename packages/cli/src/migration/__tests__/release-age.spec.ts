@@ -11,6 +11,7 @@ import { createMigrationReport } from '../report.ts';
 interface Source {
   from: string;
   userFile: string;
+  content?: string;
   /** Lines that the project's own file needs to select it. */
   extra?: string;
   env?: Record<string, string>;
@@ -52,6 +53,11 @@ describe.each([
     sources: [
       { from: 'the user config', userFile: '.npmrc' },
       {
+        from: 'the user config with `workspaces=true` in the project',
+        userFile: '.npmrc',
+        extra: 'workspaces=true\n',
+      },
+      {
         from: 'a user config that the project selects',
         userFile: 'enterprise.npmrc',
         extra: 'userconfig=../home/enterprise.npmrc\n',
@@ -82,6 +88,16 @@ describe.each([
     sources: [
       { from: 'the user config', userFile: '.bunfig.toml' },
       {
+        from: 'a dotted key',
+        userFile: '.bunfig.toml',
+        content: 'install.minimumReleaseAgeExcludes = ["@acme/widget"]\n',
+      },
+      {
+        from: 'an inline table',
+        userFile: '.bunfig.toml',
+        content: 'install = { minimumReleaseAgeExcludes = ["@acme/widget"] }\n',
+      },
+      {
         from: 'XDG_CONFIG_HOME',
         userFile: 'config/.bunfig.toml',
         env: { XDG_CONFIG_HOME: 'config' },
@@ -93,11 +109,11 @@ describe.each([
   ({ packageManager, file, gate, userHeader, list, sources }) => {
     const read = () => fs.readFileSync(path.join(project, file), 'utf8');
 
-    it.each(sources)('keeps the list from $from', ({ userFile, extra = '', env = {} }) => {
+    it.each(sources)('keeps the list from $from', ({ userFile, content, extra = '', env = {} }) => {
       const source = gate + extra;
       fs.writeFileSync(path.join(project, file), source);
       fs.mkdirSync(path.dirname(path.join(home, userFile)), { recursive: true });
-      fs.writeFileSync(path.join(home, userFile), userHeader + list('@acme/widget'));
+      fs.writeFileSync(path.join(home, userFile), content ?? userHeader + list('@acme/widget'));
       for (const [name, value] of Object.entries(env)) {
         vi.stubEnv(name, name === 'XDG_CONFIG_HOME' ? path.join(home, value) : value);
       }
@@ -116,6 +132,17 @@ describe.each([
       expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(true);
       expect(read()).toContain('vite-plus');
       expect(read()).not.toContain('@acme');
+      expect(report.warnings).toEqual([]);
+    });
+
+    it('does not warn when the list of the user has all packages', () => {
+      fs.writeFileSync(path.join(project, file), gate);
+      rewriteReleaseAgeExclusions(project, packageManager);
+      fs.renameSync(path.join(project, file), path.join(home, sources[0].userFile));
+      fs.writeFileSync(path.join(project, file), gate);
+      const report = createMigrationReport();
+      expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(false);
+      expect(read()).toBe(gate);
       expect(report.warnings).toEqual([]);
     });
 
