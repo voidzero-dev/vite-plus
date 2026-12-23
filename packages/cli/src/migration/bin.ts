@@ -130,7 +130,12 @@ import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
 import { addVitePlusRenovatePreset, findRenovateConfigToUpdate } from './renovate.ts';
 import type { MigrationReport } from './report.ts';
-import { addMigrationWarning, createMigrationReport } from './report.ts';
+import {
+  addMigrationWarning,
+  applyMigrationExitCode,
+  createMigrationReport,
+  hasMigrationWarnings,
+} from './report.ts';
 import type { MigrationSetupPlan } from './setup-plan.ts';
 import { collectMigrationSetupPlan, collectTsupMigrationDecision } from './setup-plan.ts';
 
@@ -341,6 +346,7 @@ function parseArgs() {
 
   return {
     projectPath,
+    strict: parsed.strict,
     options: {
       interactive: parsed.interactive ?? defaultInteractive(),
       agent: parsed.agent,
@@ -1222,9 +1228,7 @@ async function executeMigrationPlan(
   };
 }
 
-async function main() {
-  const { projectPath, options } = parseArgs();
-
+async function main(projectPath: string, options: MigrationOptions): Promise<MigrationReport> {
   printHeader();
 
   if (!fs.existsSync(path.join(projectPath, 'package.json'))) {
@@ -1493,7 +1497,7 @@ async function main() {
         includeKeptUses: false,
       });
 
-    if (
+    const alreadyUpToDate =
       !didMigrate &&
       importRuleConfig !== null &&
       !convertYarnPnp &&
@@ -1502,10 +1506,15 @@ async function main() {
       !vitePlusBootstrapPending &&
       !(fullSetup
         ? hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options)
-        : hasExplicitExistingVitePlusSetupRequest(options))
-    ) {
+        : hasExplicitExistingVitePlusSetupRequest(options));
+    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
+    for (const warning of coreMigrationResult.manualWarnings) {
+      addMigrationWarning(report, warning);
+    }
+    if (alreadyUpToDate) {
       showMigrationWarnings(migrationWarnings);
       if (vitestV5Preflight) {
+        addMigrationWarning(report, vitestV5Preflight);
         promptLog.warn(vitestV5Preflight);
       }
       for (const warning of [...coreMigrationResult.manualWarnings, ...nativePreview.warnings]) {
@@ -1515,11 +1524,7 @@ async function main() {
         log(FULL_MIGRATION_HINT);
       }
       promptOutro(`This project is already using Vite+! ${accent('Happy coding!')}`);
-      return;
-    }
-    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
-    for (const warning of coreMigrationResult.manualWarnings) {
-      addMigrationWarning(report, warning);
+      return report;
     }
 
     const setupOptions = getExistingVitePlusSetupOptions(options, fullSetup);
@@ -1970,7 +1975,7 @@ async function main() {
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
-    if (didMigrate || report.warnings.length > 0 || report.pendingBuilds.length > 0) {
+    if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
@@ -1995,7 +2000,7 @@ async function main() {
       }
       promptOutro(`This project is already using Vite+! ${accent('Happy coding!')}`);
     }
-    return;
+    return report;
   }
 
   // Phase 1: Collect all user decisions upfront
@@ -2017,10 +2022,13 @@ async function main() {
     finalInstallOk: result.finalInstallOk,
     report: result.report,
   });
+  return result.report;
 }
 
 try {
-  await main();
+  const { projectPath, options, strict } = parseArgs();
+  const report = await main(projectPath, options);
+  applyMigrationExitCode(report, strict);
 } catch (error) {
   promptLog.error(error instanceof Error ? error.message : String(error));
   console.error(error);
