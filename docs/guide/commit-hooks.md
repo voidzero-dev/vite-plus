@@ -106,6 +106,8 @@ Before tasks run, `vp staged` backs up the index and working tree to a private r
 
 If the process is killed before it can restore the original state, the next `vp staged` puts the hidden changes back. When a file has changed since then, it leaves the file alone, keeps the backup, and prints how to compare and delete it. List the backups with `git for-each-ref refs/staged-backup/`.
 
+To check the files of a Git range instead, pass `--diff`, for example `vp staged --diff=main...HEAD`. It makes no backup. A file that only has unstaged changes gets its fixes on disk, but is not staged.
+
 To run it before each commit, add it to the project-owned pre-commit hook:
 
 ```bash

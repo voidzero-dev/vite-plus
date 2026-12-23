@@ -146,15 +146,14 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
     );
     let run_options = run_options(options.cwd.into(), flags, reporter.colors());
 
-    if run_options.diff.is_some() {
-        reporter.warn_skipping_backup("`--diff` was used");
-    } else if !run_options.stash {
-        reporter.warn_skipping_backup("`--no-stash` was used. This might result in data loss");
+    if !run_options.stash {
+        reporter.warn_skipping_backup(if run_options.diff.is_some() {
+            "`--diff` was used"
+        } else {
+            "`--no-stash` was used. This might result in data loss"
+        });
     }
-    if run_options.diff.is_none()
-        && !run_options.hide_partially_staged
-        && !run_options.hide_unstaged
-    {
+    if !run_options.hide_partially_staged && !run_options.hide_unstaged {
         reporter.warn_skipping_hide_partial();
     }
 
@@ -207,8 +206,8 @@ struct StagedFlags {
 /// Map the options to the engine, with lint-staged 17's defaults (`parseOptions.js`).
 fn run_options(cwd: std::path::PathBuf, flags: StagedFlags, colors: bool) -> RunOptions {
     let fail_on_changes = flags.fail_on_changes.unwrap_or(false);
-    // `--diff` compares commits, so there is nothing to back up or restore.
-    let stash = flags.stash.unwrap_or(true) && flags.diff.is_none();
+    // As in lint-staged, `--diff` makes no backup by default.
+    let stash = flags.stash.unwrap_or(flags.diff.is_none());
     let hide_unstaged = flags.hide_unstaged.unwrap_or(false);
     let mut run_options = RunOptions {
         cwd,
