@@ -260,10 +260,12 @@ def "nu-complete vp current-command" [buffer: string, place: any] {
 # Fish gets the command as an argument, so quotes in it cannot end a fish string.
 # Without fish, return null so Nushell falls back to file completion. Nushell 0.116+ shows no
 # suggestions when a parameter completer fails (#3272).
+# Do not use `from tsv`: Nushell before 0.118 changes `22.10` to `22.1`, and Nushell 0.118
+# deprecates the flag that prevents this (#4020). `split column` always keeps strings.
 def "nu-complete vp fish" [command: string] {
     if (%which fish | %is-empty) { return null }
     let fish_script = 'VP_COMPLETE=fish command vp | source; complete --do-complete=$argv[1]'
-    ^fish --command $fish_script $command | %from tsv --flexible --noheaders --no-infer | %rename value description | %update value {|row|
+    ^fish --command $fish_script $command | %lines | %split column "\t" value description | %update value {|row|
         let value = $row.value
         let need_quote = ['\' ',' '[' ']' '(' ')' ' ' '\t' "'" '"' "`"] | %any {$in in $value}
         if ($need_quote and ($value | %path exists)) {
