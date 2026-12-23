@@ -73,7 +73,7 @@ If neither `packageManager` nor `devEngines.packageManager` is found, Vite+ chec
 | `bun.lock`            | bun         | Text-format lockfile (preferred) |
 | `bun.lockb`           | bun         | Binary-format lockfile (legacy)  |
 
-When detected from lockfiles, version is set to `"latest"` (resolved during download).
+When detected from lockfiles, version is set to `"latest"` (resolved during download). A `yarn.lock` from Yarn 1 (`# yarn lockfile v1`) sets the range `1.x` instead, because Yarn 2+ would convert it.
 
 ### Priority 4: Configuration files
 
@@ -131,6 +131,7 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 | `devEngines.packageManager` (exact version)   | Exact version from field                                                                        |
 | `devEngines.packageManager` (range or absent) | Highest match cached for the configured registry, otherwise the latest match from that registry |
 | `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above     |
+| `yarn.lock` from Yarn 1                       | As the range `1.x`                                                                              |
 | Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                 |
 | Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                 |
 

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     env, fmt,
     fs::{self, File},
-    io::{self, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -413,10 +413,18 @@ impl PackageManagerBuilder {
         }
 
         if self.local_cli {
+            // `vp install` reports an invalid `VP_PACKAGE_MANAGER` itself; `vp run` ignores it.
+            let selected = if source == PackageManagerSource::LockfileOrConfig {
+                crate::version_for_lockfile(package_manager_type).await.unwrap_or_default()
+            } else {
+                None
+            };
+            let (version, hash) = selected
+                .unwrap_or_else(|| (version_or_req.to_string(), hash.map(|hash| hash.to_string())));
             let result = crate::provide_for_local_cli(
                 &self.cwd,
                 package_manager_type,
-                &version_or_req,
+                &version,
                 hash.as_deref(),
             )
             .await
@@ -705,9 +713,10 @@ impl PackageManager {
 /// from the workspace root.
 ///
 /// The returned version is exact when detected from the `packageManager` field,
-/// `"default"` when inferred from lockfiles/config files/default, and may be a
-/// semver range (or `"*"` for an absent version) when detected from
-/// `devEngines.packageManager` (see rfcs/dev-engines.md).
+/// `"default"` when inferred from lockfiles/config files/default, `"1.x"` when
+/// inferred from a Yarn 1 lockfile, and may be a semver range (or `"*"` for an
+/// absent version) when detected from `devEngines.packageManager` (see
+/// rfcs/dev-engines.md).
 pub fn get_package_manager_type_and_version(
     workspace_root: &WorkspaceRoot,
     default: Option<PackageManagerType>,
@@ -762,6 +771,9 @@ fn get_package_manager_from_workspace_files(
     let yarn_lock_path = workspace_root.path.join("yarn.lock");
     let yarnrc_yml_path = workspace_root.path.join(".yarnrc.yml");
     if is_exists_file(&yarn_lock_path)? || is_exists_file(&yarnrc_yml_path)? {
+        // Yarn 2+ would convert a Yarn 1 lockfile, which a frozen install refuses.
+        let version =
+            if is_yarn_classic_lockfile(&yarn_lock_path) { "1.x".into() } else { version };
         return Ok((PackageManagerType::Yarn, version, None, source));
     }
 
@@ -1286,6 +1298,17 @@ fn is_exists_file(path: impl AsRef<Path>) -> Result<bool, Error> {
     }
 }
 
+/// Whether Yarn 1 wrote this `yarn.lock`: its leading comments say `# yarn lockfile v1`.
+fn is_yarn_classic_lockfile(path: &AbsolutePath) -> bool {
+    File::open(path).is_ok_and(|file| {
+        BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .take_while(|line| line.starts_with('#'))
+            .any(|line| line.trim_end() == "# yarn lockfile v1")
+    })
+}
+
 /// Whether a managed package manager install is complete (usable on the current
 /// platform).
 ///
@@ -1636,12 +1659,17 @@ async fn fetch_package_manager_versions_with_config(
     ensure_managed_package_manager_allowed(package_manager_type)?;
     let package_name = package_manager_type.to_string();
     let mut versions = if matches!(package_manager_type, PackageManagerType::Yarn) {
-        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
-        let (mut versions, cli_dist_versions) = tokio::try_join!(
+        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists.
+        // A mirror can carry only `yarn`.
+        let (versions, cli_dist_versions) = tokio::join!(
             fetch_registry_versions(&package_name, npm_config),
             fetch_registry_versions("@yarnpkg/cli-dist", npm_config),
-        )?;
-        versions.extend(cli_dist_versions);
+        );
+        let mut versions = versions?;
+        match cli_dist_versions {
+            Err(error) if is_not_found(&error) => {}
+            cli_dist_versions => versions.extend(cli_dist_versions?),
+        }
         versions
     } else {
         fetch_registry_versions(&package_name, npm_config).await?
@@ -2993,7 +3021,8 @@ mod tests {
             let temp_dir = create_temp_dir();
             let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
             create_package_json(&cwd, r#"{"name":"example"}"#);
-            fs::write(cwd.join(lockfile), "").unwrap();
+            // Only Yarn reads this comment, as a Yarn 1 lockfile.
+            fs::write(cwd.join(lockfile), "# yarn lockfile v1\n").unwrap();
             let registry = empty_registry.base_url();
             EnvConfig::with_vars_async(
                 [(env_vars::VP_PM_REGISTRY, registry.as_str())],
@@ -4238,13 +4267,79 @@ mod tests {
         assert_detected_from_files(&temp_dir_path, PackageManagerType::Pnpm);
     }
 
+    #[test]
+    fn test_detect_yarn_version_from_lockfile() {
+        let temp_dir = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        let detected_version = || {
+            let (workspace_root, _) = find_workspace_root(&cwd).unwrap();
+            let (kind, version, _, _) =
+                get_package_manager_type_and_version(&workspace_root, None).unwrap();
+            assert_eq!(kind, PackageManagerType::Yarn);
+            version
+        };
+        for (lockfile, version) in [
+            ("# THIS IS AN AUTOGENERATED FILE.\r\n# yarn lockfile v1\r\n\r\n", "1.x"),
+            ("# This file is generated by Yarn.\n\n__metadata:\n  version: 8\n", "default"),
+            ("", "default"),
+        ] {
+            fs::write(cwd.join("yarn.lock"), lockfile).unwrap();
+            assert_eq!(detected_version(), version, "{lockfile:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_cli_uses_selected_version_for_yarn_classic_lockfile() {
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+
+        let server = httpmock::MockServer::start();
+        for (default, selected, expected) in [
+            (None, None, "1.22.22"),
+            (Some("4.0.0"), None, "4.0.0"),
+            (Some("4.0.0"), Some("yarn@4.1.0"), "4.1.0"),
+            (Some("4.0.0"), Some("pnpm@10.0.0"), "4.0.0"),
+            (None, Some("yarn"), "1.22.22"),
+        ] {
+            let vp_home = create_temp_dir();
+            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+            for version in ["1.22.22", "4.0.0", "4.1.0"] {
+                write_registry_install(
+                    &data_dir,
+                    "yarn",
+                    version,
+                    InstallState::Complete,
+                    &server.base_url(),
+                );
+            }
+            let mut config = crate::Config::default();
+            if let Some(default) = default {
+                config
+                    .set_default_package_manager_version(PackageManagerType::Yarn, default.into());
+            }
+            fs::write(data_dir.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+
+            let manager =
+                EnvConfig::with_vars_async([(env_vars::VP_PACKAGE_MANAGER, selected)], |_| {
+                    let builder = PackageManager::builder(&cwd).for_local_cli();
+                    build_with_registry(builder, &server, vp_home.path())
+                })
+                .await
+                .unwrap();
+            assert_eq!(manager.get_version(), expected, "{default:?} {selected:?}");
+        }
+    }
+
     #[tokio::test]
     async fn test_detect_package_manager_with_yarn_lock() {
         let temp_dir = create_temp_dir();
         let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let package_content = r#"{"name": "test-package"}"#;
         create_package_json(&temp_dir_path, package_content);
-        fs::write(temp_dir_path.join("yarn.lock"), "# yarn lockfile v1").unwrap();
+        fs::write(temp_dir_path.join("yarn.lock"), "").unwrap();
 
         let manager =
             build_with_cached_installs(PackageManager::builder(&temp_dir_path)).await.unwrap();
@@ -6194,7 +6289,7 @@ mod tests {
             when.method(GET).path("/yarn");
             then.status(200).json_body(serde_json::json!({ "versions": { "1.22.22": {} } }));
         });
-        let modern = server.mock(|when, then| {
+        let mut modern = server.mock(|when, then| {
             when.method(GET).path("/@yarnpkg/cli-dist");
             then.status(200).json_body(serde_json::json!({ "versions": { "4.9.2": {} } }));
         });
@@ -6216,6 +6311,15 @@ mod tests {
             }
             classic.assert_hits(2);
             modern.assert_hits(2);
+
+            // A mirror can carry only `yarn`.
+            modern.delete();
+            let range = js_semver::Range::parse("1.x").unwrap();
+            let version =
+                resolve_latest_satisfying_version(PackageManagerType::Yarn, &range, "1.x", &config)
+                    .await
+                    .unwrap();
+            assert_eq!(version, "1.22.22");
         })
         .await;
     }
