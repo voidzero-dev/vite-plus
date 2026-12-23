@@ -5,6 +5,7 @@ import validateNpmPackageName from 'validate-npm-package-name';
 import { parseDocument } from 'yaml';
 
 import type { PackageManagerOverride } from '../../binding/index.js';
+import { declaresPackageManager } from '../migration/migrator/setup.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
@@ -25,6 +26,7 @@ import { editJsonFile, readJsonFile } from '../utils/json.ts';
 import { downloadPackageManager } from '../utils/prompts.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../utils/vitest-ecosystem.ts';
 import type { NpmWorkspaces } from '../utils/workspace.ts';
+import { detectWorkspace } from '../utils/workspace.ts';
 import { getRandomProjectName } from './random-name.ts';
 
 export type CreateEditorOption = string | false | undefined;
@@ -529,4 +531,42 @@ export async function withDownloadedPackageManager(
     downloadPackageManager: download,
     packageManagerOverride,
   };
+}
+
+/**
+ * Return the workspace with the package manager that `vp install` selects for
+ * the new project in `projectDir`. A template can declare another one than the
+ * package manager that ran it, and `setPackageManager()` keeps that declaration.
+ *
+ * Without a declaration, `setPackageManager()` pins the current package manager.
+ * A lockfile then replaces it only when `isDefault` says that the user did not
+ * select it.
+ */
+export async function withProjectPackageManager(
+  workspace: WorkspaceInfo,
+  projectDir: string,
+  { isDefault, ...options }: { interactive: boolean; silent: boolean; isDefault: boolean },
+): Promise<WorkspaceInfo> {
+  // `vp install` also applies `VP_PACKAGE_MANAGER` before the files of the project.
+  if (workspace.packageManagerOverride) {
+    return workspace;
+  }
+  const project = await detectWorkspace(projectDir);
+  if (!project.packageManager) {
+    return workspace;
+  }
+  if (
+    !declaresPackageManager(readJsonFile(path.join(projectDir, 'package.json'))) &&
+    (!isDefault || project.packageManager === workspace.packageManager)
+  ) {
+    return workspace;
+  }
+  const { packageManager, packageManagerVersion, downloadPackageManager } =
+    await withDownloadedPackageManager(
+      { ...project, rootDir: projectDir },
+      project.packageManager,
+      null,
+      { ...options, fallbackToNpm: false },
+    );
+  return { ...workspace, packageManager, packageManagerVersion, downloadPackageManager };
 }

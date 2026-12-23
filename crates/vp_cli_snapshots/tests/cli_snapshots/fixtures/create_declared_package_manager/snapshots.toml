@@ -1,0 +1,54 @@
+# The fake `create-vp-test-package-manager` CLI writes a Vite project that selects a package manager.
+# `vp create` must set up and install the project with it, not with the one that ran the template.
+[[case]]
+name = "create_remote_declares_npm"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "demo", "--dev-engines", "npm@10.9.9"], comment = "pnpm, the default, runs the template, and npm installs the project", timeout = 180000 },
+  { argv = ["vpt", "print-file", "demo/package.json"], comment = "npm accepts the dependency versions" },
+  { argv = ["vpt", "stat-file", "demo/package-lock.json", "demo/pnpm-lock.yaml", "demo/pnpm-workspace.yaml"] },
+  { argv = ["vp", "install", "--silent"], cwd = "demo", comment = "a later install also works", timeout = 180000 },
+]
+
+[[case]]
+name = "create_remote_declares_pnpm"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "demo", "--package-manager", "pnpm@10.18.0"], comment = "npm runs the template, and pnpm installs the project", timeout = 180000 },
+  { argv = ["vpt", "print-file", "demo/package.json"], comment = "the project uses the pnpm catalog" },
+  { argv = ["vpt", "print-file", "demo/pnpm-workspace.yaml"] },
+  { argv = ["vpt", "stat-file", "demo/package-lock.json", "demo/pnpm-lock.yaml"] },
+]
+
+# The next cases skip the install, because only the setup of the project differs.
+[[case]]
+name = "create_remote_package_manager_priority"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "with-override", "--dev-engines", "npm@10.9.9"], envs = [["VP_PACKAGE_MANAGER", "pnpm@10.18.0"]], comment = "`VP_PACKAGE_MANAGER` takes priority over the project, as in `vp install`" },
+  { argv = ["vpt", "print-file", "with-override/package.json"] },
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "with-lockfile", "--lockfile", "package-lock.json"], comment = "npm from PATH has no fixed version", snapshot = false },
+  { argv = ["vpt", "print-file", "with-lockfile/package.json"], comment = "the lockfile replaces the default package manager" },
+  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "pnpm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "with-option", "--lockfile", "package-lock.json"], comment = "the lockfile does not replace the package manager that the user selects" },
+  { argv = ["vpt", "print-file", "with-option/package.json"] },
+  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "undeclared"], comment = "a project that selects nothing gets the package manager that ran the template" },
+  { argv = ["vpt", "print-file", "undeclared/package.json"] },
+]
+
+# The templates of the fake `@declared/create` package declare pnpm.
+[[case]]
+name = "create_bundled_declares_pnpm"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "create", "@declared:app", "--package-manager", "npm", "--directory", "app", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "a bundled template also selects its package manager" },
+  { argv = ["vpt", "print-file", "app/package.json"] },
+  { argv = ["vp", "create", "@declared:mono", "--package-manager", "npm", "--directory", "mono", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "so does a bundled monorepo" },
+  { argv = ["vpt", "print-file", "mono/package.json"] },
+  { argv = ["vpt", "print-file", "mono/pnpm-workspace.yaml"] },
+]

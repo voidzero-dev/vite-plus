@@ -1,0 +1,60 @@
+{
+  "npm/latest": {
+    "name": "npm",
+    "version": "11.11.0"
+  },
+  "pnpm/latest": {
+    "name": "pnpm",
+    "version": "10.18.0"
+  },
+  "create-vp-test-package-manager": {
+    "name": "create-vp-test-package-manager",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-package-manager",
+        "version": "1.0.0",
+        "bin": {
+          "create-vp-test-package-manager": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-package-manager/-/create-vp-test-package-manager-1.0.0.tgz",
+          "integrity": "sha512-DfKx5KtxaRfMhiuZpnOtJ6ZVv+hSEJC1mCcnkLc/rAiJR3d1oV+ZWfBbcG11sHxyLG+0DQzynWVekxAvcryLGw=="
+        }
+      }
+    }
+  },
+  "@declared/create": {
+    "name": "@declared/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "@declared/create",
+        "version": "1.0.0",
+        "createConfig": {
+          "templates": [
+            {
+              "name": "app",
+              "description": "Application",
+              "template": "./app"
+            },
+            {
+              "name": "mono",
+              "description": "Monorepo",
+              "template": "./mono",
+              "monorepo": true
+            }
+          ]
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@declared/create/-/create-1.0.0.tgz",
+          "integrity": "sha512-edTNNT82z07+Y+/r6oSiSKnPSSxhKgQ23glRSo9QPIav8h+XaDV9VkTAm/QvF+qB3z3OQhYHMt8E7DFYMLj2IQ=="
+        }
+      }
+    }
+  }
+}

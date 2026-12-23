@@ -82,6 +82,8 @@ Run `vp create --list` to see the built-in templates and the common shorthand te
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
 
+A template can declare a package manager in the `packageManager` or `devEngines.packageManager` field of `package.json`. For a new standalone project, `vp create` then uses that package manager for the setup and the install, even if you pass `--package-manager` or another package manager ran the template. If the template has only a lockfile, `vp create` follows the lockfile when nothing else selects a package manager. The `VP_PACKAGE_MANAGER` environment variable takes priority over both.
+
 Templates and generators can check [`VP_USER_AGENT`](/guide/global-cli#vp-user-agent) to avoid duplicate setup prompts. This check returns `false` for a direct `vp dlx` call and for older versions without the command field.
 
 ```js
