@@ -14,10 +14,12 @@ import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { isPlainRecord, warnMigration } from './shared.ts';
 
+/** Returns whether the project had no package manager pin, so that this call wrote one. */
 export function setPackageManager(
   projectDir: string,
   downloadPackageManager: DownloadPackageManagerResult,
-) {
+): boolean {
+  let written = false;
   // Set the package manager pin. Compatibility-first rule (rfcs/dev-engines.md):
   // an existing `packageManager` field or `devEngines.packageManager` declaration
   // is the source of truth and is left as-is; otherwise the exact resolved version
@@ -43,9 +45,11 @@ export function setPackageManager(
           onFail: 'download',
         },
       };
+      written = true;
     }
     return pkg;
   });
+  return written;
 }
 
 export type NodeVersionManagerDetection = { file: 'package.json'; voltaNodeVersion: string };

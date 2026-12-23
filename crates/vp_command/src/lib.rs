@@ -288,24 +288,16 @@ where
             fspy::PathAccess::RenameTarget(_) | fspy::PathAccess::Mkdir(_) => continue,
         };
         let path = tracked_path.to_path();
-        let Some(abs_path) = AbsolutePath::new(&path) else {
+        // The command has already run, so an invalid path must not make it fail.
+        let Some(Ok(Some(relative_path))) =
+            AbsolutePath::new(&path).map(|abs_path| abs_path.strip_prefix(cwd))
+        else {
             continue;
         };
-        let relative_path = match abs_path.strip_prefix(cwd) {
-            Ok(Some(relative_path)) if !relative_path.as_str().is_empty() => {
-                tracing::debug!("stripped_path: {:?}", relative_path);
-                relative_path
-            }
-            Ok(_) => continue,
-            Err(err) => {
-                return Err(Error::InvalidRelativePath {
-                    path: err.stripped_path.into(),
-                    reason: vt_path::relative::FromPathError::InvalidPathData(
-                        err.invalid_path_data_error,
-                    ),
-                });
-            }
-        };
+        if relative_path.as_str().is_empty() {
+            continue;
+        }
+        tracing::debug!("stripped_path: {:?}", relative_path);
         path_accesses.entry(relative_path).and_modify(|existing| *existing |= mode).or_insert(mode);
     }
 
@@ -735,6 +727,36 @@ mod tests {
                 .expect("package.json should be in path accesses");
             assert!(path_access.contains(AccessMode::WRITE));
             assert!(path_access.contains(AccessMode::READ));
+        }
+
+        /// Yarn on Windows looks up `<cwd>\C:\Temp/xfs-1/bin`. A backslash in a file name
+        /// is as invalid in a relative path, and lets this test run on each platform.
+        #[tokio::test]
+        async fn test_run_command_with_fspy_ignores_invalid_relative_paths() {
+            let temp_dir = create_temp_dir();
+            let temp_dir_path =
+                AbsolutePathBuf::new(temp_dir.path().canonicalize().unwrap().to_path_buf())
+                    .unwrap();
+            let envs = HashMap::from([(
+                "PATH".to_string(),
+                std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
+            )]);
+            let script = r"
+                const name = process.platform === 'win32' ? 'C:\\Temp/xfs-1/bin' : 'back\\slash';
+                try { fs.readFileSync(process.cwd() + path.sep + name); } catch {}
+                fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');
+            ";
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy("node", ["-e", script], &envs, &temp_dir_path)
+            })
+            .await
+            .unwrap();
+            assert!(result.status.success());
+            let path_access = result
+                .path_accesses
+                .get(&RelativePathBuf::new("package.json").unwrap())
+                .expect("package.json should be in path accesses");
+            assert!(path_access.contains(AccessMode::WRITE));
         }
 
         #[tokio::test]
