@@ -17,7 +17,7 @@ import { errorMessage } from '../utils/error.ts';
 import { findGitRoot } from '../utils/git.ts';
 import { readJsonFile } from '../utils/json.ts';
 import { splitPackageSpecifier } from '../utils/package.ts';
-import { displayRelative, isInside } from '../utils/path.ts';
+import { displayRelative, isInside, isSamePath } from '../utils/path.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { runViteFmt, runViteInstall } from '../utils/prompts.ts';
 import { accent, log, muted } from '../utils/terminal.ts';
@@ -948,14 +948,6 @@ function generatorNames(registered: Array<CreateTemplateEntry>, installed: Array
   return names.length > 0
     ? `Generators that support --transition: ${names.join(', ')}`
     : 'Found no Bingo generator in create.templates or in the dependencies of the target or root package.json.';
-}
-
-function isSamePath(a: string, b: string) {
-  try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
-  } catch {
-    return path.resolve(a) === path.resolve(b);
-  }
 }
 
 /** True when the real path of a file is inside a node_modules directory. */

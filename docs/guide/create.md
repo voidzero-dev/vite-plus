@@ -96,6 +96,14 @@ The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For 
 If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
 :::
 
+### Node.js version for npm templates
+
+A template from npm can declare the Node.js versions that it supports in `engines.node` of its `package.json`. If your global default from `vp env default` is outside that range, `vp create` runs the template on a version inside it. It prefers an installed version, then the newest LTS, and downloads a missing version. Your global default stays the same. If you set no default, the same applies to the latest LTS. If no such version is available, the template runs on your default. For a template without a version, npm can then select an older release that supports it. `vp create` reads the range for a template without a version, with a tag, or with an exact version, but not for a version range such as `void@1`. If your package manager runs an older release, for example because of a minimum release age, `vp create` uses the range of that release.
+
+After the template finishes, the version comes from the new project. If its files declare none, the summary suggests a [`vp env pin`](/guide/env#manage) command, because `vp` commands in the project would use your global default. After `vp env off npm`, and without a system npm, a template can declare an npm version that only the npm of your global default matches. `vp create` then uses your global default to install and format the project, and suggests no pin.
+
+`vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. In an existing monorepo, it runs the template on the version of that monorepo.
+
 ## Options
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.

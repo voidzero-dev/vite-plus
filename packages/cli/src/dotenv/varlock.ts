@@ -7,7 +7,7 @@ import type { DotenvArgs } from '../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../types/workspace.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
-import { pkgRoot, realPath } from '../utils/path.ts';
+import { getParentDirectories, pkgRoot, realPath } from '../utils/path.ts';
 import { setsCurrentEnv } from './schema-header.ts';
 
 // This module is part of the config graph that `defineConfig` loads, so it
@@ -205,17 +205,6 @@ function readVarlockPackage(root: string, directory: string): VarlockPackage {
   return { root, cli: path.join(root, bin), version, directory };
 }
 
-/** `dir` and the directories above it, the nearest first. */
-function* directoriesFrom(dir: string): Generator<string> {
-  let current = path.resolve(dir);
-  let previous: string | undefined;
-  while (current !== previous) {
-    yield current;
-    previous = current;
-    current = path.dirname(current);
-  }
-}
-
 /**
  * The root of the varlock package that a module in `dir` gets, or none. This
  * does not use `require.resolve()`: Node.js keeps a failed result for the whole
@@ -223,7 +212,7 @@ function* directoriesFrom(dir: string): Generator<string> {
  * user installs next.
  */
 function varlockRoot(dir: string): string | undefined {
-  for (const parent of directoriesFrom(dir)) {
+  for (const parent of getParentDirectories(path.resolve(dir))) {
     const root = path.join(parent, 'node_modules', 'varlock');
     if (fs.existsSync(path.join(root, 'package.json'))) {
       return realPath(root);
@@ -266,7 +255,7 @@ export type AddWorkspace = Pick<
 
 /** The nearest directory with a `package.json`, from `dir` up, or `dir`. */
 export function packageDirectory(dir: string): string {
-  for (const parent of directoriesFrom(dir)) {
+  for (const parent of getParentDirectories(path.resolve(dir))) {
     if (fs.existsSync(path.join(parent, 'package.json'))) {
       return parent;
     }
@@ -367,7 +356,7 @@ export function moveVarlockToDependencies(packageJson: JsonObject, from: Install
 
 /** Whether the project in `projectDir`, or a workspace root above it, lists varlock. */
 function listsVarlock(projectDir: string): boolean {
-  for (const dir of directoriesFrom(projectDir)) {
+  for (const dir of getParentDirectories(path.resolve(projectDir))) {
     try {
       if (varlockDependencyField(readJsonObject(path.join(dir, 'package.json'))) !== undefined) {
         return true;

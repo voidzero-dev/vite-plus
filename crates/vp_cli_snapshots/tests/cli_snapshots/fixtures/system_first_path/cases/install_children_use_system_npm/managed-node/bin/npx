@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "npx bundled with the selected node"

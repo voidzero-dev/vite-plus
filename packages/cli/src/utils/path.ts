@@ -38,6 +38,20 @@ export function isInside(directory: string, file: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+/** `directory` and its parents, from the inside to the outside. */
+export function getParentDirectories(directory: string): Array<string> {
+  const parent = path.dirname(directory);
+  return parent === directory ? [directory] : [directory, ...getParentDirectories(parent)];
+}
+
+export function isSamePath(a: string, b: string): boolean {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
 export function displayRelative(to: string, from = process.cwd()): string {
   return path.relative(from, to).replaceAll('\\', '/');
 }
