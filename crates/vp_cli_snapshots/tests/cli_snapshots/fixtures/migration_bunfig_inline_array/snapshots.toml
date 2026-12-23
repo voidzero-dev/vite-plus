@@ -1,7 +1,11 @@
 [[case]]
 name = "migration_bunfig_inline_array"
 vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
 steps = [
-  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration preserves inline arrays in an existing bunfig.toml", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "bunfig.toml"], comment = "check Bun configuration is unchanged", continue-on-failure = true },
+  ["vp", "migrate", "--no-interactive"],
+  { argv = ["vpt", "grep-file", "bunfig.toml", "\"@zerobyte/*\""], comment = "keeps the project's own entry" },
+  { argv = ["vpt", "grep-file", "bunfig.toml", "\"@oxlint/binding-linux-x64-gnu\""], comment = "Bun matches exact names only" },
+  ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "file"],
 ]
