@@ -113,6 +113,13 @@ struct MigrateCliArgs {
         help = "Also run full setup (ESLint, Prettier, tsup, tsx, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only"
     )]
     full: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Exit nonzero if the migration report contains warnings (changes are kept)"
+    )]
+    strict: bool,
 }
 
 fn migrate_command() -> Command {
@@ -135,6 +142,7 @@ pub struct MigrateArgs {
     pub hooks: Option<bool>,
     pub interactive: Option<bool>,
     pub full: Option<bool>,
+    pub strict: Option<bool>,
 }
 
 impl From<MigrateCliArgs> for MigrateArgs {
@@ -146,6 +154,7 @@ impl From<MigrateCliArgs> for MigrateArgs {
             hooks: boolean_option(value.hooks, value.no_hooks),
             interactive: boolean_option(value.interactive, value.no_interactive),
             full: value.full.then_some(true),
+            strict: value.strict.then_some(true),
         }
     }
 }
@@ -275,6 +284,7 @@ mod tests {
             "--hooks",
             "--no-interactive",
             "--full",
+            "--strict",
         ]);
         assert_eq!(args.path.as_deref(), Some("project"));
         assert!(matches!(args.agent, Some(Either3::C(values)) if values == ["claude", "codex"]));
@@ -282,6 +292,16 @@ mod tests {
         assert_eq!(args.hooks, Some(true));
         assert_eq!(args.interactive, Some(false));
         assert_eq!(args.full, Some(true));
+        assert_eq!(args.strict, Some(true));
+    }
+
+    #[test]
+    fn strict_requires_an_explicit_flag() {
+        assert_eq!(parsed(&[]).strict, None);
+        assert_eq!(parsed(&["--", "--strict"]).strict, None);
+        assert_eq!(parsed(&["--strict"]).full, None);
+        assert_eq!(parse_error(&["--no-strict"]).kind, "unknown-argument");
+        assert_eq!(parse_error(&["--strict", "--strict"]).kind, "argument-conflict");
     }
 
     #[test]
@@ -423,6 +443,7 @@ mod tests {
         );
 
         let rendered = vp_cli_help::render_help_doc(&doc);
+        assert!(rendered.contains("--strict"));
         assert!(rendered.contains("Before You Start:"));
         assert!(rendered.contains("Use the same command to upgrade an existing Vite+ project"));
         assert!(rendered.contains(
