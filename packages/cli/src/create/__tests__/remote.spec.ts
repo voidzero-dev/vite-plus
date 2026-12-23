@@ -652,6 +652,27 @@ describe('runRemoteTemplateCommand', () => {
     });
   });
 
+  // Without the hash, `vp dlx` downloads a second copy that nothing verifies.
+  it('forwards the hash that pins the package manager of the workspace', async () => {
+    const workspaceInfo = makeWorkspaceInfo('/workspace', {
+      packageManager: 'pnpm',
+      packageManagerVersion: '10.18.0',
+      packageManagerHash: 'sha512.abc',
+    });
+    const templateInfo = {
+      command: 'create-foo',
+      args: [],
+      envs: {},
+      type: 'remote',
+    } satisfies TemplateInfo;
+
+    await runRemoteTemplateCommand(workspaceInfo, '/workspace', templateInfo, false, true);
+
+    expect(runCommandSilently).toHaveBeenLastCalledWith(
+      expect.objectContaining({ envs: { VP_PACKAGE_MANAGER: 'pnpm@10.18.0+sha512.abc' } }),
+    );
+  });
+
   // The generator may run inside the new workspace, whose registry could resolve a tag differently.
   it('forwards the resolved override instead of the tag the user gave', async () => {
     const workspaceInfo = makeWorkspaceInfo('/workspace', {
