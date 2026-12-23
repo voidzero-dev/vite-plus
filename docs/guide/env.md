@@ -85,7 +85,7 @@ Package-manager selection uses this priority:
 | `VP_YARN_VERSION` | `yarn`, `yarnpkg`           |
 | `VP_BUN_VERSION`  | `bun`, `bunx`               |
 
-These variables accept a version, range, or npm dist-tag, such as `10.18.0`, `10`, `latest`, or `latest-10`, and override the matching shim's project and default versions. They do not change the manager or version selected by `vp install`.
+These variables accept a version, range, or npm dist-tag, such as `10.18.0`, `10`, `latest`, or `latest-10`, and override the matching shim's project and default versions. They do not change the manager or version selected by `vp install`. `VP_NPM_VERSION` also selects the npm for [global packages](/guide/package-management/global-packages#storage-node-js-and-npm).
 
 `vp env use pnpm@10.20.0` sets `VP_PNPM_VERSION` for the current shell, just as `vp env use node@22` sets `VP_NODE_VERSION`. Each package manager has its own override, so switching Yarn does not clear a pnpm override. `vp env use` does not set or clear `VP_PACKAGE_MANAGER`.
 

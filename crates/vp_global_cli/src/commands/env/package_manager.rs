@@ -14,6 +14,26 @@ pub(crate) async fn resolve_current(
     resolve_current_for(cwd, None).await
 }
 
+/// Select the npm that runs global package operations, or `None` for the npm
+/// bundled with Node.js.
+///
+/// Follows the rules of [`config::resolve_global_version`]: global packages
+/// belong to no project, so this skips project files, and the mode of the shims
+/// has no effect. The session override wins, then the user default.
+pub(crate) async fn select_global_npm() -> Result<Option<PackageManagerSpec>, Error> {
+    let npm = PackageManagerType::Npm;
+    let session = match environment_version(npm) {
+        Some(version) => Some(version),
+        None => config::read_session_package_manager(npm).await,
+    };
+    match session {
+        Some(version) => {
+            parse_package_manager_spec_with_hash(&format!("{npm}@{version}")).map(Some)
+        }
+        None => configured_default_for(&config::load_config().await?, npm),
+    }
+}
+
 /// Direct shims have independent overrides; selecting a manager for vp commands must not change them.
 pub(crate) async fn resolve_shim_for(
     cwd: &AbsolutePath,
@@ -198,5 +218,42 @@ pub(crate) const fn title(kind: PackageManagerType) -> &'static str {
         PackageManagerType::Pnpm => "pnpm",
         PackageManagerType::Yarn => "Yarn",
         PackageManagerType::Bun => "Bun",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vp_shared::{EnvConfig, env_vars};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn global_npm_prefers_session_over_default() {
+        let home = tempfile::tempdir().unwrap();
+        let vars = |npm_version: &'static str| {
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::VP_NPM_VERSION, npm_version.as_ref()),
+            ]
+        };
+        let version =
+            || async { select_global_npm().await.unwrap().map(|(_, version, _)| version) };
+
+        EnvConfig::with_vars_async(vars(""), |_| async {
+            assert_eq!(version().await, None);
+
+            let mut config = config::Config::default();
+            config.set_default_package_manager_version(PackageManagerType::Npm, "11.11.0".into());
+            config::save_config(&config).await.unwrap();
+            assert_eq!(version().await.as_deref(), Some("11.11.0"));
+
+            config::write_session_package_manager(PackageManagerType::Npm, "10.9.4").await.unwrap();
+            assert_eq!(version().await.as_deref(), Some("10.9.4"));
+        })
+        .await;
+        EnvConfig::with_vars_async(vars("10.5.0"), |_| async {
+            assert_eq!(version().await.as_deref(), Some("10.5.0"));
+        })
+        .await;
     }
 }
