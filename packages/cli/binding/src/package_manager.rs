@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use napi::{Error, anyhow, bindgen_prelude::*};
 use napi_derive::napi;
 use vp_error::Error::{UnrecognizedPackageManager, UnsupportedPackageManager};
-use vp_pm_cli::{PackageManagerType, get_package_manager_type_and_version};
+use vp_pm_cli::{
+    PackageManagerSource, PackageManagerType, get_package_manager_type_and_version, load_config,
+};
 use vt_path::AbsolutePathBuf;
 use vt_workspace::{Error::PackageJsonNotFound, WorkspaceFile, find_workspace_root};
 
@@ -226,12 +228,30 @@ pub async fn detect_workspace(cwd: String) -> Result<DetectWorkspaceResult> {
     let workspace_root_path = workspace_root.path.as_path().to_string_lossy().to_string();
 
     match get_package_manager_type_and_version(&workspace_root, None) {
-        Ok((package_manager_type, version, _, _)) => Ok(DetectWorkspaceResult {
-            package_manager_name: Some(package_manager_type.to_string()),
-            package_manager_version: Some(version.to_string()),
-            is_monorepo,
-            root: Some(workspace_root_path),
-        }),
+        Ok((package_manager_type, version, _, source)) => {
+            let mut version = version.to_string();
+            // As in `vp install`, a lockfile only selects the package manager, not its version.
+            if source == PackageManagerSource::LockfileOrConfig {
+                let selected =
+                    vp_pm_cli::package_manager_override().map_err(anyhow::Error::from)?;
+                let config = load_config().await.map_err(anyhow::Error::from)?;
+                if let Some((kind, selected, _)) = selected
+                    && kind == package_manager_type
+                {
+                    version = selected;
+                } else if let Some(default) =
+                    config.default_package_manager_version_for(package_manager_type)
+                {
+                    version = default.split('+').next().unwrap_or(default).to_string();
+                }
+            }
+            Ok(DetectWorkspaceResult {
+                package_manager_name: Some(package_manager_type.to_string()),
+                package_manager_version: Some(version),
+                is_monorepo,
+                root: Some(workspace_root_path),
+            })
+        }
         Err(UnsupportedPackageManager(_) | UnrecognizedPackageManager) => {
             Ok(DetectWorkspaceResult {
                 package_manager_name: None,
