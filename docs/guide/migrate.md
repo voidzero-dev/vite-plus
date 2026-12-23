@@ -80,12 +80,14 @@ vp migrate my-app
 - `--hooks` sets up pre-commit hooks
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
-- `--strict` exits with code `1` if an otherwise successful migration reports warnings. It prints the report first and keeps all changes.
+- `--strict` changes a successful exit code from `0` to `1` if the migration report contains warnings. The command prints the report first and keeps all changes.
 - `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
 
-By default, warnings do not change the exit code. `--strict` counts warnings in the migration report, such as unsupported object-form `manualChunks`, Vitest `REVIEW` items, and pending build approvals. It also counts migration warnings printed when an existing Vite+ project is already up to date. Informational messages, setup hints, and **Manual follow-up** steps alone do not count. Existing failures keep their exit codes.
+By default, warnings do not change the exit code. `--strict` counts warnings in the current migration report, including unsupported object-form `manualChunks`, Vitest `REVIEW` items, and pending build approvals. Warnings recorded on an up-to-date project still count. Existing failures keep their exit codes.
 
-`--strict` does not run additional checks. Run `vp build` separately to verify the result.
+Informational messages, setup hints, and **Manual follow-up** steps alone do not count. The same applies to warnings printed only during setup. For example, when `--hooks` detects [Husky](#git-hook-tools), it warns that it will keep the existing hooks. That warning alone leaves the exit code at `0`.
+
+`--strict` does not run additional checks. An up-to-date project can skip the Rolldown compatibility check, so a rerun can exit `0` even if object-form `manualChunks` remains. Run `vp build` separately to verify the result.
 
 ## Migration Flow
 

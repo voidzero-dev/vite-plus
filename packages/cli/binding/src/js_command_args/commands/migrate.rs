@@ -117,7 +117,7 @@ struct MigrateCliArgs {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Exit nonzero after reporting migration warnings (changes are kept)"
+        help = "Exit nonzero if the migration report contains warnings (changes are kept)"
     )]
     strict: bool,
 }
