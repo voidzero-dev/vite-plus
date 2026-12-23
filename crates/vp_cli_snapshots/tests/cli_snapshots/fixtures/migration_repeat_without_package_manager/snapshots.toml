@@ -1,0 +1,21 @@
+# Only the lockfile selects the package manager. The first migration writes the settings for its latest
+# release. The second one must accept them without that package manager.
+[[case]]
+name = "migration_repeat_without_pnpm"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no pnpm" },
+]
+
+[[case]]
+name = "migration_repeat_without_yarn"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "yarn.lock", "__metadata:\n  version: 8\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no yarn" },
+]

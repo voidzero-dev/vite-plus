@@ -100,7 +100,11 @@ const PNPM_WORKSPACE_SETTINGS_MIN_VERSION = '10.6.2';
 // 10.5.1 and 10.6.2 respectively. Use the latter as the atomic migration
 // boundary so the complete object can move without splitting its ownership.
 export function pnpmSupportsWorkspaceSettings(version: string): boolean {
-  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, [
+    'default',
+    'latest',
+    'next',
+  ]);
 }
 
 const PNPM_CATALOG_MIN_VERSION = '9.5.0';
@@ -115,7 +119,7 @@ const PNPM_CATALOG_MIN_VERSION = '9.5.0';
 // already uses catalogs has its reconciled toolchain edges (vite/vite-plus and
 // the vitest ecosystem) inlined to concrete versions instead of kept `catalog:`.
 export function pnpmSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['default', 'latest', 'next']);
 }
 
 const YARN_CATALOG_MIN_VERSION = '4.10.0';
@@ -130,7 +134,7 @@ const YARN_CATALOG_MIN_VERSION = '4.10.0';
 // not (yet) provably on a catalog-capable Yarn gets concrete specs instead of
 // `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
 export function yarnSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['latest', 'next', 'stable']);
+  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['default', 'latest', 'next', 'stable']);
 }
 
 const YARN_PREAPPROVED_PACKAGES_MIN_VERSION = '4.10.0';
@@ -140,6 +144,7 @@ const YARN_PREAPPROVED_PACKAGES_MIN_VERSION = '4.10.0';
 // receives the recorded (pre-upgrade) version.
 export function yarnSupportsPreapprovedPackages(version: string): boolean {
   return versionAtLeast(version, YARN_PREAPPROVED_PACKAGES_MIN_VERSION, [
+    'default',
     'latest',
     'next',
     'stable',
@@ -163,7 +168,7 @@ export function bunSupportsCatalog(pkg: { workspaces?: NpmWorkspaces }, version:
   const writesNestedCatalog = getBunCatalogConfig(pkg) !== pkg;
   return (
     writesNestedCatalog ||
-    versionAtLeast(version, BUN_TOP_LEVEL_CATALOG_MIN_VERSION, ['latest', 'canary'])
+    versionAtLeast(version, BUN_TOP_LEVEL_CATALOG_MIN_VERSION, ['default', 'latest', 'canary'])
   );
 }
 
@@ -728,8 +733,9 @@ export function ensurePnpmVitestVitePeer(
 
   // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
   // devEngines can specify a range. Skip the workaround only if every version has the fix.
+  // `default` is the latest release.
   const range = packageManagerVersion && tryParseRange(packageManagerVersion);
-  if (range && isRangeSubset(range, '>=11.18.0')) {
+  if (packageManagerVersion === 'default' || (range && isRangeSubset(range, '>=11.18.0'))) {
     return;
   }
   setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);

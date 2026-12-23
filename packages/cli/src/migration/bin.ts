@@ -635,9 +635,12 @@ function showMigrationSummary(options: {
   log(
     `${styleText('magenta', '◇')} ${updatedExistingVitePlus ? 'Updated' : 'Migrated'} ${accent(projectLabel)} to Vite+ ${VITE_PLUS_VERSION}`,
   );
-  log(
-    `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
-  );
+  // `default` is no version: this run did not need the package manager.
+  const packageManagerLabel =
+    packageManagerVersion === 'default'
+      ? packageManager
+      : `${packageManager} ${packageManagerVersion}`;
+  log(`${styleText('gray', '•')} Node ${process.versions.node}  ${packageManagerLabel}`);
   // Toolchain version-upgrade table (the fresh path lists only TypeScript
   // upgrades). One aligned row per changed dependency:
   // name padded to the longest name, the old `from` padded to the longest from
