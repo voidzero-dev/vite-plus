@@ -31,6 +31,8 @@ pub struct JsExecutor {
     cli_runtime: Option<JsRuntime>,
     /// Cached runtime for project delegation (Category C)
     project_runtime: Option<JsRuntime>,
+    /// Source of `project_runtime` (`default` or `lts`) when no session or project selected it
+    fallback_source: Option<String>,
     /// Directory containing JS scripts (from `VP_GLOBAL_CLI_JS_SCRIPTS_DIR`)
     scripts_dir: Option<AbsolutePathBuf>,
     /// Subcommand as the user wrote it, forwarded to the CLI this one runs
@@ -52,6 +54,7 @@ impl JsExecutor {
         Self {
             cli_runtime: None,
             project_runtime: None,
+            fallback_source: None,
             scripts_dir,
             raw_subcommand: None,
             invocation_dir: None,
@@ -238,6 +241,7 @@ impl JsExecutor {
             } else {
                 // No valid project source, fall back to user default from config, then LTS
                 let resolution = config::resolve_version(project_path).await?;
+                self.fallback_source = Some(resolution.source);
                 download_runtime(JsRuntimeType::Node, &resolution.version).await?
             };
             self.project_runtime = Some(runtime);
@@ -391,6 +395,14 @@ impl JsExecutor {
             {
                 cmd.env(vp_shared::env_vars::VP_DEV_INVOCATION_DIR, origin.as_path());
             }
+        }
+        // `vp create` names the global default when that default selected Node.js.
+        if args.first().is_some_and(|command| command == "create") {
+            match &self.fallback_source {
+                Some(source) => cmd.env(env_vars::VP_RESOLVE_SOURCE, source),
+                // An inherited value can describe another Node.js version.
+                None => cmd.env_remove(env_vars::VP_RESOLVE_SOURCE),
+            };
         }
         vp_command::sync_child_pwd(&mut cmd, project_path);
         Ok(cmd)
@@ -733,6 +745,73 @@ mod tests {
                     assert_eq!(runtime.get_binary_path(), binary);
                 },
             )
+            .await;
+        }
+    }
+
+    /// `vp create` names the global default only when that default selected Node.js.
+    #[tokio::test]
+    async fn create_receives_the_node_fallback_source() {
+        use std::ffi::OsStr;
+
+        // The global default, the session version, `.node-version`, and the recorded source.
+        for (default, session, project_version, source) in [
+            (Some("22.21.0"), "", None, Some("default")),
+            (Some("lts"), "", None, Some("default")),
+            (None, "", None, Some("lts")),
+            (Some("22.21.0"), "24.11.0", None, None),
+            (Some("22.21.0"), "", Some("24.11.0"), None),
+        ] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let project = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+            let vars = [
+                (env_vars::VP_HOME, temp.path().as_os_str()),
+                (env_vars::VP_NODE_VERSION, OsStr::new(session)),
+                // An outer shim can export the source of another version.
+                (env_vars::VP_RESOLVE_SOURCE, OsStr::new("default")),
+            ];
+            config::with_mock_node_index(vars, || async {
+                for version in ["22.21.0", "24.11.0"] {
+                    let binary = JsRuntime::managed(JsRuntimeType::Node, version).get_binary_path();
+                    tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+                    tokio::fs::write(&binary, "").await.unwrap();
+                }
+                if let Some(version) = default {
+                    let config = config::Config {
+                        default_node_version: Some(version.into()),
+                        ..Default::default()
+                    };
+                    config::save_config(&config).await.unwrap();
+                }
+                if let Some(version) = project_version {
+                    tokio::fs::write(project.join(".node-version"), version).await.unwrap();
+                }
+
+                let mut executor =
+                    JsExecutor::new(Some(project.clone())).without_missing_local_cli_warning();
+                let runtime = executor.ensure_project_runtime(&project).await.unwrap();
+                let node = runtime.get_binary_path();
+                let recorded = |command: &str| {
+                    let cmd = executor
+                        .prepare_js_entry(
+                            &project,
+                            &node,
+                            ToolPathEnv::from_env(),
+                            &[command.into()],
+                        )
+                        .unwrap();
+                    cmd.as_std()
+                        .get_envs()
+                        .find(|(name, _)| *name == env_vars::VP_RESOLVE_SOURCE)
+                        .map(|(_, value)| value.map(OsStr::to_os_string))
+                };
+                assert_eq!(
+                    recorded("create"),
+                    Some(source.map(Into::into)),
+                    "default {default:?}, session {session:?}, project {project_version:?}"
+                );
+                assert_eq!(recorded("dev"), None);
+            })
             .await;
         }
     }

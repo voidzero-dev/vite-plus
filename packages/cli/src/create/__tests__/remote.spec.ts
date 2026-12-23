@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +14,9 @@ import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
 import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { updateWorkspaceConfig } from '../../utils/workspace.ts';
+import { runCommandAndDetectProjectDir } from '../command.ts';
 import {
+  executeRemoteTemplate,
   generateTanStackRoutes,
   removeStandalonePnpmConfig,
   runRemoteTemplateCommand,
@@ -29,6 +32,11 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
     stdout: Buffer.alloc(0),
     stderr: Buffer.alloc(0),
   })),
+}));
+
+vi.mock(import('../command.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runCommandAndDetectProjectDir: vi.fn<typeof runCommandAndDetectProjectDir>(),
 }));
 
 describe('removeStandalonePnpmConfig', () => {
@@ -304,6 +312,51 @@ allowBuilds:
       'pnpm.onlyBuiltDependencies',
       ['esbuild', 'lightningcss'],
     );
+  });
+});
+
+describe('executeRemoteTemplate', () => {
+  const template = {
+    command: 'node',
+    args: ['template.mjs'],
+    envs: {},
+    type: 'remote',
+  } satisfies TemplateInfo;
+  const running = 'Running: node template.mjs';
+  const defaultNode = `Node.js ${process.versions.node} from your Vite+ global default`;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  const generate = async (nodeSource: string | undefined, exitCode: number) => {
+    vi.stubEnv('VP_RESOLVE_SOURCE', nodeSource);
+    vi.mocked(runCommandAndDetectProjectDir).mockResolvedValueOnce({ exitCode });
+    vi.spyOn(log, 'step').mockImplementation(() => {});
+    const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+    await executeRemoteTemplate(makeWorkspaceInfo('/workspace'), template);
+    return info.mock.calls.map(([message]) => stripVTControlCharacters(message));
+  };
+
+  it('names the global default that selected Node.js', async () => {
+    expect(await generate('default', 0)).toEqual([`Using ${defaultNode}`, running]);
+  });
+
+  it('suggests the latest LTS when a template fails on the global default', async () => {
+    expect(await generate('default', 1)).toEqual([
+      `Using ${defaultNode}`,
+      running,
+      [
+        `The template ran on ${defaultNode}.`,
+        '• If it needs a newer version, run vp env default lts to change that default',
+        '• Run vp env current to see which version Vite+ uses and why',
+      ].join('\n'),
+    ]);
+  });
+
+  it.each(['lts', undefined])('does not name a default for the source %s', async (nodeSource) => {
+    expect(await generate(nodeSource, 1)).toEqual([running]);
   });
 });
 
