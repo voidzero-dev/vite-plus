@@ -52,4 +52,10 @@ vp update -g --latest
 
 With --latest, future updates follow the latest tag instead of the original tag or version range.
 
+`vp update -g` skips a package that you installed from a local folder, a tarball, Git, or a URL, and `vp outdated -g` does not list it. To update such a package, pass its source again:
+
+```bash
+vp update -g ./my-tool
+```
+
 An update without `--latest` or a version specification installs the release that the recorded tag or range resolves to. If that release is deprecated or its `engines.node` excludes the Node.js version the update uses, the update installs the newest release above the installed version, up to the resolved one, that has neither problem. When no such release exists, the installed version stays, and a warning gives the reason. `--latest` and an explicit version specification install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.

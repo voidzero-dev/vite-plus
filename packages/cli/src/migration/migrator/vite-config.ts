@@ -329,7 +329,7 @@ function readWorkspacePatternsFromRoot(rootDir: string): Array<string> {
   return [];
 }
 
-function collectWorkspaceDirs(
+export function collectWorkspaceDirs(
   projectPath: string,
   context?: ExistingOxcConfigReferenceContext,
 ): Array<string> {
