@@ -1297,8 +1297,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     updateCreateProgress('Migrating lint, format & pack tools');
     pauseCreateProgress();
-    await promptEslintMigration(fullPath, /* interactive */ false);
-    await promptPrettierMigration(fullPath, /* interactive */ false);
+    const eslintMigrated = await promptEslintMigration(fullPath, /* interactive */ false);
+    await promptPrettierMigration(fullPath, /* interactive */ false, undefined, eslintMigrated);
     await promptTsupMigration(fullPath, /* interactive */ false, workspaceInfo.packageManager);
     resumeCreateProgress();
   };

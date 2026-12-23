@@ -220,7 +220,7 @@ impl InstallArgs {
             save_exact: self.save_exact,
             save_catalog_name: None,
             save_catalog: self.save_catalog,
-            allow_build: None,
+            allow_build: Vec::new(),
             ignore_scripts: self.ignore_scripts,
             no_optional: self.no_optional,
             frozen_lockfile: self.frozen_lockfile,

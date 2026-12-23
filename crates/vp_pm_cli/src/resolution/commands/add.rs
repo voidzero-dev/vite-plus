@@ -1,3 +1,4 @@
+use clap::builder::NonEmptyStringValueParser;
 use vp_pm_cli_macros::pm_args;
 
 use super::parse_positive_usize;
@@ -24,8 +25,8 @@ pub struct AddArgs {
     pub(crate) save_catalog: bool,
 
     /// A list of package names allowed to run postinstall
-    #[arg(long, value_name = "NAMES", conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
-    pub(crate) allow_build: Option<String>,
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', value_parser = NonEmptyStringValueParser::new(), conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
+    pub(crate) allow_build: Vec<String>,
 
     /// Do not run lifecycle scripts
     #[arg(long, not_supported(yarn >= "2" && < "3"))]
@@ -197,8 +198,9 @@ impl Resolve<AddArgs> for Pnpm {
             }
         }
         cmd.arg_if("--save-catalog", args.save_catalog);
-        if let Some(allow_build) = &args.allow_build {
-            cmd.arg(vt_str::format!("--allow-build={allow_build}"));
+        // pnpm before 12 reads a comma-separated list as one package name.
+        for name in &args.allow_build {
+            cmd.arg(vt_str::format!("--allow-build={name}"));
         }
         cmd.arg_if("--ignore-scripts", args.ignore_scripts)
             .arg_if("--no-optional", args.no_optional)
@@ -671,13 +673,25 @@ mod tests {
 
     #[test]
     fn test_pnpm_add_with_allow_build() {
-        let mut options = add_args(&["react"]);
-        options.allow_build = Some("react,napi".to_string());
-        let resolution = resolve(&pnpm("10.4.0"), options);
-        let command = expect_run(resolution.outcome);
+        for args in [
+            vec!["react", "--allow-build=react,napi"],
+            vec!["react", "--allow-build=react", "--allow-build", "napi"],
+        ] {
+            let resolution = resolve(&pnpm("10.4.0"), parse_args::<AddArgs>(args).unwrap());
+            let command = expect_run(resolution.outcome);
 
-        assert_eq!(command.program, "pnpm");
-        assert_eq!(command.args, vec!["add", "--allow-build=react,napi", "react"]);
+            assert_eq!(command.program, "pnpm");
+            assert_eq!(
+                command.args,
+                vec!["add", "--allow-build=react", "--allow-build=napi", "react"]
+            );
+        }
+    }
+
+    #[test]
+    fn allow_build_rejects_empty_package_names() {
+        let error = parse_args::<AddArgs>(["react", "--allow-build=react,"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
@@ -765,7 +779,7 @@ mod tests {
         options.workspace_root = true;
         options.workspace = true;
         options.save_catalog = true;
-        options.allow_build = Some("react".to_string());
+        options.allow_build = vec!["react".to_string()];
         options.prefer_offline = true;
         options.offline = true;
         let resolution = resolve(&bun("1.3.11"), options);
