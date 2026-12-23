@@ -86,10 +86,12 @@ describe('migrateVarlockToVitePlus', () => {
     return fs.readFileSync(path.join(dir, file), 'utf8');
   }
 
-  /** Run the migration and return its warnings. */
+  /** Run the migration and return its warnings. The detection must know if it changes something. */
   function migrate(): Array<string> {
     const report = createMigrationReport();
-    migrateVarlockToVitePlus(dir, undefined, report);
+    const detected = detectVarlockProject(dir, undefined, { includeKeptUses: false });
+    const { changed } = migrateVarlockToVitePlus(dir, undefined, report);
+    expect(detected).toBe(changed);
     return report.warnings;
   }
 
@@ -267,9 +269,12 @@ describe('migrateVarlockToVitePlus', () => {
     write('apps/web/package.json', '{ "name": "web", "private": true }\n');
     write('apps/web/vite.config.mjs', VITE_CONFIG);
     write('apps/web/.env.schema', 'APP_ENV=development\n');
+    const packages = [{ name: 'web', path: 'apps/web' }];
     const run = () => {
       const report = createMigrationReport();
-      const result = migrateVarlockToVitePlus(dir, [{ name: 'web', path: 'apps/web' }], report);
+      const detected = detectVarlockProject(dir, packages, { includeKeptUses: false });
+      const result = migrateVarlockToVitePlus(dir, packages, report);
+      expect(detected).toBe(result.changed);
       return { ...result, warnings: report.warnings };
     };
 
@@ -284,11 +289,26 @@ describe('migrateVarlockToVitePlus', () => {
       dependencies: { varlock: supportedVarlockRange() },
       devDependencies: { vite: '^7.0.0' },
     });
-    expect(detectVarlockProject(dir, [{ name: 'web', path: 'apps/web' }])).toBe(false);
+    expect(detectVarlockProject(dir, packages)).toBe(false);
 
     // A second run has nothing to do.
     expect(run()).toEqual({ changed: false, dependencyChanged: false, warnings: [] });
     expect(read('package.json')).toBe(manifest);
+  });
+
+  it('keeps the integration for a script that imports it', () => {
+    write('vite.config.ts', configWithPlugin('').replace(/.*[vV]arlock.*\n/g, ''));
+    write('scripts/env.ts', "import '@varlock/vite-integration';\n");
+    const manifest = read('package.json');
+
+    expect(migrate()).toEqual([
+      'Kept the @varlock/vite-integration dependency in package.json: scripts/env.ts still uses it.',
+    ]);
+    expect(read('package.json')).toBe(manifest);
+
+    fs.rmSync(path.join(dir, 'scripts'), { recursive: true });
+    expect(migrate()).toEqual([]);
+    expect(read('package.json')).not.toContain('@varlock/vite-integration');
   });
 
   it('adds varlock when the project had it only through the integration', () => {

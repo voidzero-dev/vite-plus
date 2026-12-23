@@ -478,7 +478,7 @@ function hasExistingVitePlusMigrationCandidates(
     detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
-    detectVarlockProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
+    detectVarlockProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectNodeVersionManagerFile(workspaceInfo.rootDir) !== undefined ||
     getFrameworkShimCandidates(workspaceInfo.rootDir, workspaceInfo.packages).length > 0
   );
