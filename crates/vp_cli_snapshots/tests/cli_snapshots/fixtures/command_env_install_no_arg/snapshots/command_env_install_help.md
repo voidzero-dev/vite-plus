@@ -18,7 +18,7 @@ Options:
 Examples:
   vp env install          # Install the project environment
   vp env install 22       # Install the latest Node.js 22
-  vp env install pnpm@10  # Install the latest pnpm 10
+  vp env install pnpm@10  # Install a matching pnpm 10.x release
 
 Documentation: https://viteplus.dev/guide/env
 ```
@@ -33,7 +33,7 @@ Usage: vp env uninstall <SPECS>...
 Uninstall explicit Node.js or package-manager versions
 
 Arguments:
-  <SPECS>...  Exact versions, such as 22.19.0 or pnpm@10.18.0
+  <SPECS>...  Node.js version or selector, or an exact version such as pnpm@10.18.0
 
 Options:
   -h, --help  Print help
