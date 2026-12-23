@@ -20,9 +20,10 @@ import { prependToPathToEnvs } from './command.ts';
 /** The Node.js release that runs a template in place of the fallback version. */
 export interface TemplateNode {
   version: string;
-  binDir: string;
   /** The `engines.node` of the template that selected the release. */
   range: string;
+  /** The directory with `node` and its npm, or the whole `PATH` when a system npm must stay first. */
+  location: { binDir: string } | { path: string };
 }
 
 /** The Node.js version of a new project that does not use the version that runs `vp create`. */
@@ -145,13 +146,28 @@ export function matchesCurrentNode(range: string): boolean {
 
 /** The path of an installed release that starts on this system. */
 async function findNodeBinary(version: string, cwd: string): Promise<string | undefined> {
-  // `vp env exec --node` can run a `node` next to the system package manager of a project instead.
   const { bin_path: command } = await readCurrentNode(cwd, { VP_NODE_VERSION: version });
   if (typeof command !== 'string') {
     return undefined;
   }
   const output = await readOutput({ command, args: ['-p', 'process.versions.node'], cwd });
   return output === version ? command : undefined;
+}
+
+/**
+ * `PATH` with an installed release that starts on this system and with a system npm. The
+ * directory of that npm can contain `node` too, so Vite+ puts only the `node` of the release
+ * before it, as for each child process of its `node` shim.
+ */
+async function readPathWithSystemNpm(version: string, cwd: string): Promise<string | undefined> {
+  const script = '[process.versions.node, process.env.PATH].join(path.delimiter)';
+  const output = await readOutput({
+    ...getVpCommand(['env', 'exec', 'node', '-p', script]),
+    cwd,
+    envs: { VP_NODE_VERSION: version },
+  });
+  const prefix = `${version}${path.delimiter}`;
+  return output?.startsWith(prefix) ? output.slice(prefix.length) : undefined;
 }
 
 /**
@@ -166,10 +182,12 @@ export async function selectTemplateNode(options: {
   template: string;
   range: string;
   cwd: string;
+  /** Whether a system npm runs the template, as `usesSystemNpm()` returns. */
+  systemNpm?: boolean;
   interactive?: boolean;
   silent?: boolean;
 }): Promise<TemplateNode | undefined> {
-  const { template, range, cwd, interactive, silent = false } = options;
+  const { template, range, cwd, systemNpm, interactive, silent = false } = options;
   if (matchesCurrentNode(range)) {
     return undefined;
   }
@@ -195,9 +213,16 @@ export async function selectTemplateNode(options: {
     spinner.stop(`Node.js ${version} installed`);
   }
 
-  const binary = await findNodeBinary(version, cwd);
-  if (binary) {
-    return { version, binDir: path.dirname(binary), range };
+  if (systemNpm) {
+    const pathWithNpm = await readPathWithSystemNpm(version, cwd);
+    if (pathWithNpm) {
+      return { version, range, location: { path: pathWithNpm } };
+    }
+  } else {
+    const binary = await findNodeBinary(version, cwd);
+    if (binary) {
+      return { version, range, location: { binDir: path.dirname(binary) } };
+    }
   }
   if (!silent) {
     log.warn(`Node.js ${version} does not start on this system`);
@@ -218,9 +243,17 @@ export function logTemplateNode({ version, range }: TemplateNode, template: stri
 }
 
 /** Make child processes with `envs` use `node`, like `vp env exec --node`. */
-export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
-  prependToPathToEnvs(node.binDir, envs, { moveToFront: true });
-  envs.VP_NODE_VERSION = node.version;
+export function applyTemplateNode(
+  { version, location }: Pick<TemplateNode, 'version' | 'location'>,
+  envs: NodeJS.ProcessEnv,
+) {
+  if ('binDir' in location) {
+    prependToPathToEnvs(location.binDir, envs, { moveToFront: true });
+  } else {
+    const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+    envs[pathKey] = location.path;
+  }
+  envs.VP_NODE_VERSION = version;
 }
 
 /**
@@ -265,14 +298,29 @@ export async function readProjectNodeVersion(projectPath: string): Promise<strin
 
 /**
  * Whether the package manager is the npm that comes with the current Node.js, as after
- * `vp env off npm`. Another Node.js release then has another npm, also when
- * `VP_PACKAGE_MANAGER` selects a version, because only an npm that Vite+ manages applies it.
+ * `vp env off npm` without a system npm before it on PATH. Another Node.js release then has
+ * another npm, also when `VP_PACKAGE_MANAGER` selects a version, because only an npm that
+ * Vite+ manages applies it.
  */
 export function usesBundledNpm(workspaceInfo: WorkspaceInfo): boolean {
   const { packageManager, downloadPackageManager } = workspaceInfo;
   return (
     packageManager === PackageManager.npm &&
     isSamePath(downloadPackageManager.binPrefix, path.dirname(process.execPath))
+  );
+}
+
+/**
+ * Whether the package manager is an npm on PATH that does not come with the current Node.js.
+ * `vp env off npm` prefers it, so it must run on each Node.js release.
+ */
+export function usesSystemNpm(workspaceInfo: WorkspaceInfo): boolean {
+  const { packageManager, downloadPackageManager } = workspaceInfo;
+  const directories = process.env.PATH?.split(path.delimiter) ?? [];
+  return (
+    packageManager === PackageManager.npm &&
+    !usesBundledNpm(workspaceInfo) &&
+    directories.some((dir) => isSamePath(dir, downloadPackageManager.binPrefix))
   );
 }
 
