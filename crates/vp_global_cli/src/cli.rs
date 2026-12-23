@@ -9,6 +9,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::{ArgValueCandidates, ArgValueCompleter};
 use console::style;
 use dialoguer::{Confirm, theme::ColorfulTheme};
+use vp_cli_help::error::format_command_args;
 use vp_pm_cli::{ManagedGlobalCommand, PackageManagerCommand};
 use vp_shared::output;
 use vt_path::AbsolutePathBuf;
@@ -844,6 +845,7 @@ async fn managed_update(
     // spec ties each rewrite to its lookup so failed resolutions never
     // persist a policy the update could not act on.
     let mut spec_rewrites: Vec<(String, Option<String>, String)> = Vec::new();
+    let mut kept_any = false;
     let current_node_version;
 
     let packages = if packages.is_empty() {
@@ -855,6 +857,9 @@ async fn managed_update(
         current_node_version = resolve_global_version().await?;
 
         for metadata in &all {
+            if metadata.non_registry_spec().is_some() {
+                continue;
+            }
             if latest && metadata.version_spec != metadata.latest_version_spec() {
                 spec_rewrites.push((
                     metadata.name.clone(),
@@ -878,8 +883,8 @@ async fn managed_update(
         current_node_version = resolve_global_version().await?;
 
         for package in packages {
-            // Always update local packages
-            if global::is_local_package_spec(package) {
+            // Always update from an explicit folder, tarball, Git repository, or URL
+            if global::non_registry_spec(package).is_some() {
                 to_update.push(package.clone().into());
                 continue;
             }
@@ -887,6 +892,23 @@ async fn managed_update(
             // It is not a local package, so `parse_package_spec` there won't return `Err()`
             let (package_name, version_spec) = global::parse_package_spec(package).unwrap();
             if let Some(metadata) = PackageMetadata::load(&package_name).await? {
+                if version_spec.is_none()
+                    && let Some(source) = metadata.non_registry_spec()
+                {
+                    let args = ["vp", "update", "-g", &source].map(str::to_owned);
+                    // A command with a redacted credential would fail.
+                    let command = format_command_args(None, &args).filter(|c| !c.contains("***"));
+                    let hint = command.map_or_else(
+                        || format!("Its source is {source}."),
+                        |command| format!("Run `{command}` to update it."),
+                    );
+                    output::warn(&format!(
+                        "Kept {package_name} {}: it was not installed from the registry. {hint}",
+                        metadata.version
+                    ));
+                    kept_any = true;
+                    continue;
+                }
                 if version_spec.is_some() {
                     // An explicit spec replaces the recorded one even when
                     // the installed version already satisfies it.
@@ -929,7 +951,7 @@ async fn managed_update(
     };
 
     let report = match packages {
-        // Only local or not-yet-installed arguments: an empty list would make the lookup cover every package.
+        // No argument needs a lookup: an empty list would make the lookup cover every package.
         Some(specs) if specs.is_empty() => {
             global::outdated::OutdatedReport { outdated: Vec::new(), failures: Vec::new() }
         }
@@ -955,7 +977,7 @@ async fn managed_update(
     for package in report.outdated {
         // A newer `latest` alone (e.g. a version-pinned package) is not
         // updatable; only a newer wanted version is.
-        if package.wanted == package.current {
+        if package.wanted == package.current && !package.replaces_source {
             continue;
         }
         // A routine update installs the newest release that supports the
@@ -974,7 +996,6 @@ async fn managed_update(
     }
 
     let releases = global::update_releases(&held_back, concurrency * 3).await?;
-    let mut kept_any = false;
     for (package, releases) in held_back.into_iter().zip(releases) {
         let releases = match releases {
             Ok(releases) => releases,
