@@ -136,7 +136,7 @@ Vite+ automatically wraps your package manager (pnpm, npm, Yarn, or Bun) based o
 
 - **add** - Add packages to dependencies
 - **remove** (`rm`, `un`, `uninstall`) - Remove packages from dependencies
-- **update** (`up`) - Update packages to latest versions
+- **update** (`up`) - Update packages
 - **dedupe** - Deduplicate dependencies
 - **outdated** - Check outdated packages
 - **list** (`ls`) - List installed packages

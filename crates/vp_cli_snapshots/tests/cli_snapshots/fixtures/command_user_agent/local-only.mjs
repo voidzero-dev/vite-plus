@@ -13,8 +13,8 @@ const pathsWithoutVp = env[pathKey]
   .filter((dir) => !vpExecutables.some((bin) => existsSync(path.join(dir, bin))));
 env[pathKey] = [path.dirname(process.execPath), ...pathsWithoutVp].join(path.delimiter);
 delete env.VP_CLI_BIN;
-// A local invocation must use its own package version, even under another vp.
-env.VP_USER_AGENT = 'vp/0.0.0-parent';
+// A new invocation must drop the inherited create field and use its own version.
+env.VP_USER_AGENT = 'vp/0.0.0-parent command/create';
 env.VP_GLOBAL_VERSION = '0.0.0-parent';
 assert.equal(spawnSync('vp', ['--version'], { env }).error?.code, 'ENOENT');
 
