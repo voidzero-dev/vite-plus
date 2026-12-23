@@ -1276,6 +1276,8 @@ vp remove -g typescript
 
 `vp update -g` resolves each package against the version specification recorded at install time (`versionSpec` in the package metadata, `latest` when absent) and installs the resolved version exactly. A routine update (no `--latest`, no explicit specification) installs the resolved release when it is not deprecated and its `engines.node` accepts the Node.js version the update uses. Otherwise, the update picks the newest qualifying release above the installed version and up to the resolved one. If no candidate qualifies, it keeps the installed version and prints a warning with the reason. Because a routine update follows the recorded tag or range, it installs an older release when a publisher moves the tag back. `--latest` and an explicit specification such as `typescript@6` install the release that the request resolves to, with a warning when it is deprecated or its `engines.node` excludes that Node.js version.
 
+When a package comes from a folder, a tarball, Git, or a URL, its metadata records that source as `sourceSpec`. `vp update -g` and `vp outdated -g` skip such a package, because the registry package with the same name can be unrelated. An explicit source, such as `vp update -g ./my-tool`, reinstalls it. Metadata written by an older Vite+ has no `sourceSpec`: there, a link from `node_modules` to a folder outside the installation still identifies a folder install, but a tarball, Git, or URL install looks like a registry install and updates from the registry.
+
 ### Binary Conflict Handling
 
 When two packages provide the same binary name (e.g., both `eslint` and `eslint-v9` provide an `eslint` binary), vite-plus uses a **Volta-style hard fail** approach:
