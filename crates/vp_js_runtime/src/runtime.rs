@@ -21,6 +21,9 @@ use crate::{
 /// Directory in a managed install that contains only the runtime binary.
 const BINARY_ONLY_DIR: &str = "binary-only";
 
+/// Version of a [`JsRuntime`] that was found on the system, not downloaded.
+const SYSTEM_VERSION: &str = "system";
+
 /// Supported JavaScript runtime types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsRuntimeType {
@@ -143,6 +146,12 @@ impl JsRuntime {
         &self.version
     }
 
+    /// Whether [`Self::from_system`] created this runtime.
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.version == SYSTEM_VERSION
+    }
+
     /// Create a `JsRuntime` from a system-installed binary path.
     ///
     /// `get_bin_prefix()` returns the parent directory of `binary_path`.
@@ -157,7 +166,7 @@ impl JsRuntime {
         debug_assert!(!binary_filename.is_empty(), "binary_path has no filename: {binary_path:?}");
         Self {
             runtime_type,
-            version: "system".into(),
+            version: SYSTEM_VERSION.into(),
             install_dir,
             binary_relative_path: binary_filename,
             bin_dir_relative_path: Str::default(),
@@ -466,7 +475,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .retry(
         ExponentialBuilder::default()
             .with_jitter()
-            .with_min_delay(Duration::from_millis(200))
+            .with_min_delay(vp_shared::retry_min_delay(
+                &download_info.archive_url,
+                Duration::from_millis(200),
+            ))
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
@@ -852,7 +864,6 @@ pub async fn select_project_node_version(
 /// Currently only supports Node.js runtime.
 pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result<JsRuntime, Error> {
     let provider = NodeProvider::new();
-    let cache_dir = crate::cache::get_cache_dir()?;
 
     // A parse error in the project's own package.json fails. The walk skips a
     // manifest that does not parse, so check this one explicitly.
@@ -868,7 +879,7 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
     );
 
     // Resolve version (if range/partial → exact)
-    let version = resolve_version_for_project(version_req, &provider, &cache_dir).await?;
+    let version = resolve_version_for_project(version_req, &provider).await?;
 
     // Check compatibility with lower priority sources
     if let Some(selected) = &selected {
@@ -887,7 +898,6 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
 async fn resolve_version_for_project(
     version_req: &str,
     provider: &NodeProvider,
-    cache_dir: &AbsolutePath,
 ) -> Result<Str, Error> {
     if version_req.is_empty() {
         // No source specified - fetch latest LTS from network
@@ -914,15 +924,7 @@ async fn resolve_version_for_project(
         return Ok(normalized.into());
     }
 
-    // Check local cache first
-    if let Some(cached) = provider.find_cached_version(version_req, cache_dir).await? {
-        tracing::debug!("Found cached version {cached} satisfying {version_req}");
-        return Ok(cached);
-    }
-
-    // Resolve from network
-    tracing::debug!("Resolving version requirement from network: {version_req}");
-    provider.resolve_version(version_req).await
+    Ok(provider.resolve_project_range(version_req).await?.0)
 }
 
 /// Check if the resolved version satisfies the lower-priority constraints of
@@ -1189,6 +1191,7 @@ mod tests {
 
         assert_eq!(runtime.runtime_type(), JsRuntimeType::Node);
         assert_eq!(runtime.version(), "system");
+        assert!(runtime.is_system());
         assert_eq!(runtime.get_binary_path(), binary_path);
 
         // bin prefix should be the directory containing the binary
@@ -1201,6 +1204,7 @@ mod tests {
         let vp_home = TempDir::new().unwrap();
         vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
             let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            assert!(!runtime.is_system());
             let binary = runtime.get_binary_path();
             std::fs::create_dir_all(runtime.get_bin_prefix()).unwrap();
             std::fs::write(&binary, "node").unwrap();

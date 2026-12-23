@@ -166,6 +166,7 @@ async fn execute_with_version(
     package_manager: Option<&str>,
     command: &[String],
 ) -> Result<ExitStatus, Error> {
+    let mut child_env = ToolPathEnv::from_env();
     let mut path_prefixes = Vec::new();
     let modes = config::load_config().await?;
     let (resolved_node, system_node_bin) = if let Some(node_version) = node_version {
@@ -180,6 +181,14 @@ async fn execute_with_version(
     } else {
         (config::resolve_version(cwd).await?.version, None)
     };
+    let explicit_spec = package_manager.map(parse_package_manager_spec_with_hash).transpose()?;
+    let explicit_package_manager = explicit_spec.is_some();
+    // Only an explicit npm wins over a system-first npm.
+    let system_npm = if matches!(explicit_spec, Some((PackageManagerType::Npm, ..))) {
+        None
+    } else {
+        crate::shim::dispatch::find_system_first_npm(&modes, child_env.path(), cwd)
+    };
     let managed_runtime = if let Some(bin_dir) = system_node_bin {
         path_prefixes.push((bin_dir.into_path_buf(), vec!["node"], true));
         None
@@ -187,18 +196,23 @@ async fn execute_with_version(
         let runtime =
             vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &resolved_node)
                 .await?;
-        path_prefixes.push((
-            runtime.get_bin_prefix().as_path().to_path_buf(),
-            vec!["node", "npm", "npx"],
-            false,
-        ));
+        if system_npm.is_none() {
+            path_prefixes.push((
+                runtime.get_bin_prefix().as_path().to_path_buf(),
+                vec!["node", "npm", "npx"],
+                false,
+            ));
+        }
         Some(runtime)
     };
-    let explicit_package_manager = package_manager.is_some();
     let mut system_package_manager = None;
-    let mut system_bin_dir = None;
-    let selected_package_manager = if let Some(package_manager) = package_manager {
-        let (kind, selector, hash) = parse_package_manager_spec_with_hash(package_manager)?;
+    // Package managers of the system that the command can name, each with its directory.
+    let mut system_bin_dirs: Vec<_> = system_npm
+        .as_ref()
+        .and_then(|npm| Some((PackageManagerType::Npm, npm.parent()?.to_absolute_path_buf())))
+        .into_iter()
+        .collect();
+    let selected_package_manager = if let Some((kind, selector, hash)) = explicit_spec {
         let version =
             resolve_package_manager_version_for_cwd(cwd, kind, &selector).await?.to_string();
         Some((kind, version, hash))
@@ -227,7 +241,7 @@ async fn execute_with_version(
             );
             system_package_manager =
                 Some(format!("{}@{system_version}", selected.package_manager_type));
-            system_bin_dir = Some((selected.package_manager_type, bin_dir.to_absolute_path_buf()));
+            system_bin_dirs.push((selected.package_manager_type, bin_dir.to_absolute_path_buf()));
             None
         } else {
             package_manager_resolution::resolve_selection(project_dir, selected, None).await?.map(
@@ -258,7 +272,7 @@ async fn execute_with_version(
                     true,
                 ),
             );
-            system_bin_dir = Some((kind, bin_dir.to_absolute_path_buf()));
+            system_bin_dirs.push((kind, bin_dir.to_absolute_path_buf()));
             Some(format!("{kind}@{system_version}"))
         } else {
             let (install_dir, _, _) =
@@ -273,7 +287,6 @@ async fn execute_with_version(
         None
     };
 
-    let mut child_env = ToolPathEnv::from_env();
     for (dir, tools, system) in path_prefixes.into_iter().rev() {
         // Preserve system PATH order unless another selected component shadows this tool.
         let already_selected = system
@@ -282,16 +295,25 @@ async fn execute_with_version(
         child_env.prepend(dir, &tools, PrependOptions { dedupe_anywhere: already_selected })?;
     }
     if let Some(runtime) = &managed_runtime {
-        crate::shim::dispatch::keep_selected_node_first(&mut child_env, runtime, cwd)?;
+        let npm_launcher_dir = crate::shim::dispatch::keep_selected_node_first(
+            &mut child_env,
+            runtime,
+            system_npm.as_deref(),
+            cwd,
+        )?;
+        if let Some(dir) = npm_launcher_dir {
+            system_bin_dirs.insert(0, (PackageManagerType::Npm, dir));
+        }
     }
 
     // 5. Execute command
     let (cmd, args) = command.split_first().unwrap();
 
-    // Start the system package manager by path. On Windows, a spawn by name finds
+    // Start a system package manager by path. On Windows, a spawn by name finds
     // only `.exe` files, so it skips `npm.cmd` and starts a Vite+ shim.
-    let system_tool = system_bin_dir
-        .filter(|(kind, _)| PackageManagerType::from_tool(cmd) == Some(*kind))
+    let system_tool = system_bin_dirs
+        .into_iter()
+        .find(|(kind, _)| PackageManagerType::from_tool(cmd) == Some(*kind))
         .and_then(|(_, dir)| {
             vp_command::resolve_bin(cmd, Some(dir.as_path().as_os_str()), cwd).ok()
         });

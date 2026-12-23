@@ -118,6 +118,15 @@ vp staged --fail-on-changes
 vp staged
 ```
 
+Hooks run in the root of the Git repository. If the project root is a subfolder, such as `web/`, change to it first:
+
+```sh [.vite-hooks/pre-commit]
+cd web
+vp staged
+```
+
+In a workspace where only `web/` defines `staged`, use `vp staged --cwd web` instead.
+
 #### Testing hooks without committing
 
 ```bash
@@ -174,6 +183,16 @@ export VP_GIT_HOOKS=0
 ```
 
 Because the hook itself reads this file, it works even when the committing process does not inherit your shell environment, for example if a daemon or web server is making commits.
+
+The init script can also set `PATH` by loading the Vite+ environment file. Without it, hooks cannot find `node` when Node.js comes only from Vite+ and you commit from a GUI Git client or editor that does not load your shell profile:
+
+```sh [~/.config/vite-plus/hooks-init.sh]
+if [ -f "$HOME/.config/vite-plus/env" ]; then
+  . "$HOME/.config/vite-plus/env"
+fi
+```
+
+The `env` file is in `$XDG_CONFIG_HOME/vite-plus` if you set that variable, and in `<VP_HOME>` or `~/.vite-plus` for an installation there.
 
 ## Removing commit hooks
 

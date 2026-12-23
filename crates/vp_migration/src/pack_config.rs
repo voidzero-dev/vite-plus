@@ -355,6 +355,66 @@ pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<Strin
     }
 }
 
+/// tsdown 0.23 removed this option and ignores it without a message.
+const REMOVED_SKIP: &str = "skipNodeModulesBundle";
+
+/// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
+/// what the build then bundles depends on where the script runs and which config it loads.
+pub(crate) fn removed_skip_warning(
+    content: &str,
+    is_tsdown_config: bool,
+    is_vite_config: bool,
+) -> Option<String> {
+    if !content.contains(REMOVED_SKIP) {
+        return None;
+    }
+    let is_pack_file = is_tsdown_config || imports_bundled_pack(content);
+    if !is_pack_file && !is_vite_config {
+        return None;
+    }
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    // Other parts of a Vite config, such as plugins, can have an option of this name.
+    let options = if is_pack_file { vec![grep.root()] } else { pack_options(&grep.root()) };
+    let found = options
+        .iter()
+        .flat_map(|node| node.dfs())
+        .any(|node| node.kind() == "object" && find_property(&node, REMOVED_SKIP).is_some());
+    found.then(|| {
+        "Vite+ ignores skipNodeModulesBundle, so the build can bundle different packages than before. \
+         Replace it with deps.neverBundle: \
+         https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand"
+            .to_owned()
+    })
+}
+
+/// Every `pack` property, and the local constants it references.
+fn pack_options<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>> {
+    let mut options: Vec<_> = root
+        .dfs()
+        .filter(|node| node.kind() == "object")
+        .filter_map(|object| find_property(&object, "pack"))
+        .collect();
+    let mut index = 0;
+    while let Some(option) = options.get(index).cloned() {
+        for reference in option.dfs().filter(|node| {
+            matches!(node.kind().as_ref(), "identifier" | "shorthand_property_identifier")
+        }) {
+            let Some(mut value) = constant_initializer(&reference) else { continue };
+            // `shared.deps` uses only this option of `shared`.
+            if let Some(member) = reference.parent().and_then(|parent| parent.field("property"))
+                && let Some(member_value) = property_value(&value, &member.text())
+            {
+                value = member_value;
+            }
+            if !options.iter().any(|known| known.range() == value.range()) {
+                options.push(value);
+            }
+        }
+        index += 1;
+    }
+    options
+}
+
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {
     if find_property(config, "external").is_none() {
         return false;

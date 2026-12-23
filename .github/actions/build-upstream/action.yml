@@ -36,14 +36,17 @@ runs:
 
     # Compute the shared input hash before builds modify files
     # (packages/cli/package.json is modified by syncTestPackageExports during build-ts).
+    # Only the native cache steps read the hash and the key.
     - uses: ./.github/actions/compute-native-cache-input-hash
       id: native-cache-inputs
+      if: inputs.skip-native != 'true'
       with:
         profile: ${{ inputs.profile }}
 
     # Include the documentation origin so preview binaries cannot reuse release links.
     - name: Compute NAPI binding cache key
       id: cache-key
+      if: inputs.skip-native != 'true'
       shell: bash
       run: |
         DOCS_ORIGIN_HASH=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.env.VITE_PLUS_DOCS_ORIGIN || "https://viteplus.dev").digest("hex").slice(0, 16))')

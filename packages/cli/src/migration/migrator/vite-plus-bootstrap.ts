@@ -53,6 +53,7 @@ import {
   removeManagedVitestEntry,
   rewriteBunCatalog,
   rewritePnpmWorkspaceYaml,
+  rewriteReleaseAgeExclusions,
   rewriteYarnrcYml,
   setDirectViteEdge,
   pnpmPeerDependencyRuleKeys,
@@ -735,6 +736,9 @@ export function detectVitePlusBootstrapPending(
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
+  if (rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true })) {
+    return true;
+  }
   if (packageManager === PackageManager.yarn) {
     return (
       !overridesSatisfyVitePlus(pkg.resolutions, usesVitest, undefined, 'bare', usesWebdriverio) ||
@@ -1298,6 +1302,14 @@ export function ensureVitePlusBootstrap(
     );
     const after = fs.readFileSync(packageJsonPath, 'utf8');
     result.packageJson = result.packageJson || before !== after;
+  }
+  if (
+    rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
+      report,
+      npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    })
+  ) {
+    result.packageManagerConfig = true;
   }
 
   result.changed = result.packageJson || result.packageManagerConfig;

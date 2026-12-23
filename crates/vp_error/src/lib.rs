@@ -1,10 +1,10 @@
 #![allow(clippy::allow_attributes, clippy::disallowed_types)]
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use thiserror::Error;
 use vp_shared::RedactedUrl;
-use vt_path::{AbsolutePath, AbsolutePathBuf, relative::FromPathError};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
 #[derive(Error, Debug)]
@@ -34,9 +34,6 @@ pub enum Error {
 
     #[error(transparent)]
     WorkspaceError(#[from] vt_workspace::Error),
-
-    #[error("The path ({}) is not a valid relative path because: {reason}", .path.display())]
-    InvalidRelativePath { path: Box<Path>, reason: FromPathError },
 
     #[error("Unsupported package manager: {0}")]
     UnsupportedPackageManager(Str),

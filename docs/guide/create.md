@@ -96,13 +96,21 @@ The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For 
 If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
 :::
 
+### Node.js version for npm templates
+
+A template from npm can declare the Node.js versions that it supports in `engines.node` of its `package.json`. If your global default from `vp env default` is outside that range, `vp create` runs the template on a version inside it. It prefers an installed version, then the newest LTS, and downloads a missing version. Your global default stays the same. If you set no default, the same applies to the latest LTS. If no such version is available, the template runs on your default. For a template without a version, npm can then select an older release that supports it. `vp create` reads the range for a template without a version, with a tag, or with an exact version, but not for a version range such as `void@1`. If your package manager runs an older release, for example because of a minimum release age, `vp create` uses the range of that release.
+
+After the template finishes, the version comes from the new project. If its files declare none, the summary suggests a [`vp env pin`](/guide/env#manage) command, because `vp` commands in the project would use your global default. After `vp env off npm`, and without a system npm, a template can declare an npm version that only the npm of your global default matches. `vp create` then uses your global default to install and format the project, and suggests no pin.
+
+`vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. In an existing monorepo, it runs the template on the version of that monorepo.
+
 ## Options
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
 - `--keep-existing` scaffolds into a directory that already has files without replacing any of them. See [Existing directories](#existing-directories).
-- `--agent <name>` creates agent instructions files during scaffolding
+- `--agent <name>` creates agent instructions files during scaffolding. Use `agents` for `AGENTS.md`, or `claude`, `gemini`, `copilot`, `cursor`, or `jetbrains`. Separate multiple names with commas.
 - `--no-agent` skips agent instruction setup
-- `--editor <name>` writes editor config files
+- `--editor <name>` writes editor config files for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
 - `--git` initializes a git repository
 - `--no-git` skips git repository initialization
@@ -370,7 +378,9 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 
 When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
 
-The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes before the run, also when the generator changes `.gitignore`. `vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, diff, and restore exclude ignored files that existed before the run, and new files that the ignore rules match both before and after it. If the generator creates a file and adds a rule to ignore it, `vp create` lists its path in the summary and removes it on restore. It does not store the file's contents in Git or show them in the diff.
+
+`vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. To undo a transition you kept, `vp create` suggests `git stash --include-untracked` when the repository had no uncommitted changes, or `git restore` from the files before the run under `--allow-dirty`. Neither command removes newly ignored files. Delete those files separately. When the generator changes nothing, `vp create` reports that the package has no changes.
 
 Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the target package or the root `package.json` depends on. At the root of a monorepo, it asks for the package first, so an installed generator resolves from that package. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
 
