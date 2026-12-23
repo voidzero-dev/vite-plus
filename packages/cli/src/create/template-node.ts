@@ -263,6 +263,17 @@ export function applyTemplateNode(
 }
 
 /**
+ * Remove the fallback version that runs this process from `PATH`, so that the commands that
+ * set up a new project select Node.js for that project. After `vp env off node`, they would
+ * use this version as the one of the system, also when the project declares another one.
+ */
+export function hideFallbackNode() {
+  if (getFallbackSource()) {
+    process.env[getPathKey(process.env)] = getOtherDirs(process.env).join(path.delimiter);
+  }
+}
+
+/**
  * Keep `node` for the commands that set up the new project when they would use
  * the fallback version, which the template excludes. `vp` commands apply a version
  * that the project declares, also when `vp env current` cannot resolve it.

@@ -91,7 +91,7 @@ import type { MergeResult, StagingArea } from './staging.ts';
 import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
 import { showCreateSummary } from './summary.ts';
 import type { ProjectNode } from './template-node.ts';
-import { readProjectNodeVersion, updateBundledNpm } from './template-node.ts';
+import { hideFallbackNode, readProjectNodeVersion, updateBundledNpm } from './template-node.ts';
 import {
   executeBuiltinTemplate,
   executeBundledTemplate,
@@ -1007,6 +1007,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       await writeAgentGuidance(fullPath);
       trackVsCodeConfigs(fullPath, merged);
     }
+    hideFallbackNode();
     // Only now, because a version file that the target already had can select another npm.
     const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? npmNode;
@@ -1279,6 +1280,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   const installAndMigrate = async (installCwd: string) => {
     isNewPin ||= setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
     if (!isMonorepo) {
+      hideFallbackNode();
       const npmNode = await updateBundledNpm(workspaceInfo, fullPath, isNewPin);
       node ??= npmNode;
     }

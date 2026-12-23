@@ -15,6 +15,7 @@ import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import {
   applyTemplateNode,
   getFallbackSource,
+  hideFallbackNode,
   keepTemplateNode,
   logTemplateNode,
   readProjectNodeVersion,
@@ -304,6 +305,28 @@ describe('applyTemplateNode', () => {
     const envs = { Path: joinPath(packageManager, currentNodeOnlyDir, system, nodeDir) };
     applyTemplateNode(release!, envs);
     expect(envs.Path).toBe(joinPath(nodeOnlyDir, packageManager, system, node.binDir));
+  });
+});
+
+describe('hideFallbackNode', () => {
+  const other = path.resolve('/other/bin');
+
+  beforeEach(() => {
+    vi.stubEnv('PATH', joinPath(currentNodeOnlyDir, other, nodeDir));
+  });
+
+  // After `vp env off`, `vp` commands use the first `node` on PATH before the project version.
+  it.each(['default', 'lts'])('removes the %s version from PATH', (source) => {
+    vi.stubEnv('VP_RESOLVE_SOURCE', source);
+    hideFallbackNode();
+    expect(process.env.PATH).toBe(other);
+  });
+
+  it.each(['session', 'system', undefined])('keeps a version with the source %s', (source) => {
+    vi.stubEnv('VP_RESOLVE_SOURCE', source);
+    const before = process.env.PATH;
+    hideFallbackNode();
+    expect(process.env.PATH).toBe(before);
   });
 });
 
