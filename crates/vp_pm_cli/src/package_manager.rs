@@ -7,6 +7,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
+    process::Output,
     time::Duration,
 };
 
@@ -570,19 +571,26 @@ fn version_from_package_json(
     Version::parse(&manifest.version).ok()
 }
 
+/// Run a package manager only to read its version, which must not change the project.
+pub(crate) async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
+    command
+        .arg("--version")
+        // User preloads can print to stdout; only the actual command should run them.
+        .env_remove("NODE_OPTIONS")
+        // Corepack can write a `packageManager` field to a project without a declaration.
+        .env("COREPACK_ENABLE_AUTO_PIN", "0")
+        .output()
+        .await
+}
+
 // Version gates and migration must use the npm on PATH, not the latest registry release.
 async fn resolve_npm_from_path(cwd: &AbsolutePath) -> Result<PackageManager, Error> {
     let npm = vp_command::resolve_bin("npm", None, cwd)?;
     let version = if let Some(version) = npm_version_from_package_json(&npm) {
         version
     } else {
-        let output = tokio::process::Command::new(npm.as_path())
-            .arg("--version")
-            .current_dir(cwd)
-            // User preloads can print to stdout; only the actual command should run them.
-            .env_remove("NODE_OPTIONS")
-            .output()
-            .await?;
+        let output =
+            query_version(tokio::process::Command::new(npm.as_path()).current_dir(cwd)).await?;
         if !output.status.success() {
             return Err(io::Error::other("failed to read npm version").into());
         }
@@ -634,6 +642,28 @@ impl PackageManager {
         executable: &AbsolutePath,
         cwd: &AbsolutePath,
     ) -> Option<Self> {
+        let command = tokio::process::Command::new(executable.as_path());
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    /// Like [`Self::from_system_executable`], but a Corepack shim downloads nothing.
+    /// The result is `None` when its cache does not have the package manager.
+    pub(crate) async fn from_system_executable_offline(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+    ) -> Option<Self> {
+        let mut command = tokio::process::Command::new(executable.as_path());
+        command.env("COREPACK_ENABLE_NETWORK", "0");
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    async fn from_system_command(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+        mut command: tokio::process::Command,
+    ) -> Option<Self> {
         // Only npm skips `--version`; `npm_version_from_package_json` explains why.
         let version = if client == PackageManagerType::Npm
             && let Some(version) = npm_version_from_package_json(executable)
@@ -641,14 +671,7 @@ impl PackageManager {
             version.to_string()
         } else {
             // Corepack rejects a manager that the current project does not pin.
-            let output = tokio::process::Command::new(executable.as_path())
-                .arg("--version")
-                .current_dir(cwd)
-                // User preloads can print to stdout; only the actual command should run them.
-                .env_remove("NODE_OPTIONS")
-                .output()
-                .await
-                .ok()?;
+            let output = query_version(command.current_dir(cwd)).await.ok()?;
             if !output.status.success() {
                 return None;
             }

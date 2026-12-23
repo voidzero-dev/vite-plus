@@ -69,7 +69,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • 1 file had imports rewritten

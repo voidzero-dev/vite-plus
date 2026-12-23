@@ -59,6 +59,7 @@ const {
   finalizeExistingVitePlusFullConfigs,
   projectListsRequiredVitestPeer,
   detectVitePlusBootstrapPending,
+  UNKNOWN_PACKAGE_MANAGER_VERSION,
   ensureVitePlusBootstrap,
   createPackageSourceScanCache,
   collectProjectDependencyNames,
@@ -2369,6 +2370,98 @@ function overrideMap(pkg: JsonObject, manager: PackageManager, version: string) 
   }
   return fixtureObject(pkg[manager === PackageManager.yarn ? 'resolutions' : 'overrides']);
 }
+
+describe('a project that declares no package manager', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-undeclared-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // The migration writes settings for the release that runs. The next run knows only `default`.
+  const releases = [
+    [PackageManager.pnpm, '11.24.0'],
+    [PackageManager.npm, '11.0.0'],
+    [PackageManager.yarn, '4.19.0'],
+    [PackageManager.yarn, '3.8.7'],
+    [PackageManager.bun, '1.4.4'],
+  ] as const;
+  const manifests = [
+    ['Vite', { devDependencies: { vite: '^7.0.0' } }],
+    ['Vitest without Vite', { devDependencies: { '@vitest/coverage-v8': '^4.0.0' } }],
+  ] as const;
+
+  it.each(
+    releases.flatMap(([manager, version]) =>
+      manifests.flatMap(([name, manifest]) =>
+        [false, true].map((isMonorepo) => ({ manager, version, name, manifest, isMonorepo })),
+      ),
+    ),
+  )(
+    'is up to date after a migration with $manager $version, $name, and isMonorepo: $isMonorepo',
+    ({ manager, version, manifest, isMonorepo }) => {
+      const workspace = {
+        ...makeWorkspaceInfo(tmpDir, manager, version),
+        isMonorepo,
+        workspacePatterns: isMonorepo ? ['packages/*'] : [],
+        packages: isMonorepo ? [{ name: 'app', path: 'packages/app' }] : [],
+      };
+      const file = path.join(tmpDir, 'package.json');
+      if (isMonorepo) {
+        fs.writeFileSync(file, JSON.stringify({ name: 'root', workspaces: ['packages/*'] }));
+        fs.mkdirSync(path.join(tmpDir, 'packages/app'), { recursive: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'packages/app/package.json'),
+          JSON.stringify({ name: 'app', ...manifest }),
+        );
+        rewriteMonorepo(workspace, true, true);
+      } else {
+        fs.writeFileSync(file, JSON.stringify({ name: 'app', ...manifest }));
+        rewriteStandaloneProject(tmpDir, workspace, true, true);
+      }
+      ensureVitePlusBootstrap(workspace);
+      const pending = (release: string) =>
+        detectVitePlusBootstrapPending(tmpDir, manager, workspace.packages, release);
+      expect(pending(version)).toBe(false);
+      expect(pending('default')).toBe(false);
+      // An unknown release can be too old for `catalog:`.
+      expect(pending(UNKNOWN_PACKAGE_MANAGER_VERSION)).toBe(
+        fs.readFileSync(file, 'utf8').includes('"catalog:"'),
+      );
+
+      const pkg = readJson(file);
+      fixtureObject(pkg.devDependencies)['vite-plus'] = '1.0.0';
+      fs.writeFileSync(file, JSON.stringify(pkg));
+      expect(pending('default')).toBe(true);
+    },
+  );
+
+  it('reads `catalogs.default` as the default catalog of the latest Bun', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        name: 'root',
+        workspaces: { packages: ['packages/*'], catalogs: { default: { vite: '^7.0.0' } } },
+        devDependencies: { vite: 'catalog:' },
+      }),
+    );
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.bun, '1.4.4'),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+    };
+    rewriteMonorepo(workspace, true, true);
+    ensureVitePlusBootstrap(workspace);
+
+    const pending = (release: string) =>
+      detectVitePlusBootstrapPending(tmpDir, PackageManager.bun, [], release);
+    expect(pending('1.4.4')).toBe(false);
+    expect(pending('default')).toBe(false);
+  });
+});
 
 describe('WebDriverIO browser overrides', () => {
   let tmpDir: string;
