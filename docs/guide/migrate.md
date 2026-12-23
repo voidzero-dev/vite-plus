@@ -434,7 +434,7 @@ When no existing hook policy owns the workflow, `vp migrate` can move supported 
 
 The `vp migrate` command does not automatically convert Husky setups. When Husky is detected, Vite+ leaves its hooks, lifecycle scripts, configuration, and dependencies unchanged and shows a warning. You can migrate the project manually using the [Commit Hooks](/guide/commit-hooks).
 
-Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. The command stays `vp check --fix` if a script or a task runs `vp fmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `fmt` or `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
+Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. The command stays `vp check --fix` if a script or a task in `vite.config.ts` runs `vp fmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `fmt` or `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
 
 If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
 
