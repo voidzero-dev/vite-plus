@@ -62,7 +62,6 @@ vp = "global"
 comment = "Warn about an option in a build() script that the tsdown in Vite+ ignores."
 steps = [
   { argv = ["vpt", "rm", "tsdown.config.ts"], snapshot = false },
-  { argv = ["vpt", "json-edit", "package.json", "scripts.build", "node build.ts"], snapshot = false },
   { argv = ["vpt", "write-file", "build.ts", "import { build } from 'tsdown';\n\nawait build({ entry: 'src/index.ts', skipNodeModulesBundle: true });\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive"],
   ["vpt", "print-file", "build.ts"],

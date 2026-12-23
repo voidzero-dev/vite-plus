@@ -2499,7 +2499,7 @@ struct RewriteResult {
     pub updated: bool,
     /// Whether an upstream `vitest` specifier was intentionally preserved.
     pub preserved_vitest: bool,
-    /// Pack configurations that need manual migration.
+    /// Pack options that need manual migration.
     pub warnings: Vec<String>,
 }
 
@@ -2514,7 +2514,7 @@ pub struct BatchRewriteResult {
     pub preserved_vitest_files: Vec<PathBuf>,
     /// Files that had errors (path, error message)
     pub errors: Vec<(PathBuf, String)>,
-    /// Pack configurations that need manual migration.
+    /// Pack options that need manual migration.
     pub warnings: Vec<(PathBuf, String)>,
 }
 
@@ -2727,10 +2727,11 @@ fn rewrite_import(
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
     }
-    if result.warnings.is_empty()
-        && (preserve_defaults.is_some() || result.content.contains("vite-plus/pack"))
-    {
-        result.warnings.extend(pack_config::removed_skip_warning(&result.content));
+    if result.warnings.is_empty() {
+        result.warnings.extend(pack_config::removed_skip_warning(
+            &result.content,
+            preserve_defaults.is_some(),
+        ));
     }
     Ok(result)
 }

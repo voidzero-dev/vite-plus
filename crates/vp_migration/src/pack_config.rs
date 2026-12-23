@@ -360,15 +360,16 @@ const REMOVED_SKIP: &str = "skipNodeModulesBundle";
 
 const REMOVED_SKIP_WARNING: &str = concat!(
     "Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. ",
-    "Set deps.neverBundle and deps.resolveDepSubpath to true instead. ",
-    "Move the names in external or deps.neverBundle to inputOptions.external, ",
-    "and list workspace packages to bundle in deps.alwaysBundle.",
+    "Set deps.neverBundle to true instead, ",
+    "move names from external or deps.neverBundle to inputOptions.external, ",
+    "and list workspace packages to bundle in deps.alwaysBundle. ",
+    "See https://viteplus.dev/guide/migrate-rules#pack-configuration",
 );
 
 /// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
 /// what the build then bundles depends on where the script runs and which config it loads.
-pub(crate) fn removed_skip_warning(content: &str) -> Option<String> {
-    if !content.contains(REMOVED_SKIP) {
+pub(crate) fn removed_skip_warning(content: &str, is_pack_config: bool) -> Option<String> {
+    if !content.contains(REMOVED_SKIP) || !(is_pack_config || imports_bundled_pack(content)) {
         return None;
     }
     let grep = SupportLang::TypeScript.ast_grep(content);
