@@ -19,6 +19,20 @@ export const pkgRoot = findPkgRoot();
 export const templatesDir = path.join(pkgRoot, 'templates');
 export const rulesDir = path.join(pkgRoot, 'rules');
 
+/** `directory` and its parents, from the inside to the outside. */
+export function getParentDirectories(directory: string): Array<string> {
+  const parent = path.dirname(directory);
+  return parent === directory ? [directory] : [directory, ...getParentDirectories(parent)];
+}
+
+export function isSamePath(a: string, b: string): boolean {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+
 export function displayRelative(to: string, from = process.cwd()): string {
   return path.relative(from, to).replaceAll('\\', '/');
 }

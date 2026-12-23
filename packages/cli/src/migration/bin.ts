@@ -60,6 +60,7 @@ import {
   addFrameworkShim,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
+  checkElectronViteVersion,
   checkVitestVersion,
   checkViteVersion,
   collectOxlintOwnerDirs,
@@ -129,7 +130,12 @@ import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
 import { addVitePlusRenovatePreset, findRenovateConfigToUpdate } from './renovate.ts';
 import type { MigrationReport } from './report.ts';
-import { addMigrationWarning, createMigrationReport } from './report.ts';
+import {
+  addMigrationWarning,
+  applyMigrationExitCode,
+  createMigrationReport,
+  hasMigrationWarnings,
+} from './report.ts';
 import type { MigrationSetupPlan } from './setup-plan.ts';
 import { collectMigrationSetupPlan, collectTsupMigrationDecision } from './setup-plan.ts';
 
@@ -340,6 +346,7 @@ function parseArgs() {
 
   return {
     projectPath,
+    strict: parsed.strict,
     options: {
       interactive: parsed.interactive ?? defaultInteractive(),
       agent: parsed.agent,
@@ -456,15 +463,19 @@ function hasExistingVitePlusMigrationCandidates(
   const eslintProject = detectEslintProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const prettierProject = detectPrettierProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const tsupProject = detectTsupProject(workspaceInfo.rootDir, workspaceInfo.packages);
+  // `--full` converts only a root config. The `--full` hint must not count a package that
+  // migration kept for project files.
+  const includeKeptUses = runnerDetection?.includeKeptUses ?? true;
   return (
     hasExplicitExistingVitePlusSetupRequest(options) ||
     detectLegacyGitHooksMigrationCandidate(workspaceInfo.rootDir) ||
     hasBaseUrlInWorkspace(workspaceInfo) ||
     hasStandaloneOxcConfigs(workspaceInfo, {
-      includeConflicts: runnerDetection?.includeKeptUses ?? true,
+      includeConflicts: includeKeptUses,
     }) ||
-    eslintProject.hasDependency ||
-    prettierProject.hasDependency ||
+    (eslintProject.hasDependency &&
+      (includeKeptUses || !!(eslintProject.configFile || eslintProject.legacyConfigFile))) ||
+    (prettierProject.hasDependency && (includeKeptUses || !!prettierProject.configFile)) ||
     tsupProject.hasDependency ||
     detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
@@ -517,7 +528,7 @@ async function collectMigrationPlan(
   if (prettierProject.hasDependency && prettierProject.configFile) {
     migratePrettier = await confirmPrettierMigration(options.interactive);
   } else if (prettierProject.hasDependency) {
-    warnPackageLevelPrettier();
+    warnPackageLevelPrettier(rootDir, packages);
   }
 
   // 3b. tsup detection + prompt (after Prettier so Prettier -> Oxfmt is checked first)
@@ -1003,11 +1014,12 @@ async function executeMigrationPlan(
 
   const importRuleConfig = await resolveImportRuleConfig(workspaceInfo.rootDir, report);
 
-  // 4. Check vite and vitest version is supported by migration
+  // 4. Check that migration supports the installed Vite, Vitest and electron-vite
   updateMigrationProgress('Validating toolchain');
   const isViteSupported = checkViteVersion(workspaceInfo.rootDir);
   const isVitestSupported = checkVitestVersion(workspaceInfo.rootDir);
-  if (!isViteSupported || !isVitestSupported) {
+  const isElectronViteSupported = checkElectronViteVersion(getWorkspaceProjectPaths(workspaceInfo));
+  if (!isViteSupported || !isVitestSupported || !isElectronViteSupported) {
     failMigrationProgress('Migration failed');
     cancelAndExit('Vite+ cannot automatically migrate this project yet.', 1);
   }
@@ -1216,9 +1228,7 @@ async function executeMigrationPlan(
   };
 }
 
-async function main() {
-  const { projectPath, options } = parseArgs();
-
+async function main(projectPath: string, options: MigrationOptions): Promise<MigrationReport> {
   printHeader();
 
   if (!fs.existsSync(path.join(projectPath, 'package.json'))) {
@@ -1487,7 +1497,7 @@ async function main() {
         includeKeptUses: false,
       });
 
-    if (
+    const alreadyUpToDate =
       !didMigrate &&
       importRuleConfig !== null &&
       !convertYarnPnp &&
@@ -1496,24 +1506,25 @@ async function main() {
       !vitePlusBootstrapPending &&
       !(fullSetup
         ? hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options)
-        : hasExplicitExistingVitePlusSetupRequest(options))
-    ) {
+        : hasExplicitExistingVitePlusSetupRequest(options));
+    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
+    for (const warning of coreMigrationResult.manualWarnings) {
+      addMigrationWarning(report, warning);
+    }
+    if (alreadyUpToDate) {
       showMigrationWarnings(migrationWarnings);
       if (vitestV5Preflight) {
+        addMigrationWarning(report, vitestV5Preflight);
         promptLog.warn(vitestV5Preflight);
       }
-      for (const warning of [...coreMigrationResult.taskCacheWarnings, ...nativePreview.warnings]) {
+      for (const warning of [...coreMigrationResult.manualWarnings, ...nativePreview.warnings]) {
         promptLog.warn(warning);
       }
       if (skippedSetupCandidates) {
         log(FULL_MIGRATION_HINT);
       }
       promptOutro(`This project is already using Vite+! ${accent('Happy coding!')}`);
-      return;
-    }
-    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
-    for (const warning of coreMigrationResult.taskCacheWarnings) {
-      addMigrationWarning(report, warning);
+      return report;
     }
 
     const setupOptions = getExistingVitePlusSetupOptions(options, fullSetup);
@@ -1630,7 +1641,7 @@ async function main() {
           prettierMigrated = prettierResult === 'migrated';
         }
       } else if (prettierProject.hasDependency) {
-        warnPackageLevelPrettier();
+        warnPackageLevelPrettier(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages);
       }
     }
 
@@ -1964,7 +1975,7 @@ async function main() {
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
-    if (didMigrate || report.warnings.length > 0 || report.pendingBuilds.length > 0) {
+    if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,
@@ -1989,7 +2000,7 @@ async function main() {
       }
       promptOutro(`This project is already using Vite+! ${accent('Happy coding!')}`);
     }
-    return;
+    return report;
   }
 
   // Phase 1: Collect all user decisions upfront
@@ -2011,10 +2022,13 @@ async function main() {
     finalInstallOk: result.finalInstallOk,
     report: result.report,
   });
+  return result.report;
 }
 
 try {
-  await main();
+  const { projectPath, options, strict } = parseArgs();
+  const report = await main(projectPath, options);
+  applyMigrationExitCode(report, strict);
 } catch (error) {
   promptLog.error(error instanceof Error ? error.message : String(error));
   console.error(error);

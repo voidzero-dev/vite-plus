@@ -24,7 +24,7 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
    - **Config and build files.** Import `defineConfig` from `vite-plus` in place of `vite` or `vitest/config`. Change `tsdown` imports to `vite-plus/pack`.
    - **Vitest subpaths.** Use `vite-plus/test/node` for `vitest/reporters` and `vitest/coverage`, `vite-plus/test/runtime` for `vitest/environments` and `vitest/snapshot`, and `vite-plus/test/mocker` for `vitest/mocker`. See [Vitest entry points](./vitest-v5.md#entry-points-and-packages) for the full list.
    - **Direct dependencies.** Check [preserved references](./migrate-rules.md#what-is-never-rewritten) such as `declare module 'vitest'`, `vitest/package.json`, and `vitest` imports in packages declaring `@nuxt/test-utils`. If any remain, [keep a direct `vitest` dependency](./migrate-rules.md#when-vitest-is-directly-required) at Vite+'s exact bundled version.
-   - **Vitest 4 → 5 manual steps:** `vp migrate` adds `clearMocks: false` and `perFile: true` compatibility settings and rewrites simple `test.sequential` and `toThrow('')`, but exits `0` with `REVIEW` items you must still fix. Read the `REVIEW` messages and `docs/guide/vitest-v5.md` locally even when web URLs are unreachable. Update custom matcher declarations from `Assertion<T>` to `Assertion<R, T>` (`R` = return type first, `T` = received type second, e.g. `R extends void | Promise<void> = void, T = unknown`) or declare methods on `Matchers<R, T>` — generic parameter **defaults must match** or TypeScript reports `TS2428`. Upgrade `@testing-library/jest-dom` to `>=8.0.0` for Vitest 5 (or set `skipLibCheck: true` if `tsc --noEmit` still reports `TS2428`/`TS2320` inside library `.d.ts` files — then check matcher types in `.ts` files with `@ts-expect-error` probes, never `.d.ts`). Register jest-dom matchers with `import '@testing-library/jest-dom/vitest'` in a file listed in `test.setupFiles` or in each test file that uses them. Await or return every `resolves`/`rejects` assertion inside async functions (unawaited ones fail tests in Vitest 5). Also run `npm run typecheck` and `npm run test:cov` — `vp test` passing alone does not prove types or coverage thresholds survived.
+   - **Vitest 4 → 5 manual steps:** `vp migrate` adds `clearMocks: false` and `perFile: true` compatibility settings and rewrites simple `test.sequential` and `toThrow('')`, but by default exits `0` with `REVIEW` items you must still fix. Read the `REVIEW` messages and `docs/guide/vitest-v5.md` locally even when web URLs are unreachable. Update custom matcher declarations from `Assertion<T>` to `Assertion<R, T>` (`R` = return type first, `T` = received type second, e.g. `R extends void | Promise<void> = void, T = unknown`) or declare methods on `Matchers<R, T>` — generic parameter **defaults must match** or TypeScript reports `TS2428`. Upgrade `@testing-library/jest-dom` to `>=8.0.0` for Vitest 5 (or set `skipLibCheck: true` if `tsc --noEmit` still reports `TS2428`/`TS2320` inside library `.d.ts` files — then check matcher types in `.ts` files with `@ts-expect-error` probes, never `.d.ts`). Register jest-dom matchers with `import '@testing-library/jest-dom/vitest'` in a file listed in `test.setupFiles` or in each test file that uses them. Await or return every `resolves`/`rejects` assertion inside async functions (unawaited ones fail tests in Vitest 5). Also run `npm run typecheck` and `npm run test:cov` — `vp test` passing alone does not prove types or coverage thresholds survived.
    - **From Jest ([Jest migration guide](./migrate-jest.md)):** `vp migrate` only warns about Jest and leaves Jest tests and packages alone. Move `jest.config.*` into `test` in `vite.config.ts` (merge `setupFiles` and `setupFilesAfterEnv` into `test.setupFiles`, map `moduleNameMapper` entries with `resolve.alias` for shared paths and `test.alias` for test-only mocks such as SVG replacements, use absolute paths and anchor extension regexes with `^.*`, set `test.environment: 'jsdom'`, and delete `jest.config.*` and `vitest.config.*` so neither shadows `vite.config.ts`). Rewrite `jest.*` calls to `vi` and import test APIs from `vite-plus/test`, replacing `'jest'` in `tsconfig.json` `types` with `'vite-plus/test/globals'` (and `test.globals: true` for globals like `vi` and `expect` used without imports, or explicit `vite-plus/test` imports). Switch setup imports to `@testing-library/jest-dom/vitest` (never the Jest root entry) and re-declare `declare namespace jest` custom matcher types on `interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>` in `declare module 'vite-plus/test'` with `import 'vite-plus/test'`. Synchronous matchers return `R` and asynchronous matchers return `Promise<void>`. Remove `jest`, `ts-jest`/`babel-jest`, `@types/jest`, and `jest-environment-*` once `npm test` (`vp test`), `npm run typecheck`, and `vp build` pass.
 3. **Configuration:** Move `eslint.config.*`, `.prettierrc*`, `.oxlintrc.json`, `.oxfmtrc.json`, `tsdown.config.*`, `tsup.config.*`, `jest.config.*`, and `.lintstagedrc*` / `lint-staged.config.*` into `lint`, `fmt`, `pack`, `test`, and `staged` in `vite.config.ts`, then delete the standalone config files. Defer deleting legacy hook configs until verified — see [Git hook tools](#git-hook-tools). Vite+ does not read `.oxlintrc.json`, `.oxfmtrc.json`, `jest.config.*`, or standalone lint-staged configs. Keep test configuration in `vite.config.ts`: Vitest loads `vitest.config.*` **before** `vite.config.*` and ignores `test` settings in `vite.config.ts` while `vitest.config.*` exists.
    - **From ESLint ([details](#eslint)):** Oxlint's default `correctness` category reports **warnings** (exit 0) and omits recommended rules in `pedantic`/`restriction`/`nursery` (`no-fallthrough`, `no-prototype-builtins`, `typescript/no-empty-object-type`, JS `no-undef`). Inspect effective ESLint rules for **both `.js` and `.ts` files** (e.g. `eslint --print-config`), preserve each rule's severity and scope (for unmodified recommended presets, keep JS `'no-undef': 'error'` at top level and disable TS-redundant JS rules only in a TS override), set `options: { typeAware: true }` for type-aware rules, and **do not** disable core `no-unused-vars`, `no-array-constructor`, or `no-unused-expressions` in TS overrides (Oxlint aliases `typescript/*` to them).
@@ -50,6 +50,7 @@ If you migrate without `vp migrate`, cover each item. [Migration Rules](./migrat
 vp migrate
 vp migrate <path>
 vp migrate --no-interactive
+vp migrate --no-interactive --strict
 
 # Without global `vp` installed (do not run `npx vite-plus migrate`):
 npx --package=vite-plus vp migrate --no-interactive
@@ -72,14 +73,21 @@ vp migrate my-app
 
 ## Options
 
-- `--agent <name>` writes agent instructions into the project
+- `--agent <name>` writes agent instructions into the project. Use `agents` for `AGENTS.md`, or `claude`, `gemini`, `copilot`, `cursor`, or `jetbrains`. Separate multiple names with commas.
 - `--no-agent` skips agent instruction setup
-- `--editor <name>` writes editor config files into the project
+- `--editor <name>` writes editor config files into the project for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
 - `--hooks` sets up pre-commit hooks
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
+- `--strict` changes a successful exit code from `0` to `1` if the migration report contains warnings. The command prints the report first and keeps all changes.
 - `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
+
+By default, warnings do not change the exit code. `--strict` counts warnings in the current migration report, including unsupported object-form `manualChunks`, Vitest `REVIEW` items, and pending build approvals. Warnings recorded on an up-to-date project still count. Existing failures keep their exit codes.
+
+Informational messages, setup hints, and **Manual follow-up** steps alone do not count. The same applies to warnings printed only during setup. For example, when `--hooks` detects [Husky](#git-hook-tools), it warns that it will keep the existing hooks. That warning alone leaves the exit code at `0`.
+
+`--strict` does not run additional checks. An up-to-date project can skip the Rolldown compatibility check, so a rerun can exit `0` even if object-form `manualChunks` remains. Run `vp build` separately to verify the result.
 
 ## Migration Flow
 
@@ -126,7 +134,7 @@ imports from `tsdown` to `vite-plus/pack`.
 
 Before running the migration:
 
-- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first
+- For projects that do not use Vite+ yet, upgrade to Vite 7+ and Vitest 4+ first, and to electron-vite 6+ if the project uses it
 - Make sure you understand any existing lint, format, or test setup that should be preserved
 
 After running the migration:
@@ -256,7 +264,7 @@ Follow the [Jest migration guide](./migrate-jest.md) to move `jest.config.*` int
 
 ### ESLint
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) converts the root ESLint flat config (`eslint.config.*`) into the `lint` block in `vite.config.ts` using `@oxlint/migrate` (with `--with-nursery` so nursery rules such as `no-undef` are preserved, plus `--type-aware` when root `tsconfig*.json` files do not use `baseUrl`), removes replaced ESLint dependencies and config files across the workspace, and rewrites `eslint` scripts to `vp lint`. In monorepos with package-level ESLint configs not imported by the root config, save those package-specific rules before migrating and add them to root `lint.overrides` afterward (adding a custom `lint` block before running `vp migrate` causes it to leave the converted root config in `.oxlintrc.json` for manual merging).
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) converts the root ESLint flat config (`eslint.config.*`) into the `lint` block in `vite.config.ts` using `@oxlint/migrate` (with `--with-nursery` so nursery rules such as `no-undef` are preserved, plus `--type-aware` when root `tsconfig*.json` files do not use `baseUrl`), removes replaced ESLint dependencies that project files do not import and ESLint config files across the workspace, and rewrites `eslint` scripts to `vp lint`. In monorepos with package-level ESLint configs not imported by the root config, save those package-specific rules before migrating and add them to root `lint.overrides` afterward (adding a custom `lint` block before running `vp migrate` causes it to leave the converted root config in `.oxlintrc.json` for manual merging).
 
 When migrating an ESLint flat config manually:
 
@@ -289,7 +297,7 @@ See the [Lint guide](/guide/lint) for configuration details and JS plugin suppor
 
 ### Prettier
 
-`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
+`vp migrate` (or `vp migrate --full` on an existing Vite+ project) handles the full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files (`.prettierrc*`, `prettier.config.*`), removes `prettier` and `prettier-plugin-*` from `devDependencies` unless project files import them, and rewrites `prettier` scripts in `package.json` to `vp fmt`. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists. It also removes `eslint-plugin-prettier` and its `prettier/prettier` rule from the converted lint config. If ESLint stays in the project and that plugin is installed, `prettier` and its config files stay too.
 
 Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
 
@@ -297,7 +305,7 @@ When migrating manually:
 
 - **Options and defaults:** Move Prettier options into `fmt` in `vite.config.ts` and delete the standalone config file. Oxfmt defaults to `printWidth: 100` (Prettier: `80`) and `sortPackageJson: true` (Prettier: `false`), so set them explicitly if you want to preserve Prettier's defaults.
 - **Ignore patterns:** Oxfmt loads `.prettierignore` from the current working directory by default (unless `--ignore-path` is passed), so copying its entries into `fmt.ignorePatterns` in root `vite.config.ts` and removing `.prettierignore` is recommended when running `vp fmt` from subdirectories.
-- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
+- **Dependencies and scripts:** Remove `prettier` and `prettier-plugin-*` from `devDependencies`. If `lint.jsPlugins` contains `eslint-plugin-prettier`, remove that entry, the `prettier/prettier` rule, and the package too. Rewrite `prettier --write` to `vp fmt` and `prettier --check` to `vp fmt --check`.
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';

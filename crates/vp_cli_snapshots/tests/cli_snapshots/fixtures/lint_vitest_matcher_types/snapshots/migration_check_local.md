@@ -24,6 +24,7 @@ Options:
   --interactive     Enable interactive prompts
   --no-interactive  Run in non-interactive mode (skip prompts and use defaults)
   --full            Also run full setup (ESLint, Prettier, tsup, tsx, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only
+  --strict          Exit nonzero if the migration report contains warnings (changes are kept)
   -h, --help        Show this help message
 
 Before You Start:

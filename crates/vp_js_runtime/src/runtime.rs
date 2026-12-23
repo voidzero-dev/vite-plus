@@ -18,6 +18,12 @@ use crate::{
     providers::NodeProvider,
 };
 
+/// Directory in a managed install that contains only the runtime binary.
+const BINARY_ONLY_DIR: &str = "binary-only";
+
+/// Version of a [`JsRuntime`] that was found on the system, not downloaded.
+const SYSTEM_VERSION: &str = "system";
+
 /// Supported JavaScript runtime types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsRuntimeType {
@@ -59,6 +65,35 @@ impl JsRuntime {
             self.install_dir.clone()
         } else {
             self.install_dir.join(&self.bin_dir_relative_path)
+        }
+    }
+
+    /// Create a directory that contains only the binary of this managed install.
+    ///
+    /// The bin directory also contains tools such as npm. With this directory on
+    /// PATH, the runtime is selected and the lookup of those tools stays the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link to the binary cannot be created, for example
+    /// in a read-only install.
+    pub fn create_binary_only_dir(&self) -> std::io::Result<AbsolutePathBuf> {
+        let dir = self.install_dir.join(BINARY_ONLY_DIR);
+        let binary = self.get_binary_path();
+        let link = dir.join(binary.as_path().file_name().unwrap_or_default());
+        std::fs::create_dir_all(&dir)?;
+        // A relative target stays valid when the Vite+ home moves.
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(
+            std::path::Path::new("..").join(self.binary_relative_path.as_str()),
+            &link,
+        );
+        // Windows restricts symbolic links to privileged users, but not hard links.
+        #[cfg(windows)]
+        let linked = std::fs::hard_link(&binary, &link);
+        match linked {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(dir),
         }
     }
 
@@ -111,6 +146,12 @@ impl JsRuntime {
         &self.version
     }
 
+    /// Whether [`Self::from_system`] created this runtime.
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.version == SYSTEM_VERSION
+    }
+
     /// Create a `JsRuntime` from a system-installed binary path.
     ///
     /// `get_bin_prefix()` returns the parent directory of `binary_path`.
@@ -125,12 +166,34 @@ impl JsRuntime {
         debug_assert!(!binary_filename.is_empty(), "binary_path has no filename: {binary_path:?}");
         Self {
             runtime_type,
-            version: "system".into(),
+            version: SYSTEM_VERSION.into(),
             install_dir,
             binary_relative_path: binary_filename,
             bin_dir_relative_path: Str::default(),
         }
     }
+}
+
+/// Return the binary in the bin directory for a link that
+/// [`JsRuntime::create_binary_only_dir`] created, or `binary` for another path.
+///
+/// Only the bin directory contains tools such as npm. On Windows, the link is a
+/// hard link, so canonicalization does not find that directory.
+#[must_use]
+pub fn resolve_binary_only_link(
+    runtime_type: JsRuntimeType,
+    binary: AbsolutePathBuf,
+) -> AbsolutePathBuf {
+    let relative_path = match runtime_type {
+        JsRuntimeType::Node => NodeProvider::new().binary_relative_path(Platform::current()),
+    };
+    binary
+        .parent()
+        .filter(|dir| dir.as_path().file_name().is_some_and(|name| name == BINARY_ONLY_DIR))
+        .and_then(AbsolutePath::parent)
+        .map(|install_dir| install_dir.join(relative_path))
+        .filter(|target| target.as_path().is_file())
+        .unwrap_or(binary)
 }
 
 /// Download and cache a JavaScript runtime
@@ -412,7 +475,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .retry(
         ExponentialBuilder::default()
             .with_jitter()
-            .with_min_delay(Duration::from_millis(200))
+            .with_min_delay(vp_shared::retry_min_delay(
+                &download_info.archive_url,
+                Duration::from_millis(200),
+            ))
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
@@ -1135,11 +1201,48 @@ mod tests {
 
         assert_eq!(runtime.runtime_type(), JsRuntimeType::Node);
         assert_eq!(runtime.version(), "system");
+        assert!(runtime.is_system());
         assert_eq!(runtime.get_binary_path(), binary_path);
 
         // bin prefix should be the directory containing the binary
         let expected_bin_prefix = binary_path.parent().unwrap().to_absolute_path_buf();
         assert_eq!(runtime.get_bin_prefix(), expected_bin_prefix);
+    }
+
+    #[test]
+    fn test_binary_only_dir_links_the_binary_without_bundled_tools() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            assert!(!runtime.is_system());
+            let binary = runtime.get_binary_path();
+            std::fs::create_dir_all(runtime.get_bin_prefix()).unwrap();
+            std::fs::write(&binary, "node").unwrap();
+            std::fs::write(runtime.get_bin_prefix().join("npm"), "npm").unwrap();
+
+            let dir = runtime.create_binary_only_dir().unwrap();
+            // A second command reuses the link.
+            assert_eq!(runtime.create_binary_only_dir().unwrap(), dir);
+            let entries: Vec<_> =
+                std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(entries, [binary.as_path().file_name().unwrap()]);
+            let link = dir.join(entries[0].to_str().unwrap());
+            assert_eq!(std::fs::read_to_string(&link).unwrap(), "node");
+
+            assert_eq!(resolve_binary_only_link(JsRuntimeType::Node, link), binary);
+            assert_eq!(resolve_binary_only_link(JsRuntimeType::Node, binary.clone()), binary);
+        });
+    }
+
+    #[test]
+    fn test_binary_only_dir_fails_when_it_cannot_be_created() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            std::fs::create_dir_all(&runtime.install_dir).unwrap();
+            std::fs::write(runtime.install_dir.join(BINARY_ONLY_DIR), "").unwrap();
+            assert!(runtime.create_binary_only_dir().is_err());
+        });
     }
 
     #[tokio::test]

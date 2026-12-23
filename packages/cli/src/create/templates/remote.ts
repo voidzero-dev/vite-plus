@@ -12,19 +12,88 @@ import { getLocalVpCommand, runCommand, runCommandSilently } from '../../utils/c
 import { errorMessage } from '../../utils/error.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
-import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
+import type { PublishedRelease } from '../../utils/package.ts';
+import {
+  checkNpmPackageExists,
+  fetchPublishedRelease,
+  splitPackageSpecifier,
+} from '../../utils/package.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
-import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
+import { accent } from '../../utils/terminal.ts';
+import { CREATE_DLX } from '../../utils/user-agent.ts';
+import { findPackageJsonFilesFromPatterns, isYarnClassicWorkspace } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { runCommandAndDetectProjectDir } from '../command.ts';
+import type { TemplateNode } from '../template-node.ts';
+import {
+  applyTemplateNode,
+  getFallbackSource,
+  keepTemplateNode,
+  logTemplateNode,
+  matchesCurrentNode,
+  selectTemplateNode,
+  usesBundledNpm,
+} from '../template-node.ts';
+import { getPackageManagerSpecifier, resolveTemplateRelease } from '../template-release.ts';
 import { ensureGitignoreFolder } from '../utils.ts';
 import type { TemplateInfo } from './types.ts';
 import { TemplateType } from './types.ts';
 
 const { gray, yellow } = colors;
 const standalonePnpmConfigKeys = new Set(['packages', 'allowBuilds', 'onlyBuiltDependencies']);
+
+interface TemplateSelection {
+  /** The template package with the version to run. */
+  specifier: string;
+  node: TemplateNode | undefined;
+}
+
+/**
+ * Select the template version that the package manager runs, and a Node.js release
+ * for its `engines.node`. `published` is the version that the registry reports.
+ */
+async function selectTemplateRelease(
+  workspaceInfo: WorkspaceInfo,
+  { command: template, envs, interactive }: TemplateInfo,
+  published: PublishedRelease,
+  silent: boolean,
+): Promise<TemplateSelection> {
+  const { name } = splitPackageSpecifier(template);
+  const cwd = workspaceInfo.rootDir;
+  const select = async (
+    selectEnvs: NodeJS.ProcessEnv,
+    previous?: TemplateSelection,
+  ): Promise<TemplateSelection> => {
+    const release = await resolveTemplateRelease(template, workspaceInfo, selectEnvs);
+    const specifier = release ?? template;
+    if (specifier === previous?.specifier) {
+      return previous;
+    }
+    const { nodeRange: range } =
+      release && release !== `${name}@${published.version}`
+        ? await fetchPublishedRelease(release)
+        : published;
+    const node = range
+      ? await selectTemplateNode({ template, range, cwd, interactive, silent })
+      : undefined;
+    // Without another Node.js, let the package manager select the version. For a specifier
+    // without one, npm prefers a release that supports the current Node.js.
+    const canRun = node !== undefined || range === undefined || matchesCurrentNode(range);
+    return { specifier: canRun ? specifier : template, node };
+  };
+  const selection = await select(envs);
+  const usesNodeNpm = usesBundledNpm(workspaceInfo) || isYarnClassicWorkspace(workspaceInfo);
+  if (selection.node && !selection.node.nodeOnlyDir && usesNodeNpm) {
+    // The npm of the selected Node.js runs the template. It can reject this version, because
+    // an older npm ignores a setting such as `min-release-age`. So ask that npm too.
+    const nodeEnvs = { ...envs };
+    applyTemplateNode(selection.node, nodeEnvs);
+    return await select(nodeEnvs, selection);
+  }
+  return selection;
+}
 
 export async function executeRemoteTemplate(
   workspaceInfo: WorkspaceInfo,
@@ -36,13 +105,53 @@ export async function executeRemoteTemplate(
     log.step('Generating project…');
   }
 
+  const isLocalTemplate = templateInfo.command === 'node';
   const isDegitTemplate = templateInfo.command === 'degit';
+  let templateNode: TemplateNode | undefined;
+  if (!isLocalTemplate && !isDegitTemplate) {
+    // templateInfo.command is the npm package name (e.g. "create-vite", "@tanstack/cli")
+    const template = templateInfo.command;
+    // A new package uses the Node.js version of its workspace, so only a new project can differ.
+    const canSelectNode = getFallbackSource() !== undefined && !workspaceInfo.isMonorepo;
+    const [packageExists, published] = await Promise.all([
+      checkNpmPackageExists(template),
+      canSelectNode ? fetchPublishedRelease(template) : undefined,
+    ]);
+    if (!packageExists) {
+      if (!silent) {
+        log.error(
+          `Template "${template}" not found on npm. Run ${yellow('vp create --list')} to see available templates.`,
+        );
+      }
+      return { exitCode: 1 };
+    }
+    if (published?.nodeRange && !matchesCurrentNode(published.nodeRange)) {
+      const selection = await selectTemplateRelease(workspaceInfo, templateInfo, published, silent);
+      // Run that version also when a cache or a global installation has another one.
+      templateInfo.command = selection.specifier;
+      templateNode = selection.node;
+    }
+  }
+
+  const defaultNode =
+    getFallbackSource() === 'default'
+      ? `Node.js ${accent(process.versions.node)} from your Vite+ global default`
+      : undefined;
+  if (templateNode) {
+    applyTemplateNode(templateNode, templateInfo.envs);
+  }
+  if (!silent) {
+    if (templateNode) {
+      logTemplateNode(templateNode, templateInfo.command);
+    } else if (defaultNode) {
+      log.info(`Using ${defaultNode}`);
+    }
+  }
+
   let result: ExecutionWithProjectDir;
-  if (templateInfo.command === 'node') {
+  if (isLocalTemplate) {
     // Template found locally - execute directly
-    const command = templateInfo.command;
-    const args = templateInfo.args;
-    const envs = templateInfo.envs;
+    const { command, args, envs } = templateInfo;
     if (!silent) {
       log.info(`Running: ${gray(`${command} ${args.join(' ')}`)}`);
     }
@@ -53,18 +162,6 @@ export async function executeRemoteTemplate(
   } else {
     // TODO: prompt for project name if not provided for degit
     // Template not found - use package manager runner (npx/pnpm dlx/etc.)
-    if (!isDegitTemplate) {
-      // templateInfo.command is the npm package name (e.g. "create-vite", "@tanstack/cli")
-      const packageExists = await checkNpmPackageExists(templateInfo.command);
-      if (!packageExists) {
-        if (!silent) {
-          log.error(
-            `Template "${templateInfo.command}" not found on npm. Run ${yellow('vp create --list')} to see available templates.`,
-          );
-        }
-        return { exitCode: 1 };
-      }
-    }
     result = await runRemoteTemplateCommand(
       workspaceInfo,
       workspaceInfo.rootDir,
@@ -85,6 +182,23 @@ export async function executeRemoteTemplate(
     log.info(`  ${gray('•')} Make sure the repository exists`);
     log.info(`  ${gray('•')} Check your internet connection`);
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
+  } else if (defaultNode && !templateNode && exitCode !== 0) {
+    log.info(
+      [
+        `vp create used ${defaultNode}.`,
+        `${gray('•')} If the template needs a newer version, run ${accent('vp env default lts')} to change that default`,
+        `${gray('•')} Run ${accent('vp env current')} to see which version Vite+ uses and why`,
+      ].join('\n'),
+    );
+  }
+  if (templateNode && exitCode === 0 && result.projectDir) {
+    const projectPath = path.join(workspaceInfo.rootDir, result.projectDir);
+    result.node = await keepTemplateNode(projectPath, templateNode);
+    if (!result.node && !silent) {
+      log.info(
+        `Using Node.js ${accent(process.versions.node)} for the new project because it excludes the npm version of Node.js ${accent(templateNode.version)}`,
+      );
+    }
   }
   return result;
 }
@@ -206,7 +320,6 @@ export function removeStandalonePnpmConfig(
   };
 }
 
-// Run a remote template command and support detect the created project directory
 export async function runRemoteTemplateCommand(
   workspaceInfo: WorkspaceInfo,
   cwd: string,
@@ -215,32 +328,28 @@ export async function runRemoteTemplateCommand(
   silent = false,
 ): Promise<ExecutionWithProjectDir> {
   autoFixRemoteTemplateCommand(templateInfo, workspaceInfo);
-  // `--` keeps the global CLI from reading a template's `--help` as its own.
+  // Keep template flags such as `--help` out of the CLI's own options.
   const dlxArgs = ['dlx', '--', templateInfo.command, ...templateInfo.args];
-  // `vp dlx` detects the package manager from cwd and defaults to pnpm outside a project.
-  // Pass the exact version so a tag such as `latest` is not resolved again from the new workspace's
-  // registry, and keep an override's hash so `dlx` reuses the verified install create downloaded.
-  const envs = {
-    ...templateInfo.envs,
-    VP_PACKAGE_MANAGER:
-      workspaceInfo.packageManagerOverride ??
-      `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`,
+  // An older global `vp` could pick a different Node.js outside the project.
+  const options = {
+    ...getLocalVpCommand([CREATE_DLX, ...dlxArgs]),
+    cwd,
+    envs: {
+      ...templateInfo.envs,
+      VP_PACKAGE_MANAGER: getPackageManagerSpecifier(workspaceInfo),
+    },
   };
-  // The global `vp` may be an older release and would pick its own Node.js outside a project.
-  const { command, args } = getLocalVpCommand(dlxArgs);
+
   if (!silent) {
     log.info(`Running: ${gray(`vp ${dlxArgs.join(' ')}`)}`);
   }
   if (detectCreatedProjectDir) {
-    return await runCommandAndDetectProjectDir(
-      { command, args, cwd, envs },
-      templateInfo.parentDir,
-    );
+    return await runCommandAndDetectProjectDir(options, templateInfo.parentDir);
   }
   if (silent) {
-    return await runCommandSilently({ command, args, cwd, envs });
+    return await runCommandSilently(options);
   }
-  return await runCommand({ command, args, cwd, envs });
+  return await runCommand(options);
 }
 
 export function autoFixRemoteTemplateCommand(

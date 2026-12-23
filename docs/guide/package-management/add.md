@@ -22,7 +22,7 @@ Choose one dependency target at a time. Peer dependencies follow the native mana
 | `-E, --save-exact`           | Save an exact dependency version.                      |                                                                                |
 | `--save-catalog-name <name>` | Save the dependency to a named catalog.                |                                                                                |
 | `--save-catalog`             | Save the dependency to the default catalog.            |                                                                                |
-| `--allow-build <names>`      | Allow the named packages to run postinstall scripts.   |                                                                                |
+| `--allow-build <names>`      | Allow the named packages to run postinstall scripts.   | Separate names with commas or repeat the option.                               |
 | `--ignore-scripts`           | Do not run lifecycle scripts.                          |                                                                                |
 | `--no-optional`              | Do not install optionalDependencies.                   | Cannot be combined with --global.                                              |
 | `--frozen-lockfile`          | Prevent lockfile changes.                              | Cannot be combined with --global. Overrides an earlier `--no-frozen-lockfile`. |
@@ -39,7 +39,7 @@ Choose one dependency target at a time. Peer dependencies follow the native mana
 | `--workspace`                | Require the dependency to exist in the workspace.      |                                                                                |
 | `-g, --global`               | Install globally.                                      | Requires the global CLI. Uses the [global package store](./global-packages).   |
 | `--node <version>`           | Node.js version to use for global installation.        | Requires --global.                                                             |
-| `--concurrency <number>`     | Number of global package installs to run in parallel.  | Requires --global. Must be a positive integer.                                 |
+| `--concurrency <number>`     | Number of global package installs to run in parallel.  | Requires --global. Must be a positive integer. Defaults to 5.                  |
 
 ## Compatibility
 

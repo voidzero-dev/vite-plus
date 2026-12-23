@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { VITE_PLUS_NAME } from './constants.ts';
 import type { JsonObject } from './json-value.ts';
+import { isJsonObject, isObjectValue } from './json-value.ts';
 import { readJsonFile } from './json.ts';
 import { fetchNpmResource, getNpmRegistry } from './npm-config.ts';
 
@@ -160,5 +161,41 @@ export async function checkNpmPackageExists(packageName: string): Promise<boolea
     return response.status !== 404;
   } catch {
     return true; // Network error or timeout - let the package manager handle it
+  }
+}
+
+/** What the registry reports for a version of a package. */
+export interface PublishedRelease {
+  version?: string;
+  /** `engines.node`. */
+  nodeRange?: string;
+}
+
+/**
+ * Read the version and `engines.node` that the registry reports for a tag or an exact version.
+ * Without a version, it reads `latest`.
+ *
+ * Returns no values when the registry gives no answer. Registries serve the
+ * metadata of one version or tag, not of a range such as `create-app@^1`.
+ */
+export async function fetchPublishedRelease(specifier: string): Promise<PublishedRelease> {
+  const { name, version } = splitPackageSpecifier(specifier);
+  const registry = getNpmRegistry(getScopeFromPackageName(name));
+  try {
+    const response = await fetchNpmResource(
+      `${registry}/${name}/${encodeURIComponent(version || 'latest')}`,
+      { headers: { accept: 'application/json' }, timeoutMs: 3000 },
+    );
+    const manifest: unknown = response.ok ? await response.json() : undefined;
+    if (!isJsonObject(manifest)) {
+      return {};
+    }
+    const range = isObjectValue(manifest.engines) ? manifest.engines.node : undefined;
+    return {
+      version: typeof manifest.version === 'string' ? manifest.version : undefined,
+      nodeRange: typeof range === 'string' ? range : undefined,
+    };
+  } catch {
+    return {};
   }
 }

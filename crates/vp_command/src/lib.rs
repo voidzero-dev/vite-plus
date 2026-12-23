@@ -277,7 +277,7 @@ where
     let mut path_accesses = HashMap::<RelativePathBuf, AccessMode>::new();
     for access in tracked_accesses.iter() {
         tracing::debug!("Path access: {:?}", access);
-        let (ipc_path, mode) = match access {
+        let (tracked_path, mode) = match access {
             fspy::PathAccess::Read(path) => (path, AccessMode::READ),
             fspy::PathAccess::Write(path) => (path, AccessMode::WRITE),
             fspy::PathAccess::ReadWrite(path) => (path, AccessMode::READ | AccessMode::WRITE),
@@ -287,23 +287,17 @@ where
             // out of this map, as before fspy reported them.
             fspy::PathAccess::RenameTarget(_) | fspy::PathAccess::Mkdir(_) => continue,
         };
-        let relative_path = ipc_path
-            .strip_path_prefix(cwd, |strip_result| {
-                let Ok(stripped_path) = strip_result else {
-                    return None;
-                };
-                if stripped_path.as_os_str().is_empty() {
-                    return None;
-                }
-                tracing::debug!("stripped_path: {:?}", stripped_path);
-                Some(RelativePathBuf::new(stripped_path).map_err(|err| {
-                    Error::InvalidRelativePath { path: stripped_path.into(), reason: err }
-                }))
-            })
-            .transpose()?;
-        let Some(relative_path) = relative_path else {
+        let path = tracked_path.to_path();
+        // The command has already run, so an invalid path must not make it fail.
+        let Some(Ok(Some(relative_path))) =
+            AbsolutePath::new(&path).map(|abs_path| abs_path.strip_prefix(cwd))
+        else {
             continue;
         };
+        if relative_path.as_str().is_empty() {
+            continue;
+        }
+        tracing::debug!("stripped_path: {:?}", relative_path);
         path_accesses.entry(relative_path).and_modify(|existing| *existing |= mode).or_insert(mode);
     }
 
@@ -735,6 +729,36 @@ mod tests {
             assert!(path_access.contains(AccessMode::READ));
         }
 
+        /// Yarn on Windows looks up `<cwd>\C:\Temp/xfs-1/bin`. A backslash in a file name
+        /// is as invalid in a relative path, and lets this test run on each platform.
+        #[tokio::test]
+        async fn test_run_command_with_fspy_ignores_invalid_relative_paths() {
+            let temp_dir = create_temp_dir();
+            let temp_dir_path =
+                AbsolutePathBuf::new(temp_dir.path().canonicalize().unwrap().to_path_buf())
+                    .unwrap();
+            let envs = HashMap::from([(
+                "PATH".to_string(),
+                std::env::var_os("PATH").unwrap_or_default().into_string().unwrap(),
+            )]);
+            let script = r"
+                const name = process.platform === 'win32' ? 'C:\\Temp/xfs-1/bin' : 'back\\slash';
+                try { fs.readFileSync(process.cwd() + path.sep + name); } catch {}
+                fs.writeFileSync(path.join(process.cwd(), 'package.json'), '{}');
+            ";
+            let result = EnvConfig::with_path_tools_async(|| {
+                run_command_with_fspy("node", ["-e", script], &envs, &temp_dir_path)
+            })
+            .await
+            .unwrap();
+            assert!(result.status.success());
+            let path_access = result
+                .path_accesses
+                .get(&RelativePathBuf::new("package.json").unwrap())
+                .expect("package.json should be in path accesses");
+            assert!(path_access.contains(AccessMode::WRITE));
+        }
+
         #[tokio::test]
         async fn test_run_command_with_fspy_and_not_find_binary_path() {
             let temp_dir = create_temp_dir();
@@ -754,7 +778,7 @@ mod tests {
                     .err()
                     .unwrap()
                     .to_string()
-                    .contains("could not resolve the full path of program 'npm-not-exists'")
+                    .contains("could not find program 'npm-not-exists'")
             );
         }
     }

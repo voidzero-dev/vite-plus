@@ -26,6 +26,6 @@ the preset is already enabled
 
 ```
 {
-  "extends": ["config:recommended","group:vitePlus"]
+  "extends": ["config:recommended", "group:vitePlus"]
 }
 ```

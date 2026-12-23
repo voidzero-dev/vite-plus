@@ -85,6 +85,23 @@ $ node compile-legacy-app.js
 ✓ built in 69s
 ```
 
+::: info
+Cached scripts run in a [restricted environment](/guide/cache#environment-variables), even on a cache miss. For example, `compile-legacy-app.js` won't see `MARKET` from your shell.
+
+If `MARKET` affects the output, keep the `build` script and add a differently named task under [`run.tasks`](/config/run#run-tasks) in `vite.config.ts`:
+
+```ts [vite.config.ts]
+buildCached: {
+  command: 'node compile-legacy-app.js',
+  cache: { env: ['MARKET'] },
+},
+```
+
+Run `vp run buildCached` instead. [`cache.env`](/config/run#cache-env) passes `MARKET` to the command and includes its value in the cache key.
+
+For `vp build`, [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) includes `VITE_*` variables in the cache key but doesn't make them available in `process.env`. List any `VITE_*` variables your Vite config or plugins read directly from `process.env` in the task's `cache.env`. For example, if your config reads `process.env.VITE_BASE_URL`, add `VITE_BASE_URL`.
+:::
+
 If nothing changes, the output is replayed from the cache on the next run:
 
 ```
@@ -385,8 +402,8 @@ vp run --dry-run -r build
 
 `--json` prints JSON instead of text, for scripts and agents:
 
-- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved and its `source`: `config` for a task in `run.tasks`, or `script` for a `package.json` script. It runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/1411dfa45bea832a8b90e1677d76b5d3f90f7aa5/crates/vt/schemas/task-graph.json).
-- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/1411dfa45bea832a8b90e1677d76b5d3f90f7aa5/crates/vt/schemas/run-plan.json).
+- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved and its `source`: `config` for a task in `run.tasks`, or `script` for a `package.json` script. It runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/task-graph.json).
+- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/run-plan.json).
 
 Add `-v` or `-vv` for more detail:
 

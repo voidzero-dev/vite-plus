@@ -71,7 +71,8 @@ Options:
   --no-bail                Keep running other tasks after a task fails; tasks that depend on it still do not run
   --bail                   Stop the run after the first task fails (default)
   -v, --verbose            Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run
-  --cache                  Force caching on for all tasks and scripts
+  --cache                  Run tasks and scripts with caching and a restricted environment
+                           Use `cache.env` in `run.tasks` for extra variables that affect output
   --no-cache               Force caching off for all tasks and scripts
   --remote-cache <MODE>    Set remote cache mode: off, read, or read-write
   --log <MODE>             Set output mode: interleaved (default), labeled, or grouped

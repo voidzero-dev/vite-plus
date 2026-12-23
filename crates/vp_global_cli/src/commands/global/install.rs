@@ -12,20 +12,22 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 use vp_js_runtime::NodeProvider;
 use vp_shared::{output, progress::Progress};
-use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
     commands::{
         env::{
             bin_config::{BinConfig, validate_bin_name},
-            config::{get_bin_dir, get_node_modules_dir, resolve_version, resolve_version_alias},
+            config::{
+                get_bin_dir, get_node_modules_dir, resolve_global_version, resolve_version_alias,
+            },
             package_metadata::{
                 PackageMetadata, RegistryInstall, is_legacy_install_id, is_nested_install_id,
             },
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
-            exact_version_spec, is_local_package_spec, parse_package_spec,
+            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
             unsupported_node_message, update_version_spec, version_satisfies,
         },
     },
@@ -94,7 +96,7 @@ pub(crate) fn is_vp_shim_target(shim_path: &vt_path::AbsolutePath) -> bool {
                     .is_some_and(|name| name == vp_shared::VP_BINARY_NAME || name == "vp")
             } else {
                 let expected = package_shim_target();
-                let resolved = shim_path.parent().map(|parent| parent.join(&target).clean());
+                let resolved = shim_path.parent().and_then(|parent| parent.join(&target).clean());
                 resolved.as_ref().is_some_and(|path| path.as_path() == expected.as_path())
                     || (target.file_name().is_some_and(|name| name == "vp")
                         && std::fs::exists(shim_path.as_path()).unwrap_or(false))
@@ -126,8 +128,7 @@ pub(crate) fn is_protected_shim(bin_name: &str, ignore_case: bool) -> bool {
 
 /// Options for [`install`].
 pub struct InstallOptions<'a> {
-    /// Node.js version to install with; resolved from the current directory
-    /// when `None`.
+    /// Node.js version to install with; `None` uses [`resolve_global_version`].
     pub node_version: Option<&'a str>,
     /// Reinstall even if unchanged and auto-uninstall packages whose binaries conflict.
     pub force: bool,
@@ -199,16 +200,10 @@ pub async fn install(
             Err(error) => return Err((None, Box::new(error))),
         }
     } else {
-        // Resolve from current directory
-        let cwd = match current_dir() {
-            Ok(cwd) => cwd,
-            Err(error) => return Err((None, Box::new(error.into()))),
-        };
-        let resolution = match resolve_version(&cwd).await {
-            Ok(resolution) => resolution,
+        match resolve_global_version().await {
+            Ok(version) => version,
             Err(error) => return Err((None, Box::new(error))),
-        };
-        resolution.version
+        }
     };
 
     // 3. Ensure Node.js is installed
@@ -413,6 +408,7 @@ pub async fn install(
         );
         metadata.install_id = install_id.clone();
         metadata.version_spec = update_version_spec(&target.spec);
+        metadata.source_spec = non_registry_spec(&target.spec);
         metadata.registry_install = registry_install;
 
         let mut rollback = BinRollback::default();
@@ -1224,7 +1220,9 @@ pub(crate) fn extract_binaries(
         }
     }
 
-    let package_root = package_dir.clean();
+    let Some(package_root) = package_dir.clean() else {
+        return Vec::new();
+    };
     bins.retain_mut(|bin| {
         if bin.name.starts_with('@') {
             if let Some((_, name)) = bin.name.split_once('/') {
@@ -1233,7 +1231,10 @@ pub(crate) fn extract_binaries(
         }
         // Like pnpm, check lexical containment without requiring the target to exist.
         validate_bin_name(&bin.name).is_ok()
-            && package_dir.join(&bin.path).clean().as_path().starts_with(package_root.as_path())
+            && package_dir
+                .join(&bin.path)
+                .clean()
+                .is_some_and(|p| p.as_path().starts_with(package_root.as_path()))
     });
     // Match npm: later valid entries overwrite earlier targets for the same command.
     bins.into_iter()

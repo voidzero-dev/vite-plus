@@ -46,9 +46,9 @@ runs:
       env:
         EXTRA_TOOLS: ${{ inputs.tools }}
         # Renovate updates these pins. Keep the SDK version and checksum together.
-        CARGO_XWIN_VERSION: '0.24.2'
-        SYSROOT_VERSION: '2026-09-15'
-        SYSROOT_SHA256: 6aeecd2d25bcc90c72af09dc525dfdf7143c374d476dc4296692d42efb27a9b9
+        CARGO_XWIN_VERSION: '0.25.0'
+        SYSROOT_VERSION: '2026-12-19'
+        SYSROOT_SHA256: bfc01a90e605226751a8a7ee6e9bd2b3d17627447e2904e32d932b9d25d109ee
 
     - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
@@ -69,8 +69,16 @@ runs:
           llvm_codename="$(lsb_release -cs)"
           echo "deb [signed-by=/usr/share/keyrings/vp-llvm.asc] https://apt.llvm.org/$llvm_codename/ llvm-toolchain-$llvm_codename-22 main" \
             | sudo tee /etc/apt/sources.list.d/vp-llvm.list
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clang-22
+          # The runner image already has the Ubuntu packages that clang-22 needs.
+          # Read only the LLVM index: azure.archive.ubuntu.com can take minutes
+          # to serve its 37 MB of indexes.
+          llvm_source=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/vp-llvm.list
+            -o Dir::Etc::sourceparts=-
+            -o APT::Get::List-Cleanup=0
+          )
+          sudo apt-get "${llvm_source[@]}" update
+          sudo apt-get "${llvm_source[@]}" install --yes --no-install-recommends clang-22
         fi
         /usr/lib/llvm-22/bin/clang --version
         echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
