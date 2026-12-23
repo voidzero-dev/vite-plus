@@ -269,9 +269,9 @@ export function packageDirectory(dir: string): string {
  *
  * At the root of a workspace with packages, pnpm and Yarn 1 refuse to add a
  * dependency without `-w`. npm, bun, and Yarn 2 or later need no flag there,
- * and Yarn 2 or later reject it. pnpm fails with `-w` outside a workspace. It
- * does not read the packages in `package.json`, and a `pnpm-workspace.yaml`
- * that only has settings lists none.
+ * and Yarn 2 or later reject it. pnpm fails with `-w` without a
+ * `pnpm-workspace.yaml`, also when `package.json` has `workspaces`, and a file
+ * that only has settings lists no packages.
  */
 export function addVarlockArgs(projectDir: string, workspace?: AddWorkspace): Array<string> {
   const dependency = `varlock@${supportedVarlockRange()}`;
@@ -292,8 +292,15 @@ function refusesRootDependency({
   if (packageManager === 'pnpm') {
     return fs.existsSync(path.join(rootDir, 'pnpm-workspace.yaml'));
   }
-  // The version can be a range, such as `1.x` for a Yarn 1 lockfile.
-  return packageManager === 'yarn' && /^[\^~]?1(?:\.|$)/.test(packageManagerVersion);
+  return packageManager === 'yarn' && isYarn1(packageManagerVersion);
+}
+
+/** Whether `version` is Yarn 1. It can be a range, such as `1.x` for a Yarn 1 lockfile, or a tag. */
+function isYarn1(version: string): boolean {
+  return (
+    Boolean(normalizeRange(version)) &&
+    isRangeSubset(version, '<2.0.0-0', { includePrerelease: true })
+  );
 }
 
 /** A `vp` command for messages. cmd.exe and some zsh setups change a `^` without quotes. */

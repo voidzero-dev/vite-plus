@@ -52,11 +52,11 @@ describe('installArgs', () => {
     }
   });
 
-  it('leaves an invalid VP_PACKAGE_MANAGER to `vp add`', async () => {
+  it('names the command for the project when VP_PACKAGE_MANAGER is invalid', async () => {
     writeWorkspace('yarn@1.22.22');
     vi.mocked(getPackageManagerOverride).mockImplementation(() => {
       throw new Error('Invalid package manager');
     });
-    expect(await installArgs(dir)).toEqual(['add', dependency]);
+    expect(await installCommand(dir)).toBe(`vp add -w "${dependency}"`);
   });
 });
