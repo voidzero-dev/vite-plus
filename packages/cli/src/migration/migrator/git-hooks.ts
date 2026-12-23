@@ -8,9 +8,9 @@ import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
-  hasConfigKey,
   parseConfigArgs,
   parseLiteralCommands,
+  readLiteralConfig,
   rewriteScripts,
 } from '../../../binding/index.js';
 import {
@@ -717,7 +717,7 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 
-/** Whether Prettier still formats the root project, and `vite.config.ts` has no settings of its own for `vp check`. */
+/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
 function formatsWithPrettier(
   projectPath: string,
   pkg: DependencyBag & { scripts?: Record<string, string> },
@@ -727,7 +727,7 @@ function formatsWithPrettier(
   if (
     !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
     !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    /\bvp (fmt|check)\b/.test(scripts)
+    /\bvp (fmt\b|check\b(?![^\n;&|]*--no-fmt\b))/.test(scripts)
   ) {
     return false;
   }
@@ -735,11 +735,13 @@ function formatsWithPrettier(
     return true;
   }
   const viteConfigPath = path.join(projectPath, viteConfig);
+  const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
+  // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
   return (
-    !hasConfigKey(viteConfigPath, 'check') &&
-    // Also find `check` in an object that the config spreads.
-    !/\bcheck\s*:/.test(fs.readFileSync(viteConfigPath, 'utf8')) &&
-    (!hasConfigKey(viteConfigPath, 'fmt') || !!readInjectedDefaults(viteConfigPath, 'fmt'))
+    settings === '{}' ||
+    (settings !== null &&
+      !('check' in JSON.parse(settings)) &&
+      !!readInjectedDefaults(viteConfigPath, 'fmt'))
   );
 }
 

@@ -11647,10 +11647,16 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
     ['check settings', true, {}, '{ "check": { lint: false } }', false],
     ['spread check settings', true, {}, '{ ...{ check: { lint: false } } }', false],
+    ['settings from another file', true, {}, '{ ...shared }', false],
+    ['a check without Oxfmt', true, { lint: 'vp check --no-fmt && vp build' }, '{}', true],
+    ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
   ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
     writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
-    fs.writeFileSync(viteConfigPath, `export default ${config};\n`);
+    fs.writeFileSync(
+      viteConfigPath,
+      `import shared from './shared.ts';\nexport default ${config};\n`,
+    );
     if (hasFile) {
       fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
     }
