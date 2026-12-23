@@ -1810,8 +1810,11 @@ mod tests {
                 let abandoned = node_dir.join(".20.0.0.staging");
                 let in_progress = node_dir.join(".22.0.0.staging");
                 let installed = node_dir.join("20.0.0");
+                // `legacy` and `abandoned` need different versions. A child process that a
+                // parallel test started can keep a version lock after the first removal,
+                // and the cleanup skips a locked version.
                 for (dir, file) in [
-                    (&legacy, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&legacy, "node-v18.0.0-linux-x64.tar.gz"),
                     (&legacy_in_progress, "node-v22.0.0-linux-x64.tar.gz"),
                     (&legacy_unknown, "partial"),
                     (&legacy_prerelease, "node-v27.0.0-alpha.0-linux-x64.tar.gz"),
