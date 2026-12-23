@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -222,6 +223,33 @@ describe('ensureDefaultGitignoreEntries', () => {
     ensureDefaultGitignoreEntries(projectDir);
     expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
   });
+
+  it.each(['**/node_modules  \n', '**/node_modules \r\n', '\uFEFF**/node_modules\n'])(
+    'treats %j as a match, because Git ignores the extra characters',
+    (existing) => {
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+      ensureDefaultGitignoreEntries(projectDir);
+      expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+    },
+  );
+
+  it.each([' node_modules', ' **/node_modules', '\t**/node_modules/', '**/node_modules\t'])(
+    'adds a working rule after %j, because Git keeps the whitespace in the pattern',
+    (rule) => {
+      execFileSync('git', ['init', '-q'], { cwd: projectDir });
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), `${rule}\n`);
+      ensureDefaultGitignoreEntries(projectDir);
+      expect(gitignore()).toBe(`${rule}\nnode_modules\n\n${dotenvBlock}`);
+
+      const files = ['node_modules/a/index.js', 'packages/b/node_modules/a/index.js'];
+      expect(
+        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', ...files], {
+          cwd: projectDir,
+          encoding: 'utf8',
+        }),
+      ).toBe(`${files.join('\n')}\n`);
+    },
+  );
 
   it('does not consider a root-anchored `/node_modules` as already excluded', () => {
     fs.writeFileSync(path.join(projectDir, '.gitignore'), '/node_modules\n');
