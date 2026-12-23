@@ -268,7 +268,7 @@ describe('the command that adds varlock', () => {
     expect(addVarlockArgs(dir, workspace('pnpm', 'latest'))).toEqual(['add', '-w', dependency]);
     expect(addVarlockArgs(dir, workspace('yarn', '1.22.22'))).toEqual(['add', '-w', dependency]);
     // `1.x` is the version of a project where only a Yarn 1 lockfile selects Yarn.
-    for (const range of ['1.x', '1', '^1.22.0', '>=1.22.0 <2']) {
+    for (const range of ['1.x', '1', '^1.22.0', '>=1.22.0 <2', '>=1.22.0 <2.0.0']) {
       expect(addVarlockArgs(dir, workspace('yarn', range))).toEqual(['add', '-w', dependency]);
     }
     // A directory of the root package without its own package.json.
@@ -294,7 +294,8 @@ describe('the command that adds varlock', () => {
     // A pnpm-workspace.yaml with settings only.
     expect(addVarlockArgs(dir, workspace('pnpm', '12.11.2', []))).toEqual(plain);
     // Yarn 2 and later reject the flag. `default` is the version for their lockfiles.
-    for (const version of ['4.9.2', 'latest', 'default', '^1.22.0 || ^4.0.0', '>=1.22.0']) {
+    const newer = ['4.9.2', '2.0.0-rc.27', 'latest', 'default', '^1.22.0 || ^4.0.0', '>=1.22.0'];
+    for (const version of newer) {
       expect(addVarlockArgs(dir, workspace('yarn', version))).toEqual(plain);
     }
     expect(addVarlockArgs(dir, workspace('npm', '11.6.0'))).toEqual(plain);

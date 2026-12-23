@@ -20,7 +20,8 @@ async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
   try {
     override = getPackageManagerOverride();
   } catch {
-    // `vp add` reports the invalid value of `VP_PACKAGE_MANAGER`.
+    // `vp add` reports the invalid value of `VP_PACKAGE_MANAGER`. The detection can
+    // fail for it too, when `package.json` does not name the package manager.
   }
   return workspace && isPackageManager(override?.name)
     ? { ...workspace, packageManager: override.name, packageManagerVersion: override.version }

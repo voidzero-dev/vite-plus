@@ -52,7 +52,7 @@ describe('installArgs', () => {
     }
   });
 
-  it('names the command for the project when VP_PACKAGE_MANAGER is invalid', async () => {
+  it('uses the package manager of package.json when VP_PACKAGE_MANAGER is invalid', async () => {
     writeWorkspace('yarn@1.22.22');
     vi.mocked(getPackageManagerOverride).mockImplementation(() => {
       throw new Error('Invalid package manager');
