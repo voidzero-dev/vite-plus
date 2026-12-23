@@ -261,11 +261,11 @@ catalogs:
       specifier: ^7.1.0
       version: 7.1.1
     cross-spawn:
-      specifier: ^7.1.2
-      version: 7.1.2
+      specifier: ^8.0.0
+      version: 8.0.0
     detect-indent:
-      specifier: ^7.0.2
-      version: 7.0.2
+      specifier: ^8.0.0
+      version: 8.0.0
     detect-newline:
       specifier: ^4.0.1
       version: 4.0.1
@@ -549,10 +549,10 @@ importers:
         version: 7.1.1
       cross-spawn:
         specifier: 'catalog:'
-        version: 7.1.2
+        version: 8.0.0
       detect-indent:
         specifier: 'catalog:'
-        version: 7.0.2
+        version: 8.0.0
       detect-newline:
         specifier: 'catalog:'
         version: 4.0.1
@@ -4749,6 +4749,10 @@ packages:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
+  cross-spawn@8.0.0:
+    resolution: {integrity: sha512-2/KkEzBTPqb9q9+cS43hbAmkAeD9WDSNAwXbwJz4bRbntJnMpFamzCCDfhzgGIp8HnZ8dkSmhPpcHGWTGlqd3g==}
+    engines: {node: '>=22.13.0'}
+
   crossws@0.4.17:
     resolution: {integrity: sha512-YG2kyfafNXKmu7e6k64yrj6whrw7m5sBIsOSXOlJ/72X3TQWRQuw8DhvXFDcBk8HF77PnTSygnm7xpYCTnFpow==}
     peerDependencies:
@@ -4860,9 +4864,9 @@ packages:
   destr@2.0.5:
     resolution: {integrity: sha512-ugFTXCtDZunbzasqBxrK93Ik/DRYsO6S/fedkWEMKqt04xZ4csmnmwGDBAb07QWNaGMAmnTIemsYZCksjATwsA==}
 
-  detect-indent@7.0.2:
-    resolution: {integrity: sha512-y+8xyqdGLL+6sh0tVeHcfP/QDd8gUgbasolJJpY7NgeQGSZ739bDtSiaiDgtoicy+mtYB81dKLxO9xRhCyIB3A==}
-    engines: {node: '>=12.20'}
+  detect-indent@8.0.0:
+    resolution: {integrity: sha512-HlWK0LJsJgrcP7DRpdg4mSOIIOdmPKMBOWlY0fzdcOsGs7DyMgxSwQyshf3ULxaX9te++IFCIVxQKSTL88zQOg==}
+    engines: {node: '>=22'}
 
   detect-libc@1.0.3:
     resolution: {integrity: sha512-pGjwhsmsp4kL2RTz08wcOlGN83otlqHeD/Z5T8GXZB+/YcpQ/dgo+lbU8ZsGxV0HIvqqxo9l7mqYwyYMD9bKDg==}
@@ -10545,6 +10549,11 @@ snapshots:
       shebang-command: 2.0.0
       which: 2.0.2
 
+  cross-spawn@8.0.0:
+    dependencies:
+      path-key: 4.0.0
+      shebang-command: 2.0.0
+
   crossws@0.4.17(srvx@1.0.10):
     optionalDependencies:
       srvx: 1.0.10
@@ -10634,7 +10643,7 @@ snapshots:
 
   destr@2.0.5: {}
 
-  detect-indent@7.0.2: {}
+  detect-indent@8.0.0: {}
 
   detect-libc@1.0.3:
     optional: true
