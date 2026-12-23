@@ -27,7 +27,7 @@ use crate::{
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
-            exact_version_spec, is_local_package_spec, parse_package_spec,
+            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
             unsupported_node_message, update_version_spec, version_satisfies,
         },
     },
@@ -408,6 +408,7 @@ pub async fn install(
         );
         metadata.install_id = install_id.clone();
         metadata.version_spec = update_version_spec(&target.spec);
+        metadata.source_spec = non_registry_spec(&target.spec);
         metadata.registry_install = registry_install;
 
         let mut rollback = BinRollback::default();

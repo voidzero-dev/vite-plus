@@ -20,6 +20,7 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
 import { readJsonFile } from '../../utils/json.ts';
+import { migrateEslintToOxlint } from '../migrator/eslint.ts';
 import { detectPrettierProject, migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
 
@@ -273,6 +274,372 @@ describe('Prettier migration', () => {
       'lint-staged': { '*.ts': 'vp fmt' },
     });
     expect(report.prettierMigrated).toBe(true);
+  });
+
+  describe('with eslint-plugin-prettier', () => {
+    const prettierPlugin = { 'eslint-plugin-prettier': '^5.0.0', prettier: '^3.0.0' };
+    const stillInstalled =
+      "eslint-plugin-prettier is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.";
+
+    beforeEach(() => {
+      fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+      fs.writeFileSync(
+        path.join(projectPath, 'package.json'),
+        JSON.stringify({
+          name: 'fixture',
+          devDependencies: prettierPlugin,
+        }),
+      );
+      mockRunCommandSilently.mockResolvedValue({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      });
+    });
+
+    it('removes the plugin and its rule from the generated lint config', async () => {
+      const namedPlugin = { name: 'prettier', specifier: 'eslint-plugin-prettier' };
+      fs.writeFileSync(
+        path.join(projectPath, 'vite.config.mjs'),
+        'export default { plugins: [] };',
+      );
+      fs.writeFileSync(
+        path.join(projectPath, '.oxlintrc.json'),
+        JSON.stringify({
+          jsPlugins: [namedPlugin, 'eslint-plugin-prettier', 'eslint-plugin-security'],
+          rules: { 'prettier/prettier': 'error', 'no-var': 'error' },
+          overrides: [
+            {
+              files: ['*.ts'],
+              jsPlugins: [namedPlugin],
+              rules: {
+                'prettier/prettier': ['warn', { quoteProps: 'consistent' }],
+                eqeqeq: 'warn',
+              },
+            },
+            { files: ['*.js'], rules: { 'prettier/prettier': [0, { semi: false }] } },
+          ],
+        }),
+      );
+      // The ESLint migration keeps an `eslint` in `dependencies`.
+      fs.writeFileSync(
+        path.join(projectPath, 'package.json'),
+        JSON.stringify({ dependencies: { eslint: '^9.0.0' }, devDependencies: prettierPlugin }),
+      );
+      const report = createMigrationReport();
+      report.eslintMigrated = true;
+
+      await expect(
+        migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+          silent: true,
+          report,
+        }),
+      ).resolves.toBe('migrated');
+
+      expect(JSON.parse(fs.readFileSync(path.join(projectPath, '.oxlintrc.json'), 'utf8'))).toEqual(
+        {
+          jsPlugins: ['eslint-plugin-security'],
+          rules: { 'no-var': 'error' },
+          overrides: [
+            { files: ['*.ts'], rules: { eqeqeq: 'warn' } },
+            { files: ['*.js'], rules: {} },
+          ],
+        },
+      );
+      expect(JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'))).toEqual({
+        dependencies: { eslint: '^9.0.0' },
+        devDependencies: {},
+      });
+      expect(report.warnings).toEqual([
+        'Move prettier/prettier options for files ["*.ts"] to fmt.overrides: {"quoteProps":"consistent"}',
+      ]);
+    });
+
+    it.each([
+      [
+        'vite.config.ts',
+        `export default { lint: { jsPlugins: ['eslint-plugin-prettier'] } };\n`,
+        true,
+      ],
+      ['packages/app/.oxlintrc.json', '{"extends":["../../.oxlintrc.json"]}', true],
+      [
+        'packages/vite.config.mjs',
+        'export default { lint: { jsPlugins: ["eslint-plugin-prettier"] } };',
+        true,
+      ],
+      [
+        'packages/vite.config.mjs',
+        'import shared from "./shared.mjs"; export default { ...shared };',
+        false,
+      ],
+      ['packages/.oxlintrc.json', '{"jsPlugins":["eslint-plugin-prettier"]}', true],
+      ['packages/app/vite.config.mjs', 'export { default } from "./shared.mjs";', true],
+      [
+        'vite.config.mjs',
+        'import shared from "./shared.mjs"; export default { [process.env.TOOL]: shared };',
+        true,
+      ],
+    ])('keeps the plugin when %s may provide lint settings', async (file, content, named) => {
+      fs.mkdirSync(path.join(projectPath, 'packages/app'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectPath, 'package.json'),
+        JSON.stringify({ workspaces: ['packages/*'], devDependencies: prettierPlugin }),
+      );
+      fs.writeFileSync(
+        path.join(projectPath, 'packages/app/package.json'),
+        JSON.stringify(named ? { name: 'app' } : { private: true }),
+      );
+      fs.writeFileSync(path.join(projectPath, file), content);
+      const oxlintConfigPath = path.join(projectPath, '.oxlintrc.json');
+      fs.writeFileSync(
+        oxlintConfigPath,
+        '{"jsPlugins":["eslint-plugin-prettier"],"rules":{"prettier/prettier":"error"}}',
+      );
+      const report = createMigrationReport();
+      report.eslintMigrated = true;
+
+      await expect(
+        migratePrettierToOxfmt(
+          projectPath,
+          false,
+          '.prettierrc.json',
+          named ? [{ name: 'app', path: 'packages/app' }] : [],
+          {
+            silent: true,
+            report,
+          },
+        ),
+      ).resolves.toBe('migrated');
+
+      expect(
+        JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')),
+      ).toMatchObject({
+        devDependencies: { 'eslint-plugin-prettier': '^5.0.0' },
+      });
+      expect(JSON.parse(fs.readFileSync(oxlintConfigPath, 'utf8'))).toEqual({
+        jsPlugins: ['eslint-plugin-prettier'],
+        rules: {},
+      });
+      expect(fs.readFileSync(path.join(projectPath, file), 'utf8')).toBe(content);
+      expect(report.warnings).toEqual([stillInstalled]);
+    });
+
+    it('keeps the plugin when an override uses it under another name', async () => {
+      const specifier = 'eslint-plugin-prettier';
+      const override = {
+        files: ['*.ts'],
+        jsPlugins: [{ name: 'format', specifier }],
+        rules: { 'format/prettier': 'error' },
+      };
+      const configPath = path.join(projectPath, '.oxlintrc.json');
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({
+          jsPlugins: [{ name: 'prettier', specifier }],
+          rules: { 'prettier/prettier': 'error' },
+          overrides: [override],
+        }),
+      );
+      const report = createMigrationReport();
+      const options = { silent: true, report };
+
+      await expect(
+        migrateEslintToOxlint(projectPath, false, undefined, undefined, options),
+      ).resolves.toBe(true);
+      await expect(
+        migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, options),
+      ).resolves.toBe('migrated');
+
+      expect(
+        JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')),
+      ).toMatchObject({ devDependencies: { 'eslint-plugin-prettier': '^5.0.0' } });
+      expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({
+        rules: {},
+        overrides: [override],
+      });
+      expect(report.warnings).toEqual([stillInstalled]);
+    });
+
+    it.each([
+      {
+        file: 'one.ts',
+        directive:
+          '// eslint-disable-next-line no-console, prettier/prettier -- keep the existing style',
+        removed: true,
+        warns: true,
+      },
+      {
+        file: 'packages/app/two.js',
+        directive: '/* oxlint-disable prettier/prettier, no-console -- generated style */',
+        removed: true,
+        warns: true,
+      },
+      {
+        file: 'other.ts',
+        directive: '// eslint-disable-next-line no-console -- not prettier/prettier',
+        removed: true,
+        warns: false,
+      },
+      {
+        file: 'one.ts',
+        directive: '// eslint-disable-next-line prettier/prettier',
+        removed: false,
+        warns: false,
+      },
+    ])(
+      'warns about disable directives only when it removes the rule: $directive (removed: $removed)',
+      async ({ file, directive, removed, warns }) => {
+        const content = `${directive}\nconsole.log(1);\n`;
+        fs.mkdirSync(path.join(projectPath, 'packages/app'), { recursive: true });
+        fs.writeFileSync(path.join(projectPath, 'packages/app/package.json'), '{"name":"app"}');
+        fs.writeFileSync(path.join(projectPath, file), content);
+        fs.writeFileSync(
+          path.join(projectPath, '.oxlintrc.json'),
+          JSON.stringify({
+            jsPlugins: ['eslint-plugin-prettier'],
+            rules: removed ? { 'prettier/prettier': 'error' } : {},
+          }),
+        );
+        const report = createMigrationReport();
+        report.eslintMigrated = true;
+
+        await expect(
+          migratePrettierToOxfmt(
+            projectPath,
+            false,
+            '.prettierrc.json',
+            [{ name: 'app', path: 'packages/app' }],
+            { silent: true, report },
+          ),
+        ).resolves.toBe('migrated');
+
+        expect(fs.readFileSync(path.join(projectPath, file), 'utf8')).toBe(content);
+        expect(report.warnings).toEqual(
+          warns
+            ? [
+                `Migration removed the prettier/prettier lint rule, but source comments still disable it, for example in ${file}. Remove the rule from those comments, unless another lint config uses it.`,
+              ]
+            : [],
+        );
+      },
+    );
+
+    it('reports formatting and plugin options with the scope of each rule', async () => {
+      fs.writeFileSync(
+        path.join(projectPath, '.oxlintrc.json'),
+        JSON.stringify({
+          jsPlugins: ['eslint-plugin-prettier'],
+          rules: { 'prettier/prettier': ['error', { trailingComma: 'none' }] },
+          overrides: [
+            {
+              files: ['src/**/*.ts'],
+              excludeFiles: ['**/*.test.ts'],
+              rules: { 'prettier/prettier': ['error', { semi: true }, { usePrettierrc: false }] },
+            },
+            { files: ['src/**/*.js'], rules: { 'prettier/prettier': ['warn', { semi: false }] } },
+            {
+              files: ['scripts/*.js'],
+              rules: { 'prettier/prettier': ['error', {}, { usePrettierrc: false }] },
+            },
+          ],
+        }),
+      );
+      const report = createMigrationReport();
+      report.eslintMigrated = true;
+
+      await expect(
+        migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+          silent: true,
+          report,
+        }),
+      ).resolves.toBe('migrated');
+
+      expect(report.warnings).toEqual([
+        'Oxfmt did not migrate the options of the prettier/prettier lint rule. Move the ones you need to the fmt config: {"trailingComma":"none"}',
+        'Move prettier/prettier options for files ["src/**/*.ts"], excludeFiles ["**/*.test.ts"] to fmt.overrides: {"semi":true}',
+        'Check whether you still need these prettier/prettier plugin options for files ["src/**/*.ts"], excludeFiles ["**/*.test.ts"], which fmt does not have: {"usePrettierrc":false}',
+        'Move prettier/prettier options for files ["src/**/*.js"] to fmt.overrides: {"semi":false}',
+        'Check whether you still need these prettier/prettier plugin options for files ["scripts/*.js"], which fmt does not have: {"usePrettierrc":false}',
+      ]);
+    });
+
+    const eslintManifest = JSON.stringify({
+      devDependencies: { ...prettierPlugin, eslint: '^9.0.0' },
+    });
+    it.each([
+      ['package.json', eslintManifest],
+      ['packages/app/package.json', eslintManifest],
+      ['eslint.config.js', ''],
+      ['packages/app/eslint.config.js', ''],
+    ])('keeps prettier and its config for the ESLint in %s', async (file, content) => {
+      fs.mkdirSync(path.join(projectPath, 'packages/app'), { recursive: true });
+      fs.writeFileSync(path.join(projectPath, file), content);
+      const report = createMigrationReport();
+
+      await expect(
+        migratePrettierToOxfmt(
+          projectPath,
+          false,
+          '.prettierrc.json',
+          [{ name: 'app', path: 'packages/app' }],
+          { silent: true, report },
+        ),
+      ).resolves.toBe('migrated');
+
+      expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')),
+      ).toMatchObject({ devDependencies: prettierPlugin });
+      expect(report.warnings).toEqual([
+        'Kept prettier and its config because ESLint still uses them through eslint-plugin-prettier. Oxfmt formats the code now, so turn off the prettier/prettier rule in the ESLint config, then remove them.',
+      ]);
+    });
+
+    it.each([
+      ['of the project', '{ "jsPlugins": ["eslint-plugin-prettier"] }', false],
+      [
+        'with extends',
+        '{ "extends": ["./x.json"], "jsPlugins": ["eslint-plugin-prettier"] }',
+        true,
+      ],
+    ])('leaves a lint config alone: %s', async (_, config, eslintMigrated) => {
+      const oxlintConfigPath = path.join(projectPath, '.oxlintrc.json');
+      fs.writeFileSync(oxlintConfigPath, config);
+      const report = createMigrationReport();
+      report.eslintMigrated = eslintMigrated;
+
+      await expect(
+        migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+          silent: true,
+          report,
+        }),
+      ).resolves.toBe('migrated');
+
+      expect(fs.readFileSync(oxlintConfigPath, 'utf8')).toBe(config);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')),
+      ).toMatchObject({ devDependencies: { 'eslint-plugin-prettier': '^5.0.0' } });
+      expect(report.warnings).toEqual([stillInstalled]);
+    });
+
+    it('names the plugin and its rule when fmt already has settings', async () => {
+      fs.writeFileSync(
+        path.join(projectPath, 'vite.config.ts'),
+        'export default { fmt: { semi: false } };\n',
+      );
+      const report = createMigrationReport();
+
+      await expect(
+        migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+          silent: true,
+          report,
+        }),
+      ).resolves.toBe('skipped');
+
+      expect(report.warnings).toEqual([
+        'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier, the prettier/prettier lint rule, and eslint-plugin-prettier, also from jsPlugins.',
+      ]);
+    });
   });
 
   const printWidthNote =
