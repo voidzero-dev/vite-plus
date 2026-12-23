@@ -59,6 +59,7 @@ const {
   finalizeExistingVitePlusFullConfigs,
   projectListsRequiredVitestPeer,
   detectVitePlusBootstrapPending,
+  UNKNOWN_PACKAGE_MANAGER_VERSION,
   ensureVitePlusBootstrap,
   createPackageSourceScanCache,
   collectProjectDependencyNames,
@@ -2426,6 +2427,10 @@ describe('a project that declares no package manager', () => {
         detectVitePlusBootstrapPending(tmpDir, manager, workspace.packages, release);
       expect(pending(version)).toBe(false);
       expect(pending('default')).toBe(false);
+      // An unknown release can be too old for `catalog:`.
+      expect(pending(UNKNOWN_PACKAGE_MANAGER_VERSION)).toBe(
+        fs.readFileSync(file, 'utf8').includes('"catalog:"'),
+      );
 
       const pkg = readJson(file);
       fixtureObject(pkg.devDependencies)['vite-plus'] = '1.0.0';

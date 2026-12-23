@@ -4,12 +4,17 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { systemPackageManager } from '../../../binding/index.js';
 import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { downloadPackageManager, upgradeYarn } from '../../utils/prompts.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
-import { downloadSupportedPackageManager, withYarnPathVersion } from '../package-manager.ts';
+import {
+  downloadSupportedPackageManager,
+  withSystemPackageManagerVersion,
+  withYarnPathVersion,
+} from '../package-manager.ts';
 
 vi.mock(import('../../utils/prompts.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -17,8 +22,15 @@ vi.mock(import('../../utils/prompts.ts'), async (importOriginal) => ({
   upgradeYarn: vi.fn<typeof upgradeYarn>(),
 }));
 
+// The binding reads its environment once, so a test cannot select a system Yarn.
+vi.mock(import('../../../binding/index.js'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  systemPackageManager: vi.fn<typeof systemPackageManager>(),
+}));
+
 const download = vi.mocked(downloadPackageManager);
 const upgrade = vi.mocked(upgradeYarn);
+const system = vi.mocked(systemPackageManager);
 
 /** The Yarn that a project without a declaration gets. */
 const DEFAULT_YARN = '4.19.0';
@@ -42,6 +54,7 @@ describe('the package manager of a migration', () => {
     fs.mkdirSync(projectDir);
     download.mockReset();
     upgrade.mockReset();
+    system.mockReset();
   });
 
   afterEach(() => {
@@ -117,6 +130,48 @@ describe('the package manager of a migration', () => {
     expect(download.mock.calls.map((args) => args[1])).toEqual([
       'packageManager' in manifest ? manifest.packageManager.slice('yarn@'.length) : 'default',
     ]);
+  });
+
+  it.each([
+    ['a Yarn 1 lockfile', {}, '1.x'],
+    ['a newer lockfile', {}, 'default'],
+    // `VP_PACKAGE_MANAGER` and `vp env default` can name a version with a hash.
+    ['a selected version', {}, '4.12.0'],
+    ['a declaration without a version', { devEngines: { packageManager: 'yarn' } }, 'default'],
+  ] as const)('uses the version of the system Yarn for %s', async (_, manifest, version) => {
+    project(manifest, lockfile);
+    const workspace = {
+      ...(await detectWorkspace(projectDir)),
+      packageManager: PackageManager.yarn,
+      packageManagerVersion: version,
+      packageManagerHash: 'sha512.abc',
+    };
+    system.mockResolvedValue({ version: '4.19.0' });
+    expect(await withSystemPackageManagerVersion(workspace)).toEqual({
+      ...workspace,
+      packageManagerVersion: '4.19.0',
+      // The hash belongs to the other version.
+      packageManagerHash: undefined,
+    });
+    expect(system).toHaveBeenCalledWith('yarn', projectDir);
+
+    // Corepack must download Yarn before it can report the version.
+    system.mockResolvedValue({});
+    expect(await withSystemPackageManagerVersion(workspace)).toEqual({
+      ...workspace,
+      hasUnknownPackageManagerVersion: true,
+    });
+
+    // Vite+ downloads Yarn, or no Yarn exists.
+    system.mockResolvedValue(null);
+    expect(await withSystemPackageManagerVersion(workspace)).toBe(workspace);
+  });
+
+  it('keeps a declared version, because the system Yarn follows or rejects it', async () => {
+    project(yarn('4.12.0'), lockfile);
+    const workspace = await detectWorkspace(projectDir);
+    expect(await withSystemPackageManagerVersion(workspace)).toBe(workspace);
+    expect(system).not.toHaveBeenCalled();
   });
 
   it('downloads nothing for the early checks without a `yarnPath`', async () => {

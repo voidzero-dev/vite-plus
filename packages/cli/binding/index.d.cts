@@ -4871,15 +4871,23 @@ export interface StagedArgs {
 }
 
 /**
- * Return the version of the system package manager that `downloadPackageManager`
- * uses in `cwd`, or `null` if it downloads one or finds none.
+ * Return the system package manager that `downloadPackageManager` uses in `cwd`,
+ * or `null` if it downloads one or finds none.
  *
  * This check needs no download.
  */
-export declare function systemPackageManagerVersion(
+export declare function systemPackageManager(
   name: string,
   cwd: string,
-): Promise<string | null>;
+): Promise<SystemPackageManager | null>;
+
+export interface SystemPackageManager {
+  /**
+   * Missing if the version is unknown without a download, as for a Corepack shim
+   * with an empty cache, or if the package manager fails to run.
+   */
+  version?: string;
+}
 
 /** Result of moving task cache settings under `cache` */
 export interface TaskCacheConfigResult {

@@ -630,6 +630,9 @@ function yarnWorkspaceHoistingOptOutPending(
   });
 }
 
+/** The version of a package manager that must be downloaded before it can report one. */
+export const UNKNOWN_PACKAGE_MANAGER_VERSION = 'unknown';
+
 export function detectVitePlusBootstrapPending(
   projectPath: string,
   packageManager: PackageManager | undefined,
@@ -649,6 +652,11 @@ export function detectVitePlusBootstrapPending(
       retainedImportDependencies,
       sourceScans,
     );
+  if (packageManagerVersion === UNKNOWN_PACKAGE_MANAGER_VERSION) {
+    // The settings must work in an old release and in the latest one. For Yarn, the
+    // settings of an old release work in each one.
+    return pending('0.0.0') || (packageManager !== PackageManager.yarn && pending('latest'));
+  }
   if (!pending(packageManagerVersion)) {
     return false;
   }

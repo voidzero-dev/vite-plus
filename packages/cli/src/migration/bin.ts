@@ -7,6 +7,7 @@ import {
   outro as promptOutro,
   spinner as promptSpinner,
 } from '@voidzero-dev/vite-plus-prompts';
+import { isValid } from 'verkit';
 
 import { parseMigrateArgs } from '../../binding/index.js';
 import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../types/index.ts';
@@ -118,6 +119,7 @@ import {
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
   wouldPreMigrationInstallPruneRunningCli,
+  UNKNOWN_PACKAGE_MANAGER_VERSION,
 } from './migrator.ts';
 import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
@@ -639,11 +641,11 @@ function showMigrationSummary(options: {
   log(
     `${styleText('magenta', '◇')} ${updatedExistingVitePlus ? 'Updated' : 'Migrated'} ${accent(projectLabel)} to Vite+ ${VITE_PLUS_VERSION}`,
   );
-  // `default` is no version: this run did not need the package manager.
-  const packageManagerLabel =
-    packageManagerVersion === 'default'
-      ? packageManager
-      : `${packageManager} ${packageManagerVersion}`;
+  // Without an exact version, such as `default` or `1.x`, this run did not need
+  // the package manager.
+  const packageManagerLabel = isValid(packageManagerVersion)
+    ? `${packageManager} ${packageManagerVersion}`
+    : packageManager;
   log(`${styleText('gray', '•')} Node ${process.versions.node}  ${packageManagerLabel}`);
   // Toolchain version-upgrade table (the fresh path lists only TypeScript
   // upgrades). One aligned row per changed dependency:
@@ -1294,7 +1296,9 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     workspaceInfoOptional = await withSystemPackageManagerVersion(workspaceInfoOptional);
     let packageManager = workspaceInfoOptional.packageManager;
     let downloadedPackageManager: WorkspaceInfo['downloadPackageManager'] | undefined;
-    let packageManagerVersion = workspaceInfoOptional.packageManagerVersion;
+    let packageManagerVersion = workspaceInfoOptional.hasUnknownPackageManagerVersion
+      ? UNKNOWN_PACKAGE_MANAGER_VERSION
+      : workspaceInfoOptional.packageManagerVersion;
     const bootstrapPending = (dependencies: RetainedImportDependencies) =>
       detectVitePlusBootstrapPending(
         workspaceInfoOptional.rootDir,
@@ -1306,7 +1310,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     let vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);
     if (vitePlusBootstrapPending) {
       workspaceInfoOptional = await withYarnPathVersion(workspaceInfoOptional, options.interactive);
-      if (packageManagerVersion !== workspaceInfoOptional.packageManagerVersion) {
+      if (workspaceInfoOptional.downloadPackageManager) {
         // The `yarnPath` release can need other settings than the recorded Yarn.
         packageManagerVersion = workspaceInfoOptional.packageManagerVersion;
         vitePlusBootstrapPending = bootstrapPending(retainedImportDependencies);

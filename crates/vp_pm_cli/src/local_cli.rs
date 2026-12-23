@@ -122,19 +122,28 @@ pub async fn is_available_for_local_cli(
     }
 }
 
-/// The version of the system package manager that [`provide_for_local_cli`] uses.
+/// The system package manager that [`provide_for_local_cli`] uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemPackageManager {
+    /// `None` when the version is unknown without a download, as for a Corepack shim with
+    /// an empty cache, or when the package manager fails to run.
+    pub version: Option<Str>,
+}
+
+/// Find the system package manager that [`provide_for_local_cli`] uses.
 ///
-/// This never downloads. It returns `None` when `kind` comes from a download, when
-/// Corepack must download it first, and when no usable `kind` exists.
-pub async fn system_version_for_local_cli(
+/// This never downloads. It returns `None` when `kind` comes from a download, and
+/// when no `kind` exists.
+pub async fn system_for_local_cli(
     cwd: &AbsolutePath,
     kind: PackageManagerType,
-) -> Result<Option<Str>, Error> {
+) -> Result<Option<SystemPackageManager>, Error> {
     match Source::resolve(cwd, kind).await {
         Ok(Source::System { executable, .. }) => {
-            Ok(PackageManager::from_system_executable_offline(kind, &executable, cwd)
+            let version = PackageManager::from_system_executable_offline(kind, &executable, cwd)
                 .await
-                .map(|package_manager| package_manager.version))
+                .map(|package_manager| package_manager.version);
+            Ok(Some(SystemPackageManager { version }))
         }
         Ok(Source::Download)
         | Err(Error::PackageManagerNotInstalled(_) | Error::DisabledByEnvForbidden { .. }) => {
@@ -260,15 +269,16 @@ mod tests {
                 (env_vars::VP_PM_REGISTRY, Some(registry.clone().into())),
             ];
             EnvConfig::with_vars_async(vars, |_| {
-                system_version_for_local_cli(&cwd, PackageManagerType::Pnpm)
+                system_for_local_cli(&cwd, PackageManagerType::Pnpm)
             })
         };
 
         // Without a global install, the system pnpm is the only one.
         let system = version(Some("fake-pnpm.sh")).await.unwrap();
-        assert!(system.is_some());
+        assert!(system.as_ref().is_some_and(|system| system.version.is_some()));
         assert_eq!(version(None).await.unwrap(), None, "no pnpm exists");
-        assert_eq!(version(Some("failing-pnpm.sh")).await.unwrap(), None, "pnpm fails to run");
+        let unknown = Some(SystemPackageManager { version: None });
+        assert_eq!(version(Some("failing-pnpm.sh")).await.unwrap(), unknown, "pnpm fails to run");
 
         std::fs::write(&config, r#"{"packageManagerShimModes":{"pnpm":"system_first"}}"#).unwrap();
         assert_eq!(version(Some("fake-pnpm.sh")).await.unwrap(), system);
@@ -296,9 +306,9 @@ mod tests {
         ];
         let kind = PackageManagerType::Yarn;
 
-        let version =
-            EnvConfig::with_vars_async(vars, |_| system_version_for_local_cli(&cwd, kind)).await;
-        assert_eq!(version.unwrap(), None, "Corepack has no Yarn in its cache");
+        let version = EnvConfig::with_vars_async(vars, |_| system_for_local_cli(&cwd, kind)).await;
+        let unknown = Some(SystemPackageManager { version: None });
+        assert_eq!(version.unwrap(), unknown, "Corepack has no Yarn in its cache");
         assert!(!downloads.exists(), "the version check downloaded Yarn");
 
         let provided =

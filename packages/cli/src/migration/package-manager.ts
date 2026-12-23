@@ -4,7 +4,7 @@ import { satisfies } from 'verkit';
 import type { DownloadPackageManagerResult } from '../../binding/index.js';
 import {
   effectivePackageManagerVersion,
-  systemPackageManagerVersion,
+  systemPackageManager,
   yarnMayDelegate,
 } from '../../binding/index.js';
 import type { WorkspaceInfoOptional } from '../types/index.ts';
@@ -66,20 +66,33 @@ export async function withYarnPathVersion(
 }
 
 /**
- * If only a lockfile selects the package manager, return the workspace with the
- * version of the system one that the install uses. Without a system one, the
- * version stays `default`, which is the latest release.
+ * If the project declares no version of its package manager, return the workspace
+ * with the version of the system one that the install uses. The install uses it
+ * also if the lockfile, `VP_PACKAGE_MANAGER`, or `vp env default` selects another
+ * version. Without a system one, the detected version stays.
  *
  * This downloads nothing, so an up-to-date project passes without a package manager.
+ * If Corepack must download the system one first, its version is unknown.
  */
 export async function withSystemPackageManagerVersion(
   workspace: WorkspaceInfoOptional,
 ): Promise<WorkspaceInfoOptional> {
-  if (!workspace.packageManager || workspace.packageManagerVersion !== 'default') {
+  if (
+    !workspace.packageManager ||
+    workspace.downloadPackageManager ||
+    // The system package manager itself follows or rejects a declared version.
+    (workspace.packageManagerVersion !== 'default' &&
+      hasPackageManagerDeclaration(readNearestPackageJson(workspace.rootDir)))
+  ) {
     return workspace;
   }
-  const version = await systemPackageManagerVersion(workspace.packageManager, workspace.rootDir);
-  return version ? { ...workspace, packageManagerVersion: version } : workspace;
+  const system = await systemPackageManager(workspace.packageManager, workspace.rootDir);
+  if (!system) {
+    return workspace;
+  }
+  return system.version
+    ? { ...workspace, packageManagerVersion: system.version, packageManagerHash: undefined }
+    : { ...workspace, hasUnknownPackageManagerVersion: true };
 }
 
 /**
