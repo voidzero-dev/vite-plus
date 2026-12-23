@@ -10,7 +10,9 @@
 use std::process::ExitStatus;
 
 use vp_js_runtime::NodeProvider;
-use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
+use vp_pm_cli::{
+    PackageManagerType, download_package_manager_for_cwd, resolve_package_manager_version_for_cwd,
+};
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::AbsolutePath;
 
@@ -178,8 +180,9 @@ async fn execute_with_version(
     } else {
         (config::resolve_version(cwd).await?.version, None)
     };
-    if let Some(bin_dir) = system_node_bin {
+    let managed_runtime = if let Some(bin_dir) = system_node_bin {
         path_prefixes.push((bin_dir.into_path_buf(), vec!["node"], true));
+        None
     } else {
         let runtime =
             vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &resolved_node)
@@ -189,9 +192,11 @@ async fn execute_with_version(
             vec!["node", "npm", "npx"],
             false,
         ));
-    }
+        Some(runtime)
+    };
     let explicit_package_manager = package_manager.is_some();
     let mut system_package_manager = None;
+    let mut system_bin_dir = None;
     let selected_package_manager = if let Some(package_manager) = package_manager {
         let (kind, selector, hash) = parse_package_manager_spec_with_hash(package_manager)?;
         let version =
@@ -222,6 +227,7 @@ async fn execute_with_version(
             );
             system_package_manager =
                 Some(format!("{}@{system_version}", selected.package_manager_type));
+            system_bin_dir = Some((selected.package_manager_type, bin_dir.to_absolute_path_buf()));
             None
         } else {
             package_manager_resolution::resolve_selection(project_dir, selected, None).await?.map(
@@ -252,6 +258,7 @@ async fn execute_with_version(
                     true,
                 ),
             );
+            system_bin_dir = Some((kind, bin_dir.to_absolute_path_buf()));
             Some(format!("{kind}@{system_version}"))
         } else {
             let (install_dir, _, _) =
@@ -274,11 +281,24 @@ async fn execute_with_version(
                 .is_ok_and(|path| path.parent().is_some_and(|parent| parent.as_path() == dir));
         child_env.prepend(dir, &tools, PrependOptions { dedupe_anywhere: already_selected })?;
     }
+    if let Some(runtime) = &managed_runtime {
+        crate::shim::dispatch::keep_selected_node_first(&mut child_env, runtime, cwd)?;
+    }
 
     // 5. Execute command
     let (cmd, args) = command.split_first().unwrap();
 
-    let mut child = tokio::process::Command::new(cmd);
+    // Start the system package manager by path. On Windows, a spawn by name finds
+    // only `.exe` files, so it skips `npm.cmd` and starts a Vite+ shim.
+    let system_tool = system_bin_dir
+        .filter(|(kind, _)| PackageManagerType::from_tool(cmd) == Some(*kind))
+        .and_then(|(_, dir)| {
+            vp_command::resolve_bin(cmd, Some(dir.as_path().as_os_str()), cwd).ok()
+        });
+    let mut child = match system_tool {
+        Some(path) => tokio::process::Command::new(path.as_path()),
+        None => tokio::process::Command::new(cmd),
+    };
     child.args(args).envs(child_env.into_envs()).env(env_vars::VP_NODE_VERSION, &resolved_node);
     if let Some(package_manager) = resolved_package_manager {
         if explicit_package_manager {

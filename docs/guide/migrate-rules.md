@@ -7,7 +7,7 @@ Except for [Before You Migrate](#before-you-migrate), which lists steps you take
 ## Before You Migrate
 
 1. Run `vp upgrade` so the global CLI has the latest migration rules. A stale local `vite-plus` is not a blocker: when the project's local copy is older, migration delegates to the global CLI.
-2. Upgrade the project to Vite 7+ and Vitest 4+ when necessary.
+2. Upgrade the project to Vite 7+ and Vitest 4+ when necessary. If a package lists electron-vite in `dependencies` or `devDependencies`, upgrade it to 6+, the first stable release that supports Vite 8. Migration stops when an older version is installed in a project that doesn't use Vite+ yet.
 3. Run `vp migrate` from the workspace root. Use `--no-interactive` in automated environments.
 4. Review every changed manifest, package-manager config, source rewrite, and generated lockfile.
 5. Validate with `vp install`, `vp check`, `vp test`, and `vp build`.
@@ -192,6 +192,8 @@ What happens to each toolchain dependency, at a glance:
 Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves.
 
 The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier and `prettier-plugin-*`, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
+
+Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`.
 
 ### Version Selection
 

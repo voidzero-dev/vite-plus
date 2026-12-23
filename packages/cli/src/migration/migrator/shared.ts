@@ -18,6 +18,7 @@ import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping } from '../../utils/yaml.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import type { MigrationReport } from '../report.ts';
 import { addManualStep, addMigrationWarning } from '../report.ts';
 
@@ -70,6 +71,20 @@ export const RETENTION_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.hg',
   '.svn',
 ]);
+
+// Script files and framework components whose code can import a replaced tool.
+export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...SCRIPT_EXTENSIONS,
+  '.astro',
+  '.svelte',
+  '.vue',
+]);
+
+// The start of a module reference, up to its specifier. A comment can come before the
+// specifier, as in `import(/* @vite-ignore */ 'x')`.
+export const MODULE_REFERENCE_START =
+  /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]/
+    .source;
 
 // Oxlint does not inherit these fields through `extends`.
 export const OXLINT_OWNER_CONFIG_KEYS = new Set(['env', 'globals', 'settings', 'ignorePatterns']);
@@ -394,6 +409,18 @@ export function checkViteVersion(projectPath: string): boolean {
 
 export function checkVitestVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vitest', '4.0.0');
+}
+
+// electron-vite 6.0.0 is the first stable release that supports Vite 8. On Vite 8,
+// electron-vite 5 can bundle Electron's npm package when main or preload sets
+// `build.rollupOptions`.
+export function checkElectronViteVersion(projectPaths: ReadonlyArray<string>): boolean {
+  return projectPaths.every((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    const declared =
+      pkg?.dependencies?.['electron-vite'] ?? pkg?.devDependencies?.['electron-vite'];
+    return declared === undefined || checkPackageVersion(dir, 'electron-vite', '6.0.0');
+  });
 }
 
 /**

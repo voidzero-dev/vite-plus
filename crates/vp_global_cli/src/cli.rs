@@ -245,7 +245,7 @@ pub enum Commands {
         /// Target version (e.g., "0.2.0"). Defaults to latest.
         version: Option<String>,
 
-        /// npm dist-tag to install (default: "latest", also: "alpha")
+        /// npm dist-tag to install
         #[arg(long, default_value = "latest")]
         tag: String,
 
@@ -312,7 +312,7 @@ pub struct EnvArgs {
 pub enum EnvSubcommands {
     /// Show current environment information
     Current {
-        /// Limit output to node, pm, or a package-manager family
+        /// Limit output to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
 
         /// Output in JSON format
@@ -322,7 +322,7 @@ pub enum EnvSubcommands {
 
     /// Print shell snippet to set environment for current session
     Print {
-        /// Limit output to node, pm, or a package-manager family
+        /// Limit output to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
     },
 
@@ -333,7 +333,7 @@ Examples:
   vp env default 22.19.0  # Set the Node.js default
   vp env default pnpm@12  # Set pnpm's default version")]
     Default {
-        /// Defaults or component selectors. Bare versions select Node.js.
+        /// Versions, such as 22 or pnpm@10, or a scope, such as pm
         values: Vec<String>,
 
         /// Clear defaults instead of setting them
@@ -369,7 +369,7 @@ Examples:
 
     /// Run diagnostics and show environment status
     Doctor {
-        /// Limit diagnostics to node or package managers
+        /// Limit diagnostics to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
     },
 
@@ -427,7 +427,7 @@ Notes:
   project's package.json outside a workspace. Removing both pins can
   update two files. --target selects a pin source, not a project directory.")]
     Unpin {
-        /// Limit removal to node, pm, or a package-manager family
+        /// Limit removal to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
 
         /// Explicitly choose which pin source to remove
@@ -438,7 +438,7 @@ Notes:
     /// List locally installed Node.js and package-manager versions
     #[command(visible_alias = "ls")]
     List {
-        /// Limit output to node, pm, or a package-manager family
+        /// Limit output to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
 
         /// Output as JSON
@@ -520,21 +520,28 @@ Examples:
     /// Uninstall explicit Node.js or package-manager versions
     #[command(visible_alias = "uni")]
     Uninstall {
-        /// Versions to uninstall. Bare versions select Node.js.
+        /// Node.js version or selector, or an exact version such as pnpm@10.18.0
         #[arg(required = true)]
         specs: Vec<String>,
     },
 
     /// Remove unused managed runtimes and package manager caches
     Clean {
-        /// Limit cleanup to node, pm, or a package-manager family
+        /// Limit cleanup to node, pm, npm, pnpm, yarn, or bun
         scope: Option<String>,
     },
 
     /// Install a resolved or explicit environment
-    #[command(visible_alias = "i")]
+    #[command(
+        visible_alias = "i",
+        after_help = "\
+Examples:
+  vp env install          # Install the project environment
+  vp env install 22       # Install the latest Node.js 22
+  vp env install pnpm@10  # Install a matching pnpm 10.x release"
+    )]
     Install {
-        /// Component selectors or explicit versions to install
+        /// Versions, such as 22 or pnpm@10, or a scope, such as pm
         requests: Vec<String>,
     },
 
@@ -545,7 +552,7 @@ Examples:
   vp env use pnpm@12  # Override the package manager
   vp env use --unset  # Clear both session overrides")]
     Use {
-        /// Component selectors or explicit versions to activate
+        /// Versions, such as 22 or pnpm@10, or a scope, such as pm
         requests: Vec<String>,
 
         /// Remove session override (revert to file-based resolution)

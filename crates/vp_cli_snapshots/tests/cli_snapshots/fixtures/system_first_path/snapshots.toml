@@ -67,3 +67,48 @@ vp = "global"
 skip-platforms = ["windows"]
 prewarm-package-managers = false
 steps = [["node", "verify.mjs", "explicit-pm"]]
+
+[[case]]
+name = "env_exec_node_precedes_system_npm_node"
+vp = "global"
+comment = "The directory of the system npm and the managed Node.js each contain node, npm, and npx. Each fake tool prints which one it is."
+skip-platforms = ["windows"]
+seed-runtime = false
+prewarm-package-managers = false
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "managed-node", "$VP_HOME/js_runtime/node/22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "node"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The selected Node.js runs, not the one beside the system npm." },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "npm", "run"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The system npm runs on the selected Node.js." },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "npx", "tool"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "npx follows the system npm." },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "sh", "-c", "node; npm run"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Child processes get the same tools." },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "vp", "install"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A nested vp selects the same tools." },
+  # A file in the way stands for an install that Vite+ cannot write to.
+  { argv = ["vpt", "rm", "-rf", "$VP_HOME/js_runtime/node/22.23.4/binary-only"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.23.4/binary-only", ""], snapshot = false },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "node"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without the directory for the link, the selected Node.js still runs." },
+  { argv = ["vp", "env", "exec", "--node", "22.23.4", "npm", "run"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "So does the system npm." },
+]
+
+[[case]]
+name = "node_shim_children_use_system_npm"
+vp = "global"
+comment = "The directory of the system npm and the managed Node.js each contain node, npm, and npx. Each fake tool prints which one it is, and the managed node runs its arguments as a child process."
+skip-platforms = ["windows"]
+seed-runtime = false
+prewarm-package-managers = false
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "managed-node", "$VP_HOME/js_runtime/node/22.23.4"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/npm/.cache-v1/10.5.0/$VPT_REGISTRY_KEY"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "pinned-npm", "$VP_HOME/package_manager/npm/.cache-v1/10.5.0/$VPT_REGISTRY_KEY/npm"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["node", "sh", "-c", "node; npm run; npx tool; bundled-tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Children of the node shim get the selected Node.js, the system npm, and the other tools of the managed Node.js." },
+  { argv = ["node", "sh", "-c", "$VP_HOME/bin/node npm run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "A child that starts the shim again gets the same tools." },
+  { argv = ["node", "npm", "run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Without a system npm, the bundled npm runs." },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@10.5.0"], snapshot = false },
+  { argv = ["node", "sh", "-c", "node; npm run; npx tool; bundled-tool"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The system npm also wins over the npm that the project pins." },
+  { argv = ["node", "sh", "-c", "$VP_HOME/bin/node npm run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The nested shim gets the same tools here too." },
+  { argv = ["node", "npm", "run"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "Without a system npm, the pinned npm runs." },
+]
