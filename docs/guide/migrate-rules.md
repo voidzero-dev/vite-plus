@@ -69,6 +69,8 @@ Missing files, invalid JSON, inheritance cycles, conflicting output files, and p
 | `inlineOnly` / `deps.onlyAllowBundle`                                 | `deps.onlyBundle`                                                                     |
 | `external`                                                            | `deps.neverBundle`                                                                    |
 | `noExternal`                                                          | `deps.alwaysBundle`                                                                   |
+| `cjsDefault: true`                                                    | Remove the option to keep the default behavior                                        |
+| `cjsDefault: false`                                                   | Set `outputOptions.exports` to `'named'` and `dts.cjsDefault` to `false` when enabled |
 | `skipNodeModulesBundle: true` / `deps.skipNodeModulesBundle: true`    | `deps.neverBundle: true`                                                              |
 | `dts.tsgo` / `dts.oxc`                                                | Select with `dts.generator`; retain generator option objects and remove boolean flags |
 | `dts.dtsInput` / `dts.emitDtsOnly`                                    | `dts.dtsOnly`                                                                         |
@@ -82,6 +84,8 @@ Migration checks the project's installed tsdown version before the final depende
 The inserted settings include comments with documentation links and instructions for adopting the new defaults. Remove `deps.resolveDepSubpath: true` to [preserve external subpath imports as written](https://tsdown.dev/options/dependencies#deps-resolvedepsubpath). Remove the inserted `attw.profile: 'strict'` to use the new `esm-only` [resolution profile](https://tsdown.dev/options/lint#profiles). This skips `node10` and CommonJS resolution checks. Keep either setting if your package requires the previous behavior. Migration does not add these comments to explicit settings.
 
 `noExternal` moves to `deps.alwaysBundle`, preserving matcher expressions, references, and callback methods. Existing `deps.alwaysBundle` values remain unchanged.
+
+If you use `cjsDefault: false`, CommonJS consumers read the default export from `require('pkg').default`. If you omit `dts`, tsdown can use your package metadata or TypeScript configuration to decide whether to emit declarations. In this case, migration leaves `cjsDefault: false` in place and warns you. Set `outputOptions.exports` to `'named'`. Set `dts.cjsDefault` to `false` only if your build emits declarations. Then remove the top-level `cjsDefault` option.
 
 When `format` contains separate ESM and CJS settings, migration updates the shared options and their format overrides together. If a dynamic override or conflicting keys make the result ambiguous, migration leaves those options in place and asks you to review them.
 

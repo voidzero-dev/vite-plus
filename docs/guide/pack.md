@@ -88,7 +88,7 @@ The static import still loads with the config. Each read of `pack.plugins` calls
 
 ### Upgrading from tsdown 0.23
 
-Run `vp migrate` to update [deprecated pack options](./migrate-rules.md#pack-configuration). Until you update them, `vp pack` and `build()` from `vite-plus/pack` still honor `external`, `noExternal`, and the old declaration options. They warn when you use these options. If you use `--fail-on-warn`, migrate before you build.
+Run `vp migrate` to update [deprecated pack options](./migrate-rules.md#pack-configuration). Until you update them, `vp pack` and `build()` from `vite-plus/pack` still honor `external`, `noExternal`, `cjsDefault`, and the old declaration options. They warn when you use these options. If you use `--fail-on-warn`, migrate before you build.
 
 ## Declaration Files
 

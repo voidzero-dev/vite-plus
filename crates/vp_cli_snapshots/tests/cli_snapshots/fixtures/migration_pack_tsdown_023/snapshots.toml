@@ -184,3 +184,34 @@ steps = [
   ["vp", "migrate", "--no-interactive"],
   ["vpt", "print-file", "vite.config.ts"],
 ]
+
+[[case]]
+name = "migration_pack_tsdown_1_cjs_default"
+vp = "global"
+comment = "Keep the default property on CommonJS exports and declarations before and after migration."
+steps = [
+  { argv = ["vpt", "write-file", "src/index.ts", "export default 42;"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', format: 'cjs', cjsDefault: false, dts: true } };"], snapshot = false },
+  # JavaScript and declarations can finish in either order.
+  ["vp", "pack", "--logLevel", "warn"],
+  ["node", "-e", "console.log(require('./dist/index.cjs').default)"],
+  ["vpt", "print-file", "dist/index.d.cts"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "pack", "--logLevel", "warn", "--fail-on-warn"],
+  ["node", "-e", "console.log(require('./dist/index.cjs').default)"],
+  ["vpt", "print-file", "dist/index.d.cts"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_cjs_default_auto_dts"
+vp = "global"
+comment = "Leave automatic declaration detection intact when migrating CommonJS defaults."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', format: 'cjs', cjsDefault: false } };"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]

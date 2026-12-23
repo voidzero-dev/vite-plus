@@ -135,9 +135,9 @@ minimumReleaseAgeExclude:
 overrides:
   # tsdown 1.0 preview (rolldown/tsdown#1153). Remove these pins at release.
   # To refresh these tarballs only, run pnpm install --config.block-exotic-subdeps=false.
-  tsdown: https://pkg.pr.new/tsdown@8dffcf8
-  '@tsdown/css': https://pkg.pr.new/@tsdown/css@8dffcf8
-  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@8dffcf8
+  tsdown: https://pkg.pr.new/tsdown@a6c71c6
+  '@tsdown/css': https://pkg.pr.new/@tsdown/css@a6c71c6
+  '@tsdown/exe': https://pkg.pr.new/@tsdown/exe@a6c71c6
   # tsrs provides the type-aware backend for Oxlint, including the vendored Vite workspace.
   oxlint-tsgolint: '-'
   rolldown: workspace:rolldown@*

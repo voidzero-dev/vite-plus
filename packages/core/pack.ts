@@ -43,6 +43,8 @@ export interface DtsOptions extends TsdownDtsOptions {
 }
 
 export interface UserConfig extends TsdownUserConfig {
+  /** @deprecated Remove true. For false, set outputOptions.exports to 'named' and dts.cjsDefault to false. */
+  cjsDefault?: boolean;
   /** @deprecated Use deps.neverBundle. */
   external?: Exclude<DepsConfig['neverBundle'], true>;
   /** @deprecated Use deps.alwaysBundle. */
@@ -126,8 +128,29 @@ const legacyOptions: TsdownPlugin = {
       config.dts = { ...dts, dtsOnly, tsc: tsc ?? dts.tsc };
     }
   },
-  tsdownConfigResolved(config: ResolvedConfig & Pick<UserConfig, 'external' | 'noExternal'>) {
-    const { external, noExternal, logger } = config;
+  tsdownConfigResolved(
+    config: ResolvedConfig & Pick<UserConfig, 'cjsDefault' | 'external' | 'noExternal'>,
+  ) {
+    const { cjsDefault, external, noExternal, logger, outputOptions } = config;
+    if (cjsDefault === false) {
+      logger.warnOnce(
+        "`cjsDefault` is deprecated. Use `outputOptions.exports: 'named'` and `dts.cjsDefault: false` instead.",
+      );
+      // The old option set the defaults before user overrides and callbacks ran.
+      config.outputOptions =
+        typeof outputOptions === 'function'
+          ? (options, format, context) => {
+              options.exports = 'named';
+              return outputOptions(options, format, context);
+            }
+          : { ...outputOptions, exports: outputOptions?.exports ?? 'named' };
+      // Wait for tsdown to infer whether the project emits declarations.
+      if (config.dts && !isSet(config.dts.cjsDefault)) {
+        config.dts = { ...config.dts, cjsDefault: false };
+      }
+    } else if (cjsDefault === true) {
+      logger.warnOnce('`cjsDefault` is deprecated. Remove it to use the default behavior.');
+    }
     if (isSet(external)) {
       logger.warnOnce('`external` is deprecated. Use `deps.neverBundle` instead.');
     }

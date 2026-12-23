@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { assert, expect, test } from 'vitest';
 
 // `vite-plus/pack` re-exports the tsdown build bundled into core, so it must keep tsdown's runtime API.
 test('exposes every tsdown value export from vite-plus/pack', async () => {
@@ -49,6 +49,69 @@ test('preserves old dtsOnly precedence without mutating shared configuration', a
   );
   expect(config.dts).toMatchObject({ dtsOnly: true, tsc: { incremental: true } });
   expect(dts.dtsOnly).toBe(false);
+});
+
+test('applies cjsDefault after format overrides without changing shared options', async () => {
+  const { defineConfig, resolveUserConfig } = await import('../pack.ts');
+  const dts = Object.freeze({ parallel: true });
+  const outputOptions = Object.freeze({ sourcemap: true });
+  const config = defineConfig({
+    entry: [import.meta.filename],
+    logLevel: 'silent',
+    cjsDefault: false,
+    format: { esm: { cjsDefault: true }, cjs: {} },
+    dts,
+    outputOptions,
+  });
+  const [esm, cjs] = await resolveUserConfig(config, {}, new Set());
+  expect(esm.outputOptions).toEqual({ sourcemap: true });
+  expect(esm.dts).not.toHaveProperty('cjsDefault');
+  expect(cjs.outputOptions).toEqual({ sourcemap: true, exports: 'named' });
+  expect(cjs.dts).toMatchObject({ cjsDefault: false, tsc: { parallel: true } });
+});
+
+test('keeps explicit output and declaration settings ahead of cjsDefault', async () => {
+  const { resolveUserConfig } = await import('../pack.ts');
+  const [config] = await resolveUserConfig(
+    {
+      entry: [import.meta.filename],
+      logLevel: 'silent',
+      format: 'cjs',
+      cjsDefault: false,
+      outputOptions: { exports: 'auto' },
+      dts: { cjsDefault: true },
+    },
+    {},
+    new Set(),
+  );
+  expect(config.outputOptions).toEqual({ exports: 'auto' });
+  expect(config.dts).toMatchObject({ cjsDefault: true });
+});
+
+test('passes the legacy export default to output callbacks without enabling declarations', async () => {
+  const { resolveUserConfig } = await import('../pack.ts');
+  const [config] = await resolveUserConfig(
+    {
+      entry: [import.meta.filename],
+      logLevel: 'silent',
+      format: 'cjs',
+      cjsDefault: false,
+      dts: false,
+      outputOptions(options, format, context) {
+        expect(options.exports).toBe('named');
+        expect(format).toBe('cjs');
+        expect(context.cjsDts).toBe(false);
+        options.exports = 'default';
+      },
+    },
+    {},
+    new Set(),
+  );
+  expect(config.dts).toBe(false);
+  assert(typeof config.outputOptions === 'function');
+  const options = { exports: 'auto' as const };
+  await config.outputOptions(options, 'cjs', { cjsDts: false, config });
+  expect(options.exports).toBe('default');
 });
 
 test('rejects conflicting old and new options instead of changing the bundle', async () => {

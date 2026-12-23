@@ -340,6 +340,7 @@ defineConfig(async () => ({ appType: 'invalid' }));
 import { defineConfig } from 'vite-plus';
 import { defineConfig as definePack, type UserConfigExport } from 'vite-plus/pack';
 defineConfig({ pack: () => ({ external: ['a'] }) });
+defineConfig({ pack: () => ({ cjsDefault: false }) });
 defineConfig({ pack: async () => [{ noExternal: ['b'] }, { dts: { parallel: true } }] });
 const config: UserConfigExport = () => ({ noExternal: ['b'] });
 definePack(config);

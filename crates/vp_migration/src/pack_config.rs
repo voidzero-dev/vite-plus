@@ -372,6 +372,11 @@ const REMOVED_OPTIONS_WARNING: &str = concat!(
     "Review the dependency and declaration options in this config. ",
     "See https://github.com/rolldown/tsdown/issues/1153",
 );
+const CJS_DEFAULT_WARNING: &str = concat!(
+    "Review the top-level cjsDefault option. Remove cjsDefault: true. ",
+    "For cjsDefault: false, set outputOptions.exports to 'named'. ",
+    "Set dts.cjsDefault to false only if declarations are enabled.",
+);
 
 fn has_removed_options<D: Doc>(config: &Node<'_, D>) -> bool {
     find_property(config, "external").is_some()
@@ -385,12 +390,15 @@ fn has_removed_options<D: Doc>(config: &Node<'_, D>) -> bool {
         })
 }
 
-fn has_removed_format_options<D: Doc>(format: &Node<'_, D>) -> bool {
-    format.kind() == "object"
-        && format.children().any(|property| {
-            property
-                .field("value")
-                .is_some_and(|value| value.kind() == "object" && has_removed_options(&value))
+fn any_format<D: Doc>(config: &Node<'_, D>, matches: impl Fn(&Node<'_, D>) -> bool) -> bool {
+    matches(config)
+        || property_value(config, "format").is_some_and(|format| {
+            format.kind() == "object"
+                && format.children().any(|property| {
+                    property
+                        .field("value")
+                        .is_some_and(|value| value.kind() == "object" && matches(&value))
+                })
         })
 }
 
@@ -401,12 +409,14 @@ pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<Strin
     for config in
         grep.root().dfs().filter(|node| node.kind() == "object" && is_pack_object(node, standalone))
     {
+        if any_format(&config, |node| find_property(node, "cjsDefault").is_some())
+            && !warnings.iter().any(|warning| warning == CJS_DEFAULT_WARNING)
+        {
+            warnings.push(CJS_DEFAULT_WARNING.to_owned());
+        }
         let warning = if external_skip_needs_manual_migration(&config) {
             EXTERNAL_SKIP_WARNING
-        } else if has_removed_options(&config)
-            || property_value(&config, "format")
-                .is_some_and(|format| has_removed_format_options(&format))
-        {
+        } else if any_format(&config, has_removed_options) {
             REMOVED_OPTIONS_WARNING
         } else {
             continue;
@@ -671,6 +681,14 @@ fn can_migrate_format<'a, D: Doc>(base: &Node<'a, D>, overrides: &Node<'a, D>) -
         {
             return false;
         }
+        // A format can override either half of the legacy CJS setting after the merge.
+        if find_property(config, "cjsDefault").is_some()
+            && ["cjsDefault", "dts", "outputOptions"]
+                .iter()
+                .any(|key| find_property(other, key).is_some())
+        {
+            return false;
+        }
         if find_property(config, "deps").is_some() {
             let Some(deps) = property_value(config, "deps") else { return false };
             if deps.kind() != "object"
@@ -738,9 +756,11 @@ fn can_migrate_format<'a, D: Doc>(base: &Node<'a, D>, overrides: &Node<'a, D>) -
 
 fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool) -> Option<String> {
     let mut edits = Vec::new();
+    let needs_migration = |config: &Node<'_, D>| {
+        has_removed_options(config) || find_property(config, "cjsDefault").is_some()
+    };
     if let Some(property) = find_property(object, "format")
-        && (has_removed_options(object)
-            || property.field("value").is_some_and(|format| has_removed_format_options(&format)))
+        && any_format(object, needs_migration)
     {
         let format = property.field("value")?;
         if !matches!(format.kind().as_ref(), "array" | "string") {
@@ -754,7 +774,7 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
                 if !can_migrate_format(object, &overrides) {
                     return None;
                 }
-                if has_removed_options(&overrides) {
+                if needs_migration(&overrides) {
                     // Compatibility defaults belong to the base and are inherited.
                     edits
                         .push((overrides.range(), rewrite_single_config(&overrides.text(), false)));
@@ -779,6 +799,55 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool)
         source
     };
     Some(rewrite_single_config(&source, preserve_legacy_defaults))
+}
+
+fn rewrite_cjs_default<D: Doc>(config: &mut ObjectEditor<'_, D>) {
+    let Some(value) = config.value("cjsDefault") else { return };
+    if value.kind() == "true" {
+        config.remove("cjsDefault");
+        return;
+    }
+    if value.kind() != "false" {
+        return;
+    }
+
+    // Check both destinations before changing either. An omitted dts is inferred
+    // from the project, so adding an object could turn declarations on.
+    let Some(dts) = config.value("dts") else { return };
+    let output = config.value("outputOptions");
+    if config.property("outputOptions").is_some()
+        && output.as_ref().is_none_or(|options| {
+            options.kind() != "object"
+                || !can_edit_object(options)
+                || find_property(options, "exports").is_some()
+        })
+    {
+        return;
+    }
+    match dts.kind().as_ref() {
+        "false" => {}
+        "true" => config.replace_value("dts", "{ cjsDefault: false }".to_owned()),
+        "object" if can_edit_object(&dts) && find_property(&dts, "cjsDefault").is_none() => {
+            config.replace_value(
+                "dts",
+                edit_object(&dts.text(), |options| {
+                    options.additions.push("cjsDefault: false".to_owned());
+                }),
+            );
+        }
+        _ => return,
+    }
+    if let Some(output) = output {
+        config.replace_value(
+            "outputOptions",
+            edit_object(&output.text(), |options| {
+                options.additions.push("exports: 'named'".to_owned());
+            }),
+        );
+    } else {
+        config.additions.push("outputOptions: { exports: 'named' }".to_owned());
+    }
+    config.remove("cjsDefault");
 }
 
 fn rewrite_single_config(source: &str, preserve_legacy_defaults: bool) -> String {
@@ -819,6 +888,7 @@ fn rewrite_single_config(source: &str, preserve_legacy_defaults: bool) -> String
         }
     });
     let mut source = edit_object(&source, |config| {
+        rewrite_cjs_default(config);
         config.rename("outExtension", "outExtensions");
         config.rename("publicDir", "copy");
         for (old, new, replacement) in
@@ -1077,6 +1147,53 @@ mod tests {
             let input = format!("export default {{ pack: {{ {config} }} }};");
             assert_eq!(rewrite_pack_config(&input, false, true), input);
             assert_eq!(pack_config_warnings(&input, false), [REMOVED_OPTIONS_WARNING]);
+        }
+    }
+
+    #[test]
+    fn migrates_cjs_default_without_enabling_declarations() {
+        let actual = migrate("{ format: 'cjs', cjsDefault: true, dts: { cjsDefault: false } }");
+        assert_eq!(actual.matches("cjsDefault").count(), 1);
+        assert!(actual.contains("dts: { cjsDefault: false }"));
+        assert!(!actual.contains("outputOptions"));
+        assert!(pack_config_warnings(&actual, false).is_empty());
+
+        for (options, expected) in [
+            ("cjsDefault: false, dts: false", "dts: false"),
+            ("cjsDefault: false, dts: true", "dts: { cjsDefault: false }"),
+            ("cjsDefault: false, dts: { parallel: true }", "tsc: { parallel: true }"),
+            ("format: { cjs: { cjsDefault: false, dts: true } }", "dts: { cjsDefault: false }"),
+            ("cjsDefault: false, dts: true, outputOptions: { sourcemap: true }", "sourcemap: true"),
+        ] {
+            let actual = migrate(&format!("{{ {options} }}"));
+            assert!(actual.contains("exports: 'named'"), "{actual}");
+            assert!(actual.contains(expected), "{actual}");
+            assert_eq!(
+                actual.matches("cjsDefault: false").count(),
+                usize::from(expected != "dts: false")
+            );
+            assert!(pack_config_warnings(&actual, false).is_empty(), "{actual}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_cjs_default_keeps_both_output_and_declarations() {
+        for options in [
+            "cjsDefault: false",
+            "cjsDefault: dynamic, dts: true",
+            "cjsDefault: false, dts: condition",
+            "cjsDefault: false, dts: { ...shared }",
+            "cjsDefault: false, dts: { cjsDefault: true }",
+            "cjsDefault: false, dts: true, outputOptions: { exports: 'auto' }",
+            "cjsDefault: false, dts: true, outputOptions: () => ({})",
+            "cjsDefault: false, dts: true, outputOptions() {}",
+            "cjsDefault: false, dts: true, format: { cjs: { cjsDefault: true } }",
+            "cjsDefault: false, dts: true, format: { cjs: { dts: false } }",
+            "outputOptions: { exports: 'auto' }, format: { cjs: { cjsDefault: false, dts: true } }",
+        ] {
+            let input = format!("export default {{ {options} }};");
+            assert_eq!(rewrite_pack_config(&input, true, false), input);
+            assert_eq!(pack_config_warnings(&input, true), [CJS_DEFAULT_WARNING]);
         }
     }
 
