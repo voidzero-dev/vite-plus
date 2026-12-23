@@ -1508,7 +1508,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         ? hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options)
         : hasExplicitExistingVitePlusSetupRequest(options));
     report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
-    for (const warning of coreMigrationResult.taskCacheWarnings) {
+    for (const warning of coreMigrationResult.manualWarnings) {
       addMigrationWarning(report, warning);
     }
     if (alreadyUpToDate) {
@@ -1517,7 +1517,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         addMigrationWarning(report, vitestV5Preflight);
         promptLog.warn(vitestV5Preflight);
       }
-      for (const warning of [...coreMigrationResult.taskCacheWarnings, ...nativePreview.warnings]) {
+      for (const warning of [...coreMigrationResult.manualWarnings, ...nativePreview.warnings]) {
         promptLog.warn(warning);
       }
       if (skippedSetupCandidates) {

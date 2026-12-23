@@ -368,9 +368,8 @@ steps = [
   the rendered screen into the snapshot.
 - `write` sends raw text, `write-line` adds the platform newline. Answer a
   program that reads a line with `write-line`, also for an empty line: the
-  conhost of Windows Server 2022 can miss the wakeup for such a read, so on
-  Windows the runner then sends a Shift key release every 500 ms until the
-  child exits.
+  conhost of Windows can miss the wakeup for such a read, so on Windows the
+  runner then sends a Shift key release every 500 ms until the child exits.
 - `write-key` sends one of: `up`, `down`, `left`, `right`, `enter`,
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
@@ -415,7 +414,7 @@ cases that do not need a different major.
 | 18         | `18.20.8`             | None; the oldest release that `vp env` must install and run.                                                                          |
 | 20         | `20.20.2`             | None; unsupported-runtime and migration cases share this version.                                                                     |
 | 22         | `22.23.4`             | `22.18.0` tests asynchronous loader and watcher hooks and the exact supported migration target. Synchronous hooks start at `22.22.3`. |
-| 24         | `24.22.1`             | `24.3.0` is the unsupported migration input; `24.11.0` is the exact supported upgrade target.                                         |
+| 24         | `24.22.1`             | `24.3.0` is the unsupported version for migration and scripts; `24.11.0` is the exact supported upgrade target.                       |
 | 26         | `26.12.1`             | None; script, bare config-file argument, and executable packaging cases share this version.                                           |
 
 CI prepares the exact versions and selectors in [`node-versions.txt`](node-versions.txt),

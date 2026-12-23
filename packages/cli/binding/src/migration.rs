@@ -355,7 +355,7 @@ pub struct BatchRewriteResult {
     pub preserved_vitest_files: Vec<String>,
     /// Files that had errors
     pub errors: Vec<BatchRewriteError>,
-    /// Pack configurations that need manual migration
+    /// Pack options that need manual migration
     pub warnings: Vec<BatchRewriteError>,
 }
 

@@ -110,6 +110,17 @@ steps = [
 ]
 
 [[case]]
+name = "yarn_classic_lockfile_without_declared_version"
+vp = "global"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@1.22.22"], snapshot = false },
+  { argv = ["vp", "install", "./dep"], comment = "Yarn 1 writes the lockfile", snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"dependencies\": { \"install-option-dep\": \"./dep\" } }\n"], comment = "package.json no longer declares a Yarn version", snapshot = false },
+  { argv = ["vp", "install", "--frozen-lockfile"], comment = "the Yarn 1 lockfile selects Yarn 1, which installs from it", continue-on-failure = true },
+  ["vpt", "print-file", "yarn.lock"],
+]
+
+[[case]]
 name = "yarn_berry_frozen_lockfile_modes"
 vp = "global"
 env = { YARN_ENABLE_TELEMETRY = "0", YARN_ENABLE_GLOBAL_CACHE = "0" }

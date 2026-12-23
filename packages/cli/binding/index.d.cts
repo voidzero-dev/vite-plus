@@ -4202,7 +4202,7 @@ export interface BatchRewriteResult {
   preservedVitestFiles: Array<string>;
   /** Files that had errors */
   errors: Array<BatchRewriteError>;
-  /** Pack configurations that need manual migration */
+  /** Pack options that need manual migration */
   warnings: Array<BatchRewriteError>;
 }
 
@@ -4310,7 +4310,7 @@ export declare function detectWorkspace(cwd: string): Promise<DetectWorkspaceRes
 export interface DetectWorkspaceResult {
   packageManagerName?: string;
   packageManagerVersion?: string;
-  /** The integrity hash in the `packageManager` field, such as `sha512.<hex>`. */
+  /** The integrity hash that comes with the version, such as `sha512.<hex>`. */
   packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
