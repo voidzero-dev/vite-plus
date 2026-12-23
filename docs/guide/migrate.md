@@ -72,9 +72,9 @@ vp migrate my-app
 
 ## Options
 
-- `--agent <name>` writes agent instructions into the project
+- `--agent <name>` writes agent instructions into the project. Use `agents` for `AGENTS.md`, or `claude`, `gemini`, `copilot`, `cursor`, or `jetbrains`. Separate multiple names with commas.
 - `--no-agent` skips agent instruction setup
-- `--editor <name>` writes editor config files into the project
+- `--editor <name>` writes editor config files into the project for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
 - `--hooks` sets up pre-commit hooks
 - `--no-hooks` skips hook setup

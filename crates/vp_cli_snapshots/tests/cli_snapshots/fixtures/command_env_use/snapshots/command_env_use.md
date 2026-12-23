@@ -12,7 +12,7 @@ Usage: vp env use [OPTIONS] [REQUESTS]...
 Activate Node.js and package-manager versions for this shell session
 
 Arguments:
-  [REQUESTS]...  Component selectors or explicit versions to activate
+  [REQUESTS]...  Versions, such as 22 or pnpm@10, or a scope, such as pm
 
 Options:
   --unset                Remove session override (revert to file-based resolution)

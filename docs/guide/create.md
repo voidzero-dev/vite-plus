@@ -100,9 +100,9 @@ If no suitable template is available through `vp create`, use your framework or 
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
 - `--keep-existing` scaffolds into a directory that already has files without replacing any of them. See [Existing directories](#existing-directories).
-- `--agent <name>` creates agent instructions files during scaffolding
+- `--agent <name>` creates agent instructions files during scaffolding. Use `agents` for `AGENTS.md`, or `claude`, `gemini`, `copilot`, `cursor`, or `jetbrains`. Separate multiple names with commas.
 - `--no-agent` skips agent instruction setup
-- `--editor <name>` writes editor config files
+- `--editor <name>` writes editor config files for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
 - `--git` initializes a git repository
 - `--no-git` skips git repository initialization
