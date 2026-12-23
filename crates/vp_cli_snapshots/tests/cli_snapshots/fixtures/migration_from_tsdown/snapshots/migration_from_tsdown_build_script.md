@@ -20,7 +20,7 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 2 config updates applied, 1 file had imports rewritten
 ! Warnings:
-  - build.ts: Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. Set deps.neverBundle to true instead, move names from external or deps.neverBundle to inputOptions.external, and list workspace packages to bundle in deps.alwaysBundle. See https://viteplus.dev/guide/migrate-rules#pack-configuration
+  - build.ts: Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. Set deps.neverBundle and deps.resolveDepSubpath to true instead. External names, workspace packages, and path aliases need changes too: https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand
 ```
 
 ## `vpt print-file build.ts`
