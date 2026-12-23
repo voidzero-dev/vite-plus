@@ -9916,7 +9916,7 @@ describe('existing Vite+ core migration finalization', () => {
       imports: true,
       tsdownConfig: false,
       taskCacheConfig: false,
-      taskCacheWarnings: [],
+      manualWarnings: [],
     });
 
     const pkg = readJson(path.join(tmpDir, 'package.json'));
@@ -10056,7 +10056,7 @@ export default defineConfig({
       imports: true,
       tsdownConfig: true,
       taskCacheConfig: false,
-      taskCacheWarnings: [],
+      manualWarnings: [],
     });
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toContain(
       "import tsdownConfig from './tsdown.config.js';",
@@ -10075,7 +10075,7 @@ export default defineConfig({
       imports: false,
       tsdownConfig: false,
       taskCacheConfig: false,
-      taskCacheWarnings: [],
+      manualWarnings: [],
     });
   });
 
@@ -10114,7 +10114,7 @@ export default defineConfig({ entry: 'src/index.ts' });
       imports: true,
       tsdownConfig: false,
       taskCacheConfig: false,
-      taskCacheWarnings: [],
+      manualWarnings: [],
     });
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(originalViteConfig);
     expect(report.tsdownImportCount).toBe(0);
@@ -10178,7 +10178,7 @@ export default defineConfig({
 
     expect(finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true, report)).toMatchObject({
       taskCacheConfig: false,
-      taskCacheWarnings: [],
+      manualWarnings: [],
     });
     expect(report.migratedTaskCacheConfigCount).toBe(2);
   });
@@ -10213,11 +10213,32 @@ export default defineConfig({
     expect(report.migratedTaskCacheConfigCount).toBe(0);
     // Review items stay out of the report so an up-to-date project can exit early.
     expect(report.warnings).toEqual([]);
-    expect(result.taskCacheWarnings).toHaveLength(1);
-    expect(result.taskCacheWarnings[0]).toContain(
+    expect(result.manualWarnings).toHaveLength(1);
+    expect(result.manualWarnings[0]).toContain(
       'vite.config.ts: Move `env`, `untrackedEnv`, `input`, and `output` under `cache` manually in tasks `build`, `dev`; they were left unchanged.',
     );
-    expect(result.taskCacheWarnings[0]).toContain('/config/run#cache');
+    expect(result.manualWarnings[0]).toContain('/config/run#cache');
+  });
+
+  it('keeps an ignored build() option out of the report', () => {
+    const script = `import { build } from 'vite-plus/pack';
+
+await build({ skipNodeModulesBundle: true });
+`;
+    fs.writeFileSync(path.join(tmpDir, 'build.ts'), script);
+    const report = createMigrationReport();
+
+    const result = finalizeCoreMigrationForExistingVitePlus(
+      makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+      true,
+      report,
+    );
+
+    expect(result.imports).toBe(false);
+    expect(report.warnings).toEqual([]);
+    expect(result.manualWarnings).toEqual([
+      expect.stringContaining('build.ts: Vite+ ignores skipNodeModulesBundle'),
+    ]);
   });
 });
 

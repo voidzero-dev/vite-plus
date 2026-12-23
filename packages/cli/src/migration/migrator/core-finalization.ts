@@ -151,7 +151,7 @@ export type CoreMigrationFinalizationResult = {
   taskCacheConfig: boolean;
   // Kept out of the report so that review items alone do not make an
   // up-to-date project run the rest of the migration.
-  taskCacheWarnings: Array<string>;
+  manualWarnings: Array<string>;
 };
 
 function rewriteCoreScriptsObject(
@@ -271,7 +271,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
     imports: false,
     tsdownConfig: false,
     taskCacheConfig: false,
-    taskCacheWarnings: [],
+    manualWarnings: [],
   };
 
   if (pending.scripts) {
@@ -291,6 +291,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
     result.imports = rewriteAllImports(workspaceInfo.rootDir, silent, report, {
       importRuleConfig,
       projectPaths,
+      manualWarnings: result.manualWarnings,
     });
   }
   result.dependencies = dropDeadOxlintPluginsDependency(
@@ -342,7 +343,7 @@ export function finalizeCoreMigrationForExistingVitePlus(
 
   for (const projectPath of projectPaths) {
     result.taskCacheConfig =
-      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.taskCacheWarnings) ||
+      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.manualWarnings) ||
       result.taskCacheConfig;
   }
 

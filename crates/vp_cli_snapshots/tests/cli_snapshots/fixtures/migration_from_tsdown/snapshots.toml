@@ -65,4 +65,5 @@ steps = [
   { argv = ["vpt", "write-file", "build.ts", "import { build } from 'tsdown';\n\nawait build({ entry: 'src/index.ts', skipNodeModulesBundle: true });\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive"],
   ["vpt", "print-file", "build.ts"],
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "should warn again without another update" },
 ]

@@ -7099,6 +7099,8 @@ export function rewriteAllImports(
     importRuleConfig?: string;
     // Packages that migration covers. Others keep their `oxfmt` dependency and imports.
     projectPaths?: Array<string>;
+    // Collects pack options to migrate by hand instead of adding them to the report.
+    manualWarnings?: Array<string>;
   } = {},
 ): boolean {
   const result = rewriteImportsInDirectory(
@@ -7112,8 +7114,13 @@ export function rewriteAllImports(
   const preserved = result.preservedVitestFiles.length;
   const errors = result.errors.length;
 
-  for (const warning of result.warnings) {
-    warnMigration(`${displayRelative(warning.path)}: ${warning.message}`, report);
+  for (const { path: filePath, message } of result.warnings) {
+    const warning = `${displayRelative(filePath)}: ${message}`;
+    if (options.manualWarnings) {
+      options.manualWarnings.push(warning);
+    } else {
+      warnMigration(warning, report);
+    }
   }
 
   if (report) {
