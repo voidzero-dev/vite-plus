@@ -234,9 +234,11 @@ async fn get_package_manager_info(
 
     // As in `vp install`, a lockfile only selects the package manager, not its version.
     if source == PackageManagerSource::LockfileOrConfig {
-        // A system package manager or a `yarnPath` release runs whatever the default version is.
-        if system_first.is_some_and(|manager| manager.executable_on_process_path().is_some())
-            || (kind == PackageManagerType::Yarn && project_may_delegate(cwd))
+        // A system package manager, Node.js' own npm in system-first mode, or a `yarnPath` release
+        // runs whatever the default version is.
+        if system_first.is_some_and(|manager| {
+            kind == PackageManagerType::Npm || manager.executable_on_process_path().is_some()
+        }) || (kind == PackageManagerType::Yarn && project_may_delegate(cwd))
         {
             declared = "default".into();
         } else if let Ok(Some((version, _))) = version_for_lockfile(kind).await {
@@ -431,6 +433,11 @@ mod tests {
             [
                 (env_vars::VP_HOME, Some(home.path().as_os_str())),
                 (env_vars::VP_PACKAGE_MANAGER, None),
+                // Ignore the developer's own Yarn settings.
+                ("HOME", Some(home.path().as_os_str())),
+                ("USERPROFILE", Some(home.path().as_os_str())),
+                ("YARN_YARN_PATH", None),
+                ("YARN_RC_FILENAME", None),
             ],
             |_| async move {
                 let info = async || super::get_package_manager_info(&cwd, None, None).await;
@@ -453,7 +460,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn unknown_system_package_manager_version_is_not_the_default() {
-        use vp_pm_cli::{Config, PackageManagerType, ShimMode};
+        use vp_pm_cli::{Config, PackageManagerType, ShimMode, save_config};
         use vp_shared::{EnvConfig, env_vars};
         use vt_path::AbsolutePathBuf;
 
@@ -477,10 +484,20 @@ mod tests {
             ],
             |_| async move {
                 let mut config = Config::default();
+                config.set_all_package_manager_shim_modes(ShimMode::SystemFirst);
                 config
-                    .set_package_manager_shim_mode(PackageManagerType::Yarn, ShimMode::SystemFirst);
-                let info = super::get_package_manager_info(&cwd, Some(&config), None).await;
-                assert_eq!(info.unwrap(), "yarn default");
+                    .set_default_package_manager_version(PackageManagerType::Yarn, "4.19.0".into());
+                config
+                    .set_default_package_manager_version(PackageManagerType::Npm, "11.0.0".into());
+                save_config(&config).await.unwrap();
+                let info =
+                    async || super::get_package_manager_info(&cwd, Some(&config), None).await;
+                assert_eq!(info().await.unwrap(), "yarn default");
+
+                // npm comes with Node.js, which is not installed yet.
+                std::fs::remove_file(cwd.join("yarn.lock")).unwrap();
+                std::fs::write(cwd.join("package-lock.json"), "{}").unwrap();
+                assert_eq!(info().await.unwrap(), "npm default");
             },
         )
         .await;
