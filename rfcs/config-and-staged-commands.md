@@ -96,6 +96,7 @@ For users who want to set up hooks manually, four steps are required:
 vp config                           # Configure project (hooks + agent integration)
 vp config -h                        # Show help
 vp config --hooks-dir .husky        # Custom hooks directory (default: .vite-hooks)
+vp config --browsers                # Install the browsers for Vitest browser mode
 ```
 
 Behavior:
@@ -112,6 +113,21 @@ Behavior:
 10. Lifecycle script mode (`prepare`/`postinstall`): sets up hooks automatically without prompting
 11. Interactive mode: prompts on first run — unless the project already has `staged` config in `vite.config.ts` (which implies prior opt-in)
 12. Non-interactive mode: sets up hooks by default
+
+#### `--browsers`
+
+Vitest browser mode with the Playwright provider needs browser binaries. `npm install` does not download them. `vp config --browsers` does:
+
+1. It asks Vitest which browsers the project uses and whether they run headless. This covers `test.browser` and each entry in `test.projects`.
+2. It runs `playwright install` from the project's own Playwright, because each Playwright version needs its own browser builds.
+3. For Chromium with `headless: true`, it installs only the headless shell.
+4. It passes `--no-remove`, so Playwright does not delete older browser builds that another project may use.
+5. If the installation fails, it prints a warning and exits with code 0. `npm install` then succeeds offline.
+6. It does nothing for other providers, such as WebdriverIO.
+
+`vp config` does not install browsers without the flag. Projects run it on every `npm install`, including CI jobs and Docker builds that run no browser tests. The Chromium headless shell and FFmpeg use 213 MB on disk with Playwright 1.66.1 on macOS arm64.
+
+The flag does not install system libraries. `playwright install --with-deps` needs root, so CI jobs and Docker builds run it as a separate step.
 
 ### `vp staged`
 
