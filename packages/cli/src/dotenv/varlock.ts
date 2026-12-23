@@ -295,12 +295,12 @@ function refusesRootDependency({
   return packageManager === 'yarn' && isYarn1(packageManagerVersion);
 }
 
-/** Whether `version` is Yarn 1. It can be a range, such as `1.x` for a Yarn 1 lockfile, or a tag. */
+/**
+ * Whether `version` allows only Yarn 1. It can be a range, such as `1.x` for a
+ * Yarn 1 lockfile. A tag does not count.
+ */
 function isYarn1(version: string): boolean {
-  return (
-    Boolean(normalizeRange(version)) &&
-    isRangeSubset(version, '<2.0.0-0', { includePrerelease: true })
-  );
+  return Boolean(normalizeRange(version)) && isRangeSubset(version, '<2.0.0');
 }
 
 /** A `vp` command for messages. cmd.exe and some zsh setups change a `^` without quotes. */
