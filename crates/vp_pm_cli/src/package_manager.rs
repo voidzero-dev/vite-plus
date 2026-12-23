@@ -1319,7 +1319,10 @@ fn is_yarn_classic_lockfile(path: &AbsolutePath) -> bool {
 /// Whether this `.yarnrc.yml` defines a catalog, which needs Yarn 4.10 or newer.
 fn has_yarn_catalog(path: &AbsolutePath) -> bool {
     fs::read_to_string(path).is_ok_and(|config| {
-        config.lines().any(|line| line.starts_with("catalog:") || line.starts_with("catalogs:"))
+        config.trim_start_matches('\u{feff}').lines().any(|line| {
+            let key = line.split_once(':').map_or("", |(key, _)| key.trim_end());
+            matches!(key.trim_matches(['"', '\'']), "catalog" | "catalogs")
+        })
     })
 }
 
@@ -4307,6 +4310,8 @@ mod tests {
             ("nodeLinker: node-modules\n", "1.x"),
             ("nodeLinker: node-modules\ncatalog:\n  vite: latest\n", "default"),
             ("catalogs:\n  dev:\n    vite: latest\n", "default"),
+            ("\u{feff}\"catalog\" : { vite: latest }\r\n", "default"),
+            ("# catalog: none\nnpmScopes:\n  catalog:\n    npmAlwaysAuth: true\n", "1.x"),
         ] {
             fs::write(cwd.join(".yarnrc.yml"), config).unwrap();
             assert_eq!(detected_version(), version, "{config:?}");
