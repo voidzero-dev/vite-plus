@@ -490,9 +490,11 @@ opt-level = "z"
 [profile.release.package.vp_trampoline]
 opt-level = "z"
 
-# Oxc's compilation settings for native CI test binaries.
+# Native CI test binaries, based on Oxc's coverage profile. LTO is off because it
+# optimizes the whole program again on every build. `lto = false` is slower: it
+# still runs ThinLTO inside each crate.
 [profile.ci]
 inherits = "release"
 opt-level = 2
-lto = "thin"
+lto = "off"
 codegen-units = 256

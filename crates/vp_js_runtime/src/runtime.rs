@@ -475,7 +475,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .retry(
         ExponentialBuilder::default()
             .with_jitter()
-            .with_min_delay(Duration::from_millis(200))
+            .with_min_delay(vp_shared::retry_min_delay(
+                &download_info.archive_url,
+                Duration::from_millis(200),
+            ))
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
