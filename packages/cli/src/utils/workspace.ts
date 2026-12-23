@@ -279,14 +279,13 @@ export function updatePackageJsonWithDeps(
 
 // Update workspace configuration to include new project
 export function updateWorkspaceConfig(projectPath: string, workspaceInfo: WorkspaceInfo) {
-  // Check if project path matches any workspace pattern
+  // Strip ./ (or / for npm) while preserving the negation marker.
+  const prefix = workspaceInfo.packageManager === PackageManager.npm ? /^(!?)\.?\/+/ : /^(!?)\.\//;
   const packageJsonPath = `${projectPath}/package.json`;
-  const negatedPrefix = workspaceInfo.packageManager === PackageManager.npm ? /^!\.?\/+/ : /^!\.\//;
-  for (const pattern of workspaceInfo.workspacePatterns) {
+  for (const rawPattern of workspaceInfo.workspacePatterns) {
+    const pattern = rawPattern.replace(prefix, '$1');
     const matched = pattern.startsWith('!')
-      ? minimatch(packageJsonPath, `${pattern.replace(negatedPrefix, '!')}/package.json`, {
-          flipNegate: true,
-        })
+      ? minimatch(packageJsonPath, `${pattern}/package.json`, { flipNegate: true })
       : minimatch(projectPath, pattern);
     if (matched) {
       return;

@@ -84,6 +84,19 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     expect(parsed?.packages).toEqual(['packages/*', '!**/test/**', 'tools/*']);
   });
 
+  it('does not widen a prefixed include when another pattern excludes a sibling (pnpm)', () => {
+    const workspaceYaml = "packages:\n  - './packages/pkg-*'\n  - '!./packages/pkg-test'\n";
+    const file = path.join(tmpDir, 'pnpm-workspace.yaml');
+    fs.writeFileSync(file, workspaceYaml);
+    updateWorkspaceConfig(
+      'packages/pkg-api',
+      makeWorkspaceInfo(tmpDir, {
+        workspacePatterns: ['./packages/pkg-*', '!./packages/pkg-test'],
+      }),
+    );
+    expect(fs.readFileSync(file, 'utf8')).toBe(workspaceYaml);
+  });
+
   it.each(['tools/test', 'tools/test/foo'])(
     'skips update when a negated pattern excludes %s (pnpm)',
     (projectPath) => {
@@ -101,6 +114,8 @@ describe('updateWorkspaceConfig pattern derivation', () => {
     [['./packages/**', '!./packages/private/*']],
     [['./apps/*', '!./packages/private/*']],
     [['/packages/**', '!/packages/private/*']],
+    [['/apps/*', '!/packages/private/*']],
+    [['/packages/private/foo', '!/packages/private/bar']],
   ])('skips update when %j covers the project path (npm)', (workspaces) => {
     writeJson(path.join(tmpDir, 'package.json'), { name: 'root', workspaces });
     updateWorkspaceConfig(
