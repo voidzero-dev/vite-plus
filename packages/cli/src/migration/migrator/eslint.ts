@@ -328,10 +328,9 @@ export async function migrateEslintToOxlint(
 
 /**
  * Read `<projectPath>/.oxlintrc.json` (if any) and collect the package
- * names referenced via `lint.jsPlugins[]` string entries. Object-form
- * entries (`{ name, specifier }`) and local-path specifiers (`./X`,
- * `../X`, `/X`) are excluded — neither maps to a `package.json` entry
- * we'd accidentally strip.
+ * names referenced via `lint.jsPlugins[]`. Local-path specifiers (`./X`,
+ * `../X`, `/X`) are excluded — they have no `package.json` entry we'd
+ * accidentally strip.
  */
 function collectJsPluginPackageNames(projectPath: string): Set<string> {
   const out = new Set<string>();
@@ -347,13 +346,10 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
   }
   const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
     for (const entry of jsPlugins ?? []) {
-      if (typeof entry !== 'string') {
-        continue;
+      const specifier = typeof entry === 'string' ? entry : entry.specifier;
+      if (!isLocalJsPluginPath(specifier)) {
+        out.add(specifier);
       }
-      if (entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/')) {
-        continue;
-      }
-      out.add(entry);
     }
   };
   collectFrom(config.jsPlugins);
