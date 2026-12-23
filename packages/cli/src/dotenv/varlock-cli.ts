@@ -4,23 +4,39 @@
 
 import path from 'node:path';
 
+import { getPackageManagerOverride } from '../../binding/index.js';
+import { isPackageManager } from '../types/package.ts';
 import type { RunInteractiveCommandOptions } from '../utils/command.ts';
 import { warnMsg } from '../utils/terminal.ts';
 import { detectWorkspace, hasMemberPackages } from '../utils/workspace.ts';
-import type { VarlockPackage } from './varlock.ts';
+import type { AddWorkspace, VarlockPackage } from './varlock.ts';
 import { addVarlockArgs, addVarlockCommand, varlockVersionWarning } from './varlock.ts';
+
+/** The workspace of `cwd`, with the package manager that `vp add` runs there. */
+async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
+  try {
+    const workspace = await detectWorkspace(cwd);
+    const override = getPackageManagerOverride();
+    return isPackageManager(override?.name)
+      ? { ...workspace, packageManager: override.name, packageManagerVersion: override.version }
+      : workspace;
+  } catch {
+    // `vp add` stops with the same error.
+    return undefined;
+  }
+}
 
 /**
  * The arguments of the `vp` command that adds varlock to the package of `cwd`.
  * pnpm and Yarn 1 need `-w` at the root of a workspace.
  */
 export async function installArgs(cwd: string): Promise<Array<string>> {
-  return addVarlockArgs(cwd, await detectWorkspace(cwd).catch(() => undefined));
+  return addVarlockArgs(cwd, await addWorkspace(cwd));
 }
 
 /** The command that adds varlock to the package of `cwd`, for messages. */
 export async function installCommand(cwd: string): Promise<string> {
-  return addVarlockCommand(cwd, await detectWorkspace(cwd).catch(() => undefined));
+  return addVarlockCommand(cwd, await addWorkspace(cwd));
 }
 
 /** Whether Bun is the package manager of the project in `cwd`, and so runs its scripts. */

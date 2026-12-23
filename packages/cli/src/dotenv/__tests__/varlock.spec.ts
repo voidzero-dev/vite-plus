@@ -263,9 +263,14 @@ describe('the command that adds varlock', () => {
 
   it('has -w at the root of a pnpm or Yarn 1 workspace, which refuses the dependency without it', () => {
     write('package.json', '{}\n');
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
     expect(addVarlockArgs(dir, workspace('pnpm', '10.34.10'))).toEqual(['add', '-w', dependency]);
     expect(addVarlockArgs(dir, workspace('pnpm', 'latest'))).toEqual(['add', '-w', dependency]);
     expect(addVarlockArgs(dir, workspace('yarn', '1.22.22'))).toEqual(['add', '-w', dependency]);
+    // `1.x` is the version of a project where only a Yarn 1 lockfile selects Yarn.
+    for (const range of ['1.x', '1', '^1.22.0']) {
+      expect(addVarlockArgs(dir, workspace('yarn', range))).toEqual(['add', '-w', dependency]);
+    }
     // A directory of the root package without its own package.json.
     write('config/.env.schema', 'PORT=3000\n');
     expect(addVarlockArgs(path.join(dir, 'config'), workspace('pnpm', '10.34.10'))).toEqual([
@@ -279,11 +284,14 @@ describe('the command that adds varlock', () => {
     write('package.json', '{}\n');
     write('apps/web/package.json', '{}\n');
     const plain = ['add', dependency];
+    // pnpm does not read the packages in package.json, and fails with -w outside a workspace.
+    expect(addVarlockArgs(dir, workspace('pnpm', '10.34.10'))).toEqual(plain);
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
     // A workspace package.
     expect(addVarlockArgs(path.join(dir, 'apps/web'), workspace('pnpm', '10.34.10'))).toEqual(
       plain,
     );
-    // A pnpm-workspace.yaml with settings only: pnpm fails with -w outside a workspace.
+    // A pnpm-workspace.yaml with settings only.
     expect(addVarlockArgs(dir, workspace('pnpm', '12.11.2', []))).toEqual(plain);
     // Yarn 2 and later reject the flag.
     expect(addVarlockArgs(dir, workspace('yarn', '4.9.2'))).toEqual(plain);
@@ -296,6 +304,7 @@ describe('the command that adds varlock', () => {
 
   it('gives the exact command to code that detected the workspace', async () => {
     write('package.json', '{}\n');
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
     write('apps/web/package.json', '{}\n');
     const pnpm = workspace('pnpm', '10.34.10');
     const web = path.join(dir, 'apps/web');
