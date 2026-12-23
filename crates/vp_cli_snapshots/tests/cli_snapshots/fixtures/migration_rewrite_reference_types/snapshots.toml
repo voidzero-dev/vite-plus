@@ -4,4 +4,5 @@ vp = "global"
 steps = [
   { argv = ["vp", "migrate", "--no-interactive"], comment = "vitest/tsdown reference types are rewritten; vite references are preserved (issue #2004)", continue-on-failure = true },
   { argv = ["vpt", "print-file", "src/env.d.ts"], comment = "vite references stay on vite (non-config); vitest/tsdown references become vite-plus", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "a config that imports vite-plus needs no reference to it", continue-on-failure = true },
 ]

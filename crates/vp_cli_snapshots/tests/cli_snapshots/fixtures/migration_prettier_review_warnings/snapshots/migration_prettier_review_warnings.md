@@ -13,9 +13,12 @@ VITE+ - The Unified Toolchain for the Web
 ! Warnings:
   - Oxfmt did not migrate some Prettier settings:
     - plugins: "prettier-plugin-organize-imports" is not supported, skipping...
+  - Kept devDependencies in package.json that project files still import: prettier (scripts/format.mjs). Migration removed the Prettier config, so update any code that reads it.
 ```
 
 ## `vpt print-file package.json`
+
+scripts/format.mjs imports prettier, so only the plugin is removed
 
 ```
 {
@@ -28,6 +31,7 @@ VITE+ - The Unified Toolchain for the Web
     "prepare": "vp config"
   },
   "devDependencies": {
+    "prettier": "^3.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }
@@ -51,4 +55,15 @@ export default defineConfig({
     ignorePatterns: [],
   },
 });
+```
+
+## `vp migrate --no-interactive`
+
+a kept prettier without a config does not trigger the `vp migrate --full` hint
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+This project is already using Vite+! Happy coding!
 ```

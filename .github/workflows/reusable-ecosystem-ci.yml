@@ -317,7 +317,6 @@ jobs:
               # so build its approved native addon before running the tests.
               vp pm rebuild node-pty
               vp run build
-              # The separate Workers integration suite still requires Vitest 4.
               vp test run
           - name: vite-plus-jest-dom-repro
             node-version: 24

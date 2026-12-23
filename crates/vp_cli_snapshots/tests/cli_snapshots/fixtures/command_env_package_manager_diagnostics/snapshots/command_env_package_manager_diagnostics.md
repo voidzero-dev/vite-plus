@@ -55,9 +55,9 @@ VITE+ - The Unified Toolchain for the Web
   Source:     <workspace>/package.json
 ```
 
-## `vp env which npx`
+## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env which npx`
 
-the npx alias reports the same npm packageManager pin
+changing the dependency registry keeps the cached npx alias available
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -67,7 +67,7 @@ VITE+ - The Unified Toolchain for the Web
   Source:     <workspace>/package.json
 ```
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env which npx`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env which npx`
 
 the same npx alias is unavailable after switching registries
 
