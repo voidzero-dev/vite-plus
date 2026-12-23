@@ -164,8 +164,7 @@ pub(crate) async fn prefers_system_node() -> bool {
     config::load_config().await.is_ok_and(|config| config.node_shim_mode == ShimMode::SystemFirst)
 }
 
-/// The Node.js selection shown in the environment table. Package manager
-/// commands can reuse an installed version that satisfies a project range.
+/// The Node.js selection shown in the environment table.
 enum SelectedNode {
     System { node: AbsolutePathBuf, version: String },
     Managed(VersionResolution),
@@ -287,14 +286,6 @@ impl SystemFirstPackageManager {
             return JsExecutor::new(None).cached_cli_runtime().await;
         }
         let SelectedNode::Managed(resolution) = node? else { return None };
-        // The Node.js row resolves ranges against the release index. Install first
-        // reuses a matching local runtime, which can change whether pnpm starts.
-        if resolution.is_range
-            && let Some(root) = &resolution.project_root
-            && let Some(runtime) = JsExecutor::cached_runtime_for_project(root).await
-        {
-            return Some(runtime);
-        }
         Some(JsRuntime::managed(JsRuntimeType::Node, &resolution.version))
     }
 

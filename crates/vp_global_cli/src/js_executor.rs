@@ -166,12 +166,7 @@ impl JsExecutor {
     /// Identify the CLI's installed runtime without fetching Node.js or its index.
     pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
         let cli_dir = self.get_cli_package_dir().ok()?;
-        Self::cached_runtime_for_project(&cli_dir).await
-    }
-
-    /// Find the installed match that `download_runtime_for_project` would reuse.
-    pub(crate) async fn cached_runtime_for_project(project: &AbsolutePath) -> Option<JsRuntime> {
-        let selected = config::resolve_project_version_source(project, false).await.ok()??;
+        let selected = config::resolve_project_version_source(&cli_dir, false).await.ok()??;
         // Install resolves aliases such as latest and lts/* from the release index.
         if NodeProvider::is_version_alias(&selected.version) {
             return None;

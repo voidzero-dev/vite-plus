@@ -4202,7 +4202,7 @@ export interface BatchRewriteResult {
   preservedVitestFiles: Array<string>;
   /** Files that had errors */
   errors: Array<BatchRewriteError>;
-  /** Pack configurations that need manual migration */
+  /** Pack options that need manual migration */
   warnings: Array<BatchRewriteError>;
 }
 
