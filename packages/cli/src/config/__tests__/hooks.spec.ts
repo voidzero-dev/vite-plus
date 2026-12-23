@@ -1259,6 +1259,24 @@ describe('enable / disable / status', () => {
     }
   });
 
+  it('status does not report a preserved Husky dispatcher as installed', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'hooks-status-husky-'));
+    const originalCwd = process.cwd();
+    try {
+      execSync('git init', { cwd: tmp, stdio: 'ignore' });
+      mkdirSync(join(tmp, '.husky', '_'), { recursive: true });
+      writeFileSync(join(tmp, '.husky', '_', 'h'), HUSKY_DISPATCHER);
+      process.chdir(tmp);
+
+      expect(disable('.husky').isError).toBe(false);
+      expect(existsSync(join(tmp, '.husky', '_', 'h'))).toBe(true);
+      expect(status().message).toContain('Dispatcher:     missing (.husky/_)');
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
     'disable leaves a foreign core.hooksPath alone but still records preference',
     () => {

@@ -1039,7 +1039,7 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
   const hooksDir = displayHooksDir(location);
   const existingHooksPath = effectiveHooksPath ?? getEffectiveHooksPath();
   const userDisabled = isHooksUserDisabled();
-  const dispatcherInstalled = existsSync(join(location.baseDir, location.dir, '_', 'h'));
+  const dispatcherInstalled = isVitePlusDispatcherScript(join(location.baseDir, location.dir, '_'));
   const ownsHooksPath =
     !!existingHooksPath && hooksPathsEqual(existingHooksPath, location.target, location.toplevel);
 
