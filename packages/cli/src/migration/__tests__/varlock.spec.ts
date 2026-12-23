@@ -297,7 +297,7 @@ describe('migrateVarlockToVitePlus', () => {
   });
 
   it('keeps the integration for a script that imports it', () => {
-    write('vite.config.ts', configWithPlugin('').replace(/.*[vV]arlock.*\n/g, ''));
+    write('vite.config.ts', configWithPlugin('').replaceAll(/.*varlock.*\n/gi, ''));
     write('scripts/env.ts', "import '@varlock/vite-integration';\n");
     const manifest = read('package.json');
 
