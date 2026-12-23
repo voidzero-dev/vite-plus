@@ -33,7 +33,7 @@ pub(crate) async fn apply_effective_version(
     Ok(())
 }
 
-pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+pub fn project_may_delegate(cwd: &AbsolutePath) -> bool {
     may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
 }
 

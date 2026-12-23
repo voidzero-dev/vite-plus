@@ -402,8 +402,16 @@ impl PackageManagerBuilder {
                 (Err(error), _) => return Err(error.into()),
             };
 
+        // `vp install` reports an invalid `VP_PACKAGE_MANAGER` itself; `vp run` ignores it.
+        let selected = if self.local_cli && source == PackageManagerSource::LockfileOrConfig {
+            crate::version_for_lockfile(package_manager_type).await.unwrap_or_default()
+        } else {
+            None
+        };
+
         // A lockfile selects npm, but does not request a version separate from Node's npm.
         if package_manager_type == PackageManagerType::Npm
+            && selected.is_none()
             && matches!(
                 source,
                 PackageManagerSource::LockfileOrConfig | PackageManagerSource::Default
@@ -413,12 +421,6 @@ impl PackageManagerBuilder {
         }
 
         if self.local_cli {
-            // `vp install` reports an invalid `VP_PACKAGE_MANAGER` itself; `vp run` ignores it.
-            let selected = if source == PackageManagerSource::LockfileOrConfig {
-                crate::version_for_lockfile(package_manager_type).await.unwrap_or_default()
-            } else {
-                None
-            };
             let (version, hash) = selected
                 .unwrap_or_else(|| (version_or_req.to_string(), hash.map(|hash| hash.to_string())));
             let result = crate::provide_for_local_cli(
@@ -771,9 +773,14 @@ fn get_package_manager_from_workspace_files(
     let yarn_lock_path = workspace_root.path.join("yarn.lock");
     let yarnrc_yml_path = workspace_root.path.join(".yarnrc.yml");
     if is_exists_file(&yarn_lock_path)? || is_exists_file(&yarnrc_yml_path)? {
-        // Yarn 2+ would convert a Yarn 1 lockfile, which a frozen install refuses.
+        // Yarn 2+ would convert a Yarn 1 lockfile, which a frozen install refuses. But Yarn 1 can't
+        // install from a catalog, which `vp migrate` adds before Yarn 2+ converts the lockfile.
         let version =
-            if is_yarn_classic_lockfile(&yarn_lock_path) { "1.x".into() } else { version };
+            if is_yarn_classic_lockfile(&yarn_lock_path) && !has_yarn_catalog(&yarnrc_yml_path) {
+                "1.x".into()
+            } else {
+                version
+            };
         return Ok((PackageManagerType::Yarn, version, None, source));
     }
 
@@ -1306,6 +1313,16 @@ fn is_yarn_classic_lockfile(path: &AbsolutePath) -> bool {
             .map_while(Result::ok)
             .take_while(|line| line.starts_with('#'))
             .any(|line| line.trim_end() == "# yarn lockfile v1")
+    })
+}
+
+/// Whether this `.yarnrc.yml` defines a catalog, which needs Yarn 4.10 or newer.
+fn has_yarn_catalog(path: &AbsolutePath) -> bool {
+    fs::read_to_string(path).is_ok_and(|config| {
+        config.trim_start_matches('\u{feff}').lines().any(|line| {
+            let key = line.split_once(':').map_or("", |(key, _)| key.trim_end());
+            matches!(key.trim_matches(['"', '\'']), "catalog" | "catalogs")
+        })
     })
 }
 
@@ -4287,6 +4304,18 @@ mod tests {
             fs::write(cwd.join("yarn.lock"), lockfile).unwrap();
             assert_eq!(detected_version(), version, "{lockfile:?}");
         }
+
+        fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+        for (config, version) in [
+            ("nodeLinker: node-modules\n", "1.x"),
+            ("nodeLinker: node-modules\ncatalog:\n  vite: latest\n", "default"),
+            ("catalogs:\n  dev:\n    vite: latest\n", "default"),
+            ("\u{feff}\"catalog\" : { vite: latest }\r\n", "default"),
+            ("# catalog: none\nnpmScopes:\n  catalog:\n    npmAlwaysAuth: true\n", "1.x"),
+        ] {
+            fs::write(cwd.join(".yarnrc.yml"), config).unwrap();
+            assert_eq!(detected_version(), version, "{config:?}");
+        }
     }
 
     #[tokio::test]
@@ -4331,6 +4360,37 @@ mod tests {
                 .unwrap();
             assert_eq!(manager.get_version(), expected, "{default:?} {selected:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_local_cli_uses_default_version_for_npm_lockfile() {
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        fs::write(cwd.join("package-lock.json"), "{}").unwrap();
+
+        let server = httpmock::MockServer::start();
+        let vp_home = create_temp_dir();
+        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+        write_registry_install(
+            &data_dir,
+            "npm",
+            "11.0.0",
+            InstallState::Complete,
+            &server.base_url(),
+        );
+        let mut config = crate::Config::default();
+        config.set_default_package_manager_version(PackageManagerType::Npm, "11.0.0".into());
+        fs::write(data_dir.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+
+        let manager =
+            EnvConfig::with_vars_async([(env_vars::VP_PACKAGE_MANAGER, None::<&str>)], |_| {
+                let builder = PackageManager::builder(&cwd).for_local_cli();
+                build_with_registry(builder, &server, vp_home.path())
+            })
+            .await
+            .unwrap();
+        assert_eq!(manager.get_version(), "11.0.0");
     }
 
     #[tokio::test]
