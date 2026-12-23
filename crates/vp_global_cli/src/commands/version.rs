@@ -234,10 +234,12 @@ async fn get_package_manager_info(
 
     // As in `vp install`, a lockfile only selects the package manager, not its version.
     if source == PackageManagerSource::LockfileOrConfig {
-        // A system package manager, Node.js' own npm in system-first mode, or a `yarnPath` release
-        // runs whatever the default version is.
+        // A system package manager, the npm of a managed Node.js in system-first mode, or a
+        // `yarnPath` release runs whatever the default version is.
+        let has_managed_npm =
+            kind == PackageManagerType::Npm && !matches!(node, Some(SelectedNode::System { .. }));
         if system_first.is_some_and(|manager| {
-            kind == PackageManagerType::Npm || manager.executable_on_process_path().is_some()
+            has_managed_npm || manager.executable_on_process_path().is_some()
         }) || (kind == PackageManagerType::Yarn && project_may_delegate(cwd))
         {
             declared = "default".into();
@@ -490,14 +492,20 @@ mod tests {
                 config
                     .set_default_package_manager_version(PackageManagerType::Npm, "11.0.0".into());
                 save_config(&config).await.unwrap();
+                let node = super::SelectedNode::System {
+                    node: cwd.join("node"),
+                    version: "24.0.0".into(),
+                };
                 let info =
-                    async || super::get_package_manager_info(&cwd, Some(&config), None).await;
-                assert_eq!(info().await.unwrap(), "yarn default");
+                    async |node| super::get_package_manager_info(&cwd, Some(&config), node).await;
+                assert_eq!(info(None).await.unwrap(), "yarn default");
 
                 // npm comes with Node.js, which is not installed yet.
                 std::fs::remove_file(cwd.join("yarn.lock")).unwrap();
                 std::fs::write(cwd.join("package-lock.json"), "{}").unwrap();
-                assert_eq!(info().await.unwrap(), "npm default");
+                assert_eq!(info(None).await.unwrap(), "npm default");
+                // This system Node.js has no npm.
+                assert_eq!(info(Some(&node)).await.unwrap(), "npm v11.0.0");
             },
         )
         .await;
