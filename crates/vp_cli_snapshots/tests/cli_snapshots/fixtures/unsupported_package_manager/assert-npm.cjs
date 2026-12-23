@@ -7,9 +7,9 @@ const bundled = require(resolve(
   process.platform === 'win32' ? 'node_modules/npm/package.json' : '../lib/node_modules/npm/package.json',
 )).version;
 
-// Clear inherited tool markers so each shim resolves the project configuration itself.
-delete process.env.VP_PATH_INJECTED_TOOLS;
+// The node shim puts the bin directory of the selected Node.js first on PATH, so these
+// commands do not run the npm and npx shims.
 for (const tool of ['npm', 'npx']) {
   assert.equal(execSync(`${tool} --version`, { encoding: 'utf8' }).trim(), bundled);
 }
-console.log('npm and npx use the npm of Node.js');
+console.log('Node.js children inherit the npm and npx of Node.js');

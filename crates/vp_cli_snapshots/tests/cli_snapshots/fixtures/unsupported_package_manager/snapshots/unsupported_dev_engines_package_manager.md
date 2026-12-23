@@ -3,12 +3,18 @@
 ## `vpt write-file package.json '{"private":true,"devEngines":{"runtime":{"name":"node","version":"22.23.4"},"packageManager":{"name":"vlt","version":"1.0.0"}}}'`
 
 
-## `node assert-npm.cjs`
+## `npm --version`
 
-onFail defaults to error, which stops only the commands that run the package manager
+onFail defaults to error, which stops only the commands that need the package manager
 
 ```
-npm and npx use the npm of Node.js
+<version>
+```
+
+## `node assert-npm.cjs`
+
+```
+Node.js children inherit the npm and npx of Node.js
 ```
 
 ## `vp env current pm`

@@ -3,9 +3,12 @@ name = "unsupported_package_manager_shims"
 vp = "global"
 steps = [
   { argv = ["node", "-p", "process.version === `v22.23.4`"], comment = "Node.js does not need the package manager of the project. Snapshots mask versions, so compare first." },
-  { argv = ["node", "assert-npm.cjs"], comment = "npm and npx come from the selected Node.js, as in a project that declares no package manager" },
+  { argv = ["npm", "--version"], comment = "The npm and npx shims select no package manager, as in a project that declares none" },
+  { argv = ["npx", "--version"] },
+  { argv = ["node", "assert-npm.cjs"], comment = "A Node.js child inherits the npm and npx of the selected Node.js" },
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "vlt@latest"], snapshot = false },
-  { argv = ["node", "assert-npm.cjs"], comment = "The version rules of packageManager apply only to supported package managers" },
+  { argv = ["npm", "--version"], comment = "The version rules of packageManager apply only to supported package managers" },
+  { argv = ["node", "assert-npm.cjs"] },
 ]
 
 [[case]]
@@ -53,7 +56,8 @@ name = "unsupported_dev_engines_package_manager"
 vp = "global"
 steps = [
   { argv = ["vpt", "write-file", "package.json", '{"private":true,"devEngines":{"runtime":{"name":"node","version":"22.23.4"},"packageManager":{"name":"vlt","version":"1.0.0"}}}'], snapshot = false },
-  { argv = ["node", "assert-npm.cjs"], comment = "onFail defaults to error, which stops only the commands that run the package manager" },
+  { argv = ["npm", "--version"], comment = "onFail defaults to error, which stops only the commands that need the package manager" },
+  { argv = ["node", "assert-npm.cjs"] },
   { argv = ["vp", "env", "current", "pm"] },
   { argv = ["vp", "env", "pin"] },
   { argv = ["vp", "env", "unpin", "pm"] },
