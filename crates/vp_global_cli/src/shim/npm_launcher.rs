@@ -53,13 +53,16 @@ fn write_script(path: &AbsolutePath, content: &str) -> io::Result<()> {
     if std::fs::read(path).is_ok_and(|current| current == content.as_bytes()) {
         return Ok(());
     }
-    let mut builder = tempfile::Builder::new();
+    let dir = path.parent().expect("a launcher has a parent");
     #[cfg(unix)]
-    {
+    let mut file = {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o755));
-    }
-    let mut file = builder.tempfile_in(path.parent().expect("a launcher has a parent"))?;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o755))
+            .tempfile_in(dir)?
+    };
+    #[cfg(windows)]
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(content.as_bytes())?;
     // Close the file first: Linux does not run a file that is open for writes.
     file.into_temp_path().persist(path)?;
