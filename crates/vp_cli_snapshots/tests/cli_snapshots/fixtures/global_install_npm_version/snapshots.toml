@@ -1,0 +1,72 @@
+[[case]]
+name = "global_install_npm_version"
+vp = "global"
+local-registry = true
+comment = "Global packages use the npm of `vp env use`, then the one of `vp env default`, then the one bundled with Node.js. The npm that the project declares has no effect."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], comment = "should use the npm bundled with Node.js" },
+  ["vp-test-postinstall"],
+  { argv = ["vp", "env", "default", "npm@11.11.0"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{ "packageManager": "npm@11.13.0" }'], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--force", "vp-test-postinstall"], comment = "should use the default npm, not the one of the project", continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "outdated", "-g"], envs = [["VP_NPM_VERSION", "10.5.0"]], comment = "should look up versions with the npm of the shell session", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "$VP_HOME/package_manager/npm/.cache-v1/10.5.0", "--assert", "dir"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "--force", "vp-test-postinstall"], envs = [["VP_NPM_VERSION", "10.5.0"]], comment = "should use the npm of the shell session", continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--force", "vp-test-postinstall"], comment = "should still use the default npm, as with Node.js after `vp env off node`", continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "global_install_blocked_scripts"
+vp = "global"
+local-registry = true
+comment = "npm 12 exits successfully after it blocks install scripts, so a global install shows a warning."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], envs = [["npm_config_loglevel", "silent"], ["npm_config_json", "true"]], comment = "should show the warning when npm settings hide it", continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-echo"]], comment = "should name the environment variable, because npm then ignores `allow-scripts` in `.npmrc`", continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], envs = [["VP_NPM_VERSION", "11.11.0"]], comment = "should reinstall because npm 11 runs the scripts", continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-postinstall"]], comment = "should reinstall because `allow-scripts` changed", continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "global_install_blocked_scripts_linked_folder"
+vp = "global"
+local-registry = true
+# npm 12.0.2 does not match a Windows path in `allow-scripts`.
+skip-platforms = ["windows"]
+comment = "npm matches a folder by its real path, so the warning names the target of a symlink. The command keeps the path of the user."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { argv = ["node", "link-tool.mjs"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "./linked-tool"], continue-on-failure = true },
+  { argv = ["local-tool"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "./linked-tool"], envs = [["npm_config_install_links", "true"]], comment = "should name the same path if npm copies the folder", continue-on-failure = true },
+  { argv = ["node", "link-tool.mjs", "allow"], comment = "adds the path from the warning to the user `.npmrc`" },
+  { tty = false, argv = ["vp", "install", "-g", "./linked-tool"], continue-on-failure = true },
+  { argv = ["local-tool"], continue-on-failure = true },
+]
+
+[[case]]
+name = "global_install_strict_allow_scripts"
+vp = "global"
+local-registry = true
+comment = "With `strict-allow-scripts`, npm 12 installs a package without scripts and a package whose scripts are allowed."
+env = { VP_NODE_VERSION = "22.23.4", npm_config_strict_allow_scripts = "true", npm_config_allow_scripts = "vp-test-postinstall" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-echo"], continue-on-failure = true },
+  { argv = ["vp-test-echo", "ok"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-postinstall"], continue-on-failure = true },
+  { argv = ["vp-test-postinstall"], continue-on-failure = true },
+]

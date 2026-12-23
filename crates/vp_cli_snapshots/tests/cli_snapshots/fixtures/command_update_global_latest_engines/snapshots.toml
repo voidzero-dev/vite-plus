@@ -3,7 +3,8 @@
 # deprecated. On any runner, npm's own resolution of a range or bare name falls
 # back to 1.0.1, while the registry lookup that decides the update reports a
 # newer version. The `latest` tag of vp-test-deprecated-latest names its
-# deprecated 1.1.0.
+# deprecated 1.1.0. vp-test-engine-postinstall 2.0.0 also requires Node.js >=99,
+# but both of its releases run on any Node.js and report whether `postinstall` ran.
 
 [[case]]
 name = "command_update_global_newest_supported"
@@ -71,6 +72,73 @@ steps = [
 ]
 after = [
   { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_latest_blocked_scripts"
+vp = "global"
+comment = "After npm 12 blocks the scripts of a `--latest` update, the command in the warning installs the same version again. npm alone would select the engine-compatible 1.0.0."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-postinstall@1.0.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-postinstall"], comment = "should update to 2.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 2.0.0 again", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], comment = "should have nothing to do, because the scripts ran", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_blocked_scripts"
+vp = "global"
+comment = "The command in the warning also keeps the version and the range of an update to a version range."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-postinstall@1.0.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall@*"], comment = "should update to 2.0.0", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 2.0.0 again, not fall back to the engine-compatible 1.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-postinstall.json", 'versionSpec": "*"'], comment = "should keep the range for later updates", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_kept_blocked_scripts"
+vp = "global"
+comment = "An update keeps 1.0.0, because 2.0.0 does not support the Node.js version. The command in the warning installs 1.0.0 again."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "vp-test-engine-postinstall"], comment = "should install 1.0.0", snapshot = false },
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--reinstall-node-mismatch", "vp-test-engine-postinstall"], comment = "should install 1.0.0 for the new Node.js version", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 1.0.0 again", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_node_mismatch_blocked_scripts"
+vp = "global"
+comment = "Blocked scripts do not override the choice to keep a package on its Node.js version."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "vp-test-engine-postinstall@1.0.0"], comment = "should install 1.0.0 with blocked scripts", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--ignore-node-mismatch", "vp-test-engine-postinstall"], comment = "should not install the package again", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], comment = "should ask for `--reinstall-node-mismatch`", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-postinstall.json", '"node": "20.20.2"'], comment = "should keep the Node.js version", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
 ]
 
 [[case]]

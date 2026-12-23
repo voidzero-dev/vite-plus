@@ -27,7 +27,7 @@ mod yarn_path;
 
 pub use cli::{ManagedGlobalCommand, PackageManagerCommand, PmCommand};
 pub use config::{
-    npm_authorization_for_url, npm_global_install_fingerprint, npm_registry,
+    npm_authorization_for_url, npm_config_env_name, npm_global_install_fingerprint, npm_registry,
     npm_registry_for_scope, npm_user_config_path,
 };
 pub use dispatch::{
