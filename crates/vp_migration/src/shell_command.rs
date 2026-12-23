@@ -80,16 +80,6 @@ pub fn parse_literal_commands(
     is_spacing(&source[end..]).then_some(commands)
 }
 
-/// The literal words of every command in a script. Words that need shell state are left out.
-pub(crate) fn literal_command_words(source: &str) -> Vec<Vec<String>> {
-    let ast = SupportLang::Bash.ast_grep(source);
-    ast.root()
-        .dfs()
-        .filter(|node| node.kind() == "command")
-        .map(|command| command.children().filter_map(|word| literal_value(&word, false)).collect())
-        .collect()
-}
-
 fn is_spacing(source: &str) -> bool {
     source.chars().all(|c| matches!(c, ' ' | '\t'))
 }

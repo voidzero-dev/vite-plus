@@ -45,19 +45,6 @@ steps = [
 ]
 
 [[case]]
-name = "migration_from_tsdown_build_script"
-vp = "global"
-comment = "Upgrade removed tsdown options in a build() script and preserve the result on a second migration."
-steps = [
-  { argv = ["vpt", "rm", "tsdown.config.ts"], snapshot = false },
-  { argv = ["vpt", "json-edit", "package.json", "scripts.build", "node scripts/build.ts"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive"] },
-  { argv = ["vpt", "print-file", "scripts/build.ts"] },
-  { argv = ["vp", "migrate", "--no-interactive"] },
-  { argv = ["vpt", "print-file", "scripts/build.ts"] },
-]
-
-[[case]]
 name = "migration_from_tsdown_named_exports"
 vp = "global"
 steps = [
@@ -67,4 +54,16 @@ steps = [
   ["vpt", "print-file", "tsdown.config.ts"],
   ["vpt", "print-file", "vite.config.ts"],
   ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "migration_from_tsdown_build_script"
+vp = "global"
+comment = "Warn about an option in a build() script that the tsdown in Vite+ ignores."
+steps = [
+  { argv = ["vpt", "rm", "tsdown.config.ts"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.build", "node build.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "build.ts", "import { build } from 'tsdown';\n\nawait build({ entry: 'src/index.ts', skipNodeModulesBundle: true });\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "build.ts"],
 ]
