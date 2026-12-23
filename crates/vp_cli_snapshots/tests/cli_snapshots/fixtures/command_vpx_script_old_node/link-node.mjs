@@ -1,12 +1,10 @@
-// Give `home` only one installed Node.js; the case's own VP_HOME has every version of the seed.
-import { mkdirSync, symlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+// Leave one installed Node.js in the case's VP_HOME, which otherwise links to every version of the seed.
+import { mkdirSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
 const version = process.argv[2];
-const installed = resolve('home/js_runtime/node');
-mkdirSync(installed, { recursive: true });
-symlinkSync(
-  join(process.env.VP_HOME, 'js_runtime/node', version),
-  join(installed, version),
-  'junction',
-);
+const runtime = join(process.env.VP_HOME, 'js_runtime');
+const seed = realpathSync(runtime);
+unlinkSync(runtime);
+mkdirSync(join(runtime, 'node'), { recursive: true });
+symlinkSync(join(seed, 'node', version), join(runtime, 'node', version), 'junction');

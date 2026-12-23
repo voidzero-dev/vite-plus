@@ -5,7 +5,7 @@ A project range reuses the installed Node.js even when it is too old for script 
 ## `node link-node.mjs 24.3.0`
 
 
-## `VP_HOME=${workspace}/home vpx ./a.ts`
+## `vpx ./a.ts`
 
 **Exit code:** 1
 
