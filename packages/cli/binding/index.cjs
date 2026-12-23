@@ -1117,6 +1117,7 @@ module.exports.classifyNativePreviewPackConfig = nativeBinding.classifyNativePre
 module.exports.detectWorkspace = nativeBinding.detectWorkspace;
 module.exports.documentationUrl = nativeBinding.documentationUrl;
 module.exports.downloadPackageManager = nativeBinding.downloadPackageManager;
+module.exports.effectivePackageManagerVersion = nativeBinding.effectivePackageManagerVersion;
 module.exports.ensureBlockingStdio = nativeBinding.ensureBlockingStdio;
 module.exports.findMonorepoRoot = nativeBinding.findMonorepoRoot;
 module.exports.findRetainedVitestPackages = nativeBinding.findRetainedVitestPackages;

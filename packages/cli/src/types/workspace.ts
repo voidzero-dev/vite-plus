@@ -24,6 +24,11 @@ export interface WorkspaceInfo {
   parentDirs: Array<string>;
   packageManager: PackageManager;
   packageManagerVersion: string;
+  // The hash that pins the package manager in the `packageManager` field
+  packageManagerHash?: string;
+  // The version to pin in a new project, if it is not `packageManagerVersion`:
+  // the Yarn that starts the release in `yarnPath`
+  packageManagerPinVersion?: string;
   downloadPackageManager: DownloadPackageManagerResult;
   // The `VP_PACKAGE_MANAGER` override pinned to the downloaded version, keeping any integrity hash
   packageManagerOverride?: string;

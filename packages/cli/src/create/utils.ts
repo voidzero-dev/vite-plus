@@ -5,6 +5,8 @@ import validateNpmPackageName from 'validate-npm-package-name';
 import { parseDocument } from 'yaml';
 
 import type { PackageManagerOverride } from '../../binding/index.js';
+import { effectivePackageManagerVersion } from '../../binding/index.js';
+import { declaresPackageManager } from '../migration/migrator/setup.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
 import { isPackageManager } from '../types/package.ts';
@@ -25,6 +27,7 @@ import { editJsonFile, readJsonFile } from '../utils/json.ts';
 import { downloadPackageManager } from '../utils/prompts.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../utils/vitest-ecosystem.ts';
 import type { NpmWorkspaces } from '../utils/workspace.ts';
+import { detectWorkspace } from '../utils/workspace.ts';
 import { getRandomProjectName } from './random-name.ts';
 
 export type CreateEditorOption = string | false | undefined;
@@ -494,8 +497,8 @@ export function deriveDefaultPackageName(
 
 /**
  * Download the package manager that `vp create` runs, and return the
- * workspace with it. The version comes from the override, then from the
- * project when it uses the same package manager, else `latest`. Under a
+ * workspace with it. The version and its hash come from the override, then from
+ * the project when it uses the same package manager, else `latest`. Under a
  * `VP_PACKAGE_MANAGER` override, the result names the downloaded version and
  * the expected hash for the project.
  */
@@ -505,16 +508,19 @@ export async function withDownloadedPackageManager(
   override: PackageManagerOverride | null,
   options: { interactive: boolean; silent: boolean; fallbackToNpm: boolean },
 ): Promise<WorkspaceInfo> {
-  const version =
-    override?.version ??
-    (packageManager === workspace.packageManager ? workspace.packageManagerVersion : 'latest');
+  const project = packageManager === workspace.packageManager ? workspace : undefined;
+  const { version, expectedHash } = override ?? {
+    version: project?.packageManagerVersion ?? 'latest',
+    // The install looks for the download that this hash pins.
+    expectedHash: project?.packageManagerHash,
+  };
   const download = await downloadPackageManager(
     packageManager,
     version,
     options.interactive,
     options.silent,
     workspace.rootDir,
-    override?.expectedHash ?? undefined,
+    expectedHash,
     options.fallbackToNpm,
   );
   if (!isPackageManager(download.name)) {
@@ -531,7 +537,87 @@ export async function withDownloadedPackageManager(
     ...workspace,
     packageManager: download.name,
     packageManagerVersion: download.version,
+    // A package manager from PATH can have another version than the hash pins.
+    packageManagerHash: download.version === version ? expectedHash : undefined,
     downloadPackageManager: download,
     packageManagerOverride,
+  };
+}
+
+/** The lockfiles that `detectWorkspace()` reads. */
+const LOCKFILES: Record<PackageManager, ReadonlyArray<string>> = {
+  [PackageManager.pnpm]: ['pnpm-lock.yaml'],
+  [PackageManager.npm]: ['package-lock.json'],
+  [PackageManager.yarn]: ['yarn.lock'],
+  [PackageManager.bun]: ['bun.lock', 'bun.lockb'],
+};
+
+/**
+ * Return the workspace with the package manager that `vp install` runs for the
+ * new project in `projectDir`, and with the version that runs there.
+ */
+export async function withProjectPackageManager(
+  workspace: WorkspaceInfo,
+  projectDir: string,
+  options: { interactive: boolean; silent: boolean; isDefault: boolean },
+): Promise<WorkspaceInfo> {
+  const selected = await selectProjectPackageManager(workspace, projectDir, options);
+  if (selected.packageManager !== PackageManager.yarn) {
+    return selected;
+  }
+  // `yarnPath` can select a release that rejects the settings of a newer launcher.
+  const version = await effectivePackageManagerVersion(selected.downloadPackageManager, projectDir);
+  return {
+    ...selected,
+    packageManagerVersion: version,
+    // Yarn is already on disk in this version, and it starts the release in `yarnPath`.
+    packageManagerPinVersion: selected.packageManagerVersion,
+    downloadPackageManager: { ...selected.downloadPackageManager, version },
+  };
+}
+
+/**
+ * A template can declare another package manager than the one that ran it, and
+ * `setPackageManager()` keeps that declaration.
+ *
+ * Without a declaration, `setPackageManager()` pins the current package manager.
+ * A lockfile then replaces it only when `isDefault` says that the user did not
+ * select it. A settings file such as `pnpm-workspace.yaml` does not replace it.
+ */
+async function selectProjectPackageManager(
+  workspace: WorkspaceInfo,
+  projectDir: string,
+  { isDefault, ...options }: { interactive: boolean; silent: boolean; isDefault: boolean },
+): Promise<WorkspaceInfo> {
+  // `vp install` also applies `VP_PACKAGE_MANAGER` before the files of the project.
+  if (workspace.packageManagerOverride) {
+    return workspace;
+  }
+  const project = await detectWorkspace(projectDir);
+  if (!project.packageManager) {
+    return workspace;
+  }
+  const hasLockfile = LOCKFILES[project.packageManager].some((name) =>
+    fs.existsSync(path.join(projectDir, name)),
+  );
+  if (
+    !declaresPackageManager(readJsonFile(path.join(projectDir, 'package.json'))) &&
+    (!isDefault || !hasLockfile || project.packageManager === workspace.packageManager)
+  ) {
+    return workspace;
+  }
+  const { packageManager, packageManagerVersion, packageManagerHash, downloadPackageManager } =
+    await withDownloadedPackageManager(
+      { ...project, rootDir: projectDir },
+      project.packageManager,
+      null,
+      { ...options, fallbackToNpm: false },
+    );
+  return {
+    ...workspace,
+    packageManager,
+    packageManagerVersion,
+    packageManagerHash,
+    downloadPackageManager,
   };
 }
