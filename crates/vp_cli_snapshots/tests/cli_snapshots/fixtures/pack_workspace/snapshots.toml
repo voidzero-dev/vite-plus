@@ -11,6 +11,7 @@ steps = [
   { argv = ["vpt", "stat-file", "packages/b/dist/index.mjs", "--assert", "file"], comment = "package b is built", snapshot = false },
   { argv = ["vpt", "stat-file", "packages/c/lib/main.mjs", "--assert", "file"], comment = "package c is built with the entry and outDir from its own pack block", snapshot = false },
   { argv = ["vpt", "stat-file", "packages/d/dist/main.mjs", "--assert", "file"], comment = "package d is built with the entry of its esm format", snapshot = false },
+  { argv = ["vpt", "stat-file", "packages/e/dist/main.mjs", "--assert", "file"], comment = "package e is built with the entry from its config function", snapshot = false },
   { argv = ["vpt", "stat-file", "dist", "--assert", "missing"], comment = "the entry-less root is not built", snapshot = false },
 ]
 
