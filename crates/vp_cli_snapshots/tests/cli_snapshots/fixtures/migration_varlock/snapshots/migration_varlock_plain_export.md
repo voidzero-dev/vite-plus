@@ -39,3 +39,14 @@ export default {
   plugins: lazyPlugins(() => [varlockVitePlugin()]),
 }
 ```
+
+## `vp migrate --no-interactive`
+
+--full would keep the call too, so a later run does not suggest it
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+This project is already using Vite+! Happy coding!
+```

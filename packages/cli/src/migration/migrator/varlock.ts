@@ -23,6 +23,7 @@ import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { VITE_CONFIG_FILES, VITEST_CONFIG_FILES } from '../../utils/constants.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
+import type { ScriptRunnerDetectionOptions } from '../migrator.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
@@ -119,15 +120,40 @@ function varlockProjects(
   return { dirs, ownConfigs };
 }
 
+/** The configs in `dir` that import the integration, and the other ones. */
+function splitConfigs(dir: string) {
+  const files = configFiles(dir);
+  const configs = files.filter(importsViteIntegration);
+  return { configs, otherConfigs: files.filter((file) => !configs.includes(file)) };
+}
+
 /**
  * Whether a project registers varlock's Vite integration itself. Vite+
- * bundles the integration and adds it for `.env.schema`.
+ * bundles the integration and adds it for `.env.schema`. Without
+ * `includeKeptUses`, a setup that migration keeps with a warning does not count.
  */
 export function detectVarlockProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
-  return varlockProjects(rootDir, packages).dirs.length > 0;
+  const { dirs } = varlockProjects(rootDir, packages);
+  if (includeKeptUses) {
+    return dirs.length > 0;
+  }
+  const packageNames = new Set(packages?.map(({ name }) => name));
+  const rewritesConfig = (dir: string) => {
+    const { configs, otherConfigs } = splitConfigs(dir);
+    return configs.some((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      const pkg = { dir, otherConfigs, packageNames };
+      return migrateViteConfig(file, source, pkg).action === 'rewrite';
+    });
+  };
+  const removesDependency = (dir: string) =>
+    installs(readPackageJsonIfExists(path.join(dir, 'package.json')), VITE_INTEGRATION) &&
+    findIntegrationUse(dir, dir === rootDir) === undefined;
+  return dirs.some(rewritesConfig) || dirs.some(removesDependency);
 }
 
 /** Say why the config got `import 'varlock/auto-load'`, and what it costs. */
@@ -160,17 +186,13 @@ function environmentWarning(root: string): string | undefined {
   );
 }
 
-/** The first file in `dir` whose content matches, as a reason to keep a dependency. */
-function findUse(
-  dir: string,
-  isRoot: boolean,
-  matches: (content: string) => boolean,
-): string | undefined {
+/** The first file in `dir` that uses the integration, as a reason to keep the dependency. */
+function findIntegrationUse(dir: string, isRoot: boolean): string | undefined {
   let found: string | undefined;
   sourceTreeMatches(
     dir,
     (content, file) => {
-      if (!matches(content)) {
+      if (!VITE_INTEGRATION_REFERENCE.test(content)) {
         return false;
       }
       found = file;
@@ -250,9 +272,8 @@ export function migrateVarlockToVitePlus(
   // before the first scan. In one pass, a root that declares the dependency
   // for the config of a package kept it until a second run.
   for (const dir of dirs) {
-    const configs = configFiles(dir);
-    const otherConfigs = configs.filter((file) => !importsViteIntegration(file));
-    for (const file of configs.filter((config) => !otherConfigs.includes(config))) {
+    const { configs, otherConfigs } = splitConfigs(dir);
+    for (const file of configs) {
       const name = displayRelative(file);
       const source = fs.readFileSync(file, 'utf8');
       const result = migrateViteConfig(file, source, { dir, otherConfigs, packageNames });
@@ -283,7 +304,7 @@ export function migrateVarlockToVitePlus(
     const packageJsonPath = path.join(dir, 'package.json');
     const packageJson = readPackageJsonIfExists(packageJsonPath);
     if (installs(packageJson, VITE_INTEGRATION)) {
-      const use = findUse(dir, isRoot, (content) => VITE_INTEGRATION_REFERENCE.test(content));
+      const use = findIntegrationUse(dir, isRoot);
       if (use === undefined) {
         removeDependency(packageJsonPath, VITE_INTEGRATION);
         addVarlockDependency(packageJsonPath);

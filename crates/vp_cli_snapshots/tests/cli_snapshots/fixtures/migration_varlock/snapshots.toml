@@ -54,6 +54,7 @@ steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "import { varlockVitePlugin } from '@varlock/vite-integration';\n\nexport default {\n  plugins: [varlockVitePlugin()],\n};\n"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Vite+ adds its integration only through defineConfig, so the call stays, with a warning", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the plugin call stays the only integration", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "--full would keep the call too, so a later run does not suggest it", continue-on-failure = true },
 ]
 
 [[case]]
