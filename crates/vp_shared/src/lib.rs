@@ -39,8 +39,8 @@ pub use env_config::{EnvConfig, ManagerPreference};
 pub use error::format_error_chain;
 pub use http::{
     HttpClientError, RedactedUrl, TlsRoots, TlsSettings, download_timeout, request_timeout,
-    set_user_agent_version, shared_http_client, shared_http_client_without_redirects,
-    shared_tls_settings,
+    retry_min_delay, set_user_agent_version, shared_http_client,
+    shared_http_client_without_redirects, shared_tls_settings,
 };
 #[cfg(unix)]
 pub use interactivity::is_background_job;

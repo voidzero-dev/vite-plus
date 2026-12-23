@@ -58,11 +58,14 @@ cases). Prerequisites: both flavors need `cargo build -p vp_global_cli`
 older than `src`, so a forgotten rebuild never silently tests stale
 local-CLI code.
 
-CI runs three shards per platform. Linux and macOS use `VP_SNAP_SHARD=1/3`
+CI runs three shards on Linux and macOS, and six on Windows, where the cases
+cost about twice as much CPU time. Linux and macOS use `VP_SNAP_SHARD=1/3`
 (then `2/3` and `3/3`) to distribute the ordered trials round-robin. Sharding
 happens before name filtering, so filtered runs keep the same assignment.
 Leave the variable unset to run the whole suite. Windows uses the existing
-nextest runner with `--partition hash:1/3` (then `2/3` and `3/3`).
+nextest runner with `--partition hash:1/6` (through `6/6`). Do not use
+`slice:`: nextest drops ignored cases before it slices, so a tool that is
+missing on one runner can move a case out of every shard.
 Each CI shard uses eight workers so process and network waits can overlap.
 Local runs retain libtest's default worker count; override it with
 `--test-threads <count>`.
