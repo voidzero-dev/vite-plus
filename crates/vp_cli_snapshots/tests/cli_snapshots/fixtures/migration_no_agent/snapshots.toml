@@ -6,3 +6,11 @@ steps = [
   { argv = ["vpt", "stat-file", "AGENTS.md", "--assert-not", "file"], comment = "no AGENTS.md created with --no-agent", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "CLAUDE.md", "--assert-not", "file"], comment = "no CLAUDE.md created with --no-agent", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_unknown_editor"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--editor", "vscod"], comment = "an unknown editor name shows the supported names, and the migration continues" },
+  ["vpt", "stat-file", ".vscode", "--assert", "missing"],
+]

@@ -79,7 +79,7 @@ try {
         ...process.env,
         VP_HOME: home,
         VP_NODE_DIST_MIRROR: mirror,
-        npm_config_registry: mirror,
+        VP_PM_REGISTRY: mirror,
       },
     });
     const [code, signal] = await once(child, 'exit');

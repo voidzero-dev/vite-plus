@@ -19,6 +19,7 @@ import { editJsonFile, readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { findViteConfig } from '../../utils/vite-config-lookup.ts';
+import { detectWorkspace } from '../../utils/workspace.ts';
 import {
   PRETTIER_CONFIG_FILES,
   PRETTIER_PACKAGE_JSON_CONFIG,
@@ -30,6 +31,7 @@ import {
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
   getWorkspaceProjectPaths,
+  keepImportedDevDependencies,
   readInjectedDefaults,
   rewriteToolLintStagedConfigFiles,
   sourceTreeMatches,
@@ -286,19 +288,16 @@ export async function migratePrettierToOxfmt(
       !!eslintMigrated && removePrettierLintRule(projectPath, packages, options?.report);
   }
 
-  // Step 3: Remove prettier dependency and rewrite prettier scripts (root)
+  // Step 3: Remove prettier dependencies that no file imports and rewrite prettier scripts
   const isReplaced = (dep: string) =>
     !eslintUsesPrettier &&
     (dep === 'prettier' ||
       dep.startsWith('prettier-plugin-') ||
       (pluginReplaced && dep === PRETTIER_ESLINT_PLUGIN));
-  rewritePrettierPackageJson(path.join(projectPath, 'package.json'), isReplaced);
-
-  // Step 3b: Rewrite prettier scripts in workspace packages
-  if (packages) {
-    for (const pkg of packages) {
-      rewritePrettierPackageJson(path.join(projectPath, pkg.path, 'package.json'), isReplaced);
-    }
+  const workspace = { rootDir: projectPath, packages };
+  const imported = keepImportedDevDependencies(workspace, 'Prettier', isReplaced, options?.report);
+  for (const dir of getWorkspaceProjectPaths(workspace)) {
+    rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, imported.get(dir));
   }
 
   if (
@@ -471,6 +470,7 @@ function hasOtherLintConfig(projectPath: string, packages?: Array<WorkspacePacka
 function rewritePrettierPackageJson(
   packageJsonPath: string,
   isReplaced: (dep: string) => boolean,
+  imported?: ReadonlyMap<string, string>,
 ): void {
   if (!fs.existsSync(packageJsonPath)) {
     return;
@@ -483,7 +483,7 @@ function rewritePrettierPackageJson(
   >(packageJsonPath, (pkg) => {
     let changed = false;
     for (const dep of Object.keys(pkg.devDependencies ?? {})) {
-      if (isReplaced(dep) && removeReplacedDevDependency(pkg, dep)) {
+      if (isReplaced(dep) && !imported?.has(dep) && removeReplacedDevDependency(pkg, dep)) {
         changed = true;
       }
     }
@@ -496,7 +496,10 @@ function rewritePrettierLintStagedConfigFiles(projectPath: string, report?: Migr
   rewriteToolLintStagedConfigFiles(projectPath, rewritePrettier, 'prettier', report);
 }
 
-export function warnPackageLevelPrettier() {
+export function warnPackageLevelPrettier(rootDir: string, packages?: Array<WorkspacePackage>) {
+  if (!packages?.some((pkg) => detectConfigs(path.join(rootDir, pkg.path)).prettierConfig)) {
+    return;
+  }
   promptLog.warn(
     'Prettier detected in workspace packages but no root config found. Package-level Prettier must be migrated manually.',
   );
@@ -530,7 +533,10 @@ export async function promptPrettierMigration(
   }
   if (!prettierProject.configFile) {
     // Packages have prettier but no root config → warn and skip
-    warnPackageLevelPrettier();
+    warnPackageLevelPrettier(
+      projectPath,
+      packages ?? (await detectWorkspace(projectPath)).packages,
+    );
     return false;
   }
   const confirmed = await confirmPrettierMigration(interactive);
