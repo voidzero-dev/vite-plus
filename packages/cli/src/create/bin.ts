@@ -327,6 +327,9 @@ async function main() {
   // in standalone mode, the project should be created relative to where the user is.
   if (!isMonorepo) {
     workspaceInfoOptional.rootDir = cwd;
+    // The new project pins only the version. With the hash, the setup would
+    // download a copy that the install of the new project does not use.
+    workspaceInfoOptional.packageManagerHash = undefined;
   }
   const cwdRelativeToRoot =
     isMonorepo && workspaceInfoOptional.rootDir !== cwd
@@ -680,6 +683,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       isDefault: isDefaultPackageManager,
     });
   };
+  const pinPackageManager = (projectPath: string) =>
+    setPackageManager(projectPath, {
+      name: workspaceInfo.packageManager,
+      version: workspaceInfo.packageManagerPinVersion ?? workspaceInfo.packageManagerVersion,
+    });
   const getBaseInstallOptions = () => ({
     silent: compactOutput,
     packageManager: workspaceInfo.packageManager,
@@ -1136,7 +1144,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         workspaceInfo.packages,
       );
     rewriteMonorepo(workspaceInfo, skipStagedMigration, compactOutput);
-    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    pinPackageManager(workPath);
     if (bundled?.monorepo) {
       // Wire `create.defaultTemplate: '<scope>'` into the new workspace's
       // vite.config.ts so a bare `vp create` from inside it opens the
@@ -1273,7 +1281,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   // signal is present) and force yarn's classic node_modules layout
   // (Plug'n'Play zip entries break @oxlint/migrate's fileURLToPath resolution).
   const installAndMigrate = async (installCwd: string) => {
-    setPackageManager(fullPath, workspaceInfo.downloadPackageManager);
+    pinPackageManager(fullPath);
     if (workspaceInfo.packageManager === PackageManager.yarn) {
       const yarnrcPath = path.join(fullPath, '.yarnrc.yml');
       if (!fs.existsSync(yarnrcPath)) {
@@ -1489,7 +1497,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
         widenTsconfigInclude(workPath);
       }
     }
-    setPackageManager(workPath, workspaceInfo.downloadPackageManager);
+    pinPackageManager(workPath);
     for (const framework of detectFramework(workPath)) {
       if (!hasFrameworkShim(workPath, framework)) {
         addFrameworkShim(workPath, framework);

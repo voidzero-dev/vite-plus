@@ -47,10 +47,10 @@ Yarn 3 has no catalogs
 
 ## `node -p require('./undeclared/package.json').devEngines.packageManager.version`
 
-the pin names the release that runs
+the pin names the Yarn that starts `yarnPath`, which the setup downloaded
 
 ```
-3.8.7
+4.18.1
 ```
 
 ## `vpt print-file undeclared/.yarnrc.yml`
@@ -60,6 +60,22 @@ Yarn 3 rejects `npmPreapprovedPackages`
 ```
 yarnPath: .yarn/releases/yarn-3.8.7.cjs
 nodeLinker: node-modules
+```
+
+## `cd undeclared && vp install`
+
+the fake Yarn 3 only prints its version
+
+```
+3.8.7
+```
+
+## `node -p fs.readdirSync('../home/.vite-plus/package_manager/yarn/.cache-v1')`
+
+the install downloads no other Yarn
+
+```
+[ '4.18.1' ]
 ```
 
 ## `vp create vp-test-package-manager --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- declared --package-manager yarn@4.18.1 --yarn-path 3.8.7`

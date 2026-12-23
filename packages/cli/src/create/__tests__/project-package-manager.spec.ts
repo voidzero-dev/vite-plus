@@ -44,7 +44,7 @@ describe('withProjectPackageManager', () => {
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  const select = async (
+  const adopt = async (
     {
       packageManager,
       override,
@@ -81,7 +81,12 @@ describe('withProjectPackageManager', () => {
     expect(result.rootDir).toBe(cwd);
     // The migration reads the version of the download.
     expect(result.downloadPackageManager.version).toBe(result.packageManagerVersion);
-    return `${result.packageManager}@${result.packageManagerVersion}`;
+    return result;
+  };
+
+  const select = async (...args: Parameters<typeof adopt>) => {
+    const { packageManager, packageManagerVersion } = await adopt(...args);
+    return `${packageManager}@${packageManagerVersion}`;
   };
 
   it.each([
@@ -175,6 +180,15 @@ describe('withProjectPackageManager', () => {
       const pnpm = { packageManager: PackageManager.pnpm };
       expect(await select(pnpm, {}, { files })).toBe('yarn@3.8.7');
       expect(await select(pnpm, { packageManager: 'yarn@4.19.0' }, { files })).toBe('yarn@3.8.7');
+    });
+
+    it('keeps the version of the launcher for the pin', async () => {
+      // `vp install` starts the pinned Yarn, which is then the one that is already on disk.
+      const yarn = { packageManager: PackageManager.yarn, launcher };
+      expect(await adopt(yarn, {}, { files })).toMatchObject({
+        packageManagerVersion: '3.8.7',
+        packageManagerPinVersion: '1.0.0',
+      });
     });
 
     it('also applies to the Yarn that the user selects', async () => {

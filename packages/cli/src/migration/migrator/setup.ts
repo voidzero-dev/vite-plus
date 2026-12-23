@@ -17,7 +17,7 @@ import { isPlainRecord, warnMigration } from './shared.ts';
 
 export function setPackageManager(
   projectDir: string,
-  downloadPackageManager: DownloadPackageManagerResult,
+  packageManager: Pick<DownloadPackageManagerResult, 'name' | 'version'>,
 ) {
   // Set the package manager pin. Compatibility-first rule (rfcs/dev-engines.md):
   // an existing `packageManager` field or `devEngines.packageManager` declaration
@@ -39,8 +39,8 @@ export function setPackageManager(
       pkg.devEngines = {
         ...devEngines,
         packageManager: {
-          name: downloadPackageManager.name,
-          version: downloadPackageManager.version,
+          name: packageManager.name,
+          version: packageManager.version,
           onFail: 'download',
         },
       };

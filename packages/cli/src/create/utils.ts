@@ -532,6 +532,8 @@ export async function withDownloadedPackageManager(
     ...workspace,
     packageManager: download.name,
     packageManagerVersion: download.version,
+    // A package manager from PATH can have another version than the hash pins.
+    packageManagerHash: download.version === version ? expectedHash : undefined,
     downloadPackageManager: download,
     packageManagerOverride,
   };
@@ -563,6 +565,8 @@ export async function withProjectPackageManager(
   return {
     ...selected,
     packageManagerVersion: version,
+    // Yarn is already on disk in this version, and it starts the release in `yarnPath`.
+    packageManagerPinVersion: selected.packageManagerVersion,
     downloadPackageManager: { ...selected.downloadPackageManager, version },
   };
 }
@@ -597,12 +601,18 @@ async function selectProjectPackageManager(
   ) {
     return workspace;
   }
-  const { packageManager, packageManagerVersion, downloadPackageManager } =
+  const { packageManager, packageManagerVersion, packageManagerHash, downloadPackageManager } =
     await withDownloadedPackageManager(
       { ...project, rootDir: projectDir },
       project.packageManager,
       null,
       { ...options, fallbackToNpm: false },
     );
-  return { ...workspace, packageManager, packageManagerVersion, downloadPackageManager };
+  return {
+    ...workspace,
+    packageManager,
+    packageManagerVersion,
+    packageManagerHash,
+    downloadPackageManager,
+  };
 }

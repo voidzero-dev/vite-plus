@@ -219,9 +219,10 @@ export async function runRemoteTemplateCommand(
   const dlxArgs = ['dlx', '--', templateInfo.command, ...templateInfo.args];
   // Reuse the version and any integrity hash that `vp create` resolved.
   // The new workspace's registry could resolve a tag differently.
+  const { packageManagerHash } = workspaceInfo;
   const packageManager =
     workspaceInfo.packageManagerOverride ??
-    `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`;
+    `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}${packageManagerHash ? `+${packageManagerHash}` : ''}`;
   // An older global `vp` could pick a different Node.js outside the project.
   const options = {
     ...getLocalVpCommand([CREATE_DLX, ...dlxArgs]),

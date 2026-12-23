@@ -25,7 +25,32 @@ steps = [
   { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0').map((key) => key.slice(0, 2))"], comment = "the setup and the install share one download, which the hash pins (`p-`)" },
 ]
 
+# `p-` keys name the downloads that a hash pins, and `r-` keys the others.
+[[case]]
+name = "create_remote_in_pinned_project"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "mkdir", "parent"], snapshot = false },
+  { argv = ["vpt", "write-file", "parent/package.json", '{"name":"parent","packageManager":"pnpm@10.18.0+sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfa"}'], snapshot = false },
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "demo"], cwd = "parent", comment = "the new project gets the pnpm version of the project around it, without its hash", timeout = 180000 },
+  { argv = ["vpt", "print-file", "parent/demo/package.json"] },
+  { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0').map((key) => key.slice(0, 2))"], comment = "the setup, the template, and the install share one download" },
+]
+
 # The next cases skip the install, because only the setup of the project differs.
+[[case]]
+name = "create_remote_in_pinned_monorepo"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"packageManager":"pnpm@10.18.0+sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfa"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - packages/*\n"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "demo"], comment = "the hash of the monorepo also verifies the pnpm that runs the template" },
+  { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0').map((key) => key.slice(0, 2))"], comment = "`vp install` finds the same download" },
+]
+
 [[case]]
 name = "create_remote_package_manager_priority"
 vp = "local"
@@ -84,8 +109,10 @@ env = { VP_SKIP_INSTALL = "1" }
 steps = [
   { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "undeclared", "--lockfile", "yarn.lock", "--yarn-path", "3.8.7"], comment = "the lockfile selects Yarn, and `yarnPath` selects Yarn 3" },
   { argv = ["vpt", "print-file", "undeclared/package.json"], comment = "Yarn 3 has no catalogs" },
-  { argv = ["node", "-p", "require('./undeclared/package.json').devEngines.packageManager.version"], comment = "the pin names the release that runs" },
+  { argv = ["node", "-p", "require('./undeclared/package.json').devEngines.packageManager.version"], comment = "the pin names the Yarn that starts `yarnPath`, which the setup downloaded" },
   { argv = ["vpt", "print-file", "undeclared/.yarnrc.yml"], comment = "Yarn 3 rejects `npmPreapprovedPackages`" },
+  { argv = ["vp", "install"], cwd = "undeclared", comment = "the fake Yarn 3 only prints its version" },
+  { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/yarn/.cache-v1')"], comment = "the install downloads no other Yarn" },
   { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "declared", "--package-manager", "yarn@4.18.1", "--yarn-path", "3.8.7"], comment = "a declared Yarn 4 also hands over to Yarn 3" },
   { argv = ["vpt", "print-file", "declared/package.json"] },
   { argv = ["vpt", "print-file", "declared/.yarnrc.yml"] },
