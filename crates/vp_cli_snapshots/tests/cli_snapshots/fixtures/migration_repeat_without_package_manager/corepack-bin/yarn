@@ -1,0 +1,7 @@
+#!/bin/sh
+# Like Corepack, downloads Yarn Classic when the cache is empty.
+if [ ! -e corepack-cache ]; then
+  [ "$COREPACK_ENABLE_NETWORK" != 0 ] || exit 1
+  echo yarn >corepack-cache
+fi
+echo 1.22.22
