@@ -42,7 +42,7 @@ pub enum PackageManagerCommand {
     #[command(visible_alias = "rm", visible_alias = "un", visible_alias = "uninstall")]
     Remove(RemoveArgs),
 
-    /// Update packages to their latest versions
+    /// Update packages
     #[command(visible_alias = "up")]
     Update(UpdateArgs),
 

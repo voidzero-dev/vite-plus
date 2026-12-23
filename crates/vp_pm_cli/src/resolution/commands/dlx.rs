@@ -30,11 +30,13 @@ impl Resolve<DlxArgs> for Pnpm {
             return CommandResolution::Noop;
         };
 
+        // pnpm before 10.14 reads its options only before `dlx`. After `dlx`, it takes `--silent`
+        // as the package.
         let mut cmd = CommandBuilder::new("pnpm");
-        cmd.repeated("--package", args.package.iter());
-        cmd.arg("dlx")
+        cmd.repeated("--package", args.package.iter())
             .arg_if("-c", args.shell_mode)
             .arg_if("--silent", args.silent)
+            .arg("dlx")
             .arg(package_spec)
             .extend(command_args);
         cmd.into()
@@ -239,18 +241,34 @@ mod tests {
         let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.iter().any(|arg| arg == "-c"));
-        assert!(command.args.iter().any(|arg| arg == "--package"));
+        assert_eq!(command.args, vec!["--package", "cowsay", "-c", "dlx", "echo hello | cowsay"]);
     }
 
     #[test]
     fn test_pnpm_dlx_with_silent() {
-        let mut options = dlx_args("create-vue", &["my-app"]);
+        for version in ["7.33.7", "9.15.9", "10.13.1", "10.14.0", "12.30.1"] {
+            let mut options = dlx_args("create-vue", &["my-app"]);
+            options.silent = true;
+            let command = expect_run(resolve(&pnpm(version), options).outcome);
+
+            assert_eq!(command.program, "pnpm");
+            assert_eq!(command.args, vec!["--silent", "dlx", "create-vue", "my-app"], "{version}");
+        }
+    }
+
+    #[test]
+    fn test_pnpm_dlx_with_packages_shell_mode_and_silent() {
+        let mut options = dlx_args("echo hello | cowsay", &[]);
+        options.package = vec!["cowsay".to_string()];
+        options.shell_mode = true;
         options.silent = true;
-        let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
+        let command = expect_run(resolve(&pnpm("9.15.9"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.iter().any(|arg| arg == "--silent"));
+        assert_eq!(
+            command.args,
+            vec!["--package", "cowsay", "-c", "--silent", "dlx", "echo hello | cowsay"]
+        );
     }
 
     #[test]
