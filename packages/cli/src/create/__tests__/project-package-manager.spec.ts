@@ -45,19 +45,32 @@ describe('withProjectPackageManager', () => {
   });
 
   const select = async (
-    { packageManager, override }: { packageManager: PackageManager; override?: string },
+    {
+      packageManager,
+      override,
+      launcher,
+    }: { packageManager: PackageManager; override?: string; launcher?: { binPrefix: string } },
     manifest: JsonObject,
-    { isDefault = true, lockfile }: { isDefault?: boolean; lockfile?: string } = {},
+    { isDefault = true, files = {} }: { isDefault?: boolean; files?: Record<string, string> } = {},
   ) => {
     writeJsonFile(path.join(projectDir, 'package.json'), { name: 'demo', ...manifest });
-    if (lockfile) {
-      fs.writeFileSync(path.join(projectDir, lockfile), '');
+    for (const [name, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(projectDir, name), content);
     }
     const workspace = makeWorkspaceInfo(cwd, {
       isMonorepo: false,
       packageManager,
       packageManagerVersion: '1.0.0',
       packageManagerOverride: override,
+      downloadPackageManager: {
+        name: packageManager,
+        version: '1.0.0',
+        installDir: '',
+        binPrefix: '',
+        binPaths: {},
+        packageName: packageManager,
+        ...launcher,
+      },
     });
     const result = await withProjectPackageManager(workspace, projectDir, {
       interactive: false,
@@ -66,6 +79,8 @@ describe('withProjectPackageManager', () => {
     });
     // Only the package manager changes. `vp create` still resolves paths from its own directory.
     expect(result.rootDir).toBe(cwd);
+    // The migration reads the version of the download.
+    expect(result.downloadPackageManager.version).toBe(result.packageManagerVersion);
     return `${result.packageManager}@${result.packageManagerVersion}`;
   };
 
@@ -86,6 +101,12 @@ describe('withProjectPackageManager', () => {
     },
   );
 
+  it('downloads the release that the hash of the declaration pins', async () => {
+    const manifest = { packageManager: 'pnpm@10.18.0+sha512.abc' };
+    expect(await select({ packageManager: PackageManager.npm }, manifest)).toBe('pnpm@10.18.0');
+    expect(download.mock.lastCall?.[5]).toBe('sha512.abc');
+  });
+
   it('keeps the `VP_PACKAGE_MANAGER` override', async () => {
     const override = 'pnpm@1.0.0+sha512.abc';
     expect(
@@ -103,17 +124,65 @@ describe('withProjectPackageManager', () => {
   });
 
   it('lets a lockfile replace only the default package manager', async () => {
-    const lockfile = 'package-lock.json';
+    const files = { 'package-lock.json': '' };
     const pnpm = { packageManager: PackageManager.pnpm };
-    expect(await select(pnpm, {}, { lockfile, isDefault: false })).toBe('pnpm@1.0.0');
+    expect(await select(pnpm, {}, { files, isDefault: false })).toBe('pnpm@1.0.0');
     expect(download).not.toHaveBeenCalled();
-    expect(await select(pnpm, {}, { lockfile })).toMatch(/^npm@/);
+    expect(await select(pnpm, {}, { files })).toMatch(/^npm@/);
   });
 
   it('keeps the resolved version when the lockfile matches', async () => {
     expect(
-      await select({ packageManager: PackageManager.npm }, {}, { lockfile: 'package-lock.json' }),
+      await select(
+        { packageManager: PackageManager.npm },
+        {},
+        { files: { 'package-lock.json': '' } },
+      ),
     ).toBe('npm@1.0.0');
     expect(download).not.toHaveBeenCalled();
+  });
+
+  it('does not let a settings file replace the default package manager', async () => {
+    const files = { 'pnpm-workspace.yaml': 'allowBuilds:\n  esbuild: true\n' };
+    const npm = { packageManager: PackageManager.npm };
+    expect(await select(npm, {}, { files })).toBe('npm@1.0.0');
+    expect(download).not.toHaveBeenCalled();
+    expect(await select(npm, {}, { files: { ...files, 'pnpm-lock.yaml': '' } })).toMatch(/^pnpm@/);
+  });
+
+  describe('with a `yarnPath` release', () => {
+    const files = { 'yarn.lock': '', '.yarnrc.yml': 'yarnPath: .yarn/releases/yarn-3.8.7.cjs\n' };
+    let launcher: { binPrefix: string };
+
+    beforeEach(() => {
+      // Yarn reports the version of the release that `yarnPath` selects.
+      const binPrefix = path.join(cwd, 'bin');
+      fs.mkdirSync(binPrefix);
+      fs.writeFileSync(path.join(binPrefix, 'yarn'), '#!/bin/sh\necho 3.8.7\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(binPrefix, 'yarn.cmd'), '@echo 3.8.7\r\n');
+      launcher = { binPrefix };
+      download.mockImplementation(async (name, version) => ({
+        name,
+        version,
+        installDir: '',
+        binPaths: {},
+        packageName: name,
+        ...launcher,
+      }));
+    });
+
+    it('returns the version that runs in the project', async () => {
+      const pnpm = { packageManager: PackageManager.pnpm };
+      expect(await select(pnpm, {}, { files })).toBe('yarn@3.8.7');
+      expect(await select(pnpm, { packageManager: 'yarn@4.19.0' }, { files })).toBe('yarn@3.8.7');
+    });
+
+    it('also applies to the Yarn that the user selects', async () => {
+      const yarn = { packageManager: PackageManager.yarn, launcher };
+      expect(await select(yarn, {}, { files, isDefault: false })).toBe('yarn@3.8.7');
+      const override = 'yarn@1.0.0';
+      expect(await select({ ...yarn, override }, {}, { files })).toBe('yarn@3.8.7');
+      expect(download).not.toHaveBeenCalled();
+    });
   });
 });

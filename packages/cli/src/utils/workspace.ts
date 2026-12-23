@@ -57,6 +57,7 @@ export async function detectWorkspace(rootDir: string): Promise<WorkspaceInfoOpt
   }
   if (bindingResult.packageManagerVersion) {
     result.packageManagerVersion = bindingResult.packageManagerVersion;
+    result.packageManagerHash = bindingResult.packageManagerHash;
   }
   if (bindingResult.isMonorepo) {
     result.isMonorepo = bindingResult.isMonorepo;

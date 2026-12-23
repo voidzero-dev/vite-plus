@@ -35,4 +35,6 @@ export interface WorkspaceInfoOptional extends Omit<
   'packageManager' | 'downloadPackageManager'
 > {
   packageManager?: PackageManager;
+  // The hash that pins the package manager in the `packageManager` field
+  packageManagerHash?: string;
 }

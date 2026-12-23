@@ -62,3 +62,4 @@ pub use resolution::{
 };
 pub use spec::{PackageManagerSpec, package_manager_override, parse_package_manager_spec};
 pub use user_config::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use yarn_path::effective_version;

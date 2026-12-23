@@ -18,10 +18,11 @@ vp = "local"
 local-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 steps = [
-  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "demo", "--package-manager", "pnpm@10.18.0"], comment = "npm runs the template, and pnpm installs the project", timeout = 180000 },
+  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "demo", "--package-manager", "pnpm@10.18.0+sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfa"], comment = "npm runs the template, and pnpm installs the project", timeout = 180000 },
   { argv = ["vpt", "print-file", "demo/package.json"], comment = "the project uses the pnpm catalog" },
   { argv = ["vpt", "print-file", "demo/pnpm-workspace.yaml"] },
   { argv = ["vpt", "stat-file", "demo/package-lock.json", "demo/pnpm-lock.yaml"] },
+  { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0').map((key) => key.slice(0, 2))"], comment = "the setup and the install share one download, which the hash pins (`p-`)" },
 ]
 
 # The next cases skip the install, because only the setup of the project differs.
@@ -51,4 +52,41 @@ steps = [
   { argv = ["vp", "create", "@declared:mono", "--package-manager", "npm", "--directory", "mono", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "so does a bundled monorepo" },
   { argv = ["vpt", "print-file", "mono/package.json"] },
   { argv = ["vpt", "print-file", "mono/pnpm-workspace.yaml"] },
+]
+
+[[case]]
+name = "create_bundled_declares_hash"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "create", "@declared:hash", "--package-manager", "npm", "--directory", "hash", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "the hash verifies this pnpm, because the registry gives no integrity" },
+  { argv = ["node", "-p", "fs.readdirSync('../home/.vite-plus/package_manager/pnpm/.cache-v1/10.99.0').map((key) => key.slice(0, 2))"], comment = "`vp install` finds the download that the hash pins (`p-`)" },
+]
+
+# The default is npm here, because PATH has no pnpm and no global install can download one.
+[[case]]
+name = "create_bundled_pnpm_settings_without_pnpm"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+skip-platforms = ["windows"]
+prewarm-package-managers = false # The system npm is a fake; nothing may be downloaded.
+steps = [
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "system-bin/npm"], snapshot = false },
+  { argv = ["vp", "create", "@declared:settings", "--directory", "settings", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "a `pnpm-workspace.yaml` that has only settings does not select pnpm" },
+  { argv = ["vpt", "print-file", "settings/package.json"] },
+]
+
+[[case]]
+name = "create_remote_yarn_path"
+vp = "local"
+env = { VP_SKIP_INSTALL = "1" }
+steps = [
+  { argv = ["vp", "create", "vp-test-package-manager", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "undeclared", "--lockfile", "yarn.lock", "--yarn-path", "3.8.7"], comment = "the lockfile selects Yarn, and `yarnPath` selects Yarn 3" },
+  { argv = ["vpt", "print-file", "undeclared/package.json"], comment = "Yarn 3 has no catalogs" },
+  { argv = ["node", "-p", "require('./undeclared/package.json').devEngines.packageManager.version"], comment = "the pin names the release that runs" },
+  { argv = ["vpt", "print-file", "undeclared/.yarnrc.yml"], comment = "Yarn 3 rejects `npmPreapprovedPackages`" },
+  { argv = ["vp", "create", "vp-test-package-manager", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "declared", "--package-manager", "yarn@4.18.1", "--yarn-path", "3.8.7"], comment = "a declared Yarn 4 also hands over to Yarn 3" },
+  { argv = ["vpt", "print-file", "declared/package.json"] },
+  { argv = ["vpt", "print-file", "declared/.yarnrc.yml"] },
 ]

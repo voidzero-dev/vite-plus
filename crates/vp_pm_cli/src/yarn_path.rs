@@ -24,13 +24,20 @@ pub(crate) async fn apply_effective_version(
     cwd: &AbsolutePath,
     manager: &mut PackageManager,
 ) -> Result<(), Error> {
-    if manager.client == PackageManagerType::Yarn
-        && manager.is_managed()
-        && project_may_delegate(cwd)
-    {
-        manager.version = query_version(cwd, manager).await?;
+    if manager.is_managed() {
+        manager.version = effective_version(cwd, manager).await?;
     }
     Ok(())
+}
+
+/// The version that runs in `cwd` when `manager` starts there. Only Yarn can
+/// hand over to another release than its launcher.
+pub async fn effective_version(cwd: &AbsolutePath, manager: &PackageManager) -> Result<Str, Error> {
+    if manager.client == PackageManagerType::Yarn && project_may_delegate(cwd) {
+        query_version(cwd, manager).await
+    } else {
+        Ok(manager.version.clone())
+    }
 }
 
 pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
@@ -160,5 +167,20 @@ mod tests {
         let version =
             vp_shared::EnvConfig::with_vars_async(vars, |_| query_version(&dir, &manager)).await;
         assert_eq!(version.unwrap(), "3.8.7");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn effective_version_follows_yarn_path() {
+        let (_dir, dir) = temp_dir();
+        crate::test_scripts::link_fixture("fake-yarn-with-preload.sh", dir.join("yarn"));
+        fs::write(dir.join(".yarnrc.yml"), "yarnPath: .yarn/releases/yarn-3.8.7.cjs\n").unwrap();
+        let version = |kind| {
+            let manager = PackageManager::from_bin_prefix(kind, "4.19.0", dir.clone());
+            let dir = dir.clone();
+            async move { effective_version(&dir, &manager).await.unwrap() }
+        };
+        assert_eq!(version(PackageManagerType::Yarn).await, "3.8.7");
+        assert_eq!(version(PackageManagerType::Pnpm).await, "4.19.0");
     }
 }
