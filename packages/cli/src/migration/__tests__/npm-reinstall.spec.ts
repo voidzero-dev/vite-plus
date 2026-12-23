@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readJsonFile } from '../../utils/json.ts';
-import { prepareNpmViteAliasReinstall } from '../npm-reinstall.ts';
+import { prepareNpmReinstall } from '../npm-reinstall.ts';
 import { fixtureObject } from './fixture-json.ts';
 
 const tempDirs: Array<string> = [];
@@ -27,7 +27,7 @@ afterEach(() => {
   }
 });
 
-describe('prepareNpmViteAliasReinstall', () => {
+describe('prepareNpmReinstall', () => {
   it('prunes stale real-Vite lock entries and installations while preserving the core alias', () => {
     const rootDir = createTempDir();
     const staleRootVite = path.join(rootDir, 'node_modules', 'vite');
@@ -59,8 +59,7 @@ describe('prepareNpmViteAliasReinstall', () => {
     );
 
     expect(
-      prepareNpmViteAliasReinstall(rootDir, [rootDir, path.join(rootDir, 'packages', 'app')])
-        .changed,
+      prepareNpmReinstall(rootDir, [rootDir, path.join(rootDir, 'packages', 'app')]).changed,
     ).toBe(true);
 
     const lock = readJsonFile(path.join(rootDir, 'package-lock.json'));
@@ -79,9 +78,9 @@ describe('prepareNpmViteAliasReinstall', () => {
     const staleVite = path.join(workspaceDir, 'node_modules', 'vite');
     writePackage(staleVite, 'vite');
 
-    expect(prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(true);
+    expect(prepareNpmReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(true);
     expect(fs.existsSync(staleVite)).toBe(false);
-    expect(prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(false);
+    expect(prepareNpmReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(false);
   });
 
   it('restores the moved-aside Vite install when the reinstall fails and deletes it on commit', () => {
@@ -89,7 +88,7 @@ describe('prepareNpmViteAliasReinstall', () => {
     const staleVite = path.join(rootDir, 'node_modules', 'vite');
     writePackage(staleVite, 'vite');
 
-    const preparation = prepareNpmViteAliasReinstall(rootDir);
+    const preparation = prepareNpmReinstall(rootDir);
     expect(preparation.changed).toBe(true);
     expect(fs.existsSync(staleVite)).toBe(false);
 
@@ -97,12 +96,44 @@ describe('prepareNpmViteAliasReinstall', () => {
     preparation.restore();
     expect(fs.existsSync(path.join(staleVite, 'package.json'))).toBe(true);
 
-    const secondPreparation = prepareNpmViteAliasReinstall(rootDir);
+    const secondPreparation = prepareNpmReinstall(rootDir);
     expect(secondPreparation.changed).toBe(true);
     // Install succeeded: the backup is deleted for good.
     secondPreparation.commit();
     expect(fs.existsSync(staleVite)).toBe(false);
     expect(fs.readdirSync(path.join(rootDir, 'node_modules'))).toEqual([]);
+  });
+
+  it('moves aside the TypeScript installs of packages whose pin changed', () => {
+    const rootDir = createTempDir();
+    const libDir = path.join(rootDir, 'packages', 'lib');
+    const otherDir = path.join(rootDir, 'packages', 'other');
+    const libTypeScript = path.join(libDir, 'node_modules', 'typescript');
+    const otherTypeScript = path.join(otherDir, 'node_modules', 'typescript');
+    writePackage(libTypeScript, 'typescript');
+    writePackage(otherTypeScript, 'typescript');
+    fs.writeFileSync(
+      path.join(rootDir, 'package-lock.json'),
+      JSON.stringify({
+        packages: {
+          'node_modules/typescript': { version: '7.1.2' },
+          'packages/lib/node_modules/typescript': { version: '7.1.0-beta' },
+          'packages/other/node_modules/typescript': { version: '5.9.3' },
+        },
+      }),
+    );
+
+    const preparation = prepareNpmReinstall(rootDir, [rootDir, libDir, otherDir], [libDir]);
+    expect(preparation.changed).toBe(true);
+    expect(fs.existsSync(libTypeScript)).toBe(false);
+    // Packages whose pin migration did not change keep their compiler.
+    expect(fs.existsSync(otherTypeScript)).toBe(true);
+    expect(
+      Object.keys(fixtureObject(readJsonFile(path.join(rootDir, 'package-lock.json')), 'packages')),
+    ).toEqual(['node_modules/typescript', 'packages/other/node_modules/typescript']);
+
+    preparation.restore();
+    expect(fs.existsSync(path.join(libTypeScript, 'package.json'))).toBe(true);
   });
 
   it('does not throw on a malformed package-lock.json and still prunes install trees', () => {
@@ -117,7 +148,7 @@ describe('prepareNpmViteAliasReinstall', () => {
       '<<<<<<< HEAD\n{ "lockfileVersion": 3 }\n=======\n{}\n>>>>>>> incoming\n',
     );
 
-    expect(() => prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir])).not.toThrow();
+    expect(() => prepareNpmReinstall(rootDir, [rootDir, workspaceDir])).not.toThrow();
     expect(fs.existsSync(staleVite)).toBe(false);
   });
 });

@@ -99,6 +99,8 @@ Scripts can use `vpx` as their interpreter. Make the file executable and keep it
 // scripts/release.ts
 ```
 
+In projects without a global `vp` install, `#!/usr/bin/env vpx` resolves the local `node_modules/.bin/vpx` when invoked through `npm run` / `vp run` or with `PATH="$PWD/node_modules/.bin:$PATH" ./scripts/release.ts`. Keep `#!/usr/bin/env vpx` rather than switching to `node --import`.
+
 ### In `package.json` Scripts
 
 The `vpx` bin of the `vite-plus` package runs scripts on its own, so `"seed": "vpx ./scripts/seed.ts"` works in `package.json` scripts without the global CLI. It runs them on the Node.js that started it, which inside `vp run` and package manager scripts is the project's version.
@@ -225,7 +227,7 @@ JSX that depends on a compiler plugin is not supported. `vpx` compiles JSX only 
 - **Node.js version**: `vpx` needs Node.js `^22.18.0 || ^24.11.0 || >=26.0.0`, while tsx also runs on older releases.
 - **Watch mode**: `tsx watch` becomes `vpx --watch`, which takes tsx watch's options (see [Watch Mode](#watch-mode)). It also reruns the script on tsconfig edits and when a file a failed import looked for is created, which tsx watch misses.
 - **Eval, REPL, and `--check`**: `vpx --eval`, the REPL, and `vpx --check` do not transform TypeScript.
-- **`node --import tsx`**: replace it with [`node --import vite-plus/register`](#using-nodejs-directly), including in tool settings and `NODE_OPTIONS`.
+- **`node --import tsx`**: replace it with [`node --import vite-plus/register`](#using-node-js-directly), including in tool settings and `NODE_OPTIONS`.
 - **Other loaders**: replace `--import tsx` with `--import vite-plus/register`. Registering both TypeScript loaders makes them compete for the same files.
 
 ### Coming from oxnode

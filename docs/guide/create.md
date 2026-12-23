@@ -10,7 +10,7 @@ The `create` command is the fastest way to start with Vite+. It can be used in a
 - Create a new standalone application or library
 - Add a new app or library inside an existing project
 
-This command can be used with built-in templates, community templates, or remote GitHub templates.
+This command supports built-in templates, community templates, and remote templates from GitHub and GitLab.
 
 ## Usage
 
@@ -19,6 +19,10 @@ vp create
 vp create <template>
 vp create <template> -- <template-options>
 ```
+
+Outside an existing monorepo, enter `.` at the package name prompt to create the project in the current directory. Pressing Enter without typing creates a subdirectory with the suggested name.
+
+For built-in and bundled `@org` templates, entering `.` works like passing `--directory .`. The CLI uses the folder name if it is a valid npm package name. Otherwise, it generates a name.
 
 ### Without the Global CLI
 
@@ -59,8 +63,8 @@ After creating the project, run `vp` through your package manager, for example `
 Vite+ ships with these built-in templates:
 
 - `vite:monorepo` creates a new monorepo
-- `vite:application` creates a new application
-- `vite:library` creates a new library
+- `vite:application` creates a new application with `create-vite`, which offers templates for frameworks such as React, Vue, and Svelte
+- `vite:library` creates a new TypeScript package that builds with [`vp pack`](/guide/pack). It does not set up a UI framework.
 - `vite:generator` creates a new code generator (monorepo only, see [Code Generators](#code-generators))
 
 ## Template Sources
@@ -70,11 +74,23 @@ Vite+ ships with these built-in templates:
 - Use shorthand templates like `vite`, `@tanstack/start`, `svelte`, `next-app`, `nuxt`, `react-router`, and `vue`
 - Use full package names like `create-vite` or `create-next-app`
 - Use local monorepo templates declared in [`create.templates`](#code-generators) (for example an internal component or service generator)
-- Use remote templates such as `github:user/repo` or `https://github.com/user/template-repo`
+- Use remote templates from GitHub (`github:user/repo`) or GitLab (`gitlab:group/repo`)
+
+GitLab templates must come from public repositories on `gitlab.com`.
 
 Run `vp create --list` to see the built-in templates and the common shorthand templates Vite+ recognizes.
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
+
+Templates and generators can check [`VP_USER_AGENT`](/guide/global-cli#vp-user-agent) to avoid duplicate setup prompts. This check returns `false` for a direct `vp dlx` call and for older versions without the command field.
+
+```js
+const fromCreate = process.env.VP_USER_AGENT?.split(' ').includes('command/create') ?? false;
+```
+
+::: tip Svelte without SvelteKit
+The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
+:::
 
 ::: tip When no template fits
 If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
@@ -82,7 +98,8 @@ If no suitable template is available through `vp create`, use your framework or 
 
 ## Options
 
-- `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option.
+- `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
+- `--keep-existing` scaffolds into a directory that already has files without replacing any of them. See [Existing directories](#existing-directories).
 - `--agent <name>` creates agent instructions files during scaffolding
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files
@@ -96,6 +113,8 @@ If no suitable template is available through `vp create`, use your framework or 
 - `--list` prints the available built-in and popular templates
 - `--hooks` enables pre-commit hook setup (dispatcher + `.vite-hooks` + `staged` config)
 - `--no-hooks` skips hook setup
+- `--transition` re-applies a Bingo generator from the workspace or from `node_modules` to an existing project. See [Re-apply a generator](#re-apply-a-generator).
+- `--allow-dirty` lets `--transition` run with uncommitted changes
 
 ::: info
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
@@ -109,18 +128,42 @@ For security, pnpm, bun, yarn (Berry), and npm (v12+) do not run a dependency's 
 
 - Interactive: you are asked which of those dependencies to approve and build (nothing is selected by default).
 - Non-interactive: a note lists them and points at `vp pm approve-builds`.
-- `--approve-builds`: approves and builds them automatically, so non-interactive runs (CI) can produce a ready-to-use project.
+- `--approve-builds`: approves and builds them automatically, so non-interactive runs (CI) can produce a ready-to-use project. With pnpm 10, run `vp pm approve-builds` to choose builds manually, since automatic per-package approval requires pnpm 11 or later.
 
-Approval is recorded the way each package manager expects: pnpm's `allowBuilds`, bun's `trustedDependencies`, npm's `allowScripts`, or yarn's `dependenciesMeta.<pkg>.built` (in the workspace root manifest). Transitive build scripts you did not choose (e.g. `esbuild` pulled in by Vite) are left at the package manager's defaults and are not surfaced. npm 11 and older run build scripts during install, so there is nothing to approve there.
+Approval is recorded the way each package manager expects: pnpm's `allowBuilds`, bun's `trustedDependencies`, npm's `allowScripts`, or yarn's `dependenciesMeta.<pkg>.built` (in the workspace root manifest). npm 11 and older run build scripts during install, so there is nothing to approve there.
+
+Transitive build scripts, such as `esbuild` pulled in by Vite, follow the package manager's defaults. When `vp create` removes a third-party template's standalone `pnpm-workspace.yaml` as the app joins a pnpm monorepo, it also offers pending builds approved in that file or in the app's `pnpm.onlyBuiltDependencies` list.
+
+### Existing directories
+
+`vp create` refuses a target directory that holds anything besides `.git`. For built-in and bundled `@org` templates outside an existing monorepo, operating system files such as `.DS_Store`, `Thumbs.db`, and `desktop.ini` do not count. To add a Vite+ project to an existing repository, for example a Python project that needs a frontend build, pass `--keep-existing` or choose **Keep existing files and continue** in the prompt:
+
+```bash
+vp create vite:application --directory . --keep-existing
+```
+
+`vp create` generates and sets up the template in a temporary directory, then copies the result into the target:
+
+- Existing files stay unchanged. When the template has a file at the same path, `vp create` keeps your file and lists the template file that it skipped.
+- Editor configs follow the same rule: an existing `.vscode/settings.json` keeps its content and its ignore rules, and `vp create` adds only the missing editor files. Git can track the VS Code files that `vp create` added, even when `.gitignore` excludes `.vscode/`.
+- `vp create` appends missing template patterns to an existing `.gitignore` or copies the template’s `.gitignore` if there is none. With `--keep-existing`, the default exceptions for `.env.example` and VS Code settings do not expose previously ignored files in subdirectories. For example, Git can track a new `.env.example` at the project root while continuing to ignore an existing `api/.env.example`.
+- `vp fmt` runs only on the files that `vp create` added.
+- Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`. Without hook setup, lifecycle scripts such as `"prepare": "vp config"` do not change the hooks during the dependency install.
+
+A directory that already has a `package.json`, a lockfile, or `pnpm-workspace.yaml` is an existing JavaScript project: run [`vp migrate`](/guide/migrate) there instead. `--keep-existing` supports the built-in templates and bundled `@org` templates outside an existing monorepo, except templates whose root or workspace packages depend on ESLint, Prettier, or tsup.
 
 ## Template Options
 
-Arguments after `--` are passed directly to the selected template.
-
-This matters when the template itself accepts flags. For example, you can forward Vite template selection like this:
+Put `vp create` options before `--` and the selected template's options after it. For example, `--template` belongs to `create-vite`, not `vp create`. Omitting the separator produces an `unexpected argument '--template'` error.
 
 ```bash
 vp create vite -- --template react-ts
+```
+
+When using `npm create`, the first `--` passes arguments to `vp create`; the second passes `--template react-ts` to `create-vite`:
+
+```bash
+npm create vite-plus@latest -- vite -- --template react-ts
 ```
 
 ## Examples
@@ -147,6 +190,8 @@ vp create create-next-app
 # Use remote templates
 vp create github:user/repo
 vp create https://github.com/user/template-repo
+vp create gitlab:group/repo
+vp create https://gitlab.com/group/subgroup/repo
 ```
 
 ## Code Generators
@@ -165,8 +210,8 @@ This requires a monorepo workspace. If you don't have one yet, create it first w
 
 The scaffolded generator package contains:
 
-- `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/) and a `produce()` function that returns the files to generate
-- `bin/index.ts` is the CLI entry, powered by Bingo's `runTemplateCLI`
+- `src/template.ts` defines the template using `createTemplate` from `bingo`: an options schema built with [Zod](https://zod.dev/), and functions that return the files to generate
+- `bin/index.ts` is the CLI entry. It runs Bingo's `runTemplateCli` for interactive runs and Bingo's `runTemplate` API for `vp create --no-interactive` and `--transition`
 
 If the monorepo has a parent directory matching `generators` or `tools`, the new package is placed there by default.
 
@@ -211,7 +256,7 @@ vp create component
 vp create component -- --name @your-org/button
 ```
 
-When the generator depends on `bingo`, Vite+ appends `--skip-requests` automatically so it skips Bingo's outbound network requests (such as GitHub API calls).
+When the generator depends on `bingo`, `vp create` appends `--skip-requests` so it skips Bingo's outbound network requests (such as GitHub API calls). Interactive runs also get `--mode setup`, because Bingo's CLI otherwise selects transition mode in a directory that contains `.git`. `vp create` rejects `--mode transition` after `--`: use [`--transition`](#re-apply-a-generator) to update an existing project.
 
 After the generator runs, the created package goes through the regular monorepo integration: workspace registration, dependency installation, and formatting.
 
@@ -223,14 +268,46 @@ Edit `src/template.ts` to define the options and the files to produce:
 import { createTemplate } from 'bingo';
 import { z } from 'zod';
 
+const packageJsonSchema = z.looseObject({ name: z.string().optional() });
+
+// Bingo reads a file as a string, or as a tuple of its contents and options.
+function readPackageJson(file: unknown) {
+  const contents: unknown = Array.isArray(file) ? file[0] : file;
+  if (typeof contents !== 'string') {
+    return undefined;
+  }
+  try {
+    const result = packageJsonSchema.safeParse(JSON.parse(contents));
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default createTemplate({
   options: {
     name: z.string().describe('Package name'),
+    packageJson: packageJsonSchema.optional().describe('Existing package.json'),
+  },
+  prepare({ files }) {
+    const packageJson = readPackageJson(files?.['package.json']);
+    return { name: packageJson?.name, packageJson };
   },
   async produce({ options }) {
     return {
       files: {
-        'package.json': JSON.stringify({ name: options.name, version: '0.0.0' }, null, 2),
+        'package.json': JSON.stringify(
+          { name: options.name, version: '0.0.0', ...options.packageJson, type: 'module' },
+          null,
+          2,
+        ),
+        'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true } }, null, 2),
+      },
+    };
+  },
+  async setup({ options }) {
+    return {
+      files: {
         src: {
           'index.ts': `export const name = '${options.name}';\n`,
         },
@@ -240,10 +317,82 @@ export default createTemplate({
 });
 ```
 
-- `options` defines the generator's prompts and flags using Zod schemas
-- `produce()` returns the [files](https://www.create.bingo/build/concepts/creations#files) to create, plus optional [scripts](https://www.create.bingo/build/concepts/creations#scripts) to run after generation and [suggestions](https://www.create.bingo/build/concepts/creations#suggestions) to print for the user
+- `options` defines the generator's prompts and flags using Zod schemas. Bingo does not prompt for an optional option without a default, such as `packageJson`.
+- `produce()` returns the [files](https://www.create.bingo/build/concepts/creations#files) that the template owns, plus optional [scripts](https://www.create.bingo/build/concepts/creations#scripts) to run after generation and [suggestions](https://www.create.bingo/build/concepts/creations#suggestions) to print for the user. Every run writes these files.
+- [`setup()`](https://www.create.bingo/build/apis/create-template#setup) returns the starting files of a new project, such as source files. Only new projects get these files.
+- [`prepare()`](https://www.create.bingo/build/apis/create-template#prepare) infers option values from an existing project for `--transition`. Here it reads `package.json`, so `produce()` keeps the project's own fields and sets only `type`. Use the same pattern for any file that both the template and the project change. `bin/index.ts` reads only the files in `EXISTING_FILES` for `prepare()`, so add each file that `prepare()` reads to that list.
 
 See the [Bingo documentation](https://www.create.bingo/) for the full template API.
+
+### Re-apply a generator
+
+After you change a generator, re-apply it to the projects that use it with `--transition`. The generator runs in Bingo's [transition mode](https://www.create.bingo/execution/#transition-mode) against the existing files:
+
+```bash
+# Re-apply a registered generator to the package in the current directory
+vp create component --transition
+
+# Re-apply it to another package
+vp create component --transition --directory packages/button
+
+# Re-apply it to the workspace root package, from the root
+vp create component --transition --directory .
+
+# Run a generator by its path instead of its create.templates name
+vp create ./tools/component --transition
+
+# Re-apply a generator that the project installs from npm
+vp create @your-org/generator --transition
+```
+
+`vp create` looks up the template name in this order:
+
+1. An entry in `create.templates`.
+2. A workspace package.
+3. A package in `node_modules`, found from the target package and the current directory up to the workspace root. `vp create` tries the name as given, then its `create-` form.
+
+An installed generator runs at the version in the lockfile. To roll out a new template version, update the dependency, then re-apply the generator.
+
+`vp create` selects the package to update:
+
+- `--directory` names an existing package directory, relative to the current directory.
+- Without `--directory`, it uses the package that contains the current directory.
+- At the root of a monorepo, interactive mode asks for the package. Non-interactive mode requires `--directory`. Pass `--directory .` to update the root package. A `pnpm-workspace.yaml` that holds only settings, such as `allowBuilds`, does not make a monorepo.
+- The target cannot be the generator package itself.
+- The target must be in the git repository of the workspace. A submodule, a nested repository, or a directory behind a symlink cannot be a target.
+
+`--transition` uses git to review and restore the changes, so the project must be in a git repository with no uncommitted changes. `vp create` then:
+
+1. Runs the generator in the package directory with `--mode transition`.
+2. Formats the changed files.
+3. Lists the changed files with the count of added, modified, and deleted files, and warns about changed files outside the target package. The generator has already written the files at this step. In interactive mode, `vp create` asks whether to keep them, show the diff, or restore the previous files. The diff opens in the pager from the git configuration, such as `core.pager` or `GIT_PAGER`, and the prompt returns when you quit the pager. Cancel the prompt to restore the previous files. With `--no-interactive`, it keeps the changes without a prompt.
+4. Installs dependencies when a `package.json` changed. Gated build scripts of the target's direct dependencies get the same prompt and guidance as in a [new project](#dependency-build-scripts), and `--approve-builds` approves them. When the install fails, `vp create` keeps the changes and exits with 1.
+
+When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
+
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes before the run, also when the generator changes `.gitignore`. `vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
+
+Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the target package or the root `package.json` depends on. At the root of a monorepo, it asks for the package first, so an installed generator resolves from that package. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
+
+Bingo's CLI treats a project as a new copy of the template when the project's `package.json` names the repository in the template's `about.repository`. It then deletes every file except `.git`, ignored files included, deletes the local tags, and amends HEAD. `vp create` runs the generator with a git setting that makes `git status` and `git commit` fail, so Bingo stops before it deletes a file, and a generator cannot commit. `vp create` also refuses to run an installed generator when its `package.json` names the same `repository` as the target package.
+
+#### Update an older generator
+
+Generators scaffolded before `--transition` existed do not support it:
+
+- With `--no-interactive`, they fail with `Unknown option '--mode'`.
+- In interactive mode, they pass `--mode transition` to Bingo's CLI. Bingo then writes every file that `produce()` returns over the project, source files included.
+
+Update a generator before you re-apply it:
+
+1. Scaffold a new generator with `vp create vite:generator`, then copy its `bin/index.ts` into the old generator.
+2. Copy the options that you added to `parseArgs` in the old `bin/index.ts` into `templateOptions` in the new one.
+3. Move the files that a project changes after creation, such as source files, from `produce()` to `setup()`.
+4. Add a `prepare()` that infers the options from the existing files. Add each file that it reads to `EXISTING_FILES` in `bin/index.ts`.
+
+A generator runs with `node`, which strips TypeScript types only outside `node_modules`. Keep generators in the workspace, or compile the `bin` entry of a published generator to JavaScript, for example with `vp pack bin/index.ts`. `vp create` stops with an error when an installed generator has a TypeScript `bin`, and leaves such generators out of the picker.
+
+`vp create` also stops when an installed generator has several `bin` entries and none has the package name, because it cannot tell which one runs the generator. Update the dependency to a version that supports `--transition`. A generator from `vp create vite:generator` has one `bin`.
 
 ## Organization Templates
 
@@ -287,7 +436,7 @@ There are two common layouts. Pick the one that matches the org's template count
 └── README.md
 ```
 
-**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts them on GitHub), `@org/create` stays a thin index.
+**Manifest-only.** When the org already publishes independent `@org/template-*` packages (or hosts its templates on GitHub or GitLab), `@org/create` stays a thin index.
 
 ```
 @your-org/create/
@@ -332,12 +481,12 @@ The manifest lives at `createConfig.templates` in `@org/create`'s `package.json`
 
 Each entry supports:
 
-| Field         | Required | Notes                                                                                                                                                                                                                                      |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                              |
-| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                                  |
-| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub URL (`github:user/repo`), a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
-| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                      |
+| Field         | Required | Notes                                                                                                                                                                                                                                  |
+| ------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | yes      | Kebab-case identifier. Used by `vp create @org:<name>` for direct selection. Must be unique within the array.                                                                                                                          |
+| `description` | yes      | One-line description shown in the picker.                                                                                                                                                                                              |
+| `template`    | yes      | An npm specifier (`@org/template-foo`, optionally `@version`), a GitHub or GitLab repository, a `vite:*` builtin, a local workspace package name, or a relative path (`./templates/foo`) that resolves against the `@org/create` root. |
+| `monorepo`    | no       | If `true`, marks this entry as a monorepo-creating template. Hidden from the picker when `vp create` runs inside an existing monorepo, mirroring the built-in `vite:monorepo` filter.                                                  |
 
 An invalid manifest is a hard error, not a silent fall-through — a maintainer who shipped a manifest should hear about the offending field, e.g. `@your-org/create: createConfig.templates[2].template must be a non-empty string`.
 

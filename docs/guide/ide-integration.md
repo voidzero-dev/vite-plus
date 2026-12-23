@@ -9,7 +9,7 @@ For the best VS Code experience with Vite+, install the [Vite Plus Extension Pac
 - `Oxc` for formatting and linting via `vp check`
 - `Vitest` for test runs via `vp test`
 
-When you create or migrate a project, Vite+ prompts whether you want editor config written for VS Code. `vp create` additionally sets `npm.scriptRunner` to `vp` so the VS Code NPM Scripts panel runs scripts through the Vite+ task runner. For migrated or existing projects, you can add this setting manually (see below).
+When you create or migrate a project, Vite+ prompts whether you want editor config written for VS Code.
 
 You can also manually set up the VS Code config:
 
@@ -38,7 +38,7 @@ You can also manually set up the VS Code config:
 
 This gives the project a shared default formatter and enables Oxc-powered fix actions on save. The language-specific override blocks (`[javascript]`, `[typescript]`, etc.) are required because VS Code prioritizes user-level `[language]` settings over the workspace-level `editor.defaultFormatter` — without them, a global Prettier configuration would silently take over. Setting `oxc.disableNestedConfig` and `oxc.fmt.disableNestedConfig` prevents nested Oxlint and Oxfmt configs from diverging from the root Vite+ config. Vite+ uses `formatOnSaveMode: "file"` because Oxfmt does not support partial formatting.
 
-To let the VS Code NPM Scripts panel run scripts through `vp`, add the following to your `.vscode/settings.json`:
+If `vp` is on your PATH and you want the VS Code NPM Scripts panel to use `vp run`, set the script runner in your VS Code settings or in the project’s `.vscode/settings.json`:
 
 ```json [.vscode/settings.json]
 {
@@ -46,13 +46,17 @@ To let the VS Code NPM Scripts panel run scripts through `vp`, add the following
 }
 ```
 
-This is included automatically by `vp create` but not by `vp migrate`, since existing projects may have team members who do not have `vp` installed locally.
-
 ## Zed
 
 For the best Zed experience with Vite+, install the [oxc-zed](https://github.com/oxc-project/oxc-zed) extension from the Zed extensions marketplace. It provides formatting and linting via `vp check`.
 
 When you create or migrate a project, Vite+ prompts you to choose whether you want the editor config written for Zed.
+
+To update older Vite+ settings, run `vp migrate --editor zed` and choose **Merge**. If `formatter` lists Oxfmt alone or Oxfmt followed by `source.fixAll.oxc`, Merge uses `code_actions_on_format` to run Oxlint once before Oxfmt.
+
+Merge respects a project-wide `"source.fixAll.oxc": false` in `code_actions_on_format` unless a language explicitly enables the action. When the action is disabled, Merge leaves the `formatter` array intact, so any Oxlint action there still runs in its original position.
+
+Merge preserves custom formatter sequences. If yours runs `source.fixAll.oxc` after Oxfmt, move it before Oxfmt so the formatter includes the fixes.
 
 You can also manually set up the Zed config:
 
@@ -70,7 +74,7 @@ You can also manually set up the Zed config:
     "oxfmt": {
       "initialization_options": {
         "settings": {
-          "fmt.configPath": "./vite.config.ts",
+          "fmt.disableNestedConfig": true,
           "run": "onSave"
         }
       }
@@ -80,36 +84,38 @@ You can also manually set up the Zed config:
     "JavaScript": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
-      "formatter": [
-        { "language_server": { "name": "oxfmt" } },
-        { "code_action": "source.fixAll.oxc" }
-      ]
+      "code_actions_on_format": { "source.fixAll.oxc": true },
+      "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "JSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
+      "code_actions_on_format": { "source.fixAll.oxc": true },
       "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "TypeScript": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
+      "code_actions_on_format": { "source.fixAll.oxc": true },
       "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "TSX": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
+      "code_actions_on_format": { "source.fixAll.oxc": true },
       "formatter": [{ "language_server": { "name": "oxfmt" } }]
     },
     "Vue.js": {
       "format_on_save": "on",
       "prettier": { "allowed": false },
+      "code_actions_on_format": { "source.fixAll.oxc": true },
       "formatter": [{ "language_server": { "name": "oxfmt" } }]
     }
   }
 }
 ```
 
-Setting `oxfmt.fmt.configPath` to `./vite.config.ts` keeps editor format-on-save aligned with the `fmt` block in your Vite+ config. The full generated config covers additional languages (CSS, HTML, JSON, Markdown, etc.) — run `vp create` or `vp migrate` to get the complete file written automatically.
+When `vite-plus` is declared in the root `package.json`, oxc-zed starts the language servers through `vp lint --lsp` and `vp fmt --lsp`, so format-on-save reads the `fmt` block from your `vite.config.*` file without a `fmt.configPath` setting. Setting `fmt.disableNestedConfig` prevents nested Oxfmt configs from diverging from the root Vite+ config. The full generated config covers additional languages (CSS, HTML, JSON, Markdown, etc.) — run `vp create` or `vp migrate` to get the complete file written automatically.
 
 ## JetBrains (IntelliJ, WebStorm, etc...)
 
@@ -143,15 +149,12 @@ You can also manually set up the IDE configuration to match your Vite+ setup:
         "javascript.nodejs.core.library.configured.version": "24.18.0", // Replace with your selected Node.js version
         "javascript.nodejs.core.library.typings.version": "24.13.3", // Replace with the version of @types/node that corresponds to your runtime (or omit if you don't want it)
         "javascript.preferred.runtime.type.id": "node",
-        "nodejs_interpreter_path": "$USER_HOME$/.local/share/vite-plus/bin/node",
         "nodejs_package_manager_path": "pnpm" // Replace with your package manager of choice
       }
     }]]>
   </component>
 </project>
 ```
-
-This path assumes a new Unix installation using the default XDG directories. On Windows, use `%LOCALAPPDATA%\vite-plus\bin\node.exe`. Run `vp env current node` to check the resolved Node.js version and binary path. If you use a custom `VP_HOME` or XDG directories, or an older Vite+ installation, update `nodejs_interpreter_path` to the path of your Node.js shim.
 
 ```xml [.idea/OxfmtSettings.xml]
 <?xml version="1.0" encoding="UTF-8"?>

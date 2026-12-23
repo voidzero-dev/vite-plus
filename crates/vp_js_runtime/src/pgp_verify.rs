@@ -2,10 +2,11 @@
 //!
 //! Node.js signs its `SHASUMS256.txt` with the PGP key of the releaser who cut
 //! the release (see <https://github.com/nodejs/node#verifying-binaries>). This
-//! module verifies the clearsigned `SHASUMS256.txt.asc` against an embedded copy
-//! of the Node.js release signing keys before any checksum from it is trusted,
-//! so a tampered or attacker-controlled SHASUMS file cannot pass off a malicious
-//! archive whose hash it also controls.
+//! module verifies the clearsigned `SHASUMS256.txt.asc`, or the detached
+//! `SHASUMS256.txt.sig` over `SHASUMS256.txt`, against an embedded copy of the
+//! Node.js release signing keys before any checksum is trusted, so a tampered
+//! or attacker-controlled SHASUMS file cannot pass off a malicious archive whose
+//! hash it also controls. Both forms use the same keys and trust policy.
 //!
 //! The trusted keys are vendored from the [`nodejs/release-keys`] repository.
 //! They currently only cover Node.js; when another runtime gains signature
@@ -38,7 +39,10 @@
 use std::sync::LazyLock;
 
 use pgp::{
-    composed::{CleartextSignedMessage, Deserializable, SignedPublicKey, SignedPublicSubKey},
+    composed::{
+        CleartextSignedMessage, Deserializable, DetachedSignature, SignedPublicKey,
+        SignedPublicSubKey,
+    },
     packet::SignatureType,
 };
 use vt_str::Str;
@@ -53,6 +57,9 @@ const NODE_RELEASE_KEYS_ARMOR: &str = include_str!("assets/node-release-keys.asc
 ///
 /// On success returns the verified plaintext (the `SHASUMS256.txt` content that
 /// was actually signed), which the caller then parses for the archive hash.
+/// `file` names the signature in the error, for example
+/// `v22.13.1/SHASUMS256.txt.asc`. Do not pass a mirror URL: its path can hold
+/// an access token.
 ///
 /// Runs on a blocking thread because parsing the keyring on first use and
 /// verifying the signature are CPU-bound.
@@ -61,21 +68,135 @@ const NODE_RELEASE_KEYS_ARMOR: &str = include_str!("assets/node-release-keys.asc
 ///
 /// Returns [`Error::SignatureVerificationFailed`] if the message cannot be
 /// parsed or no embedded release key produced a valid signature.
-pub async fn verify_signed_shasums(signed_armor: String, filename: &str) -> Result<String, Error> {
-    let filename: Str = filename.into();
+pub async fn verify_signed_shasums(signed_armor: String, file: &str) -> Result<String, Error> {
+    let file: Str = file.into();
     tokio::task::spawn_blocking(move || {
-        verify_clearsigned(&signed_armor, node_release_keys()).map_err(|reason| {
-            Error::SignatureVerificationFailed { file: filename, reason: reason.into() }
-        })
+        verify_clearsigned(&signed_armor, node_release_keys())
+            .map_err(|reason| Error::SignatureVerificationFailed { file, reason: reason.into() })
+    })
+    .await?
+}
+
+/// Verify a detached `SHASUMS256.txt.sig` over the exact bytes of
+/// `SHASUMS256.txt` against the Node.js release keys.
+///
+/// On success returns the verified `SHASUMS256.txt` content, which the caller
+/// then parses for the archive hash. `file` names the signature in the error,
+/// for example `v22.13.1/SHASUMS256.txt.sig`, as in [`verify_signed_shasums`].
+///
+/// Runs on a blocking thread for the same reason as [`verify_signed_shasums`].
+///
+/// # Errors
+///
+/// Returns [`Error::SignatureVerificationFailed`] if the signature cannot be
+/// parsed or no embedded release key produced a valid signature over `shasums`,
+/// and [`Error::ShasumsParseFailed`] if the verified content is not UTF-8.
+pub async fn verify_detached_shasums(
+    shasums: Vec<u8>,
+    signature: Vec<u8>,
+    file: &str,
+) -> Result<String, Error> {
+    let file: Str = file.into();
+    tokio::task::spawn_blocking(move || {
+        verify_detached(&shasums, &signature, node_release_keys())
+            .map_err(|reason| Error::SignatureVerificationFailed { file, reason: reason.into() })?;
+        String::from_utf8(shasums)
+            .map_err(|e| Error::ShasumsParseFailed { reason: e.to_string().into() })
     })
     .await?
 }
 
 /// Verify a clearsigned message against a set of trusted public keys.
 ///
-/// Returns the verified, normalized plaintext on success. Each key is tried
-/// against its primary key and every subkey, because Node.js releasers may sign
-/// with a signing subkey rather than the primary key.
+/// Returns the verified, normalized plaintext on success. See
+/// [`verify_trusted_signer`] for which keys are trusted.
+fn verify_clearsigned(
+    signed_armor: &str,
+    trusted_keys: &[SignedPublicKey],
+) -> Result<String, String> {
+    let (message, _headers) = CleartextSignedMessage::from_string(signed_armor)
+        .map_err(|e| format!("failed to parse clearsigned message: {e}"))?;
+
+    verify_trusted_signer(
+        trusted_keys,
+        |key| message.verify(key).is_ok(),
+        |subkey| message.verify(subkey).is_ok(),
+    )?;
+    Ok(message.signed_text())
+}
+
+/// Verify a detached signature over `data` against a set of trusted public
+/// keys. See [`verify_trusted_signer`] for which keys are trusted.
+///
+/// The signature can be binary, as Node.js publishes it, or ASCII-armored. It
+/// must be a binary or text document signature: other types, such as key
+/// certifications, do not sign a file.
+fn verify_detached(
+    data: &[u8],
+    signature: &[u8],
+    trusted_keys: &[SignedPublicKey],
+) -> Result<(), String> {
+    let signature = parse_detached_signature(signature)
+        .map_err(|e| format!("failed to parse detached signature: {e}"))?;
+    let typ = signature.signature.typ();
+    if !matches!(typ, Some(SignatureType::Binary | SignatureType::Text)) {
+        return Err(format!("unexpected signature type {typ:?}"));
+    }
+
+    verify_trusted_signer(
+        trusted_keys,
+        |key| signature.verify(key, data).is_ok(),
+        |subkey| signature.verify(subkey, data).is_ok(),
+    )
+}
+
+/// Parse a binary or ASCII-armored detached signature.
+///
+/// A binary signature is armored first, so that it goes through the same
+/// `DetachedSignature::from_string` path as the armored release keys. rPGP's
+/// packet parser is generic over its reader. A direct binary parse compiles
+/// another copy of it, which made the `vp` binary about 400 KiB larger.
+fn parse_detached_signature(signature: &[u8]) -> pgp::errors::Result<DetachedSignature> {
+    // As in rPGP, a set high bit in the first byte marks binary OpenPGP data.
+    if signature.first().is_some_and(|byte| byte & 0x80 != 0) {
+        let mut armored = Vec::new();
+        pgp::armor::write(
+            &RawPackets(signature),
+            pgp::armor::BlockType::Signature,
+            &mut armored,
+            None,
+            false,
+        )?;
+        return parse_armored_signature(&armored);
+    }
+    parse_armored_signature(signature)
+}
+
+fn parse_armored_signature(armored: &[u8]) -> pgp::errors::Result<DetachedSignature> {
+    let armored = std::str::from_utf8(armored)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    DetachedSignature::from_string(armored).map(|(signature, _headers)| signature)
+}
+
+/// Serialized OpenPGP packets, written to an armor body as they are.
+struct RawPackets<'a>(&'a [u8]);
+
+impl pgp::ser::Serialize for RawPackets<'_> {
+    fn to_writer<W: std::io::Write>(&self, writer: &mut W) -> pgp::errors::Result<()> {
+        writer.write_all(self.0)?;
+        Ok(())
+    }
+
+    fn write_len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// Check that a trusted key made a signature. `verify_primary` and
+/// `verify_subkey` check the signature against one key.
+///
+/// Each key is tried against its primary key and every subkey, because Node.js
+/// releasers may sign with a signing subkey rather than the primary key.
 ///
 /// This mirrors `gpgv` against the Node release keyring: a cryptographically
 /// valid signature from a trusted, non-revoked key is accepted. A subkey
@@ -85,34 +206,27 @@ pub async fn verify_signed_shasums(signed_armor: String, filename: &str) -> Resu
 /// `gpgv` treats it as advisory and still reports such signatures good, so
 /// enforcing it would reject legitimate releases signed near a key's expiry
 /// while not stopping a backdating attacker.
-fn verify_clearsigned(
-    signed_armor: &str,
+fn verify_trusted_signer(
     trusted_keys: &[SignedPublicKey],
-) -> Result<String, String> {
-    let (message, _headers) = CleartextSignedMessage::from_string(signed_armor)
-        .map_err(|e| format!("failed to parse clearsigned message: {e}"))?;
-
-    for key in trusted_keys {
+    verify_primary: impl Fn(&SignedPublicKey) -> bool,
+    verify_subkey: impl Fn(&SignedPublicSubKey) -> bool,
+) -> Result<(), String> {
+    let signed = trusted_keys
+        .iter()
         // A revoked primary key (and, with it, all its subkeys) is never trusted.
-        if primary_key_revoked(key) {
-            continue;
-        }
-
-        // Primary-key signing path: a valid signature from a trusted, non-revoked
-        // primary key is accepted, as gpgv trusts keys present in the keyring.
-        if message.verify(key).is_ok() {
-            return Ok(message.signed_text());
-        }
-
-        // Subkey signing path (some releasers sign with a signing subkey).
-        for subkey in &key.public_subkeys {
-            if message.verify(subkey).is_ok() && subkey_is_valid_signer(key, subkey) {
-                return Ok(message.signed_text());
-            }
-        }
+        .filter(|key| !primary_key_revoked(key))
+        .any(|key| {
+            verify_primary(key)
+                || key
+                    .public_subkeys
+                    .iter()
+                    .any(|subkey| verify_subkey(subkey) && subkey_is_valid_signer(key, subkey))
+        });
+    if signed {
+        Ok(())
+    } else {
+        Err("signature does not match a trusted Node.js release key".to_owned())
     }
-
-    Err("signature does not match a trusted Node.js release key".to_string())
 }
 
 /// Whether the primary key carries a valid self-revocation certificate.
@@ -226,6 +340,16 @@ mod tests {
     const FIXTURE_EXPIRED_AT_SIGNING: &str =
         include_str!("assets/test/SHASUMS256-v16.20.0.txt.asc");
 
+    /// A real `SHASUMS256.txt` from Node.js v22.13.1 and its binary detached
+    /// `SHASUMS256.txt.sig` (an RSA key signed it).
+    const FIXTURE_PLAIN: &[u8] = include_bytes!("assets/test/SHASUMS256-v22.13.1.txt");
+    const FIXTURE_DETACHED: &[u8] = include_bytes!("assets/test/SHASUMS256-v22.13.1.txt.sig");
+
+    /// A real `SHASUMS256.txt` from Node.js v24.22.3 and its binary detached
+    /// `SHASUMS256.txt.sig` (an EdDSA key signed it).
+    const FIXTURE_PLAIN_EDDSA: &[u8] = include_bytes!("assets/test/SHASUMS256-v24.22.3.txt");
+    const FIXTURE_DETACHED_EDDSA: &[u8] = include_bytes!("assets/test/SHASUMS256-v24.22.3.txt.sig");
+
     #[test]
     fn split_armored_blocks_finds_every_key() {
         // Self-consistent against the vendored file rather than a fixed count, so
@@ -311,5 +435,68 @@ mod tests {
         let verified = verify_clearsigned(FIXTURE_EXPIRED_AT_SIGNING, node_release_keys())
             .expect("should verify");
         assert!(verified.contains("node-v16.20.0-linux-x64.tar.gz"));
+    }
+
+    #[test]
+    fn verifies_genuine_detached_signatures() {
+        verify_detached(FIXTURE_PLAIN, FIXTURE_DETACHED, node_release_keys())
+            .expect("RSA signature should verify");
+        verify_detached(FIXTURE_PLAIN_EDDSA, FIXTURE_DETACHED_EDDSA, node_release_keys())
+            .expect("EdDSA signature should verify");
+    }
+
+    #[test]
+    fn verifies_armored_detached_signature() {
+        let mut armored = Vec::new();
+        pgp::armor::write(
+            &RawPackets(FIXTURE_DETACHED),
+            pgp::armor::BlockType::Signature,
+            &mut armored,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(armored.starts_with(b"-----BEGIN PGP SIGNATURE-----"));
+        verify_detached(FIXTURE_PLAIN, &armored, node_release_keys())
+            .expect("armored signature should verify");
+    }
+
+    #[tokio::test]
+    async fn detached_verification_returns_the_signed_content() {
+        let content = verify_detached_shasums(
+            FIXTURE_PLAIN.to_vec(),
+            FIXTURE_DETACHED.to_vec(),
+            "SHASUMS256.txt.sig",
+        )
+        .await
+        .expect("should verify");
+        assert_eq!(content.as_bytes(), FIXTURE_PLAIN);
+    }
+
+    #[test]
+    fn rejects_detached_signature_over_tampered_content() {
+        let mut tampered = FIXTURE_PLAIN.to_vec();
+        let at = tampered.iter().position(|&b| b == b'6').expect("fixture has a digit 6");
+        tampered[at] = b'7';
+        assert!(verify_detached(&tampered, FIXTURE_DETACHED, node_release_keys()).is_err());
+    }
+
+    #[test]
+    fn rejects_detached_signature_for_another_release() {
+        assert!(
+            verify_detached(FIXTURE_PLAIN, FIXTURE_DETACHED_EDDSA, node_release_keys()).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_detached_signature() {
+        assert!(verify_detached(FIXTURE_PLAIN, b"not a signature", node_release_keys()).is_err());
+        let truncated = &FIXTURE_DETACHED[..FIXTURE_DETACHED.len() / 2];
+        assert!(verify_detached(FIXTURE_PLAIN, truncated, node_release_keys()).is_err());
+    }
+
+    #[test]
+    fn rejects_detached_signature_from_untrusted_key() {
+        assert!(verify_detached(FIXTURE_PLAIN, FIXTURE_DETACHED, &[]).is_err());
     }
 }

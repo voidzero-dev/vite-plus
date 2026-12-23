@@ -8,3 +8,20 @@ steps = [
   { argv = ["vpt", "print-file", "my-demo-app/src/index.ts"], comment = "verify bundled source copied", continue-on-failure = true },
   { argv = ["vpt", "list-dir", "my-demo-app/README.md"], comment = "verify README copied", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_package_name_dot"
+vp = "local"
+local-registry = true
+comment = 'Entering "." creates the project in the current directory and uses its name.'
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "my-app"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:demo", "--interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--package-manager", "pnpm"], cwd = "my-app", interactions = [
+    { "expect-milestone" = "text:text:" },
+    { "write" = "." },
+    { "expect-milestone" = "text:text:." },
+    { "write-key" = "enter" },
+  ] },
+  ["vpt", "grep-file", "my-app/package.json", '"name": "my-app"'],
+  ["vpt", "stat-file", "my-app/my-app", "--assert", "missing"],
+]

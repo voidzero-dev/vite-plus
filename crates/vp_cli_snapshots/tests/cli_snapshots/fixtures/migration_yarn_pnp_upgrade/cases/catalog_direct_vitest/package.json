@@ -1,0 +1,11 @@
+{
+  "name": "pnp-catalog",
+  "private": true,
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
+  },
+  "packageManager": "yarn@4.19.0"
+}

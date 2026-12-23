@@ -40,7 +40,7 @@ pub enum BinSource {
 }
 
 /// Config for a single binary, stored at `<DATA>/bins/{name}.json`
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinConfig {
     /// Binary name
@@ -334,12 +334,12 @@ mod tests {
             // Find by package
             let ts_bins = BinConfig::find_by_package("typescript").await.unwrap();
             assert_eq!(ts_bins.len(), 2);
-            assert!(ts_bins.contains(&"tsc".to_string()));
-            assert!(ts_bins.contains(&"tsserver".to_string()));
+            assert!(ts_bins.iter().any(|bin| bin == "tsc"));
+            assert!(ts_bins.iter().any(|bin| bin == "tsserver"));
 
             let eslint_bins = BinConfig::find_by_package("eslint").await.unwrap();
             assert_eq!(eslint_bins.len(), 1);
-            assert!(eslint_bins.contains(&"eslint".to_string()));
+            assert!(eslint_bins.iter().any(|bin| bin == "eslint"));
 
             let nonexistent_bins = BinConfig::find_by_package("nonexistent").await.unwrap();
             assert!(nonexistent_bins.is_empty());

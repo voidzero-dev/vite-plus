@@ -12,7 +12,7 @@ Use:
 - `vp config` to install the dispatcher (when not disabled) and update agent integration
 - `vp staged` to run checks against the files currently staged in Git
 
-If you use [`vp create`](/guide/create) or [`vp migrate`](/guide/migrate), Vite+ prompts you to set this up for your project automatically.
+If you use [`vp create`](/guide/create) or [`vp migrate`](/guide/migrate), Vite+ prompts you to set this up for your project automatically. When neither `prepare` nor `postinstall` already runs `vp config`, it adds `vp config || true` to `postinstall` in private Yarn 2+ projects and `vp config` to `prepare` otherwise.
 
 ### Quick start
 
@@ -23,7 +23,7 @@ vp hooks enable
 # Check what is active in this clone
 vp hooks status
 
-# Turn hooks off in this clone (survives npm install / prepare)
+# Turn hooks off in this clone (survives dependency installs)
 vp hooks disable
 
 # Turn them back on
@@ -61,6 +61,8 @@ Check the `Dispatcher` and `core.hooksPath` lines to see whether hooks are actua
 
 `disable` / `enable` do **not** delete project-owned hook scripts (for example `.vite-hooks/pre-commit`), the `staged` block in `vite.config.ts`, or lifecycle scripts that call `vp config`.
 
+Supported project hooks under `.vite-hooks/` include `pre-commit`, `commit-msg`, `prepare-commit-msg`, `post-commit`, `pre-push`, `pre-merge-commit`, `pre-rebase`, `post-checkout`, `post-merge`, and `post-rewrite`. Each hook script runs via `sh -e` with all Git hook arguments forwarded (`$1`, `"$@"`), so Husky v9 hooks such as `commit-msg` move over unchanged.
+
 ### `vp config`
 
 `vp config` configures Vite+ for the current project. It installs the generated Git hook dispatcher (unless hooks were disabled with `vp hooks disable`) and can also handle related project integration such as agent setup. The hooks directory defaults to `.vite-hooks`, or the last directory used by `vp hooks` / `vp config` in this clone:
@@ -78,7 +80,7 @@ If `core.hooksPath` points to another hook directory, `vp config` skips dispatch
 
 After migrating from Husky, existing clones can retain a local `core.hooksPath` of `.husky` or `.husky/_`. `vp config` and `vp hooks enable` automatically replace this stale setting only when the old directory is missing or empty, no Husky hook files remain, the Vite+ hooks directory contains a hook script, and the repository and ancestor package manifests no longer declare Husky dependencies, configuration, or scripts.
 
-If old files remain, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. This includes unmodified Husky-generated files left in existing clones after pulling a migration commit. First migrate any custom checks you want to retain, remove Husky dependencies and lifecycle commands, then explicitly switch this clone:
+If old files remain, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. This includes unmodified Husky-generated files left in existing clones after pulling a migration commit. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
 
 ```bash
 vp hooks enable --replace-husky
@@ -91,6 +93,8 @@ The explicit option changes `core.hooksPath` and preserves the old files. **Hook
 Both automatic and explicit replacement preserve global and worktree-scoped hook settings and refuse unsafe paths. Replacement is skipped when multiple worktrees are registered, because local Git configuration is shared and another checkout may still use Husky. Environment opt-outs such as `VP_GIT_HOOKS=0` and `HUSKY=0` remain effective even with `--replace-husky`.
 
 You can also set `VP_GIT_HOOKS=0` to disable hook installation from lifecycle scripts such as `prepare` or `postinstall`.
+
+When Git is not installed, for example in an Alpine or `node:*-slim` container image, `vp config` prints `skip install (git command not found)`, skips the dispatcher, and exits 0, so a `prepare` script does not fail the install. `vp hooks enable`, `vp hooks disable`, and `vp hooks status` exit 1 there.
 
 Project-owned hook scripts such as `.vite-hooks/pre-commit` should be committed to the repository. The generated dispatcher and shims under `.vite-hooks/_` are ignored and recreated by `vp config` or `vp hooks enable`. Neither command creates or modifies project hook scripts or staged-file configuration.
 
@@ -115,6 +119,14 @@ vp staged --fail-on-changes
 vp staged
 ```
 
+#### Testing hooks without committing
+
+```bash
+vp staged                                # test staged-file rules directly
+git hook run pre-commit                  # run the installed pre-commit hook
+git hook run commit-msg -- /tmp/msg.txt  # run commit-msg against a message file
+```
+
 ## Configuration
 
 Define staged-file checks in the `staged` block in `vite.config.ts`:
@@ -129,7 +141,11 @@ export default defineConfig({
 });
 ```
 
-This is the default Vite+ approach and should replace separate `lint-staged` configuration in most projects. When you opt into hooks during `vp create`, Vite+ scaffolds both this configuration and the corresponding pre-commit hook. During `vp migrate`, existing hook policy is preserved, and the default is introduced only when no existing hook policy is found. Because `vp staged` reads from `vite.config.ts`, your staged-file checks stay in the same place as your lint, format, test, build, and task-runner config.
+When you opt into hooks during `vp create`, Vite+ scaffolds this configuration and the corresponding pre-commit hook. `vp migrate` adds the default only when the project has no existing hook policy.
+
+If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
+
+`vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function and passes task functions to `lint-staged`. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
 
 ## Disabling Hooks in Specific Environments
 
@@ -162,7 +178,7 @@ Because the hook itself reads this file, it works even when the committing proce
 
 ## Removing commit hooks
 
-To stop using the Vite+ hook dispatcher in this clone (and keep `prepare` / `vp config` from reinstalling it):
+To stop using the Vite+ hook dispatcher in this clone (and keep `vp config` from reinstalling it):
 
 ```bash
 vp hooks disable
@@ -191,7 +207,7 @@ If you prefer to do it by hand:
 ```bash
 git config --unset core.hooksPath
 rm -rf .vite-hooks/_
-# optional: prevent prepare/vp config from reinstalling in this clone
+# optional: prevent vp config from reinstalling in this clone
 git config --local vp.hooks.disabled true
 # optional: remembered hooks directory (set by enable/disable)
 # git config --local vp.hooks.dir .vite-hooks

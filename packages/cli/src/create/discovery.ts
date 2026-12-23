@@ -6,20 +6,23 @@ import { readJsonFile } from '../utils/json.ts';
 import { isBingoTemplate } from '../utils/workspace.ts';
 import { prependToPathToEnvs } from './command.ts';
 import { isRelativePath } from './org-manifest.ts';
-import type { TemplateInfo } from './templates/types.ts';
+import type { BingoMode, TemplateInfo } from './templates/types.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
 
-// Check if template name is a GitHub URL
-export function isGitHubUrl(templateName: string): boolean {
-  return (
-    templateName.startsWith('https://github.com/') ||
-    templateName.startsWith('github:') ||
-    templateName.includes('github.com/')
-  );
-}
+const GITHUB_TREE_URL = /^(?:https:\/\/)?github\.com\/[^/?#]+\/(?<repo>[^/?#]+)\/tree\/[^/?#]+/;
+const GITLAB_REPO_URL = /^(?:https:\/\/)?gitlab\.com\/[^/#]+\/[^/#]+/;
 
-// Convert GitHub URL to degit format
-export function parseGitHubUrl(url: string): string | null {
+export function getDegitSource(url: string): string | null {
+  // Keep the GitLab host for degit, which defaults to GitHub.
+  if (/^gitlab:[^/#]+\/[^/#]+/.test(url)) {
+    return url;
+  }
+
+  // Let degit resolve the ref and subdirectory from the full URL.
+  if (GITHUB_TREE_URL.test(url) || GITLAB_REPO_URL.test(url)) {
+    return url.startsWith('https://') ? url : `https://${url}`;
+  }
+
   // github:user/repo → user/repo
   if (url.startsWith('github:')) {
     return url.slice(7);
@@ -38,24 +41,30 @@ export function parseGitHubUrl(url: string): string | null {
   return null;
 }
 
-export function inferGitHubRepoName(templateName: string): string | null {
-  const degitPath = parseGitHubUrl(templateName);
+export function inferRemoteRepoName(templateName: string): string | null {
+  const degitPath = getDegitSource(templateName);
   if (!degitPath) {
     return null;
   }
 
-  const pathWithoutRef = degitPath
-    .split('#')[0]
+  let repoPath = degitPath.split(/[?#]/, 1)[0];
+  if (repoPath.startsWith('https://gitlab.com/')) {
+    repoPath = repoPath.replace(/\/-\/tree\/[^/]+/, '');
+  } else {
+    repoPath = repoPath.replace(GITHUB_TREE_URL, '$<repo>');
+  }
+  const repoName = repoPath
     .replace(/\/+$/, '')
-    .replace(/\.git$/, '');
-  const repoName = pathWithoutRef.split('/').pop();
+    .replace(/\.git$/, '')
+    .split('/')
+    .pop();
   return repoName || null;
 }
 
 // Resolve a declared local template (by workspace package name or a relative
 // `./path`) to its directory, relative to the workspace root and using forward
 // slashes (so it matches `parentDirs` and joins cleanly on any platform).
-function localTemplateDir(
+export function localTemplateDir(
   workspaceInfo: WorkspaceInfoOptional,
   templateName: string,
 ): string | undefined {
@@ -69,7 +78,22 @@ function localTemplateDir(
 // A single bin (string, or a one-entry object) is unambiguous. For multiple
 // bin entries, prefer the one named after the package (scoped or unscoped) and
 // fail clearly otherwise, since a local generator is run directly by `node`.
-function resolveLocalBinPath(
+/** A template package with several bin entries, none named after the package. */
+export class AmbiguousBinError extends Error {
+  readonly binNames: Array<string>;
+
+  constructor(packageName: string, binNames: Array<string>) {
+    super(
+      `Local template package "${packageName}" defines multiple "bin" entries (${binNames.join(
+        ', ',
+      )}); add a "bin" entry named "${packageName}" so the template entry is unambiguous`,
+    );
+    this.name = 'AmbiguousBinError';
+    this.binNames = binNames;
+  }
+}
+
+export function resolveLocalBinPath(
   localPackagePath: string,
   packageName: string,
   bin: Record<string, string> | string | undefined,
@@ -92,11 +116,24 @@ function resolveLocalBinPath(
   if (preferred) {
     return path.join(localPackagePath, preferred);
   }
-  throw new Error(
-    `Local template package "${packageName}" defines multiple "bin" entries (${entries
-      .map(([name]) => name)
-      .join(', ')}); add a "bin" entry named "${packageName}" so the template entry is unambiguous`,
+  throw new AmbiguousBinError(
+    packageName,
+    entries.map(([name]) => name),
   );
+}
+
+/** The value of a `--mode` option in the arguments for a template. */
+function forwardedMode(templateArgs: Array<string>): string | undefined {
+  let mode: string | undefined;
+  for (let index = 0; index < templateArgs.length; index++) {
+    const arg = templateArgs[index];
+    if (arg === '--mode') {
+      mode = templateArgs[index + 1];
+    } else if (arg.startsWith('--mode=')) {
+      mode = arg.slice('--mode='.length);
+    }
+  }
+  return mode;
 }
 
 // Discover and identify a template
@@ -139,19 +176,16 @@ export function discoverTemplate(
     };
   }
 
-  // Check for GitHub URLs
-  if (isGitHubUrl(templateName)) {
-    const degitPath = parseGitHubUrl(templateName);
-    if (degitPath) {
-      return {
-        command: 'degit',
-        args: [degitPath, ...templateArgs],
-        envs,
-        type: TemplateType.remote,
-        parentDir,
-        interactive,
-      };
-    }
+  const degitSource = getDegitSource(templateName);
+  if (degitSource) {
+    return {
+      command: 'degit',
+      args: [degitSource, ...templateArgs],
+      envs,
+      type: TemplateType.remote,
+      parentDir,
+      interactive,
+    };
   }
 
   // Resolve a declared `create.templates` entry that points at a local package,
@@ -170,43 +204,13 @@ export function discoverTemplate(
           `update the \`create.templates\` entry in vite.config.ts`,
       );
     }
-    const localPackagePath = path.join(workspaceInfo.rootDir, localDir);
-    const packageJsonPath = path.join(localPackagePath, 'package.json');
-    if (!fs.existsSync(packageJsonPath)) {
-      throw new Error(
-        `Local template "${templateName}" has no package.json, so it cannot be run as a template`,
-      );
-    }
-    const pkg = readJsonFile(packageJsonPath) as {
-      name?: string;
-      dependencies?: Record<string, string>;
-      bin?: Record<string, string> | string;
-    };
-    const binPath = resolveLocalBinPath(localPackagePath, pkg.name ?? templateName, pkg.bin);
-    // A declared template without a bin entry cannot be executed. Fail clearly
-    // instead of falling through to an unrelated `create-<name>` npm package.
-    if (!binPath) {
-      throw new Error(
-        `Local template "${templateName}" has no "bin" entry in its package.json, so it cannot be run as a template`,
-      );
-    }
-    const args = [binPath, ...templateArgs];
-    let type: TemplateType = TemplateType.remote;
-    if (isBingoTemplate(pkg)) {
-      type = TemplateType.bingo;
-      // add `--skip-requests` by default for bingo templates
-      args.push('--skip-requests');
-      // Scaffolded generators use this to bypass Bingo's interactive CLI.
-      envs.VP_CREATE_INTERACTIVE = interactive === false ? '0' : '1';
-    }
-    return {
-      command: 'node',
-      args,
-      envs,
-      type,
-      parentDir,
+    return localTemplateInfo(
+      templateName,
+      path.join(workspaceInfo.rootDir, localDir),
+      templateArgs,
+      workspaceInfo,
       interactive,
-    };
+    );
   }
 
   // Manifest-resolved entries are already fully qualified by the author —
@@ -236,7 +240,7 @@ export function discoverTemplate(
  *
  * Skips expansion for:
  * - Builtin templates (`vite:*`)
- * - GitHub URLs
+ * - Remote repository templates
  * - Local paths (`./`, `../`, `/`)
  * - Names already starting with `create-` (or `@scope/create-`)
  */
@@ -246,8 +250,8 @@ export function expandCreateShorthand(templateName: string): string {
     return templateName;
   }
 
-  // Skip GitHub URLs
-  if (isGitHubUrl(templateName)) {
+  // Also keep bare GitHub URLs without a protocol.
+  if (templateName.includes('github.com/')) {
     return templateName;
   }
 
@@ -346,4 +350,75 @@ export function inferParentDir(
     }
   }
   return undefined;
+}
+
+/**
+ * The command that runs a local template package through its bin. `bingoMode`
+ * selects Bingo's mode for a Bingo template: `transition` re-applies it to an
+ * existing project (`vp create --transition`).
+ */
+export function localTemplateInfo(
+  templateName: string,
+  localPackagePath: string,
+  templateArgs: Array<string>,
+  workspaceInfo: WorkspaceInfo,
+  interactive?: boolean,
+  bingoMode: BingoMode = 'setup',
+): TemplateInfo {
+  const envs = prependToPathToEnvs(workspaceInfo.downloadPackageManager.binPrefix, {
+    ...process.env,
+  });
+  const parentDir = inferParentDir(templateName, workspaceInfo, true);
+  const packageJsonPath = path.join(localPackagePath, 'package.json');
+  if (!fs.existsSync(packageJsonPath)) {
+    throw new Error(
+      `Local template "${templateName}" has no package.json, so it cannot be run as a template`,
+    );
+  }
+  const pkg = readJsonFile(packageJsonPath) as {
+    name?: string;
+    dependencies?: Record<string, string>;
+    bin?: Record<string, string> | string;
+  };
+  const binPath = resolveLocalBinPath(localPackagePath, pkg.name ?? templateName, pkg.bin);
+  // A declared template without a bin entry cannot be executed. Fail clearly
+  // instead of falling through to an unrelated `create-<name>` npm package.
+  if (!binPath) {
+    throw new Error(
+      `Local template "${templateName}" has no "bin" entry in its package.json, so it cannot be run as a template`,
+    );
+  }
+  const args = [binPath, ...templateArgs];
+  let type: TemplateType = TemplateType.remote;
+  if (isBingoTemplate(pkg)) {
+    type = TemplateType.bingo;
+    // Generators from `vp create vite:generator` update an existing project
+    // in transition mode. Through setup, that run skips the git checks,
+    // the review, and the restore of `vp create --transition`.
+    if (bingoMode === 'setup' && forwardedMode(templateArgs) === 'transition') {
+      throw new Error(
+        `--mode transition after -- updates an existing project without the checks of --transition. Run vp create ${templateName} --transition instead`,
+      );
+    }
+    // add `--skip-requests` by default for bingo templates
+    args.push('--skip-requests');
+    // Bingo's CLI switches to transition mode in a directory that contains
+    // `.git` unless the mode is set, and then overwrites existing files.
+    // Starters scaffolded before transition support reject `--mode` on their
+    // non-interactive path, which always runs setup, so only interactive
+    // setup runs and transition runs pass it.
+    if (bingoMode === 'transition' || interactive !== false) {
+      args.push('--mode', bingoMode);
+    }
+    // Scaffolded generators use this to bypass Bingo's interactive CLI.
+    envs.VP_CREATE_INTERACTIVE = interactive === false ? '0' : '1';
+  }
+  return {
+    command: 'node',
+    args,
+    envs,
+    type,
+    parentDir,
+    interactive,
+  };
 }

@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_skip_installed_packages"
+vp = "global"
+comment = "Without node_modules in .gitignore, migration rewrites project sources but leaves installed packages unchanged."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/some-lib/package.json", "{\"name\":\"some-lib\"}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/some-lib/index.js", "import { test } from 'vitest';\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migration should rewrite project imports only", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "src/app.test.ts"], comment = "the project source is rewritten", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "node_modules/some-lib/index.js"], comment = "the installed package is unchanged", continue-on-failure = true },
+]

@@ -24,12 +24,19 @@ struct Source {
 #[derive(Deserialize, Serialize)]
 struct Receipt {
     source: Source,
-    binary: PathBuf,
+    // A Homebrew mode change can finish local configuration before dependency setup.
+    binary: Option<PathBuf>,
 }
 
 pub(super) struct SetupState {
     source: Source,
     path: AbsolutePathBuf,
+}
+
+pub(super) enum SetupStatus {
+    Missing,
+    PreferencesSaved,
+    Complete(AbsolutePathBuf),
 }
 
 impl SetupState {
@@ -60,10 +67,7 @@ impl SetupState {
         })
     }
 
-    pub(super) async fn completed_binary(
-        &self,
-        retains_binary: bool,
-    ) -> Result<Option<AbsolutePathBuf>, Error> {
+    async fn receipt(&self) -> Result<Option<Receipt>, Error> {
         let data = match tokio::fs::read(&self.path).await {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -71,28 +75,68 @@ impl SetupState {
         };
         // An interrupted receipt write must allow setup to retry.
         let Ok(receipt) = serde_json::from_slice::<Receipt>(&data) else { return Ok(None) };
-        if receipt.source != self.source || !receipt.binary.is_file() {
-            return Ok(None);
+        Ok((receipt.source == self.source).then_some(receipt))
+    }
+
+    pub(super) async fn completed_binary(
+        &self,
+        retains_binary: bool,
+    ) -> Result<Option<AbsolutePathBuf>, Error> {
+        match self.status(retains_binary, None).await? {
+            SetupStatus::Complete(binary) => Ok(Some(binary)),
+            _ => Ok(None),
         }
-        let complete = if retains_binary {
-            receipt.binary == self.source.path
-        } else {
-            receipt.binary != self.source.path
-                && receipt.binary.parent().is_some_and(|bin| bin.join(SELF_SETUP_MARKER).is_file())
+    }
+
+    /// A missing payload requires setup again, but the saved modes still apply.
+    pub(super) async fn status(
+        &self,
+        retains_binary: bool,
+        user_package: Option<&AbsolutePath>,
+    ) -> Result<SetupStatus, Error> {
+        let Some(receipt) = self.receipt().await? else {
+            return Ok(SetupStatus::Missing);
         };
-        if !complete {
-            return Ok(None);
+        let Some(binary) = receipt.binary.and_then(AbsolutePathBuf::new) else {
+            return Ok(SetupStatus::PreferencesSaved);
+        };
+        let same_binary = binary.as_path() == self.source.path;
+        let valid_target = if retains_binary {
+            same_binary
+        } else {
+            !same_binary
+                && binary
+                    .parent()
+                    .is_some_and(|bin| bin.join(SELF_SETUP_MARKER).as_path().is_file())
+        };
+        if !valid_target || !binary.as_path().is_file() {
+            return Ok(SetupStatus::PreferencesSaved);
         }
-        Ok(AbsolutePathBuf::new(receipt.binary))
+        if let Some(package) = user_package
+            && !package_complete(&binary, package).await?
+        {
+            return Ok(SetupStatus::PreferencesSaved);
+        }
+        Ok(SetupStatus::Complete(binary))
     }
 
     pub(super) async fn save(self, binary: &AbsolutePath) -> Result<(), Error> {
+        self.write_receipt(Some(binary.as_path().to_path_buf())).await
+    }
+
+    pub(super) async fn save_preferences(self) -> Result<(), Error> {
+        // Never downgrade an existing completion receipt.
+        if self.receipt().await?.is_some() {
+            return Ok(());
+        }
+        self.write_receipt(None).await
+    }
+
+    async fn write_receipt(self, binary: Option<PathBuf>) -> Result<(), Error> {
         let parent = self.path.parent().ok_or(Error::CliBinaryNotFound)?;
         tokio::fs::create_dir_all(parent).await?;
-        let receipt = Receipt { source: self.source, binary: binary.as_path().to_path_buf() };
-        let temporary = tempfile::NamedTempFile::new_in(parent)?;
-        tokio::fs::write(temporary.path(), serde_json::to_vec(&receipt)?).await?;
-        temporary.persist(&self.path).map_err(|error| error.error)?;
+        let receipt = Receipt { source: self.source, binary };
+        vp_shared::replace_file_durably(&self.path, serde_json::to_vec(&receipt)?.as_slice())?;
         Ok(())
     }
 }
@@ -149,6 +193,29 @@ mod tests {
                 assert!(!package_complete(&source, &directory).await.unwrap());
             })
             .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mode_change_preserves_preferences_without_completing_setup() {
+        EnvConfig::scoped_async(|env| async move {
+            let binary = env.dirs.data.join("vp");
+            tokio::fs::write(&binary, b"vp").await.unwrap();
+            let state = || SetupState::new(binary.as_path(), None).unwrap();
+            state().save_preferences().await.unwrap();
+            assert!(matches!(
+                state().status(true, None).await.unwrap(),
+                SetupStatus::PreferencesSaved
+            ));
+            assert!(state().completed_binary(true).await.unwrap().is_none());
+
+            state().save(&binary).await.unwrap();
+            state().save_preferences().await.unwrap();
+            assert_eq!(state().completed_binary(true).await.unwrap(), Some(binary.clone()));
+
+            tokio::fs::write(&binary, b"replacement").await.unwrap();
+            assert!(matches!(state().status(true, None).await.unwrap(), SetupStatus::Missing));
         })
         .await;
     }

@@ -5,7 +5,7 @@
 
 use std::{
     env,
-    io::{Cursor, Read as _},
+    io::Cursor,
     path::Path,
     process::{self, Output},
     time::{SystemTime, UNIX_EPOCH},
@@ -14,7 +14,7 @@ use std::{
 use flate2::read::GzDecoder;
 use tar::Archive;
 use vp_js_runtime::{JsRuntimeType, download_runtime};
-use vp_pm_cli::{bootstrap_pnpm, npm_user_config_path};
+use vp_pm_cli::{PINNED_PNPM_INTEGRITY, PINNED_PNPM_VERSION, bootstrap_pnpm, npm_user_config_path};
 use vp_shared::EnvConfig;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -31,6 +31,8 @@ fn is_safe_tar_path(path: &Path) -> bool {
         && !starts_with_slash
         && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
+
+const PLATFORM_BINARY_NAMES: [&str; 3] = ["vp", "vp.exe", "vp-shim.exe"];
 
 /// Extract the platform-specific binary and its installation lockfile.
 ///
@@ -83,19 +85,18 @@ pub async fn extract_platform_package(
                 && relative == Path::new(lockfile::INSTALL_LOCKFILE)
                 && entry.header().entry_type().is_file()
             {
-                lockfile::write_atomic(
+                vp_shared::replace_file_durably(
                     &bin_dir_clone.join(lockfile::INSTALL_LOCKFILE),
                     &mut entry,
                 )?;
                 has_lockfile = true;
             }
 
-            if file_name == "vp" || file_name == "vp.exe" || file_name == "vp-shim.exe" {
-                // Binary goes to bin/
+            if PLATFORM_BINARY_NAMES.contains(&file_name) {
+                // Writing into a running binary makes macOS kill every later exec of it.
+                // Replace the file instead.
                 let target = bin_dir_clone.join(file_name);
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
-                std::fs::write(&target, &buf)?;
+                vp_shared::replace_file_durably(&target, &mut entry)?;
 
                 // Set executable permission on Unix
                 #[cfg(unix)]
@@ -119,22 +120,6 @@ pub async fn extract_platform_package(
 
     Ok(())
 }
-
-/// The pnpm version pinned in the wrapper package.json for global installs.
-/// This ensures consistent install behavior regardless of the user's global pnpm version.
-const PINNED_PNPM_VERSION: &str = "10.34.9";
-
-/// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
-/// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this
-/// value, which the binary carries.
-///
-/// A project `.npmrc` may point the registry at any host, so setup must not
-/// trust an integrity value that the download source reports for its own
-/// tarball. This pin is the `sha512` of the official npm tarball for
-/// `PINNED_PNPM_VERSION`. A genuine registry or mirror serves identical bytes
-/// and still matches it, so private registries keep working. Update this value
-/// together with `PINNED_PNPM_VERSION`.
-const PINNED_PNPM_INTEGRITY: &str = "sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32";
 
 /// A reused target version must run its own setup again before accepting commands.
 pub async fn clear_self_setup_marker(version_dir: &AbsolutePath) -> Result<(), Error> {
@@ -172,7 +157,15 @@ pub async fn generate_wrapper_package_json(
         fields.remove("packageManager");
     }
     let content = serde_json::to_string_pretty(&json)? + "\n";
-    tokio::fs::write(version_dir.join("package.json"), content).await?;
+    let target = version_dir.join("package.json");
+    // A partial wrapper would fail the ownership check and block a retry.
+    tokio::task::spawn_blocking(move || {
+        vp_shared::replace_file_durably(&target, content.as_bytes())
+    })
+    .await
+    .map_err(|error| {
+        Error::Setup(format!("Failed to write the wrapper package.json: {error}").into())
+    })??;
     Ok(())
 }
 
@@ -286,6 +279,8 @@ pub async fn write_upgrade_log(
 pub enum NodeVersion<'a> {
     /// Reuse a CI-selected runtime when it supports the pinned pnpm.
     Preferred(&'a str),
+    /// Use a system Node.js compatible with this CLI if it also supports the pinned pnpm.
+    PreferSystem { binary: AbsolutePathBuf, version: String },
     /// Use the target release's exact runtime or fail before activation.
     Required(&'a str),
     /// Use the system `node` and `pnpm` that [`system_install_tools`] checked.
@@ -389,7 +384,7 @@ fn system_tool(
     ))
 }
 
-/// Install production dependencies with a compatible managed Node.js and pinned pnpm.
+/// Install production dependencies with a compatible Node.js and pinned pnpm.
 ///
 /// Spawns: `node <managed-pnpm>/bin/pnpm.cjs install --ignore-workspace`
 /// with `CI=true`. With [`NodeVersion::System`], which `VP_ENV_FORBIDDEN=1`
@@ -509,6 +504,10 @@ async fn prepare_install_runtime(
     node_version: Option<NodeVersion<'_>>,
     registry: Option<&str>,
 ) -> Result<(vp_js_runtime::JsRuntime, AbsolutePathBuf), Error> {
+    // Use the CLI mirror for the installer's pinned pnpm. Leave the registry
+    // unset when neither --registry nor the environment selects a mirror.
+    let env_registry = EnvConfig::npm_registry_from_env();
+    let registry = registry.or(env_registry.as_deref());
     let pnpm_dir = bootstrap_pnpm(PINNED_PNPM_VERSION, PINNED_PNPM_INTEGRITY, registry)
         .await
         .map_err(|error| {
@@ -527,6 +526,14 @@ async fn prepare_install_runtime(
         Error::Setup(format!("Failed to read pnpm's Node.js requirement: {error}").into())
     })?;
     let node_version = match node_version {
+        Some(NodeVersion::PreferSystem { binary, version })
+            if supports_pnpm_node(&package, &version) =>
+        {
+            return Ok((
+                vp_js_runtime::JsRuntime::from_system(JsRuntimeType::Node, binary),
+                pnpm_entry,
+            ));
+        }
         Some(NodeVersion::Required(version)) => {
             if !supports_pnpm_node(&package, version) {
                 return Err(Error::Setup(
@@ -846,15 +853,91 @@ pub async fn lock_install_dir(install_dir: &AbsolutePath) -> Result<std::fs::Fil
 /// The directory can already exist because a kept version or the rollback
 /// target is being installed again. Pass the result to
 /// [`discard_failed_version_dir`] so a failed install keeps that directory.
+/// An existing directory is reused only when it holds the Vite+ wrapper for its
+/// version, or only the `bin` files that an interrupted install leaves, because a
+/// shared data root can hold another tool's semver-named directory.
 pub async fn create_version_dir(version_dir: &AbsolutePath) -> Result<bool, Error> {
     if let Some(parent) = version_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     match tokio::fs::create_dir(version_dir).await {
         Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let unreadable = |path: &Path, error: std::io::Error| {
+                Error::Setup(
+                    format!(
+                        "Could not read {} to verify the Vite+ installation: {error}.",
+                        path.display()
+                    )
+                    .into(),
+                )
+            };
+            let dir = version_dir.as_path();
+            let owned = if !tokio::fs::symlink_metadata(dir)
+                .await
+                .map_err(|error| unreadable(dir, error))?
+                .is_dir()
+            {
+                false
+            } else if has_wrapper_for_version(dir)
+                .await
+                .map_err(|error| unreadable(&dir.join("package.json"), error))?
+            {
+                let bin = dir.join("bin");
+                !entry_type(&bin)
+                    .await
+                    .map_err(|error| unreadable(&bin, error))?
+                    .is_some_and(|kind| kind.is_symlink())
+            } else {
+                is_interrupted_install(dir).await.map_err(|error| unreadable(dir, error))?
+            };
+            if owned {
+                return Ok(false);
+            }
+            Err(Error::Setup(
+                format!(
+                    "Vite+ could not verify {} as its installation. Check its contents and permissions, or choose a dedicated Vite+ data directory.",
+                    version_dir.as_path().display()
+                )
+                .into(),
+            ))
+        }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn entry_type(path: &Path) -> std::io::Result<Option<std::fs::FileType>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn is_interrupted_install(dir: &Path) -> std::io::Result<bool> {
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut has_bin = false;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_name() != "bin" || !entry.file_type().await?.is_dir() {
+            return Ok(false);
+        }
+        has_bin = true;
+    }
+    if !has_bin {
+        return Ok(false);
+    }
+    let mut binaries = tokio::fs::read_dir(dir.join("bin")).await?;
+    while let Some(entry) = binaries.next_entry().await? {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_install_file = PLATFORM_BINARY_NAMES.contains(&name.as_ref())
+            || name == lockfile::INSTALL_LOCKFILE
+            || name == crate::SELF_SETUP_MARKER;
+        if !is_install_file || !entry.file_type().await?.is_file() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Remove a failed install only when [`create_version_dir`] created it.
@@ -873,7 +956,9 @@ pub async fn discard_failed_version_dir(version_dir: &AbsolutePath, created: boo
 
 /// Clean up old version directories, keeping at most `max_keep` versions.
 ///
-/// Sorts by creation time (newest first, matching install.sh behavior) and removes
+/// Only directories holding the wrapper `package.json` for their own version are
+/// considered, because a shared data root can contain other tools' semver-named
+/// directories. Sorts by creation time (newest first, matching install.sh behavior) and removes
 /// the oldest beyond the limit. Protected versions are never removed, even if they
 /// fall outside the keep limit (e.g., the active version after a downgrade).
 pub async fn cleanup_old_versions(
@@ -891,7 +976,10 @@ pub async fn cleanup_old_versions(
         // Only consider entries that parse as semver. Forced-reinstall dirs use
         // semver build metadata (see `forced_reinstall_dir_name`), so they pass
         // this filter and get garbage-collected like any other version dir.
-        if js_semver::Version::parse(&name_str).is_ok() {
+        if js_semver::Version::parse(&name_str).is_ok()
+            && entry.file_type().await.is_ok_and(|kind| kind.is_dir())
+            && has_wrapper_for_version(&entry.path()).await.unwrap_or(false)
+        {
             let metadata = entry.metadata().await?;
             // Use creation time (birth time), fallback to modified time
             let time = metadata.created().unwrap_or_else(|_| {
@@ -912,6 +1000,28 @@ pub async fn cleanup_old_versions(
     }
 
     Ok(())
+}
+
+/// Whether `dir` holds the wrapper written by [`generate_wrapper_package_json`]
+/// for the version that its directory name names. Every installer has written it.
+async fn has_wrapper_for_version(dir: &Path) -> std::io::Result<bool> {
+    let dir_name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let manifest = dir.join("package.json");
+    if !entry_type(&manifest).await?.is_some_and(|kind| kind.is_file()) {
+        return Ok(false);
+    }
+    let content = match tokio::fs::read(manifest).await {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Ok(wrapper) = serde_json::from_slice::<serde_json::Value>(&content) else {
+        return Ok(false);
+    };
+    Ok(wrapper["name"] == "vp-global"
+        && wrapper["dependencies"]["vite-plus"]
+            .as_str()
+            .is_some_and(|version| is_install_dir_for_version(&dir_name, version)))
 }
 
 /// Select the version directories that [`cleanup_old_versions`] removes.
@@ -1075,14 +1185,13 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, server.base_url().as_str()),
             ],
             |env| async move {
-                // Key-address the seeded pnpm by its pin, so setup reuses it from
-                // the cache instead of fetching it from a registry.
-                let cache_key = vp_pm_cli::install_cache_key(Some(PINNED_PNPM_INTEGRITY), None);
-                let pnpm = vp_pm_cli::package_manager_install_dir(
+                // Seed the same pinned pnpm install that setup will look up.
+                let pnpm = vp_pm_cli::resolve_package_manager_install_dir(
                     vp_pm_cli::PackageManagerType::Pnpm,
                     PINNED_PNPM_VERSION,
-                    cache_key.as_deref(),
-                );
+                    Some(PINNED_PNPM_INTEGRITY),
+                )
+                .unwrap();
                 tokio::fs::create_dir_all(pnpm.join("bin")).await.unwrap();
                 for name in ["pnpm", "pnpm.cmd", "pnpm.ps1", "pnpm.cjs"] {
                     tokio::fs::write(pnpm.join("bin").join(name), "").await.unwrap();
@@ -1119,7 +1228,20 @@ mod tests {
                 assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 index.assert_calls(0);
 
+                let system_node = env.dirs.data.join("system-node");
+                let prefer_system = || NodeVersion::PreferSystem {
+                    binary: system_node.clone(),
+                    version: "22.23.1".into(),
+                };
+                let (runtime, entry) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.get_binary_path(), system_node);
+                assert_eq!(entry, pnpm.join("bin/pnpm.cjs"));
+
                 tokio::fs::write(manifest, r#"{"engines":{"node":">=24"}}"#).await.unwrap();
+                let (runtime, _) =
+                    prepare_install_runtime(Some(prefer_system()), None).await.unwrap();
+                assert_eq!(runtime.version(), DEFAULT_INSTALL_NODE_VERSION);
                 let (runtime, _) =
                     prepare_install_runtime(Some(NodeVersion::Preferred("22.23.1")), None)
                         .await
@@ -1196,6 +1318,38 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reinstalling_a_binary_replaces_the_file_instead_of_writing_into_it() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        use flate2::{Compression, write::GzEncoder};
+
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        archive.append_data(&mut header, "package/vp", &b"new"[..]).unwrap();
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let directory = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let binary = directory.join("bin/vp");
+        std::fs::create_dir_all(directory.join("bin")).unwrap();
+        std::fs::write(&binary, b"old").unwrap();
+        let original = std::fs::metadata(&binary).unwrap().ino();
+
+        EnvConfig::with_vars_async([("VP_SETUP_SKIP_INSTALL_LOCKFILE", None::<&str>)], |_| async {
+            extract_platform_package(&archive, &directory).await.unwrap();
+        })
+        .await;
+
+        let installed = std::fs::metadata(&binary).unwrap();
+        assert_ne!(installed.ino(), original);
+        assert_eq!(installed.permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read(&binary).unwrap(), b"new");
     }
 
     #[tokio::test]
@@ -1372,14 +1526,32 @@ mod tests {
 
         // Keeping no versions makes the outcome independent of creation order.
         let forced = "0.1.23+force.123.456";
-        for name in [forced, "0.1.24", "0.1.25", "current"] {
+        for (name, version) in [(forced, "0.1.23"), ("0.1.24", "0.1.24"), ("0.1.25", "0.1.25")] {
+            let dir = install_dir.join(name);
+            tokio::fs::create_dir(&dir).await.unwrap();
+            generate_wrapper_package_json(&dir, version).await.unwrap();
+        }
+        tokio::fs::create_dir(install_dir.join("current")).await.unwrap();
+        // A shared data root can hold other tools' semver-named directories.
+        let foreign = ["1.0.0", "1.1.0", "1.2.0", "1.3.0"];
+        for name in foreign {
             tokio::fs::create_dir(install_dir.join(name)).await.unwrap();
         }
+        tokio::fs::write(install_dir.join("1.1.0/package.json"), "{}").await.unwrap();
+        tokio::fs::write(install_dir.join("1.2.0/package.json"), "not json").await.unwrap();
+        // A wrapper for another version does not identify this directory.
+        generate_wrapper_package_json(&install_dir.join("1.3.0"), "0.1.24").await.unwrap();
 
         cleanup_old_versions(&install_dir, 0, &["0.1.25"]).await.unwrap();
 
         assert!(!tokio::fs::try_exists(install_dir.join(forced)).await.unwrap());
         assert!(!tokio::fs::try_exists(install_dir.join("0.1.24")).await.unwrap());
+        for name in foreign {
+            assert!(
+                tokio::fs::try_exists(install_dir.join(name)).await.unwrap(),
+                "{name} is not a Vite+ installation and must survive cleanup"
+            );
+        }
         assert!(
             tokio::fs::try_exists(install_dir.join("0.1.25")).await.unwrap(),
             "protected version must survive cleanup"
@@ -1428,10 +1600,156 @@ mod tests {
         let existing = data.join("1.1.0");
         std::fs::create_dir_all(existing.join("bin")).unwrap();
         std::fs::write(existing.join("bin").join("vp"), "kept").unwrap();
+        generate_wrapper_package_json(&existing, "1.1.0").await.unwrap();
         let created = create_version_dir(&existing).await.unwrap();
         assert!(!created);
         discard_failed_version_dir(&existing, created).await;
         assert_eq!(std::fs::read_to_string(existing.join("bin").join("vp")).unwrap(), "kept");
+    }
+
+    #[tokio::test]
+    async fn create_version_dir_rejects_another_tools_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = AbsolutePathBuf::new(temp.path().join("data")).unwrap();
+
+        let empty = data.join("1.0.0");
+        std::fs::create_dir_all(&empty).unwrap();
+        let foreign = data.join("1.1.0");
+        std::fs::create_dir_all(&foreign).unwrap();
+        let foreign_manifest = r#"{"name":"other","dependencies":{"vite-plus":"1.1.0"}}"#;
+        std::fs::write(foreign.join("package.json"), foreign_manifest).unwrap();
+        std::fs::write(foreign.join(".npmrc"), "registry=https://example.test\n").unwrap();
+        let wrapper_for_other_version = data.join("1.2.0");
+        std::fs::create_dir_all(&wrapper_for_other_version).unwrap();
+        generate_wrapper_package_json(&wrapper_for_other_version, "1.1.0").await.unwrap();
+        let bin_beside_other_files = data.join("1.3.0");
+        std::fs::create_dir_all(bin_beside_other_files.join("bin")).unwrap();
+        std::fs::write(bin_beside_other_files.join("notes.txt"), "other tool").unwrap();
+        // Reusing any of these would add a wrapper, and cleanup would later delete the
+        // other tool's files.
+        let mut other_files_in_bin = Vec::new();
+        for (version, file) in [
+            ("1.4.0", "other-tool"),
+            ("1.5.0", "vp.exe/data.txt"),
+            ("1.6.0", ".tmp-backup/notes.txt"),
+            ("1.7.0", ".tmp-report"),
+            ("1.8.0", ".tmpA1b2C3"),
+        ] {
+            let dir = data.join(version);
+            let path = dir.join("bin").join(file);
+            std::fs::create_dir_all(path.as_path().parent().unwrap()).unwrap();
+            std::fs::write(&path, "other tool").unwrap();
+            other_files_in_bin.push(dir);
+        }
+
+        for dir in [&empty, &foreign, &wrapper_for_other_version, &bin_beside_other_files]
+            .into_iter()
+            .chain(&other_files_in_bin)
+        {
+            let error = create_version_dir(dir).await.unwrap_err().to_string();
+            assert!(error.contains("could not verify"), "{dir:?}: {error}");
+            assert!(!error.contains("remove"), "{dir:?}: {error}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(foreign.join("package.json")).unwrap(),
+            foreign_manifest
+        );
+        assert_eq!(
+            std::fs::read_to_string(foreign.join(".npmrc")).unwrap(),
+            "registry=https://example.test\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_version_dir_reuses_an_interrupted_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let interrupted = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
+        std::fs::create_dir_all(interrupted.join("bin")).unwrap();
+        std::fs::write(interrupted.join("bin").join("vp"), "partial").unwrap();
+        let extracting = AbsolutePathBuf::new(temp.path().join("1.3.0")).unwrap();
+        std::fs::create_dir_all(extracting.join("bin")).unwrap();
+
+        for dir in [&interrupted, &extracting] {
+            assert!(!create_version_dir(dir).await.unwrap(), "{dir:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_version_dir_rejects_symlinks_below_the_data_root() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let data = root.join("data");
+        std::fs::create_dir(root.join("real-data")).unwrap();
+        symlink(root.join("real-data"), &data).unwrap();
+        let version = data.join("1.2.3");
+        assert!(create_version_dir(&version).await.unwrap());
+        generate_wrapper_package_json(&version, "1.2.3").await.unwrap();
+        assert!(!create_version_dir(&version).await.unwrap());
+
+        let outside = root.join("outside");
+        std::fs::create_dir_all(outside.join("bin")).unwrap();
+        let linked_version = data.join("1.2.4");
+        symlink(&outside, &linked_version).unwrap();
+        assert!(create_version_dir(&linked_version).await.is_err());
+
+        symlink(outside.join("bin"), version.join("bin")).unwrap();
+        assert!(create_version_dir(&version).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_ownership_evidence_cannot_authorize_reuse_or_cleanup() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let data = root.join("data");
+        let version = data.join("1.2.3");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("notes.txt"), "keep").unwrap();
+        generate_wrapper_package_json(&root, "1.2.3").await.unwrap();
+        let wrapper = version.join("package.json");
+        symlink(root.join("package.json"), &wrapper).unwrap();
+        let linked_version = data.join("1.2.4");
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        generate_wrapper_package_json(&outside, "1.2.4").await.unwrap();
+        symlink(&outside, &linked_version).unwrap();
+
+        assert!(create_version_dir(&version).await.is_err());
+        assert!(create_version_dir(&linked_version).await.is_err());
+        cleanup_old_versions(&data, 0, &[]).await.unwrap();
+        assert!(wrapper.as_path().is_symlink());
+        assert!(linked_version.as_path().is_symlink());
+        assert_eq!(std::fs::read_to_string(version.join("notes.txt")).unwrap(), "keep");
+        assert!(outside.join("package.json").as_path().is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_version_dir_reports_an_unreadable_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = AbsolutePathBuf::new(temp.path().join("1.2.0")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        generate_wrapper_package_json(&dir, "1.2.0").await.unwrap();
+        let manifest = dir.join("package.json");
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&manifest).is_ok() {
+            // Root reads the file regardless of its mode.
+            return;
+        }
+
+        let error = create_version_dir(&dir).await.unwrap_err().to_string();
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(error.contains(&manifest.as_path().display().to_string()), "{error}");
+        assert!(error.contains("Permission denied"), "{error}");
+        assert!(!error.contains("remove"), "{error}");
+        assert!(std::fs::read_to_string(&manifest).unwrap().contains("vp-global"));
     }
 
     #[tokio::test]

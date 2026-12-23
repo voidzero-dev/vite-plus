@@ -2,12 +2,12 @@
 
 Vite+ is the web toolchain behind `vp`: Vite, Rolldown, Vitest, tsdown, Oxlint, Oxfmt, Vite Task, runtime and package-manager workflows, and project creation/migration.
 
-For changes to the guidance shipped to user projects, use `packages/cli/AGENTS.md` and `packages/cli/src/utils/agent.ts`. Leave those files unchanged for root-guide tasks.
+For changes to the guidance shipped to user projects, use `packages/cli/AGENTS.template.md` and `packages/cli/src/utils/agent.ts`. Leave those files unchanged for root-guide tasks.
 
 ## Context by Task
 
 - **CLI routing**: `packages/cli/src/bin.ts` dispatches JS commands; `packages/cli/binding/src/lib.rs` and `packages/cli/binding/src/cli/mod.rs` handle local NAPI commands. Global routing starts at `crates/vp_global_cli/src/main.rs` and `crates/vp_global_cli/src/cli.rs`. Compare global and local paths for routing bugs.
-- **Package managers and runtimes**: use `crates/vp_pm_cli/` and `crates/vp_js_runtime/`. The Windows shim trampoline lives in `crates/vp_trampoline/`, outside the Cargo workspace.
+- **Package managers and runtimes**: use `crates/vp_pm_cli/` and `crates/vp_js_runtime/`. The Windows shim trampoline lives in `crates/vp_trampoline/`.
 - **Config loading**: compare the [static extractor](crates/vp_static_config/README.md) with the JS fallback in `packages/cli/src/resolve-vite-config.ts`.
 - **Migration**: follow the [migrator instructions](packages/cli/src/migration/migrator/README.md) when changing `vp migrate`; use [migration rules](docs/guide/migrate-rules.md) for expected behavior.
 - **Bundled tools and exports**: use [CLI bundling](packages/cli/BUNDLING.md) and [core bundling](packages/core/BUNDLING.md). Test resolution starts at `packages/cli/src/resolve-test.ts`; `packages/cli/build.ts` generates test API shims.
@@ -40,6 +40,8 @@ Choose checks for the changed layer:
 
 For local CLI installation, use a fresh absolute temporary `VP_HOME` and set `VP_SELF_SETUP_NO_MODIFY_PATH=1`. Keep installation, checks, and `PATH` changes inside one subshell; remove the temporary installation on exit. Follow the [isolated installation procedure](CONTRIBUTING.md#isolated-cli-installation). Test shell setup through the snapshot runner's isolated homes.
 
+The `node`, `npm`, `pnpm`, and `vp` commands on `PATH` can be shims of an installed Vite+. A shim that gets a new `VP_HOME` can run first-use setup for that root and write the shell profiles. Before ordinary commands, unset a stale temporary `VP_HOME` that the shell inherited from an earlier test. In an isolated installation, keep the fresh `VP_HOME` in the same subshell until installation and checks finish: `VP_HOME` selects the installation directory, and without it `pnpm bootstrap-cli` installs the local build into the developer's real installation. Each time you set a temporary `VP_HOME`, also set `VP_SELF_SETUP_NO_MODIFY_PATH=1`, which stops the shell profile writes. In Rust tests, spawn tools from `PATH` inside `EnvConfig::with_path_tools`. See [stale `VP_HOME` and shell profiles](CONTRIBUTING.md#stale-vp_home-and-shell-profiles) for the cause and the repair.
+
 | Change                         | Validation                                                                                                                         |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Documentation / agent guidance | Verify referenced paths, commands, and links; `git diff --check -- <files>`                                                        |
@@ -54,7 +56,7 @@ Validate `vp check`, lint, format, and type-check changes end-to-end: bundled-to
 
 ### CLI Snapshots
 
-Write new CLI tests, including interactive flows, in `crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/`. Read the [snapshot runner instructions](crates/vp_cli_snapshots/tests/cli_snapshots/README.md) before adding cases; they define `snapshots.toml`, CLI flavors, `vpt` helpers, and prompt milestones. See [the RFC](rfcs/interactive-snapshot-tests.md) for design rationale.
+Write new CLI tests, including interactive flows, in `crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/`. Keep related cases together when they share a starting project. Read the [snapshot runner instructions](crates/vp_cli_snapshots/tests/cli_snapshots/README.md) before adding cases; they define `snapshots.toml`, CLI flavors, `vpt` helpers, and prompt milestones. See [the RFC](rfcs/interactive-snapshot-tests.md) for design rationale.
 
 - Steps are argv arrays without an implicit shell. Use `vpt` helpers instead of coreutils for portable file operations.
 - For package-manager cases, prefer the runner's local registry, [shared registry fixtures](crates/vp_cli_snapshots/tests/cli_snapshots/registry/README.md), and response cache over new public-registry requests. Keep package-manager caches isolated per case, and refresh recorded fixtures only through the explicit maintenance command.
@@ -64,4 +66,4 @@ Write new CLI tests, including interactive flows, in `crates/vp_cli_snapshots/te
 
 ## Pull Requests
 
-Prefer a stack of small PRs for work with separable layers. Use the `gh-stack` extension or github.com; stacks require branches in this repository, so use standalone PRs from forks. Follow [CONTRIBUTING.md](CONTRIBUTING.md#submitting-pull-requests) for submission and commit-signing requirements.
+Prefer [stacked PRs](CONTRIBUTING.md#submitting-pull-requests) for changes that build on each other. For branches in this repository, use the `gh-stack` extension or GitHub.com. We recommend [forkstack](https://forkstack.dev/) for stacks from forks.

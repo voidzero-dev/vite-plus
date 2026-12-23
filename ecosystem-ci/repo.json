@@ -80,7 +80,7 @@
   "vinext": {
     "repository": "https://github.com/cloudflare/vinext.git",
     "branch": "main",
-    "hash": "b0f179fdbe53143c60edbd892e596d3d69607381",
+    "hash": "535ddd7d066349191613aa6c29f0a0c52a563278",
     "forceFreshMigration": true
   },
   "videojs-v10": {
@@ -111,7 +111,7 @@
   "codiff": {
     "repository": "https://github.com/nkzw-tech/codiff.git",
     "branch": "main",
-    "hash": "1bfbe4506f5321bd419d56f40d8b02a5f6fc82c7",
+    "hash": "937a13f83bfe2471d63dece8bcfb5ecc60edc967",
     "forceFreshMigration": true
   },
   "vite-plus-jest-dom-repro": {

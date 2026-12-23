@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -118,6 +119,8 @@ export const HOOK_STUB_SCRIPT = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n';
 export interface InstallResult {
   message: string;
   isError: boolean;
+  /** `git-not-found`: the `git` binary is not installed. `vp config` skips the hooks step for it. */
+  reason?: 'git-not-found';
 }
 
 export interface UnsafeHookInstallPath {
@@ -145,8 +148,14 @@ export function normalizeHooksPath(hooksPath: string): string {
 
 function gitRevParse(...flags: Array<string>): string | InstallResult {
   const result = spawnSync('git', ['rev-parse', ...flags]);
+  const spawnError: NodeJS.ErrnoException | undefined = result.error;
+  if (spawnError?.code === 'ENOENT') {
+    return { message: 'git command not found', isError: true, reason: 'git-not-found' };
+  }
   if (result.status === null || result.status === undefined) {
-    return { message: 'git command not found', isError: true };
+    // git is installed, but a signal stopped it or the OS refused to start it.
+    const cause = spawnError?.message ?? result.signal ?? 'no exit status';
+    return { message: `failed to run git rev-parse (${cause})`, isError: true };
   }
   if (result.status !== 0) {
     return { message: ".git can't be found", isError: false };
@@ -229,8 +238,10 @@ function describeUnsafeHookInstallPath(unsafePath: UnsafeHookInstallPath): strin
   return `hook path "${unsafePath.relativePath}" is not a file`;
 }
 
+const GENERATED_HOOK_MODE = 0o755;
+
 /**
- * Replace a generated hook file with a new file. A hook shell that sourced an
+ * Replace a stale generated hook file with a new file. A hook shell that sourced an
  * older dispatcher keeps that file open and can read more of it after the hook
  * runs `vp config` (#3567). An in-place write would give that shell bytes of the
  * new file. A rename leaves the shell on the old file. Fall back to an in-place
@@ -238,14 +249,30 @@ function describeUnsafeHookInstallPath(unsafePath: UnsafeHookInstallPath): strin
  * the target.
  */
 function writeGeneratedHookFile(filePath: string, content: string): void {
+  try {
+    const stats = lstatSync(filePath, { throwIfNoEntry: false });
+    if (
+      stats?.isFile() &&
+      stats.size === Buffer.byteLength(content) &&
+      (process.platform === 'win32'
+        ? (stats.mode & 0o200) !== 0
+        : (stats.mode & 0o7777) === GENERATED_HOOK_MODE) &&
+      readFileSync(filePath, 'utf8') === content
+    ) {
+      return;
+    }
+  } catch {
+    // An unreadable file may still be replaceable.
+  }
+
   // A random name cannot match a temp file from a crashed run, or from a run in
   // another container that has the same pid.
   const tempPath = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     // `wx` refuses an existing path, so the write never follows a link at the
     // temp path. `findUnsafeHookInstallPath` checks only the final names.
-    writeFileSync(tempPath, content, { flag: 'wx', mode: 0o755 });
-    chmodSync(tempPath, 0o755);
+    writeFileSync(tempPath, content, { flag: 'wx', mode: GENERATED_HOOK_MODE });
+    chmodSync(tempPath, GENERATED_HOOK_MODE);
     renameSync(tempPath, filePath);
     return;
   } catch {
@@ -255,8 +282,8 @@ function writeGeneratedHookFile(filePath: string, content: string): void {
       // A temp file that Windows still locks stays behind. The fallback still runs.
     }
   }
-  writeFileSync(filePath, content, { mode: 0o755 });
-  chmodSync(filePath, 0o755);
+  writeFileSync(filePath, content, { mode: GENERATED_HOOK_MODE });
+  chmodSync(filePath, GENERATED_HOOK_MODE);
 }
 
 function gitConfigGet(key: string, options?: { local?: boolean; bool?: boolean }): string | null {
@@ -462,14 +489,28 @@ function buildHooksLocation(
   return { toplevel: git.toplevel, baseDir, dir: hooksDir, prefix, target };
 }
 
-function tryAdoptEffectiveDispatcher(git: {
-  toplevel: string;
-  prefix: string;
-}): HooksLocation | null {
-  const existing = getEffectiveHooksPath();
-  if (!existing) {
-    return null;
+function isVitePlusDispatcherScript(dispatcherDir: string): boolean {
+  const dispatcherPath = join(dispatcherDir, 'h');
+  try {
+    const stats = lstatSync(dispatcherPath, { throwIfNoEntry: false });
+    if (!stats || !stats.isFile()) {
+      return false;
+    }
+    const content = readFileSync(dispatcherPath, 'utf8');
+    return (
+      content.includes('VP_GIT_HOOKS') ||
+      content.includes('VITE_GIT_HOOKS') ||
+      content.includes('VITE+ -')
+    );
+  } catch {
+    return false;
   }
+}
+
+function tryAdoptEffectiveDispatcher(
+  git: { toplevel: string; prefix: string },
+  existing: string,
+): HooksLocation | null {
   const abs = isAbsolute(existing) ? existing : resolve(git.toplevel, existing);
   let dispatcherDir: string;
   try {
@@ -477,7 +518,7 @@ function tryAdoptEffectiveDispatcher(git: {
   } catch {
     return null;
   }
-  if (!existsSync(join(dispatcherDir, 'h'))) {
+  if (!isVitePlusDispatcherScript(dispatcherDir)) {
     return null;
   }
   const hooksAbs = resolve(dispatcherDir, '..');
@@ -510,35 +551,35 @@ export function resolveHooksLocation(
   dir?: string,
   options: ResolveHooksLocationOptions = {},
 ): HooksLocation | InstallResult {
+  return resolveHooksLocationWithConfig(dir, options).location;
+}
+
+function resolveHooksLocationWithConfig(
+  dir: string | undefined,
+  options: ResolveHooksLocationOptions,
+) {
   const git = getGitWorktree();
   if ('isError' in git) {
-    return git;
+    return { location: git };
   }
-
-  let prefix: string;
-  let hooksDir: string;
   if (dir !== undefined) {
-    prefix = git.prefix;
-    hooksDir = dir;
-  } else {
-    const storedDir = getStoredHooksDir();
-    if (storedDir) {
-      hooksDir = storedDir;
-      prefix = getStoredHooksPrefix() ?? git.prefix;
-    } else if (options.adoptEffectiveDispatcher) {
-      const adopted = tryAdoptEffectiveDispatcher(git);
-      if (adopted) {
-        return adopted;
-      }
-      hooksDir = DEFAULT_HOOKS_DIR;
-      prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
-    } else {
-      hooksDir = DEFAULT_HOOKS_DIR;
-      prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
-    }
+    return { location: buildHooksLocation(git, dir, git.prefix) };
   }
 
-  return buildHooksLocation(git, hooksDir, prefix);
+  const storedDir = getStoredHooksDir();
+  if (storedDir) {
+    const prefix = getStoredHooksPrefix() ?? git.prefix;
+    return { location: buildHooksLocation(git, storedDir, prefix), storedDir };
+  }
+
+  const effectiveHooksPath = options.adoptEffectiveDispatcher ? getEffectiveHooksPath() : undefined;
+  const adopted = effectiveHooksPath ? tryAdoptEffectiveDispatcher(git, effectiveHooksPath) : null;
+  const prefix = options.unstoredPrefix === 'root' ? '' : git.prefix;
+  return {
+    location: adopted ?? buildHooksLocation(git, DEFAULT_HOOKS_DIR, prefix),
+    storedDir,
+    effectiveHooksPath,
+  };
 }
 
 function validateHooksDir(dir: string): InstallResult | null {
@@ -564,7 +605,12 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
   return result.status === 0 ? result.stdout?.toString().trim() : '';
 }
 
-type HuskyReplacement = 'automatic' | 'explicit' | 'non-empty' | null;
+type HuskyReplacement =
+  | { kind: 'automatic' }
+  | { kind: 'explicit' }
+  | { kind: 'non-empty' }
+  | { kind: 'blocked'; reason: string }
+  | null;
 
 /** Only reclaim a repository-local Husky setup after hooks were moved. */
 function getHuskyReplacement(
@@ -572,6 +618,8 @@ function getHuskyReplacement(
   location: HooksLocation,
   replaceHusky: boolean,
 ): HuskyReplacement {
+  const blocked = (reason: string): HuskyReplacement =>
+    replaceHusky ? { kind: 'blocked', reason } : null;
   const normalized = normalizeHooksPath(hooksPath);
   if (normalized !== '.husky' && normalized !== join('.husky', '_')) {
     return null;
@@ -579,7 +627,7 @@ function getHuskyReplacement(
   // Never override a global, worktree, or command-scoped hook policy.
   const scoped = spawnSync('git', ['config', '--show-scope', '--get', 'core.hooksPath']);
   if (scoped.status !== 0 || !scoped.stdout.toString().startsWith('local\t')) {
-    return null;
+    return blocked('core.hooksPath is not configured in local git config');
   }
   // Local config is shared by linked worktrees. Inspecting only this checkout
   // cannot establish whether the others have also migrated away from Husky.
@@ -591,7 +639,7 @@ function getHuskyReplacement(
       .split('\0')
       .filter((field) => field.startsWith('worktree ')).length !== 1
   ) {
-    return null;
+    return blocked('repository has multiple git worktrees sharing git config');
   }
   let hasEntries = false;
   try {
@@ -606,7 +654,7 @@ function getHuskyReplacement(
         continue;
       }
       if (!stats.isDirectory() || stats.isSymbolicLink()) {
-        return null;
+        return blocked('existing Husky directory contains unsupported links or nested directories');
       }
       const names = readdirSync(directory);
       if (directory === activeHooksDir && names.length > 0) {
@@ -619,19 +667,30 @@ function getHuskyReplacement(
         hasEntries = true;
         const entry = lstatSync(join(directory, name));
         if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink > 1) {
-          return null;
+          return blocked(
+            'existing Husky directory contains unsupported links or nested directories',
+          );
         }
       }
     }
-    // A dispatcher alone is not evidence of a completed migration.
-    if (
-      !SUPPORTED_GIT_HOOK_NAMES.some((hook) =>
-        lstatSync(join(location.baseDir, location.dir, hook), { throwIfNoEntry: false })?.isFile(),
-      ) ||
-      !existsSync(join(location.toplevel, 'package.json'))
-    ) {
-      return null;
-    }
+  } catch {
+    return blocked('existing Husky directory contains unsupported links or nested directories');
+  }
+  // A dispatcher alone is not evidence of a completed migration.
+  const targetDirLabel = displayHooksDir(location);
+  if (
+    !SUPPORTED_GIT_HOOK_NAMES.some((hook) =>
+      lstatSync(join(location.baseDir, location.dir, hook), { throwIfNoEntry: false })?.isFile(),
+    )
+  ) {
+    return blocked(
+      `no hook scripts found in ${targetDirLabel} yet (add ${targetDirLabel}/pre-commit or other migrated hooks first)`,
+    );
+  }
+  if (!existsSync(join(location.toplevel, 'package.json'))) {
+    return blocked('package.json not found at repository root');
+  }
+  try {
     // Include ancestor manifests when hooks are configured from a workspace package.
     const relativeBase = relative(location.toplevel, location.baseDir);
     let currentDirectory = location.toplevel;
@@ -646,8 +705,13 @@ function getHuskyReplacement(
         continue;
       }
       const pkg = readJsonFile(manifest);
-      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg) || 'husky' in pkg) {
-        return null;
+      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+        return blocked('could not read package.json to verify Husky was removed');
+      }
+      if ('husky' in pkg) {
+        return blocked(
+          'package.json still references "husky" (remove husky from dependencies, config, and scripts first)',
+        );
       }
       for (const key of [
         'dependencies',
@@ -657,7 +721,9 @@ function getHuskyReplacement(
       ]) {
         const dependencies = pkg[key];
         if (dependencies && typeof dependencies === 'object' && 'husky' in dependencies) {
-          return null;
+          return blocked(
+            'package.json still references "husky" (remove husky from dependencies, config, and scripts first)',
+          );
         }
       }
       if (
@@ -667,17 +733,19 @@ function getHuskyReplacement(
           (script) => typeof script === 'string' && /\bhusky\b/.test(script),
         )
       ) {
-        return null;
+        return blocked(
+          'package.json still references "husky" (remove husky from dependencies, config, and scripts first)',
+        );
       }
     }
   } catch {
     // Unreadable or invalid manifests are not evidence that Husky was removed.
-    return null;
+    return blocked('could not read package.json to verify Husky was removed');
   }
   if (replaceHusky) {
-    return 'explicit';
+    return { kind: 'explicit' };
   }
-  return hasEntries ? 'non-empty' : 'automatic';
+  return hasEntries ? { kind: 'non-empty' } : { kind: 'automatic' };
 }
 
 function unsetScopedHooksPath(scope: 'local' | 'worktree'): InstallResult | null {
@@ -797,11 +865,17 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     !hooksPathsEqual(existingHooksPath, location.target, location.toplevel)
   ) {
     replacement = getHuskyReplacement(existingHooksPath, location, options.replaceHusky === true);
-    if (replacement === null || replacement === 'non-empty') {
+    if (
+      replacement === null ||
+      replacement.kind === 'non-empty' ||
+      replacement.kind === 'blocked'
+    ) {
       const guidance =
-        replacement === 'non-empty'
+        replacement?.kind === 'non-empty'
           ? `. Vite+ hooks at ${displayHooksDir(location)} are not active. Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`
-          : '';
+          : replacement?.kind === 'blocked'
+            ? `: ${replacement.reason}`
+            : '';
       return {
         message: `core.hooksPath is already set to "${existingHooksPath}", skipping${guidance}`,
         isError: false,
@@ -834,7 +908,7 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     return { message: storeDir.error || 'failed to store hooks directory', isError: true };
   }
 
-  if (replacement === 'explicit') {
+  if (replacement?.kind === 'explicit') {
     return {
       message: `Git hook dispatcher installed at ${displayHooksDir(location)}/_. Replaced core.hooksPath "${existingHooksPath}". Old Husky files were preserved, but hooks from "${existingHooksPath}" no longer run. Custom checks must be migrated to ${displayHooksDir(location)}.`,
       isError: false,
@@ -954,7 +1028,7 @@ export function disable(dir?: string): InstallResult {
  * Report whether Vite+ hooks are set up, disabled by preference, and active.
  */
 export function status(dir?: string): InstallResult & { status?: HooksStatus } {
-  const location = resolveHooksLocation(dir, {
+  const { location, storedDir, effectiveHooksPath } = resolveHooksLocationWithConfig(dir, {
     unstoredPrefix: 'root',
     adoptEffectiveDispatcher: true,
   });
@@ -962,7 +1036,7 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
     return location;
   }
   const hooksDir = displayHooksDir(location);
-  const existingHooksPath = getEffectiveHooksPath();
+  const existingHooksPath = effectiveHooksPath ?? getEffectiveHooksPath();
   const userDisabled = isHooksUserDisabled();
   const dispatcherInstalled = existsSync(join(location.baseDir, location.dir, '_', 'h'));
   const ownsHooksPath =
@@ -985,9 +1059,10 @@ export function status(dir?: string): InstallResult & { status?: HooksStatus } {
   // - disabled (local): user ran `vp hooks disable`
   // - enabled: enable ran (or hooks are currently owned/installed)
   // - not set: no disable preference and no evidence of a prior enable
+  const preferenceDir = !userDisabled && storedDir === undefined ? getStoredHooksDir() : storedDir;
   const preferenceLabel = userDisabled
     ? 'disabled (local)'
-    : getStoredHooksDir() || dispatcherInstalled || ownsHooksPath
+    : preferenceDir || dispatcherInstalled || ownsHooksPath
       ? 'enabled'
       : 'not set';
   const hooksPathLabel = existingHooksPath || '(unset)';

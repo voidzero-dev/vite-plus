@@ -1,9 +1,11 @@
 import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { findMonorepoRoot } from '../../binding/index.js';
-import { hasViteConfig, resolveViteConfig } from '../resolve-vite-config.ts';
+import { loadUserConfig } from '../load-user-config.ts';
+import { hasViteConfig } from '../resolve-vite-config.ts';
+import { cancelAndExit } from '../utils/cli-prompts.ts';
+import { configNodeEnv } from '../utils/config-node-env.ts';
 import { errorMessage } from '../utils/error.ts';
-import { cancelAndExit } from '../utils/prompts.ts';
 import type { CreateTemplateEntry, OrgManifest, OrgTemplateEntry } from './org-manifest.ts';
 import {
   CreateConfigSchemaError,
@@ -14,12 +16,7 @@ import {
   readOrgManifest,
   validateCreateTemplates,
 } from './org-manifest.ts';
-import {
-  formatManifestTable,
-  ORG_PICKER_BUILTIN_ESCAPE,
-  ORG_PICKER_CANCEL,
-  pickOrgTemplate,
-} from './org-picker.ts';
+import { formatManifestTable, ORG_PICKER_BUILTIN_ESCAPE, pickOrgTemplate } from './org-picker.ts';
 import { ensureOrgPackageExtracted, resolveBundledPath } from './org-tarball.ts';
 
 /**
@@ -171,9 +168,6 @@ export async function resolveOrgManifestForCreate(args: {
       process.exit(1);
     }
     const picked = await pickOrgTemplate(manifest, { isMonorepo: args.isMonorepo });
-    if (picked === ORG_PICKER_CANCEL) {
-      cancelAndExit();
-    }
     if (picked === ORG_PICKER_BUILTIN_ESCAPE) {
       // Only the in-monorepo filter can empty the list today; the message
       // stays in sync if more context-specific filters are added here.
@@ -233,10 +227,9 @@ export async function getConfiguredCreate(
   }
   let create: { defaultTemplate?: unknown; templates?: unknown } | undefined;
   try {
-    const config = (await resolveViteConfig(projectRoot)) as {
-      create?: { defaultTemplate?: unknown; templates?: unknown };
-    };
-    create = config.create;
+    process.env.NODE_ENV = configNodeEnv();
+    const loaded = await loadUserConfig({ cwd: projectRoot, fields: ['create'] });
+    create = loaded?.config.create;
   } catch (error) {
     if (options?.throwOnReadError) {
       throw error;

@@ -24,30 +24,51 @@ import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
-import { setBlocking } from './utils/stdio.ts';
-import { accent, errorMsg, log } from './utils/terminal.ts';
-import { setUserAgent } from './utils/user-agent.ts';
+import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
+import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
+import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
 
 setUserAgent();
+
+// A nested vp command starts its own invocation.
+delete process.env.VP_CONFIG_SNAPSHOT_FILE;
+let checkSnapshotFile: string | undefined;
+
+function checkTool(resolve: typeof lint) {
+  return async () => {
+    const tool = await resolve();
+    if (checkSnapshotFile) {
+      tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
+    }
+    return tool;
+  };
+}
 
 // Node.js sets O_NONBLOCK when pipe-backed stdio is first accessed. Materialize
 // the output streams before restoring the blocking semantics expected by Rust.
 const { stdout, stderr } = process;
 ensureBlockingStdio();
 
-/**
- * Loading a config through Vite imports `node:process` as ESM, and building that
- * namespace reads every `process` getter, so `process.stdin` is created and its
- * descriptor becomes non-blocking, TTY or pipe. Tasks inherit that descriptor, and a
- * blocking read there fails with EAGAIN. `ensureBlockingStdio()` leaves terminals
- * alone, so restore blocking reads through the stream handle, as `vpx` does before
- * exec.
- */
-function restoreBlockingStdin(): void {
-  if (process.platform === 'win32') {
-    return;
+// Load config code only when Rust needs the JavaScript fallback.
+async function loadCliConfig(
+  command: 'check' | 'run',
+  err: Error | null,
+  context: { cwd: string; noFmt?: boolean },
+): Promise<string> {
+  if (err) {
+    throw err;
   }
-  setBlocking(process.stdin, true);
+  const { cwd, noFmt } = context;
+  const { resolveConfigFields } = await import('./resolve-vite-config.js');
+  const result = await resolveConfigFields(command, cwd, noFmt);
+  const config = JSON.stringify({ configFile: result?.path, ...result?.config });
+  if (command === 'check' && result) {
+    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
+    checkSnapshotFile = writeCheckSnapshot(result, cwd, noFmt);
+  }
+  // Rust can spawn tasks as soon as this promise settles.
+  restoreBlockingStdin();
+  return config;
 }
 
 /**
@@ -68,16 +89,21 @@ async function runInProcess(command: DevCommand): Promise<void> {
       }
     }
   }
+  // Vite checks Node's bytesWritten before clearing the startup screen.
+  // A note written directly by Rust is invisible to that check.
+  if (command.note) {
+    noteMsg(command.note);
+  }
   await import(pathToFileURL(command.entry).href);
 }
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
-let explicitChdir = explicitChdirMarker === '1';
-if (explicitChdirMarker !== undefined) {
-  delete process.env.VP_EXPLICIT_CHDIR;
-}
+// Consume the global CLI's directory markers before running any user code.
+let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
+const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_EXPLICIT_CHDIR;
+delete process.env.VP_DEV_INVOCATION_DIR;
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;
@@ -124,6 +150,16 @@ if (path.basename(process.argv[1] ?? '') === 'vpr') {
   process.argv = process.argv.slice(0, 2).concat(args);
 }
 
+// Strip the private marker before dlx parses its arguments.
+const isCreateDlx = args[0] === CREATE_DLX && args[1] === 'dlx';
+if (isCreateDlx) {
+  process.argv.splice(2, 1);
+  args = process.argv.slice(2);
+}
+if (args[0] === 'create' || isCreateDlx) {
+  setUserAgent('create');
+}
+
 // The list the Rust CLI parses: after the -C and vpr rewrites above (both
 // are consumed/settled here), before the help transform below (the Rust CLI
 // applies `help [command]` itself and needs the untransformed list to tell
@@ -160,40 +196,28 @@ if (maybePrintCommandHelp(args)) {
   // All other commands — delegate to Rust core via NAPI binding
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
-    if (
-      initInspection.handled &&
-      initInspection.configKey &&
-      initInspection.hasExistingConfigKey &&
-      initInspection.existingViteConfigPath
-    ) {
+    if (initInspection.handled && initInspection.viteConfigPathWithExistingKey) {
       log(
-        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.existingViteConfigPath))}'.`,
+        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.viteConfigPathWithExistingKey))}'.`,
       );
       process.exit(0);
     }
 
     const { exitCode, devCommand } = await run({
       nodeExecPath: process.execPath,
-      lint,
+      lint: checkTool(lint),
       pack,
-      fmt,
+      fmt: checkTool(fmt),
       vite,
       test,
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      // Only task/config-metadata commands need this resolver. Importing it
-      // eagerly also loads Vitest and Vite before `vp dev` starts Vite in
-      // this process.
-      resolveUniversalViteConfig: async (err, cwd) => {
-        const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
-        const config = await resolveUniversalViteConfig(err, cwd);
-        // Rust spawns tasks only after this promise settles.
-        restoreBlockingStdin();
-        return config;
-      },
+      resolveCheckConfig: (err, context) => loadCliConfig('check', err, context),
+      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, { cwd }),
       nodeVersion: process.version,
       explicitChdir,
+      invocationDir,
       // A Worker cannot change the working directory, so it keeps Vite in a
       // child process. Rust decides which command can run in this process.
       devInProcess: isMainThread,
@@ -203,23 +227,13 @@ if (maybePrintCommandHelp(args)) {
     let finalExitCode = exitCode;
     if (exitCode === 0) {
       try {
-        const result = await applyToolInitConfigToViteConfig(command, args.slice(1));
-        if (
-          result.handled &&
-          result.action === 'added' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        const result = await applyToolInitConfigToViteConfig(initInspection);
+        if (result.action === 'added') {
           log(
             `Added '${accent(result.configKey)}' to '${accent(path.basename(result.viteConfigPath))}'.`,
           );
         }
-        if (
-          result.handled &&
-          result.action === 'skipped-existing' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        if (result.action === 'skipped-existing') {
           log(
             `Skipped initialization: '${accent(result.configKey)}' already exists in '${accent(path.basename(result.viteConfigPath))}'.`,
           );

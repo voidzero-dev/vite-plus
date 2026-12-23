@@ -8,6 +8,8 @@ Metadata omits unused versions, their timestamps, and tags that refer to them.
 No package-manager or toolchain implementation is mocked.
 
 `packages/` contains dependency-free packages authored for the tests.
+`create-vp-test-agent` prints the `VP_USER_AGENT` that an initializer receives
+from `vp create` or an explicit `vp dlx`.
 `vp-test-echo` prints arguments or standard input; `vp-test-upper` converts
 standard input to uppercase. They replace unrelated public CLI dependencies in
 the `dlx`, `vpx`, global binary lookup, and native pnpm shim cases. Package
@@ -17,6 +19,9 @@ The echo package also exposes an alias to preserve coverage for packages with
 multiple binaries. CommonJS entry points work with Yarn PnP without an ESM loader.
 `vp-test-classic-ts` has no executable. Its `typescript` peer range ends below 7, so it
 stands in for a tool such as knip in the native-preview migration cases.
+`vp-test-native` uses aliases of `vp-test-upper` as optional platform packages.
+Its offline install test caches the wrapper first, then the binding. The FreeBSD
+alias uses a different package so it stays absent after the repair.
 
 Regenerate `local/tarballs/` and `local/manifest.json` after editing their source:
 

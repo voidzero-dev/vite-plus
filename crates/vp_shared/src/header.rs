@@ -237,11 +237,7 @@ fn is_osc_query_unsupported() -> bool {
 
         // tmux and GNU Screen (via STY) do not reliably forward OSC color
         // query responses back to the child process.
-        if std::env::var_os("TMUX").is_some() || std::env::var_os("STY").is_some() {
-            return true;
-        }
-
-        false
+        std::env::var_os("TMUX").is_some() || std::env::var_os("STY").is_some()
     })
 }
 

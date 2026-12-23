@@ -1,0 +1,8 @@
+{
+  "name": "tsdown",
+  "version": "0.15.0",
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "postinstall": "node -e \"\""
+  }
+}

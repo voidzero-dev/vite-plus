@@ -15,10 +15,17 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { getScopeFromPackageName } from '../../utils/package.ts';
 import { templatesDir } from '../../utils/path.ts';
 import { isPreviewVitePlusVersion } from '../../utils/preview-registry.ts';
+import { widenTsconfigInclude } from '../../utils/tsconfig.ts';
 import { editYamlFile, readYamlFile } from '../../utils/yaml.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
-import { copyDir, formatDisplayTargetDir, renameFiles, setPackageName } from '../utils.ts';
+import {
+  copyDir,
+  ensureGitignoreFolder,
+  formatDisplayTargetDir,
+  renameFiles,
+  setPackageName,
+} from '../utils.ts';
 import { runRemoteTemplateCommand } from './remote.ts';
 import type { BuiltinTemplateInfo } from './types.ts';
 import { LibraryTemplateRepo } from './types.ts';
@@ -131,11 +138,13 @@ export async function executeMonorepoTemplate(
     : 'website';
   const appProjectPath = path.join(fullPath, InitialMonorepoAppDir);
   setPackageName(appProjectPath, appPackageName);
+  ensureGitignoreFolder(appProjectPath, 'coverage');
   const migrationOptions = {
     packageManagerVersion: workspaceInfo.downloadPackageManager.version,
     silent: options?.silent,
   };
   rewriteMonorepoProject(appProjectPath, workspaceInfo.packageManager, migrationOptions);
+  widenTsconfigInclude(appProjectPath);
   // Drop the migrator's aliased vite/vitest devDeps for npm/yarn/bun (pnpm
   // keeps them so its workspace override stays effective; see the helper).
   dropAliasedRuntimeDevDeps(appProjectPath, workspaceInfo.packageManager);
@@ -163,6 +172,7 @@ export async function executeMonorepoTemplate(
     : 'utils';
   const libraryProjectPath = path.join(fullPath, libraryDir);
   setPackageName(libraryProjectPath, libraryPackageName);
+  ensureGitignoreFolder(libraryProjectPath, 'coverage');
   removeNestedLibraryToolConfig(libraryProjectPath);
   rewriteMonorepoProject(libraryProjectPath, workspaceInfo.packageManager, migrationOptions);
 

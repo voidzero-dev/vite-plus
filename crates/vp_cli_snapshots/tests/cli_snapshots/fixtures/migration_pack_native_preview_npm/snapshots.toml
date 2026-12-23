@@ -1,0 +1,18 @@
+[[case]]
+name = "migration_pack_native_preview_npm"
+vp = "global"
+local-registry = true
+unset-env = ["CI", "VP_SKIP_INSTALL"]
+env = { npm_config_audit = "false", npm_config_fund = "false" }
+comment = "The library inherits the root CLI. After `npm ci`, core must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency."
+steps = [
+  { argv = ["npm", "pack", "./compiler-tool", "--ignore-scripts"], snapshot = false },
+  { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  { argv = ["npm", "ci", "--ignore-scripts"], snapshot = false },
+  { argv = ["node", "check-compiler.cjs"], snapshot = false },
+  ["vpt", "print-file", "packages/lib/package.json"],
+  ["vp", "migrate", "--no-interactive"],
+  { argv = ["vp", "pack"], cwd = "packages/lib" },
+  ["vpt", "print-file", "packages/lib/dist/index.d.mts"],
+]

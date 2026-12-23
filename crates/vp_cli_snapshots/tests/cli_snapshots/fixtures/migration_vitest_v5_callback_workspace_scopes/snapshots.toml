@@ -1,0 +1,9 @@
+[[case]]
+name = "callback_workspace_scopes"
+vp = "global"
+comment = "Resolve static callback test options independently of a tooling-only workspace root and a sibling browser suite. Preserve Node text matchers and unrelated collect calls."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "web/vite.config.ts", "web/setup.ts", "web/example.test.ts", "browser/example.test.ts", "web/public/editor.js"],
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+]

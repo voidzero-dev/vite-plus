@@ -9,7 +9,7 @@ use console::style;
 use serde::Serialize;
 use vp_pm_cli::OutdatedFormat;
 
-use super::{alias_target, latest_package_versions, parse_package_spec, update_version_spec};
+use super::{Release, latest_package_versions, parse_package_spec, spec_alias_target};
 use crate::{
     cli::exit_status,
     commands::env::{config::get_node_modules_dir, package_metadata::PackageMetadata},
@@ -21,13 +21,20 @@ pub struct OutdatedPackage {
     pub name: String,
     /// Versions of npm aliases carry the aliased package name (`other@1.0.0`).
     pub current: String,
+    /// Installed registry version, without the alias label.
+    pub current_version: String,
     /// Newest version within the version spec recorded at install time (or
     /// given on the command line); what an update would install.
     pub wanted: String,
+    /// Registry release behind `wanted`, without the alias label.
+    pub wanted_release: Release,
     /// Newest version on the registry's `latest` dist-tag.
     pub latest: String,
     /// Spec an update reinstalls the package with.
     pub spec: String,
+    /// Whether `spec` is the recorded one: neither `--latest` nor an explicit
+    /// `pkg@spec` argument requested a release.
+    pub follows_recorded_spec: bool,
     install_id: String,
     node: String,
     bins: Vec<String>,
@@ -51,10 +58,10 @@ pub enum LookupMode {
     WantedAndLatest,
 }
 
-fn registry_specs(installed: &[(PackageMetadata, String)], mode: LookupMode) -> Vec<String> {
+fn registry_specs(installed: &[(PackageMetadata, String, bool)], mode: LookupMode) -> Vec<String> {
     let mut specs = Vec::new();
     let mut seen = HashSet::new();
-    for (package, wanted_query) in installed {
+    for (package, wanted_query, _) in installed {
         let latest_query = latest_query(&package.name, spec_alias_target(wanted_query).as_deref());
         let queries = std::iter::once(wanted_query.clone()).chain(
             (mode == LookupMode::WantedAndLatest && *wanted_query != latest_query)
@@ -69,12 +76,12 @@ fn registry_specs(installed: &[(PackageMetadata, String)], mode: LookupMode) -> 
     specs
 }
 
-fn resolve_registry_version(
-    versions: &HashMap<String, Result<String, String>>,
+fn resolve_registry_release(
+    releases: &HashMap<String, Result<Release, String>>,
     key: &str,
-) -> Result<String, String> {
-    match versions.get(key) {
-        Some(Ok(version)) => Ok(version.trim().to_string()),
+) -> Result<Release, String> {
+    match releases.get(key) {
+        Some(Ok(release)) => Ok(release.clone()),
         // Keep the first line: npm's stderr goes on to multi-line advice and
         // a timestamped log path, which is noise in a one-line warning.
         Some(Err(error)) => {
@@ -84,25 +91,24 @@ fn resolve_registry_version(
     }
 }
 
+/// The wanted release and the latest version.
 fn resolve_package_versions(
-    versions: &HashMap<String, Result<String, String>>,
+    releases: &HashMap<String, Result<Release, String>>,
     latest_key: &str,
     wanted_key: &str,
     mode: LookupMode,
-) -> Result<(String, String), (String, String)> {
-    let wanted = resolve_registry_version(versions, wanted_key)
+) -> Result<(Release, String), (String, String)> {
+    let wanted = resolve_registry_release(releases, wanted_key)
         .map_err(|error| (wanted_key.to_string(), error))?;
     let latest = match mode {
-        LookupMode::WantedOnly => wanted.clone(),
-        LookupMode::WantedAndLatest => resolve_registry_version(versions, latest_key)
-            .map_err(|error| (latest_key.to_string(), error))?,
+        LookupMode::WantedOnly => wanted.version.clone(),
+        LookupMode::WantedAndLatest => {
+            resolve_registry_release(releases, latest_key)
+                .map_err(|error| (latest_key.to_string(), error))?
+                .version
+        }
     };
     Ok((wanted, latest))
-}
-
-/// Package an install from `spec` resolves to, when it goes through an npm alias.
-fn spec_alias_target(spec: &str) -> Option<String> {
-    update_version_spec(spec).as_deref().and_then(alias_target)
 }
 
 /// `latest` follows the package the spec installs, so an explicit `name@6` drops the installed alias.
@@ -158,7 +164,8 @@ pub async fn get_outdated_packages(
                 } else {
                     metadata.update_spec()
                 };
-                installed.push((metadata, query_spec));
+                let follows_recorded_spec = version_spec.is_none() && !latest;
+                installed.push((metadata, query_spec, follows_recorded_spec));
             }
         }
         installed
@@ -168,7 +175,7 @@ pub async fn get_outdated_packages(
             .into_iter()
             .map(|package| {
                 let spec = if latest { package.latest_spec() } else { package.update_spec() };
-                (package, spec)
+                (package, spec, !latest)
             })
             .collect()
     };
@@ -185,11 +192,11 @@ pub async fn get_outdated_packages(
     //    collected so callers can warn and continue.
     let specs = registry_specs(&installed, mode);
 
-    let versions: HashMap<String, Result<String, String>> =
+    let releases: HashMap<String, Result<Release, String>> =
         latest_package_versions(&specs, concurrency)
             .await?
             .into_iter()
-            .map(|(spec, version)| (spec, version.map_err(|error| error.to_string())))
+            .map(|(spec, release)| (spec, release.map_err(|error| error.to_string())))
             .collect();
 
     // 3. Compare installed metadata with registry versions. Packages whose
@@ -197,19 +204,21 @@ pub async fn get_outdated_packages(
     //    version to compare.
     let mut outdated = Vec::new();
     let mut failures = Vec::new();
-    for (package, spec) in installed {
+    for (package, spec, follows_recorded_spec) in installed {
         let target_alias = spec_alias_target(&spec);
         let latest_key = latest_query(&package.name, target_alias.as_deref());
-        let (wanted, latest) = match resolve_package_versions(&versions, &latest_key, &spec, mode) {
-            Ok(versions) => versions,
-            Err(failure) => {
-                failures.push(failure);
-                continue;
-            }
-        };
+        let (wanted_release, latest) =
+            match resolve_package_versions(&releases, &latest_key, &spec, mode) {
+                Ok(versions) => versions,
+                Err(failure) => {
+                    failures.push(failure);
+                    continue;
+                }
+            };
         // Label alias versions like `npm outdated`, so switching the aliased package is a change too.
-        let current = aliased_version(package.alias_target().as_deref(), package.version.trim());
-        let wanted = aliased_version(target_alias.as_deref(), &wanted);
+        let current_version = package.version.trim().to_string();
+        let current = aliased_version(package.alias_target().as_deref(), &current_version);
+        let wanted = aliased_version(target_alias.as_deref(), &wanted_release.version);
         let latest = aliased_version(target_alias.as_deref(), &latest);
         if current == wanted && current == latest {
             continue;
@@ -218,9 +227,12 @@ pub async fn get_outdated_packages(
         outdated.push(OutdatedPackage {
             name: package.name,
             current,
+            current_version,
             wanted,
+            wanted_release,
             latest,
             spec,
+            follows_recorded_spec,
             install_id: package.install_id,
             node: package.platform.node,
             bins: package.bins,
@@ -428,7 +440,7 @@ fn print_table(packages: &[OutdatedPackage], long: bool) {
 mod tests {
     use super::*;
 
-    fn installed(version_spec: Option<&str>) -> Vec<(PackageMetadata, String)> {
+    fn installed(version_spec: Option<&str>) -> Vec<(PackageMetadata, String, bool)> {
         let mut package = PackageMetadata::new(
             "some-pkg".into(),
             "1.0.0".into(),
@@ -440,7 +452,7 @@ mod tests {
         );
         package.version_spec = version_spec.map(str::to_string);
         let query_spec = package.update_spec();
-        vec![(package, query_spec)]
+        vec![(package, query_spec, true)]
     }
 
     #[test]
@@ -482,7 +494,15 @@ mod tests {
     #[test]
     fn wanted_and_latest_reports_a_failed_latest_lookup() {
         let versions = HashMap::from([
-            ("some-pkg@^1.0.0".into(), Ok("1.2.0".into())),
+            (
+                "some-pkg@^1.0.0".into(),
+                Ok(Release {
+                    version: "1.2.0".into(),
+                    is_latest: false,
+                    node_engine: None,
+                    deprecated: None,
+                }),
+            ),
             ("some-pkg".into(), Err("latest lookup failed\nnpm log path".into())),
         ]);
 

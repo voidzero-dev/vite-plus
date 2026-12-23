@@ -210,3 +210,12 @@ test('defineConfig contextually types tool config in async functions', async () 
   expect(userPlugins(config.plugins).length).toBe(1);
   expect(config.lint?.rules?.['no-console']).toBe('warn');
 });
+
+test('defineConfig supports promise config', async () => {
+  const config = await defineConfig(
+    Promise.resolve({
+      plugins: [{ name: 'promise-plugin' }],
+    }),
+  );
+  expect(userPlugins(config.plugins).length).toBe(1);
+});

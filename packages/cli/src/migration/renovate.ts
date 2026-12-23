@@ -85,6 +85,12 @@ async function withVitePlusPreset(file: string, source: string): Promise<string 
   // Keep a compact config or preset list on one line.
   const target = extendsNode ?? config;
   const multiline = source.slice(target.offset, target.offset + target.length).includes('\n');
+  const last = extendsNode?.children?.at(-1);
+  if (!multiline && last) {
+    // Migration does not format Renovate files, and `vp fmt` puts a space after the comma.
+    const end = last.offset + last.length;
+    return `${source.slice(0, end)}, "${PRESET}"${source.slice(end)}`;
+  }
   return appendMissingJsoncArrayItems(
     source,
     extendsPath,

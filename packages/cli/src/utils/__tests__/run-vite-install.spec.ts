@@ -16,7 +16,7 @@ function installResult(exitCode: number, stdout = '', stderr = '') {
   return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
 }
 
-describe('runViteInstall with detectIgnoredBuilds', () => {
+describe('runViteInstall', () => {
   beforeEach(() => {
     mockRun.mockReset();
     vi.stubEnv('VP_SKIP_INSTALL', undefined);
@@ -44,13 +44,11 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['better-sqlite3', 'esbuild']);
-    // Detection mode must NOT add --ignore-scripts (that would hide the builds
-    // from `approve-builds` afterwards).
+    // No --ignore-scripts: it would hide the builds from `approve-builds`
+    // afterwards.
     expect(mockRun).toHaveBeenCalledWith(
       expect.objectContaining({ command: process.execPath, args: [expect.any(String), 'install'] }),
     );
@@ -61,8 +59,6 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('failed');
   });
@@ -72,24 +68,25 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '10.16.1',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['esbuild']);
   });
 
-  it('keeps the --ignore-scripts workaround (and no pendingBuilds) when detection is off', async () => {
-    mockRun.mockResolvedValue(installResult(0, ''));
-    const summary = await runViteInstall('/project', false, undefined, {
+  it('disables lifecycle hook and agent setup only when asked', async () => {
+    vi.stubEnv('HUSKY', undefined);
+    mockRun.mockResolvedValue(installResult(0));
+    await runViteInstall('/project', false, undefined, { silent: true });
+    expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('VP_SKIP_LIFECYCLE_CONFIG');
+    expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('HUSKY');
+
+    await runViteInstall('/project', false, undefined, {
       silent: true,
-      packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
+      skipLifecycleSetup: true,
     });
-    expect(summary.status).toBe('installed');
-    expect(summary.pendingBuilds).toBeUndefined();
-    expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({ args: [expect.any(String), 'install', '--ignore-scripts'] }),
-    );
+    expect(mockRun.mock.calls[1][0].envs).toMatchObject({
+      VP_SKIP_LIFECYCLE_CONFIG: '1',
+      HUSKY: '0',
+    });
   });
 });

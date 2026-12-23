@@ -16,6 +16,7 @@
 
 #[path = "../../src/bin/vpt/exit_code.rs"]
 mod exit_code;
+mod fixture;
 mod flavor;
 mod prewarm;
 mod redact;
@@ -35,10 +36,10 @@ use std::{
     time::Duration,
 };
 
-use cp_r::CopyOptions;
 use flavor::{Flavor, FlavorRuntime};
 use redact::redact_output;
-use vt_pty_terminal_test::{CommandBuilder, ScreenSize, TestTerminal};
+use sha2::{Digest, Sha256};
+use vt_pty_terminal_test::{CommandBuilder, PtyWriter, ScreenSize, TestTerminal};
 
 /// Cases have isolated package-manager installs. Downloading a native Bun or
 /// pnpm binary can exceed a minute on CI, before the command itself starts.
@@ -612,7 +613,7 @@ impl CaseHome {
                 .join("vp-shim.exe");
             if !shim.is_file() {
                 return Err(format!(
-                    "The global vp trampoline template does not exist at {}. Run `node packages/tools/src/build-trampoline.ts`.",
+                    "The global vp trampoline template does not exist at {}. Run `cargo build -p vp_trampoline`.",
                     shim.display()
                 ));
             }
@@ -682,7 +683,7 @@ impl CaseHome {
             if package_dir.join("package.json").is_file() {
                 return Ok(());
             }
-            CopyOptions::new()
+            cp_r::CopyOptions::new()
                 .copy_tree(source, package_dir)
                 .map_err(|e| format!("failed to copy case vite-plus package: {e}"))?;
         }
@@ -895,6 +896,34 @@ fn baseline_env(case_home: &CaseHome, install: &CaseInstall) -> BTreeMap<String,
     env
 }
 
+/// Wakes line-mode console reads that missed their input, until the child exits.
+///
+/// In the conhost of Windows Server 2022, `ReadConsoleW` finds no input,
+/// releases the console lock, and only then registers itself as a waiter. Input
+/// that arrives between those two actions wakes nobody. The read sleeps while
+/// the line is in the buffer, and the step times out.
+/// <https://github.com/microsoft/terminal/pull/18816> fixed this for later
+/// versions of conhost.
+///
+/// Each new input event wakes the read, which then finds the line. This thread
+/// sends the release of the Shift key, which programs ignore, in the
+/// win32-input-mode encoding: `ESC [ Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
+fn spawn_console_read_waker(writer: Arc<Mutex<PtyWriter>>) {
+    const INTERVAL: Duration = Duration::from_millis(500);
+    const SHIFT_RELEASE: &[u8] = b"\x1b[16;42;0;0;0;1_";
+
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(INTERVAL);
+            let Ok(mut writer) = writer.lock() else { return };
+            // The writer returns an error after the child exits.
+            if writer.write_all(SHIFT_RELEASE).and_then(|()| writer.flush()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 /// Runs a step with piped stdio (no PTY) for `tty = false` cases. Output is
 /// stdout followed by stderr; interleaving is intentionally not modelled.
 fn run_step_piped(
@@ -1022,6 +1051,18 @@ fn registry_env_alias(key: &str) -> Option<&'static str> {
     }
 }
 
+// Fake managed installs must use the same registry as the CLI. The local
+// registry runs on a different port each time, so fixtures cannot pin its key.
+fn set_registry_key(env: &mut BTreeMap<String, OsString>) {
+    let registry = env
+        .get("VP_PM_REGISTRY")
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("https://registry.npmjs.org");
+    let digest = Sha256::digest(registry.trim_end_matches('/').as_bytes());
+    env.insert("VPT_REGISTRY_KEY".into(), format!("r-{}", hex::encode(&digest[..16])).into());
+}
+
 fn step_context<'a>(
     step: &Step,
     case_env: &'a BTreeMap<String, OsString>,
@@ -1054,6 +1095,7 @@ fn step_context<'a>(
             // env, so the entries stay order-independent.
             env.insert(k.clone(), expand_env_value(v, &cwd, case_env));
         }
+        set_registry_key(&mut env);
         Cow::Owned(env)
     };
     // Resolution honors a per-step PATH override and runs from the step cwd
@@ -1273,19 +1315,19 @@ fn start_local_registry(
     clippy::too_many_lines,
     reason = "test runner with process management necessarily has many lines"
 )]
-fn run_case(
+fn run_case<'a>(
     tmpdir: &Path,
     case_root: &Path,
-    fixture_path: &Path,
+    fixture: &fixture::Fixture,
     case: &Case,
     flavor: Flavor,
     runtime: &FlavorRuntime,
     snapshot_name: &str,
     local_registry_pack: Option<&Path>,
-    shared_registry_env: Option<&BTreeMap<String, OsString>>,
+    shared_registry: impl FnOnce() -> Result<&'a BTreeMap<String, OsString>, String>,
     report: &report::Report,
 ) -> Result<(), String> {
-    let snapshots = vt_snapshot_test::Snapshots::new(fixture_path.join("snapshots"));
+    let snapshots = vt_snapshot_test::Snapshots::new(fixture.root.join("snapshots"));
 
     // Copy the fixture to a per-case staging directory so the test runs in
     // isolation and workspace-root discovery doesn't walk past the fixture.
@@ -1295,14 +1337,22 @@ fn run_case(
     if case.link_node_modules {
         flavor::link_dir(&tmpdir.join("node_modules"), &case_root.join("node_modules"));
     }
-    // The case definition and recorded snapshots are runner metadata, not
-    // part of the workspace under test, so they are never copied in.
-    CopyOptions::new()
-        .filter(|path, _| Ok(path != Path::new("snapshots") && path != Path::new("snapshots.toml")))
-        .copy_tree(fixture_path, &stage)
-        .unwrap();
+    fixture.stage(&stage).map_err(|e| format!("failed to stage fixture: {e}"))?;
 
     drop(staging_phase);
+    let shared_registry_phase = report.phase("shared-registry-startup");
+    let shared_registry_env = if !case.isolated_registry
+        && !stage.join("mock-manifest.json").exists()
+        && !stage.join("tarballs").exists()
+        && !stage.join(".npmrc").exists()
+        && std::env::var("VP_SNAP_REGISTRY_MODE").as_deref() != Ok("direct")
+    {
+        Some(shared_registry()?)
+    } else {
+        None
+    };
+    drop(shared_registry_phase);
+
     let setup_phase = report.phase("case-setup");
     let home_phase = report.phase("case-setup/home");
     let case_home = CaseHome::provision(case_root, case.seed_runtime);
@@ -1388,6 +1438,7 @@ fn run_case(
         }
     }
 
+    set_registry_key(&mut case_env);
     drop(registry_phase);
 
     let stage_str = stage.to_str().unwrap().to_owned();
@@ -1480,6 +1531,8 @@ fn run_case(
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let mut terminal = terminal;
+                    let writer = Arc::new(Mutex::new(terminal.writer));
+                    let mut read_waker_started = false;
 
                     // Killing a timed-out child can make a milestone wait panic.
                     // Capture its final screen before propagating that panic.
@@ -1502,18 +1555,24 @@ fn run_case(
                                         .lock()
                                         .unwrap()
                                         .push_str(&format!("**← write:** `{}`\n\n", write.write));
-                                    terminal.writer.write_all(write.write.as_bytes()).unwrap();
-                                    terminal.writer.flush().unwrap();
+                                    let mut writer = writer.lock().unwrap();
+                                    writer.write_all(write.write.as_bytes()).unwrap();
+                                    writer.flush().unwrap();
                                 }
                                 Interaction::WriteLine(write_line) => {
                                     output_for_thread.lock().unwrap().push_str(&format!(
                                         "**← write-line:** `{}`\n\n",
                                         write_line.write_line
                                     ));
-                                    terminal
-                                        .writer
+                                    writer
+                                        .lock()
+                                        .unwrap()
                                         .write_line(write_line.write_line.as_bytes())
                                         .unwrap();
+                                    if cfg!(windows) && !read_waker_started {
+                                        read_waker_started = true;
+                                        spawn_console_read_waker(Arc::clone(&writer));
+                                    }
                                 }
                                 Interaction::WriteKey(write_key) => {
                                     let key_name = write_key.write_key.as_str();
@@ -1521,8 +1580,9 @@ fn run_case(
                                         .lock()
                                         .unwrap()
                                         .push_str(&format!("**← write-key:** `{key_name}`\n\n"));
-                                    terminal.writer.write_all(write_key.write_key.bytes()).unwrap();
-                                    terminal.writer.flush().unwrap();
+                                    let mut writer = writer.lock().unwrap();
+                                    writer.write_all(write_key.write_key.bytes()).unwrap();
+                                    writer.flush().unwrap();
                                 }
                             }
                         }
@@ -2002,6 +2062,7 @@ fn main() {
                 continue;
             }
             let required_tool_missing = case.requires.iter().any(|tool| tool.is_missing());
+            let fixture = fixture::Fixture::new(Arc::clone(&fixture_path), &case.name);
             let multi = case.vp.is_multi();
             let case = Arc::new(case);
             for flavor in case.vp.flavors() {
@@ -2019,7 +2080,7 @@ fn main() {
                     format!("{}.md", case.name)
                 };
                 let runtimes = Arc::clone(&runtimes);
-                let fixture_path = Arc::clone(&fixture_path);
+                let fixture = fixture.clone();
                 let fixture_name = Arc::clone(&fixture_name);
                 let tmp_dir_path = Arc::clone(&tmp_dir_path);
                 let case = Arc::clone(&case);
@@ -2029,12 +2090,17 @@ fn main() {
                 if prewarm_manifest.is_some() && !ignored && case.prewarm_package_managers {
                     archives
                         .env(case.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
-                    archives.workspace(&fixture_path, &case.cwd).unwrap_or_else(|error| {
+                    let scratch = tmp_dir_path
+                        .join(format!("prewarm_{fixture_name}_{case_index}_{}", flavor.as_str()));
+                    let prewarm_root = fixture.prewarm_root(scratch).unwrap_or_else(|error| {
+                        panic!("failed to stage prewarm inputs for {trial_name}: {error}")
+                    });
+                    archives.workspace(&prewarm_root, &case.cwd).unwrap_or_else(|error| {
                         panic!("failed to read prewarm inputs for {trial_name}: {error}")
                     });
                     for step in case.steps.iter().chain(&case.after) {
                         archives
-                            .workspace(&fixture_path, step.cwd.as_deref().unwrap_or(&case.cwd))
+                            .workspace(&prewarm_root, step.cwd.as_deref().unwrap_or(&case.cwd))
                             .unwrap_or_else(|error| {
                                 panic!("failed to read prewarm inputs for {trial_name}: {error}")
                             });
@@ -2077,28 +2143,16 @@ fn main() {
                                 "{fixture_name}_case_{case_index}_{}",
                                 flavor.as_str()
                             ));
-                            let shared_registry_phase = report.phase("shared-registry-startup");
-                            let shared_registry_env = if !case.isolated_registry
-                                && !fixture_path.join("mock-manifest.json").exists()
-                                && !fixture_path.join("tarballs").exists()
-                                && !fixture_path.join(".npmrc").exists()
-                                && std::env::var("VP_SNAP_REGISTRY_MODE").as_deref() != Ok("direct")
-                            {
-                                Some(runtimes.shared_registry(local_registry_pack.as_deref())?)
-                            } else {
-                                None
-                            };
-                            drop(shared_registry_phase);
                             let result = run_case(
                                 &tmp_dir_path,
                                 &case_root,
-                                &fixture_path,
+                                &fixture,
                                 &case,
                                 flavor,
                                 runtime,
                                 &snapshot_name,
                                 local_registry_pack.as_deref(),
-                                shared_registry_env,
+                                || runtimes.shared_registry(local_registry_pack.as_deref()),
                                 &report,
                             );
                             // Reclaim each workspace while other workers can
@@ -2113,7 +2167,7 @@ fn main() {
                         timings.lock().unwrap().push((timing_name, started.elapsed()));
                         let artifact_result = report.finish(
                             result.as_ref().err().map(String::as_str),
-                            Some(&fixture_path.join("snapshots").join(&snapshot_name)),
+                            Some(&fixture.root.join("snapshots").join(&snapshot_name)),
                         );
                         result.and(artifact_result).map_err(Into::into)
                     })

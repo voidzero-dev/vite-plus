@@ -18,9 +18,17 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 
-import { isStringLiteral } from 'typescript/unstable/ast';
-import type { Project } from 'typescript/unstable/sync';
-import { API } from 'typescript/unstable/sync';
+import type { Expression, Node, ObjectLiteralExpression } from 'typescript/ast';
+import {
+  isExportAssignment,
+  isIdentifier,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isStringLiteral,
+} from 'typescript/ast';
+import { serverFS } from 'typescript/fs';
+import type { Checker, Project } from 'typescript/sync';
+import { API } from 'typescript/sync';
 import { assert, describe, expect, it } from 'vitest';
 
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
@@ -51,7 +59,10 @@ function missingExports(names: Array<string>, entries: Array<[string, unknown]>)
 function withTypeProject<T>(
   files: Array<string>,
   check: (project: Project) => T,
-  sources: Record<string, string> = {},
+  {
+    sources,
+    skipLibCheck = true,
+  }: { sources?: Record<string, string>; skipLibCheck?: boolean } = {},
 ): T {
   const config = path.join(cliPkgDir, '__test_exports__.json').replaceAll('\\', '/');
   const virtualFiles = {
@@ -62,7 +73,7 @@ function withTypeProject<T>(
         noEmit: true,
         strict: true,
         exactOptionalPropertyTypes: true,
-        skipLibCheck: true,
+        skipLibCheck,
         types: [],
         module: 'nodenext',
         target: 'esnext',
@@ -71,12 +82,18 @@ function withTypeProject<T>(
   };
   const api = new API({
     fs: {
-      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')],
-      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : undefined),
+      readFile: (file) => virtualFiles[file.replaceAll('\\', '/')] ?? serverFS.useOS,
+      fileExists: (file) => (file.replaceAll('\\', '/') in virtualFiles ? true : serverFS.useOS),
+      directoryExists: serverFS.useOS,
+      getAccessibleEntries: serverFS.useOS,
+      realpath: serverFS.useOS,
+      stat: serverFS.useOS,
+      writeFile: serverFS.useOS,
+      removeFile: serverFS.useOS,
     },
   });
   try {
-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    const project = api.createSnapshot({ openProjects: [config] }).getConfiguredProject(config);
     expect(project).toBeDefined();
     return check(project!);
   } finally {
@@ -97,8 +114,30 @@ function projectDiagnostics({ program }: Project): Array<string> {
 function typeDiagnostics(source: string, separator: string = path.sep): Array<string> {
   const filename = path.join(cliPkgDir, '__test_exports__.mts').replaceAll(/[\\/]/g, separator);
   return withTypeProject([filename], projectDiagnostics, {
-    [filename.replaceAll('\\', '/')]: source,
+    sources: { [filename.replaceAll('\\', '/')]: source },
   });
+}
+
+function findObjectLiteral(node: Node): ObjectLiteralExpression | undefined {
+  return isObjectLiteralExpression(node) ? node : node.forEachChild(findObjectLiteral);
+}
+
+function findProperty(holder: Node, key: string) {
+  return isObjectLiteralExpression(holder)
+    ? holder.properties
+        .filter(isPropertyAssignment)
+        .find((property) => isIdentifier(property.name) && property.name.text === key)
+    : undefined;
+}
+
+// Editor hover (`getSymbolAtLocationForQuickInfo` in TypeScript) reads the contextual type
+// of the object literal that holds the key. It shows documentation only when that type
+// gives one property symbol for the key. A union gives one symbol for each member.
+function hoverSymbols(checker: Checker, holder: Expression, key: string) {
+  const type = checker.getContextualType(holder);
+  assert(type, `Expected a contextual type for the object that holds ${key}`);
+  const members = type.isUnionType() ? type.getTypes() : [type];
+  return [...new Set(members.flatMap((member) => checker.getPropertyOfType(member, key) ?? []))];
 }
 
 describe('package.json exports map', () => {
@@ -144,6 +183,210 @@ alias({ contextOptions: { reducedMotion: 'bogus' } });
       fs.rmSync(directory, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('resolves the types referenced by the built vite-plus/config declaration', () => {
+    const entry = path.join(cliPkgDir, 'dist/config.d.ts');
+    withTypeProject(
+      [entry],
+      ({ program }) => {
+        // Only check this entry. Optional peers can cause errors in third-party declarations.
+        const diagnostics = program.getSemanticDiagnostics(entry);
+        expect(diagnostics.map((diagnostic) => diagnostic.text)).toEqual([]);
+      },
+      { skipLibCheck: false },
+    );
+  });
+
+  it('checks loadUserConfig inputs and selected fields through the public entry', () => {
+    expect(
+      typeDiagnostics(`
+import { loadUserConfig } from 'vite-plus/config';
+const selected = await loadUserConfig({ fields: ['fmt', 'lint'] });
+const semi: boolean | undefined = selected?.config.fmt?.semi;
+// @ts-expect-error The formatter option is a boolean.
+const invalidSemi: string | undefined = selected?.config.fmt?.semi;
+// @ts-expect-error Only known config fields can be selected.
+await loadUserConfig({ fields: ['unknownField'] });
+// @ts-expect-error Vite only accepts "build" or "serve".
+await loadUserConfig({ configEnv: { command: 'invalid', mode: 'test' } });
+selected?.dependencies.map((file) => file.toLowerCase());
+selected?.config.lint?.rules;
+// @ts-expect-error The run field was not requested.
+selected?.config.run;
+const full = await loadUserConfig();
+full?.config.run?.tasks;
+`),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      'plain options',
+      "defineConfig({ server: { port: 3000 }, appType: 'spa', lint: {} })",
+      ['server', 'server.port', 'appType', 'lint'],
+    ],
+    [
+      'nested options',
+      'defineConfig({ server: { fs: { strict: true } }, lint: { options: { typeAware: true } } })',
+      ['server.fs.strict', 'lint.options.typeAware'],
+    ],
+    [
+      'options that also accept false or an array',
+      "defineConfig({ server: { cors: { origin: '*' } }, build: { lib: { entry: 'src/index.ts' } }, pack: { entry: ['src/index.ts'] } })",
+      ['server.cors.origin', 'build.lib.entry', 'pack.entry'],
+    ],
+    [
+      'generated lint rules',
+      "defineConfig({ lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) } })",
+      ['lint.rules'],
+    ],
+    [
+      'an inline plugin',
+      "defineConfig({ plugins: [{ name: 'demo', configureVitest: { order: 'pre', async handler() {} } }], server: { port: 3000 } })",
+      ['plugins', 'server.port'],
+    ],
+    [
+      'a callback',
+      'defineConfig(() => ({ server: { fs: { strict: true } } }))',
+      ['server.fs.strict'],
+    ],
+    [
+      'an async callback',
+      'defineConfig(async () => ({ server: { fs: { strict: true } } }))',
+      ['server.fs.strict'],
+    ],
+  ])('documents defineConfig options on hover with %s', (_, expression, paths) => {
+    const file = path.join(cliPkgDir, '__test_config__.mts').replaceAll('\\', '/');
+    const source = `
+import { defineConfig } from 'vite-plus';
+const rules = ['no-alert', 'no-console'];
+export default ${expression};
+`;
+    withTypeProject(
+      [file],
+      (project) => {
+        expect(projectDiagnostics(project)).toEqual([]);
+        const { program, checker } = project;
+        const sourceFile = program.getSourceFile(file);
+        assert(sourceFile);
+        const statement = sourceFile.statements.find(isExportAssignment);
+        assert(statement);
+        const config = findObjectLiteral(statement.expression);
+        assert(config);
+        for (const option of paths) {
+          let holder: Expression = config;
+          let documentation = '';
+          for (const key of option.split('.')) {
+            const label = `${key} in ${option}`;
+            const property = findProperty(holder, key);
+            assert(property, label);
+            const symbols = hoverSymbols(checker, holder, key);
+            expect(symbols.length, label).toBe(1);
+            // A declaration in the config file means that hover can show the supplied
+            // value in place of the documented option.
+            const declared = symbols[0].declarations.map((declaration) => declaration.path);
+            expect(declared, label).not.toContain(sourceFile.path);
+            documentation = checker.getDocumentationCommentOfSymbol(symbols[0]);
+            holder = property.initializer;
+          }
+          expect(documentation, option).toMatch(/\S/);
+        }
+      },
+      { sources: { [file]: source } },
+    );
+  });
+
+  it('contextually types conditional plugins and generated rules in defineConfig', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig } from 'vite-plus';
+declare const enabled: boolean;
+defineConfig({
+  plugins: [
+    enabled && {
+      name: 'demo',
+      transform(code, id) {
+        this.warn(id);
+        return code;
+      },
+    },
+  ],
+});
+const rules = ['no-alert', 'no-console'];
+defineConfig<UserConfig>({
+  lint: { rules: Object.fromEntries(rules.map(name => [name, 'warn'])) },
+});
+defineConfig({ plugins: [{ name: 'demo', custom: true }] });
+defineConfig({ plugins: [enabled && { name: 'demo', custom: true }] });
+// @ts-expect-error An inline plugin must still match the declared plugin fields.
+defineConfig({ plugins: [{ name: 1 }] });
+// @ts-expect-error Only the top-level plugins list accepts the own fields of an inline plugin.
+defineConfig({ test: { projects: [{ plugins: [{ name: 'demo', custom: true }] }] } });
+// @ts-expect-error A misspelled option is an error, as in Vite.
+defineConfig({ sever: { port: 3000 }, appType: 'spa' });
+// @ts-expect-error A nested option object accepts only its declared fields.
+defineConfig({ server: { port: 3000, prot: 3001 } });
+// @ts-expect-error Deeply nested options must match their declared types.
+defineConfig({ server: { hmr: { port: '3001' } } });
+// @ts-expect-error Async callbacks must also return a valid config.
+defineConfig(async () => ({ appType: 'invalid' }));
+`),
+    ).toEqual([]);
+  });
+
+  it('checks defineConfig inputs against the explicit type argument', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig, type ViteUserConfigFnObject } from 'vite-plus';
+const config = { server: { port: 3000 } };
+defineConfig<UserConfig>(config);
+defineConfig<Promise<UserConfig>>(Promise.resolve(config));
+defineConfig<ViteUserConfigFnObject>(() => config);
+// @ts-expect-error An explicit object type cannot accept a callback.
+defineConfig<UserConfig>(async () => config);
+// @ts-expect-error An explicit object type cannot accept a promise.
+defineConfig<UserConfig>(Promise.resolve(config));
+// @ts-expect-error A synchronous callback cannot be async.
+defineConfig<ViteUserConfigFnObject>(async () => config);
+// @ts-expect-error An explicit type argument still restricts the config.
+defineConfig<{ appType: 'spa' }>({ appType: 'mpa' });
+// @ts-expect-error A required option in an explicit type cannot be omitted.
+defineConfig<{ server: { port: number } }>({ server: {} });
+`),
+    ).toEqual([]);
+  });
+
+  it('preserves promise and union types through generic defineConfig calls', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig, type ViteUserConfigExport } from 'vite-plus';
+const promised: Promise<UserConfig> = defineConfig(Promise.resolve({ appType: 'spa' }));
+declare const input: UserConfig | Promise<UserConfig>;
+const config: UserConfig | Promise<UserConfig> = defineConfig(input);
+function wrap<T extends ViteUserConfigExport>(value: T) {
+  return defineConfig(value);
+}
+const object: UserConfig = wrap({ appType: 'spa' });
+const promise: Promise<UserConfig> = wrap(promised);
+`),
+    ).toEqual([]);
+  });
+
+  it('infers the result of passing defineConfig directly to map', () => {
+    expect(
+      typeDiagnostics(`
+import { defineConfig, type UserConfig, type ViteUserConfigFnObject, type ViteUserConfigFnPromise } from 'vite-plus';
+const config = { server: { port: 3000 } };
+const objects = [config].map(defineConfig);
+objects[0].lint?.rules;
+const promises: Promise<UserConfig>[] = [Promise.resolve(config)].map(defineConfig);
+const sync: ViteUserConfigFnObject[] = [() => config].map(defineConfig);
+const asyncConfigs: ViteUserConfigFnPromise[] = [async () => config].map(defineConfig);
+// @ts-expect-error Each item must be a valid config.
+[{ server: { port: '3000' } }].map(defineConfig);
+`),
+    ).toEqual([]);
+  });
 
   it('accepts lazyPlugins in a config with exactOptionalPropertyTypes', () => {
     expect(
@@ -361,6 +604,16 @@ const invalidClick: UserEventClickOptions = { force: 'yes' };
 
   it('CJS shim at ./test/config delegates to vitest/config via require()', () => {
     expect(requireFromHere('vite-plus/test/config')).toBe(requireFromHere('vitest/config'));
+  });
+
+  it('serves vite-plus/pack to CommonJS configs too', () => {
+    // By default, Vite loads a CommonJS `vite.config.ts`, and the tsdown config it imports, through `require()`.
+    expect(requireFromHere('vite-plus/pack').defineConfig).toBeTypeOf('function');
+  });
+
+  it('serves vite-plus/fmt to CommonJS scripts too', () => {
+    // `vp migrate` rewrites `oxfmt` imports in sources that compile to CommonJS.
+    expect(requireFromHere('vite-plus/fmt').format).toBe(requireFromHere('oxfmt').format);
   });
 
   it('browser-playwright declaration uses NodeNext-compatible relative specifiers', () => {

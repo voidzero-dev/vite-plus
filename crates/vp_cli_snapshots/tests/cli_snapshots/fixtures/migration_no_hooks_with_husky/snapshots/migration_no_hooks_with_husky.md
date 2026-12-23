@@ -3,6 +3,15 @@
 ## `git init`
 
 
+## `git add -A`
+
+
+## `git -c 'user.name=Vite Plus' -c user.email=vite-plus@example.com -c commit.gpgsign=false commit -m init`
+
+
+## `git config --local core.hooksPath .custom-hooks`
+
+
 ## `vp migrate --no-hooks --no-interactive`
 
 --no-hooks should keep husky/lint-staged and preserve config
@@ -10,8 +19,11 @@
 ```
 VITE+ - The Unified Toolchain for the Web
 
+● Formatting code...
+● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
+✓ Dependencies installed in <duration>
 • 1 config update applied
 ```
 
@@ -47,10 +59,18 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
 overrides:
-  vite@*: 'catalog:'
+  vite@*: "catalog:"
 ```
 
-## `vpt stat-file .husky --assert-not dir`
+## `git config --local core.hooksPath`
+
+The `prepare: husky` script must not replace the custom hooks path during migration installs.
+
+```
+.custom-hooks
+```
+
+## `vpt stat-file .husky`
 
 no .husky directory
 

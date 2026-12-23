@@ -7,7 +7,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -15,6 +15,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -22,8 +23,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched
@@ -47,7 +53,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -55,6 +61,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -62,8 +69,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched
@@ -87,7 +99,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -95,6 +107,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -102,8 +115,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched
@@ -127,7 +145,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -135,6 +153,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -142,8 +161,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched

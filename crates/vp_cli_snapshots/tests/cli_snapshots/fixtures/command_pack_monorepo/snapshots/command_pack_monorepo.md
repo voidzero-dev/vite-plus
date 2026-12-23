@@ -106,8 +106,7 @@ should hit cache from sub dir
 ℹ entry: ./src/sub/index.ts
 ℹ tsconfig: tsconfig.json
 ℹ Build start
-warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.
-ℹ Emit types with typescript@7.0.2
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
@@ -126,8 +125,7 @@ should hit cache from root after sub dir build
 ℹ entry: ./src/sub/index.ts
 ℹ tsconfig: tsconfig.json
 ℹ Build start
-warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.
-ℹ Emit types with typescript@7.0.2
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

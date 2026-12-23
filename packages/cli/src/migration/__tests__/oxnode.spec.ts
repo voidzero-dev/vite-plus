@@ -579,6 +579,7 @@ describe('oxnode migration', () => {
       });
       const report = createMigrationReport();
       expect(detectOxnodeProject(root)).toBe(true);
+      expect(detectOxnodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
       expect(migrateOxnodeToVpx(root, undefined, report).changed).toBe(false);
       expect(readJson('package.json')).toHaveProperty(['scripts', 'start'], 'oxnode a.ts');
       expect(report.warnings).toContainEqual(expect.stringContaining('listed in dependencies'));
@@ -592,6 +593,7 @@ describe('oxnode migration', () => {
     });
     const report = createMigrationReport();
     expect(detectOxnodeProject(root)).toBe(true);
+    expect(detectOxnodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
     expect(migrateOxnodeToVpx(root, undefined, report).changed).toBe(false);
     expect(report.warnings).toContainEqual(expect.stringContaining('Node.js watcher'));
     expect(report.oxnodeMigrated).toBe(false);
@@ -603,6 +605,7 @@ describe('oxnode migration', () => {
       devDependencies: { '@oxc-node/core': '^1.0.0' },
     });
     expect(detectOxnodeProject(root)).toBe(true);
+    expect(detectOxnodeProject(root, undefined, { includeKeptUses: false })).toBe(true);
     expect(migrateOxnodeToVpx(root)).toEqual({ changed: true, dependencyRemoved: true });
     expect(readJson('package.json')).toHaveProperty(
       ['scripts', 'build'],

@@ -123,6 +123,31 @@ pub fn is_directory_gitignored(root: String, directory: String) -> Result<bool> 
         .map_err(anyhow::Error::from)?)
 }
 
+/// Inherited `.gitignore` rules under `root`, compiled once per traversal.
+#[napi]
+pub struct GitignoreMatcher(vp_migration::GitignoreMatcher);
+
+#[napi]
+impl GitignoreMatcher {
+    #[napi(constructor)]
+    pub fn new(root: String) -> Self {
+        Self(vp_migration::GitignoreMatcher::new(root))
+    }
+
+    /// Return the child directory names of `parent` that inherited `.gitignore` rules keep.
+    #[napi]
+    pub fn unignored_child_directories(
+        &mut self,
+        parent: String,
+        names: Vec<String>,
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .0
+            .unignored_child_directories(Path::new(&parent), names)
+            .map_err(anyhow::Error::from)?)
+    }
+}
+
 /// Rewrite scripts json content using rules from rules_yaml
 ///
 /// # Arguments
@@ -190,6 +215,13 @@ pub struct MergeJsonConfigResult {
     pub content: String,
     /// Whether any changes were made
     pub updated: bool,
+}
+
+/// Append a generator to `create.templates` without evaluating other config properties.
+#[napi]
+pub fn append_create_template(source: String, entry_json: String) -> MergeJsonConfigResult {
+    let result = vp_migration::append_create_template(&source, &entry_json);
+    MergeJsonConfigResult { content: result.content, updated: result.updated }
 }
 
 /// Merge JSON configuration file into vite config file
@@ -410,6 +442,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 /// * `root` - The root directory to search for files
 /// * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
 ///   specifiers throughout packages that declare `@nuxt/test-utils`
+/// * `project_dirs` - Directories of the packages that migration covers; all of
+///   them when omitted
 ///
 /// # Returns
 ///
@@ -432,6 +466,7 @@ pub fn rewrite_imports_in_directory(
     preserve_vitest_in_nuxt_packages: Option<bool>,
     oxlint_owner_dirs: Option<Vec<String>>,
     import_rule_config: Option<String>,
+    project_dirs: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -447,6 +482,8 @@ pub fn rewrite_imports_in_directory(
                 .into_iter()
                 .map(std::path::PathBuf::from)
                 .collect(),
+            project_dirs: project_dirs
+                .map(|dirs| dirs.into_iter().map(std::path::PathBuf::from).collect()),
         },
     )
     .map_err(anyhow::Error::from)?;

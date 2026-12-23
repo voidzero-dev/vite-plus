@@ -106,7 +106,7 @@ pub(crate) async fn resolve_current_spec(
 }
 
 /// Both entry points select a family before looking up its default version.
-async fn resolve_selection(
+pub(crate) async fn resolve_selection(
     cwd: &AbsolutePath,
     resolution: Option<EnvironmentPackageManagerResolution>,
     expected: Option<PackageManagerType>,

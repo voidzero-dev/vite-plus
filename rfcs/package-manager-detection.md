@@ -53,7 +53,7 @@ If there is no `packageManager` field, Vite+ checks `devEngines.packageManager`,
 
 - Accepts a single object or an array of objects; entries are evaluated in order and the first entry with a supported `name` wins.
 - `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. Unsupported names are skipped in array form. When no entry names a supported package manager, the effective `onFail` of the last entry decides: `ignore`/`warn` continue down the detection chain, `error`/`download` fail with a clear message.
-- `version` may be exact, a semver range, or absent (any version satisfies). Ranges resolve to an already-downloaded satisfying version when possible, otherwise to the latest satisfying version from the npm registry (fetched as the abbreviated metadata document). Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
+- `version` may be exact, a semver range, or absent (any version satisfies). A pnpm range resolves first to the version that `pnpm-lock.yaml` locks, when pnpm would switch to that version for the command (see [dev-engines §3.2](./dev-engines.md#32-resolving-a-devenginespackagemanager-entry)). Other ranges, and a pnpm range without a usable lock, use the highest satisfying version cached for the configured registry. If no version matches, Vite+ requests the abbreviated metadata document from the registry and selects the latest satisfying version. Prereleases are excluded unless the range itself contains a prerelease marker and no stable version satisfies it.
 - A range source is never frozen into an exact `packageManager` field; the range stays the source of truth.
 - `onFail` is otherwise parsed and preserved but not yet acted on: a selected (supported) entry whose version cannot be resolved or downloaded surfaces an error rather than falling back. See the RFC's [Deferred / Future Work](./dev-engines.md#deferred--future-work).
 
@@ -92,24 +92,30 @@ If a caller provides a default package manager type (used internally by some cod
 
 Package-manager commands provide pnpm as the default, including outside a project, without prompting or creating a manifest. Without a caller-provided default, Rust detection returns an error when no manager is recognized.
 
-`vp create` and `vp migrate` retain their TypeScript package-manager selector when no manager is detected. In non-interactive mode, it defaults to pnpm.
+When project detection finds no package manager, `vp create` and `vp migrate` can use the shared TypeScript selector described below.
 
-## CLI Flag: `--package-manager`
+## Package Manager Selection for `vp create`
 
-The `vp create` command supports a `--package-manager` flag for explicitly specifying the package manager:
+`vp create` uses the first matching source in this order:
+
+1. The `VP_PACKAGE_MANAGER` environment override (for example, `pnpm@10.6.1`).
+2. The package manager detected for an existing monorepo.
+3. The `--package-manager` flag.
+4. The package manager detected in the current directory or an ancestor outside a monorepo.
+5. The launcher identified by the first name in `npm_config_user_agent` (for example, `npm` for `npm create vite-plus`).
+6. The shared interactive prompt or non-interactive default.
+
+For example, this command selects Bun even if a parent directory has a standalone pnpm project. Inside an existing pnpm monorepo, it keeps pnpm. An explicit `VP_PACKAGE_MANAGER` takes precedence in both cases.
 
 ```bash
-vp create vite:monorepo --no-interactive --package-manager bun
+vp create vite:library --no-interactive --package-manager bun
 ```
 
-**Resolution priority for `vp create`**:
+The shared selector prefers the first available manager in the order **pnpm, npm, Yarn, Bun**. Without a global installation, only managers on `PATH` are available. A global installation can also allow Vite+ to download managers. If none are available, selection fails.
 
-1. Any package manager detected for an existing monorepo (from manifest fields, workspace files, lockfiles, or package-manager configuration)
-2. `--package-manager` CLI flag
-3. Package manager detected from a non-monorepo ancestor
-4. Interactive prompt / auto-default (pnpm)
+In interactive mode, the prompt highlights the preferred manager and disables unavailable choices. In non-interactive mode, the selector uses the preferred manager automatically.
 
-This ensures monorepo consistency while allowing standalone projects to override ambient detection explicitly.
+If the non-interactive default is missing or cannot run, `vp create` retries with npm. This retry only applies to the automatic default. For example, if you pass `--package-manager pnpm` and pnpm is unavailable, the command fails.
 
 ## Non-Mutating Resolution
 
@@ -119,18 +125,25 @@ Projects that require a deterministic declaration can pin it explicitly with `vp
 
 ## Version Resolution
 
-| Detection method                              | Version used                                                                                             |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                               |
-| `devEngines.packageManager` (exact version)   | Exact version from field                                                                                 |
-| `devEngines.packageManager` (range or absent) | Highest already-downloaded satisfying version, otherwise latest satisfying version from the npm registry |
-| Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                          |
-| Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                          |
+| Detection method                              | Version used                                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `packageManager` field                        | Exact version from field (e.g., `10.19.0`)                                                      |
+| `devEngines.packageManager` (exact version)   | Exact version from field                                                                        |
+| `devEngines.packageManager` (range or absent) | Highest match cached for the configured registry, otherwise the latest match from that registry |
+| `devEngines.packageManager` (pnpm range)      | Version locked in `pnpm-lock.yaml` when pnpm would switch to it, otherwise as the row above     |
+| Lockfile/config detection                     | `"latest"`: resolved to latest stable version from npm registry                                 |
+| Interactive selection                         | `"latest"`: resolved to latest stable version from npm registry                                 |
 
 **Special cases**:
 
 - **yarn ≥ 2.0.0**: Downloads from `@yarnpkg/cli-dist` instead of the `yarn` npm package, and extracts only `bin/yarn.js`. Every 2.x prerelease counts as Yarn 2 or later; see [the Yarn 2 boundary](#the-yarn-2-boundary).
 - **bun**: Downloads platform-specific native binary from `@oven/bun-{os}-{arch}` (including musl variants for Alpine Linux)
+
+### Registry selection
+
+For managed package-manager metadata and downloads, `NpmConfig::load_for_package_manager()` reads the selected global file and the user file (default `~/.npmrc`). `VP_PM_REGISTRY` overrides the default registry from those files. Scoped registries and credentials come from the trusted files.
+
+npm can pass project settings to child processes. Vite+ skips project and workspace `.npmrc` files and ignores `NPM_CONFIG_REGISTRY` in any letter case for managed downloads. The only npm environment settings it reads are the exact uppercase file selectors `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_GLOBALCONFIG`. It also excludes npm configuration variables from interpolation. Dependency requests retain their usual project configuration.
 
 ## Integrity Hashes
 
@@ -143,7 +156,7 @@ A `packageManager` field can carry an integrity hash: `yarn@4.17.1+sha512.ccbf�
 | pnpm ≥ 12                    | the main `pnpm` tarball          | the platform package against the registry `dist.integrity` |
 | bun                          | the main `bun` tarball           | the platform package against the registry `dist.integrity` |
 
-For a fresh Bun install, Vite+ downloads the main `bun` tarball only when a declared hash needs verification. It still installs the platform-specific binary and verifies that package against the registry's `dist.integrity` when present.
+For a fresh Bun install, Vite+ downloads the main `bun` tarball only when a declared hash needs verification. It still installs the platform-specific binary and verifies that package against the registry's required `dist.integrity`.
 
 Yarn 2 and later is the exception because Corepack installs Berry from a single file, `repo.yarnpkg.com/<version>/packages/yarnpkg-cli/bin/yarn.js`, and hashes that file. Vite+ downloads the `@yarnpkg/cli-dist` tarball instead, so it extracts `bin/yarn.js` and hashes that entry. The bytes are the same; only the basis differs. Vite+ hashed the tarball before, which made a pin written by `corepack use` fail (issue #2209).
 
@@ -151,17 +164,31 @@ That pin covers one file inside an otherwise unauthenticated archive, so Vite+ w
 
 ### When Vite+ verifies a pin
 
-Vite+ hashes the artifact when it downloads it, then stores the verified install in a content-addressed directory under a hidden `.verified-v1` namespace, separate from the unpinned version directories: `<DATA>/package_manager/<name>/.verified-v1/<version>/<key>/`, where `<key>` is a fingerprint of the pin (and, for a platform-binary manager, the registry origin). A later command resolves that same directory only when its pin, and origin, match:
+Vite+ hashes the artifact when it downloads it and stores the verified install under `<DATA>/package_manager/<name>/.cache-v1/<version>/p-<key>/`. The `p-` prefix marks a project integrity pin. The key is a fingerprint of the pin and the full registry URL, including its path. For pnpm 12+ and Bun, it covers both the main and platform package registries. A hash mismatch stops the command with `Hash mismatch for <name>@<version>` and identifies the artifact the hash covers.
 
-- The pins match. The command finds the complete keyed directory and reuses it, without re-reading the install.
-- The pins differ. The request resolves to a different key directory, which does not exist, so Vite+ downloads and verifies again.
-- The hash disagrees with the pin. The command stops with `Hash mismatch for <name>@<version>`, and the message names the artifact the hash covers.
+On a cache miss at the default npm registry, Vite+ can reuse a complete `.verified-v1` install of npm, pnpm through version 11, or Yarn Classic. The old key is the first 32 hexadecimal digits of the SHA-256 of the full `sha512.<hex>` pin verified at installation. Vite+ checks the package name, version, launchers and key. It compares the full pin with the pnpm digest built into setup for that exact release, or with the official version's `dist.integrity` for other releases. A project pin alone cannot authorize reuse.
 
-A complete keyed directory is never replaced, so a verified install stays stable while a command runs it. An install with no pin has no integrity reference, so it stays on the shared `<version>/` directory outside the verified namespace, with no key segment; a pinned request never reuses it.
+Vite+ writes `verified.json` atomically alongside the package directory. The record identifies the registry that confirmed the digest. The original download could have come from a mirror. Subsequent uses check the record and installation locally. The original files stay in place. For example, after confirming setup's pnpm for regular use, the old key contains both entries below.
 
-Vite+ does not read the CLI again on every command. The trust boundary is write access to `$VP_HOME`, which also holds the `vp` binary, the generated shims, and the managed Node.js runtime.
+```text
+package_manager/pnpm/.verified-v1/10.34.10/db62e5c0e86f69a77a0ba553ccc2f5ad/
+├── pnpm/
+└── verified.json
+```
+
+Only a confirmed legacy install appears in `vp env list`. Setup can still use its own pnpm before confirmation. If confirmation fails or the install is incomplete, Vite+ uses the normal download and pin checks. Custom registries, native platform packages and Yarn 2+ skip this compatibility check.
+
+A complete keyed directory is never replaced, so a verified install stays stable while a command runs it.
+
+Vite+ does not read the CLI again on every command. This assumes that only trusted users can write to the [data directory](./directory-layout.md#category-mapping) containing the verified install.
 
 An integrity failure stops the command that needs the package manager, including `vp run` and `vp exec`. Those commands otherwise continue when the managed package manager is missing, for example with no network or an unknown version. A swallowed integrity failure would surface later as "command not found".
+
+### Installs without an integrity hash
+
+When the project supplies no integrity hash, Vite+ verifies the download against the registry's `dist.integrity`. It stores the install under `<DATA>/package_manager/<name>/.cache-v1/<version>/r-<key>/`. The `r-` prefix marks an install verified with registry metadata. The key identifies the registry that serves the executable package, including the registry path. Vite+ uses the scoped registry for `@yarnpkg/cli-dist` or the native platform package when configured.
+
+Exact versions and ranges without an integrity hash reuse only complete `r-` installs with a matching registry key. Vite+ ignores older version directories that lack registry information and downloads the selected version again on first use. `vp env clean` and `vp env uninstall` can remove the older directories.
 
 ### The Yarn 2 boundary
 
@@ -209,20 +236,22 @@ Each package manager has specific files that trigger cache invalidation when cha
 
 - **File**: `crates/vp_pm_cli/src/package_manager.rs`
 - **Function**: `get_package_manager_type_and_version()` — priority-ordered detection
-- **Function**: `download_package_manager()` — download, hash, and store the verified install under its content key
+- **Function**: `download_package_manager()` — download, verify, and store the install under its integrity or registry key
 - **Function**: `ensure_package_manager_bin()` — resolve the executable, shared with the global shim
-- **Function**: `install_cache_key()` — derive a pinned install's content-key directory from the pin and, for a platform-binary manager, the registry origin
+- **Function**: `resolve_install()` — select the executable package and derive its install directory from the integrity hash or registry
 - **Enum**: `PackageManagerType` — `Pnpm`, `Yarn`, `Npm`, `Bun`
+- **File**: `crates/vp_pm_cli/src/local_cli.rs` — `is_available_for_local_cli()` and `provide_for_local_cli()` check availability and supply the selected manager
 
 ### TypeScript (CLI integration)
 
 - **File**: `packages/cli/src/utils/workspace.ts` — `detectWorkspace()` wraps NAPI binding
 - **File**: `packages/cli/src/utils/prompts.ts` — `selectPackageManager()` for create/migrate prompts and the non-interactive default
-- **File**: `packages/cli/src/create/bin.ts` — `--package-manager` flag handling
+- **File**: `packages/cli/src/create/bin.ts` — selection priority and eligibility for the npm retry
+- **File**: `packages/cli/src/create/utils.ts` — `detectLauncherPackageManager()` reads the launcher name
 
 ### NAPI binding (bridge)
 
-- **File**: `packages/cli/binding/src/package_manager.rs` — `detectWorkspace()` exports to JS
+- **File**: `packages/cli/binding/src/package_manager.rs` — exports `detectWorkspace()`, `getPackageManagerOverride()`, `availablePackageManagers()`, and `downloadPackageManager()` (including the npm retry)
 
 ## Future Enhancements
 

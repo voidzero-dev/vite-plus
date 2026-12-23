@@ -1,6 +1,6 @@
 # Lint
 
-`vp lint` lints code with Oxlint.
+`vp lint` and `vp check` use the version of Oxlint that comes with Vite+. Installing `oxlint` separately in your project does not change that version.
 
 ## Overview
 
@@ -42,12 +42,24 @@ export default defineConfig({
 });
 ```
 
+By default, Oxlint's `correctness` category reports **warnings** (`'warn'`, exit code `0`). Setting `categories: { correctness: 'error' }` raises that category to errors, while some ESLint and TypeScript-ESLint recommended rules live outside `correctness` — including `pedantic`/`restriction` rules (for example `no-fallthrough`, `no-prototype-builtins`, and `typescript/no-empty-object-type`) and `nursery` JS rules such as `no-undef` (off by default in Oxlint). To match your ESLint rule set, run `vp migrate` (or `vp migrate --full` on an existing Vite+ project) and review skipped-rule warnings; when migrating manually, inspect effective ESLint rules for **both `.js` and `.ts` files** (for example with `eslint --print-config`) and configure supported equivalents explicitly, preserving each rule's effective severity and file scope before retiring ESLint. For example, with unmodified `js.configs.recommended` and `tseslint.configs.recommended` presets (where `tseslint.configs.recommended` disables `no-undef` and other TypeScript-checked JS rules only on `**/*.{ts,tsx,mts,cts}` files), keep `'no-undef': 'error'` at top level for JS files and disable TypeScript-redundant JS rules only inside a `['**/*.ts', '**/*.tsx', '**/*.mts', '**/*.cts']` override.
+
+Oxlint aliases `typescript/no-unused-vars`, `typescript/no-array-constructor`, and `typescript/no-unused-expressions` to the corresponding core rules. Do not disable the core rule in a TypeScript override, because turning off the core rule disables both.
+
+### Vitest custom matcher types
+
+When a `vite.config.*` has a `lint` block, Vite+ enables `vite-plus/vitest-matcher-types` by default. It reports Jest custom matcher declarations and incompatible Vitest 5 `Assertion`/`Matchers` augmentations, including the legacy `Assertion<T> extends CustomMatchers<T>` shape. For synchronous matchers, declare `Matchers<R>` and return `R`. Use `Matchers<R, T>` if the declaration needs the received type `T`. An interface with only async matchers can omit both parameters and return `Promise<void>` from each method. See [Migrating from Jest](/guide/migrate-jest#custom-matchers-and-testing-library-jest-dom) and [Vitest 5 matcher types](/guide/vitest-v5).
+
+During a staged migration, the rule allows Jest matcher declarations while a script in the nearest `package.json` runs Jest, for example with `jest --ci` or `vp exec jest --ci`. A workspace root can select a member with `jest --projects` or a literal `projects` entry in the root `package.json` or Jest config. A directory path or a project object with `rootDir` can select a member that has no Jest config of its own. The rule also recognizes paths to member config files and the `<rootDir>` prefix. It never executes the config. If the root runs Jest and project selection is unclear, the rule allows Jest declarations only in members that have their own Jest config and no `vp test` script. The rule still checks Vitest declarations in that member and Jest declarations in other packages that have switched to `vp test`. Leftover `jest` or `@types/jest` dependencies alone do not disable the check.
+
+The rule checks declarations syntactically, so it also catches a wrong matcher result type when an ordinary `tsc --noEmit` passes because callers discard the result. It does not enable type-aware linting or unrelated import rewrites. Reusable packages that support multiple Vitest versions keep their compatibility declarations. Set `'vite-plus/vitest-matcher-types': 'off'` to opt out explicitly. An `extends` entry controls the inherited config; an `overrides` entry controls its matching files.
+
 ## Type-Aware Linting
 
-We recommend enabling both `typeAware` and `typeCheck` in the `lint` block:
+We recommend enabling both `options.typeAware` and `options.typeCheck` in the `lint` block:
 
-- `typeAware: true` enables rules that require TypeScript type information
-- `typeCheck: true` enables full type checking during linting
+- `options.typeAware: true` enables type-aware lint rules that require TypeScript type information (such as `typescript/no-floating-promises`)
+- `options.typeCheck: true` also reports TypeScript compiler type errors during `vp lint` and `vp check`
 
 Vite+ uses [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 compiler. Its `tsrs-lint` executable gives Oxlint access to type information and allows type checking directly via `vp lint` and `vp check`.
 

@@ -104,14 +104,16 @@ runs:
         XWIN_ACCEPT_LICENSE: '1'
         CXXFLAGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
-    # The helper builds the excluded trampoline from its crate directory.
-    # It anchors CARGO_TARGET_DIR to the repository root.
     - name: Build trampoline shim binary
       if: steps.binaries-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: node packages/tools/src/build-trampoline.ts --xwin --release --target x86_64-pc-windows-msvc
+      run: cargo xwin build --release --target x86_64-pc-windows-msvc -p vp_trampoline
       env:
         XWIN_ACCEPT_LICENSE: '1'
+
+    - name: Check trampoline size
+      shell: bash
+      run: bash .github/scripts/check-trampoline-size.sh "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-msvc/release/vp-shim.exe"
 
     # Keep the artifact layout used by installers and test consumers.
     - name: Stage native CLI binaries

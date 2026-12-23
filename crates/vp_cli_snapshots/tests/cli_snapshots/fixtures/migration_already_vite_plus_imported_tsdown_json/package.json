@@ -1,0 +1,7 @@
+{
+  "name": "migration-already-vite-plus-imported-tsdown-json",
+  "type": "module",
+  "devDependencies": {
+    "vite-plus": "latest"
+  }
+}

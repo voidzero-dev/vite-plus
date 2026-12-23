@@ -2,7 +2,7 @@
 name = "npm_lockfile_uses_bundled_version"
 vp = "global"
 steps = [
-  { argv = ["node", "assert-npm.cjs"], comment = "A Node-only devEngines declaration and npm lockfile use bundled npm without querying the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["node", "assert-npm.cjs"], comment = "A Node-only devEngines declaration and npm lockfile use bundled npm without querying the registry", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
   { argv = ["vp", "pm", "patch", "example"], comment = "Bundled npm retains its version gates for unsupported commands" },
   { argv = ["vp", "pm", "approve-builds"], comment = "Bundled npm does not invoke approval commands added in later npm releases" },
   { argv = ["vp", "env", "default", "npm@10.5.0"], snapshot = false },
@@ -25,11 +25,24 @@ steps = [
 ]
 
 [[case]]
+name = "npm_current_warns_once_for_unsupported_dev_engines"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devEngines.packageManager", '{"name":"vlt","onFail":"warn"}'], snapshot = false },
+  { argv = ["vp", "env", "current", "pm", "--json"], comment = "Warn once about the unsupported manager and fall back to bundled npm from the lockfile" },
+]
+
+[[case]]
 name = "npm_bundled_ignores_project_bin"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vpt", "write-file", "bin/npm", "#!/bin/sh\necho project npm must not run\nexit 1\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "bin/npm", '''
+#!/bin/sh
+echo project npm must not run
+exit 1
+'''], snapshot = false },
   { argv = ["vpt", "chmod", "+x", "bin/npm"], snapshot = false },
   { argv = ["node", "assert-npm.cjs"], comment = "The version probe and actual command both use bundled npm despite an executable project bin/npm" },
 ]
@@ -37,7 +50,7 @@ steps = [
 [[case]]
 name = "npm_bundled_env_print"
 vp = "global"
-env = { VP_SHELL = "bash", NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_SHELL = "bash", VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vp", "env", "print", "pm"], comment = "The selected package manager uses Node's bundled npm directory" },
   { argv = ["vp", "env", "print", "npm"], comment = "The explicit npm scope uses the same bundled directory" },

@@ -24,11 +24,48 @@ steps = [
 ]
 
 [[case]]
+name = "migration_merge_jsonc_line_comment"
+vp = "global"
+comment = "A trailing JSONC comment must not hide the next Vite setting."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default { base: "/app/" };'], snapshot = false },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.jsonc", '{"semi": false} // project convention'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "grep-file", "vite.config.ts", 'fmt: {"semi": false}, // project convention'],
+  ["node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", "import config from './vite.config.ts'; console.log(config.fmt.semi, config.base)"],
+  ["vpt", "stat-file", ".oxfmtrc.jsonc", "--assert", "missing"],
+]
+
+[[case]]
+name = "migration_merge_jsonc_invalid"
+vp = "global"
+comment = "Keep the standalone config when inserting it would produce invalid TypeScript."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", 'export default { base: "/app/" };'], snapshot = false },
+  { argv = ["vpt", "rm", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.jsonc", '{"semi": }'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "grep-file", "vite.config.ts", "fmt: {}"],
+  ["vpt", "print-file", ".oxfmtrc.jsonc"],
+]
+
+[[case]]
 name = "migration_merge_partial_returns"
 vp = "global"
 comment = "Keep the standalone configs when a direct callback return cannot receive the merged settings."
 steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite';\n\nexport default defineConfig(({ command }) => {\n  function devConfig() {\n    return { server: { port: 3000 } };\n  }\n  if (command === 'serve') return devConfig();\n  return { build: { sourcemap: true } };\n});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", '''
+import { defineConfig } from 'vite';
+
+export default defineConfig(({ command }) => {
+  function devConfig() {
+    return { server: { port: 3000 } };
+  }
+  if (command === 'serve') return devConfig();
+  return { build: { sourcemap: true } };
+});
+'''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "neither branch receives lint or fmt", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"], comment = "check .oxlintrc.json is preserved", continue-on-failure = true },

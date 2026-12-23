@@ -1,0 +1,20 @@
+{
+  "@tanstack/cli": {
+    "name": "@tanstack/cli",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "@tanstack/cli",
+        "version": "1.0.0",
+        "bin": {
+          "tanstack": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@tanstack/cli/-/cli-1.0.0.tgz"
+        }
+      }
+    }
+  }
+}

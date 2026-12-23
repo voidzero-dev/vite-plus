@@ -3,19 +3,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import { parseSync } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { errorCode } from '../../utils/error.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { SCRIPT_EXTENSIONS, WATCH_OPTIONS_WITH_VALUE } from '../../vpx-script.ts';
-import type { ScriptRunnerCommandRewrite, ScriptRunnerMigration } from '../migrator.ts';
+import type {
+  ScriptRunnerCommandRewrite,
+  ScriptRunnerDetectionOptions,
+  ScriptRunnerMigration,
+} from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
@@ -161,8 +161,9 @@ export function rewriteTsxCommand(command: string, cwd?: string): TsxCommandRewr
 export function detectTsxProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  options?: ScriptRunnerDetectionOptions,
 ): boolean {
-  return detectScriptRunnerProject(TSX_RUNNER, rootDir, packages);
+  return detectScriptRunnerProject(TSX_RUNNER, rootDir, packages, options);
 }
 
 export function migrateTsxToVpx(
@@ -419,7 +420,7 @@ function codeUsesTsx(content: string, file: string): boolean {
 
 export async function confirmTsxMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate tsx scripts to Vite+?\n  ' +
         styleText(
@@ -428,10 +429,6 @@ export async function confirmTsxMigration(interactive: boolean): Promise<boolean
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   promptLog.info('tsx scripts detected. Auto-migrating to Vite+...');
   return true;

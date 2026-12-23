@@ -15,6 +15,106 @@ export type BindingResult<T> = { errors: BindingError[]; isBindingErrors: boolea
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1';
 
+/**
+ * The selected tsconfig and its original source, sent to an asynchronous loader.
+ * `None` selects discovery explicitly, without consulting the receiving thread's env.
+ */
+export interface FrozenTsconfig {
+  path?: string;
+  source?: string;
+}
+
+export interface LoadContext {
+  /** Export conditions of the relevant `package.json` */
+  conditions?: Array<string>;
+  /**
+   * The format optionally supplied by the `resolve` hook chain. Node.js passes it as
+   * `undefined`, not `null`, when the chain reported none — a `.node` or `.wasm` file
+   * resolved without its flag, any extension Node.js does not know — and a required
+   * field would reject the whole context with "Missing field `format`" instead of
+   * letting Node.js raise its own `ERR_UNKNOWN_FILE_EXTENSION`.
+   */
+  format?: string | null;
+  /** An object whose key-value pairs represent the assertions for the module to import */
+  importAttributes: Record<string, string>;
+}
+
+export interface LoadFnOutput {
+  format: string;
+  source?: string | Uint8Array | Buffer | null;
+  responseURL?: string;
+}
+
+/** The code `transformModuleRunner` hands to `@oxc-node/core/importer`. */
+export interface ModuleRunnerOutput {
+  code: string;
+  /** The source map as a JSON string */
+  map?: string;
+  /**
+   * The file is an ES module. Its imports, exports and `import.meta` are calls into
+   * the runner (`__vite_ssr_import__` and friends); a CommonJS file keeps `require`,
+   * `module` and `exports`, and only its `import()` calls into the runner.
+   */
+  esm: boolean;
+  /**
+   * The ES module awaits at its top level, so `require()` of it is
+   * `ERR_REQUIRE_ASYNC_MODULE`.
+   */
+  topLevelAwait: boolean;
+}
+
+export interface OxcResolveOptions {
+  getCurrentDirectory?: () => string;
+}
+
+export interface ResolveContext {
+  /** Export conditions of the relevant `package.json` */
+  conditions: Array<string>;
+  /** An object whose key-value pairs represent the assertions for the module to import */
+  importAttributes: Record<string, string>;
+  parentURL?: string;
+}
+
+export interface ResolveFnOutput {
+  format?: string | null;
+  shortCircuit?: boolean;
+  url: string;
+  importAttributes?: Record<string, string> | null;
+}
+
+/**
+ * An `import.meta.glob` call the transform expanded, as `@oxc-node/core/watch-report`
+ * sends it to the watcher in a `watch:glob` report.
+ */
+export interface WatchGlob {
+  /**
+   * The folder that the positive patterns share, and each link below it that leads back to
+   * a folder it is in and that a pattern names: a walk enters no such link by itself.
+   */
+  roots: Array<WatchGlobRoot>;
+  /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
+  include: Array<string>;
+  /**
+   * The negative patterns, absolute too and without their `!`. One that matches a folder
+   * excludes everything in it.
+   */
+  exclude?: Array<string>;
+  /** `exhaustive`: names that start with `.` and `node_modules` count too. */
+  dot?: boolean;
+  /** `caseSensitive: false`. */
+  nocase?: boolean;
+  /** The files the call listed, the importer included. */
+  files?: Array<string>;
+}
+
+/** A folder the watcher walks for one [`WatchGlob`]. */
+export interface WatchGlobRoot {
+  /** An absolute path with `/`. */
+  base: string;
+  /** Levels below `base` to walk: 1 for the files in it, absent for no limit. */
+  depth?: number;
+}
+
 export interface CodegenOptions {
   /**
    * Remove whitespace.
@@ -233,9 +333,16 @@ export interface ManglePropertiesOptions {
 }
 
 /**
- * Minify asynchronously.
+ * Minify, asynchronously on a separate thread.
  *
- * Note: This function can be slower than `minifySync` due to the overhead of spawning a thread.
+ * Note: This function can be slower than `minifySync`,
+ * due to the overhead of running on another thread.
+ *
+ * @param filename - Name of the file being minified.
+ * @param sourceText - Source code
+ * @param options - Minification options. See {@link MinifyOptions}.
+ * @returns A `Promise` that resolves to an object containing the minified code, source map,
+ *   and any errors that occurred.
  */
 export declare function minify(
   filename: string,
@@ -274,7 +381,14 @@ export interface MinifyResult {
   mangleCache?: Record<string, string | false>;
 }
 
-/** Minify synchronously. */
+/**
+ * Minify, synchronously on current thread.
+ *
+ * @param filename - Name of the file being minified.
+ * @param sourceText - Source code
+ * @param options - Minification options. See {@link MinifyOptions}.
+ * @returns An object containing the minified code, source map, and any errors that occurred.
+ */
 export declare function minifySync(
   filename: string,
   sourceText: string,
@@ -352,6 +466,12 @@ export interface OxcError {
   labels: Array<ErrorLabel>;
   helpMessage: string | null;
   codeframe: string | null;
+  code: OxcErrorCode | null;
+}
+
+export interface OxcErrorCode {
+  scope: string | null;
+  name: string | null;
 }
 
 export declare const enum Severity {
@@ -424,6 +544,8 @@ export declare const enum ExportImportNameKind {
   AllButDefault = 'AllButDefault',
   /** Does not have a specifier. */
   None = 'None',
+  /** `import source x from "mod"; export { x }` */
+  Source = 'Source',
 }
 
 export interface ExportLocalName {
@@ -459,10 +581,12 @@ export declare const enum ImportNameKind {
   NamespaceObject = 'NamespaceObject',
   /** `import defaultExport from "mod"` */
   Default = 'Default',
+  /** `import source x from "mod"` */
+  Source = 'Source',
 }
 
 /**
- * Parse JS/TS source asynchronously on a separate thread.
+ * Parse JS/TS source, asynchronously on a separate thread.
  *
  * Note that not all of the workload can happen on a separate thread.
  * Parsing on Rust side does happen in a separate thread, but deserialization of the AST to JS objects
@@ -471,8 +595,15 @@ export declare const enum ImportNameKind {
  *
  * i.e. the majority of the workload cannot be parallelized by using this method.
  *
- * Generally `parseSync` is preferable to use as it does not have the overhead of spawning a thread.
+ * Generally `parseSync` is preferable to use,
+ * as it does not have the overhead of running on another thread.
  * If you need to parallelize parsing multiple files, it is recommended to use worker threads.
+ *
+ * @param filename - Name of the file being parsed.
+ * @param sourceText - Source code
+ * @param options - Parsing options. See {@link ParserOptions}.
+ * @returns A `Promise` that resolves to an object containing the AST, module information,
+ *   comments, and any errors that occurred during parsing.
  */
 export declare function parse(
   filename: string,
@@ -521,15 +652,35 @@ export interface ParserOptions {
   showSemanticErrors?: boolean;
 }
 
+export interface ParserOptions {
+  /**
+   * Transfer the AST from Rust to JS via raw transfer, instead of via JSON.
+   *
+   * Raw transfer is much faster.
+   *
+   * A few platforms lack support. Use `rawTransferSupported()` to check if it's supported
+   * on current machine before enabling this option.
+   *
+   * @default false
+   */
+  rawTransfer?: boolean;
+}
+
 /**
- * Parse JS/TS source synchronously on current thread.
+ * Parse JS/TS source, synchronously on current thread.
  *
  * This is generally preferable over `parse` (async) as it does not have the overhead
- * of spawning a thread, and the majority of the workload cannot be parallelized anyway
+ * of running on another thread, and the majority of the workload cannot be parallelized anyway
  * (see `parse` documentation for details).
  *
  * If you need to parallelize parsing multiple files, it is recommended to use worker threads
  * with `parseSync` rather than using `parse`.
+ *
+ * @param filename - Name of the file being parsed.
+ * @param sourceText - Source code
+ * @param options - Parsing options. See {@link ParserOptions}.
+ * @returns An object containing the AST, module information, comments,
+ *   and any errors that occurred during parsing.
  */
 export declare function parseSync(
   filename: string,
@@ -537,7 +688,11 @@ export declare function parseSync(
   options?: ParserOptions | undefined | null,
 ): ParseResult;
 
-/** Returns `true` if raw transfer is supported on this platform. */
+/**
+ * Check if raw transfer is supported on this platform.
+ *
+ * @returns `true` if raw transfer is supported, otherwise `false`.
+ */
 export declare function rawTransferSupported(): boolean;
 
 export interface Span {
@@ -642,7 +797,10 @@ export interface ValueSpan {
 export declare class ResolverFactory {
   constructor(options?: NapiResolveOptions | undefined | null);
   static default(): ResolverFactory;
-  /** Clone the resolver using the same underlying cache. */
+  /**
+   * Clone the resolver, reusing the underlying cache when tsconfig, package map, and Yarn PnP
+   * options are unchanged.
+   */
   cloneWithOptions(options: NapiResolveOptions): ResolverFactory;
   /**
    * Clear the underlying cache.
@@ -650,6 +808,10 @@ export declare class ResolverFactory {
    * Warning: The caller must ensure that there're no ongoing resolution operations when calling this method. Otherwise, it may cause those operations to return an incorrect result.
    */
   clearCache(): void;
+  /** Synchronously find the tsconfig associated with an absolute source file path. */
+  findTsconfigSync(filename: string): TsconfigResult | null;
+  /** Asynchronously find the tsconfig associated with an absolute source file path. */
+  findTsconfigAsync(filename: string): Promise<TsconfigResult | null>;
   /** Synchronously resolve `specifier` at an absolute path to a `directory`. */
   sync(directory: string, request: string): ResolveResult;
   /** Asynchronously resolve `specifier` at an absolute path to a `directory`. */
@@ -723,9 +885,16 @@ export interface NapiResolveOptions {
   /**
    * Discover tsconfig automatically or use the specified tsconfig.json path.
    *
+   * * `'auto'`: find the tsconfig of each importing file, starting from the `tsconfig.json`
+   *   or `jsconfig.json` nearest to it. A file that no tsconfig lists in `files` or
+   *   `include` gets the nearest one. This works with `resolveFileSync` and
+   *   `resolveFileAsync`.
+   * * `'auto-strict'`: like `'auto'`, but a file that no tsconfig lists gets no tsconfig.
+   * * `TsconfigOptions`: use the given tsconfig for every importing file.
+   *
    * Default `None`
    */
-  tsconfig?: 'auto' | TsconfigOptions;
+  tsconfig?: 'auto' | 'auto-strict' | TsconfigOptions;
   /**
    * Alias for [ResolveOptions::alias] and [ResolveOptions::fallback].
    *
@@ -844,11 +1013,12 @@ export interface NapiResolveOptions {
    */
   preferAbsolute?: boolean;
   /**
-   * A list of resolve restrictions to restrict the paths that a request can be resolved on.
+   * A list of resolve restrictions to restrict the paths that a request can be resolved on:
+   * directory paths or `RegExp`s.
    *
    * Default `[]`
    */
-  restrictions?: Array<Restriction>;
+  restrictions?: Array<string | RegExp | Restriction>;
   /**
    * A list of directories where requests of server-relative URLs (starting with '/') are resolved.
    * On non-Windows systems these requests are resolved as an absolute path first.
@@ -897,6 +1067,24 @@ export interface NapiResolveOptions {
    * Default: `false`
    */
   allowPackageExportsInDirectoryResolve?: boolean;
+  /**
+   * How `resolveDtsSync` / `resolveDtsAsync` select an entry from the package.json
+   * `typesVersions` field.
+   *
+   * * `'latest'` or `true`: match as if the compiler were newer than any version range,
+   *   e.g. `*` and `>=3.1` match, `<=5.6` doesn't.
+   * * a TypeScript version such as `'6.0.3'`: match version ranges against it,
+   *   the same as `ts.resolveModuleName` running on that version.
+   *   A string that is not a version matches no range.
+   * * `false`: ignore the `typesVersions` field.
+   *
+   * Unless it is `false`, versioned types conditions such as `types@>=5.2` in
+   * `exports` / `imports` also match when their range matches and `types` is in
+   * `conditionNames`.
+   *
+   * Default `'latest'`
+   */
+  typesVersions?: boolean | 'latest' | (string & {});
 }
 
 export interface ResolveResult {
@@ -918,8 +1106,8 @@ export interface ResolveResult {
 }
 
 /**
- * Alias Value for [ResolveOptions::alias] and [ResolveOptions::fallback].
- * Use struct because napi don't support structured union now
+ * Restriction object for [NapiResolveOptions::restrictions].
+ * Specify exactly one of `path` and `regex`.
  */
 export interface Restriction {
   path?: string;
@@ -927,6 +1115,41 @@ export interface Restriction {
 }
 
 export declare function sync(path: string, request: string): ResolveResult;
+
+export interface Tsconfig {
+  files?: Array<string>;
+  include?: Array<string>;
+  exclude?: Array<string>;
+  compilerOptions: TsconfigCompilerOptions;
+}
+
+export interface TsconfigCompilerOptions {
+  baseUrl?: string;
+  paths?: Record<string, Array<string>>;
+  experimentalDecorators?: boolean;
+  emitDecoratorMetadata?: boolean;
+  strict?: boolean;
+  strictNullChecks?: boolean;
+  useDefineForClassFields?: boolean;
+  rewriteRelativeImportExtensions?: boolean;
+  jsx?: string;
+  jsxFactory?: string;
+  jsxFragmentFactory?: string;
+  jsxImportSource?: string;
+  verbatimModuleSyntax?: boolean;
+  preserveValueImports?: boolean;
+  importsNotUsedAsValues?: string;
+  target?: string;
+  module?: string;
+  allowJs?: boolean;
+  rootDirs?: Array<string>;
+  outDir?: string;
+  declarationDir?: string;
+  resolveJsonModule?: boolean;
+  checkJs?: boolean;
+  customConditions?: Array<string>;
+  moduleSuffixes?: Array<string>;
+}
 
 /**
  * Tsconfig Options
@@ -949,6 +1172,12 @@ export interface TsconfigOptions {
   references?: 'auto';
 }
 
+export interface TsconfigResult {
+  /** The tsconfig file, followed by every file it read through `extends`. */
+  tsconfigFilePaths: Array<string>;
+  tsconfig: Tsconfig;
+}
+
 /** See <https://tc39.es/ecma426/#sec-source-map-format>. */
 export interface JSONSourceMap {
   /** The version field, must be 3. */
@@ -963,15 +1192,20 @@ export interface JSONSourceMap {
    */
   sourceRoot?: string;
   /** A list of original sources used by the "mappings" entry, with `None` for unknown names. */
-  sources: Array<string | undefined | null>;
+  sources: Array<string | null>;
   /**
    * An optional list of source content, useful when the "source" can't be hosted.
    * The contents are listed in the same order as the sources in line 5. "null" may be used if some original sources should be retrieved by name.
    */
-  sourcesContent?: Array<string | undefined | null>;
+  sourcesContent?: Array<string | null>;
   /** A list of symbol names used by the "mappings" entry. */
   names: Array<string>;
-  /** An optional field containing the debugId for this sourcemap. */
+  /**
+   * An optional field containing the debugId for this sourcemap
+   * ([Debug ID proposal](https://github.com/tc39/ecma426/blob/main/proposals/debug-id.md)).
+   *
+   * The proposal requires a UUID, but decoding keeps any value.
+   */
   debugId?: string;
   /**
    * Identifies third-party sources (such as framework code or bundler-generated code), allowing developers to avoid code that they don't want to see or step through, without having to configure this beforehand.
@@ -980,6 +1214,20 @@ export interface JSONSourceMap {
    * JSON input falls back to the deprecated `x_google_ignoreList` when `ignoreList` is missing or null.
    */
   ignoreList?: Array<number>;
+  /**
+   * Encoded original scopes, one entry per source with `None` for sources without scope
+   * information. See [`SourceMap::decode_scope_info`].
+   *
+   * JSON input that is not a list (such as the single-string encoding of earlier drafts of
+   * the proposal) is ignored.
+   */
+  scopes?: Array<string | null>;
+  /**
+   * Encoded generated ranges, as a list of segments. See [`SourceMap::decode_scope_info`].
+   *
+   * JSON input that is not a list is ignored.
+   */
+  ranges?: Array<string>;
 }
 
 export interface SourceMap {
@@ -987,10 +1235,14 @@ export interface SourceMap {
   mappings: string;
   names: Array<string>;
   sourceRoot?: string;
-  sources: Array<string | undefined | null>;
+  sources: Array<string | null>;
   sourcesContent?: Array<string>;
   version: number;
   ignoreList?: Array<number>;
+  /** Encoded original scopes, one entry per source (ECMA-426 Scopes proposal). */
+  scopes?: Array<string | null>;
+  /** Encoded generated ranges, one entry per segment (ECMA-426 Scopes proposal). */
+  ranges?: Array<string>;
 }
 
 export interface ArrowFunctionsOptions {
@@ -1123,9 +1375,16 @@ export interface Helpers {
 }
 
 /**
- * TypeScript Isolated Declarations for Standalone DTS Emit (async)
+ * TypeScript Isolated Declarations for Standalone DTS Emit, asynchronously on a separate thread.
  *
- * Note: This function can be slower than `isolatedDeclarationSync` due to the overhead of spawning a thread.
+ * Note: This function can be slower than `isolatedDeclarationSync`,
+ * due to the overhead of running on another thread.
+ *
+ * @param filename - Name of the file being transformed.
+ * @param sourceText - Source code
+ * @param options - Isolated declarations options. See {@link IsolatedDeclarationsOptions}.
+ * @returns A `Promise` that resolves to an object containing the declaration code, source map,
+ *   and any errors that occurred during parsing or transformation.
  */
 export declare function isolatedDeclaration(
   filename: string,
@@ -1152,7 +1411,15 @@ export interface IsolatedDeclarationsResult {
   errors: Array<OxcError>;
 }
 
-/** TypeScript Isolated Declarations for Standalone DTS Emit */
+/**
+ * TypeScript Isolated Declarations for Standalone DTS Emit, synchronously on current thread.
+ *
+ * @param filename - Name of the file being transformed.
+ * @param sourceText - Source code
+ * @param options - Isolated declarations options. See {@link IsolatedDeclarationsOptions}.
+ * @returns An object containing the declaration code, source map,
+ *   and any errors that occurred during parsing or transformation.
+ */
 export declare function isolatedDeclarationSync(
   filename: string,
   sourceText: string,
@@ -1232,19 +1499,18 @@ export interface JsxOptions {
 }
 
 /**
- * Transform JavaScript code to a Vite Node runnable module.
+ * Transform JavaScript code to a Vite Node runnable module, asynchronously on a separate thread.
  *
- * @param filename The name of the file being transformed.
- * @param sourceText the source code itself
- * @param options The options for the transformation. See {@link
- * ModuleRunnerTransformOptions} for more information.
- *
- * @returns an object containing the transformed code, source maps, and any
- * errors that occurred during parsing or transformation.
- *
- * Note: This function can be slower than `moduleRunnerTransformSync` due to the overhead of spawning a thread.
+ * Note: This function can be slower than `moduleRunnerTransformSync`,
+ * due to the overhead of running on another thread.
  *
  * @deprecated Only works for Vite.
+ *
+ * @param filename - Name of the file being transformed.
+ * @param sourceText - Source code
+ * @param options - Transformation options. See {@link ModuleRunnerTransformOptions}.
+ * @returns A `Promise` that resolves to an object containing the transformed code, source maps,
+ *   and any errors that occurred during parsing or transformation.
  */
 export declare function moduleRunnerTransform(
   filename: string,
@@ -1290,7 +1556,17 @@ export interface ModuleRunnerTransformResult {
   errors: Array<OxcError>;
 }
 
-/** @deprecated Only works for Vite. */
+/**
+ * Transform JavaScript code to a Vite Node runnable module, synchronously on current thread.
+ *
+ * @deprecated Only works for Vite.
+ *
+ * @param filename - Name of the file being transformed.
+ * @param sourceText - Source code
+ * @param options - Transformation options. See {@link ModuleRunnerTransformOptions}.
+ * @returns An object containing the transformed code, source maps,
+ *   and any errors that occurred during parsing or transformation.
+ */
 export declare function moduleRunnerTransformSync(
   filename: string,
   sourceText: string,
@@ -1401,18 +1677,18 @@ export interface StyledComponentsOptions {
 }
 
 /**
- * Transpile a JavaScript or TypeScript into a target ECMAScript version, asynchronously.
+ * Transpile a JavaScript or TypeScript into a target ECMAScript version,
+ * asynchronously on a separate thread.
  *
- * Note: This function can be slower than `transform` due to the overhead of spawning a thread.
+ * Note: This function can be slower than `transformSync`,
+ * due to the overhead of running on another thread.
  *
- * @param filename The name of the file being transformed. If this is a
- * relative path, consider setting the {@link TransformOptions#cwd} option.
- * @param sourceText the source code itself
- * @param options The options for the transformation. See {@link
- * TransformOptions} for more information.
- *
- * @returns a promise that resolves to an object containing the transformed code,
- * source maps, and any errors that occurred during parsing or transformation.
+ * @param filename - Name of the file being transformed.
+ *   If this is a relative path, consider setting the {@link TransformOptions#cwd} option.
+ * @param sourceText - Source code
+ * @param options - Transformation options. See {@link TransformOptions}.
+ * @returns A `Promise` that resolves to an object containing the transformed code, source maps,
+ *   and any errors that occurred during parsing or transformation.
  */
 export declare function transform(
   filename: string,
@@ -1562,16 +1838,15 @@ export interface TransformResult {
 }
 
 /**
- * Transpile a JavaScript or TypeScript into a target ECMAScript version.
+ * Transpile a JavaScript or TypeScript into a target ECMAScript version,
+ * synchronously on current thread.
  *
- * @param filename The name of the file being transformed. If this is a
- * relative path, consider setting the {@link TransformOptions#cwd} option..
- * @param sourceText the source code itself
- * @param options The options for the transformation. See {@link
- * TransformOptions} for more information.
- *
- * @returns an object containing the transformed code, source maps, and any
- * errors that occurred during parsing or transformation.
+ * @param filename - Name of the file being transformed.
+ *   If this is a relative path, consider setting the {@link TransformOptions#cwd} option.
+ * @param sourceText - Source code
+ * @param options - Transformation options. See {@link TransformOptions}.
+ * @returns An object containing the transformed code, source maps,
+ *   and any errors that occurred during parsing or transformation.
  */
 export declare function transformSync(
   filename: string,
@@ -1669,71 +1944,32 @@ export interface TypeScriptOptions {
   rewriteImportExtensions?: 'rewrite' | 'remove' | boolean;
 }
 
-/**
- * The selected tsconfig and its original source, sent to an asynchronous loader.
- * `None` selects discovery explicitly, without consulting the receiving thread's env.
- */
-export interface FrozenTsconfig {
+export declare class Watcher {
+  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null);
+  add(paths: Array<string>): void;
+  remove(paths: Array<string>): void;
+  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean;
+  close(): void;
+  ref(): void;
+  unref(): void;
+}
+
+export interface WatcherEvent {
+  kind: string;
   path?: string;
-  source?: string;
+  isDir?: boolean;
+  error?: string;
 }
 
-export interface LoadContext {
-  /** Export conditions of the relevant `package.json` */
-  conditions?: Array<string>;
-  /**
-   * The format optionally supplied by the `resolve` hook chain. Node.js passes it as
-   * `undefined`, not `null`, when the chain reported none — a `.node` or `.wasm` file
-   * resolved without its flag, any extension Node.js does not know — and a required
-   * field would reject the whole context with "Missing field `format`" instead of
-   * letting Node.js raise its own `ERR_UNKNOWN_FILE_EXTENSION`.
-   */
-  format?: string | null;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
-}
-
-export interface LoadFnOutput {
-  format: string;
-  source?: string | Uint8Array | Buffer | null;
-  responseURL?: string;
-}
-
-/** The code `transformModuleRunner` hands to `@oxc-node/core/importer`. */
-export interface ModuleRunnerOutput {
-  code: string;
-  /** The source map as a JSON string */
-  map?: string;
-  /**
-   * The file is an ES module. Its imports, exports and `import.meta` are calls into
-   * the runner (`__vite_ssr_import__` and friends); a CommonJS file keeps `require`,
-   * `module` and `exports`, and only its `import()` calls into the runner.
-   */
-  esm: boolean;
-  /**
-   * The ES module awaits at its top level, so `require()` of it is
-   * `ERR_REQUIRE_ASYNC_MODULE`.
-   */
-  topLevelAwait: boolean;
-}
-
-export interface OxcResolveOptions {
-  getCurrentDirectory?: () => string;
-}
-
-export interface ResolveContext {
-  /** Export conditions of the relevant `package.json` */
-  conditions: Array<string>;
-  /** An object whose key-value pairs represent the assertions for the module to import */
-  importAttributes: Record<string, string>;
-  parentURL?: string;
-}
-
-export interface ResolveFnOutput {
-  format?: string | null;
-  shortCircuit?: boolean;
-  url: string;
-  importAttributes?: Record<string, string> | null;
+export interface WatcherOptions {
+  usePolling?: boolean;
+  pollInterval?: number;
+  compareContentsForPolling?: boolean;
+  useDebounce?: boolean;
+  debounceDelay?: number;
+  debounceTickRate?: number;
+  followSymlinks?: boolean;
+  ignored?: Array<string>;
 }
 
 export declare class BindingBundleEndEventData {
@@ -1829,31 +2065,20 @@ export declare class BindingDevEngine {
   ensureLatestBuildOutput(): Promise<BindingResult<undefined>>;
   triggerFullBuild(): void;
   /**
-   * Client-connect signal (the clientId hello): creates the per-client session
-   * with an empty ship map. Reconnects arrive as fresh clientIds.
+   * Answers a client's pull. `query` is the query string of the client's request:
+   * `s=<epoch>&g=<gen>&u=<set>&l=<set>&e=<set>&f=<set>&n=<nonce>` (other keys are ignored). Each
+   * set is `b` and a base64url bitset, or `d` and base64url gap varints (`HmrNumSet` in
+   * `rolldown_common`). `l` names lazy `import()` targets: a route that is not in the graph yet
+   * is compiled first. The payload passes `n` back to the runtime, which uses it to know which
+   * pull a payload answers and when to release it (`onPayloadReleased`), so pass `n` through
+   * unchanged. A query longer than the runtime's `maxQueryLength` comes first as the body of
+   * `POST <haveUrl()>`, and the request carries only a token: pass the stored query (it holds
+   * the same `n`), not the token. A query with no `g` is read as of the generation of the last
+   * output. A `Reload` answer means the client must reload; a bad query gets one too. Failures,
+   * such as a lazy route that does not compile, come back as `BindingErrors`.
    */
-  registerClient(clientId: string): Promise<void>;
-  /**
-   * Delivery notification for the payload `filename`: the client reported that it
-   * ran the payload, so record its modules as shipped to that client. See
-   * `DevEngine::notify_payload_delivered`.
-   */
-  notifyPayloadDelivered(filename: string): Promise<void>;
-  removeClient(clientId: string): Promise<void>;
+  renderPatch(query: string): Promise<BindingResult<BindingPatchResponse>>;
   close(): Promise<void>;
-  /**
-   * Compile a lazy entry module and return HMR-style patch code.
-   *
-   * This is called when a dynamically imported module is first requested at runtime.
-   * The module was previously stubbed with a proxy, and now we need to compile the
-   * actual module and its dependencies.
-   * Failures come back as `BindingErrors`, the same shape the build and HMR callbacks
-   * use, rather than as a napi error carrying a formatted string. A lazy compile runs the
-   * full plugin pipeline, so what fails here is usually a user plugin - and `to_binding_error`
-   * hands its thrown JS error back untouched, keeping the stack and the diagnostic's module
-   * id instead of flattening both into a message.
-   */
-  compileEntry(moduleId: string, clientId: string): Promise<BindingResult<BindingLazyChunkOutput>>;
   /**
    * Same data the plugin-context `getModuleInfo` returns, readable from the engine
    * handle at any time (no hook context needed).
@@ -1869,13 +2094,22 @@ export declare class BindingLoadPluginContext {
 
 export declare class BindingMagicString {
   constructor(source: string, options?: BindingMagicStringOptions | undefined | null);
+  /** @group Properties */
   get original(): string;
+  /** @group Properties */
   get filename(): string | null;
+  /** @internal */
   get indentExclusionRanges(): Array<Array<number>> | Array<number> | null;
+  /** @internal */
   get ignoreList(): boolean;
-  /** The `hires` option of this instance, or `null` when it is not set. */
+  /**
+   * The `hires` option of this instance, or `null` when it is not set.
+   * @internal
+   */
   get hires(): boolean | 'boundary' | null;
+  /** @internal */
   get offset(): number;
+  /** @internal */
   set offset(offset: number);
   replace(from: string, to: string): this;
   replaceAll(from: string, to: string): this;
@@ -1883,47 +2117,106 @@ export declare class BindingMagicString {
    * Returns the UTF-16 offset past the last match, or -1 if no match was found.
    * The JS wrapper uses this to update `lastIndex` on the caller's RegExp.
    * Global/sticky behavior is derived from the regex's own flags.
+   * @internal
    */
   replaceRegex(from: RegExp, to: string): number;
+  /** Prepends the string with the specified content. */
   prepend(content: string): this;
+  /** Appends the specified content to the end of the string. */
   append(content: string): this;
+  /** Same as `s.appendLeft(...)`, except that the inserted content will go before any previous appends or prepends at index */
   prependLeft(index: number, content: string): this;
+  /** Same as `s.appendRight(...)`, except that the inserted content will go before any previous appends or prepends at index */
   prependRight(index: number, content: string): this;
+  /**
+   * Appends the specified `content` at the `index` in the original string.
+   *
+   * If a range *ending* with `index` is subsequently moved, the insert will be moved with it.
+   */
   appendLeft(index: number, content: string): this;
+  /**
+   * Appends the specified `content` at the `index` in the original string.
+   *
+   * If a range *starting* with `index` is subsequently moved, the insert will be moved with it.
+   */
   appendRight(index: number, content: string): this;
+  /**
+   * Replaces the characters from `start` to `end` with content, along with the appended/prepended content in that range.
+   *
+   * The same restrictions as `s.remove()` apply.
+   *
+   * It may be preferred to use `s.update(...)` instead if you wish to avoid overwriting the appended/prepended content.
+   */
   overwrite(
     start: number,
     end: number,
     content: string,
     options?: BindingOverwriteOptions | undefined | null,
   ): this;
+  /** Returns the generated string. */
   toString(): string;
+  /** Indicates if the string has been changed. */
   hasChanged(): boolean;
+  /**
+   * Returns the length of the generated string, counting only content attached to the original characters.
+   *
+   * Content that sits outside the string body is not counted, so `s.length()` and `s.toString().length` can disagree.
+   * `s.prepend()` and `s.append()` always land outside the body, as do inserts made before the first character or after the last one.
+   */
   length(): number;
+  /** Returns `true` if the resulting source is empty (disregarding white space). */
   isEmpty(): boolean;
+  /**
+   * Removes the characters from `start` to `end` (of the original string, not the generated string).
+   *
+   * Content appended or prepended at positions strictly inside the range is removed along with it, while content attached at `start` or `end` is preserved. Use `s.overwrite( start, end, '' )` to remove the range including its edge inserts. Repeated removals and removals with partially overlapping ranges are allowed.
+   */
   remove(start: number, end: number): this;
+  /**
+   * Replaces the characters from `start` to `end` with content.
+   *
+   * The same restrictions as `s.remove()` apply.
+   *
+   * Without `overwrite`, all of that content is kept, no matter how earlier edits have split the range: content attached at start stays in front of the new content, and the rest follows it in its original order.
+   *
+   * `s.update(start, end, content)` is equivalent to `s.overwrite(start, end, content, { contentOnly: true })`.
+   */
   update(
     start: number,
     end: number,
     content: string,
     options?: BindingUpdateOptions | undefined | null,
   ): this;
+  /** @internal */
   relocate(start: number, end: number, to: number): this;
-  /**
-   * Alias for `relocate` to match the original magic-string API.
-   * Moves the characters from `start` to `end` to `index`.
-   * Returns `this` for method chaining.
-   */
+  /** Moves the characters from `start` to `end` to `index`. */
   move(start: number, end: number, index: number): this;
+  /**
+   * Prefixes each line of the string with prefix.
+   *
+   * If prefix is not supplied, the value of `s.getIndentString()` is used.
+   */
   indent(
     indentor?: string | undefined | null,
     options?: BindingIndentOptions | undefined | null,
   ): this;
-  /** Trims whitespace or specified characters from the start and end. */
+  /**
+   * Trims whitespace or specified characters from the start and end.
+   *
+   * @param charType defaults to `\s`
+   */
   trim(charType?: string | undefined | null): this;
-  /** Trims whitespace or specified characters from the start. */
+  /**
+   * Trims whitespace or specified characters from the start.
+   *
+   * @param charType defaults to `\s`
+   */
   trimStart(charType?: string | undefined | null): this;
-  /** Trims whitespace or specified characters from the end. */
+  /**
+   * Trims whitespace or specified characters from the end.
+   *
+   * @param charType defaults to `\s`
+   */
   trimEnd(charType?: string | undefined | null): this;
   /** Trims newlines from the start and end. */
   trimLines(): this;
@@ -1932,34 +2225,45 @@ export declare class BindingMagicString {
    * This matches the original magic-string API which deprecated this method.
    */
   insert(index: number, content: string): void;
-  /** Returns a clone of the MagicString instance. */
+  /**
+   * Returns an independent copy of the MagicString instance, including edits, intro/outro, sourcemap locations, stored names, indent exclusion ranges, offset, filename and ignoreList.
+   *
+   * Later edits to either string do not affect the other.
+   */
   clone(): BindingMagicString;
   /** Returns the last character of the generated string, or an empty string if empty. */
   lastChar(): string;
-  /** Returns the content after the last newline in the generated string. */
+  /**
+   * Returns the content after the last newline in the generated string.
+   *
+   * This returns the whole string if there is no newline.
+   */
   lastLine(): string;
-  /** Returns the guessed indentation string, or `\t` if none is found. */
+  /**
+   * Returns the guessed indentation string, or `\t` if none is found.
+   *
+   * This is the value `s.indent()` uses when no prefix is supplied.
+   */
   getIndentString(): string;
   /** Returns a clone with content outside the specified range removed. */
   snip(start: number, end: number): BindingMagicString;
   /**
    * Resets the portion of the string from `start` to `end` to its original content.
+   *
    * This undoes any modifications made to that range.
    * Supports negative indices (counting from the end).
    */
   reset(start: number, end: number): this;
   /**
    * Returns the content between the specified UTF-16 code unit positions (JS string indices).
-   * Supports negative indices (counting from the end).
    *
-   * When an index falls in the middle of a surrogate pair, the lone surrogate is
-   * included in the result (matching the original magic-string / JS behavior).
-   * This is done by returning a UTF-16 encoded JS string via `napi_create_string_utf16`.
+   * Supports negative indices (counting from the end).
    */
   slice(start?: number | undefined | null, end?: number | undefined | null): string;
   /**
    * Returns the UTF-16 indices in the original source that `addSourcemapLocation()` registers.
    * Each index appears once. The indices are in ascending order.
+   * @internal
    */
   get sourcemapLocations(): Array<number>;
   /**
@@ -1976,7 +2280,9 @@ export declare class BindingMagicString {
   generateMap(options?: BindingSourceMapOptions | undefined | null): BindingSourceMap;
   /**
    * Generates a decoded source map for the transformations applied to this MagicString.
-   * Returns a BindingDecodedMap object with mappings as an array of arrays.
+   * Returns a BindingDecodedMap object with raw mappings in array form, rather than encoded as a string.
+   *
+   * Useful if you need to manipulate the sourcemap further, but most of the time you will use generateMap instead.
    */
   generateDecodedMap(options?: BindingSourceMapOptions | undefined | null): BindingDecodedMap;
 }
@@ -2038,9 +2344,9 @@ export declare class BindingNormalizedOptions {
 }
 
 export declare class BindingOutputAsset {
-  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
-  trackExternalMemory(): void;
+  getContentByteLength(): number;
   getFileName(): string;
+  getImmutable(): boolean;
   getOriginalFileName(): string | null;
   getOriginalFileNames(): Array<string>;
   getSource(): BindingAssetSource;
@@ -2049,17 +2355,17 @@ export declare class BindingOutputAsset {
 }
 
 export declare class BindingOutputChunk {
-  /** V8 cannot see this memory, so without this it feels no pressure to collect this object. */
-  trackExternalMemory(): void;
   getIsEntry(): boolean;
   getIsDynamicEntry(): boolean;
   getFacadeModuleId(): string | null;
   getModuleIds(): Array<string>;
   getExports(): Array<string>;
+  getContentByteLength(): number;
   getFileName(): string;
   getModules(): BindingModules;
   getImports(): Array<string>;
   getDynamicImports(): Array<string>;
+  getImmutable(): boolean;
   getCode(): string;
   /**
    * Identity of the shared chunk data behind this object. Two `BindingOutputChunk` objects with the same
@@ -2074,6 +2380,31 @@ export declare class BindingOutputChunk {
 }
 
 export declare class BindingPluginContext {
+  /**
+   * The module task of this hook call gets no saved result in the persistent cache. The
+   * JavaScript side calls it for what Rust cannot see, such as a hook that returns `meta`.
+   */
+  markNotCacheable(reason: string): void;
+  /**
+   * Records a log that a JavaScript plugin sent to `onLog` during this hook call, so the
+   * persistent cache can send it again when it reuses the result. `log` is its JSON.
+   */
+  recordLog(level: BindingLogLevel, log: string): void;
+  /**
+   * @internal Whether the persistent cache records this hook call, and its module task can
+   * still get a saved result.
+   */
+  isCacheRecording(): boolean;
+  /**
+   * @internal The module of the task that this hook call belongs to, when the persistent cache
+   * records the call.
+   */
+  cacheModuleId(): string | null;
+  /**
+   * @internal Records the `meta` that a `load` or `transform` hook returned, so the persistent
+   * cache can give it back when it reuses the result.
+   */
+  recordModuleMeta(entries: Array<BindingModuleMetaEntry>): void;
   load(
     rawId: string,
     attributes: Record<string, string>,
@@ -2234,6 +2565,12 @@ export interface BindingAssetSource {
   inner: string | Uint8Array;
 }
 
+export interface BindingAssumeCacheableHooks {
+  resolveId?: boolean;
+  load?: boolean;
+  transform?: boolean;
+}
+
 export declare const enum BindingAttachDebugInfo {
   None = 0,
   Simple = 1,
@@ -2325,6 +2662,7 @@ export interface BindingChecksOptions {
   deprecatedImportAssertion?: boolean;
   invalidImportAttribute?: boolean;
   droppedImportAttribute?: boolean;
+  ineffectiveChunkOptimization?: boolean;
 }
 
 export interface BindingChunkImportMap {
@@ -2341,11 +2679,6 @@ export declare const enum BindingChunkModuleOrderBy {
 export interface BindingChunkOptimizationOptions {
   mergeCommonChunks?: boolean;
   avoidRedundantChunkLoads?: boolean;
-}
-
-export interface BindingClientHmrUpdate {
-  clientId: string;
-  update: BindingHmrUpdate;
 }
 
 export interface BindingCommentsOptions {
@@ -2375,10 +2708,24 @@ export interface BindingCompilerOptions {
 }
 
 export interface BindingDevOptions {
+  /**
+   * When the function returns a `Promise` for a `Changed` update, a rebuild that follows in the
+   * same task waits for it.
+   */
   onHmrUpdates?:
     | undefined
-    | ((result: BindingResult<[BindingClientHmrUpdate[], string[]]>) => void | Promise<void>);
-  onOutput?: undefined | ((result: BindingResult<BindingOutputs>) => void | Promise<void>);
+    | ((result: BindingResult<[BindingHmrUpdate, string[]]>) => void | Promise<void>);
+  /**
+   * `hmrGeneration` is the HMR generation the output is rendered at, when the build succeeded.
+   * The output code does not carry it, so the consumer passes it to the page that loads this
+   * output (the runtime's `setOutputGeneration`).
+   */
+  onOutput?:
+    | undefined
+    | ((
+        result: BindingResult<BindingOutputs>,
+        hmrGeneration: number | undefined,
+      ) => void | Promise<void>);
   /**
    * Called with assets emitted while generating an HMR patch or compiling a
    * lazy entry. These never go through `on_output`, so a consumer (e.g. Vite)
@@ -2411,6 +2758,7 @@ export interface BindingDevWatchOptions {
 export interface BindingEmittedAsset {
   name?: string;
   fileName?: string;
+  immutable?: boolean;
   originalFileName?: string;
   source: BindingAssetSource;
 }
@@ -2425,6 +2773,7 @@ export interface BindingEmittedChunk {
 
 export interface BindingEmittedPrebuiltChunk {
   fileName: string;
+  immutable?: boolean;
   name?: string;
   code: string;
   exports?: Array<string>;
@@ -2590,6 +2939,20 @@ export interface BindingEsmExternalRequirePluginConfig {
   skipDuplicateCheck?: boolean;
 }
 
+export interface BindingExperimentalCacheOptions {
+  dir: string;
+  /** Milliseconds. */
+  maxAge?: number;
+  cacheKey?: string;
+  buildDependencies?: Array<string>;
+  assumeUnchanged?: Array<string | RegExp>;
+  assumeCacheableHooks?: BindingAssumeCacheableHooks;
+  /** Not a user option: the JavaScript API sets it to `this.meta.watchMode`. */
+  watchMode?: boolean;
+  /** Not a user option: the JavaScript API sets it to the version of the `rolldown` package. */
+  packageVersion?: string;
+}
+
 export interface BindingExperimentalDevModeOptions {
   implement: string;
   lazy?: boolean;
@@ -2605,10 +2968,12 @@ export interface BindingExperimentalOptions {
   chunkImportMap?: boolean | BindingChunkImportMap;
   onDemandWrapping?: boolean;
   incrementalBuild?: boolean;
-  nativeMagicString?: boolean;
   chunkOptimization?: boolean | BindingChunkOptimizationOptions;
   lazyBarrel?: boolean;
   importAttributes?: boolean;
+  importDefer?: boolean;
+  cache?: BindingExperimentalCacheOptions;
+  wasmSourcePhase?: 'preserve' | 'default-import' | 'fetch' | 'fs';
 }
 
 export interface BindingFilterToken {
@@ -2621,18 +2986,16 @@ export interface BindingGeneratedCodeOptions {
   preset?: string;
 }
 
+/**
+ * One update for every client. The client walks its own graph from `changedIds` and pulls the
+ * code it needs with `renderPatch`.
+ */
 export type BindingHmrUpdate =
   | {
-      type: 'Patch';
-      code: string;
-      filename: string;
-      sourcemap?: string;
-      sourcemapFilename?: string /**
-       * Stable ids of the changed modules — the `changedIds` of the push envelope.
-       * The client walks from these on its own graph.
-       */;
-      changedIds: Array<string> /** Per-client envelope sequence number. */;
-      seq: number;
+      type: 'Changed';
+      changedIds: Array<string> /** Every module stamped at `gen`. A client drops its factory of each one. */;
+      staleIds: Array<string>;
+      gen: number;
     }
   | { type: 'FullReload'; reason?: string }
   | { type: 'Noop' };
@@ -2662,6 +3025,8 @@ export interface BindingHookJsResolveIdOptions {
     | 'hot-accept';
   scan?: boolean;
   custom?: BindingVitePluginCustom;
+  attributes?: Record<string, string>;
+  importerRawId?: string;
 }
 
 export interface BindingHookJsResolveIdOutput {
@@ -2675,9 +3040,15 @@ export interface BindingHookJsResolveIdOutput {
   packageJsonPath?: string;
 }
 
+/**
+ * The extra arguments of `load`. Rolldown sends them only for a module with import attributes or
+ * a source phase module.
+ */
 export interface BindingHookLoadExtraArgs {
+  /** The id without the source phase marker and import attributes. */
   rawId: string;
   attributes: Record<string, string>;
+  sourcePhase: boolean;
 }
 
 export interface BindingHookLoadOutput {
@@ -2698,16 +3069,21 @@ export interface BindingHookRenderChunkOutput {
 }
 
 /**
- * The extra arguments of `resolveDynamicImport`. Empty attributes and a raw id equal to the
- * importer are left out, and `bindingify-build-hooks.ts` fills them in.
+ * The extra arguments of `resolveDynamicImport`. Empty attributes, a raw id equal to the
+ * importer and a `false` phase are left out, and `bindingify-build-hooks.ts` fills them in.
  */
 export interface BindingHookResolveDynamicImportExtraArgs {
   /** The import attributes of the import being resolved. Omitted when empty. */
   attributes?: Record<string, string>;
-  /** The importer without its import attributes. Omitted when equal to the importer. */
+  /**
+   * The importer without its source phase marker and import attributes. Omitted when equal to
+   * the importer.
+   */
   importerRawId?: string;
   /** The import attributes of the importer itself. Omitted when empty. */
   importerAttributes?: Record<string, string>;
+  /** Whether the importer is a source phase module. Omitted when `false`. */
+  importerSourcePhase?: boolean;
 }
 
 export interface BindingHookResolveFileUrlArgs {
@@ -2750,10 +3126,15 @@ export interface BindingHookResolveIdExtraArgs {
     | 'hot-accept';
   /** The import attributes of the import being resolved. Omitted when empty. */
   attributes?: Record<string, string>;
-  /** The importer without its import attributes. Omitted when equal to the importer. */
+  /**
+   * The importer without its source phase marker and import attributes. Omitted when equal to
+   * the importer.
+   */
   importerRawId?: string;
   /** The import attributes of the importer itself. Omitted when empty. */
   importerAttributes?: Record<string, string>;
+  /** Whether the importer is a source phase module. Omitted when `false`. */
+  importerSourcePhase?: boolean;
 }
 
 export interface BindingHookResolveIdOutput {
@@ -2773,6 +3154,8 @@ export interface BindingHookResolveIdOutput {
   attributes?: Record<string, string>;
   /** @internal See `ResolvedId::module_options_receipt`. */
   moduleOptionsReceipt?: number;
+  /** @internal The `meta` of this result, when the persistent cache records the hook call. */
+  metaEntries?: Array<BindingModuleMetaEntry>;
 }
 
 export type BindingHookSideEffects = boolean | string;
@@ -2797,7 +3180,13 @@ export interface BindingHotUpdateArgs {
   modules: Array<string>;
 }
 
+/** @inline */
 export interface BindingIndentOptions {
+  /**
+   * An array of [start, end] character ranges to be excluded from the indentation.
+   *
+   * This is useful for (e.g.) multiline strings.
+   */
   exclude?: Array<Array<number>> | Array<number>;
 }
 
@@ -2824,7 +3213,7 @@ export interface BindingInjectPluginConfig {
 }
 
 /**
- * `output.codeSplitting.experimentalInlineCommonChunks`. `exclude` entries use the same shape
+ * `output.codeSplitting.inlineChunks`. `exclude` entries use the same shape
  * as `BindingMatchGroup.test`, including the batched function shim.
  */
 export interface BindingInlineCommonChunksOptions {
@@ -2872,7 +3261,12 @@ export interface BindingInputOptions {
   devtools?: BindingDevtoolsOptions;
   invalidateJsSideCache?: () => void;
   resetJsModuleOptions?: (moduleIds: string[] | null) => void;
-  createJsModuleOptions?: (moduleId: string, moduleOptionsReceipt: number | null) => void;
+  createJsModuleOptions?: (
+    moduleId: string,
+    moduleOptionsReceipt: number | null,
+    savedMeta: string | null,
+    savedOwnMeta: string | null,
+  ) => void;
   preserveEntrySignatures?: BindingPreserveEntrySignatures;
   optimization?: BindingOptimization;
   context?: string;
@@ -2899,22 +3293,6 @@ export interface BindingJsWatchChangeEvent {
   event: string;
 }
 
-/**
- * The client-facing slice of a lazy-compile result. The carried modules and
- * stamps stay server-side as the engine's pending-payload entry.
- */
-export interface BindingLazyChunkOutput {
-  code: string;
-  filename: string;
-  /**
-   * The chunk's sourcemap, when `sourcemap` is `File` or `Hidden`. Serve it
-   * under `sourcemapFilename`, which is what the chunk's `sourceMappingURL`
-   * refers to.
-   */
-  sourcemap?: string;
-  sourcemapFilename?: string;
-}
-
 export interface BindingLog {
   message: string;
   id?: string;
@@ -2928,6 +3306,11 @@ export interface BindingLog {
   pos?: number;
   /** List of module IDs (used for CIRCULAR_DEPENDENCY warnings) */
   ids?: Array<string>;
+  /**
+   * A log of a JavaScript plugin that the persistent cache sends again, as JSON. When it is
+   * set, the other fields are empty.
+   */
+  jsLogJson?: string;
 }
 
 export declare const enum BindingLogLevel {
@@ -2988,6 +3371,13 @@ export interface BindingMatchGroup {
   entriesAwareMergeThreshold?: number;
   tags?: Array<string>;
   includeDependenciesRecursively?: boolean;
+}
+
+/** @internal One top-level key of the `meta` of a hook result, as the persistent cache saves it. */
+export interface BindingModuleMetaEntry {
+  key: string;
+  /** The JSON text of the value. Not set for `undefined`, which has no JSON text. */
+  json?: string;
 }
 
 export interface BindingModules {
@@ -3085,11 +3475,22 @@ export interface BindingOutputs {
   mangleCache?: Record<string, string | false>;
 }
 
+/** @inline */
 export interface BindingOverwriteOptions {
+  /** Whether only the content is overwritten, or anything that was appended/prepended to the range as well. */
   contentOnly?: boolean;
   /** Stores the replaced content in the generated sourcemap's `names` field. */
   storeName?: boolean;
 }
+
+/**
+ * With `sourcemap` set to `Inline`, `code` ends with an inline `sourceMappingURL`. With `File`
+ * or `Hidden`, `sourcemap` is the map as JSON, and `code` has no `sourceMappingURL` comment: no
+ * file is kept for a pulled payload, so the consumer serves the map and adds the comment.
+ */
+export type BindingPatchResponse =
+  | { type: 'Patch'; code: string; sourcemap?: string }
+  | { type: 'Reload'; reason: string };
 
 /** The options of `BindingPluginContext.load` that a call can leave out. */
 export interface BindingPluginContextLoadOptions {
@@ -3099,6 +3500,11 @@ export interface BindingPluginContextLoadOptions {
    * when this call creates the module.
    */
   moduleOptionsReceipt?: number;
+  /**
+   * Load the source phase module of `rawId`. Only this option sets the phase: a
+   * `?phase=source` in `rawId` is a normal query.
+   */
+  sourcePhase?: boolean;
 }
 
 export interface BindingPluginContextResolvedId {
@@ -3139,6 +3545,7 @@ export interface BindingPluginContextResolveOptions {
 
 export interface BindingPluginHookMeta {
   order?: BindingPluginOrder;
+  cache?: boolean;
 }
 
 export interface BindingPluginOptions {
@@ -3334,11 +3741,13 @@ export interface BindingResolveOptions {
 
 export type BindingSourcemap = string | BindingJsonSourcemap;
 
+/** @inline */
 export interface BindingSourceMapOptions {
   /** The filename for the generated file (goes into `map.file`) */
   file?: string;
   /** The filename of the original source (goes into `map.sources`) */
   source?: string;
+  /** Whether to include the original content in `map.sourcesContent` array */
   includeContent?: boolean;
   /**
    * Accepts boolean or string: true, false, "boundary"
@@ -3351,8 +3760,11 @@ export interface BindingSourceMapOptions {
 
 export interface BindingTransformHookExtraArgs {
   moduleType: string;
+  /** The id without the source phase marker and import attributes. Omitted when equal to the id. */
   rawId?: string;
   attributes?: Record<string, string>;
+  /** Omitted when `false`. */
+  sourcePhase?: boolean;
 }
 
 export interface BindingTreeshake {
@@ -3429,7 +3841,9 @@ export interface BindingTsconfigResult {
   tsconfigFilePaths: Array<string>;
 }
 
+/** @inline */
 export interface BindingUpdateOptions {
+  /** Whether anything that was appended/prepended to the range will be overwritten along with the original content. */
   overwrite?: boolean;
   /** Stores the replaced content in the generated sourcemap's `names` field. */
   storeName?: boolean;
@@ -3475,6 +3889,7 @@ export type BindingViteJsonPluginStringify = boolean | string;
 export interface BindingViteManifestPluginConfig {
   root: string;
   outPath: string;
+  keepVirtualIds?: boolean;
   isLegacy?: (args: BindingNormalizedOptions) => boolean;
   cssEntries: () => Record<string, string>;
 }
@@ -3644,13 +4059,14 @@ export interface JsOutputAsset {
   names: Array<string>;
   originalFileNames: Array<string>;
   filename: string;
+  immutable?: boolean;
   source: BindingAssetSource;
 }
 
 /**
- * What a `generateBundle` or `writeBundle` hook changed in an output chunk. A field that is left
- * out is a property the plugin did not change, so the chunk keeps its value, which is never copied
- * through JavaScript. See `collectChunkChange` in
+ * What a `generateBundle` or `writeBundle` hook changed in an output chunk. Rust fills omitted
+ * fields from the existing chunk and clears `immutable` on a rename without an explicit value.
+ * See `collectChunkChange` in
  * `packages/rolldown/src/utils/transform-to-rollup-output.ts`.
  */
 export interface JsOutputChunk {
@@ -3660,6 +4076,7 @@ export interface JsOutputChunk {
    * `isEntry`, when napi picks a side of `Either<JsOutputChunk, JsOutputAsset>`.
    */
   isEntry: boolean;
+  immutable?: boolean;
   code?: string;
   /** `null` removes the map. */
   map?: BindingSourcemap | null;
@@ -3724,40 +4141,39 @@ export declare function shutdownAsyncRuntime(): void;
 /** Acquire one holder of the tokio runtime, starting it if it is not running. */
 export declare function startAsyncRuntime(): void;
 
+/**
+ * Tells V8 how much native memory these output objects keep alive. V8 cannot see it, so
+ * without this a small JS heap gives it no reason to collect them. Each object gives its share
+ * back when it is finalized.
+ *
+ * This makes one adjustment for the whole output. Once the total passes V8's external memory
+ * limit, every adjustment runs a step of incremental marking on this thread, so one call per
+ * object marked the whole heap here, a step at a time, instead of on V8's background threads.
+ */
+export declare function trackOutputExternalMemory(
+  chunks: Array<BindingOutputChunk>,
+  assets: Array<BindingOutputAsset>,
+): void;
+
 export interface ViteImportGlobMeta {
   isSubImportsPattern?: boolean;
 }
 
-export declare class Watcher {
-  constructor(callback: (arg0: WatcherEvent) => void, options?: WatcherOptions | undefined | null);
-  add(paths: Array<string>): void;
-  remove(paths: Array<string>): void;
-  isWatched(path: string, isIgnored?: ((arg: string) => boolean) | undefined | null): boolean;
-  close(): void;
-  ref(): void;
-  unref(): void;
-}
-
-export interface WatcherEvent {
-  kind: string;
-  path?: string;
-  isDir?: boolean;
-  error?: string;
-}
-
-export interface WatcherOptions {
-  usePolling?: boolean;
-  pollInterval?: number;
-  compareContentsForPolling?: boolean;
-  useDebounce?: boolean;
-  debounceDelay?: number;
-  debounceTickRate?: number;
-  followSymlinks?: boolean;
-  ignored?: Array<string>;
+/** Inherited `.gitignore` rules under `root`, compiled once per traversal. */
+export declare class GitignoreMatcher {
+  constructor(root: string);
+  /** Return the child directory names of `parent` that inherited `.gitignore` rules keep. */
+  unignoredChildDirectories(parent: string, names: Array<string>): Array<string>;
 }
 
 /** Parse source and resolve lexical bindings for the TypeScript migration rules. */
 export declare function analyzeMigrationSource(filename: string, source: string): string;
+
+/** Append a generator to `create.templates` without evaluating other config properties. */
+export declare function appendCreateTemplate(
+  source: string,
+  entryJson: string,
+): MergeJsonConfigResult;
 
 /**
  * List the package managers `downloadPackageManager` can provide.
@@ -3810,6 +4226,8 @@ export interface CliOptions {
   cwd?: string;
   /** Whether `-C` or the global CLI's app target selection fixed the working directory. */
   explicitChdir?: boolean;
+  /** Original shell directory for dev suggestions. */
+  invocationDir?: string;
   /**
    * Return the `vp dev` command in `RunResult.devCommand` instead of
    * starting it, so that the launcher runs Vite in its own process.
@@ -3826,7 +4244,9 @@ export interface CliOptions {
   toolchainManifestPath: string;
   /** Root directory of this vite-plus package. */
   vitePlusPackagePath: string;
-  /** Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side */
+  /** Read dynamic check settings without running Vite plugin hooks. */
+  resolveCheckConfig: (err: Error | null, arg: JsCheckConfigContext) => Promise<string>;
+  /** Resolve dynamic task settings through Vite. */
   resolveUniversalViteConfig: (err: Error | null, arg: string) => Promise<string>;
 }
 
@@ -3844,6 +4264,7 @@ export interface ConfigArgs {
 export interface CreateArgs {
   templateName?: string;
   directory?: string;
+  keepExisting?: boolean;
   agent?: false | string | Array<string>;
   editor?: false | string;
   git?: boolean;
@@ -3853,6 +4274,8 @@ export interface CreateArgs {
   verbose?: boolean;
   interactive?: boolean;
   list?: boolean;
+  transition?: boolean;
+  allowDirty?: boolean;
   templateArgs: Array<string>;
 }
 
@@ -3900,6 +4323,8 @@ export interface DevCommand {
   cwd: string;
   /** Environment variables that differ from the launcher's environment. */
   env: Record<string, string>;
+  /** Diagnostic to print before starting Vite. */
+  note?: string;
 }
 
 /** Build documentation links with the same compiled origin as the native CLI. */
@@ -4019,6 +4444,11 @@ export interface HooksArgs {
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
 
+export interface JsCheckConfigContext {
+  cwd: string;
+  noFmt: boolean;
+}
+
 /** Execution context after command dispatch selects the working directory. */
 export interface JsCommandContext {
   cwd: string;
@@ -4029,6 +4459,7 @@ export interface JsCommandContext {
 export interface JsCommandResolvedResult {
   binPath: string;
   envs: Record<string, string>;
+  skipVitestRunPrefix?: boolean;
 }
 
 /** A literal argument with its original JavaScript UTF-16 source range. */
@@ -4186,6 +4617,9 @@ export interface PathAccess {
   readDir: boolean;
 }
 
+/** Return a JSON object containing the requested fields, or null for runtime resolution. */
+export declare function readLiteralConfig(configFile: string, fields: Array<string>): string | null;
+
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
 
@@ -4234,6 +4668,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  * * `root` - The root directory to search for files
  * * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
  *   specifiers throughout packages that declare `@nuxt/test-utils`
+ * * `project_dirs` - Directories of the packages that migration covers; all of
+ *   them when omitted
  *
  * # Returns
  *
@@ -4256,6 +4692,7 @@ export declare function rewriteImportsInDirectory(
   preserveVitestInNuxtPackages?: boolean | undefined | null,
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**

@@ -6,7 +6,7 @@ use vt_path::AbsolutePathBuf;
 
 use super::{
     config::{self, ShimMode, resolve_version},
-    package_manager,
+    package_manager, read_tool_version,
     spec::EnvScope,
 };
 use crate::{error::Error, help};
@@ -82,16 +82,11 @@ pub async fn execute(
         })
     } else if scope.includes_node() {
         let resolution = resolve_version(&cwd).await?;
-        let home = vp_shared::EnvConfig::get()
-            .dirs
-            .data
-            .join("js_runtime")
-            .join("node")
-            .join(&resolution.version);
-        #[cfg(windows)]
-        let bin_path = home.join("node.exe");
-        #[cfg(not(windows))]
-        let bin_path = home.join("bin").join("node");
+        let bin_path = vp_js_runtime::JsRuntime::managed(
+            vp_js_runtime::JsRuntimeType::Node,
+            &resolution.version,
+        )
+        .get_binary_path();
         Some(NodeInfo {
             version: resolution.version,
             source: resolution.source,
@@ -152,15 +147,6 @@ pub async fn execute(
     }
 
     Ok(ExitStatus::default())
-}
-
-async fn read_tool_version(path: &vt_path::AbsolutePath) -> Option<String> {
-    let output =
-        tokio::process::Command::new(path.as_path()).arg("--version").output().await.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v').to_string())
 }
 
 async fn resolve_package_manager_info(
@@ -228,7 +214,7 @@ async fn resolve_package_manager_info(
         Some(package_manager) => {
             Some(package_manager::resolve_current_or_fallback_for(cwd, package_manager).await?)
         }
-        None => package_manager::resolve_current_for(cwd, None).await?,
+        None => package_manager::resolve_selection(cwd, selected.clone(), None).await?,
     };
     let Some(resolution) = resolution else {
         // A detected npm project without a version pin runs Node's bundled npm.
@@ -244,13 +230,11 @@ async fn resolve_package_manager_info(
         } else {
             // Inspect the selected runtime without installing it just to report its state.
             let resolution = resolve_version(cwd).await?;
-            let home = vp_shared::EnvConfig::get()
-                .dirs
-                .data
-                .join("js_runtime")
-                .join("node")
-                .join(&resolution.version);
-            if cfg!(windows) { home } else { home.join("bin") }
+            vp_js_runtime::JsRuntime::managed(
+                vp_js_runtime::JsRuntimeType::Node,
+                &resolution.version,
+            )
+            .get_bin_prefix()
         };
         let bin_paths = selected_type
             .bin_names()
@@ -289,9 +273,7 @@ async fn resolve_package_manager_info(
     let source = resolution.source.to_string();
     let source_path = resolution.source_path.map(|path| path.as_path().display().to_string());
     let project_root = resolution.project_root.map(|path| path.as_path().display().to_string());
-    // Report the directory the shim selects for this pin (an unpinned manager uses
-    // the version-directory root). `installed` below reflects whether the directory
-    // actually holds the binaries.
+    // Report only the install the shim selects for this workspace.
     let install_dir = resolve_package_manager_install_dir(
         package_manager_type,
         &version,
@@ -324,5 +306,61 @@ fn mode_name(mode: ShimMode) -> &'static str {
     match mode {
         ShimMode::Managed => "managed",
         ShimMode::SystemFirst => "system_first",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vp_shared::{EnvConfig, env_vars};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn current_uses_the_user_registry_and_ignores_the_project_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().join("project")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("package.json"), r#"{"packageManager":"pnpm@10.18.0"}"#).unwrap();
+        let user_config = temp.path().join("user.npmrc");
+        std::fs::write(&user_config, "registry=https://example.org/first/").unwrap();
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(temp.path().as_os_str())),
+                (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_PNPM_VERSION, None),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                // Windows preserves the first spelling of a variable until it is removed.
+                ("npm_config_userconfig", None),
+                ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
+                ("npm_config_globalconfig", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ],
+            |_| async {
+                let scope = EnvScope::PackageManager(vp_pm_cli::PackageManagerType::Pnpm);
+                let config = config::Config::default();
+                let current = || resolve_package_manager_info(&cwd, scope, &config);
+                let first = current().await.unwrap().unwrap();
+                for bin in first.bin_paths.values() {
+                    std::fs::create_dir_all(std::path::Path::new(bin).parent().unwrap()).unwrap();
+                    std::fs::write(bin, "").unwrap();
+                }
+                assert!(current().await.unwrap().unwrap().installed);
+
+                std::fs::write(cwd.join(".npmrc"), "registry=https://example.org/project/")
+                    .unwrap();
+                let project = current().await.unwrap().unwrap();
+                assert_eq!(first.bin_paths, project.bin_paths);
+                assert!(project.installed);
+
+                std::fs::write(&user_config, "registry=https://example.org/second/").unwrap();
+                let second = current().await.unwrap().unwrap();
+                assert_eq!(first.version, second.version);
+                assert_ne!(first.bin_paths, second.bin_paths);
+                assert!(!second.installed);
+            },
+        )
+        .await;
     }
 }

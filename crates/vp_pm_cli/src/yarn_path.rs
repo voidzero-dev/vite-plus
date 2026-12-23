@@ -3,8 +3,8 @@
 //! A Yarn launcher hands each command to the release in `yarnPath` unless
 //! `ignorePath` or `YARN_IGNORE_PATH` turns that off. Yarn Classic and Yarn
 //! Berry follow different files and variables, so Vite+ does not repeat those
-//! rules. It only looks for any sign of delegation and asks the launcher with
-//! `yarn --version` when it finds one.
+//! rules. Managed commands ask the launcher for its version when delegation
+//! is possible. The version report uses the same check without running Yarn.
 
 use std::{ffi::OsString, fs};
 
@@ -24,19 +24,20 @@ pub(crate) async fn apply_effective_version(
     cwd: &AbsolutePath,
     manager: &mut PackageManager,
 ) -> Result<(), Error> {
-    if manager.client != PackageManagerType::Yarn || !manager.is_managed() {
-        return Ok(());
-    }
-    let home = &vp_shared::EnvConfig::get().user_home;
-    if may_delegate(cwd, home, std::env::vars_os()) {
+    if manager.client == PackageManagerType::Yarn
+        && manager.is_managed()
+        && project_may_delegate(cwd)
+    {
         manager.version = query_version(cwd, manager).await?;
     }
     Ok(())
 }
 
-/// Whether an rc file or variable can make the launcher delegate. A false match
-/// only costs one `yarn --version`, so this looks for the setting names in the
-/// current, parent, and home directories instead of parsing the files.
+pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+    may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
+}
+
+/// Look for signs of delegation in the environment and rc files without running Yarn.
 fn may_delegate(
     cwd: &AbsolutePath,
     home: &AbsolutePath,
@@ -149,14 +150,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn version_query_ignores_node_preloads() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like a `NODE_OPTIONS=--require` preload, the fake yarn prints before its version.
         let (_dir, dir) = temp_dir();
-        let yarn = dir.join("yarn");
-        fs::write(&yarn, "#!/bin/sh\n[ -n \"$NODE_OPTIONS\" ] && echo preload\necho 3.8.7\n")
-            .unwrap();
-        fs::set_permissions(&yarn, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-yarn-with-preload.sh", dir.join("yarn"));
         let manager =
             PackageManager::from_bin_prefix(PackageManagerType::Yarn, "2.4.2", dir.clone());
 

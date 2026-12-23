@@ -1,0 +1,4 @@
+[[case]]
+name = "test_option_first_subcommand"
+vp = "local"
+steps = [["vp", "test", "--coverage", "run", "--coverage.enabled=false", "--reporter=dot"]]

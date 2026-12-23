@@ -30,7 +30,11 @@ steps = [
   { argv = ["vpt", "cp", "templates/starter/demo.test.ts", "templates/unmanaged/demo.test.ts"], snapshot = false },
   { argv = ["vpt", "json-edit", "templates/starter/package.json", "devDependencies.@vitest/browser", "^5.0.0"], snapshot = false },
   { argv = ["vpt", "json-edit", "templates/starter/package.json", "devDependencies.@vitest/browser-preview", "^5.0.0"], snapshot = false },
-  { argv = ["vpt", "write-file", "templates/starter/browser.test.ts", "import { page } from '@vitest/browser/context';\nimport '@vitest/browser-preview';\nexport { page };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "templates/starter/browser.test.ts", '''
+import { page } from '@vitest/browser/context';
+import '@vitest/browser-preview';
+export { page };
+'''], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/app/package.json", "devDependencies.@vitest/browser", "^5.0.0"], snapshot = false },
   { argv = ["vpt", "json-edit", "packages/app/package.json", "devDependencies.@vitest/browser-preview", "^5.0.0"], snapshot = false },
   { argv = ["vpt", "cp", "templates/starter/browser.test.ts", "packages/app/browser.test.ts"], snapshot = false },

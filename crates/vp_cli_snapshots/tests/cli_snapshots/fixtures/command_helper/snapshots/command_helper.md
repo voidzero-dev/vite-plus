@@ -11,7 +11,7 @@ Usage: vp <COMMAND>
 
 Core Commands:
   create         Create a new project from a template
-  migrate        Migrate an existing project to Vite+
+  migrate        Migrate all tools to Vite+
   dev            Run the development server
   build          Build for production
   test           Run tests
@@ -28,12 +28,21 @@ Core Commands:
   staged         Run linters on staged files
   toolchain      Show Vite+ tool versions and relationships
 
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Manual migration guide: https://viteplus.dev/guide/migrate
+
 Package Manager Commands:
   install    Install all dependencies, or add packages if package names are provided
 
 Options:
   -C <DIR>    Run as if vp was started in <DIR> instead of the current working directory
   -h, --help  Print help
+
+Documentation: https://viteplus.dev/guide/
 ```
 
 ## `vp pack -h`
@@ -45,51 +54,54 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp pack [...files] [OPTIONS]
 
-Build a library.
+Build a library. Configure under `pack` in `vite.config.ts`.
 Options are forwarded to Vite+ Pack.
 
 Arguments:
   [...files]  Bundle files
 
 Options:
-  --no-config                   Disable config file
-  -f, --format <format>         Bundle format: esm, cjs, iife, umd (default: esm)
-  --clean                       Clean output directory, --no-clean to disable
-  --deps.never-bundle <module>  Mark dependencies as external
-  --minify                      Minify output
-  --devtools                    Enable devtools integration
-  --debug [feat]                Show debug logs
-  --target <target>             Bundle target, e.g "es2015", "esnext"
-  -l, --logLevel <level>        Set log level: info, warn, error, silent
-  --fail-on-warn                Fail on warnings
-  --no-write                    Disable writing files to disk, incompatible with watch mode (default: true)
-  -d, --out-dir <dir>           Output directory (default: dist)
-  --treeshake                   Tree-shake bundle (default: true)
-  --sourcemap                   Generate source map (default: false)
-  --shims                       Enable cjs and esm shims (default: false)
-  --platform <platform>         Target platform (default: node)
-  --dts                         Generate dts files
-  --publint                     Enable publint (default: false)
-  --attw                        Enable Are the types wrong integration (default: false)
-  --unused                      Enable unused dependencies check (default: false)
-  -w, --watch [path]            Watch mode
-  --ignore-watch <path>         Ignore custom paths in watch mode
-  --from-vite [vitest]          Reuse config from Vite or Vitest
-  --report                      Size report (default: true)
-  --env.* <value>               Define compile-time env variables
-  --env-file <file>             Load environment variables from a file, can be repeated
-  --env-prefix <prefix>         Prefix for env variables to inject into the bundle (default: VITE_PACK_, TSDOWN_)
-  --on-success <command>        Command to run on success
-  --copy <dir>                  Copy files to output dir
-  --tsconfig <tsconfig>         Set tsconfig path
-  --unbundle                    Unbundle mode
-  --root <dir>                  Root directory of input files
-  --exe                         Bundle as executable
-  -W, --workspace [dir]         Enable workspace mode
-  --concurrency <count>         Maximum number of Rolldown builds to run in parallel
-  -F, --filter <pattern>        Filter configs (cwd or name), e.g. /pkg-name$/ or pkg-name
-  --exports                     Generate export-related metadata for package.json (experimental)
-  -h, --help                    Display this message
+  --no-config                    Disable config file
+  -f, --format <format>          Bundle format: esm, cjs, iife, umd (default: esm)
+  --clean                        Clean output directory, --no-clean to disable
+  --deps.never-bundle <module>   Mark dependencies as external
+  --deps.always-bundle <module>  Force dependencies to be bundled, can be repeated
+  --deps.only-bundle <module>    Allow only listed dependencies to be bundled, can be repeated (--no-deps.only-bundle to disable)
+  --minify                       Minify output
+  --devtools                     Enable devtools integration
+  --debug [feat]                 Show debug logs
+  --target <target>              Bundle target, e.g "es2015", "esnext"
+  -l, --logLevel <level>         Set log level: info, warn, error, silent
+  --fail-on-warn                 Fail on warnings
+  --no-write                     Disable writing files to disk, incompatible with watch mode (default: true)
+  -d, --out-dir <dir>            Output directory (default: dist)
+  --no-fixed-extension           Use extensions based on package.json "type" instead of fixed .mjs/.cjs
+  --treeshake                    Tree-shake bundle (default: true)
+  --sourcemap                    Generate source map (default: false)
+  --shims                        Enable cjs and esm shims (default: false)
+  --platform <platform>          Target platform (default: node)
+  --dts                          Generate dts files
+  --publint                      Enable publint (default: false)
+  --attw                         Enable Are the types wrong integration (default: false)
+  --unused                       Enable unused dependencies check (default: false)
+  -w, --watch [path]             Watch mode
+  --ignore-watch <path>          Ignore custom paths in watch mode
+  --from-vite [vitest]           Reuse config from Vite or Vitest
+  --report                       Size report (default: true)
+  --env.* <value>                Define compile-time env variables
+  --env-file <file>              Load environment variables from a file, can be repeated
+  --env-prefix <prefix>          Prefix for env variables to inject into the bundle (default: VITE_PACK_, TSDOWN_)
+  --on-success <command>         Command to run on success
+  --copy <dir>                   Copy files to output dir
+  --tsconfig <tsconfig>          Set tsconfig path
+  --unbundle                     Unbundle mode
+  --root <dir>                   Root directory of input files
+  --exe                          Bundle as executable
+  -W, --workspace [dir]          Enable workspace mode
+  --concurrency <count>          Maximum number of Rolldown builds to run in parallel
+  -F, --filter <pattern>         Filter configs (cwd or name), e.g. /pkg-name$/ or pkg-name
+  --exports                      Generate export-related metadata for package.json (experimental)
+  -h, --help                     Display this message
 
 Examples:
   vp pack
@@ -108,7 +120,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -116,6 +128,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -123,8 +136,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched
@@ -150,7 +168,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp lint [PATH]... [OPTIONS]
 
-Lint code.
+Lint code. Configure under `lint` in `vite.config.ts` (including `categories`, `rules`, `options.typeAware`, `options.typeCheck`).
 Options are forwarded to Oxlint.
 
 Available positional items:
@@ -163,7 +181,7 @@ Allowing / Denying Multiple Lints:
   Accumulate rules and categories from left to right on the command-line.
   For example `-D correctness -A no-debugger` or `-A all -D no-debugger`.
   The categories are:
-  * `correctness` - Code that is outright wrong or useless (default)
+  * `correctness` - Code that is outright wrong or useless (default: warn)
   * `suspicious`  - Code that is most likely wrong or useless
   * `pedantic`    - Lints which are rather strict or have occasional false positives
   * `perf`        - Code that could be written in a more performant way
@@ -199,7 +217,11 @@ Fix Problems:
 Ignore Files:
   --ignore-path=PATH    Specify the file to use as your `.eslintignore`
   --ignore-pattern=PAT  Specify patterns of files to ignore (in addition to those in `.eslintignore`)
-  --no-ignore           Disable excluding files from `.eslintignore` files, --ignore-path flags and --ignore-pattern flags
+  --no-ignore           Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                         * `vcs` - `.gitignore` files and `.git/info/exclude`
+                         * `cli` - `.eslintignore` files, `--ignore-path` and `--ignore-pattern` flags (those flags are ignored even when passed)
+                         * `config` - `ignorePatterns` in config files
+                         * `all` - all of the above
 
 Handle Warnings:
   --quiet             Disable reporting on warnings, only errors are reported
@@ -290,8 +312,8 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp test [COMMAND] [FILTERS]... [OPTIONS]
 
-Run tests once by default.
-Options are forwarded to Vitest.
+Run tests once by default. Import test APIs from `vite-plus/test` instead of `vitest`.
+Configure under `test` in `vite.config.ts`. Options are forwarded to Vitest.
 
 Commands:
   run      Run tests once

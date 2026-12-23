@@ -27,8 +27,8 @@ current resolves the newly pinned manager
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"

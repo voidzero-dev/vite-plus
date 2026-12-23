@@ -6,25 +6,30 @@
 //! parser-to-options compatibility layer between clap and dispatch.
 
 use clap::Subcommand;
+use vt_path::AbsolutePath;
 
 use crate::{
-    Error, PackageManager, PackageManagerType,
+    Error, PackageManager, PackageManagerType, PnpmCommandLine,
     resolution::{
-        AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, CiArgs, ConfigCommand, DedupeArgs,
-        DeprecateArgs, DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand, LinkArgs,
-        ListArgs, LoginArgs, LogoutArgs, OutdatedArgs, OutdatedFormat, OwnerCommand, PackArgs,
-        PatchArgs, PatchCommitArgs, PingArgs, PkgCommand, PruneArgs, PublishArgs, RebuildArgs,
-        RemoveArgs, Resolution, SearchArgs, StageCommand, TeamCommand, TokenCommand, UnlinkArgs,
-        UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
+        AddArgs, ApproveBuildsArgs, AuditArgs, CacheArgs, CiArgs, CommandResolution, ConfigCommand,
+        DedupeArgs, DeprecateArgs, DistTagCommand, DlxArgs, FundArgs, InstallArgs, LicensesCommand,
+        LinkArgs, ListArgs, LoginArgs, LogoutArgs, OutdatedArgs, OutdatedFormat, OwnerCommand,
+        PackArgs, PatchArgs, PatchCommitArgs, PingArgs, PkgCommand, PruneArgs, PublishArgs,
+        RebuildArgs, RemoveArgs, Resolution, SearchArgs, StageCommand, TeamCommand, TokenCommand,
+        UnlinkArgs, UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
         resolve_for_manager as resolve_args_for_manager,
     },
 };
+
+/// The first pnpm version that records its version in the env document of
+/// `pnpm-lock.yaml`. A locked version is never lower.
+const PNPM_ENV_LOCKFILE_VERSION: &str = "11.0.0";
 
 /// A parsed package-manager command.
 ///
 /// The variants intentionally hold the production resolver argument types
 /// directly. Aliases match the existing public `vp` command surface.
-#[derive(Subcommand, Debug, PartialEq, Eq)]
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
 pub enum PackageManagerCommand {
     /// Install all dependencies, or add packages if package names are provided
     #[command(visible_alias = "i")]
@@ -71,7 +76,7 @@ pub enum PackageManagerCommand {
 }
 
 /// Commands nested below `vp pm`.
-#[derive(Subcommand, Debug, PartialEq, Eq)]
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
 pub enum PmCommand {
     /// Clean install dependencies for CI environments
     Ci(CiArgs),
@@ -214,6 +219,27 @@ impl PackageManagerCommand {
         Self::Dlx(DlxArgs { package, shell_mode, silent, args })
     }
 
+    /// The pnpm command line that this command resolves to, for the selection of
+    /// the pnpm version.
+    ///
+    /// pnpm is not selected yet, so the command resolves for
+    /// [`PNPM_ENV_LOCKFILE_VERSION`]. pnpm reads the flags that count here in the
+    /// same way from that version on.
+    #[must_use]
+    pub fn pnpm_command_line(&self, cwd: &AbsolutePath) -> PnpmCommandLine {
+        let pnpm = PackageManager::from_bin_prefix(
+            PackageManagerType::Pnpm,
+            PNPM_ENV_LOCKFILE_VERSION,
+            cwd.to_absolute_path_buf(),
+        );
+        match self.clone().resolve_for_manager(&pnpm).map(|resolution| resolution.outcome) {
+            Ok(CommandResolution::Run(command)) if command.program == "pnpm" => {
+                PnpmCommandLine::parse(cwd, &command.args)
+            }
+            _ => PnpmCommandLine::default(),
+        }
+    }
+
     /// Resolve this parsed command for a detected package manager.
     ///
     /// `install <packages>` normalizes directly into [`AddArgs`]. This is the
@@ -258,7 +284,7 @@ impl PackageManagerCommand {
             Self::Add(args) if args.global => Some(ManagedGlobalCommand::Install {
                 packages: &args.packages,
                 node: args.node.as_deref(),
-                force: false,
+                force: args.force,
                 ignore_scripts: args.ignore_scripts,
                 concurrency: args.concurrency,
             }),
@@ -287,21 +313,28 @@ impl PackageManagerCommand {
         }
     }
 
+    fn is_silent(&self) -> bool {
+        match self {
+            Self::Install(args) => args.silent,
+            Self::Add(args) => args.silent,
+            Self::Dedupe(args) => args.silent,
+            Self::Dlx(args) => args.silent,
+            _ => false,
+        }
+    }
+
     /// Whether normal informational output would corrupt or pollute the
     /// command's requested output format.
     #[must_use]
     pub fn is_quiet_or_machine_readable(&self) -> bool {
         match self {
-            Self::Install(args) => args.silent,
-            Self::Add(args) => args.silent,
-            Self::Dlx(args) => args.silent,
             Self::Outdated(args) => {
                 matches!(args.format, Some(OutdatedFormat::Json | OutdatedFormat::List))
             }
             Self::Why(args) => args.is_machine_readable(),
             Self::Info(args) => args.json,
             Self::Pm(command) => command.is_quiet_or_machine_readable(),
-            _ => false,
+            _ => self.is_silent(),
         }
     }
 
@@ -310,12 +343,7 @@ impl PackageManagerCommand {
     /// Machine-readable output uses stdout while diagnostics use stderr, so
     /// only explicit silent modes suppress them.
     pub(crate) fn should_render_diagnostics(&self) -> bool {
-        match self {
-            Self::Install(args) => !args.silent,
-            Self::Add(args) => !args.silent,
-            Self::Dlx(args) => !args.silent,
-            _ => true,
-        }
+        !self.is_silent()
     }
 
     /// Return the install command's `--silent` value when this is `install`.
@@ -444,6 +472,33 @@ mod tests {
             client,
             version: version.into(),
             bin_prefix: workspace_root.join(".test-package-manager").join("bin"),
+        }
+    }
+
+    #[test]
+    fn pnpm_command_line_is_that_of_the_resolved_pnpm_command() {
+        let cwd = vt_path::current_dir().unwrap();
+        let cases: [(&[&str], &[&str]); 7] = [
+            (&["install", "--no-lockfile"], &["install", "--no-lockfile"]),
+            (&["add", "is-number", "--no-lockfile"], &["add", "--no-lockfile", "is-number"]),
+            (
+                &["install", "--", "--lockfile-dir", "locks"],
+                &["install", "--lockfile-dir", "locks"],
+            ),
+            (&["install", "--filter", "app"], &["--filter", "app", "install"]),
+            (&["dlx", "cowsay"], &["dlx", "cowsay"]),
+            (&["pm", "config", "get", "registry"], &["config", "get", "registry"]),
+            (
+                &["pm", "config", "get", "registry", "--location", "project"],
+                &["config", "get", "registry", "--location", "project"],
+            ),
+        ];
+        for (vp_args, pnpm_args) in cases {
+            assert_eq!(
+                parse(vp_args).unwrap().pnpm_command_line(&cwd),
+                PnpmCommandLine::parse(&cwd, pnpm_args),
+                "{vp_args:?}"
+            );
         }
     }
 
@@ -850,6 +905,26 @@ mod tests {
     }
 
     #[test]
+    fn yarn_classic_install_and_add_prioritize_offline() {
+        let manager = package_manager(PackageManagerType::Yarn, "1.22.22");
+        for (input, expected) in [
+            (vec!["install", "--prefer-offline", "--offline"], vec!["install", "--offline"]),
+            (
+                vec!["add", "react", "--offline", "--prefer-offline"],
+                vec!["add", "--offline", "react"],
+            ),
+            (
+                vec!["install", "react", "--prefer-offline", "--offline"],
+                vec!["add", "--offline", "react"],
+            ),
+            (vec!["add", "react", "--prefer-offline"], vec!["add", "--prefer-offline", "react"]),
+        ] {
+            let resolution = parse(&input).unwrap().resolve_for_manager(&manager).unwrap();
+            assert_eq!(expect_run(resolution.outcome).args, expected, "{input:?}");
+        }
+    }
+
+    #[test]
     fn install_and_add_preserve_ignore_scripts() {
         for (client, version, add_command, flags) in [
             (PackageManagerType::Npm, "11.0.0", "install", vec!["--ignore-scripts"]),
@@ -884,20 +959,22 @@ mod tests {
     }
 
     #[test]
-    fn managed_global_install_preserves_ignore_scripts() {
+    fn managed_global_install_preserves_install_flags() {
         for command in ["install", "i", "add"] {
             for input in [
                 vec![command, "-g", "react"],
                 vec![command, "-g", "--ignore-scripts", "react"],
                 vec![command, "-g", "react", "--ignore-scripts"],
+                vec![command, "-g", "--force", "react"],
             ] {
                 let parsed = parse(&input).unwrap();
-                let Some(ManagedGlobalCommand::Install { ignore_scripts, .. }) =
+                let Some(ManagedGlobalCommand::Install { ignore_scripts, force, .. }) =
                     parsed.managed_global_command()
                 else {
                     panic!("expected managed install command: {input:?}");
                 };
                 assert_eq!(ignore_scripts, input.contains(&"--ignore-scripts"), "{input:?}");
+                assert_eq!(force, input.contains(&"--force"), "{input:?}");
             }
         }
     }
@@ -1127,6 +1204,7 @@ mod tests {
         for args in [
             &["install", "--silent"][..],
             &["add", "react", "--silent"][..],
+            &["dedupe", "--silent"][..],
             &["dlx", "--silent", "tsx"][..],
             &["outdated", "--format", "json"][..],
             &["why", "react", "--parseable"][..],
@@ -1233,6 +1311,7 @@ mod tests {
         for args in [
             &["install", "--silent"][..],
             &["add", "react", "--silent"][..],
+            &["dedupe", "--silent"][..],
             &["dlx", "--silent", "tsx"][..],
         ] {
             assert!(!parse(args).unwrap().should_render_diagnostics(), "{args:?}");

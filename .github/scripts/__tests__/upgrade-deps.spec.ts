@@ -36,7 +36,7 @@ test.each([false, true])(
       'pnpm-workspace.yaml',
       'packages/tools/.upstream-versions.json',
       'packages/cli/src/utils/constants.ts',
-      'crates/vp_setup/src/install.rs',
+      'crates/vp_pm_cli/src/package_manager/bootstrap.rs',
       'packages/cli/generate-install-lockfile.ts',
       'crates/vp_pm_cli/tests/package_manager_pin_verification.rs',
       'packages/cli/install-legacy.sh',
@@ -50,7 +50,7 @@ test.each([false, true])(
     const packageJsonPath = join(tempDir, 'package.json');
     writeJson(packageJsonPath, { packageManager: 'pnpm@12.11.2' });
     const packageJsonBefore = readFileSync(packageJsonPath, 'utf8');
-    const installerPath = join(tempDir, 'crates/vp_setup/src/install.rs');
+    const installerPath = join(tempDir, 'crates/vp_pm_cli/src/package_manager/bootstrap.rs');
     const oldPnpmVersion = /const PINNED_PNPM_VERSION: &str = "([^"]+)";/.exec(
       readFileSync(installerPath, 'utf8'),
     )![1];
@@ -308,6 +308,10 @@ function createSyncFixture() {
     optionalDependencies: { fsevents: '~2.4.0', 'napi-windows-process-start-time': '^0.1.1' },
   });
   writeJson(versionsPath, { oxlint: { old: '1.86.0', new: '1.87.0' } });
+  writeFileSync(
+    join(root, 'pnpm-workspace.yaml'),
+    "catalog:\n  '@oxc-project/runtime': =0.161.0\n  '@oxc-project/types': =0.161.0\n",
+  );
   const run = () =>
     execFileSync(
       process.execPath,
@@ -336,6 +340,8 @@ test('pins Yuku, syncs Vite ranges, and preserves upgrade metadata', () => {
   });
   expect(readJson(versionsPath)).toEqual({
     oxlint: { old: '1.86.0', new: '1.87.0' },
+    '@oxc-project/runtime': { old: '0.161.0', new: '0.161.0' },
+    '@oxc-project/types': { old: '0.161.0', new: '0.161.0' },
     yuku: { old: '^0.27.0', new: '0.28.1' },
     postcss: { old: '^8.5.6', new: '^8.5.28' },
     fsevents: { old: '~2.3.3', new: '~2.4.0' },

@@ -1,9 +1,9 @@
 # pack_watch_reloads_config
 
-Changing pack.minify while watching applies the new configuration, including on Windows.
+Watch mode applies edits to pack.minify in the Vite config and pack.outDir in an imported file, including on Windows.
 
 ## `node verify.mjs`
 
 ```
-pack --watch applied the updated minify option
+pack --watch applied the minify change and both outDir changes from the imported file
 ```

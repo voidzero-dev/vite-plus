@@ -10,11 +10,13 @@ Vite+ depends on Vitest `5.1.2`, which requires Node `^22.18.0 || ^24.11.0 || >=
 
 `vp test` is built on [Vitest](https://vitest.dev/), so you get a Vite-native test runner that reuses your Vite config and plugins, supports Jest-style expectations, snapshots, and coverage, and handles modern ESM, TypeScript, and JSX projects cleanly.
 
-Vitest APIs are available from `vite-plus/test`, so a single `vite-plus` install is enough — you do not need to install `vitest` directly:
+Import test APIs from `vite-plus/test` instead of `vitest`, so a single `vite-plus` install is enough and you do not need to install `vitest` directly:
 
 ```ts [src/example.test.ts]
 import { describe, expect, it, vi } from 'vite-plus/test';
 ```
+
+`vp test` still resolves bundled `vitest` at runtime (and flat installers like `npm` may hoist it), so leftover `'vitest'` imports can pass tests silently while breaking under TypeScript or strict package managers like pnpm — always rewrite test imports to `'vite-plus/test'` when removing `vitest`.
 
 For the browser mode subpaths (`vite-plus/test/browser*`), see [Migrating Vitest](/guide/migrate#vitest).
 
@@ -37,6 +39,19 @@ Unlike Vitest on its own, `vp test` does not stay in watch mode by default. Use 
 ## Configuration
 
 Put test configuration directly in the `test` block in `vite.config.ts` so all your configuration stays in one place. We do not recommend using `vitest.config.ts` with Vite+.
+
+::: warning
+`vitest.config.*` takes precedence over `vite.config.ts`
+Vitest searches `vitest.config.*` before `vite.config.*` and ignores the `test` block in `vite.config.ts` whenever a `vitest.config.ts`, `vitest.config.mts`, or `vitest.config.js` file exists. `vp migrate` does not merge or remove `vitest.config.ts`. When you consolidate into `vite.config.ts`, delete `vitest.config.*` too.
+:::
+
+### Matcher augmentations and globals types
+
+- Declare custom matchers for `expect.extend` on `Matchers<R, T>` or `Assertion<R, T>`. Without a direct `vitest` dependency, use both `import 'vite-plus/test'` and `declare module 'vite-plus/test'`. Keeping `declare module 'vitest'` requires a direct `vitest` dependency pinned to Vite+'s exact bundled version. Import test APIs from `vite-plus/test` in either case.
+- To register jest-dom matchers at runtime, add `import '@testing-library/jest-dom/vitest'` to a file listed in `test.setupFiles` or to each test file that uses the matchers. The root entry targets Jest. For type checking, include the TypeScript setup file in `tsconfig.json` or add `@testing-library/jest-dom/vitest` to `compilerOptions.types`. The `types` entry loads declarations only. Upgrading to `@testing-library/jest-dom` 8 aligns its `vitest` peer with Vitest 5.
+- If tests use global `test`, `expect`, or `vi` with `test.globals: true` and `vitest` is not a direct dependency, add `"vite-plus/test/globals"` to `tsconfig.json` `compilerOptions.types` instead of `"vitest/globals"`.
+
+Migrating from Jest? See [Migrate from Jest to `vp test`](./migrate-jest.md).
 
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';

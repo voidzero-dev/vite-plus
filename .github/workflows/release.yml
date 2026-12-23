@@ -42,6 +42,16 @@ jobs:
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
+      # A nightly branch pins unreleased upstream commits (rfcs/rolldown-nightly-builds.md).
+      # A release must not contain them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::A release cannot pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
+
       - name: Check version changes
         uses: EndBug/version-check@095362f3cd50f690c8fa0e6afeea81834bd8d320 # v3.0.0
         id: version
@@ -59,7 +69,7 @@ jobs:
       # Fail before the build and the approval wait when the core version is
       # stale or another release already published it. The Release job checks
       # again before it publishes.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.version.outputs.changed == 'true'
         with:
           node-version-file: .node-version
@@ -174,9 +184,9 @@ jobs:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -430,7 +440,7 @@ jobs:
 
       - name: Create GitHub Release
         if: steps.github-release.outputs.published != 'true'
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         id: release
         with:
           body_path: ./RELEASE_BODY.md
@@ -457,7 +467,7 @@ jobs:
 
   update-homebrew:
     name: Open Homebrew formula PR
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [check, Release]
     if: >-
       needs.check.outputs.version_changed == 'true' &&
@@ -475,12 +485,12 @@ jobs:
           ref: main
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
 
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           client-id: ${{ secrets.APP_ID }}
@@ -517,7 +527,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/update-homebrew-formula.mjs "$VERSION"
 
-      - uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         if: steps.existing-pr.outputs.exists != 'true'
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -526,6 +536,7 @@ jobs:
           title: 'chore: update Homebrew vp to ${{ env.VERSION }}'
           branch: release/homebrew-v${{ env.VERSION }}
           base: main
+          labels: 'ci: homebrew-release'
           sign-commits: true
           body: |
             Update the official Homebrew tap to `vp@${{ env.VERSION }}`.
@@ -585,7 +596,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

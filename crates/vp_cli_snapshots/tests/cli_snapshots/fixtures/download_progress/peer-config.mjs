@@ -30,18 +30,19 @@ const { generateInstallLockfile, installManifest, INSTALL_PNPM_VERSION } = await
   pathToFileURL(join(cli, 'generate-install-lockfile.ts')).href
 );
 const version = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8')).version;
-// Setup installs the pinned pnpm under a content key derived from its integrity:
-// short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs (the
-// first 32 hex of its SHA-256). Seed the install there so the pinned bootstrap
-// reuses it instead of downloading.
-const installer = readFileSync(resolve(cli, '../../crates/vp_setup/src/install.rs'), 'utf8');
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
+// Seed the install there so setup can reuse it without a download.
+const installer = readFileSync(
+  resolve(cli, '../../crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 
 // Only the pinned pnpm distribution uses the runner's cached registry. Real pnpm
 // is necessary to exercise configuration precedence and frozen-lockfile checks.
 await exec(join(runnerHome, 'bin/vp'), ['env', 'install', `pnpm@${INSTALL_PNPM_VERSION}`]);
-const pnpmRoot = join(runnerHome, 'package_manager/pnpm', INSTALL_PNPM_VERSION);
+const pnpmRoot = join(runnerHome, 'package_manager/pnpm/.cache-v1', INSTALL_PNPM_VERSION, process.env.VPT_REGISTRY_KEY);
 const pnpm = join(pnpmRoot, 'pnpm/bin/pnpm.cjs');
 assert.equal(
   (await exec(process.execPath, [pnpm, '--version'])).stdout.trim(),
@@ -73,7 +74,12 @@ const packages = new Map(
 let registry;
 let upgradeArchive;
 let upgradeIntegrity;
+let nodeIndexUnavailable = false;
 const server = createServer((request, response) => {
+  if (nodeIndexUnavailable && request.url === '/index.json') {
+    response.writeHead(404).end();
+    return;
+  }
   // Native upgrade metadata is separate from the authenticated pnpm fixture registry.
   if (upgradeArchive) {
     if (request.url === '/platform.tgz') {
@@ -342,6 +348,7 @@ async function testBypass(lockfile) {
   const failedTarget = join(failed.home, version);
   const failedReceipt = join(failedTarget, 'node_modules/.vp-install-complete');
   mkdirSync(join(failedTarget, 'node_modules'), { recursive: true });
+  writeFileSync(join(failedTarget, 'package.json'), JSON.stringify(installManifest(version)));
   writeFileSync(failedReceipt, createHash('sha256').update(lockfile).digest());
   // A fresh offline store makes resolution fail without any external requests or retries.
   await assert.rejects(
@@ -351,6 +358,24 @@ async function testBypass(lockfile) {
   assert.equal(existsSync(failedReceipt), false);
   assert.equal(existsSync(join(failedTarget, 'bin/.vp-setup-complete')), false);
   console.log('A failed bypass clears any stale receipt and leaves setup incomplete.');
+
+  writeFileSync(companion, lockfile);
+  const retried = createInstallation('node-lookup-retry');
+  const alias = { VP_SETUP_NODE_VERSION: 'lts' };
+  nodeIndexUnavailable = true;
+  await assert.rejects(
+    runSetup(retried, alias),
+    (error) =>
+      error.code === 1 &&
+      error.stderr.includes(`${registry}/index.json`) &&
+      /\b404\b/.test(error.stderr),
+  );
+  nodeIndexUnavailable = false;
+  assert.equal(existsSync(join(retried.home, version, 'package.json')), true);
+  assert.equal(existsSync(join(retried.home, 'current')), false);
+  await runSetup(retried, alias);
+  assert.equal(existsSync(join(retried.home, 'current/bin/.vp-setup-complete')), true);
+  console.log('Setup retries in the same directory after a failed Node.js version lookup.');
 }
 
 async function testInstallConfig(lockfile) {

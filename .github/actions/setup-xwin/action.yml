@@ -46,11 +46,11 @@ runs:
       env:
         EXTRA_TOOLS: ${{ inputs.tools }}
         # Renovate updates these pins. Keep the SDK version and checksum together.
-        CARGO_XWIN_VERSION: '0.24.2'
-        SYSROOT_VERSION: '2026-09-15'
-        SYSROOT_SHA256: 6aeecd2d25bcc90c72af09dc525dfdf7143c374d476dc4296692d42efb27a9b9
+        CARGO_XWIN_VERSION: '0.25.0'
+        SYSROOT_VERSION: '2026-12-19'
+        SYSROOT_SHA256: bfc01a90e605226751a8a7ee6e9bd2b3d17627447e2904e32d932b9d25d109ee
 
-    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+    - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
         tool: ${{ steps.versions.outputs.tools }}
 

@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -121,14 +121,6 @@ if (project === 'rollipop') {
 }
 
 if (project === 'vinext') {
-  // Apply the Oxlint 1.96 loop fix before linting so the four switch directives
-  // keep their line numbers. The patch also covers the two React context
-  // declarations and the redundant escape that fail vinext's strict check.
-  execFileSync('git', ['apply', join(import.meta.dirname, 'vinext-oxlint.patch')], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  });
-
   // vinext sets `minimumReleaseAge` (24h) which blocks fresh upstream upgrades
   // (e.g. oxc 0.129.0 published <24h ago). Disable it for the ecosystem run so
   // upgrade-deps PRs can install transitive deps that were just published.
@@ -140,35 +132,26 @@ if (project === 'vinext') {
   }
   await writeFile(workspacePath, patched, 'utf8');
 
-  // vinext uses standalone `void` expressions to mark intentional reads.
-  // tsrs5 removes `void` during autofix, then no-unused-expressions flags the reads.
-  const viteConfigPath = join(repoRoot, 'vite.config.ts');
-  const viteConfig = await readFile(viteConfigPath, 'utf8');
-  const lintRule = '      "typescript/consistent-type-definitions": ["error", "type"],';
-  if (!viteConfig.includes(lintRule)) {
-    throw new Error(`vinext patch: expected TypeScript lint rule in ${viteConfigPath}`);
+  // Rolldown 1.5 requires the import phase when calling load and transform
+  // hooks directly. Remove this patch once vinext supplies it in its tests.
+  for (const name of [
+    'css-module-imports',
+    'dynamic-requests-build',
+    'instrumentation',
+    'og-harfbuzz',
+    'require-condition-resolution',
+    'rsc-reference-validation-normalizer',
+    'tsconfig-paths-vite8',
+    'type-of-window',
+  ]) {
+    const testPath = join(repoRoot, 'tests', `${name}.test.ts`);
+    const source = await readFile(testPath, 'utf8');
+    const updated = source.replaceAll('rawId:', 'phase: "evaluation", rawId:');
+    if (updated === source || source.includes('phase:')) {
+      throw new Error(`vinext patch: expected hook options without a phase in ${testPath}`);
+    }
+    await writeFile(testPath, updated, 'utf8');
   }
-  await writeFile(
-    viteConfigPath,
-    viteConfig.replace(
-      lintRule,
-      `${lintRule}\n      "typescript/no-meaningless-void-operator": "off",`,
-    ),
-    'utf8',
-  );
-
-  // oxlint 1.77 applies `.gitignore` to explicitly passed paths too
-  // (oxc-project/oxc#25133). vinext's prefer-shared-utils rule test symlinks a
-  // temp fixture directory into the repo and lints those files by path, and
-  // `.gitignore` covers the link name, so oxlint now reports "No files found to
-  // lint". Drop the ignore entry so the rule test keeps linting its fixtures.
-  const gitignorePath = join(repoRoot, '.gitignore');
-  const gitignore = await readFile(gitignorePath, 'utf8');
-  const patchedGitignore = gitignore.replace(/^__lint_rule_fixtures__-\*$\n?/m, '');
-  if (patchedGitignore === gitignore) {
-    throw new Error(`vinext patch: \`__lint_rule_fixtures__-*\` not found in ${gitignorePath}`);
-  }
-  await writeFile(gitignorePath, patchedGitignore, 'utf8');
 }
 
 if (project === 'dify') {
@@ -368,8 +351,49 @@ if (project === 'bun-vite-template') {
 // Install through the local registry. `vp migrate` already pinned
 // `vite-plus@<version>` in package.json exactly like a real migration, so no
 // manual rewrite of the Vite+ version is needed.
-execSync(`${cli} install --no-frozen-lockfile`, {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: { ...process.env, ...registryEnv, ...releaseAgeEnv },
-});
+const installEnv = { ...process.env, ...registryEnv, ...releaseAgeEnv };
+// Stream both outputs to the CI log and keep a copy of them. pnpm 11 prints
+// ERR_PNPM_IGNORED_BUILDS to stdout, and pnpm 12 prints it to stderr.
+async function install() {
+  const child = spawn(`${cli} install --no-frozen-lockfile`, {
+    cwd: repoRoot,
+    env: installEnv,
+    shell: true,
+    stdio: ['inherit', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    process.stdout.write(chunk);
+    output += chunk;
+  });
+  child.stderr.on('data', (chunk: string) => {
+    process.stderr.write(chunk);
+    output += chunk;
+  });
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+  return { status, output };
+}
+
+let installResult = await install();
+// pnpm >= 11 fails every install while a dependency build waits for a
+// decision. `vp migrate` lists those builds and tells the user to approve or
+// deny them, so approve them here. pnpm 10 and other package managers only
+// warn, so their projects keep the builds skipped.
+if (installResult.status !== 0 && installResult.output.includes('ERR_PNPM_IGNORED_BUILDS')) {
+  execSync(`${cli} pm approve-builds --all`, {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: installEnv,
+  });
+  installResult = await install();
+}
+if (installResult.status !== 0) {
+  throw new Error(
+    `${cli} install --no-frozen-lockfile failed with exit code ${installResult.status}`,
+  );
+}

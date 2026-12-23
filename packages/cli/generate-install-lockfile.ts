@@ -16,8 +16,8 @@ import pkg from './package.json' with { type: 'json' };
 import { errorCode } from './src/utils/error.ts';
 
 export const INSTALL_LOCKFILE = 'vp-install-lock.yaml';
-// Keep in sync with the global installer in crates/vp_setup/src/install.rs.
-export const INSTALL_PNPM_VERSION = '10.34.9';
+// Keep in sync with PINNED_PNPM_VERSION in crates/vp_pm_cli/src/package_manager/bootstrap.rs.
+export const INSTALL_PNPM_VERSION = '10.34.10';
 export const PREVIEW_REGISTRY = 'https://registry-bridge.viteplus.dev';
 const exec = promisify(execFile);
 

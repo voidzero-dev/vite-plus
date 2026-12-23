@@ -78,3 +78,43 @@ steps = [
   ["vpt", "grep-file", "vite-argv.json", '["build","--","--help"]'],
   ["vpt", "grep-file", "dist/index.html", "Build from the project root"],
 ]
+
+[[case]]
+name = "build_script_forwards_separator"
+vp = "global"
+steps = [
+  { argv = ["vp", "run", "build"], snapshot = false },
+  ["vpt", "grep-file", "dist/index.html", "Build from the project root"],
+  ["vpt", "grep-file", "vite-argv.json", '["build","--","--app","web"]'],
+]
+
+[[case]]
+name = "preview_forwards_separator"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vpt", "mkdir", "dist"], snapshot = false },
+  { argv = ["vp", "preview", "--", "--app", "web"], snapshot = false, interactions = [
+    { "expect-milestone" = "preview-server:ready" },
+    { "write-line" = "q" },
+  ] },
+  ["vpt", "grep-file", "vite-argv.json", '["preview","--","--app","web"]'],
+]
+
+[[case]]
+name = "preview_separators_use_default_package"
+vp = "global"
+steps = [
+  { argv = ["vpt", "cp", "vite.config.ts", "web/vite.config.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { defaultPackage: { preview: './web' } }"], snapshot = false },
+  { argv = ["vpt", "mkdir", "web/dist"], snapshot = false },
+  { argv = ["vp", "preview", "--", "--", "--"], snapshot = false, interactions = [
+    { "expect-milestone" = "preview-server:ready" },
+    { "write-line" = "q" },
+  ] },
+  ["vpt", "stat-file", "web/vite-argv.json", "--assert", "file"],
+]
+
+[[case]]
+name = "help_preview_with_separators"
+vp = "global"
+steps = [["vp", "help", "preview", "--", "--"]]

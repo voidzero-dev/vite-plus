@@ -42,7 +42,9 @@ Select a task (↑/↓, Enter to run, type to search):
     test: jest
 ```
 
-With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to complete task names from your project.
+With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to see script names from `package.json` and tasks that Vite+ can read from `run.tasks` without running project code.
+
+Vite+ checks each task separately. If one command depends on a variable, other tasks with literal commands can still appear. To see the full list, including dynamically generated tasks, run `vp run` without a task name.
 
 ## Built-in Commands vs Scripts
 
@@ -58,6 +60,17 @@ With [shell completion](/guide/env#shell-completion) enabled, press Tab after `v
 `build`, `preview`, `lint`, `fmt`, `check`, and `pack` work the same way.
 
 If the project defines that script or task, run it with `vp run <name>`. For example, with a `"dev": "astro dev"` script, `vp run dev` starts Astro, while `vp dev` ignores the script and starts Vite.
+
+## Passing Arguments
+
+Put runner options **before** the task name and task arguments **after** it:
+
+```bash
+vp run --dry-run build    # Preview the build without running it
+vp run test --runInBand   # Pass --runInBand to the Jest script above
+```
+
+Unlike [`vp create`](/guide/create#template-options), `vp run` does not need a `--` separator after the task name. If you write `vp run test -- --runInBand`, the script receives both `--` and `--runInBand`.
 
 ## Caching
 
@@ -372,8 +385,8 @@ vp run --dry-run -r build
 
 `--json` prints JSON instead of text, for scripts and agents:
 
-- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved, and runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9/crates/vt/schemas/task-graph.json).
-- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/69ff9fcbde1bff9ec05b733dddcd86972cbc9eb9/crates/vt/schemas/run-plan.json).
+- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved and its `source`: `config` for a task in `run.tasks`, or `script` for a `package.json` script. It runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/task-graph.json).
+- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/run-plan.json).
 
 Add `-v` or `-vv` for more detail:
 
@@ -439,6 +452,18 @@ This is useful when tasks are independent and you want maximum throughput. You c
 ```bash
 vp run -r --parallel --concurrency-limit 4 dev
 ```
+
+## Failures
+
+By default, a failing task stops the run: `vp run` kills the tasks that are still running and starts no new ones. Pass `--no-bail` to keep running the other tasks instead:
+
+```bash
+vp run -r --no-bail test
+```
+
+With `--no-bail`, tasks that depend on a failed task don't run, tasks that succeed are cached, and `vp run` still exits with a non-zero status once the other tasks finish.
+
+To keep running after failures without the flag, set `VP_RUN_BAIL=false` or [`run.bail: false`](/config/run#run-bail) in the workspace root's `vite.config.ts`. Pass `--bail` to stop at the first failure again. The flags take priority over `VP_RUN_BAIL`, which takes priority over `run.bail`.
 
 ## Additional Arguments
 

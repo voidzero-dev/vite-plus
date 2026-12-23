@@ -11,7 +11,7 @@ Usage: vp <COMMAND>
 
 Core Commands:
   create         Create a new project from a template
-  migrate        Migrate an existing project to Vite+
+  migrate        Migrate all tools to Vite+
   dev            Run the development server
   build          Build for production
   test           Run tests
@@ -28,12 +28,21 @@ Core Commands:
   staged         Run linters on staged files
   toolchain      Show Vite+ tool versions and relationships
 
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Manual migration guide: https://viteplus.dev/guide/migrate
+
 Package Manager Commands:
   install    Install all dependencies, or add packages if package names are provided
 
 Options:
   -C <DIR>    Run as if vp was started in <DIR> instead of the current working directory
   -h, --help  Print help
+
+Documentation: https://viteplus.dev/guide/
 ```
 
 ## `vp run -h`
@@ -58,6 +67,9 @@ Options:
   -F, --filter <FILTERS>   Match packages by name, directory, or glob pattern
   --fail-if-no-match       Exit with a non-zero status if a filter matches no packages
   --ignore-depends-on      Do not run dependencies specified in `dependsOn` fields
+  --if-present             Exit successfully without running anything when no selected package has the task
+  --no-bail                Keep running other tasks after a task fails; tasks that depend on it still do not run
+  --bail                   Stop the run after the first task fails (default)
   -v, --verbose            Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run
   --cache                  Force caching on for all tasks and scripts
   --no-cache               Force caching off for all tasks and scripts

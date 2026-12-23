@@ -96,12 +96,29 @@ VP_PNPM_VERSION=10.20.0 pnpm --version
 
 The overrides apply in managed mode. A package manager can also perform its own version switching after Vite+ launches it; for example, pnpm 11+'s [`pmOnFail`](https://pnpm.io/settings/cli#pmonfail) defaults to `download` and may switch back to the version in `package.json`. To let Vite+ control the pnpm version, set `pmOnFail: ignore` in the project's `pnpm-workspace.yaml`. In pnpm 10, the corresponding setting is `managePackageManagerVersions`.
 
+When `devEngines.packageManager` declares a pnpm version range, Vite+ selects the version that `pnpm-lock.yaml` locks within that range, because pnpm switches to that version on startup. pnpm 11+ records it in the env document at the start of the lockfile (`importers["."].packageManagerDependencies.pnpm`). When `lockfileDir` or `--lockfile-dir` moves the lockfile, Vite+ reads it from that directory. The lockfile is that of the project that pnpm runs the command in: `pnpm --dir docs install` selects the version for the project in `docs`, and `--ignore-workspace` makes a workspace package a standalone project.
+
+Vite+ ignores the lock when pnpm does not switch versions:
+
+- `pmOnFail`, or the `onFail` of the `devEngines` entry, is not `download`.
+- `lockfile` is `false`, as with `--no-lockfile`.
+- `PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS` is `false`.
+- The command is one that pnpm runs with the version that started it, such as `pnpm dlx`, a global install, or `pnpm config get` without `--location project`.
+
+Vite+ reads `pmOnFail`, `lockfile`, and `lockfileDir` from the same sources as pnpm, in pnpm's order of priority: the command line, `PNPM_CONFIG_*` environment variables, then `pnpm-workspace.yaml`. `pmOnFail` also comes from pnpm's global `config.yaml`, which has the lowest priority. The command line is that of the `pnpm` shim, of a vp command such as `vp install --no-lockfile`, or of the pnpm command that `vp env exec --node <version>` runs. Options after a script name belong to the script: `pnpm build --dir ../dist` and `pnpm run build --dir ../dist` use the pnpm of the current project.
+
+Without a usable lock, Vite+ considers only pnpm versions cached without a project integrity hash. Each version must come from the registry configured for its executable. Vite+ selects the highest version that satisfies the range. If no cached version qualifies, Vite+ uses registry metadata to find the latest matching release.
+
+After you switch registries, `vp env list` can still show versions from the previous registry that Vite+ cannot use offline.
+
 A project selection applies only to its matching shims. For example, pnpm controls `pnpm`, `pnpx`, `pn`, and `pnx`; invoking `npm` still resolves npm independently. Without a matching project selection, a named shim uses its configured default version and otherwise uses the latest release without prompting. The npm shim falls back to Node's bundled npm. `vp env use npm` selects standalone npm's latest release for the current shell when no project version or global default is configured.
 
 Package-manager specs follow npm's order: an exact version, then a semver range, then a dist-tag. `default` is an alias of `latest`, except for npm, where it selects the npm on `PATH`.
 
+Vite+ uses your [npm registry settings](/guide/global-cli#npm-config-registry) to resolve and download managed package managers. It skips project and workspace `.npmrc` files for these requests. Your package manager still uses its usual configuration to install dependencies.
+
 ::: details Dist-tag caching
-When a package-manager dist-tag such as `latest` or `latest-10` is resolved, including a named shim falling back to the latest release, the resolved version is cached for one hour. An expired cache remains available when the registry cannot be reached. Registries other than `https://registry.npmjs.org` that have credentials in `.npmrc` are queried on every resolution, because their responses can differ between users.
+When a package-manager dist-tag such as `latest` or `latest-10` is resolved, including a named shim falling back to the latest release, the resolved version is cached for one hour. An expired cache remains available when the registry cannot be reached. Registries other than `https://registry.npmjs.org` that have configured credentials are queried on every resolution, because their responses can differ between users.
 :::
 
 `pn` runs the same managed binary as `pnpm`, and `pnx` runs the same managed binary as `pnpx` (`pnpm dlx`). These aliases also work with managed pnpm versions older than v11.
@@ -182,7 +199,7 @@ In CI, `vp env use` can run without shell initialization. It writes a temporary 
 
 #### Shell completion
 
-The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShell. Run `vp env setup` and follow its printed shell setup instructions to enable it. Press Tab to complete commands, or project task names after `vp run` and `vpr`.
+The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShell. Run `vp env setup` and follow its printed shell setup instructions to enable it. Press Tab to complete commands or [task names](/guide/run#overview) after `vp run` and `vpr`. Task completion reads project files without starting Node.js or running project code.
 
 - **Zsh**: Run `autoload -Uz compinit; compinit` before loading the setup script if your shell has not initialized completion.
 - **Nushell**: Completion requires `fish` on `PATH`. Use Nushell 0.112.1 or later; see [Nushell version](/guide/global-cli#nushell-version).
@@ -190,17 +207,25 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 ### Manage
 
 - `vp env default` shows the global Node.js default and each configured package-manager version. Bare versions set Node.js; qualified specs such as `pnpm@10.18.0` set that package manager's shim default without replacing the defaults for Bun, Yarn, or npm. `--unset` clears all defaults unless scoped.
+- `vp env default <version>` installs the selected versions before it saves them, so a failed download leaves the previous defaults unchanged. Use `--no-install` to save the defaults and download them on first use.
 - `vp env default <lts|latest>` and package-manager dist-tags such as `pnpm@latest` or `pnpm@latest-10` re-resolve on each use, so the default follows the tag, including new majors for `latest`. Other versions and ranges, such as `24` or `pnpm@10`, resolve to an exact version when set.
 - `vp env pin` shows or writes project pins. Node.js pins use the current directory. Package-manager pins use the workspace root `package.json`, or the current project `package.json` outside a workspace. Pinning both components can update two different files.
 
   Existing `.node-version` and top-level `packageManager` fields keep being updated for compatibility. An existing `.nvmrc` is updated when it is the effective Node source in the current directory. Its comments and other non-version content are preserved. Otherwise Vite+ writes the matching `devEngines` entry.
+
+  Vite+ asks for confirmation before changing an existing pin when stdin is a terminal. With non-terminal stdin or `--force`, it updates the pin without reading a reply.
 
   Use `--target node-version`, `--target nvmrc`, `--target dev-engines`, or `--target package-manager` to choose the pin source explicitly. This does not change the project directory. Package-manager output shows the file path relative to the current working directory and the field that was updated, or the target before an existing overwrite prompt. Pinning in a child directory does not modify an inherited `.nvmrc`.
 
 - `vp env unpin` (alias for `vp env pin --unpin`) removes both effective pins by default. Append a selector to remove one. Node.js removal uses the current directory. Package-manager removal uses the workspace root manifest, or the current project manifest outside a workspace. `--target` selects the pin source within that scope. The output identifies the removed package-manager field, or the fields checked when no matching pin is found. Lower-priority declarations are not deleted.
 - `vp env use` activates the complete project environment. Explicit specs override selected components; `--unset` clears both unless scoped.
 - `vp env install` installs the complete resolved environment, a selected component, or explicit specs.
-- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`.
+
+  Vite+ caches package managers separately for each registry. With the default npm registry, Vite+ can reuse an older installation of npm, pnpm through version 11, or Yarn Classic if the project pins the version and SHA-512 hash. Vite+ checks the pin against the official archive digest and saves the result beside the installation. This check works offline for the pnpm version and hash built into Vite+. Other versions need registry metadata on first use.
+
+  If Vite+ cannot confirm the older installation, it downloads and verifies the package manager. To prepare for offline use, run `vp env install pm` in the project while online.
+
+- `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
 - `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
 - `vp env exec` runs a command in the resolved environment. Use `--node` and `--package-manager`; `--npm` is an alias for `--package-manager npm@…`.
 - `vp node` uses the resolved Node.js runtime and exposes the selected package-manager path to child processes. It runs Node.js as is, so TypeScript files get Node.js type stripping only; [`vpx <file>`](/guide/vpx#running-scripts) runs them on the same runtime with full TypeScript support.
@@ -210,7 +235,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env current` shows the current resolved environment
 - `vp env doctor` runs environment diagnostics. Append `node` to focus on Node.js, `pm` for all package managers, or `npm`, `pnpm`, `yarn`, or `bun` for a specific package manager.
 - `vp env which` shows which tool path will be used
-- `vp env list` shows separate Node.js, npm, pnpm, Yarn, and Bun sections; selectors narrow output
+- `vp env list` shows managed Node.js versions and package managers installed for regular use. It excludes the copy of pnpm used only by [global CLI setup](/guide/global-cli#install). Use a selector such as `vp env list node` to narrow the output.
 - `vp env list-remote` fetches Node.js and all four PM registries concurrently; selectors narrow network work. `--lts` implicitly selects Node.js.
 
 ## Project Setup
@@ -250,7 +275,7 @@ vp env current                # Show current resolved environment
 vp env current --json         # JSON output for automation
 vp env which node             # Show which node binary will be used
 vp env which npx              # Show pinned package-manager alias when packageManager matches
-vp env list                   # Show every locally installed component
+vp env list                   # Show managed Node.js and package manager versions
 vp env list node              # Show only Node.js installations
 vp env list-remote --lts      # List only Node.js LTS versions
 
@@ -283,8 +308,8 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
     "source_path": "/project/package.json",
     "project_root": "/project",
     "bin_paths": {
-      "pnpm": "/home/.local/share/vite-plus/package_manager/pnpm/10.18.0/pnpm/bin/pnpm",
-      "pnpx": "/home/.local/share/vite-plus/package_manager/pnpm/10.18.0/pnpm/bin/pnpx"
+      "pnpm": "/home/.local/share/vite-plus/package_manager/pnpm/.cache-v1/10.18.0/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "/home/.local/share/vite-plus/package_manager/pnpm/.cache-v1/10.18.0/r-<key>/pnpm/bin/pnpx"
     },
     "installed": true,
     "mode": "managed"
@@ -292,19 +317,27 @@ The JSON output for `current`, `list`, and `list-remote` is organized by compone
 }
 ```
 
-`list --json` and `list-remote --json` group the component arrays:
+Here `r-` means the project did not specify an integrity hash. `<key>` represents the registry fingerprint. When the project supplies an integrity hash, new installs use `p-<key>` and the fingerprint also covers that hash.
+
+`list --json` and `list-remote --json` group versions by component and list each version once, even if several registries supplied it. This example shows `vp env list --json` outside a project after a fresh installation.
 
 ```json
 {
-  "node": [],
+  "node": [{ "version": "24.24.0", "current": false, "default": false }],
   "package_managers": {
+    "bun": [],
     "npm": [],
     "pnpm": [],
-    "yarn": [],
-    "bun": []
+    "yarn": []
   }
 }
 ```
+
+An empty `pnpm` array is expected after setup. If you run `vp env install pnpm@10.34.10`, `vp env list` then shows `10.34.10` under `pnpm`.
+
+In `vp env list --json`, `current` marks the version Vite+ would select in managed mode. In [system-first mode](#environment-modes), run `vp env current --json` to see whether Vite+ uses a different version from `PATH`. The `default` flag marks the configured default. The list does not record how each version was installed.
+
+To check whether the selected tools are installed, read `node.installed` and `package_manager.installed` in `vp env current --json`. If no package manager is selected, the output omits `package_manager`. Use `vp env current pnpm --json` to check the `pnpm` shim directly.
 
 Selectors omit unselected top-level fields or PM families. Registry listing is all-or-error: Vite+ prints no partial human or JSON result when any selected registry request fails.
 
@@ -331,6 +364,8 @@ For firewall rules, see [Network Hosts](/guide/global-cli#network-hosts).
 ## Node.js Signature Verification
 
 When installing Node.js from the official `nodejs.org` distribution, Vite+ downloads the PGP-signed `SHASUMS256.txt.asc` and verifies it against the bundled Node.js release keys before trusting any checksum. This protects against a tampered `SHASUMS256.txt` paired with a matching malicious archive. The SHA-256 checksum of the downloaded archive is always verified afterward.
+
+If the `SHASUMS256.txt.asc` download fails, for example because a proxy blocks it, Vite+ downloads `SHASUMS256.txt` and its detached signature `SHASUMS256.txt.sig` from the same release directory and verifies them with the same keys. If neither signed file downloads, the install stops and lists each failed file with its HTTP status or network error. Allow these files in your proxy rules, or set `VP_NODE_DIST_MIRROR` to a trusted mirror. An invalid signature stops the install at once: Vite+ does not try the other file and does not fall back to checksum-only verification.
 
 Custom mirrors (`VP_NODE_DIST_MIRROR`) that publish only the plain `SHASUMS256.txt` fall back to checksum-only verification. A mirror that does publish a `.asc` still has its signature verified, and an invalid signature is a hard error.
 

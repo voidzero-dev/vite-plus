@@ -43,7 +43,7 @@ runs:
       env:
         SETUP_RUST_ACTION_PATH: ${{ github.action_path }}
 
-    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.restore-cache == 'true'
       env:
         # Spend a few more seconds when saving to reduce every later download.
@@ -57,7 +57,7 @@ runs:
         cache-targets: ${{ inputs.target-dir && 'false' || 'true' }}
         cache-directories: ${{ inputs.target-dir || '' }}
 
-    - uses: taiki-e/install-action@711e1c3275189d76dcc4d34ddea63bf96ac49090 # v2.76.0
+    - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       if: inputs.tools
       with:
         tool: ${{ inputs.tools }}

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import {
+  getWorkspaceProjectPaths,
   injectLintTypeCheckDefaults,
   mergeViteConfigFiles,
   prepareOxlintConfigs,
@@ -70,7 +71,7 @@ describe('Oxlint JSON extends migration', () => {
           packageName: 'npm',
           version: '11.0.0',
         },
-        packages: names.map((name) => ({ name, path: `packages/${name}` })),
+        packages: names.map((name) => ({ name, path: name === 'root' ? '.' : `packages/${name}` })),
       },
       true,
       true,
@@ -89,6 +90,72 @@ describe('Oxlint JSON extends migration', () => {
     // Vite removes its bundled config asynchronously. Async rm lets that finish
     // and retries Windows EPERM errors that rmSync can throw without retrying.
     await rm(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('reads a sibling manifest only once across root and inherited Oxlint configs', () => {
+    createWorkspace();
+    const manifest = write('packages/b/package.json', {
+      name: 'b',
+      devDependencies: { 'eslint-plugin-demo': '1.0.0' },
+    });
+    write('.oxlintrc.json', { jsPlugins: ['eslint-plugin-demo'] });
+    write('packages/a/base.json', {});
+    write('packages/a/.oxlintrc.json', {
+      extends: ['./base.json'],
+      jsPlugins: ['eslint-plugin-demo'],
+    });
+    const packages = ['a', 'b'].map((name) => ({ name, path: `packages/${name}` }));
+    const paths = getWorkspaceProjectPaths({ rootDir: project, packages });
+    const report = createMigrationReport();
+    const reads = vi.spyOn(fs, 'readFileSync');
+    try {
+      const prepared = prepareOxlintConfigs(paths);
+      expect(prepared.installedPackageCounts).toBeUndefined();
+      mergeViteConfigFiles(project, true, report, packages, project, prepared);
+      mergeViteConfigFiles(paths[1], true, report, packages, project, prepared);
+      expect(reads.mock.calls.filter(([file]) => file === manifest)).toHaveLength(1);
+    } finally {
+      reads.mockRestore();
+    }
+    expect(report.mergedConfigCount).toBe(2);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('drops a removed root dependency even when the workspace also lists the root', async () => {
+    createWorkspace(['a']);
+    write('package.json', {
+      name: 'root',
+      private: true,
+      workspaces: ['.', 'packages/*'],
+      devDependencies: { tsdown: '0.23.0' },
+    });
+    write('.oxlintrc.json', { jsPlugins: ['tsdown'] });
+    write('packages/a/.oxlintrc.json', { jsPlugins: ['tsdown'] });
+
+    const report = migrateWorkspace(['root', 'a']);
+
+    const { lint } = await loadConfig(path.join(project, 'packages/a'));
+    expect(lint!.jsPlugins).not.toContain('tsdown');
+    expect(report.warnings).toContainEqual(expect.stringContaining('lint config: tsdown'));
+  });
+
+  it('tracks added, removed and still shared dependencies between workspace rewrites', async () => {
+    createWorkspace();
+    write('packages/a/package.json', {
+      name: 'a',
+      devDependencies: { tsdown: '0.23.0', oxfmt: '0.30.0', 'vitest-browser-svelte': '1.0.0' },
+    });
+    write('packages/b/package.json', { name: 'b', optionalDependencies: { oxfmt: '0.30.0' } });
+    write('packages/a/.oxlintrc.json', { jsPlugins: ['tsdown'] });
+    // Use tool names as plugin specifiers to observe the dependency changes made in a.
+    write('packages/b/.oxlintrc.json', { jsPlugins: ['tsdown', 'oxfmt', 'vitest'] });
+
+    migrateWorkspace();
+
+    const { lint } = await loadConfig(path.join(project, 'packages/b'));
+    expect(lint!.jsPlugins).not.toContain('tsdown');
+    expect(lint!.jsPlugins).toContain('oxfmt');
+    expect(lint!.jsPlugins).toContain('vitest');
   });
 
   it('resolves nested JSONC paths relative to each declaring file and retains inheritance order', async () => {

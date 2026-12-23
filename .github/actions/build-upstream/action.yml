@@ -12,6 +12,10 @@ inputs:
     description: 'Print the output after the build'
     required: false
     default: 'false'
+  skip-binding:
+    description: 'Skip the NAPI binding when a separate Windows job builds it.'
+    required: false
+    default: 'false'
   skip-native:
     description: >-
       Skip the NAPI binding cache and all native cargo/napi build steps; the
@@ -43,9 +47,10 @@ runs:
       shell: bash
       run: |
         DOCS_ORIGIN_HASH=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.env.VITE_PLUS_DOCS_ORIGIN || "https://viteplus.dev").digest("hex").slice(0, 16))')
-        echo "key=napi-binding-v4-${INPUTS_TARGET}-${RELEASE_BUILD}-${DEBUG}-${VERSION}-${NPM_TAG}-${DOCS_ORIGIN_HASH}-${{ steps.native-cache-inputs.outputs.hash }}" >> "$GITHUB_OUTPUT"
+        echo "key=napi-binding-v4-${INPUTS_TARGET}-${RELEASE_BUILD}-${DEBUG}-${VERSION}-${NPM_TAG}-${DOCS_ORIGIN_HASH}-${SKIP_BINDING}-${{ steps.native-cache-inputs.outputs.hash }}" >> "$GITHUB_OUTPUT"
       env:
         INPUTS_TARGET: ${{ inputs.target }}
+        SKIP_BINDING: ${{ inputs.skip-binding }}
 
     # Resolve the Rust target directory (CARGO_TARGET_DIR from setup-rust, or default "target")
     - name: Resolve Rust target directory
@@ -98,7 +103,7 @@ runs:
     # Native binding formatting imports the repo config, which needs the
     # built CLI. Prebuilt bindings do not need this preliminary build.
     - name: Build vite-plus TypeScript for native binding formatting
-      if: steps.native.outputs.build == 'true'
+      if: steps.native.outputs.build == 'true' && inputs.skip-binding != 'true'
       shell: bash
       run: pnpm --filter vite-plus build-ts
 
@@ -132,89 +137,78 @@ runs:
     # This release includes the AArch64 Cortex-A53 linker fix and prebuilt binaries.
     - name: Install cargo-zigbuild (musl)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
-      uses: taiki-e/install-action@ab6895351a88b908e96a4697860d4ffea5e57dbe # v2.87.27
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       with:
-        tool: cargo-zigbuild@0.23.4
+        tool: cargo-zigbuild@0.25.0
 
-    # NAPI builds - only run on cache miss (slow, especially on Windows)
-    # Must run before vite-plus TypeScript builds which depend on the bindings
-    - name: Build NAPI bindings (Linux gnu)
-      shell: bash
+    # Build the CLI first so the process that unpacks the GNU toolchain
+    # releases its memory before the binding build starts on the 8 GB runner.
+    - name: Build Rust CLI and NAPI binding (Linux GNU)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'linux') && !contains(inputs.target, 'musl')
-      run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} --use-napi-cross
-      env:
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
-        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
-        DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
-
-    - name: Build NAPI bindings (Linux musl)
       shell: bash
-      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
       run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} -x
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          pnpm exec napi build --use-napi-cross --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" --use-napi-cross
       env:
+        INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}
         TARGET_CC: clang
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
+
+    - name: Build NAPI binding and Rust CLI (Linux musl)
+      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
+      shell: bash
+      run: |
+        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" -x
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          pnpm exec napi build -x --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+      # Leave TARGET_CC unset so aws-lc-sys uses Zig's musl headers.
+      # Host clang can introduce glibc-only imports such as __isoc23_sscanf.
+      env:
         INPUTS_TARGET: ${{ inputs.target }}
+        INPUTS_PROFILE: ${{ inputs.profile }}
+        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
+        DEBUG: napi:*
 
     - name: Build NAPI bindings (non-Linux targets)
+      if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') && inputs.skip-binding != 'true'
       shell: bash
-      if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux')
-      run: |
-        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET}
+      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET"
       env:
+        INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}
         DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
-
-    - name: Build Rust CLI binary (Linux gnu)
-      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'linux') && !contains(inputs.target, 'musl')
-      shell: bash
-      run: |
-        pnpm exec napi build --use-napi-cross --target ${INPUTS_TARGET} --profile "$INPUTS_PROFILE" -p vp_global_cli
-      env:
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: z
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
-        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
-        DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
-
-    - name: Build Rust CLI binary (Linux musl)
-      if: steps.native.outputs.build == 'true' && contains(inputs.target, 'musl')
-      shell: bash
-      run: |
-        pnpm exec napi build -x --target ${INPUTS_TARGET} --profile "$INPUTS_PROFILE" -p vp_global_cli
-      env:
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: z
-        INPUTS_PROFILE: ${{ inputs.profile }}
-        TARGET_CC: clang
-        TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
-        DEBUG: napi:*
-        INPUTS_TARGET: ${{ inputs.target }}
 
     - name: Build Rust CLI binary (non-Linux targets)
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux')
       shell: bash
-      run: cargo build --profile "$INPUTS_PROFILE" --target ${INPUTS_TARGET} -p vp_global_cli
+      run: |
+        cargo build --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" -p vp_global_cli
+        # The Windows CLI archive needs its own timestamp when the binding builds elsewhere.
+        if [[ "$SKIP_BINDING" == true ]]; then
+          date -u +%Y-%m-%dT%H:%M:%SZ > packages/cli/binding/vite-plus.build-time
+        fi
       env:
+        SKIP_BINDING: ${{ inputs.skip-binding }}
         # Size-optimize the standalone executable and its release dependencies.
         # Keep this step-local so NAPI retains its performance-oriented profile.
         CARGO_PROFILE_RELEASE_OPT_LEVEL: z
         INPUTS_PROFILE: ${{ inputs.profile }}
         INPUTS_TARGET: ${{ inputs.target }}
 
-    # The helper builds the excluded trampoline from its crate directory.
-    # It anchors CARGO_TARGET_DIR to the repository root.
     - name: Build trampoline shim binary (Windows only)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'windows')
       shell: bash
-      run: node packages/tools/src/build-trampoline.ts --release --target "${INPUTS_TARGET}"
+      run: cargo build --release --target ${INPUTS_TARGET} -p vp_trampoline
+      env:
+        INPUTS_TARGET: ${{ inputs.target }}
+
+    - name: Check trampoline size (Windows only)
+      if: inputs.skip-native != 'true' && contains(inputs.target, 'windows')
+      shell: bash
+      run: bash .github/scripts/check-trampoline-size.sh "${CARGO_TARGET_DIR:-target}/$INPUTS_TARGET/release/vp-shim.exe"
       env:
         INPUTS_TARGET: ${{ inputs.target }}
 

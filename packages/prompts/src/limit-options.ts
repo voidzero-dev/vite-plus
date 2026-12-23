@@ -11,7 +11,7 @@ export interface LimitOptionsParams<TOption> extends CommonOptions {
   /**
    * The list of options to display.
    */
-  options: Array<TOption>;
+  options: ReadonlyArray<TOption>;
 
   /**
    * The index of the currently active/selected option.

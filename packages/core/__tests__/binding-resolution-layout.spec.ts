@@ -25,9 +25,14 @@ const CORE_VERSION = '0.0.0-layout-test';
 // rewrite. Resolution does not depend on the host platform, so the branch is
 // unconditional here.
 const upstreamLoader = `
+const __napiStripBuildMetadata = (version) => {
+  if (typeof version !== "string") return version;
+  const plusIndex = version.indexOf("+");
+  return plusIndex > 0 ? version.slice(0, plusIndex) : version;
+};
 const binding = require("@rolldown/binding-${PLATFORM_SUFFIX}");
 const bindingPackageVersion = require("@rolldown/binding-${PLATFORM_SUFFIX}/package.json").version;
-if (bindingPackageVersion !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(\`Native binding package version mismatch, expected 1.2.1 but got \${bindingPackageVersion}. You can reinstall dependencies to fix this issue.\`);
+if (__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw new Error(\`Native binding package version mismatch, expected 1.2.1 but got \${bindingPackageVersion}. You can reinstall dependencies to fix this issue.\`);
 module.exports = binding;
 `;
 

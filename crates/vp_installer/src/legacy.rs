@@ -4,8 +4,6 @@ use vp_setup::{VP_BINARY_NAME, install};
 use vp_shared::VpDirs;
 use vt_path::AbsolutePathBuf;
 
-#[cfg(windows)]
-use super::windows_path;
 use super::{cli, print_info, print_warn};
 
 pub(super) async fn install(
@@ -120,6 +118,8 @@ async fn install_new_version(
     if !opts.quiet {
         print_info("extracting binary...");
     }
+    // The wrapper lets a retry reuse this directory when extraction is interrupted.
+    install::generate_wrapper_package_json(version_dir, version).await?;
     install::extract_platform_package(platform_data, version_dir).await?;
 
     let binary_path = version_dir.join("bin").join(VP_BINARY_NAME);
@@ -133,8 +133,6 @@ async fn install_new_version(
                 .into(),
         );
     }
-
-    install::generate_wrapper_package_json(version_dir, version).await?;
 
     if !opts.quiet {
         print_info("installing dependencies (this may take a moment)...");
@@ -217,7 +215,7 @@ async fn setup_bin_shims(dirs: &VpDirs) -> Result<(), Box<dyn std::error::Error>
 fn modify_path(bin_dir: &str, quiet: bool) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
-        windows_path::add_to_user_path(bin_dir)?;
+        vp_setup::windows_path::add_to_user_path(bin_dir, None)?;
         if !quiet {
             print_info("added to User PATH (restart your terminal to pick up changes)");
         }

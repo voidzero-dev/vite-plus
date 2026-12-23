@@ -1,6 +1,6 @@
 {
   "name": "vite-plus",
-  "version": "1.9.0",
+  "version": "1.11.1",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -19,7 +19,7 @@
     "vpx": "./bin/vpx"
   },
   "files": [
-    "AGENTS.md",
+    "AGENTS.template.md",
     "bin",
     "dist",
     "binding/*.node",
@@ -62,9 +62,13 @@
     "./bin": {
       "import": "./dist/bin.js"
     },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
     "./fmt": {
       "types": "./dist/fmt.d.ts",
-      "import": "./dist/fmt.js"
+      "default": "./dist/fmt.js"
     },
     "./lint": {
       "types": "./dist/lint.d.ts",
@@ -93,7 +97,7 @@
     },
     "./pack": {
       "types": "./dist/pack.d.ts",
-      "import": "./dist/pack.js"
+      "default": "./dist/pack.js"
     },
     "./pack/client": {
       "types": "./dist/pack-client.d.ts"
@@ -391,6 +395,7 @@
     "nanotar": "catalog:",
     "picocolors": "catalog:",
     "pirates": "catalog:",
+    "signal-exit": "catalog:",
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",

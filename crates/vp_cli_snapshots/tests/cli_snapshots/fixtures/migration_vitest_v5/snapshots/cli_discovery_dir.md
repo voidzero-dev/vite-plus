@@ -5,26 +5,6 @@ A literal --dir overrides config discovery without changing setup-file ownership
 ## `vpt json-edit package.json scripts.test 'vitest run --dir ./unit'`
 
 
-## `vpt write-file vite.config.ts 'export default { test: { globals: true, dir: '\''./ignored'\'', include: ['\''*.test.js'\''], setupFiles: '\''./setup.js'\'' } };
-'`
-
-
-## `vpt write-file setup.js 'beforeEach(() => { expect(Promise.resolve(1)).resolves.toBe(1); });
-'`
-
-
-## `vpt write-file unit/right.test.js 'test.sequential('\''works'\'', () => {});
-'`
-
-
-## `vpt write-file wrong.test.js 'expect(() => { throw Error('\''boom'\''); }).toThrow('\'''\'');
-'`
-
-
-## `vpt write-file ignored/wrong.test.js 'test.sequential('\''ignored'\'', () => {});
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```

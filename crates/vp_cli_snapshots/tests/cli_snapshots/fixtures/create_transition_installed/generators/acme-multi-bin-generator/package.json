@@ -1,0 +1,13 @@
+{
+  "name": "@acme/multi-bin-generator",
+  "version": "0.0.11",
+  "description": "A generator with several bins and none named after the package",
+  "type": "module",
+  "bin": {
+    "acme-setup": "bin/setup.mjs",
+    "acme-migrate": "bin/migrate.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

@@ -98,7 +98,7 @@ fn parse_rows_with_alias_normalization(
     lines: &[String],
     normalize_alias_suffixes: bool,
 ) -> Vec<HelpRow> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<HelpRow> = Vec::new();
 
     for line in lines {
         if line.trim().is_empty() {
@@ -108,6 +108,15 @@ fn parse_rows_with_alias_normalization(
         let leading = line.chars().take_while(|c| *c == ' ').count();
         let content = line.trim_start();
         if content.is_empty() {
+            continue;
+        }
+
+        // Clap pads possible values with spaces that would otherwise split them into rows.
+        if leading >= 4
+            && content.starts_with("- ")
+            && let Some(last) = rows.last_mut()
+        {
+            last.description.push(content.to_string().into());
             continue;
         }
 
@@ -258,7 +267,7 @@ pub fn top_level_help_doc() -> HelpDoc {
                 "Start",
                 vec![
                     row("create", "Create a new project from a template"),
-                    row("migrate", "Migrate an existing project to Vite+"),
+                    row("migrate", vp_cli_help::MIGRATION_ROW),
                     row("config", "Configure hooks and agent integration"),
                     row("hooks", "Manage the Git hook dispatcher"),
                     row("staged", "Run linters on staged files"),
@@ -268,6 +277,16 @@ pub fn top_level_help_doc() -> HelpDoc {
                     ),
                     row("env", "Manage Node.js and package managers"),
                 ],
+            ),
+            section_lines(
+                "Migration",
+                vp_cli_help::MIGRATION_GUIDANCE
+                    .into_iter()
+                    .chain([
+                        vp_cli_help::MIGRATION_SCOPE,
+                        "  Guide: https://viteplus.dev/guide/migrate",
+                    ])
+                    .collect(),
             ),
             section_rows(
                 "Develop",
@@ -456,7 +475,7 @@ fn should_skip_parent_help_for_unknown_direct_nested_child(
         && has_help_flag_before_terminator(&argv[index..])
 }
 
-pub fn maybe_print_unified_clap_subcommand_help(argv: &[String]) -> bool {
+pub fn maybe_print_unified_clap_subcommand_help(argv: &[String], explicit_help: bool) -> bool {
     if argv.len() < 3 {
         return false;
     }
@@ -513,6 +532,14 @@ pub fn maybe_print_unified_clap_subcommand_help(argv: &[String]) -> bool {
         return false;
     }
 
+    // Clap returns DisplayHelp for `env exec --help`, but accepts help flags after the command.
+    if !explicit_help
+        && command_path == ["env", "exec"]
+        && command.try_get_matches_from(argv).is_ok()
+    {
+        return false;
+    }
+
     if command_path.len() == 1 && command_path[0] == "env" {
         print_help_doc(&env_help_doc());
         return true;
@@ -555,10 +582,10 @@ pub fn print_unified_clap_help_for_path(command_path: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        HelpDoc, documentation_url_for_command_path, has_help_flag_before_terminator,
+        HelpDoc, HelpSection, documentation_url_for_command_path, has_help_flag_before_terminator,
         parse_clap_help_to_doc, parse_command_rows, parse_rows, render_help_doc,
         should_skip_parent_help_for_unknown_direct_nested_child, split_label_and_description,
-        strip_ansi,
+        strip_ansi, top_level_help_doc,
     };
 
     #[test]
@@ -575,6 +602,26 @@ mod tests {
         assert_eq!(rows[0].description, vec!["Do not install devDependencies"]);
         assert_eq!(rows[1].label, "--no-optional");
         assert_eq!(rows[1].description, vec!["Do not install optionalDependencies"]);
+    }
+
+    #[test]
+    fn parse_rows_keeps_possible_values_with_their_option() {
+        let lines = [
+            "      --target <TARGET>",
+            "          Possible values:",
+            "          - nvmrc:        .nvmrc",
+            "          - node-version: .node-version",
+            "      --force  Overwrite an existing pin",
+        ]
+        .map(String::from);
+
+        let rows = parse_rows(&lines);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].description,
+            ["Possible values:", "- nvmrc:        .nvmrc", "- node-version: .node-version"]
+        );
+        assert_eq!(rows[1].label, "--force");
     }
 
     #[test]
@@ -722,6 +769,39 @@ Options:
         assert_eq!(doc.usage, "vp add [OPTIONS] <PACKAGES>...");
         assert_eq!(doc.summary, vec!["Add packages to dependencies"]);
         assert_eq!(doc.sections.len(), 2);
+    }
+
+    #[test]
+    fn top_level_help_explains_full_toolchain_migration() {
+        let doc = top_level_help_doc();
+        let description = doc
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                HelpSection::Rows { rows, .. } => {
+                    rows.iter().find(|row| row.label == "migrate").map(|row| &row.description)
+                }
+                HelpSection::Lines { .. } => None,
+            })
+            .expect("migrate row");
+        assert_eq!(description, &["Migrate all tools to Vite+"]);
+
+        let migration = doc
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                HelpSection::Lines { title, lines } if title == "Migration" => Some(lines),
+                _ => None,
+            })
+            .expect("migration guidance")
+            .join("\n");
+        assert!(migration.contains("vp migrate --no-interactive"));
+        assert!(migration.contains("Use the same command to upgrade an existing Vite+ project"));
+        assert!(migration.contains(
+            "For full setup after installation, run `vp migrate --full --no-interactive`"
+        ));
+        assert!(migration.contains("dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt"));
+        assert!(migration.contains("https://viteplus.dev/guide/migrate"));
     }
 
     #[test]

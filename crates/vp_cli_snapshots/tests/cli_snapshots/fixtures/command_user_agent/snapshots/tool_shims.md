@@ -33,10 +33,10 @@ Node descendants preserve the marker.
 npm_config_user_agent identifies npm.
 ```
 
-## `VP_USER_AGENT=vp/0.0.0-parent node check-agent.cjs vp/0.0.0-parent`
+## `VP_USER_AGENT=vp/0.0.0-parent command/create node check-agent.cjs 'vp/0.0.0-parent command/create'`
 
 ```
-VP_USER_AGENT=vp/<version>
+VP_USER_AGENT=vp/<version> command/create
 Node descendants preserve the marker.
 ```
 

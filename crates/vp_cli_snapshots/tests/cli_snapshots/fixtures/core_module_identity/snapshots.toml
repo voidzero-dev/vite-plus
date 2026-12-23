@@ -57,7 +57,11 @@ vp = "global"
 local-registry = true
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "overrides:\n  vite: npm:@voidzero-dev/vite-plus-core@latest\nminimumReleaseAge: 0\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@latest
+minimumReleaseAge: 0
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-api.mjs"],
   ["vp", "dev"],
@@ -69,7 +73,12 @@ vp = "global"
 local-registry = true
 steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"core-module-identity\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vite-plus\":\"latest\"},\"packageManager\":\"pnpm@11.24.0\"}\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "hoist: false\nminimumReleaseAge: 0\noverrides:\n  vite: npm:@voidzero-dev/vite-plus-core@latest\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+hoist: false
+minimumReleaseAge: 0
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@latest
+'''], snapshot = false },
   { argv = ["vpt", "replace-file-content", "vite.config.ts", "from 'vite';", "from 'vite-plus';"], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-bundled.mjs"],
@@ -85,7 +94,12 @@ vp = "global"
 local-registry = true
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "enableGlobalVirtualStore: true\noverrides:\n  vite: npm:@voidzero-dev/vite-plus-core@latest\nminimumReleaseAge: 0\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+enableGlobalVirtualStore: true
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@latest
+minimumReleaseAge: 0
+'''], snapshot = false },
   { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
   ["node", "check-api.mjs"],
   ["vp", "dev"],
@@ -97,7 +111,14 @@ vp = "global"
 local-registry = true
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
-  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - packages/*\nresolvePeersFromWorkspaceRoot: false\noverrides:\n  vite: npm:@voidzero-dev/vite-plus-core@latest\nminimumReleaseAge: 0\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", '''
+packages:
+  - packages/*
+resolvePeersFromWorkspaceRoot: false
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@latest
+minimumReleaseAge: 0
+'''], snapshot = false },
   { argv = ["vpt", "write-file", "packages/a/package.json", "{\"name\":\"app-a\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vite\":\"npm:@voidzero-dev/vite-plus-core@latest\",\"vite-plus\":\"latest\",\"@types/node\":\"22.20.1\"}}\n"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/b/package.json", "{\"name\":\"app-b\",\"private\":true,\"type\":\"module\",\"devDependencies\":{\"vite\":\"npm:@voidzero-dev/vite-plus-core@latest\",\"vite-plus\":\"latest\",\"@types/node\":\"24.10.3\"}}\n"], snapshot = false },
   { argv = ["vpt", "cp", "check-api.mjs", "packages/a/check-api.mjs"], snapshot = false },

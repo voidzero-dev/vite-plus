@@ -255,12 +255,9 @@ themselves — is the entire on-disk surface they need to ship.
 fetches the tarball URL from the registry JSON it already pulled for the
 manifest (`dist.tarball`), downloads it directly over HTTPS (honoring
 `.npmrc` scope registries + `NPM_CONFIG_REGISTRY`), and extracts it to a
-per-version cache under
-`$VP_HOME/tmp/create-org/<host>/<scope>/create/<version>/`. The leading
-`<host>` segment (sanitized for Windows-illegal characters) keeps two repos
-that resolve the same `<scope>@<version>` through different registries from
-sharing a cache slot. Subsequent invocations against the same host reuse
-the cached extraction. A small tar-reader implementation (no external
+cache under [`<CACHE>`](./directory-layout.md#category-mapping). The cache
+key distinguishes archives even when the same registry serves different
+tarballs for one version. A small tar-reader implementation (no external
 install step, no spawning `npm pack`) keeps resolution fast and independent
 of the user's package manager.
 
@@ -330,13 +327,10 @@ const expandedName = expandCreateShorthand(templateName);
 
 `ensureOrgPackageExtracted` (`packages/cli/src/create/org-tarball.ts`):
 
-- Computes the cache path
-  `$VP_HOME/tmp/create-org/<host>/<scope>/create/<version>/`. The
-  `<host>` segment comes from `manifest.tarballUrl` (sanitized via
-  `sanitizeHostForPath` to replace Windows-illegal characters like `:`
-  in `localhost:4873`); two repos resolving the same
-  `<scope>@<version>` through different registries don't collide on
-  one cache slot.
+- Computes `<CACHE>/create-org/v2/<host>/<scope>/create/<version>/<archive>/`.
+  [`resolveExtractionDir`](../packages/cli/src/create/org-tarball.ts) sanitizes
+  the registry host for Windows and hashes the integrity value or, if absent,
+  the tarball URL to identify the archive.
 - Returns the cached root immediately if the extraction already exists.
 - Otherwise streams the tarball over HTTPS (auth retry mirrors the
   manifest fetch), enforces a 50 MB cap, validates `dist.integrity`,
@@ -423,7 +417,9 @@ shorthand-expanded).
   `template` through the existing `discoverTemplate` path. A workspace
   package name or a relative `./path` runs that package's `bin`; if it
   carries a `bingo` dependency, `--skip-requests` is appended (execution
-  hint only).
+  hint only). Interactive runs also get `--mode setup`, and
+  `vp create <name> --transition` re-applies the entry to an existing
+  package ([RFC: Re-apply Generators](./create-transition.md)).
 - An entry whose `template` resolves to a local package without a `bin`
   fails with a clear error instead of falling through to an unrelated
   `create-<name>` npm package.
@@ -985,8 +981,7 @@ vp create vite:library
 - **Bundled subdirectory templates**: manifest entries may use relative
   paths (`./templates/demo`) that resolve against the enclosing
   `@org/create` package root. Vite+ fetches and extracts the tarball once
-  per `<host>/<scope>/<version>` into
-  `$VP_HOME/tmp/create-org/<host>/<scope>/create/<version>/`, then
+  per archive under `<CACHE>/create-org/v2/`, then
   scaffolds by directory copy. This lets an org ship N templates in a
   single package rather than publishing N independent `@org/template-*`
   packages — the dominant pattern in `create-*` ecosystems

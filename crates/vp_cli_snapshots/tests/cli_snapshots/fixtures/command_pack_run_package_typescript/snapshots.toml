@@ -1,0 +1,26 @@
+[[case]]
+name = "command_pack_run_package_typescript_tsgo"
+vp = "global"
+local-registry = true
+comment = "The workspace root keeps TypeScript 6 while a package selects tsgo with TypeScript 7.1. A `vp pack` script under `vp run` from the root uses the package's own vite-plus instance and compiler."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["node", "check-compilers.mjs"],
+  ["vp", "run", "--filter", "model", "build"],
+  ["vpt", "print-file", "packages/model/dist/index.d.mts"],
+]
+
+[[case]]
+name = "command_pack_run_package_typescript_tsc"
+vp = "global"
+local-registry = true
+comment = "The workspace root uses TypeScript 7.1 while a package keeps TypeScript 6 with the tsc generator. A `vp pack` script under `vp run` from the root uses the package's classic compiler."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.typescript", "7.1.0-beta"], snapshot = false },
+  { argv = ["vpt", "json-edit", "packages/model/package.json", "devDependencies.typescript", "6.0.3"], snapshot = false },
+  { argv = ["vpt", "replace-file-content", "packages/model/vite.config.ts", "tsgo", "tsc"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  ["node", "check-compilers.mjs"],
+  ["vp", "run", "--filter", "model", "build"],
+  ["vpt", "print-file", "packages/model/dist/index.d.mts"],
+]

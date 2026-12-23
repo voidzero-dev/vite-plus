@@ -80,23 +80,23 @@ class Vp < Formula
   # BEGIN RELEASE ASSETS
   on_macos do
     on_arm do
-      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.9.0/vp-aarch64-apple-darwin.tar.gz"
-      sha256 "3892f5095548a21a26baf25c5828e013905a81b3c69c48e8961434a717ed8978"
+      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.11.1/vp-aarch64-apple-darwin.tar.gz"
+      sha256 "7013891a1acb31fbba40dd84931d327d824a07178844896337f3851791a5714a"
     end
     on_intel do
-      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.9.0/vp-x86_64-apple-darwin.tar.gz"
-      sha256 "8db21c641cf5c2e6418dd945274b8940acdb8461d6cd92395d687eb97aff19fd"
+      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.11.1/vp-x86_64-apple-darwin.tar.gz"
+      sha256 "7aa9ac55693793ab6c012279ad73731bb874b7f6334d01254c51d29d69c09f0a"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.9.0/vp-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "3a310c1bef70d54da7b3f2ab281b3647ee1c0ffb0b455c121c6bf2e80cbf7f6e"
+      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.11.1/vp-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "1fb01f2cbe2d30948a0037240d11e7db620548472cb66db7b30e73f9b62c996f"
     end
     on_intel do
-      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.9.0/vp-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "6de6fe854bd3b769d0326e7b2e24ae776aa8bc09f60479b1628a8832b1dcef9b"
+      url "https://github.com/voidzero-dev/vite-plus/releases/download/v1.11.1/vp-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "d183089aa17a2a26b8c68cd17abbb02ebbd3ac47e9b6aa75dca69cec234ccf4c"
     end
   end
   # END RELEASE ASSETS

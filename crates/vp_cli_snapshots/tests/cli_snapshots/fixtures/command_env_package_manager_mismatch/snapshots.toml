@@ -23,7 +23,7 @@ seed-runtime = false
 skip-platforms = ["windows"]
 env = { VP_ENV_USE_EVAL_ENABLE = "1" }
 steps = [
-  { argv = ["vp", "env", "default", "pnpm@10.18.0"], snapshot = false },
+  { argv = ["vp", "env", "default", "pnpm@10.18.0", "--no-install"], snapshot = false },
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true}\n"], snapshot = false },
   { argv = ["vp", "env", "use", "yarn@4.12.0", "--no-install"], comment = "a different fallback manager does not warn" },
 ]
@@ -35,38 +35,7 @@ seed-runtime = false
 steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true}\n"], snapshot = false },
   { argv = ["vpt", "touch-file", "pnpm-lock.yaml"], snapshot = false },
-  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "lockfile mismatch warning does not depend on registry resolution", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
-name = "env_node_list_ignores_package_manager_resolution"
-vp = "global"
-comment = "A component selector must not resolve excluded components or turn an unrelated local listing into network work."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "node", "--json"], comment = "the node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-  { argv = ["vp", "env", "list-remote", "20.18.0", "--lts", "--json"], comment = "the implicit node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
-name = "env_package_manager_list_ignores_other_family_resolution"
-vp = "global"
-comment = "A concrete family selector must not resolve the project-selected manager from another family."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "yarn", "--json"], comment = "a package-manager selector does not resolve an excluded package-manager family", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-]
-
-[[case]]
-name = "env_package_manager_list_stays_offline_for_selected_range"
-vp = "global"
-comment = "Local inventory must remain available offline even when marking the selected package-manager range requires best-effort resolution."
-seed-runtime = false
-steps = [
-  { argv = ["vpt", "write-file", "package.json", "{\"name\":\"command-env-package-manager-mismatch\",\"private\":true,\"devEngines\":{\"packageManager\":{\"name\":\"pnpm\",\"version\":\"^10.0.0\"}}}\n"], snapshot = false },
-  { argv = ["vp", "env", "list", "pm", "--json"], comment = "local listing remains available when the selected range cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "lockfile mismatch warning does not depend on registry resolution", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]
@@ -77,10 +46,10 @@ local-registry = true
 seed-runtime = false
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
-  { argv = ["vp", "env", "default", "pnpm@latest"], snapshot = false },
-  { argv = ["vp", "env", "list", "pnpm", "--json"], comment = "local listing remains available when a floating default cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
+  { argv = ["vp", "env", "default", "pnpm@latest", "--no-install"], snapshot = false },
+  { argv = ["vp", "env", "list", "pnpm", "--json"], comment = "local listing remains available when a floating default cannot reach the registry", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]
@@ -95,10 +64,22 @@ steps = [
 ]
 
 [[case]]
-name = "env_pin_package_manager_requires_confirmation"
+name = "env_pin_package_manager_terminal_decline_keeps_pin"
 vp = "global"
 seed-runtime = false
 steps = [
-  { argv = ["vpt", "pipe-stdin", "n\n", "--", "vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "declining the overwrite prompt preserves the existing package-manager pin" },
-  { argv = ["vpt", "print-file", "package.json"], comment = "package.json was not rewritten" },
+  { argv = ["vp", "env", "pin", "yarn@4.12.0", "--no-install"], comment = "declining the overwrite prompt preserves the existing package-manager pin", interactions = [
+    { expect-milestone = "confirm:env-pin:ready" },
+    { write-line = "n" },
+  ] },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "env_pin_package_manager_uses_default_for_piped_reply"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "pipe-stdin", "n", "--", "vp", "env", "pin", "pnpm@10.19.0", "--no-install"], tty = false },
+  ["vpt", "print-file", "package.json"],
 ]

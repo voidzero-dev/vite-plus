@@ -106,8 +106,8 @@ The foreground process performs only argument and cache checks before launching 
 
 Locations:
 
-- Cache: `~/.vite-plus/cache/upgrade-check.json`
-- Cross-process lock: `~/.vite-plus/cache/upgrade-check.lock`
+- Cache: `<CACHE>/upgrade-check.json`
+- Cross-process lock: `<CACHE>/upgrade-check.lock`
 
 Format (single JSON line for simplicity):
 
@@ -277,10 +277,10 @@ Foreground commands that did not launch a helper call `display_cached_upgrade_no
 
 ### Manual Testing
 
-```bash
-# Clear cache to force a fresh check
-rm ~/.vite-plus/cache/upgrade-check.json
+To force a fresh check, remove `upgrade-check.json` from the resolved
+[cache directory](./directory-layout.md#category-mapping) in a test installation.
 
+```bash
 # Run an eligible foreground command to launch the check
 vp build
 

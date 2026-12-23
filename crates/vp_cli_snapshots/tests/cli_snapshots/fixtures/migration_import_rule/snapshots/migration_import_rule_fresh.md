@@ -100,9 +100,4 @@ overrides:
   unrelated-package: 1.0.0
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```

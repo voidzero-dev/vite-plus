@@ -66,7 +66,7 @@ tasks: {
 
 ## Environment Variables
 
-By default, tasks run in a clean environment. Only a small set of common variables, such as `PATH`, `HOME`, and `CI`, are passed through. Other environment variables are neither visible to the task nor included in the cache fingerprint.
+When caching is enabled, tasks and `package.json` scripts run in a clean environment. Only a small set of common variables, such as `PATH`, `HOME`, and `CI`, are passed through. Other environment variables are neither visible to the task nor included in the cache fingerprint. Tasks and scripts with caching disabled, for example through `--no-cache`, receive the full environment.
 
 To add an environment variable to the cache key, add it to [`cache.env`](/config/run#cache-env). Changing its value then invalidates the cache:
 
@@ -83,6 +83,8 @@ tasks: {
 
 To pass a variable to the task **without** affecting cache behavior, use [`cache.untrackedEnv`](/config/run#cache-untrackedenv). This is useful for variables like `CI` or `GITHUB_ACTIONS` that should be available in the task, but do not affect caching behavior.
 
+`package.json` scripts cannot set `cache.env` or `cache.untrackedEnv`. Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking), such as `vp build`, still track the variables that they report, so a cached `vp build` script does not need a task. If the command in a cached script must inherit other variables directly, move the command from `package.json` to a [task](/config/run#run-tasks) with an explicit `command`. Task names and script names cannot overlap.
+
 See [Run Config](/config/run#cache-env) for details on wildcard patterns and the full list of automatically passed-through variables.
 
 ## Cache Sharing
@@ -93,12 +95,21 @@ Vite Task's cache is content-based. If two tasks run the same command with the s
 {
   "scripts": {
     "check": "vp lint && vp build",
-    "release": "vp lint && deploy-script"
+    "release": "vp lint && vp run deploy"
   }
 }
 ```
 
-With caching enabled, for example through `--cache` or [`run.cache.scripts: true`](/config/run#run-cache), running `check` first means the `vp lint` step in `release` is an instant cache hit, since both run the same command against the same files.
+```ts [vite.config.ts]
+tasks: {
+  deploy: {
+    command: 'deploy-script',
+    cache: false,
+  },
+}
+```
+
+With caching enabled, for example through `--cache` or [`run.cache.scripts: true`](/config/run#run-cache), running `check` first means the `vp lint` step in `release` is an instant cache hit, since both run the same command against the same files. The `deploy` task sets `cache: false`, so it runs every time.
 
 ## Caching Across CI Runs
 

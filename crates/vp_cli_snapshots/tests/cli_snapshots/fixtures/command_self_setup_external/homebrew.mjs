@@ -33,12 +33,13 @@ const originalEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !/^(VP_|XDG_|npm_|NPM_|PNPM_)/.test(key)),
 );
 const token = 'synthetic-homebrew-token';
-const installer = fs.readFileSync(path.join(checkout, 'crates/vp_setup/src/install.rs'), 'utf8');
+const installer = fs.readFileSync(
+  path.join(checkout, 'crates/vp_pm_cli/src/package_manager/bootstrap.rs'),
+  'utf8',
+);
 const pin = /const PINNED_PNPM_VERSION: &str = "([^"]+)";/.exec(installer)[1];
-// short_fingerprint(PINNED_PNPM_INTEGRITY) in crates/vp_setup/src/install.rs (the
-// first 32 hex of its SHA-256). The bundled pnpm is pinned, so setup verifies its
-// download against that integrity; a fake tarball cannot match it, so tests seed
-// the stub at the pinned install's content key instead.
+// Setup uses the first 32 hex digits of the SHA-256 of PINNED_PNPM_INTEGRITY.
+// Seed the stub under this key because a fake tarball cannot match the pin.
 const pnpmIntegrity = /const PINNED_PNPM_INTEGRITY: &str = "([^"]+)";/.exec(installer)[1];
 const SETUP_PNPM_KEY = createHash('sha256').update(pnpmIntegrity).digest('hex').slice(0, 32);
 const lockfile = "lockfileVersion: '9.0'\n";
@@ -198,16 +199,11 @@ function keg(version) {
   return prefix;
 }
 
-// Write a runnable stub pnpm install under `dataDir`, at both the pinned install's
-// content key and the version-directory root (for the unpinned `pn`/`pnx` shim),
-// so neither the setup bootstrap nor the shim downloads it.
+// Setup uses a pinned pnpm. The pn/pnx shims use the user's registry instead.
 function seedStubPnpm(dataDir) {
-  for (const key of [SETUP_PNPM_KEY, null]) {
-    // A pinned install lives under the hidden verified namespace; the unpinned
-    // install stays at the version-directory root.
-    const install = key
-      ? path.join(dataDir, 'package_manager/pnpm/.verified-v1', pin, key, 'pnpm')
-      : path.join(dataDir, 'package_manager/pnpm', pin, 'pnpm');
+  const registryKey = 'r-' + createHash('sha256').update(`${url}/registry`).digest('hex').slice(0, 32);
+  for (const [namespace, key] of [['.verified-v1', SETUP_PNPM_KEY], ['.cache-v1', registryKey]]) {
+    const install = path.join(dataDir, 'package_manager/pnpm', namespace, pin, key, 'pnpm');
     const bin = path.join(install, 'bin');
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(
@@ -291,6 +287,60 @@ function environment(
   };
 }
 
+// Start without a managed runtime or pnpm. Each case adds only the tools it needs.
+function freshModeEnvironment(name, { auth = false } = {}) {
+  const env = environment(name, auth, false, false, false);
+  env.PATH = path.dirname(publicVp);
+  return env;
+}
+
+function addSystemBin(env) {
+  const bin = path.join(env.HOME, 'system-bin');
+  fs.mkdirSync(bin);
+  env.PATH = [bin, env.PATH].join(path.delimiter);
+  return bin;
+}
+
+function bashModeEnvironment(name) {
+  const env = freshModeEnvironment(name);
+  env.VP_NODE_MANAGER = 'no';
+  delete env.VP_PNPM_MANAGER;
+  delete env.VP_SELF_SETUP_NO_MODIFY_PATH;
+  const systemBin = addSystemBin(env);
+  fs.symlinkSync('/bin/bash', path.join(systemBin, 'bash'));
+  return { env, systemBin, profile: path.join(env.HOME, '.bashrc') };
+}
+
+function readConfig(env) {
+  return JSON.parse(fs.readFileSync(path.join(env.VP_HOME, 'config.json'), 'utf8'));
+}
+
+// Completion scripts can run before the shell adds Homebrew to PATH.
+async function checkShellStartup(env) {
+  const vp = path.join(env.VP_HOME, 'bin/vp');
+  assert.equal(fs.readlinkSync(vp), publicVp);
+  const startup = { ...env, PATH: '/usr/bin:/bin' };
+  async function check(shell, args) {
+    const result = await run(shell, args, startup);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout.split('\n')[0], vp);
+    assert.match(result.stdout, /vp v\d+\./);
+  }
+
+  await check('/bin/bash', ['-c', '. "$VP_HOME/env"; type -P vp; vp --version']);
+  const fish = process.env.PATH.split(path.delimiter)
+    .filter(path.isAbsolute)
+    .map((dir) => path.join(dir, 'fish'))
+    .find((file) => fs.existsSync(file));
+  if (fish) {
+    await check(fish, [
+      '--no-config',
+      '-c',
+      'source "$VP_HOME/env.fish"; command -s vp; vp --version',
+    ]);
+  }
+}
+
 function userPackage(env) {
   const versions = path.join(env.VP_HOME, 'cli-packages');
   const version = fs.readdirSync(versions)[0];
@@ -307,6 +357,55 @@ try {
   const old = keg('old');
   fs.mkdirSync(path.dirname(publicVp), { recursive: true });
   fs.symlinkSync(path.join(old, 'bin/vp'), publicVp);
+  // A scoped first command must detect system tools even without a PM preference.
+  const { env: scoped, systemBin: tools, profile: readOnlyProfile } =
+    bashModeEnvironment('scoped-mode');
+  delete scoped.VP_PM_MANAGER;
+  fs.symlinkSync(path.join(npmRoot, 'bin/npm-cli.js'), path.join(tools, 'npm'));
+  // A read-only profile may prevent automatic activation, but must not block the change.
+  fs.writeFileSync(readOnlyProfile, '# managed externally\n', { mode: 0o444 });
+  const changed = await run(publicVp, ['env', 'on', 'pnpm'], scoped);
+  if (process.getuid() !== 0) assert.match(changed.stderr, /Could not configure shell profiles/);
+  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'env')));
+  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'fallback-bin/npm')));
+  assert.ok(!fs.existsSync(path.join(scoped.VP_HOME, 'bin/npm')));
+  assert.ok(fs.existsSync(path.join(scoped.VP_HOME, 'bin/pnpm')));
+
+  for (const shared of [false, true]) {
+    const name = shared ? 'shared-mode' : 'fresh-mode';
+    const { env: fresh, systemBin, profile } = bashModeEnvironment(name);
+    fs.symlinkSync(node, path.join(systemBin, 'node'));
+    fs.writeFileSync(profile, '# existing profile\n');
+    fs.mkdirSync(fresh.VP_HOME);
+    const keep = path.join(fresh.VP_HOME, 'keep');
+    if (shared) fs.writeFileSync(keep, 'unmanaged');
+    const before = [registryRequests, indexRequests, installs];
+    await run(publicVp, ['env', 'on', 'pnpm'], fresh);
+    const config = readConfig(fresh);
+    assert.equal(config.nodeShimMode, 'system_first');
+    assert.deepEqual(config.packageManagerShimModes, {
+      npm: 'system_first',
+      pnpm: 'managed',
+      yarn: 'system_first',
+      bun: 'system_first',
+    });
+    assert.equal(fs.existsSync(path.join(fresh.VP_HOME, '.vp-owned')), !shared);
+    assert.ok(fs.existsSync(path.join(fresh.VP_HOME, 'env')));
+    assert.ok(fs.readFileSync(profile, 'utf8').includes(path.join(fresh.VP_HOME, 'env')));
+    const shell = await run(
+      'bash',
+      ['-c', '. "$HOME/.bashrc"; command -v pnpm; command -v node'],
+      fresh,
+    );
+    assert.deepEqual(shell.stdout.trim().split('\n'), [
+      path.join(fresh.VP_HOME, 'bin/pnpm'),
+      path.join(systemBin, 'node'),
+    ]);
+    await run(publicVp, ['implode', '--yes'], fresh);
+    if (shared) assert.equal(fs.readFileSync(keep, 'utf8'), 'unmanaged');
+    else assert.ok(!fs.existsSync(fresh.VP_HOME));
+    assert.deepEqual([registryRequests, indexRequests, installs], before);
+  }
   const env = environment('user');
   const userNpmrc = fs.readFileSync(path.join(env.HOME, '.npmrc'), 'utf8');
   rejectInstall = true;
@@ -631,6 +730,104 @@ try {
     );
   }
 
+  // Count every mirror request, including checksum and signature lookups.
+  const requests = [];
+  const recordRequest = (request) => requests.push(request.url);
+  server.on('request', recordRequest);
+  const withoutNode = freshModeEnvironment('version-without-node');
+  await run(publicVp, ['env', 'off'], withoutNode);
+  const version = await run(publicVp, ['--version'], withoutNode);
+  assert.match(version.stdout, /vp v\d+\./);
+  assert.match(version.stdout, /Node\.js\s+Not found/);
+
+  // A parent command can leave a managed runtime first on PATH.
+  const managedBin = path.join(withoutNode.VP_HOME, 'js_runtime/node', runtimeNode, 'bin');
+  fs.mkdirSync(managedBin, { recursive: true });
+  fs.writeFileSync(
+    path.join(managedBin, 'node'),
+    `#!/bin/sh\n: > "$VP_HOME/node-ran"\necho v${runtimeNode}\n`,
+    { mode: 0o755 },
+  );
+  const forbidden = await run(publicVp, ['--version'], {
+    ...withoutNode,
+    VP_ENV_FORBIDDEN: '1',
+    PATH: [managedBin, withoutNode.PATH].join(path.delimiter),
+  });
+  assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'node-ran')));
+  assert.match(forbidden.stdout, /Node\.js\s+Not found/);
+  assert.deepEqual(requests, []);
+  assert.ok(!fs.existsSync(path.join(withoutNode.VP_HOME, 'cli-packages')));
+
+  for (const [systemNode, expected] of [
+    ['26.13.1', '26.13.1'],
+    ['20.18.0', installNode],
+  ]) {
+    const fresh = freshModeEnvironment(`system-node-${systemNode}`, { auth: true });
+    for (const name of ['VP_NODE_MANAGER', 'VP_PM_MANAGER', 'VP_PNPM_MANAGER']) delete fresh[name];
+    const systemBin = addSystemBin(fresh);
+    fs.writeFileSync(
+      path.join(systemBin, 'node'),
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v${systemNode}; exit 0; fi
+export TEST_NODE_VERSION=${systemNode}
+exec "$TEST_SYSTEM_NODE" "$@"
+`,
+      { mode: 0o755 },
+    );
+    // Only Node is available on PATH. The pnpm stub checks which runtime launched it.
+    fresh.TEST_EXPECTED_INSTALL_NODE = expected;
+    const before = { installs, downloads: nodeDownloads.get(installNode) ?? 0 };
+    await run(publicVp, ['env', 'off'], fresh);
+    for (const flag of ['--version', '-V']) {
+      const result = await run(publicVp, [flag], fresh);
+      assert.match(result.stdout, /vp v\d+\./);
+      assert.ok(result.stdout.includes(`v${systemNode}`), result.stdout);
+    }
+    assert.deepEqual(requests, []);
+    assert.ok(!fs.existsSync(path.join(fresh.VP_HOME, 'cli-packages')));
+    seedStubPnpm(fresh.VP_HOME);
+    await run(publicVp, ['--help'], fresh);
+    assert.equal(installs, before.installs + 1);
+    if (expected === systemNode) {
+      assert.deepEqual(requests, ['/installed']);
+    } else {
+      assert.equal(nodeDownloads.get(installNode), before.downloads + 1);
+      assert.ok(!requests.includes('/index.json'));
+    }
+    requests.length = 0;
+  }
+  server.off('request', recordRequest);
+
+  // Keep the installer defaults exported across both commands. The explicit choice wins.
+  for (const { mode, tool, nodeManager } of [
+    { mode: 'on', tool: 'pnpm', nodeManager: 'no' },
+    { mode: 'off', tool: 'node', nodeManager: 'yes' },
+  ]) {
+    const fresh = freshModeEnvironment(`deferred-${tool}`, { auth: true });
+    fresh.VP_NODE_MANAGER = nodeManager;
+    fresh.VP_PM_MANAGER = 'no';
+    delete fresh.VP_PNPM_MANAGER;
+    const before = installs;
+    await run(publicVp, ['env', mode, tool], fresh);
+    if (tool === 'node') await checkShellStartup(fresh);
+    assert.equal(installs, before);
+
+    function checkMode() {
+      const config = readConfig(fresh);
+      assert.equal(config.nodeShimMode, 'system_first');
+      const pnpmMode = tool === 'pnpm' ? 'managed' : 'system_first';
+      assert.equal(config.packageManagerShimModes.pnpm, pnpmMode);
+      const [active, inactive] = mode === 'on' ? ['bin', 'fallback-bin'] : ['fallback-bin', 'bin'];
+      assert.equal(fs.readlinkSync(path.join(fresh.VP_HOME, active, tool)), publicVp);
+      assert.ok(!fs.existsSync(path.join(fresh.VP_HOME, inactive, tool)));
+    }
+    checkMode();
+    seedStubPnpm(fresh.VP_HOME);
+    await run(publicVp, ['--help'], fresh);
+    assert.equal(installs, before + 1);
+    checkMode();
+  }
+
   for (const split of [false, true]) {
     // seedPnpm = false: the fresh-root assertions below require an empty start, so
     // the stub pnpm is seeded inside the loop, after that check, instead.
@@ -762,6 +959,12 @@ try {
     1,
   );
   assert.ok(diagnostic.stdout.includes('CLI dependencies'));
+  await run(publicVp, ['env', 'off'], unauthenticated);
+  assert.equal(readConfig(unauthenticated).nodeShimMode, 'system_first');
+  await run(publicVp, ['env', 'on', 'pnpm'], unauthenticated);
+  const modes = readConfig(unauthenticated);
+  assert.equal(modes.nodeShimMode, 'system_first');
+  assert.equal(modes.packageManagerShimModes.pnpm, 'managed');
   const checkAfterFailure = await run(publicVp, ['upgrade', '--check'], unauthenticated);
   assert.ok(
     (checkAfterFailure.stdout + checkAfterFailure.stderr).includes(

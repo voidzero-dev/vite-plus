@@ -15,7 +15,7 @@ VITE+ - The Unified Toolchain for the Web
   - Vitest v5: 1 review item
 
 vite.config.ts
-  38:10 REVIEW [global-api-ownership] Resolve test.dir before migrating global APIs. The test discovery directory is not statically known.
+  42:10 REVIEW [global-api-ownership] Resolve test.dir before migrating global APIs. The test discovery directory is not statically known.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 ```
 
@@ -44,7 +44,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -162,9 +163,4 @@ catalog:
 overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vitest
-  allowedVersions:
-    vitest: '*'
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "vp_global_cli"
-version = "1.9.0"
+version = "1.11.1"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -45,16 +45,22 @@ vt_path = { workspace = true }
 vp_command = { workspace = true }
 vp_cli_help = { workspace = true }
 vp_setup = { workspace = true }
-vp_shared = { workspace = true }
+vp_shared = { workspace = true, features = ["local-vite-plus"] }
+vp_static_config = { workspace = true }
 vp_toolchain = { workspace = true }
 vt_str = { workspace = true }
 vt_workspace = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+winreg = { workspace = true }
+
 [dev-dependencies]
+base64-simd = { workspace = true }
 httpmock = { workspace = true }
 serial_test = { workspace = true }
+sha2 = { workspace = true }
 tar = { workspace = true }
 temp-env = { workspace = true }
 vp_shared = { workspace = true, features = ["test-utils"] }

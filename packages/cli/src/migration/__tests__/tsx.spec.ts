@@ -583,6 +583,26 @@ describe('migrateTsxToVpx', () => {
     });
   });
 
+  it('leaves tsx shebangs in Git-ignored directories unchanged', () => {
+    const tool = 'bower_components/some-lib/bin/tool.ts';
+    const source = '#!/usr/bin/env tsx\nexport {};\n';
+    write('.gitignore', 'bower_components/\n');
+    write(tool, source);
+    write('package.json', { devDependencies: { tsx: '^4.20.0' } });
+    expect(detectTsxProject(root)).toBe(false);
+
+    // Scripts still migrate, and the ignored file keeps tsx installed.
+    write('package.json', {
+      scripts: { seed: 'tsx scripts/seed.ts' },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    const report = createMigrationReport();
+    expect(migrateTsxToVpx(root, undefined, report).dependencyRemoved).toBe(false);
+    expect(readJson('package.json')).toHaveProperty(['scripts', 'seed'], 'vpx scripts/seed.ts');
+    expect(read(tool)).toBe(source);
+    expect(report.warnings).toContainEqual(expect.stringContaining(`${tool} still uses tsx`));
+  });
+
   it('migrates a project that only uses preloads and removes the unused dependency', () => {
     write('package.json', {
       type: 'module',

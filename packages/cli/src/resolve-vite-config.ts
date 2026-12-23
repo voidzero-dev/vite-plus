@@ -1,71 +1,55 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import type { ResolvedConfig, UserConfig } from 'vite';
 
-import { findMonorepoRoot } from '../binding/index.js';
 import { withConfigMetadataResolution } from './config-metadata.ts';
-import { VITE_CONFIG_FILES } from './utils/constants.ts';
-import { findViteConfigUp } from './utils/vite-config-lookup.ts';
+import { configNodeEnv } from './utils/config-node-env.ts';
+import { configLoadError } from './utils/error.ts';
+import { findViteConfig, findViteConfigUp } from './utils/vite-config-lookup.ts';
 
-export { findViteConfigUp };
-
-/**
- * Find a vite config file directly in `dir` (no walking up). Returns the
- * absolute path of the first config file found, or undefined. Covers every
- * supported extension (`.ts/.js/.mjs/.mts/.cjs/.cts`).
- */
-export function findViteConfig(dir: string): string | undefined {
-  const filename = VITE_CONFIG_FILES.find((f) => fs.existsSync(path.join(dir, f)));
-  return filename ? path.join(dir, filename) : undefined;
-}
+export { findViteConfig, findViteConfigUp };
 
 export function hasViteConfig(dir: string): boolean {
   return findViteConfig(dir) !== undefined;
 }
 
-export interface ResolveViteConfigOptions {
-  traverseUp?: boolean;
-}
-
-/**
- * Resolve vite.config.ts and return the config object.
- */
-export async function resolveViteConfig(cwd: string, options?: ResolveViteConfigOptions) {
+/** Resolve the full config for consumers of Vite plugin hooks. */
+export async function resolveViteConfig(cwd: string): Promise<ResolvedConfig> {
   const { resolveConfig } = await import('./index.js');
-
-  // This loads the config purely to read a non-plugin block (lint/fmt/pack/run/
-  // staged/create…), so skip the user's plugin factory while it evaluates.
-  return withConfigMetadataResolution(async () => {
-    if (options?.traverseUp && !hasViteConfig(cwd)) {
-      const workspaceRoot = findMonorepoRoot(cwd);
-      if (workspaceRoot) {
-        const configFile = findViteConfigUp(path.dirname(cwd), workspaceRoot);
-        if (configFile) {
-          return resolveConfig({ root: cwd, configFile }, 'build');
-        }
-      }
-    }
-
-    return resolveConfig({ root: cwd }, 'build');
-  });
+  return withConfigMetadataResolution(() => resolveConfig({ root: cwd }, 'build'));
 }
 
-export async function resolveUniversalViteConfig(err: null | Error, viteConfigCwd: string) {
-  if (err) {
-    throw err;
+/** JavaScript fallback when the Rust CLI cannot read the requested settings directly. */
+export async function resolveConfigFields(command: 'check' | 'run', cwd: string, noFmt = false) {
+  process.env.NODE_ENV = configNodeEnv();
+  const { loadUserConfig } = await import('./load-user-config.ts');
+  // Rust already tried the same field extractor.
+  const options = { cwd, skipStaticExtraction: true };
+  if (command === 'run') {
+    return loadUserConfig({ ...options, fields: ['run'] });
+  }
+
+  const result = await loadUserConfig(options);
+  if (!result) {
+    return undefined;
   }
   try {
-    const config = await resolveViteConfig(viteConfigCwd);
-
-    return JSON.stringify({
-      configFile: config.configFile,
-      lint: config.lint,
-      fmt: config.fmt,
-      check: config.check,
-      run: config.run,
-      staged: config.staged,
-    });
+    return { ...result, config: selectCheckFields(result.config, noFmt) };
   } catch (error) {
-    console.error('[Vite+] resolve universal vite config error:', error);
-    throw error;
+    throw configLoadError(result.path, error);
   }
+}
+
+function selectCheckFields(source: UserConfig, noFmt: boolean) {
+  const config: Pick<UserConfig, 'check' | 'lint' | 'fmt'> = {};
+  if (Object.hasOwn(source, 'check')) {
+    // Read flag getters once so field selection and the JSON sent to Rust agree.
+    const check = source.check;
+    config.check = check && { ...check };
+  }
+  if (Object.hasOwn(source, 'lint')) {
+    config.lint = source.lint;
+  }
+  if (!noFmt && config.check?.fmt !== false && Object.hasOwn(source, 'fmt')) {
+    config.fmt = source.fmt;
+  }
+  return config;
 }

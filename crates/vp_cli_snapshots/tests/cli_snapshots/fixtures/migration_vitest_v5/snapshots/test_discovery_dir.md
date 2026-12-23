@@ -2,30 +2,6 @@
 
 Match includes and excludes under test.dir, keep setup resolution relative to root, and preserve files outside the discovery directory.
 
-## `vpt write-file vite.config.ts 'export default { root: '\''./app'\'', test: { globals: true, dir: '\''./unit'\'', include: ['\''*.test.js'\''], exclude: ['\''excluded.test.js'\''], setupFiles: '\''../setup.js'\'' } };
-'`
-
-
-## `vpt write-file setup.js 'beforeEach(() => { expect(Promise.resolve(1)).resolves.toBe(1); });
-'`
-
-
-## `vpt write-file unit/right.test.js 'test.sequential('\''works'\'', () => {});
-'`
-
-
-## `vpt write-file wrong.test.js 'test('\''other runner'\'', () => { expect(() => { throw Error('\''boom'\''); }).toThrow('\'''\''); });
-'`
-
-
-## `vpt write-file unit/excluded.test.js 'test.sequential('\''excluded'\'', () => {});
-'`
-
-
-## `vpt write-file app/unit/wrong.test.js 'test.sequential('\''wrong root'\'', () => {});
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```

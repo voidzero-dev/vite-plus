@@ -3,6 +3,12 @@ import path from 'node:path';
 
 import { VITE_CONFIG_FILES } from './constants.ts';
 
+/** Find the first Vite config directly in `dir`, without walking up. */
+export function findViteConfig(dir: string): string | undefined {
+  const filename = VITE_CONFIG_FILES.find((f) => fs.existsSync(path.join(dir, f)));
+  return filename ? path.join(dir, filename) : undefined;
+}
+
 /**
  * Find a vite config file by walking up from `startDir` to `stopDir`.
  * Returns the absolute path of the first config file found, or undefined.
@@ -18,11 +24,9 @@ export function findViteConfigUp(startDir: string, stopDir: string): string | un
   }
 
   while (true) {
-    for (const filename of VITE_CONFIG_FILES) {
-      const filePath = path.join(dir, filename);
-      if (fs.existsSync(filePath)) {
-        return filePath;
-      }
+    const configFile = findViteConfig(dir);
+    if (configFile) {
+      return configFile;
     }
     const parent = path.dirname(dir);
     if (dir === stop || parent === dir) {

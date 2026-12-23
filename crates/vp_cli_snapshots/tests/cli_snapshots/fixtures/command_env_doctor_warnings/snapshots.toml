@@ -8,3 +8,20 @@ steps = [
   { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false, comment = "source the env file so the output has no platform-specific IDE guidance" },
   { argv = ["vp", "env", "doctor", "node"], envs = [["VP_NODE_VERSION", "20.20.2"]] },
 ]
+
+[[case]]
+name = "command_env_doctor_nvmrc_lts_conflict"
+vp = "global"
+skip-platforms = ["windows"]
+seed-runtime = false
+prewarm-package-managers = false
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:9" }
+comment = "Doctor warns when `engines.node` selects Node.js 24 but `.nvmrc` requests Node.js 22 through `lts/jod`."
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false },
+  # Match the mirror fingerprint so both the range and the LTS alias resolve offline.
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/index_cache.json", '{"expires_at":4102444800,"source_fingerprint":"sha256.59b7003c27a8fce5a678e30ddd9e9326b7dcf2cbeb484ef0ed75dc0ee2d20dd3","versions":[{"version":"v24.22.1","lts":"Krypton"},{"version":"v22.23.4","lts":"Jod"}]}'], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"engines":{"node":">=22"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".nvmrc", "lts/jod"], snapshot = false },
+  ["vp", "env", "doctor", "node"],
+]

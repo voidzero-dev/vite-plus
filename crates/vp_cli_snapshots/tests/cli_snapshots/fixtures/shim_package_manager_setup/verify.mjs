@@ -51,8 +51,9 @@ function createInstallation(name, settings = {}) {
   const node = path.join(home, 'js_runtime/node', process.versions.node, 'bin/node');
   fs.mkdirSync(path.dirname(node), { recursive: true });
   fs.symlinkSync(process.execPath, node);
+  const pnpmBin = path.join(home, 'package_manager/pnpm/.cache-v1/10.18.0', process.env.VPT_REGISTRY_KEY, 'pnpm/bin');
   for (const tool of families.pnpm) {
-    writeExecutable(path.join(home, 'package_manager/pnpm/10.18.0/pnpm/bin', tool), `managed-${tool}`);
+    writeExecutable(path.join(pnpmBin, tool), `managed-${tool}`);
   }
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -67,7 +68,7 @@ function createInstallation(name, settings = {}) {
     VP_SKIP_DEPS_INSTALL: '1',
     VP_SELF_SETUP_NO_MODIFY_PATH: '1',
     VP_NODE_DIST_MIRROR: 'http://127.0.0.1:9',
-    NPM_CONFIG_REGISTRY: 'http://127.0.0.1:9',
+    VP_PM_REGISTRY: process.env.VP_PM_REGISTRY,
     PATH: [bin, system, fallback].join(path.delimiter),
   });
   return { root, home, bin, fallback, system, binary, env };

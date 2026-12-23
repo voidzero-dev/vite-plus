@@ -18,7 +18,7 @@
  * Native binding is built first because TypeScript may depend on generated binding types.
  */
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -240,7 +240,8 @@ async function buildNapiBinding() {
 }
 
 function buildWithTsdown() {
-  execSync('npx tsdown', {
+  const tsdown = createRequire(import.meta.url).resolve('tsdown/run');
+  execFileSync(process.execPath, [tsdown], {
     cwd: projectDir,
     stdio: 'inherit',
   });
@@ -949,7 +950,7 @@ export default toolchain;
   console.log(`  Created ./versions (${Object.keys(versions).length} tools)`);
 }
 
-async function copyBundledDocs() {
+async function copyBundledDocs(): Promise<void> {
   console.log('\nCopying bundled docs...');
 
   const docsSourceDir = join(projectDir, '..', '..', 'docs');
@@ -975,7 +976,48 @@ async function copyBundledDocs() {
     },
   });
 
+  await renderBundledPrompts(docsTargetDir);
   console.log('  Copied Markdown docs to docs/');
+}
+
+async function renderBundledPrompts(docsTargetDir: string): Promise<void> {
+  // Use the same templates as VitePress, with production URLs for the npm package.
+  const { createMigrationPrompts } =
+    await import('../../docs/.vitepress/theme/data/migration-prompts.ts');
+  const prompts = createMigrationPrompts({
+    docsOrigin: 'https://viteplus.dev',
+    installShUrl: 'https://vite.plus',
+    installPs1Url: 'https://vite.plus/ps1',
+  });
+  const promptsByName = new Map(Object.entries(prompts));
+  for (const relativeDoc of ['guide/migrate.md', 'guide/index.md']) {
+    const filePath = join(docsTargetDir, relativeDoc);
+    const text = await readFile(filePath, 'utf8');
+    const rendered = text
+      .replace(/<script setup lang="ts">[\s\S]*?<\/script>\n\n/, (block) =>
+        block.includes('site-migration-prompts.ts') ? '' : block,
+      )
+      .replaceAll(
+        /<CopyPrompt(?:\s+:prompt="(\w+)")?(?:\s+label="[^"]*")?\s*\/>/g,
+        (_tag, promptVar: string = 'setupPrompt') => {
+          const prompt = promptsByName.get(promptVar);
+          if (!prompt) {
+            throw new Error(`Unknown prompt ${promptVar} in ${relativeDoc}`);
+          }
+          return [
+            'When offline, read the bundled guides in `node_modules/vite-plus/docs/guide/` instead of fetching web URLs.',
+            '',
+            '```text',
+            prompt,
+            '```',
+          ].join('\n');
+        },
+      );
+    if (rendered.includes('<CopyPrompt')) {
+      throw new Error(`Unrendered CopyPrompt in ${relativeDoc}`);
+    }
+    await writeFile(filePath, rendered);
+  }
 }
 
 async function syncReadmeFromRoot() {

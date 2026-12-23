@@ -179,9 +179,7 @@ async fn execute_package_manager_tool(
         ),
     };
 
-    // The directory the shim selects for this pin (an unpinned manager uses the
-    // version-directory root); the existence check below reports whether it is
-    // actually present.
+    // Report only the install the shim selects for this workspace.
     let install_dir =
         resolve_package_manager_install_dir(expected_type, &version, expected_hash.as_deref())?;
     let bin_name = expected_type.bin_name_for_tool(tool);
@@ -223,22 +221,15 @@ async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatu
     let resolution = resolve_version(&cwd).await?;
 
     // Get the tool path
-    let home_dir = vp_shared::EnvConfig::get()
-        .dirs
-        .data
-        .join("js_runtime")
-        .join("node")
-        .join(&resolution.version);
-
-    #[cfg(windows)]
+    let runtime =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &resolution.version);
     let tool_path = if tool == "node" {
-        home_dir.join("node.exe")
+        runtime.get_binary_path()
+    } else if cfg!(windows) {
+        runtime.get_bin_prefix().join(format!("{tool}.cmd"))
     } else {
-        home_dir.join(format!("{tool}.cmd"))
+        runtime.get_bin_prefix().join(tool)
     };
-
-    #[cfg(not(windows))]
-    let tool_path = home_dir.join("bin").join(tool);
 
     // Check if the tool exists
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {

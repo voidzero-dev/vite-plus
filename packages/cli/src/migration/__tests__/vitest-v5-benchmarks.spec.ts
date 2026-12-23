@@ -410,6 +410,39 @@ function helper(bench) { bench('local', () => work()); }`;
     expect(migrate(input, true)).toEqual({ content: input, findings: [] });
   });
 
+  it.each([true, false])(
+    'keeps a bench call guarded by a feature check (preserveV4: %s)',
+    (preserveV4) => {
+      // A wrapper that supports Vitest 4 and 5, as in nkzw-tech/fate. On v5 the
+      // check fails and the fixture branch runs, so there is nothing to migrate.
+      const input = `import * as vitest from 'vite-plus/test';
+const bench = (name, fn) => {
+  if ('bench' in vitest && typeof vitest.bench === 'function') {
+    vitest.bench(name, fn);
+  } else {
+    vitest.test(name, async ({ bench }) => {
+      await bench(name, fn).run();
+    });
+  }
+};
+const measure = (name, fn) => (vitest.bench ? vitest.bench(name, fn) : undefined);`;
+      expect(migrateVitestV5Source('example.bench.ts', input, { preserveV4 })).toEqual({
+        content: input,
+        findings: [],
+      });
+    },
+  );
+
+  it.each([
+    `import * as vitest from 'vitest'; const run = (fn) => vitest.bench('work', fn);`,
+    `import * as vitest from 'vitest'; if (ready) { vitest.bench('work', fn); }`,
+    `import * as vitest from 'vitest'; if ('bench' in vitest) {} else { vitest.bench('work', fn); }`,
+  ])('still blocks an unguarded namespace bench call: %s', (input) => {
+    expect(migrate(input).findings).toContainEqual(
+      expect.objectContaining({ code: 'benchmark-api', severity: 'block' }),
+    );
+  });
+
   it('registers globals without running workloads and awaits benchmark execution', async () => {
     const input = `describe('group', () => {
   const value = 42;

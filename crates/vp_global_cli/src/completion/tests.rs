@@ -135,6 +135,52 @@ fn decodes_transport_and_cursor_without_reindexing() {
     }
 }
 
+/// Complete `words` the way a `VP_COMPLETE` request does, with the cursor on the last word.
+fn request_candidates(words: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = ["vp", "--"].iter().chain(words).map(|s| (*s).into()).collect();
+    let words = request_words(&args, None).unwrap();
+    let mut root = crate::cli::command_for_completion();
+    qualify_chdir_value(&mut args, &words, &root);
+    clap_complete::engine::complete(
+        &mut root,
+        args[2..].iter().map(Into::into).collect(),
+        words.len() - 1,
+        None,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
+    .collect()
+}
+
+#[test]
+fn completes_after_a_chdir_value_that_names_a_subcommand() {
+    // `dev` is a subcommand and `i` an alias; neither may route the completion.
+    for chdir in [["-C", "dev"], ["-C", "i"], ["-C", "web"], ["-C", "./dev"]] {
+        let words = [&["vp"][..], &chdir, &["env", "us"]].concat();
+        assert_eq!(request_candidates(&words), ["use"], "{chdir:?}");
+    }
+    assert_eq!(request_candidates(&["vp", "-Cdev", "env", "us"]), ["use"]);
+}
+
+#[test]
+fn qualifies_only_a_finished_chdir_value_that_names_a_subcommand() {
+    let root = crate::cli::command_for_completion();
+    for (words, value) in [
+        (&["vp", "-C", "dev", "run", ""][..], "./dev"),
+        (&["vp", "-C", "i", "run", ""], "./i"),
+        // The cursor is on the value: complete what the user typed.
+        (&["vp", "-C", "dev"], "dev"),
+        (&["vp", "-C", "web", "run", ""], "web"),
+        (&["vp", "run", "dev", ""], "dev"),
+    ] {
+        let mut args: Vec<String> = ["vp", "--"].iter().chain(words).map(|s| (*s).into()).collect();
+        let request = request_words(&args, None).unwrap();
+        qualify_chdir_value(&mut args, &request, &root);
+        assert_eq!(args[4], value, "{words:?}");
+    }
+}
+
 fn fixture() -> (TempDir, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let package = temp.path().join("node_modules/vite-plus");

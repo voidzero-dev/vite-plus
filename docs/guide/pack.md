@@ -41,6 +41,51 @@ export default defineConfig({
 });
 ```
 
+### Output Extensions, Dependencies, and Banners
+
+- **`fixedExtension`:** Defaults to `true` on Node, emitting `.mjs`/`.d.mts` and `.cjs`/`.d.cts`. Set `fixedExtension: false` in `"type": "module"` packages to keep `.js`/`.d.ts` for ESM alongside `.cjs`/`.d.cts` for CJS.
+- **`deps.alwaysBundle` / `deps.neverBundle`:** Force specific packages into the bundle with `deps.alwaysBundle` (replaces `noExternal`), or keep packages external with `deps.neverBundle` (replaces `external`; set `true` to externalize all dependencies).
+- **`deps.onlyBundle`:** Allowlist of `node_modules` packages permitted in the bundle. Set `deps.onlyBundle: false` to silence bundling hints cleanly when bundling a runtime dependency with `deps.alwaysBundle` and `dts: true` (avoids unused-entry notices on the declaration pass).
+- **`banner`:** Prepends text (such as a license header or shebang) to emitted chunks. Accepts a string, `{ js?, css?, dts? }`, or a function `({ format, fileName }) => ...`.
+
+See [Pack Config](/config/pack#key-options) for a full example.
+
+### Plugins
+
+Add [tsdown plugins](https://tsdown.dev/advanced/plugins#how-to-use-plugins) to `pack.plugins` in `vite.config.ts`. To also use the top-level `plugins` array that `vp dev` and `vp build` use, run `vp pack --from-vite`.
+
+```ts [vite.config.ts]
+import SomePlugin from 'some-plugin';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [SomePlugin()],
+  },
+});
+```
+
+To defer plugin setup, use [`lazyPlugins`](./troubleshooting.md#slow-config-loading-caused-by-heavy-plugins) in `pack.plugins`. For example, `plugins: lazyPlugins(() => [SomePlugin()])` creates the plugin when tsdown loads the pack plugins. This works with or without `--from-vite`.
+
+::: details When to use a getter
+With the array above, `SomePlugin()` runs whenever a command loads `vite.config.ts`. If it does expensive work during setup, such as scanning files, use a getter to defer that work until something reads `pack.plugins`. This lets commands like `vp lint` load the config without creating the plugin.
+
+```ts [vite.config.ts]
+import SomePlugin from 'some-plugin';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    get plugins() {
+      return [SomePlugin()];
+    },
+  },
+});
+```
+
+The static import still loads with the config. Each read of `pack.plugins` calls `SomePlugin()` again. If you use `mergeConfig` to combine two `pack` blocks, the merge can trigger setup early.
+:::
+
 ## Declaration Files
 
 With `dts` enabled, tsdown selects the declaration generator. It uses the project's `typescript`, or Oxc when the tsconfig enables `isolatedDeclarations`.
@@ -85,3 +130,20 @@ See the official [tsdown executable docs](https://tsdown.dev/options/exe#executa
 ## CSS Bundling
 
 `vp pack` can transform and bundle CSS (including CSS Modules and [Lightning CSS](https://lightningcss.dev/) optimizations) for your entry points. This support is bundled into Vite+, so you do not need to install `@tsdown/css` or `lightningcss` separately, it works out of the box.
+
+## Asset Imports
+
+`vp pack` does not handle Vite's asset import queries such as `?raw` and `?url`, so an import like `./icon.svg?raw` fails to build. CSS `?inline` imports work through the bundled CSS support.
+
+To import a file as a string, add [`unplugin-raw`](https://github.com/unplugin/unplugin-raw) to [`pack.plugins`](#plugins):
+
+```ts [vite.config.ts]
+import Raw from 'unplugin-raw/rolldown';
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    plugins: [Raw()],
+  },
+});
+```

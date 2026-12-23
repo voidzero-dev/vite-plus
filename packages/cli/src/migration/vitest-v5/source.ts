@@ -14,6 +14,7 @@ import {
   memberName,
   isBoolean,
   isRegExp,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { lookupSetting } from '../migrator/shared.ts';
 import type { RewriteResult, SourceOptions } from './ast.ts';
@@ -22,6 +23,7 @@ import {
   ROOT_TEST_SOURCES,
   SourceEditor,
   importedName,
+  isNode,
   testApiName,
   isImportMetaVitest,
 } from './ast.ts';
@@ -387,18 +389,6 @@ function looksLikeConstructorMock(editor: SourceEditor, node: CallExpression): b
   return false;
 }
 
-function unwrapTypeExpression(node: Node): Node {
-  while (
-    node.type === 'TSAsExpression' ||
-    node.type === 'TSSatisfiesExpression' ||
-    node.type === 'TSNonNullExpression' ||
-    node.type === 'TSTypeAssertion'
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
 /** Recognize a local promise consumed by a later statement without crossing
  * control flow or function boundaries. Ambiguous paths still need review. */
 function isAssertionBindingHandled(editor: SourceEditor, node: CallExpression): boolean {
@@ -471,6 +461,50 @@ function isAssertionBindingHandled(editor: SourceEditor, node: CallExpression): 
         // Keep intervening branches, loops, and try blocks for manual review.
         return false;
     }
+  }
+  return false;
+}
+
+/** Whether `node` checks that `owner.bench` exists, e.g. `'bench' in vitest`. */
+function checksBench(node: unknown, owner: string): boolean {
+  if (Array.isArray(node)) {
+    return node.some((child) => checksBench(child, owner));
+  }
+  if (!isNode(node)) {
+    return false;
+  }
+  if (
+    (node.type === 'BinaryExpression' &&
+      node.operator === 'in' &&
+      isString(node.left) &&
+      node.left.value === 'bench' &&
+      node.right.type === 'Identifier' &&
+      node.right.name === owner) ||
+    (node.type === 'MemberExpression' &&
+      node.object.type === 'Identifier' &&
+      node.object.name === owner &&
+      memberName(node) === 'bench')
+  ) {
+    return true;
+  }
+  return Object.values(node).some((child) => checksBench(child, owner));
+}
+
+/** A Vitest 4/5 wrapper calls `owner.bench` only after checking that it exists,
+ * so the call never reaches the removed v4 API on Vitest 5. */
+function guardedBench(editor: SourceEditor, call: Node, owner: string): boolean {
+  for (let child = call, parent = editor.parent(call); parent; parent = editor.parent(parent)) {
+    const test =
+      (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression') &&
+      parent.consequent === child
+        ? parent.test
+        : parent.type === 'LogicalExpression' && parent.operator === '&&' && parent.right === child
+          ? parent.left
+          : undefined;
+    if (test && checksBench(test, owner)) {
+      return true;
+    }
+    child = parent;
   }
   return false;
 }
@@ -714,7 +748,12 @@ function rewriteSource(file: string, source: string, options: SourceOptions): Re
       if (
         name === 'bench' &&
         (root.type !== 'Identifier' || !editor.binding(root)) &&
-        !benchmarks.calls.has(node)
+        !benchmarks.calls.has(node) &&
+        !(
+          root.type === 'MemberExpression' &&
+          root.object.type === 'Identifier' &&
+          guardedBench(editor, node, root.object.name)
+        )
       ) {
         editor.report(
           node,
@@ -1143,7 +1182,7 @@ function rewriteSource(file: string, source: string, options: SourceOptions): Re
         editor.report(
           node,
           'assertion-types',
-          'Update custom matcher declarations for the v5 return and received type parameters; review jest.Matchers augmentations.',
+          'Update custom matcher declarations from Assertion<T> to Assertion<R, T> (return type R first, such as R extends void | Promise<void>, and received type T second) or declare the method on Matchers<R, T>; review jest.Matchers augmentations.',
         );
       }
     },
@@ -1158,7 +1197,7 @@ function rewriteSource(file: string, source: string, options: SourceOptions): Re
         editor.report(
           node,
           'assertion-types',
-          'Review old assertion generics; v5 includes return and received types.',
+          'Review old assertion generics; v5 uses Assertion<R, T> (return type R first, received type T second) and Matchers<R, T>.',
         );
       }
     },

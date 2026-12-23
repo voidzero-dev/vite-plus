@@ -19,7 +19,7 @@ fn normalizes_pack_warning_interleavings_without_dropping_messages() {
         "ℹ entry: ./src/index.ts",
         "ℹ tsconfig: tsconfig.json",
         "ℹ Build start",
-        "ℹ Emit types with typescript@7.0.2",
+        "ℹ Emit types with typescript@<version>",
     ];
     for copies in [1, 2] {
         for position in 0..=startup.len() {
@@ -41,7 +41,7 @@ fn normalizes_pack_warning_interleavings_without_dropping_messages() {
 #[test]
 fn keeps_pack_warnings_outside_a_complete_startup_block_in_place() {
     for lines in [
-        vec![TS7_WARNING, "ℹ Emit types with typescript@7.0.2"],
+        vec![TS7_WARNING, "ℹ Emit types with typescript@<version>"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "warn: plugin failed", "ℹ Build start"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "", "ℹ Build start"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "$ vp pack", "ℹ Build start"],
@@ -52,6 +52,23 @@ fn keeps_pack_warnings_outside_a_complete_startup_block_in_place() {
         let input = lines.join("\n");
         assert_eq!(redact_output(input.clone(), &[], true), input);
     }
+}
+
+#[test]
+fn masks_the_compiler_version_only_in_the_pack_emit_line() {
+    let input = concat!(
+        "ℹ Emit types with tsrs@7.1.0\n",
+        "ℹ Emit types with typescript@7.1.0-beta\n",
+        "ℹ Emit types with @typescript/native-preview@7.0.0-dev.20250101.1\n",
+        "Package compiler: typescript@7.1.2\n",
+    );
+    let expected = concat!(
+        "ℹ Emit types with tsrs@<version>\n",
+        "ℹ Emit types with typescript@<version>\n",
+        "ℹ Emit types with @typescript/native-preview@<version>\n",
+        "Package compiler: typescript@7.1.2\n",
+    );
+    assert_eq!(redact_output(input.into(), &[], true), expected);
 }
 
 #[test]
@@ -236,12 +253,133 @@ fn preserves_transform_errors_and_incomplete_cache_hints() {
     }
 }
 
+const ROLLDOWN_TIMINGS_HEADER: &str =
+    "[PLUGIN_TIMINGS] JavaScript callbacks ran for 1.3s of the 1.31s build (99%).\n";
+const ROLLDOWN_TIMINGS_LEARN_MORE: &str =
+    "Learn more at https://rolldown.rs/reference/InputOptions.checks#bundlertimings\n";
+
+#[test]
+fn omits_optional_rolldown_bundler_timings_block() {
+    let summary = "ℹ 2 files, total: 0.21 kB\n";
+    let done = "✔ Build complete in 1306ms\n";
+    for rows in [
+        "   1.22s     93%      1  1.22s  1.22s  plugin rolldown-plugin-dts:generate · buildStart\n",
+        concat!(
+            "  980ms     84%      1  980ms  980ms  plugin rolldown-plugin-dts:generate · buildStart\n",
+            "  120ms     10%      3   40ms   60ms  plugin vite-plus:external-dts-type-only · resolveId\n",
+        ),
+    ] {
+        let block = format!(
+            "{ROLLDOWN_TIMINGS_HEADER}\n  total  %build  calls   avg   max  callback\n{rows}\n{ROLLDOWN_TIMINGS_LEARN_MORE}\n"
+        );
+        let expected = redact_output(format!("{summary}{done}"), &[], true);
+        assert_eq!(redact_output(format!("{summary}{block}{done}"), &[], true), expected);
+        assert_eq!(
+            redact_output(format!("{summary}{block}{done}").replace('\n', "\r\n"), &[], true),
+            expected
+        );
+        assert_eq!(
+            redact_output(format!("{summary}{block}"), &[], true),
+            redact_output(summary.to_owned(), &[], true)
+        );
+    }
+}
+
+// The block body differs between builds and Rolldown versions: notes after the
+// table, another headline when `closeBundle` outruns the build, or new text.
+#[test]
+fn omits_rolldown_bundler_timings_block_with_any_body() {
+    let summary = "ℹ 2 files, total: 0.21 kB\n";
+    let done = "✔ Build complete in 1306ms\n";
+    let longer_header = concat!(
+        "[PLUGIN_TIMINGS] JavaScript callbacks ran for 7.4s, longer than the 7.1s build.\n",
+        "Hooks like `closeBundle` run after the build ends.\n",
+    );
+    for (header, rows, notes) in [
+        (
+            ROLLDOWN_TIMINGS_HEADER,
+            concat!(
+                "   1.3s     99%      2   650ms  1.3s  plugin tsdown:node-protocol · resolveId\n",
+                "   1.3s     99%      4  325ms  1.3s  plugin tsdown:deps · resolveId\n",
+                "   1.3s     99%      1   1.3s  1.3s  plugin rolldown-plugin-dts:fake-js · transform\n",
+            ),
+            "\nSome callbacks overlapped, so the rows add up to more than 1.3s.\n",
+        ),
+        (
+            ROLLDOWN_TIMINGS_HEADER,
+            concat!(
+                "  980ms     75%      1  980ms  980ms  plugin rolldown-plugin-dts:generate · buildStart\n",
+                "      -       -      3      -      -  plugin vite:css · transform\n",
+                "  … and 2 more callbacks over 1s\n",
+                "  … and 1 more callback without a time\n",
+            ),
+            concat!(
+                "\nA \"-\" means calls of that hook overlapped, so their times include other work.\n",
+                "To see how much CPU time that hook uses, run the build with `node --cpu-prof`.\n",
+            ),
+        ),
+        (
+            longer_header,
+            "   7.4s    100%      1   7.4s   7.4s  plugin vite-plus:report · closeBundle\n",
+            "",
+        ),
+        (
+            ROLLDOWN_TIMINGS_HEADER,
+            "   1.3s     99%      1   1.3s   1.3s  plugin a · transform\n",
+            "\nA note that a later Rolldown version adds.\n",
+        ),
+    ] {
+        let block = format!(
+            "{header}\n  total  %build  calls    avg    max  callback\n{rows}{notes}\n{ROLLDOWN_TIMINGS_LEARN_MORE}\n"
+        );
+        let expected = redact_output(format!("{summary}{done}"), &[], true);
+        assert_eq!(redact_output(format!("{summary}{block}{done}"), &[], true), expected);
+    }
+}
+
+#[test]
+fn preserves_other_rolldown_diagnostics_and_incomplete_timing_blocks() {
+    let warning = "[PLUGIN_WARNING] plugin rolldown-plugin-dts: declaration output is missing\n";
+    for input in [
+        ROLLDOWN_TIMINGS_HEADER.to_owned(),
+        warning.to_owned(),
+        format!("{ROLLDOWN_TIMINGS_HEADER}{warning}\n{ROLLDOWN_TIMINGS_LEARN_MORE}"),
+    ] {
+        assert_eq!(
+            redact_output(input.clone(), &[], true),
+            input.replace("1.31s", "<duration>").replace("1.3s", "<duration>")
+        );
+    }
+    // A block without its last line ends at the next header, so the match
+    // cannot remove the output between two blocks.
+    let truncated = format!("{ROLLDOWN_TIMINGS_HEADER}other output\n");
+    assert_eq!(
+        redact_output(
+            format!("{truncated}{ROLLDOWN_TIMINGS_HEADER}\n{ROLLDOWN_TIMINGS_LEARN_MORE}"),
+            &[],
+            true
+        ),
+        redact_output(truncated, &[], true)
+    );
+}
+
 #[test]
 fn masks_vitest_api_port_but_preserves_other_localhost_urls() {
     let input = "API started at http://localhost:63316/\nBrowser runner started at http://localhost:63317/__vitest_test__/?sessionId=keep-session\nhttp://localhost:9229/\n";
     assert_eq!(
         redact_output(input.to_owned(), &[], true),
         "API started at http://localhost:<port>/\nBrowser runner started at http://localhost:<port>/__vitest_test__/?sessionId=keep-session\nhttp://localhost:9229/\n"
+    );
+}
+
+#[test]
+fn drops_pnpm_progress_lines_from_indented_install_errors() {
+    // `vp create` indents the output of a failed install. pnpm prints its
+    // progress line there only when the reporter ticks before the error.
+    let input = "  This error happened while installing a direct dependency of <workspace>\n  Progress: resolved 0, reused 1, downloaded 0, added 0\n■\n".to_owned();
+    assert_eq!(
+        redact_output(input, &[], true),
+        "  This error happened while installing a direct dependency of <workspace>\n■\n"
     );
 }
 
@@ -397,12 +535,35 @@ fn masks_lint_staged_backup_hashes() {
 }
 
 #[test]
+fn masks_git_ids_in_restore_and_reset_commands_only() {
+    let input = concat!(
+        "→ Undo: git restore --source=0123456789abcdef0123456789abcdef01234567 --worktree -- :/\n",
+        "Run git reset --soft 89abcdef0123456789abcdef0123456789abcdef to move HEAD back.\n",
+        "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
+    )
+    .to_owned();
+    assert_eq!(
+        redact_output(input, &[], true),
+        concat!(
+            "→ Undo: git restore --source=<tree> --worktree -- :/\n",
+            "Run git reset --soft <commit> to move HEAD back.\n",
+            "HEAD was 0123456789abcdef0123456789abcdef01234567 before the run.\n",
+        )
+    );
+}
+
+#[test]
 fn normalizes_managed_executable_paths_and_missing_commands() {
     let input = concat!(
         r#""bin_path": "<home>/.vite-plus/js_runtime/node/24.18.1/node.exe""#,
         "\n",
         r#""pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm.cmd""#,
         "\n",
+        r#""pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/10.18.0/r-0123456789abcdef0123456789abcdef/pnpm/bin/pnpx.cmd""#,
+        "\n",
+        r#""yarn": "<home>/.vite-plus/package_manager/yarn/.verified-v1/4.17.1/0123456789abcdef0123456789abcdef/yarn/bin/yarn.cmd""#,
+        "\n",
+        "<home>/.vite-plus/package_manager/yarn/.cache-v1/4.17.1/p-0123456789abcdef0123456789abcdef/yarn/bin/yarn.js: file\n",
         r#""npm": "<home>/.vite-plus/js_runtime/node/22.18.0/npm.cmd""#,
         "\n",
         r#""npx": "<home>/.vite-plus/js_runtime/node/22.18.0/npx.cmd""#,
@@ -419,6 +580,11 @@ fn normalizes_managed_executable_paths_and_missing_commands() {
             "\n",
             r#""pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm""#,
             "\n",
+            r#""pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx""#,
+            "\n",
+            r#""yarn": "<home>/.vite-plus/package_manager/yarn/.verified-v1/<version>/<key>/yarn/bin/yarn""#,
+            "\n",
+            "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/p-<key>/yarn/bin/yarn.js: file\n",
             r#""npm": "<home>/.vite-plus/js_runtime/node/<version>/bin/npm""#,
             "\n",
             r#""npx": "<home>/.vite-plus/js_runtime/node/<version>/bin/npx""#,

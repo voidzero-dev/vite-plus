@@ -2,7 +2,7 @@
 import { Icon } from '@iconify/vue';
 import { computed, onBeforeUnmount, ref, useId } from 'vue';
 
-import { setupPrompt } from '../data/migration-prompts.ts';
+import { setupPrompt } from '../data/site-migration-prompts.ts';
 
 const props = withDefaults(
   defineProps<{

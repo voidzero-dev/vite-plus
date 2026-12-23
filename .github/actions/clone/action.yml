@@ -20,7 +20,7 @@ runs:
   using: 'composite'
   steps:
     # Run the bootstrap scripts with native TypeScript support before installing dependencies.
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       if: ${{ inputs.setup-node != 'false' }}
       with:
         node-version-file: .node-version
@@ -69,6 +69,11 @@ runs:
         path: oxc-node
         ref: ${{ steps.upstream-versions.outputs.OXC_NODE_HASH }}
         persist-credentials: false
+
+    # Only a nightly build has canary changes (rfcs/rolldown-nightly-builds.md).
+    - name: Add Vite changes for unreleased Rolldown
+      shell: bash
+      run: node packages/tools/src/merge-vite-canary.ts
 
     # oxc-node compiles into the native binding, and Cargo.lock records the
     # patched manifest, so patch it before any cargo command reads it.

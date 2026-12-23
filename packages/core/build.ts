@@ -3,6 +3,7 @@ import { copyFile, cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/prom
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
 import { format } from 'oxfmt';
@@ -18,6 +19,8 @@ import { dts } from 'rolldown-plugin-dts';
 import { glob } from 'tinyglobby';
 import { findMinimumForRange, isRangeSubset } from 'verkit';
 
+import type { BundleSources, ExternalImport } from '../../scripts/bundle-sbom.ts';
+import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
@@ -56,6 +59,33 @@ const rolldownViteSourceDir = resolve(projectDir, '..', '..', 'vite', 'packages'
 
 const tsdownSourceDir = resolve(projectDir, 'node_modules/tsdown');
 
+// Direct copies bypass generateBundle. Keep their input paths alongside the
+// chunk module IDs so the report can follow each final file to its source.
+const sbomDir = process.env.BUNDLE_SBOM_DIR;
+const copiedFiles: BundleSources = {};
+const externalImports: Array<ExternalImport> = [];
+
+function recordCopy(from: string, to: string): boolean {
+  if (sbomDir && /\.[cm]?js$/.test(to)) {
+    copiedFiles[to] = { [realpathSync(from)]: [to] };
+  }
+  return true;
+}
+
+// Resolve imports marked external by the individual builds through Core's
+// exports. Only surviving chunks can import files copied into the package.
+function linkCopiedImports(): void {
+  for (const { file, importer, specifier } of externalImports) {
+    if (!specifier.startsWith(`${pkgJson.name}/`) || !existsSync(file)) {
+      continue;
+    }
+    const target = fileURLToPath(import.meta.resolve(specifier));
+    for (const importers of Object.values(copiedFiles[target] ?? {})) {
+      importers.push(importer);
+    }
+  }
+}
+
 // Main build orchestration
 try {
   assertViteConfigPatched(
@@ -68,12 +98,19 @@ try {
     { cause: error },
   );
 }
+// The copy and build steps below only add files. Remove the previous output so
+// chunks from an earlier Rolldown or Vite checkout do not ship in the package.
+await rm(join(projectDir, 'dist'), { recursive: true, force: true });
 await bundleRolldownPluginutils();
 await bundleRolldown();
 await buildVite();
 await bundleTsdown();
 await brandTsdown();
 await wireBundledTsdownExtensions();
+if (sbomDir) {
+  linkCopiedImports();
+  await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
+}
 generateLicenseFile({
   title: 'Vite-Plus core license',
   packageName: 'Vite-Plus',
@@ -113,7 +150,7 @@ function hasSingleOutput(config: RolldownOptions): config is BuildOptions {
 }
 
 async function buildVite() {
-  const newViteRolldownConfig = viteRolldownConfig.map((config) => {
+  const newViteRolldownConfig = viteRolldownConfig.map((config, index) => {
     config.tsconfig = join(projectDir, 'tsconfig.json');
     config.cwd = projectDir;
 
@@ -250,14 +287,10 @@ async function buildVite() {
       ];
     }
 
-    if (config.experimental) {
-      config.experimental.nativeMagicString = true;
-    } else {
-      config.experimental = {
-        nativeMagicString: true,
-      };
-    }
-
+    config.plugins = [
+      config.plugins,
+      bundleSbom(`core-vite-${index}`, { project: rolldownViteSourceDir, externalImports }),
+    ];
     if (!hasSingleOutput(config)) {
       throw new Error('The Vite build requires one output per Rolldown configuration');
     }
@@ -270,11 +303,14 @@ async function buildVite() {
 
   await cp(join(rolldownViteSourceDir, 'misc'), join(projectDir, 'dist/vite/misc'), {
     recursive: true,
+    filter: recordCopy,
   });
 
   // `vp dev`, `vp build`, and `vp preview` start through Vite's bin script, as
   // `vite` does (see BUNDLING.md). Point its CLI import at the `dist/vite` layout.
-  const viteBin = await readFile(join(rolldownViteSourceDir, 'bin', 'vite.js'), 'utf8');
+  const binSource = join(rolldownViteSourceDir, 'bin', 'vite.js');
+  const binOutput = join(projectDir, 'dist/vite/bin/vite.js');
+  const viteBin = await readFile(binSource, 'utf8');
   const viteBinCliImport = `import('../dist/node/cli.js')`;
   if (!viteBin.includes(viteBinCliImport)) {
     throw new Error(
@@ -282,11 +318,9 @@ async function buildVite() {
         'update the bin/vite.js rewrite in packages/core/build.ts for the current upstream script.',
     );
   }
-  await mkdir(join(projectDir, 'dist/vite/bin'), { recursive: true });
-  await writeFile(
-    join(projectDir, 'dist/vite/bin/vite.js'),
-    viteBin.replaceAll(viteBinCliImport, `import('../node/cli.js')`),
-  );
+  await mkdir(dirname(binOutput), { recursive: true });
+  await writeFile(binOutput, viteBin.replaceAll(viteBinCliImport, `import('../node/cli.js')`));
+  recordCopy(binSource, binOutput);
 
   // Copy and rewrite .d.ts files
   // Normalize glob pattern to use forward slashes on Windows
@@ -364,6 +398,7 @@ async function bundleRolldownPluginutils() {
 
   await cp(join(rolldownPluginUtilsDir, 'dist'), join(projectDir, 'dist', 'pluginutils'), {
     recursive: true,
+    filter: recordCopy,
   });
 }
 
@@ -386,6 +421,7 @@ async function bundleRolldown() {
     filter: async (from, to) => {
       if ((await stat(from)).isFile()) {
         rolldownFiles.add(to);
+        recordCopy(from, to);
       }
       return true;
     },
@@ -490,22 +526,30 @@ async function bundleTsdown() {
   //
   // The declaration plugin imports `yuku` and `yuku/utils`. Keep them external
   // so Yuku can resolve its native binding for the user's platform.
+  //
+  // The declaration plugin resolves `tsrs` at runtime and loads its native
+  // binding. Keep it external. It is a core `dependency`, not a peer, so the
+  // peer list above does not cover it.
   const tsdownExternal = [
     ...Object.keys(pkgJson.peerDependencies).filter((name) => !bundledTsdownPackages.has(name)),
     'lightningcss',
     'postcss',
+    'tsrs',
     'yuku',
   ];
   const isExternal = (id: string) => tsdownExternal.some((e) => id === e || id.startsWith(`${e}/`));
 
-  const thirdPartyCjsModules = new Set<string>();
+  const thirdPartyCjsModules = new Map<string, Set<string>>();
 
   // Re-build tsdown cli plus the bundled `@tsdown/exe` and `@tsdown/css`
   // extensions as stable named entries (`tsdown-exe.js`, `tsdown-css.js`).
+  // `internal` is `tsdown/internal`, exported as `vite/pack/internal` for
+  // `vp pack`, which expands `pack.workspace` with its `resolveWorkspace`.
   await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
       index: join(tsdownSourceDir, 'dist/index.mjs'),
+      internal: join(tsdownSourceDir, 'dist/internal.mjs'),
       'tsdown-exe': require.resolve('@tsdown/exe'),
       'tsdown-css': require.resolve('@tsdown/css'),
     },
@@ -518,6 +562,8 @@ async function bundleTsdown() {
     platform: 'node',
     external: isExternal,
     plugins: [
+      // wireBundledTsdownExtensions connects tsdown to the extension entries after bundling.
+      bundleSbom('core-tsdown', { project: tsdownSourceDir, externalImports }),
       RewriteImportsPlugin,
       {
         name: 'find-third-party-cjs-requires',
@@ -526,7 +572,9 @@ async function bundleTsdown() {
             const { code: updatedCode, modules: thirdPartyModules } =
               await replaceThirdPartyCjsRequires(code, id, new Set(tsdownExternal));
             for (const module of thirdPartyModules) {
-              thirdPartyCjsModules.add(module);
+              const importers = thirdPartyCjsModules.get(module) ?? new Set<string>();
+              importers.add(id);
+              thirdPartyCjsModules.set(module, importers);
             }
             return { code: updatedCode };
           }
@@ -541,6 +589,7 @@ async function bundleTsdown() {
   await build({
     input: {
       'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
+      'internal-types': join(tsdownSourceDir, 'dist/internal.d.mts'),
     },
     output: {
       format: 'esm',
@@ -559,7 +608,10 @@ async function bundleTsdown() {
   // Copy esm-shims.js to dist/ so tsdown's shims option can resolve it.
   // tsdown resolves this file via path.resolve(import.meta.dirname, '..', 'esm-shims.js'),
   // which means it expects the file at dist/esm-shims.js (one level up from dist/tsdown/).
-  await copyFile(join(tsdownSourceDir, 'esm-shims.js'), join(projectDir, 'dist/esm-shims.js'));
+  const shimsSource = join(tsdownSourceDir, 'esm-shims.js');
+  const shimsOutput = join(projectDir, 'dist/esm-shims.js');
+  await copyFile(shimsSource, shimsOutput);
+  recordCopy(shimsSource, shimsOutput);
 
   // Copy client.d.ts to dist/tsdown/ to expose it as the vite-plus/pack/client entry point,
   // equivalent to tsdown/client for registering bundler type features with TypeScript.
@@ -568,25 +620,23 @@ async function bundleTsdown() {
 
 async function brandTsdown() {
   const tsdownDistDir = join(projectDir, 'dist/tsdown');
-  const buildFiles = await glob(toPosixPath(join(tsdownDistDir, 'build-*.js')), { absolute: true });
-  // The logger code lives in a shared chunk whose name depends on rolldown's
-  // chunking (e.g. `main-*.js` or `debug-*.js`), so scan every chunk for it.
-  const loggerCandidateFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), {
-    absolute: true,
-  });
-  if (buildFiles.length === 0) {
-    throw new Error('brandTsdown: no build chunk found in dist/tsdown/');
+  // Rolldown's chunking decides which shared chunk holds the patched code: the
+  // missing-entry message (`build-*.js` or `options-*.js`) and the logger
+  // (`main-*.js` or `debug-*.js`). Scan every chunk.
+  const chunkFiles = await glob(toPosixPath(join(tsdownDistDir, '*.js')), { absolute: true });
+  if (chunkFiles.length === 0) {
+    throw new Error('brandTsdown: no chunk found in dist/tsdown/');
   }
 
   const search = '"tsdown <your-file>"';
   const replacement = '"vp pack <your-file>"';
   let patched = false;
 
-  for (const buildFile of buildFiles) {
-    const content = await readFile(buildFile, 'utf8');
+  for (const chunkFile of chunkFiles) {
+    const content = await readFile(chunkFile, 'utf8');
     if (content.includes(search)) {
-      await writeFile(buildFile, content.replace(search, replacement), 'utf8');
-      console.log(`Branded tsdown → vp pack in ${buildFile}`);
+      await writeFile(chunkFile, content.replace(search, replacement), 'utf8');
+      console.log(`Branded tsdown → vp pack in ${chunkFile}`);
       patched = true;
     }
   }
@@ -612,7 +662,7 @@ async function brandTsdown() {
   ];
   let loggerPatched = false;
 
-  for (const candidateFile of loggerCandidateFiles) {
+  for (const candidateFile of chunkFiles) {
     let content = await readFile(candidateFile, 'utf8');
     let changed = false;
     for (const { search, replacement } of loggerPatches) {
@@ -751,10 +801,10 @@ async function mergePackageJson() {
     );
 
   // Merge peerDependencies from rolldown-plugin-dts, tsdown and vite. The bundled
-  // dts plugin still resolves `vue-tsc`, `@volar/typescript`,
-  // `@vue/language-core` and `tsrs` from core at runtime,
-  // and its declarations import their types, so isolated installs need them
-  // declared here.
+  // dts plugin still resolves `vue-tsc`, `@volar/typescript` and
+  // `@vue/language-core` from core at runtime, and its declarations import their
+  // types, so isolated installs need them declared here. `tsrs` is a core
+  // `dependency` instead (see the deletion below).
   destPkg.peerDependencies = {
     ...dtsPkg.peerDependencies,
     ...tsdownPkg.peerDependencies,
@@ -772,6 +822,14 @@ async function mergePackageJson() {
   // `rolldown` is bundled into core (see bundleRolldown).
   delete destPkg.peerDependencies.rolldown;
   delete destPkg.peerDependenciesMeta.rolldown;
+
+  // `tsrs` is a core `dependency` at the catalog version that `vite-plus` also
+  // ships. pnpm resolves core's peers from the package that depends on core. As
+  // an optional peer, `tsrs` resolved for the core under `vite-plus` but not for
+  // a direct `vite` alias to core, so one workspace got two core variants and
+  // two Vitest instances (#3742).
+  delete destPkg.peerDependencies.tsrs;
+  delete destPkg.peerDependenciesMeta.tsrs;
 
   // `@tsdown/exe` and `@tsdown/css` are bundled into core (see bundleTsdown), so
   // they must not be advertised as peers anymore. `lightningcss` (which the

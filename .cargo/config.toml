@@ -1,18 +1,16 @@
 [env]
 # Required by rolldown_workspace crate - points to the rolldown subproject root
 WORKSPACE_DIR = { value = "rolldown", relative = true }
-
-[build]
-rustflags = ["--cfg", "tokio_unstable"] # also update .github/workflows/ci.yml
+# A test can run `node`, `npm` or `vp` from PATH. On a developer machine these
+# can be shims of an installed Vite+, and a shim can run first-use setup. This
+# keeps that setup out of the developer's shell profiles.
+VP_SELF_SETUP_NO_MODIFY_PATH = "1"
 
 # Increase stack size on Windows to avoid stack overflow
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=/STACK:8388608"]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
 [target.'cfg(all(windows, target_env = "gnu"))']
-rustflags = ["--cfg", "tokio_unstable", "-C", "link-arg=-Wl,--stack,8388608"]
-
-[unstable]
-bindeps = true
+rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]
 
 [net]
 git-fetch-with-cli = true #  use git CLI to authenticate for vite-task git dependencies

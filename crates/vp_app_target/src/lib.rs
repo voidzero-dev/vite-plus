@@ -53,7 +53,8 @@ pub fn is_bare_app_command(args: &[impl AsRef<str>]) -> bool {
 /// A declared field is sufficient. Vite reports invalid values after the
 /// command starts. Dev, build, and preview use the same union of configuration
 /// and source `index.html` signals.
-fn root_has_intent_signal(
+#[must_use]
+pub fn root_has_intent_signal(
     config: &vp_static_config::FieldMap,
     dir: &AbsolutePath,
     command: &str,
@@ -98,6 +99,7 @@ fn resolve_default_package(
     command: &str,
     cwd: &AbsolutePath,
     value: vp_static_config::FieldValue,
+    config_file: &str,
 ) -> AppTarget {
     let fail = |msg: &str| {
         output::error(msg);
@@ -105,20 +107,29 @@ fn resolve_default_package(
     };
     match value {
         vp_static_config::FieldValue::Json(serde_json::Value::String(dir)) => {
-            let target = cwd.join(&dir).clean();
-            if !target.as_path().is_dir() {
+            let Some(target) = cwd.join(&dir).clean().filter(|p| p.as_path().is_dir()) else {
                 return fail(&format!("defaultPackage points to a missing directory: {dir}"));
-            }
-            output::note(&format!("vp {command}: using {dir} (defaultPackage in vite.config.ts)"));
+            };
+            output::note(&format!("vp {command}: using {dir} (defaultPackage in {config_file})"));
             AppTarget::Dir(target)
         }
         vp_static_config::FieldValue::Json(other) => {
             fail(&format!("defaultPackage must be a string of a directory, got: {other}"))
         }
-        vp_static_config::FieldValue::NonStatic => fail(
-            "defaultPackage in vite.config.ts must be a static string literal so vp can read it without executing the config",
-        ),
+        vp_static_config::FieldValue::NonStatic => fail(&format!(
+            "defaultPackage in {config_file} must be a static string literal so vp can read it without executing the config"
+        )),
     }
+}
+
+/// The file name of the config that declared `defaultPackage`, such as
+/// `vite.config.cjs`. Falls back to `vite.config.ts` if the path is unknown.
+fn config_file_name(config: &vp_static_config::FieldMap) -> vt_str::Str {
+    config
+        .config_path()
+        .and_then(|path| path.as_path().file_name())
+        .and_then(|name| name.to_str())
+        .map_or_else(|| vt_str::Str::from("vite.config.ts"), vt_str::Str::from)
 }
 
 /// Fuzzy package picker on `vt_select`, the same component behind the
@@ -199,7 +210,8 @@ enum Classification {
     RunInPlace(Option<vt_workspace::WorkspaceRoot>),
     /// The invocation root's config explicitly declares `defaultPackage`
     /// (with this value — possibly invalid, which the resolver reports).
-    DefaultPackage(vp_static_config::FieldValue),
+    /// `config_file` names that config in the resolver's messages.
+    DefaultPackage { value: vp_static_config::FieldValue, config_file: vt_str::Str },
     /// Bare app command at a real workspace root: picker/listing territory.
     WorkspaceRoot(vt_workspace::WorkspaceRoot),
 }
@@ -239,12 +251,12 @@ fn classify(command: &str, cwd: &AbsolutePath) -> Classification {
     // Resolved once and reused by `root_has_intent_signal` below, so a bare
     // command at a root reads and parses the config a single time.
     let root_config = at_invocation_root.then(|| vp_static_config::resolve_static_config(cwd));
-    if let Some(value) = root_config
-        .as_ref()
-        .and_then(|config| config.get_declared("defaultPackage"))
-        .and_then(|value| default_package_for_command(command, value))
+    if let Some(config) = &root_config
+        && let Some(value) = config
+            .get_declared("defaultPackage")
+            .and_then(|value| default_package_for_command(command, value))
     {
-        return Classification::DefaultPackage(value);
+        return Classification::DefaultPackage { value, config_file: config_file_name(config) };
     }
     // The picker/listing needs workspace metadata; anything unresolvable
     // keeps today's behavior (the caller surfaces its own workspace errors).
@@ -278,19 +290,21 @@ pub fn resolve_app_target(command: &str, cwd: &AbsolutePath) -> Result<AppTarget
         Classification::RunInPlace(workspace_root) => {
             return Ok(AppTarget::CurrentDir(workspace_root));
         }
-        Classification::DefaultPackage(value) => {
-            return Ok(resolve_default_package(command, cwd, value));
+        Classification::DefaultPackage { value, config_file } => {
+            return Ok(resolve_default_package(command, cwd, value, &config_file));
         }
         Classification::WorkspaceRoot(workspace_root) => workspace_root,
     };
 
     let graph = vt_workspace::load_package_graph(&workspace_root)?;
     let mut root_row = None;
+    let mut root_dev_script = None;
     let mut rows: Vec<PackageRow> = graph
         .node_weights()
         .filter_map(|info| {
             let absolute = info.absolute_path.to_absolute_path_buf();
             if info.path.as_str().is_empty() {
+                root_dev_script = info.package_json.scripts.get("dev");
                 root_row = Some(PackageRow {
                     name: info.package_json.name.clone(),
                     path: vt_str::Str::from("."),
@@ -354,6 +368,13 @@ pub fn resolve_app_target(command: &str, cwd: &AbsolutePath) -> Result<AppTarget
     output::raw_stderr("");
     let example = &rows[0].path;
     output::raw_stderr(&format!("  Pass a directory:  vp -C {example} {command}"));
+    // No package was selected, so the dev launcher won't print a script note.
+    if command == "dev"
+        && root_dev_script.is_some_and(|script| !matches!(script.trim(), "" | "vp dev"))
+        && !vp_shared::is_running_script()
+    {
+        output::raw_stderr("  Or run the root dev script:  vpr dev");
+    }
     output::raw_stderr(&format!("  Or run every package's {command} script:  vp run -r {command}"));
     Ok(AppTarget::Exit(1))
 }
@@ -403,6 +424,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn notes_name_the_config_file_that_declares_default_package() {
+        let temp = tempfile::tempdir().expect("temporary directory should exist");
+        let dir = AbsolutePathBuf::new(temp.path().to_path_buf()).expect("path should be absolute");
+        assert_eq!(
+            config_file_name(&vp_static_config::resolve_static_config(&dir)).as_str(),
+            "vite.config.ts",
+            "a missing config falls back to the default name"
+        );
+
+        fs::write(
+            temp.path().join("vite.config.cjs"),
+            "module.exports = { defaultPackage: './web' };",
+        )
+        .expect("config should be written");
+        let config = vp_static_config::resolve_static_config(&dir);
+        assert!(config.get_declared("defaultPackage").is_some());
+        assert_eq!(config_file_name(&config).as_str(), "vite.config.cjs");
     }
 
     #[test]

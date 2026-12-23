@@ -25,7 +25,7 @@ vp update -g
 | `-P, --prod`                | Select production dependencies.                                                  |                                                                              |
 | `-i, --interactive`         | Interactive mode.                                                                |                                                                              |
 | `--no-optional`             | Exclude optionalDependencies.                                                    |                                                                              |
-| `--no-save`                 | Request native no-save behavior.                                                 |                                                                              |
+| `--no-save`                 | Don't update dependency ranges in `package.json`.                                |                                                                              |
 | `--workspace`               | Update only dependencies available in the workspace.                             |                                                                              |
 
 ## Compatibility
@@ -56,6 +56,8 @@ The commands below describe project operations. Global mode is described under [
 | `--workspace`               | No               | Yes  | No           | No                           | No           |       |
 
 To change a dependency's declared range on npm, use [add](./add) with a new version specification. Yarn Modern follows project-wide update semantics. Recursive mode without `--latest` re-resolves existing ranges without rewriting manifests; combining it with `--latest` uses ordinary `yarn up`.
+
+On Yarn 3 and later, running `vp update` with no arguments has the same effect as `vp update -r`. Passing native arguments after `--` disables this default.
 
 ## Native Options
 

@@ -12,6 +12,8 @@ Snapshots are Markdown files with real pass/fail semantics.
 
 1. Create a fixture directory: `fixtures/<name>/` (name uses `[a-z0-9_]`).
    Add the project files the test needs (`package.json`, sources, ...).
+   Keep related cases together. Use `vpt write-file` for a short setup step or
+   to change a file between commands.
 2. Declare one or more cases in `fixtures/<name>/snapshots.toml`:
 
    ```toml
@@ -229,6 +231,18 @@ including when a milestone wait ends at EOF. Artifacts survive temporary
 workspace cleanup. CI uploads these files and timings on successful and failed
 runs. Listing tests with `--list` neither packs packages nor creates artifacts.
 
+## Case-specific project files
+
+Put shared inputs in the fixture root. For a case that needs several different
+files, put just those files under `cases/<case-name>/`, using the name from
+`[[case]]` in the same `snapshots.toml`. The runner merges directories and gives
+the case file precedence at the same path. Other cases’ files stay out of the
+workspace. Use `vpt write-file` when a file changes between commands.
+
+For example, [`test_root_override`](fixtures/migration_vitest_v5/cases/test_root_override/)
+provides its own `vite.config.ts`, `unit/`, and `app/`. It shares the fixture’s
+`package.json` and verification script with the other Vitest migration cases.
+
 ## Case reference
 
 ```toml
@@ -297,6 +311,13 @@ A step is a bare argv array or a table:
   interactions = [ ... ] }
 ```
 
+For paths that start with `$`, `vpt` expands a leading environment variable in
+each path component. Use `$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY`
+for a managed pnpm fixture. The runner sets `VPT_REGISTRY_KEY` to `r-` followed by the
+fingerprint of the step's `VP_PM_REGISTRY` URL (default `https://registry.npmjs.org`).
+Use `VP_PM_REGISTRY` to redirect managed downloads and `NPM_CONFIG_REGISTRY`
+to redirect npm dependency requests.
+
 `argv[0]` may be `vpt`, a runner-approved shell (including system `cmd.exe`
 exposed as `cmd`), or any executable exposed by the case's Vite+ installation,
 such as `vp`, `node`, `npm`, and `pnpm` and globally installed package
@@ -309,7 +330,8 @@ is identical on every platform:
 `test -f x && cmd` guards keep their short-circuit), `vpt write-file`,
 `vpt touch-file`, `vpt replace-file-content`, `vpt list-dir`, `vpt mkdir`,
 `vpt rm`, `vpt cp`, `vpt chmod`, `vpt grep-file`, `vpt json-edit`,
-`vpt pipe-stdin <data> -- <argv>`,
+`vpt pipe-stdin <data> -- <argv>` (closes stdin after writing),
+`vpt pipe-stdin --keep-open -- <argv>` (leaves an empty pipe open),
 `vpt head-lines <count> -- <argv>` (closes the child's stdout after the selected
 lines), plus task payloads for `vp run` tests:
 `vpt print`, `vpt print-color`, `vpt print-env`, `vpt print-cwd`,
@@ -344,16 +366,20 @@ steps = [
 
 - `expect-milestone` blocks until the named milestone arrives, then captures
   the rendered screen into the snapshot.
-- `write` sends raw text, `write-line` adds the platform newline.
+- `write` sends raw text, `write-line` adds the platform newline. Answer a
+  program that reads a line with `write-line`, also for an empty line: the
+  conhost of Windows Server 2022 can miss the wakeup for such a read, so on
+  Windows the runner then sends a Shift key release every 500 ms until the
+  child exits.
 - `write-key` sends one of: `up`, `down`, `left`, `right`, `enter`,
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
 Milestone names follow `<kind>:<id>:<state>`. The prompt components in
-`packages/prompts` (`select`, `confirm`, `text`) already emit them; `id`
-defaults to the kind and is overridden with the `testId` prompt option when
-a flow shows several prompts of the same kind. States: cursor index for
-select, `yes`/`no` for confirm, the typed value for text, plus
-`submit`/`cancel`. When you instrument a new prompt component or a
+`packages/prompts` (`select`, `multiselect`, `confirm`, `text`) already emit
+them; `id` defaults to the kind and is overridden with the `testId` prompt
+option when a flow shows several prompts of the same kind. States: cursor index
+for select, `<cursor>:<selected count>` for multiselect, `yes`/`no` for confirm,
+the typed value for text, plus `submit`/`cancel`. When you instrument a new prompt component or a
 non-prompt sync point (`dev-server:ready` style), keep the name a pure
 function of the rendered state.
 
@@ -424,7 +450,7 @@ version assertions. Unmocked registry responses are fetched upstream once per ru
 `local-registry = true` alone does not freeze dist-tags across runs.
 
 Fixture trees are excluded from repo-wide fmt, lint, typecheck, and vitest
-(`vite.config.ts`, `tsconfig.json`); recorded snapshots and
+(`vite.config.ts`, `tsconfig.json`); the top-level `cases/`, `snapshots/`, and
 `snapshots.toml` are runner metadata and never appear inside the staged
 workspace a test runs in.
 

@@ -101,13 +101,16 @@ pub async fn execute(
     silent_if_unchanged: bool,
 ) -> Result<ExitStatus, Error> {
     let shell = detect_shell();
-    let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
-    let uses_project_environment = specs.node.is_none() && specs.package_manager.is_none();
 
     // Handle --unset: remove session override.
     // Always delete the session file: on Windows it lives under VP_HOME and can
     // leak across shell windows, so even eval mode must clean it up.
     if unset {
+        let scope = match requests.as_slice() {
+            [] => EnvScope::All,
+            [scope] => EnvScope::parse(Some(scope))?,
+            _ => return Err(Error::Other("use --unset accepts at most one scope".into())),
+        };
         if scope.includes_node() {
             config::delete_session_version().await?;
         }
@@ -134,6 +137,8 @@ pub async fn execute(
         return Ok(ExitStatus::default());
     }
 
+    let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
+    let uses_project_environment = specs.node.is_none() && specs.package_manager.is_none();
     let provider = vp_js_runtime::NodeProvider::new();
     let node = if scope.includes_node() {
         let (version, source) = if let Some(selector) = specs.node.as_deref() {
@@ -303,23 +308,7 @@ async fn ensure_components_installed(
     package_manager: &Option<(PackageManagerType, String, String, Option<String>)>,
 ) -> Result<(), Error> {
     if let Some((resolved_version, _)) = node {
-        let home_dir = vp_shared::EnvConfig::get()
-            .dirs
-            .data
-            .join("js_runtime")
-            .join("node")
-            .join(resolved_version);
-
-        #[cfg(windows)]
-        let binary_path = home_dir.join("node.exe");
-        #[cfg(not(windows))]
-        let binary_path = home_dir.join("bin").join("node");
-
-        if !binary_path.as_path().exists() {
-            eprintln!("Installing Node.js v{}...", resolved_version);
-            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, resolved_version)
-                .await?;
-        }
+        super::ensure_node_installed(resolved_version).await?;
     }
     if let Some((kind, version, _, hash)) = package_manager {
         download_package_manager_for_cwd(cwd, *kind, version, hash.as_deref()).await?;

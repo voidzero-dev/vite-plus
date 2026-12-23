@@ -135,6 +135,26 @@ Apply the required build environment first. Run the installation and its checks 
 )
 ```
 
+### Stale `VP_HOME` and shell profiles
+
+The `node`, `npm`, `pnpm`, and `vp` commands on `PATH` can be shims of your installed Vite+. An installation that a package manager owns, such as Homebrew, runs first-use setup for each new root. If such a shim starts with a temporary `VP_HOME`, setup installs into that root and adds a `# Vite+ bin` block to your shell profiles. The block sources `<VP_HOME>/env`, which exports `VP_HOME`, so each new shell starts with that stale value.
+
+`.cargo/config.toml` sets `VP_SELF_SETUP_NO_MODIFY_PATH=1` for the tests that cargo starts, and Rust tests spawn tools from `PATH` inside `EnvConfig::with_path_tools`. Outside cargo, set `VP_SELF_SETUP_NO_MODIFY_PATH=1` each time you set a temporary `VP_HOME`. `VP_SELF_SETUP_NO_MODIFY_PATH` stops shell profile writes, and `VP_HOME` selects the installation directory, so keep both set for the full [isolated installation](#isolated-cli-installation).
+
+To repair a machine:
+
+1. Run `unset VP_HOME` in the current shell.
+2. Find the blocks in the Zsh and Bash profiles:
+
+   ```sh
+   grep -s -n -A1 '# Vite+ bin' "${ZDOTDIR:-$HOME}/.zshenv" "${ZDOTDIR:-$HOME}/.zshrc" ~/.bash_profile ~/.bashrc ~/.profile
+   ```
+
+3. Delete each block whose `env` path is in a temporary directory. Keep the block of your real installation.
+4. Fish and Nushell each have one snippet file. Open `${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/vite-plus.fish`, and `vite-plus.nu` in the directory that `nu -c '$nu.vendor-autoload-dirs | last'` prints. Point them at the `env.fish` and `env.nu` of your real installation.
+
+Setup reads `ZDOTDIR` and `XDG_CONFIG_HOME` only when they hold absolute paths.
+
 ## Validate the local build against a real project
 
 Automated tests don't cover everything. Complex flows such as prompts, pickers, and scaffolding are also worth validating by running your work-in-progress CLI inside a real Vite+ project.
@@ -217,7 +237,12 @@ The full case/step/interaction reference (including the `vpt` helper tool and mi
 
 ## Submitting Pull Requests
 
-Keep pull requests small and focused. Split changes that can be reviewed and merged independently into separate PRs. If one change depends on another, submit the dependent PR after its prerequisite has merged.
+Keep pull requests small and focused. Submit independent changes as separate PRs.
+
+If one change depends on another, you can submit both for review before the first PR merges. Create each branch from the previous one and submit the PRs as a stack.
+
+- If all branches are in this repository, use [GitHub's native stacked PRs](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-stacked-pull-requests) on GitHub.com or with `gh stack`.
+- If you're working from a fork, we recommend [forkstack](https://forkstack.dev/). It opens each PR against `main` and adds a comment with the merge order and a link to just that PR's changes. See the [forkstack contributor guide](https://forkstack.dev/docs/contributing) to get started.
 
 ## Pull upstream dependencies
 

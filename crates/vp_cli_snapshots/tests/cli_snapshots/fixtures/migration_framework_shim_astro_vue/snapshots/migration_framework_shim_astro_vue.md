@@ -14,6 +14,8 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 1 config update applied
 • TypeScript shim added for framework component files
+! Warnings:
+  - pnpm skipped build scripts for esbuild, sharp. Run `vp pm approve-builds` to approve or deny them.
 ```
 
 ## `vpt print-file src/env.d.ts`
@@ -23,7 +25,7 @@ check both shims were written
 ```
 declare module "*.vue" {
   import type { DefineComponent } from "vue";
-  const component: DefineComponent<{}, {}, unknown>;
+  const component: DefineComponent<object, object, unknown>;
   export default component;
 }
 

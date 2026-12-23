@@ -1,0 +1,192 @@
+name: Agent eval
+
+# Runs the agent evals in evals/ (see evals/README.md): a model migrates small
+# projects to Vite+ in an isolated sandbox, and a grader checks the result.
+# Each trial calls the Anthropic API, so this workflow runs only on request
+# and for pull requests that change the evals. On pull requests, the eval step
+# is non-blocking (`continue-on-error`) so stochastic LLM flakes do not fail
+# the PR check, while artifacts are still uploaded; manual `workflow_dispatch`
+# runs fail the job on any failed trial.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model under test
+        type: string
+        default: claude-haiku-5-5
+      variant:
+        description: 'Variant: tool may run `vp migrate`, manual may not'
+        type: choice
+        options: [both, tool, manual]
+        default: both
+      runs:
+        description: Trials per case and variant
+        type: number
+        default: 1
+      concurrency:
+        description: Each trial job runs two trials at once. Kept as a compatibility input; this value is ignored.
+        type: number
+        default: 2
+      vite-plus:
+        description: 'vite-plus under test: npm is the published package, local builds this ref'
+        type: choice
+        options: [npm, local]
+        default: npm
+      cases:
+        description: Space-separated case names (empty runs every case)
+        type: string
+        default: ''
+  pull_request:
+    paths:
+      - 'evals/**'
+      - '.github/workflows/agent-eval.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  VITE_PLUS_SOURCE: ${{ github.event_name == 'pull_request' && 'local' || inputs.vite-plus || 'npm' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Build eval packages
+    # Local evals pack once; the two trial jobs reuse these packages. Published
+    # npm evals have no build step and only need to validate the case selection.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: namespace-profile-mac-default
+    timeout-minutes: 30
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
+    env:
+      CASES: ${{ inputs.cases }}
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+      - uses: ./.github/actions/setup-ci-node
+
+      - name: Split selected cases into two groups
+        id: groups
+        run: |
+          node --input-type=module <<'NODE'
+            import { appendFileSync, readdirSync } from "node:fs";
+            const requested = process.env.CASES?.trim().split(/\s+/).filter(Boolean) ?? [];
+            const known = readdirSync("evals/cases", { withFileTypes: true })
+              .filter((entry) => entry.isDirectory()).map((entry) => entry.name).toSorted();
+            const unknown = requested.filter((name) => !known.includes(name));
+            if (unknown.length > 0) throw Error(`Unknown eval cases: ${unknown.join(", ")}`);
+            const selected = requested.length > 0 ? requested : known;
+            const groups = [1, 2].map((group) => {
+              const cases = selected.filter((_, index) => index % 2 === group - 1);
+              console.log(`Group ${group}: ${cases.join(", ") || "empty"}`);
+              return { group, cases: cases.join(" ") };
+            });
+            appendFileSync(process.env.GITHUB_OUTPUT, `groups=${JSON.stringify(groups)}\n`);
+          NODE
+
+      - uses: ./.github/actions/setup-rust
+        if: env.VITE_PLUS_SOURCE == 'local'
+        with:
+          cache-key: cli-snapshot-test-aarch64-apple-darwin-ci
+
+      - name: Build with upstream
+        if: env.VITE_PLUS_SOURCE == 'local'
+        uses: ./.github/actions/build-upstream
+        with:
+          profile: ci
+          target: aarch64-apple-darwin
+
+      - name: Pack local Vite+ packages
+        if: env.VITE_PLUS_SOURCE == 'local'
+        run: node evals/run.ts --pack-only --vite-plus local
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.VITE_PLUS_SOURCE == 'local'
+        with:
+          name: agent-eval-vite-plus-packages
+          path: evals/.tarballs/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  eval:
+    name: Agent eval (group ${{ matrix.group }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.groups) }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      GROUP: ${{ matrix.group }}
+      CASES: ${{ matrix.cases }}
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+      - uses: ./.github/actions/setup-ci-node
+
+      - name: Download local Vite+ packages
+        if: env.VITE_PLUS_SOURCE == 'local'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-eval-vite-plus-packages
+          path: evals/.tarballs
+
+      - name: Run agent eval
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.VP_ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model || 'claude-haiku-5-5' }}
+          VARIANT: ${{ inputs.variant || 'both' }}
+          RUNS: ${{ inputs.runs || 1 }}
+        run: |
+          if [[ -z "$ANTHROPIC_API_KEY" ]]; then
+            echo '::error::Set the VP_ANTHROPIC_API_KEY repository secret.'
+            exit 1
+          fi
+          read -ra cases <<< "$CASES"
+          if [[ ${#cases[@]} -eq 0 ]]; then
+            echo "Group $GROUP has no selected cases; skipping its trials."
+            exit 0
+          fi
+          args=(--model "$MODEL" --runs "$RUNS" --concurrency 2 --vite-plus "$VITE_PLUS_SOURCE")
+          if [[ "$VARIANT" != both ]]; then
+            args+=(--variant "$VARIANT")
+          fi
+          if [[ "$VITE_PLUS_SOURCE" == local ]]; then
+            args+=(--skip-pack)
+          fi
+          node evals/run.ts "${cases[@]}" "${args[@]}"
+
+      # The runner redacts the key after each trial. A cancelled or timed-out
+      # trial skips that, so remove any file that still holds the key before
+      # the upload: artifacts of a public repository are not secret.
+      - name: Remove results that contain the API key
+        if: always()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.VP_ANTHROPIC_API_KEY }}
+        run: |
+          if [[ -z "$ANTHROPIC_API_KEY" || ! -d evals/results ]]; then
+            exit 0
+          fi
+          { grep -rlF -- "$ANTHROPIC_API_KEY" evals/results || true; } | while read -r file; do
+            echo "::warning::Removed $file because it contains the API key"
+            rm -f -- "$file"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: agent-eval-results-group-${{ matrix.group }}
+          path: evals/results/
+          if-no-files-found: ignore
+          retention-days: 14

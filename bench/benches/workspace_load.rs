@@ -1,6 +1,6 @@
 #![allow(clippy::allow_attributes, clippy::disallowed_types)]
 
-use std::{hint::black_box, path::PathBuf};
+use std::{hint::black_box, path::PathBuf, sync::Arc};
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rustc_hash::FxHashMap;
@@ -51,6 +51,7 @@ impl BenchSessionConfig {
             user_config_loader: &mut self.user_config_loader,
             program_name: Str::from("vp"),
             extra_untracked_env: Vec::new(),
+            remote_cache_tls: Arc::new(vt::remote_cache::TlsConfig::default),
         }
     }
 }

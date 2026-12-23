@@ -3,16 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import type { WorkspacePackage } from '../../types/index.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
+import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { WATCH_OPTIONS_WITH_VALUE } from '../../vpx-script.ts';
-import type { ScriptRunnerCommandRewrite, ScriptRunnerMigration } from '../migrator.ts';
+import type {
+  ScriptRunnerCommandRewrite,
+  ScriptRunnerDetectionOptions,
+  ScriptRunnerMigration,
+} from '../migrator.ts';
 import {
   detectScriptRunnerProject,
   migrateScriptRunnerToVpx,
@@ -182,8 +182,9 @@ export function rewriteOxnodeCommand(command: string, cwd?: string): ScriptRunne
 export function detectOxnodeProject(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
+  options?: ScriptRunnerDetectionOptions,
 ): boolean {
-  return detectScriptRunnerProject(OXNODE_RUNNER, rootDir, packages);
+  return detectScriptRunnerProject(OXNODE_RUNNER, rootDir, packages, options);
 }
 
 export function migrateOxnodeToVpx(
@@ -200,7 +201,7 @@ export function migrateOxnodeToVpx(
 
 export async function confirmOxnodeMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         'Migrate oxnode scripts to Vite+?\n  ' +
         styleText(
@@ -209,10 +210,6 @@ export async function confirmOxnodeMigration(interactive: boolean): Promise<bool
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   promptLog.info('oxnode scripts detected. Auto-migrating to Vite+...');
   return true;

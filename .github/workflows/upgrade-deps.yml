@@ -58,7 +58,7 @@ jobs:
           fi
 
       - name: Use the updated Node.js pin
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -94,7 +94,7 @@ jobs:
         # After a timeout, keep the partial fixes for a draft PR; the report-timeouts
         # job opens an issue. The next step stops the job after any other failure.
         continue-on-error: true
-        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
           BASH_MAX_TIMEOUT_MS: '1800000'
@@ -159,6 +159,11 @@ jobs:
               and keeps catalog entries referenced by the retained workspace packages.
               It updates `pnpm-workspace.yaml` and syncs the root `Cargo.toml` oxc crate
               versions to match `rolldown/Cargo.toml`.
+            - `@oxc-project/types` and `@oxc-project/runtime` follow the exact pins in
+              the Rolldown catalog, because they pair with the oxc crates that this
+              workspace compiles. Core bundles Rolldown's declarations, which import
+              the types, and `vpx` loads the runtime helpers that the vendored oxc-node
+              transformer emits. Do not raise them to the newest Oxc release.
             - Build-upstream action: `./.github/actions/build-upstream/action.yml`
             - Package manager: `pnpm`. Preserve toolchain versions selected by the
               upgrade script under its compatibility policy. Other shared dependencies
@@ -176,6 +181,11 @@ jobs:
               `vp migrate` installs for native declaration emit. It must satisfy the
               `peerDependencies.typescript` range of the plugin bundled through tsdown.
               If a fixup changes that plugin, check the constant against its new range.
+            - `tsrs` is the type-aware backend of `vp lint` and `vp check` and the
+              declaration generator that `vp pack` ships. Core and `vite-plus` depend on
+              it through one catalog entry. If a `tsrs` update breaks declaration emit,
+              keep the previous catalog version for both packages. Do not pin a separate
+              core version or declare `tsrs` as a core peer.
 
             ### Outcomes from earlier steps (both ran with continue-on-error)
             - Upgrade dependencies and sync upstream: ${{ steps.build.outcome }}
@@ -255,7 +265,7 @@ jobs:
 
             ### Validation during fixups
             Rebuild the affected packages and run focused tests for each fix. For
-            tsdown or declaration-generator changes, run `just snapshot-test
+            changes to tsdown, rolldown-plugin-dts, or `tsrs`, run `just snapshot-test
             command_pack_dts_compat`, `just snapshot-test command_pack_monorepo`,
             and `just snapshot-test migration_from_tsup_monorepo_success`.
             A successful internal build does
@@ -363,7 +373,7 @@ jobs:
         # Keep the job within its own time limit so the PR is still created.
         timeout-minutes: 30
         continue-on-error: true
-        uses: anthropics/claude-code-action@1d6de8cb0c237e7c15e9e1bdf973826ebae490cc # v1.0.248
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
         with:
@@ -490,7 +500,7 @@ jobs:
             echo 'UPGRADE_DEPS_BODY_EOF'
           } >> "${GITHUB_OUTPUT}"
 
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
         with:
           client-id: ${{ secrets.APP_ID }}
@@ -515,7 +525,7 @@ jobs:
 
       - name: Create/Update PR
         id: create-pr
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           base: main
           branch: deps/upstream-update
@@ -523,6 +533,10 @@ jobs:
           # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
           # syncs, so a timed-out fixup run stays a draft even when validation passes.
           draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
+          # `preview-build` makes publish-preview.yml publish an installable build of every
+          # upstream bump. The label must come from the app token: label events from
+          # GITHUB_TOKEN do not start workflows.
+          labels: preview-build
           sign-commits: true
           token: ${{ steps.app-token.outputs.token }}
           body: ${{ steps.pr-content.outputs.body }}

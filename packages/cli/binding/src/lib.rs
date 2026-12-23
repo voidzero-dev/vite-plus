@@ -72,6 +72,18 @@ pub fn ensure_blocking_stdio() {
     vp_shared::ensure_blocking_stdio();
 }
 
+/// Return a JSON object containing the requested fields, or null for runtime resolution.
+#[napi]
+pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<String> {
+    let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    if fields.is_empty() {
+        return path.as_path().is_file().then(|| "{}".to_owned());
+    }
+    let fields: Vec<_> = fields.iter().map(String::as_str).collect();
+    let config = vp_static_config::read_static_config(&path);
+    Some(serde_json::Value::Object(config.select(&fields)?).to_string())
+}
+
 /// Configuration options passed from JavaScript to Rust.
 #[napi(object, object_to_js = false)]
 pub struct CliOptions {
@@ -86,6 +98,8 @@ pub struct CliOptions {
     pub cwd: Option<String>,
     /// Whether `-C` or the global CLI's app target selection fixed the working directory.
     pub explicit_chdir: Option<bool>,
+    /// Original shell directory for dev suggestions.
+    pub invocation_dir: Option<String>,
     /// Return the `vp dev` command in `RunResult.devCommand` instead of
     /// starting it, so that the launcher runs Vite in its own process.
     pub dev_in_process: Option<bool>,
@@ -98,7 +112,9 @@ pub struct CliOptions {
     pub toolchain_manifest_path: String,
     /// Root directory of this vite-plus package.
     pub vite_plus_package_path: String,
-    /// Read the vite.config.ts in the Node.js side and return the `lint` and `fmt` config JSON string back to the Rust side
+    /// Read dynamic check settings without running Vite plugin hooks.
+    pub resolve_check_config: Arc<ThreadsafeFunction<JsCheckConfigContext, Promise<String>>>,
+    /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
 
@@ -122,6 +138,8 @@ pub struct DevCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
+    /// Diagnostic to print before starting Vite.
+    pub note: Option<String>,
 }
 
 impl From<cli::InProcessCommand> for DevCommand {
@@ -130,6 +148,7 @@ impl From<cli::InProcessCommand> for DevCommand {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            note: command.note.map(|note| note.to_string()),
             env: command
                 .env
                 .into_iter()
@@ -146,11 +165,18 @@ pub struct JsCommandContext {
     pub args: Vec<String>,
 }
 
+#[napi(object, object_from_js = false)]
+pub struct JsCheckConfigContext {
+    pub cwd: String,
+    pub no_fmt: bool,
+}
+
 /// Result returned by JavaScript resolver functions.
 #[napi(object, object_to_js = false)]
 pub struct JsCommandResolvedResult {
     pub bin_path: String,
     pub envs: HashMap<String, String>,
+    pub skip_vitest_run_prefix: Option<bool>,
 }
 
 impl From<JsCommandResolvedResult> for ResolveCommandResult {
@@ -158,6 +184,7 @@ impl From<JsCommandResolvedResult> for ResolveCommandResult {
         Self {
             bin_path: Arc::<OsStr>::from(OsStr::new(&value.bin_path).to_os_string()),
             envs: value.envs.into_iter().collect(),
+            skip_vitest_run_prefix: value.skip_vitest_run_prefix.unwrap_or_default(),
         }
     }
 }
@@ -190,14 +217,14 @@ fn create_resolver(
 }
 
 /// Create an Arc-wrapped vite config resolver function from a ThreadsafeFunction
-fn create_vite_config_resolver(
-    tsf: Arc<ThreadsafeFunction<String, Promise<String>>>,
-) -> ViteConfigResolverFn {
-    Arc::new(move |package_path: String| {
+fn create_vite_config_resolver<T: ToNapiValue + Send + 'static>(
+    tsf: Arc<ThreadsafeFunction<T, Promise<String>>>,
+) -> ViteConfigResolverFn<T> {
+    Arc::new(move |context| {
         let tsf = tsf.clone();
         Box::pin(async move {
             let promise: Promise<String> = tsf
-                .call_async(Ok(package_path))
+                .call_async(Ok(context))
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to resolve vite config: {}", e))?;
 
@@ -247,11 +274,13 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let test_tsf = options.test;
     let pack_tsf = options.pack;
     let doc_tsf = options.doc;
+    let resolve_check_config_tsf = options.resolve_check_config;
     let resolve_universal_vite_config_tsf = options.resolve_universal_vite_config;
     let args = options.args;
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
     let in_process_dev = options.dev_in_process.unwrap_or(false);
+    let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
     let node_exec_path = Arc::from(OsStr::new(&options.node_exec_path));
@@ -274,11 +303,13 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
             doc: create_resolver(doc_tsf, "Failed to resolve doc command"),
             toolchain_manifest_path,
             vite_plus_package_path,
+            resolve_check_config: create_vite_config_resolver(resolve_check_config_tsf),
             resolve_universal_vite_config: create_vite_config_resolver(
                 resolve_universal_vite_config_tsf,
             ),
             node_version,
             in_process_dev,
+            invocation_dir,
         };
 
         // Create a new single-threaded runtime for non-Send futures

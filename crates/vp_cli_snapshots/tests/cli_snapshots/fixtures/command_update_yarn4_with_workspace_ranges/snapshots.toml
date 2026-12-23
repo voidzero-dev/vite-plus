@@ -1,0 +1,35 @@
+[[case]]
+name = "berry_recursive_preserves_ranges"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["node", "recursive-range.cjs"], snapshot = false },
+  { argv = ["vp", "update", "--recursive", "testnpm2"], cwd = "packages/app", comment = "update the named package within its existing range across all workspaces" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json", "yarn.lock"],
+]
+
+[[case]]
+name = "berry_recursive_no_save"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["node", "recursive-range.cjs"], snapshot = false },
+  { argv = ["vp", "update", "--recursive", "--no-save"], cwd = "packages/app", comment = "omitting packages re-resolves scoped and unscoped dependencies while preserving each manifest" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json", "yarn.lock"],
+]
+
+[[case]]
+name = "berry_plain_update_preserves_ranges"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["node", "recursive-range.cjs"], snapshot = false },
+  { argv = ["vp", "update"], comment = "refresh scoped and unscoped resolutions while preserving each manifest" },
+  ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json", "yarn.lock"],
+]

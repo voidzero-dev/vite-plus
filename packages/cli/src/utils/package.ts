@@ -7,6 +7,14 @@ import type { JsonObject } from './json-value.ts';
 import { readJsonFile } from './json.ts';
 import { fetchNpmResource, getNpmRegistry } from './npm-config.ts';
 
+/** Split `@scope/name@1.0.0` or `name@file:a.tgz` into the name and the rest. */
+export function splitPackageSpecifier(specifier: string): { name: string; version: string } {
+  const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
+  return at > 0
+    ? { name: specifier.slice(0, at), version: specifier.slice(at + 1) }
+    : { name: specifier, version: '' };
+}
+
 export function getScopeFromPackageName(packageName: string): string {
   if (packageName.startsWith('@')) {
     return packageName.split('/')[0];
@@ -70,73 +78,14 @@ function resolvePackageJsonWithNode(
   }
 }
 
-function findPnpApiPath(projectPath: string): string | undefined {
-  let currentDir = path.resolve(projectPath);
-  while (currentDir !== path.dirname(currentDir)) {
-    const candidate = path.join(currentDir, '.pnp.cjs');
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-    currentDir = path.dirname(currentDir);
-  }
-  return undefined;
-}
-
-interface PnpApi {
-  resolveToUnqualified(request: string, issuer: string): string;
-  findPackageLocator?(location: string): { name: string; reference: string } | null;
-  setup?(): void;
-}
-
-function isPnpApi(value: unknown): value is PnpApi {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    'resolveToUnqualified' in value &&
-    typeof value.resolveToUnqualified === 'function' &&
-    (!('findPackageLocator' in value) || typeof value.findPackageLocator === 'function') &&
-    (!('setup' in value) || typeof value.setup === 'function')
-  );
-}
-
 export function detectPackageMetadata(
   projectPath: string,
   packageName: string,
 ): PackageMetadata | void {
-  // Create require from the project path so resolution only searches the
-  // project's dependencies, not the global installation's.
+  // Resolve from the project, but never load its .pnp.cjs to find missing
+  // metadata. Loading it would execute project code even during --version.
   const require = createRequire(path.join(projectPath, 'noop.js'));
-  let pkgFilePath = resolvePackageJsonWithNode(require, packageName);
-  if (!pkgFilePath) {
-    const pnpApiPath = findPnpApiPath(projectPath);
-    if (!pnpApiPath) {
-      return;
-    }
-    try {
-      const pnpApi: unknown = createRequire(pnpApiPath)(pnpApiPath);
-      if (!isPnpApi(pnpApi)) {
-        return;
-      }
-      const issuer = path.join(projectPath, 'noop.js');
-      // The `.pnp.cjs` walk can climb above the project into an unrelated
-      // ancestor's stale PnP data. Only trust an API that actually owns the
-      // project path; activating a foreign one would install its resolution
-      // hooks process-wide and corrupt every later resolution in this run.
-      if (pnpApi.findPackageLocator && !pnpApi.findPackageLocator(issuer)) {
-        return;
-      }
-      // Activating the generated API makes archive-backed Yarn cache paths
-      // readable through Node's fs implementation as well.
-      pnpApi.setup?.();
-      const unqualified = pnpApi.resolveToUnqualified(packageName, issuer);
-      pkgFilePath = findOwningPackageJson(unqualified, packageName);
-      if (!pkgFilePath) {
-        pkgFilePath = resolvePackageJsonWithNode(require, packageName);
-      }
-    } catch {
-      return;
-    }
-  }
+  const pkgFilePath = resolvePackageJsonWithNode(require, packageName);
   if (!pkgFilePath) {
     return;
   }

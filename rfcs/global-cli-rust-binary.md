@@ -177,13 +177,18 @@ These commands delegate to the local `vite-plus` package through the JS entry po
 
 #### Category D: Pure Rust Commands (No Node.js Required)
 
-Only these commands can run without any Node.js:
-
-| Command | Description | Implementation   |
-| ------- | ----------- | ---------------- |
-| `help`  | Show help   | Pure Rust (clap) |
+| Operation       | Description                          | Implementation  |
+| --------------- | ------------------------------------ | --------------- |
+| `help`          | Show help                            | `clap`          |
+| Task completion | Suggest tasks for `vp run` and `vpr` | `clap_complete` |
 
 **Note:** Even `help` might trigger Node.js download if the user runs `vite help new` and needs to display JS-specific help.
+
+#### Shell completion
+
+The global CLI handles [Tab completion](../docs/guide/env.md#shell-completion) for `vp run` and `vpr` without starting Node.js or executing project code. It reads script names from `package.json` and uses the [static config extractor](../crates/vp_static_config/README.md) to read each `run.tasks` command independently.
+
+A dynamic command only excludes that task. A later spread or computed key can also hide an earlier task if it could override the command. Running `vp run` without a task name loads the configuration and shows the full list.
 
 ### Architecture
 
@@ -236,7 +241,7 @@ Only these commands can run without any Node.js:
 │  1. Read package.json from provided path                                    │
 │  2. Extract devEngines.runtime.version                                      │
 │  3. Resolve semver range if needed                                          │
-│  4. Check cache (~/.vite-plus/js_runtime/node/{version}/)                   │
+│  4. Check cache (<DATA>/js_runtime/node/{version}/)                         │
 │  5. Download Node.js if not cached                                          │
 │  6. Return JsRuntime with binary path                                       │
 │                                                                             │
@@ -488,11 +493,10 @@ thiserror = "1"
 
 ### Configuration
 
-The global CLI will use the same configuration locations as the current CLI:
-
-- **Home directory**: `~/.vite-plus/` (via `vp_shared::get_vite_plus_home`)
-- **Node.js runtime**: `~/.vite-plus/js_runtime/node/{version}/`
-- **Package manager**: Auto-detected from lockfile or package.json
+The global CLI uses [`vp_shared::VpDirs`](./directory-layout.md#category-mapping)
+to locate user configuration (`<CONFIG>/config.json`), managed Node.js versions
+(`<DATA>/js_runtime/node/{version}/`), and managed package managers
+(`<DATA>/package_manager/`).
 
 ### JS Runtime Version Management
 
@@ -609,316 +613,20 @@ Create platform-specific npm packages containing only the native binary:
 }
 ```
 
-#### Main npm Package (vite-plus-cli)
-
-The main `vite-plus-cli` package uses `optionalDependencies` to install the correct platform binary:
-
-```json
-{
-  "name": "vite-plus-cli",
-  "version": "1.0.0",
-  "bin": {
-    "vite": "./bin/vite"
-  },
-  "optionalDependencies": {
-    "@voidzero-dev/vite-plus-cli-darwin-arm64": "1.0.0",
-    "@voidzero-dev/vite-plus-cli-darwin-x64": "1.0.0",
-    "@voidzero-dev/vite-plus-cli-linux-arm64": "1.0.0",
-    "@voidzero-dev/vite-plus-cli-linux-x64": "1.0.0",
-    "@voidzero-dev/vite-plus-cli-win32-arm64": "1.0.0",
-    "@voidzero-dev/vite-plus-cli-win32-x64": "1.0.0"
-  }
-}
-```
-
-**Binary resolution (`bin/vite`):**
-
-The `bin/vite` script needs to be refactored to find and execute the Rust binary from `optionalDependencies`:
-
-```javascript
-#!/usr/bin/env node
-
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
-
-// Platform to package mapping
-const PLATFORMS = {
-  'darwin-arm64': '@voidzero-dev/vite-plus-cli-darwin-arm64',
-  'darwin-x64': '@voidzero-dev/vite-plus-cli-darwin-x64',
-  'linux-arm64': '@voidzero-dev/vite-plus-cli-linux-arm64',
-  'linux-x64': '@voidzero-dev/vite-plus-cli-linux-x64',
-  'win32-arm64': '@voidzero-dev/vite-plus-cli-win32-arm64',
-  'win32-x64': '@voidzero-dev/vite-plus-cli-win32-x64',
-};
-
-function getBinaryPath() {
-  const binaryName = process.platform === 'win32' ? 'vp.exe' : 'vp';
-
-  // 1. First check for local binary in same directory (local development)
-  const localBinaryPath = join(__dirname, binaryName);
-  if (existsSync(localBinaryPath)) {
-    return localBinaryPath;
-  }
-
-  // 2. Find binary from platform-specific optionalDependency
-  const platform = `${process.platform}-${process.arch}`;
-  const packageName = PLATFORMS[platform];
-
-  if (!packageName) {
-    throw new Error(`Unsupported platform: ${platform}`);
-  }
-
-  // Try to find the binary in node_modules
-  const binaryPath = join(__dirname, '..', 'node_modules', packageName, binaryName);
-
-  if (existsSync(binaryPath)) {
-    return binaryPath;
-  }
-
-  // Fallback: try require.resolve
-  const packagePath = require.resolve(`${packageName}/package.json`);
-  return join(dirname(packagePath), binaryName);
-}
-
-const binaryPath = getBinaryPath();
-// Set VP_GLOBAL_CLI_JS_SCRIPTS_DIR to point to dist/index.js location
-const jsScriptsDir = join(__dirname, '..');
-
-execFileSync(binaryPath, process.argv.slice(2), {
-  stdio: 'inherit',
-  env: {
-    ...process.env,
-    VP_GLOBAL_CLI_JS_SCRIPTS_DIR: jsScriptsDir,
-  },
-});
-```
-
-**How it works:**
-
-1. `bin/vite` finds the Rust binary (`vp`) from the platform-specific optional dependency
-2. Sets `VP_GLOBAL_CLI_JS_SCRIPTS_DIR` pointing to the package root (where `dist/index.js` is)
-3. Executes the Rust binary with all arguments
-4. The Rust binary uses the JS entry point at `$VP_GLOBAL_CLI_JS_SCRIPTS_DIR/dist/index.js`
-
-This ensures npm installation works the same way as standalone installation.
-
-#### Standalone Installation (install.sh)
-
-For users who prefer standalone installation without npm:
-
-```bash
-#!/bin/bash
-# https://vite.plus
-#
-# Environment variables:
-#   VP_VERSION - Version to install (default: latest)
-#   VP_HOME - Installation directory (default: ~/.vite-plus)
-#   NPM_CONFIG_REGISTRY - Custom npm registry URL (default: https://registry.npmjs.org)
-
-set -e
-
-VP_VERSION="${VP_VERSION:-latest}"
-INSTALL_DIR="${VP_HOME:-$HOME/.vite-plus}"
-NPM_REGISTRY="${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org}"
-NPM_REGISTRY="${NPM_REGISTRY%/}"
-
-# Detect platform and get version...
-# (platform detection code omitted for brevity)
-
-# Set up version-specific directories
-VERSION_DIR="$INSTALL_DIR/$VP_VERSION"
-BIN_DIR="$VERSION_DIR/bin"
-DIST_DIR="$VERSION_DIR/dist"
-CURRENT_LINK="$INSTALL_DIR/current"
-
-# Create directories
-mkdir -p "$BIN_DIR" "$DIST_DIR"
-
-# Download platform package (binary + .node files)
-platform_url="${NPM_REGISTRY}/${package_name}/-/vite-plus-cli-${package_suffix}-${VP_VERSION}.tgz"
-# Extract to temp dir, copy binary to BIN_DIR, copy .node files to DIST_DIR
-
-# Download main package (JS scripts + package.json)
-main_url="${NPM_REGISTRY}/vite-plus-cli/-/vite-plus-cli-${VP_VERSION}.tgz"
-# Extract dist/* to DIST_DIR, copy package.json to VERSION_DIR
-
-# Create/update current symlink
-ln -sfn "$VP_VERSION" "$CURRENT_LINK"
-
-# Cleanup old versions (keep max 3)
-cleanup_old_versions
-
-# Add ~/.vite-plus/current/bin to PATH
-# (shell profile update code omitted for brevity)
-```
-
-See [`packages/global/install.sh`](../packages/global/install.sh) for the full implementation.
-
-#### Windows Installation (install.ps1)
-
-For Windows users, provide a PowerShell script:
-
-```powershell
-# https://vite.plus/ps1
-#
-# Environment variables:
-#   VP_VERSION - Version to install (default: latest)
-#   VP_HOME - Installation directory (default: $env:USERPROFILE\.vite-plus)
-#   NPM_CONFIG_REGISTRY - Custom npm registry URL (default: https://registry.npmjs.org)
-
-$ErrorActionPreference = "Stop"
-
-$ViteVersion = if ($env:VP_VERSION) { $env:VP_VERSION } else { "latest" }
-$InstallDir = if ($env:VP_HOME) { $env:VP_HOME } else { "$env:USERPROFILE\.vite-plus" }
-$NpmRegistry = if ($env:NPM_CONFIG_REGISTRY) { $env:NPM_CONFIG_REGISTRY.TrimEnd('/') } else { "https://registry.npmjs.org" }
-
-# Detect architecture and get version...
-# (detection code omitted for brevity)
-
-# Set up version-specific directories
-$VersionDir = "$InstallDir\$ViteVersion"
-$BinDir = "$VersionDir\bin"
-$DistDir = "$VersionDir\dist"
-$CurrentLink = "$InstallDir\current"
-
-# Create directories
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-
-# Download platform package (binary + .node files)
-# Extract binary to BinDir, .node files to DistDir
-
-# Download main package (JS scripts + package.json)
-# Extract dist/* to DistDir, package.json to VersionDir
-
-# Create/update current junction (Windows symlink equivalent)
-if (Test-Path $CurrentLink) {
-    cmd /c rmdir "$CurrentLink" 2>$null
-}
-cmd /c mklink /J "$CurrentLink" "$VersionDir" | Out-Null
-
-# Cleanup old versions (keep max 3)
-Cleanup-OldVersions -InstallDir $InstallDir
-
-# Add $InstallDir\current\bin to user PATH
-```
-
-See [`packages/global/install.ps1`](../packages/global/install.ps1) for the full implementation.
-
-**Windows installation options:**
-
-1. **PowerShell one-liner:**
-
-   ```powershell
-   irm https://vite.plus/ps1 | iex
-   ```
-
-2. **npm (if Node.js is available):**
-
-   ```cmd
-   npm install -g vite-plus-cli
-   ```
-
-3. **Scoop (future):**
-   ```cmd
-   scoop install vite-plus
-   ```
-
-#### Directory Layout for Standalone Installation
-
-The installer supports multiple versions with symlinks, allowing version switching without PATH changes:
-
-```
-~/.vite-plus/
-├── current -> 0.0.0-abc123     # Symlink to active version
-├── 0.0.0-abc123/               # Version directory
-│   ├── bin/
-│   │   └── vp                  # Native Rust binary
-│   ├── dist/
-│   │   ├── index.js            # Bundled JS entry point
-│   │   └── *.node              # NAPI bindings
-│   └── package.json            # For devEngines.runtime configuration
-├── 0.0.0-def456/               # Another version
-│   └── ...
-└── ...
-```
-
-**Key features:**
-
-- PATH points to `~/.vite-plus/current/bin` (stable location)
-- Installing a new version updates the `current` symlink
-- Old versions are automatically cleaned up (keeps max 3 versions)
-
-#### How the Rust Binary Uses JS Scripts
-
-When the Rust binary needs to execute JS (for `new`, `migrate`, `--version`, or PM commands):
-
-1. Check `VP_GLOBAL_CLI_JS_SCRIPTS_DIR` environment variable (optional)
-2. If not set, auto-detect by looking for `dist/index.js` relative to the binary
-3. Download Node.js via `vp_js_runtime` if not cached (version from `package.json` devEngines.runtime)
-4. Execute the JS entry point with managed Node.js, passing command and arguments
-
-**Auto-detection logic:**
-
-- For npm installation: binary is in `node_modules/vite-plus-cli/bin/`, JS entry point is `node_modules/vite-plus-cli/dist/index.js`
-- For standalone installation: binary is in `~/.vite-plus/current/bin/`, JS entry point is `~/.vite-plus/current/dist/index.js`
-- For local development: binary is in `packages/global/bin/`, JS entry point is `packages/global/dist/index.js`
-
-**Standalone installation contents:**
-
-- `bin/vp` - Native Rust binary
-- `dist/index.js` - Bundled JS entry point
-- `dist/*.node` - NAPI bindings for JS scripts
-- `package.json` - Contains devEngines.runtime configuration
-
-```rust
-// In the Rust binary
-fn get_js_scripts_dir() -> Result<PathBuf, Error> {
-    // 1. Check environment variable first
-    if let Ok(dir) = std::env::var("VP_GLOBAL_CLI_JS_SCRIPTS_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-
-    // 2. Auto-detect based on binary location
-    // Binary is at ~/.vite-plus/current/bin/vp
-    // Scripts are at ~/.vite-plus/current/dist/
-    let exe_path = std::env::current_exe()?;
-    let exe_dir = exe_path.parent().ok_or(Error::JsEntryPointNotFound)?;
-
-    // JS scripts dir is always at ../dist/ relative to bin/
-    let scripts_dir = exe_dir.join("../dist");
-
-    if scripts_dir.exists() {
-        return Ok(scripts_dir.canonicalize()?);
-    }
-
-    Err(Error::JsEntryPointNotFound)
-}
-
-async fn run_js_command(&self, command: &str, args: &[&str]) -> Result<(), Error> {
-    let scripts_dir = get_js_scripts_dir()?;
-    let entry_point = scripts_dir.join("index.js");
-
-    // Ensure Node.js is available (version from package.json devEngines.runtime)
-    let runtime = self.js_executor.ensure_cli_runtime().await?;
-
-    // Execute JS entry point with command and arguments
-    // The JS entry point handles routing to the appropriate handler
-    let status = Command::new(runtime.get_binary_path())
-        .arg(&entry_point)
-        .arg(command)  // e.g., "new", "migrate", "--version"
-        .args(args)
-        .status()?;
-
-    Ok(())
-}
-```
+#### Standalone installation and JavaScript entry point
+
+The [Unix installer](../packages/cli/install.sh) and
+[Windows installer](../packages/cli/install.ps1) bootstrap the native binary.
+[Self-setup](./directory-layout.md#installers) installs the CLI payload under
+`<DATA>/<version>/`. The launcher in `<BIN>` follows `<DATA>/current` to the
+active version.
+
+The [JavaScript executor](../crates/vp_global_cli/src/js_executor.rs) can locate
+the global CLI relative to the versioned binary. The wrapper package installs
+`vite-plus` as a dependency, so the entry point for that version is
+`<DATA>/<version>/node_modules/vite-plus/dist/bin.js`. See the
+[global install directory](./merge-global-and-local-cli.md#global-install-directory)
+for the package contents.
 
 #### Build & Publish Workflow
 
@@ -1169,7 +877,6 @@ Rewriting these in Rust would be significant effort with limited benefit. Instea
 - [ ] Support Bun/Deno as alternative JS runtimes
 - [ ] Self-update command (`vp upgrade`)
 - [ ] Plugin system for custom commands
-- [ ] Shell completions generation
 - [ ] Offline mode with cached templates
 
 ## Success Criteria

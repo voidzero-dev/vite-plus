@@ -254,6 +254,14 @@ pub struct EnvConfig {
 }
 
 impl EnvConfig {
+    /// Read the npm registry override without substituting the public registry.
+    /// Callers that also read npm configuration files need to distinguish an unset override.
+    #[must_use]
+    pub fn npm_registry_from_env() -> Option<String> {
+        non_empty_var(env_vars::NPM_CONFIG_REGISTRY)
+            .or_else(|| non_empty_var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
+    }
+
     /// Read configuration from the real process environment.
     ///
     /// Non-test builds call this function on the first [`EnvConfig::get`] and
@@ -273,8 +281,7 @@ impl EnvConfig {
         Arc::new(Self {
             dir_envs: persisted_dir_envs(),
             dirs,
-            npm_registry: non_empty_var(env_vars::NPM_CONFIG_REGISTRY)
-                .or_else(|| non_empty_var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
+            npm_registry: Self::npm_registry_from_env()
                 .unwrap_or_else(|| "https://registry.npmjs.org".into())
                 .trim_end_matches('/')
                 .to_string(),
@@ -479,6 +486,43 @@ impl EnvConfig {
         let home = tempfile::tempdir().expect("failed to create a temporary VP_HOME");
         Self::with_vars_async([(env_vars::VP_HOME, home.path())], f).await
     }
+
+    /// Run `f` in a test that spawns a real tool from `PATH`, such as `node`
+    /// or `npm`.
+    ///
+    /// A child process copies the process environment when it starts. Tests on
+    /// other threads change that environment with [`with_vars`](Self::with_vars).
+    /// This function holds the same `temp_env` lock for the scope, so the child
+    /// cannot inherit the `VP_HOME` of another test.
+    ///
+    /// On a developer machine, `node` on `PATH` can be a Vite+ shim. A shim that
+    /// gets an unknown `VP_HOME` can run first-use setup. This function also
+    /// sets `VP_SELF_SETUP_NO_MODIFY_PATH=1`, so that setup cannot write the
+    /// user's shell profiles. `.cargo/config.toml` sets the same variable for
+    /// each test that cargo starts.
+    ///
+    /// The child keeps the `VP_HOME` of the caller: an installation in a custom
+    /// root needs it. Thus a `VP_HOME` that the test or the developer's shell
+    /// sets still reaches the child.
+    ///
+    /// ```rust
+    /// use vp_shared::{EnvConfig, env_vars};
+    ///
+    /// EnvConfig::with_path_tools(|| {
+    ///     assert_eq!(std::env::var(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH).as_deref(), Ok("1"));
+    /// });
+    /// ```
+    pub fn with_path_tools<R>(f: impl FnOnce() -> R) -> R {
+        Self::with_vars([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f())
+    }
+
+    /// Async form of [`with_path_tools`](Self::with_path_tools).
+    ///
+    /// Like [`with_vars_async`](Self::with_vars_async), this function requires
+    /// a current-thread runtime. This is the `#[tokio::test]` default.
+    pub async fn with_path_tools_async<R, Fut: Future<Output = R>>(f: impl FnOnce() -> Fut) -> R {
+        Self::with_vars_async([(env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, "1")], |_| f()).await
+    }
 }
 
 #[cfg(test)]
@@ -533,17 +577,23 @@ mod tests {
 
     #[test]
     fn empty_npm_registry_vars_are_unset() {
-        for (lower, upper, expected) in [
-            (None, None, "https://registry.npmjs.org"),
-            (Some(""), None, "https://registry.npmjs.org"),
-            (Some(""), Some(""), "https://registry.npmjs.org"),
-            (Some(""), Some("https://upper.test/"), "https://upper.test"),
+        for (lower, upper, selected, expected) in [
+            (None, None, None, "https://registry.npmjs.org"),
+            (Some(""), None, None, "https://registry.npmjs.org"),
+            (Some(""), Some(""), None, "https://registry.npmjs.org"),
+            (
+                Some(""),
+                Some("https://upper.test/"),
+                Some("https://upper.test/"),
+                "https://upper.test",
+            ),
         ] {
             let vars = [
                 (env_vars::NPM_CONFIG_REGISTRY, lower),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, upper),
             ];
             EnvConfig::with_vars(vars, |config| {
+                assert_eq!(EnvConfig::npm_registry_from_env().as_deref(), selected);
                 assert_eq!(config.npm_registry, expected, "{lower:?} {upper:?}");
             });
         }
@@ -857,5 +907,41 @@ mod tests {
     #[test]
     fn test_from_env_runs_without_panic() {
         let _config = EnvConfig::from_env();
+    }
+
+    /// A tool spawned from `PATH` must not get the `VP_HOME` of a parallel
+    /// test. A Vite+ shim that gets a temporary `VP_HOME` can run first-use
+    /// setup, which writes the user's shell profiles.
+    #[cfg(unix)]
+    #[test]
+    fn path_tools_ignore_parallel_vp_home() {
+        use std::{sync::mpsc, time::Duration};
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (spawned_tx, spawned_rx) = mpsc::channel::<()>();
+        let parallel_test = std::thread::spawn(move || {
+            EnvConfig::with_vars([(env_vars::VP_HOME, "/parallel/test/home")], |_| {
+                entered_tx.send(()).unwrap();
+                // Keep the variable until the spawn ends. A correct spawn
+                // waits for this scope, so the timeout ends the scope. A spawn
+                // that does not wait starts at once, in less than the timeout.
+                let _ = spawned_rx.recv_timeout(Duration::from_millis(100));
+            });
+        });
+        entered_rx.recv().unwrap();
+
+        let output = EnvConfig::with_path_tools(|| {
+            std::process::Command::new("sh")
+                .args(["-c", r#"printf '%s|%s' "${VP_HOME-}" "${VP_SELF_SETUP_NO_MODIFY_PATH-}""#])
+                .output()
+                .unwrap()
+        });
+        let _ = spawned_tx.send(());
+        parallel_test.join().unwrap();
+
+        let child_env = String::from_utf8(output.stdout).unwrap();
+        let (vp_home, no_modify_path) = child_env.split_once('|').unwrap();
+        assert_ne!(vp_home, "/parallel/test/home");
+        assert_eq!(no_modify_path, "1");
     }
 }

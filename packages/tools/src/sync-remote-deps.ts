@@ -11,7 +11,14 @@ import { isObjectValue, isStringRecord } from '../../cli/src/utils/json-value.ts
 import type { YamlMapping } from '../../cli/src/utils/yaml-value.ts';
 import { isYamlMapping } from '../../cli/src/utils/yaml-value.ts';
 import upstreamVersions from '../.upstream-versions.json' with { type: 'json' };
-import { parseCargoOxcVersions, replaceCargoCrateVersion } from './cargo-toml.ts';
+import {
+  findWorkspaceDependencies,
+  parseCargoOxcVersions,
+  parseInheritedDependencies,
+  replaceCargoCrateVersion,
+  syncCargoRolldownDependencies,
+} from './cargo-toml.ts';
+import { mergeViteCanary } from './merge-vite-canary.ts';
 import type { PackageManifest as PackageJson } from './package-manifest.ts';
 import { dependencyFields, readPackageManifest } from './package-manifest.ts';
 import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
@@ -33,11 +40,6 @@ interface WorkspaceYaml {
   parse: typeof parse;
   parseDocument: typeof parseDocument;
   stringify: typeof stringify;
-}
-
-// The first sync may need to install these packages before it can read the workspaces.
-async function loadWorkspaceTools(): Promise<{ yaml: WorkspaceYaml; verkit: Verkit }> {
-  return { yaml: await import('yaml'), verkit: await import('verkit') };
 }
 
 interface PnpmWorkspace extends YamlMapping {
@@ -90,6 +92,31 @@ const ROLLDOWN_DIR = 'rolldown';
 const VITE_DIR = 'vite';
 const CORE_PACKAGE_PATH = 'packages/core';
 const VITE_DEVTOOLS_PACKAGE = '@vitejs/devtools';
+const DTS_PLUGIN = 'rolldown-plugin-dts';
+
+// A fresh checkout or a changed tsdown pin may need an install before the merge.
+async function loadWorkspaceDependencies(rootDir: string, mainWorkspacePath: string) {
+  const yaml = await import('yaml');
+  const verkit = await import('verkit');
+  const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
+  const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
+  const tsdown = readPackageManifest(
+    join(rootDir, CORE_PACKAGE_PATH, 'node_modules/tsdown/package.json'),
+  );
+  const tsdownPin = mainWorkspace.catalog?.tsdown;
+  if (!tsdown.version || !tsdownPin || !verkit.satisfies(tsdown.version, tsdownPin)) {
+    throw new Error(
+      `Installed tsdown ${tsdown.version} does not match the catalog pin ${tsdownPin}`,
+    );
+  }
+  return {
+    yaml,
+    verkit,
+    mainSrc,
+    mainWorkspace,
+    tsdownDtsRange: tsdown.dependencies?.[DTS_PLUGIN],
+  };
+}
 
 function workspacePackages(packages: Array<string> = []): Array<string> {
   // Keep upstream build roots and the packages we bundle. Broad globs also
@@ -451,6 +478,16 @@ export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: Pack
   corePkg.peerDependencies[VITE_DEVTOOLS_PACKAGE] = peerRange;
 }
 
+// These packages pair with the oxc crates that this workspace compiles, and
+// `syncCargoOxcVersions` keeps those crates at Rolldown's version. The catalog
+// follows Rolldown's exact pin instead of the newest Oxc release:
+// - `@oxc-project/types` describes the AST that the Rolldown binding returns.
+//   Core bundles Rolldown's declarations, which import it, so a project's
+//   `rolldown` of the same release shares this copy.
+// - `@oxc-project/runtime` provides the helpers that the vendored oxc-node
+//   transformer emits for `vpx`.
+const ROLLDOWN_OXC_PACKAGES = new Set(['@oxc-project/runtime', '@oxc-project/types']);
+
 // Oxc-related packages that should use the higher version on conflict
 const OXC_PACKAGE_PREFIXES = [
   '@oxc-node/',
@@ -477,6 +514,14 @@ function syncedPackages(packageName: string): boolean {
     SYNCED_PACKAGES.has(packageName) ||
     OXC_PACKAGE_PREFIXES.some((prefix) => packageName.startsWith(prefix))
   );
+}
+
+function higherMinimumRange(first: string, second: string, verkit: Verkit): string {
+  const firstMinimum = verkit.findMinimumForRange(first);
+  const secondMinimum = verkit.findMinimumForRange(second);
+  return firstMinimum && secondMinimum && verkit.isGreaterThan(secondMinimum, firstMinimum)
+    ? second
+    : first;
 }
 
 function mergeSemverVersions(v1: string, v2: string, packageName: string, verkit: Verkit): string {
@@ -543,20 +588,7 @@ function mergeSemverVersions(v1: string, v2: string, packageName: string, verkit
     );
   }
 
-  // Both have same major version, return the higher one
-  // Compare the minimum versions
-  const minVersion1 = verkit.findMinimumForRange(range1);
-  const minVersion2 = verkit.findMinimumForRange(range2);
-
-  if (minVersion1 && minVersion2) {
-    if (verkit.isGreaterThan(minVersion1, minVersion2)) {
-      return v1;
-    } else if (verkit.isGreaterThan(minVersion2, minVersion1)) {
-      return v2;
-    }
-  }
-
-  return v1;
+  return higherMinimumRange(v1, v2, verkit);
 }
 
 // Parse a minimumReleaseAgeExclude entry (`<name>` or `<name>@<version>`) into
@@ -607,13 +639,18 @@ function mergeMinimumReleaseAgeExclude(entries: Array<string>): Array<string> {
     .map((p) => p.entry);
 }
 
+interface CatalogMergeOptions {
+  catalogReferences?: ReadonlySet<string>;
+  tsdownDtsRange?: string;
+}
+
 export function mergePnpmWorkspaces(
   main: PnpmWorkspace,
   rolldown: PnpmWorkspace,
   rolldownVite: PnpmWorkspace,
   vitePackage: PackageJson,
   verkit: Verkit,
-  catalogReferences?: ReadonlySet<string>,
+  { catalogReferences, tsdownDtsRange }: CatalogMergeOptions = {},
 ): PnpmWorkspace {
   const result: PnpmWorkspace = { ...main };
 
@@ -631,13 +668,21 @@ export function mergePnpmWorkspaces(
     throw new Error('Vite must declare a valid TypeScript devDependency range');
   }
   const catalog: NonNullable<PnpmWorkspace['catalog']> = { typescript: typescriptRange };
+  // Core builds declarations with the catalog plugin and bundles tsdown's copy.
+  // Recompute the shared range from both consumers on each sync.
+  if (tsdownDtsRange) {
+    const rolldownDtsRange = rolldown.catalog?.[DTS_PLUGIN];
+    catalog[DTS_PLUGIN] = rolldownDtsRange
+      ? higherMinimumRange(rolldownDtsRange, tsdownDtsRange, verkit)
+      : tsdownDtsRange;
+  }
   const upstreamCatalogPackages = new Set<string>();
   for (const workspace of [main, rolldown, rolldownVite]) {
     for (const [pkg, version] of Object.entries(workspace.catalog || {})) {
       if (catalogReferences && !catalogReferences.has(pkg)) {
         continue;
       }
-      if (pkg === 'typescript') {
+      if (pkg === 'typescript' || (pkg === DTS_PLUGIN && tsdownDtsRange)) {
         continue;
       }
       if (REMOVED_VITEST_PACKAGES.has(pkg)) {
@@ -645,7 +690,10 @@ export function mergePnpmWorkspaces(
         // alignVendoredVitestDependencies instead of reinstalling removed packages.
         continue;
       }
-      if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
+      if (ROLLDOWN_OXC_PACKAGES.has(pkg)) {
+        // Keep the first declaration; the Rolldown pin replaces it after this loop.
+        catalog[pkg] ??= version;
+      } else if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
         if (
           !vitestVersion ||
           !/^5\.\d+\.\d+$/.test(vitestVersion) ||
@@ -671,6 +719,20 @@ export function mergePnpmWorkspaces(
         upstreamCatalogPackages.add(pkg);
       }
     }
+  }
+  for (const pkg of ROLLDOWN_OXC_PACKAGES) {
+    const declared = catalog[pkg];
+    if (!declared) {
+      continue;
+    }
+    const rolldownVersion = rolldown.catalog?.[pkg];
+    if (!rolldownVersion) {
+      throw new Error(`Rolldown must declare ${pkg} in its catalog`);
+    }
+    if (declared !== rolldownVersion) {
+      log(`Using Rolldown's ${pkg} pin: ${declared} -> ${rolldownVersion}`);
+    }
+    catalog[pkg] = rolldownVersion;
   }
 
   // Remove vite from catalog
@@ -800,7 +862,7 @@ export function mergeWorkspaceYaml(
   vitePackage: PackageJson,
   yaml: WorkspaceYaml,
   verkit: Verkit,
-  catalogReferences?: ReadonlySet<string>,
+  options?: CatalogMergeOptions,
 ): string {
   const mainDoc = yaml.parseDocument(mainSrc);
   const rolldown = workspaceFromYaml(yaml.parse(rolldownSrc));
@@ -812,7 +874,7 @@ export function mergeWorkspaceYaml(
     rolldownVite,
     vitePackage,
     verkit,
-    catalogReferences,
+    options,
   );
 
   const stringifyOptions = { lineWidth: -1, singleQuote: true } as const;
@@ -847,16 +909,12 @@ export interface CargoOxcChange {
 export function syncCargoOxcVersions(mainCargoSrc: string, rolldownCargoSrc: string) {
   const changes: Array<CargoOxcChange> = [];
 
-  const header = '[workspace.dependencies]';
-  const headerIdx = mainCargoSrc.indexOf(header);
-  if (headerIdx < 0) {
+  const bounds = findWorkspaceDependencies(mainCargoSrc);
+  if (!bounds) {
     return { content: mainCargoSrc, changes };
   }
-  const afterHeader = headerIdx + header.length;
-  const nextHeader = mainCargoSrc.slice(afterHeader).search(/\n\[[^\]\n]+\]/);
-  const sectionEnd = nextHeader < 0 ? mainCargoSrc.length : afterHeader + nextHeader;
 
-  let section = mainCargoSrc.slice(headerIdx, sectionEnd);
+  let section = mainCargoSrc.slice(bounds.start, bounds.end);
 
   const mainVersions = parseCargoOxcVersions(section);
   const rolldownVersions = parseCargoOxcVersions(rolldownCargoSrc);
@@ -882,33 +940,38 @@ export function syncCargoOxcVersions(mainCargoSrc: string, rolldownCargoSrc: str
     return { content: mainCargoSrc, changes };
   }
 
-  const content = mainCargoSrc.slice(0, headerIdx) + section + mainCargoSrc.slice(sectionEnd);
+  const content = mainCargoSrc.slice(0, bounds.start) + section + mainCargoSrc.slice(bounds.end);
   return { content, changes };
 }
 
-// Rewrite the root Cargo.toml oxc pins in place to match the freshly cloned
-// rolldown, so the bumped rolldown source compiles against the same oxc release.
-function syncCargoOxcWithRolldown(rootDir: string): void {
+// Rewrite the root Cargo.toml in place to match the freshly cloned rolldown, so the
+// bumped rolldown source finds every dependency it inherits and compiles against the
+// same oxc release.
+function syncCargoWithRolldown(rootDir: string): void {
   const mainCargoPath = join(rootDir, 'Cargo.toml');
   const rolldownCargoPath = join(rootDir, ROLLDOWN_DIR, 'Cargo.toml');
   if (!existsSync(mainCargoPath) || !existsSync(rolldownCargoPath)) {
     return;
   }
 
-  const { content, changes } = syncCargoOxcVersions(
-    readFileSync(mainCargoPath, 'utf8'),
-    readFileSync(rolldownCargoPath, 'utf8'),
+  const rolldownCargoSrc = readFileSync(rolldownCargoPath, 'utf8');
+  const inherited = new Set(
+    globSync(`${ROLLDOWN_DIR}/crates/*/Cargo.toml`, { cwd: rootDir }).flatMap((file) =>
+      parseInheritedDependencies(readFileSync(join(rootDir, file), 'utf8')),
+    ),
   );
-  if (changes.length === 0) {
-    log('✓ Cargo.toml oxc versions already in sync');
+  const oxc = syncCargoOxcVersions(readFileSync(mainCargoPath, 'utf8'), rolldownCargoSrc);
+  const shared = syncCargoRolldownDependencies(oxc.content, rolldownCargoSrc, inherited);
+  if (oxc.changes.length === 0 && shared.changes.length === 0) {
+    log('✓ Cargo.toml already in sync with rolldown');
     return;
   }
 
-  writeFileSync(mainCargoPath, content, 'utf8');
-  for (const change of changes) {
-    log(`  ${change.key}: ${change.from} -> ${change.to}`);
+  writeFileSync(mainCargoPath, shared.content, 'utf8');
+  for (const change of [...oxc.changes, ...shared.changes]) {
+    log(`  ${change.key}: ${change.from ?? '(new)'} -> ${change.to}`);
   }
-  log('✓ Cargo.toml oxc versions updated; run `cargo update` to refresh Cargo.lock');
+  log('✓ Cargo.toml updated; run `cargo update --workspace` to refresh Cargo.lock');
 }
 
 export async function syncRemote() {
@@ -954,17 +1017,11 @@ export async function syncRemote() {
   for (const [dir, { repo, branch, hash }] of upstreamRepos) {
     cloneOrResetRepo(repo, join(rootDir, dir), branch, hash);
   }
+  mergeViteCanary(rootDir);
 
   // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
-  syncCargoOxcWithRolldown(rootDir);
+  syncCargoWithRolldown(rootDir);
   patchOxcNode(rootDir);
-
-  const { yaml, verkit } = await loadWorkspaceTools().catch(() => {
-    log('Dependencies not found, running pnpm install...');
-    execCommand('pnpm install --no-frozen-lockfile', rootDir);
-    log('Retrying imports...');
-    return loadWorkspaceTools();
-  });
 
   log('Reading pnpm-workspace.yaml files...');
 
@@ -972,11 +1029,17 @@ export async function syncRemote() {
   const rolldownWorkspacePath = join(rootDir, ROLLDOWN_DIR, 'pnpm-workspace.yaml');
   const rolldownViteWorkspacePath = join(rootDir, VITE_DIR, 'pnpm-workspace.yaml');
 
-  const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
+  const { yaml, verkit, mainSrc, mainWorkspace, tsdownDtsRange } = await loadWorkspaceDependencies(
+    rootDir,
+    mainWorkspacePath,
+  ).catch(() => {
+    log('Installing workspace dependencies before sync...');
+    execCommand('pnpm install --no-frozen-lockfile', rootDir);
+    return loadWorkspaceDependencies(rootDir, mainWorkspacePath);
+  });
   const rolldownSrc = readFileSync(rolldownWorkspacePath, 'utf8');
   const rolldownViteSrc = readFileSync(rolldownViteWorkspacePath, 'utf8');
   const viteRootPackage = readPackageManifest(join(rootDir, VITE_DIR, 'package.json'));
-  const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
   const catalogReferences = collectWorkspaceCatalogReferences(
     rootDir,
     mainWorkspace.packages ?? [],
@@ -992,7 +1055,7 @@ export async function syncRemote() {
     viteRootPackage,
     yaml,
     verkit,
-    catalogReferences,
+    { catalogReferences, tsdownDtsRange },
   );
 
   const vitestVersion = workspaceFromYaml(yaml.parse(yamlContent)).catalog?.vitest;

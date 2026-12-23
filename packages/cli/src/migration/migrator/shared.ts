@@ -11,7 +11,7 @@ import {
   VITE_PLUS_OVERRIDE_PACKAGES,
   coreAliasVersion,
 } from '../../utils/constants.ts';
-import { parseJsonObject } from '../../utils/json-value.ts';
+import { isJsonObject, parseJsonObject } from '../../utils/json-value.ts';
 import type { JsonObject, JsonValue } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
@@ -92,7 +92,10 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
-export type PreparedOxlintConfigs = Map<string, OxlintConfigMigration | Error>;
+export interface PreparedOxlintConfigs {
+  configs: Map<string, OxlintConfigMigration | Error>;
+  installedPackageCounts?: Map<string, number>;
+}
 
 export interface OxlintModulePlan {
   configContent: string;
@@ -368,12 +371,41 @@ export function infoMigration(message: string, report?: MigrationReport) {
   }
 }
 
+export function removeMigratedConfigFile(
+  configPath: string,
+  report?: MigrationReport,
+  silent = false,
+): void {
+  if (!fs.existsSync(configPath)) {
+    return;
+  }
+  fs.unlinkSync(configPath);
+  if (report) {
+    report.removedConfigCount++;
+  }
+  if (!silent) {
+    promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
+  }
+}
+
 export function checkViteVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vite', '7.0.0');
 }
 
 export function checkVitestVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vitest', '4.0.0');
+}
+
+// electron-vite 6.0.0 is the first stable release that supports Vite 8. On Vite 8,
+// electron-vite 5 can bundle Electron's npm package when main or preload sets
+// `build.rollupOptions`.
+export function checkElectronViteVersion(projectPaths: ReadonlyArray<string>): boolean {
+  return projectPaths.every((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    const declared =
+      pkg?.dependencies?.['electron-vite'] ?? pkg?.devDependencies?.['electron-vite'];
+    return declared === undefined || checkPackageVersion(dir, 'electron-vite', '6.0.0');
+  });
 }
 
 /**
@@ -425,6 +457,28 @@ export type DependencyBag = {
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
 };
+
+/** Count declarations so removing one dependency does not hide a sibling's copy. */
+export function updateInstalledPackageCounts(
+  counts: Map<string, number>,
+  pkg: DependencyBag,
+  delta: 1 | -1,
+): void {
+  // Peer dependencies alone do not make a plugin available to Oxlint.
+  for (const deps of [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies]) {
+    if (!isJsonObject(deps)) {
+      continue;
+    }
+    for (const name of Object.keys(deps)) {
+      const count = (counts.get(name) ?? 0) + delta;
+      if (count > 0) {
+        counts.set(name, count);
+      } else {
+        counts.delete(name);
+      }
+    }
+  }
+}
 
 export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag | undefined {
   if (!fs.existsSync(packageJsonPath)) {

@@ -12,7 +12,7 @@ VITE+ - The Unified Toolchain for the Web
 • Dependencies:
     vite-plus   1.6.0 → <version>
     vite              → <version>
-    typescript  5.9.3 → 7.1.0-beta
+    typescript  5.9.3 → 7.1.2
 • 1 file had imports rewritten
 • Package manager settings configured
 ```
@@ -26,7 +26,7 @@ VITE+ - The Unified Toolchain for the Web
   "type": "module",
   "types": "./dist/index.d.mts",
   "devDependencies": {
-    "typescript": "7.1.0-beta",
+    "typescript": "7.1.2",
     "vite-plus": "catalog:"
   },
   "packageManager": "pnpm@11.24.0"
@@ -52,7 +52,7 @@ This project is already using Vite+! Happy coding!
 ```
 VITE+ - The Unified Toolchain for the Web
 
-Version 7.1.0-beta
+Version 7.1.2
 ```
 
 ## `cd packages/classic && vp exec tsc --version`
@@ -71,8 +71,7 @@ VITE+ - The Unified Toolchain for the Web
 ℹ entry: src/index.ts
 ℹ tsconfig: tsconfig.json
 ℹ Build start
-warn: TypeScript Go is experimental. Some options will be unavailable.
-ℹ Emit types with TypeScript Go
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

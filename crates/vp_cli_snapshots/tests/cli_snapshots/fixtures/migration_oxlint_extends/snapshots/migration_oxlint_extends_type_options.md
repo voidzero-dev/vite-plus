@@ -87,6 +87,7 @@ export default defineConfig({
       "no-alert": "off",
       "typescript/no-floating-promises": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
     },
     options: {},
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],

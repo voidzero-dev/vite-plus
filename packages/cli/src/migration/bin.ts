@@ -3,8 +3,6 @@ import path from 'node:path';
 import { isDeepStrictEqual, styleText } from 'node:util';
 
 import {
-  confirm as promptConfirm,
-  isCancel,
   log as promptLog,
   outro as promptOutro,
   spinner as promptSpinner,
@@ -16,6 +14,7 @@ import type { WorkspaceInfo, WorkspaceInfoOptional, WorkspacePackage } from '../
 import { PackageManager } from '../types/index.ts';
 import { writeAgentInstructions } from '../utils/agent.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../utils/cli-prompts.ts';
 import { isForceOverrideMode, SETUP_VP_VERSION, VITE_PLUS_VERSION } from '../utils/constants.ts';
 import { writeEditorConfigs } from '../utils/editor.ts';
 import {
@@ -24,8 +23,8 @@ import {
   readNearestPackageJson,
 } from '../utils/package.ts';
 import { displayRelative } from '../utils/path.ts';
+import type { CommandRunSummary } from '../utils/prompts.ts';
 import {
-  cancelAndExit,
   defaultInteractive,
   downloadPackageManager,
   runViteInstall,
@@ -40,29 +39,40 @@ import {
 } from '../utils/tsconfig.ts';
 import type { PackageDependencies } from '../utils/types.ts';
 import { detectWorkspace } from '../utils/workspace.ts';
+import { builtInMinifiers } from './compat/esbuild-minify.ts';
 import { checkRolldownCompatibility } from './compat/runner.ts';
 import { detectMigrationWarnings } from './detector.ts';
 import { canFormatWithOxfmt, collectChangedFormatPaths, formatMigratedProject } from './format.ts';
-import { handleInstallResult } from './install-result.ts';
+import {
+  formatPendingBuildsWarning,
+  handleInstallResult,
+  reconcilePendingBuilds,
+} from './install-result.ts';
 import type {
+  EsbuildMinifierPlan,
   Framework,
   NodeVersionManagerDetection,
   VitestV5MigrationPlan,
   RetainedImportDependencies,
+  ScriptRunnerDetectionOptions,
 } from './migrator.ts';
 import {
   addFrameworkShim,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
+  checkElectronViteVersion,
   checkVitestVersion,
   checkViteVersion,
   collectOxlintOwnerDirs,
+  collectProjectDependencyNames,
   collectRetainedImportDependencies,
   collectToolchainVersionChanges,
+  confirmEsbuildMinifierMigration,
   confirmPrettierMigration,
   confirmTsxMigration,
   confirmOxnodeMigration,
   confirmTsNodeMigration,
+  detectEsbuildMinifiers,
   detectEslintProject,
   detectFramework,
   detectNodeVersionManagerFile,
@@ -75,17 +85,20 @@ import {
   detectVitePlusBootstrapPending,
   detectYarnPnpMode,
   DISABLED_IMPORT_RULE_CONFIG,
+  dropDeadOxlintPluginsDependency,
   ensureVitePlusBootstrap,
   finalizeCoreMigrationForExistingVitePlus,
+  finalizeExistingVitePlusFullConfigs,
   finishVitestV5Migration,
   formatVitestV5Findings,
   getWorkspaceProjectPaths,
   hasFrameworkShim,
+  hasStandaloneOxcConfigs,
   detectLegacyGitHooksMigrationCandidate,
   injectLintTypeCheckDefaults,
+  ignoreTanStackRouteTrees,
   installGitHooks,
-  mergeTsdownConfigFile,
-  mergeViteConfigFiles,
+  migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
   migrateNodeVersionManagerFile,
@@ -97,6 +110,8 @@ import {
   migrateTsNodeToVpx,
   configureYarnNodeModulesMode,
   rewriteAllImports,
+  reportEsbuildMinifiers,
+  resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
@@ -104,14 +119,14 @@ import {
   planVitestV5Migration,
   refreshVitestV5Migration,
   retryPreservedOxlintConfigs,
-  prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
   shouldSkipStagedMigrationForHooks,
+  upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
+  wouldPreMigrationInstallPruneRunningCli,
 } from './migrator.ts';
-import { prepareNpmViteAliasReinstall } from './npm-reinstall.ts';
+import { prepareNpmReinstall } from './npm-reinstall.ts';
 import type { MigrationOptions } from './options.ts';
 import { addVitePlusRenovatePreset, findRenovateConfigToUpdate } from './renovate.ts';
 import type { MigrationReport } from './report.ts';
@@ -129,14 +144,10 @@ async function confirmNodeVersionFileMigration(
 
   const message = confirmMessageByFile[detection.file];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message,
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -145,7 +156,7 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
   const frameworkNames: Record<Framework, string> = { vue: 'Vue', astro: 'Astro' };
   const name = frameworkNames[framework];
   if (interactive) {
-    const confirmed = await promptConfirm({
+    return await promptConfirm({
       message:
         `Add TypeScript shim for ${name} component files (*.${framework})?\n  ` +
         styleText(
@@ -154,10 +165,6 @@ async function confirmFrameworkShim(framework: Framework, interactive: boolean):
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
-    return confirmed;
   }
   return true;
 }
@@ -177,9 +184,6 @@ async function confirmRenovatePreset(
     initialValue: true,
     testId: 'renovate',
   });
-  if (isCancel(confirmed)) {
-    cancelAndExit();
-  }
   return confirmed ? configPath : undefined;
 }
 
@@ -211,9 +215,6 @@ async function confirmYarnNodeModulesMode(
       message: 'Switch this project to Yarn node-modules mode and continue?',
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
     if (!confirmed) {
       cancelAndExit('Migration cancelled. Vite+ requires Yarn node-modules mode.');
     }
@@ -279,15 +280,58 @@ async function checkWorkspaceRolldownCompatibility(
   workspaceInfo: { rootDir: string; packages?: Array<WorkspacePackage> },
   report: MigrationReport,
   updateProgress?: (message: string) => void,
+  esbuildMinifierPlan?: EsbuildMinifierPlan,
 ): Promise<void> {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  for (const [index, projectPath] of projectPaths.entries()) {
+  const progress = (message: string, index: number, projectPath: string) => {
     const counter = projectPaths.length > 1 ? ` (${index + 1}/${projectPaths.length})` : '';
     // Empty for the root (displayRelative(rootDir, rootDir) === ''), else the
     // package's relative path.
     const label = displayRelative(projectPath, workspaceInfo.rootDir);
-    updateProgress?.(`Checking config compatibility${counter}${label ? `: ${label}` : ''}`);
-    await checkRolldownCompatibility(projectPath, report);
+    updateProgress?.(`${message}${counter}${label ? `: ${label}` : ''}`);
+  };
+  const beforeSwitch = await resolveBeforeEsbuildSwitch(
+    projectPaths,
+    esbuildMinifierPlan,
+    (projectPath, index) => {
+      progress('Checking esbuild minification', index, projectPath);
+      return checkRolldownCompatibility(projectPath);
+    },
+  );
+  // Switch the esbuild minifiers in every project before the worker resolves
+  // any config again. A config can import the config of another project, and
+  // the worker then reports only the esbuild minification that remains.
+  const esbuildMinifierMigrations = new Map(
+    projectPaths.map((projectPath) => [
+      projectPath,
+      esbuildMinifierPlan &&
+        migrateEsbuildMinifiers(
+          projectPath,
+          workspaceInfo.rootDir,
+          esbuildMinifierPlan.keepEsbuild,
+          report,
+        ),
+    ]),
+  );
+  for (const [index, projectPath] of projectPaths.entries()) {
+    // The switch only replaces esbuild minifiers, so a project that resolved
+    // without one before the switch resolves the same after it.
+    const before = beforeSwitch.get(projectPath);
+    let after = before;
+    if (!before || before.esbuild.minifiers.length > 0) {
+      progress('Checking config compatibility', index, projectPath);
+      after = await checkRolldownCompatibility(projectPath);
+    }
+    for (const warning of after?.warnings ?? []) {
+      addMigrationWarning(report, warning);
+    }
+    reportEsbuildMinifiers(
+      projectPath,
+      workspaceInfo.rootDir,
+      esbuildMinifierMigrations.get(projectPath),
+      report,
+      { before: before?.esbuild, after: after?.esbuild },
+    );
   }
 }
 
@@ -319,6 +363,7 @@ interface MigrationPlan extends MigrationSetupPlan {
   migrateTsx: boolean;
   migrateOxnode: boolean;
   migrateTsNode: boolean;
+  esbuildMinifiers: EsbuildMinifierPlan;
   fixBaseUrl: boolean;
   migrateNodeVersionFile: boolean;
   nodeVersionDetection?: NodeVersionManagerDetection;
@@ -407,6 +452,7 @@ function hasExplicitExistingVitePlusSetupRequest(options: MigrationOptions): boo
 function hasExistingVitePlusMigrationCandidates(
   workspaceInfo: WorkspaceInfoOptional,
   options: MigrationOptions,
+  runnerDetection?: ScriptRunnerDetectionOptions,
 ): boolean {
   const eslintProject = detectEslintProject(workspaceInfo.rootDir, workspaceInfo.packages);
   const prettierProject = detectPrettierProject(workspaceInfo.rootDir, workspaceInfo.packages);
@@ -415,12 +461,15 @@ function hasExistingVitePlusMigrationCandidates(
     hasExplicitExistingVitePlusSetupRequest(options) ||
     detectLegacyGitHooksMigrationCandidate(workspaceInfo.rootDir) ||
     hasBaseUrlInWorkspace(workspaceInfo) ||
+    hasStandaloneOxcConfigs(workspaceInfo, {
+      includeConflicts: runnerDetection?.includeKeptUses ?? true,
+    }) ||
     eslintProject.hasDependency ||
     prettierProject.hasDependency ||
     tsupProject.hasDependency ||
-    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
-    detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
-    detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages) ||
+    detectTsxProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
+    detectOxnodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
+    detectTsNodeProject(workspaceInfo.rootDir, workspaceInfo.packages, runnerDetection) ||
     detectNodeVersionManagerFile(workspaceInfo.rootDir) !== undefined ||
     getFrameworkShimCandidates(workspaceInfo.rootDir, workspaceInfo.packages).length > 0
   );
@@ -487,6 +536,20 @@ async function collectMigrationPlan(
   const migrateTsNode =
     detectTsNodeProject(rootDir, packages) && (await confirmTsNodeMigration(options.interactive));
 
+  // 3d. esbuild minifier detection + prompt (Vite 8 no longer installs esbuild)
+  const esbuildMinifierProjects = detectEsbuildMinifiers(
+    getWorkspaceProjectPaths({ rootDir, packages }),
+    rootDir,
+  );
+  const esbuildMinifiers = {
+    projects: esbuildMinifierProjects,
+    keepEsbuild: await confirmEsbuildMinifierMigration(
+      esbuildMinifierProjects,
+      rootDir,
+      options.interactive,
+    ),
+  };
+
   // 9. tsconfig baseUrl prompt
   const fixBaseUrl = hasBaseUrlInWorkspace({ rootDir, packages })
     ? await confirmBaseUrlFix(options.interactive)
@@ -520,6 +583,7 @@ async function collectMigrationPlan(
     migrateTsx,
     migrateOxnode,
     migrateTsNode,
+    esbuildMinifiers,
     fixBaseUrl,
     migrateNodeVersionFile,
     nodeVersionDetection,
@@ -561,7 +625,8 @@ function showMigrationSummary(options: {
     report.removedConfigCount +
     report.tsdownImportCount +
     report.wrappedPluginConfigCount +
-    report.migratedTaskCacheConfigCount;
+    report.migratedTaskCacheConfigCount +
+    report.switchedEsbuildMinifierConfigCount;
 
   log(
     `${styleText('magenta', '◇')} ${updatedExistingVitePlus ? 'Updated' : 'Migrated'} ${accent(projectLabel)} to Vite+ ${VITE_PLUS_VERSION}`,
@@ -569,8 +634,8 @@ function showMigrationSummary(options: {
   log(
     `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
   );
-  // Toolchain version-upgrade table (existing-Vite+ path only; the fresh path
-  // leaves `dependencyUpgrades` empty). One aligned row per changed dependency:
+  // Toolchain version-upgrade table (the fresh path lists only TypeScript
+  // upgrades). One aligned row per changed dependency:
   // name padded to the longest name, the old `from` padded to the longest from
   // and rendered muted, the new `to` rendered green.
   if (report.dependencyUpgrades.length > 0) {
@@ -610,6 +675,12 @@ function showMigrationSummary(options: {
       );
     }
     log(`${styleText('gray', '•')} ${parts.join(', ')}`);
+  }
+  if (report.preservedLintStagedConfig) {
+    const { configPath, viteConfigPath } = report.preservedLintStagedConfig;
+    log(
+      `${styleText('gray', '•')} Kept ${displayRelative(configPath)} because ${displayRelative(viteConfigPath)} imports it, and \`vp staged\` uses the copy in \`staged\`.`,
+    );
   }
   if (report.preservedUpstreamVitestImportFileCount > 0) {
     log(
@@ -654,6 +725,14 @@ function showMigrationSummary(options: {
   if (report.migratedTaskCacheConfigCount > 0) {
     log(`${styleText('gray', '•')} Task cache settings moved under \`cache\``);
   }
+  if (report.switchedEsbuildMinifiers.length > 0) {
+    log(
+      `${styleText('gray', '•')} Minification switched from esbuild to ${builtInMinifiers(report.switchedEsbuildMinifiers)}`,
+    );
+  }
+  if (report.addedEsbuildDependency) {
+    log(`${styleText('gray', '•')} esbuild added to devDependencies for esbuild minification`);
+  }
   if (report.gitHooksConfigured) {
     log(`${styleText('gray', '•')} Git hooks configured`);
   }
@@ -668,10 +747,18 @@ function showMigrationSummary(options: {
       `${styleText('gray', '•')} Removed \`vite\` from pnpm peerDependencyRules: the core version now matches the bundled Vite`,
     );
   }
+  if (report.vitestPeerDependencyRuleRemoved) {
+    log(
+      `${styleText('gray', '•')} Removed \`vitest\` from pnpm peerDependencyRules: the managed \`vitest\` is pinned to the real bundled Vitest version`,
+    );
+  }
   if (suggestFullMigration) {
     log(FULL_MIGRATION_HINT);
   }
-  showMigrationWarnings(report.warnings);
+  const pendingBuildsWarning = formatPendingBuildsWarning(report.pendingBuilds, packageManager);
+  showMigrationWarnings(
+    pendingBuildsWarning ? [...report.warnings, pendingBuildsWarning] : report.warnings,
+  );
   if (report.manualSteps.length > 0) {
     log(`${styleText('blue', '→')} Manual follow-up:`);
     for (const step of report.manualSteps) {
@@ -751,6 +838,57 @@ function completeVitestV5Migration(plan: VitestV5MigrationPlan, report: Migratio
   const summary = formatVitestV5Findings({ rootDir: plan.rootDir, findings });
   if (summary) {
     addMigrationWarning(report, summary);
+  }
+}
+
+/**
+ * Run `vp install` for the migration. Migration applies the hook and agent
+ * choices itself, so the project's lifecycle scripts must not set them up.
+ * Pass `refreshLockfile` after the migration rewrites overrides, catalogs, or
+ * dependencies: the lockfile is then stale, pnpm and Yarn default to a frozen
+ * lockfile under CI, and npm and Bun need `--force` to re-resolve.
+ */
+async function runMigrationInstall(
+  workspace: WorkspaceInfoOptional,
+  interactive: boolean,
+  packageManager: PackageManager | undefined,
+  options:
+    | { refreshLockfile: false; skip: boolean }
+    | { refreshLockfile: true; typeScriptPinDirs: ReadonlyArray<string> },
+): Promise<CommandRunSummary> {
+  if (!options.refreshLockfile && options.skip) {
+    return { status: 'skipped', durationMs: 0 };
+  }
+  let installArgs: Array<string> | undefined;
+  if (options.refreshLockfile) {
+    installArgs =
+      packageManager === PackageManager.npm || packageManager === PackageManager.bun
+        ? ['--force']
+        : ['--no-frozen-lockfile'];
+  }
+  // A skipped install still reconciles the preview registry, but must not move packages or prune the lockfile.
+  const preparation =
+    options.refreshLockfile && packageManager === PackageManager.npm && !process.env.VP_SKIP_INSTALL
+      ? prepareNpmReinstall(
+          workspace.rootDir,
+          getWorkspaceProjectPaths(workspace),
+          options.typeScriptPinDirs,
+        )
+      : undefined;
+  let summary: CommandRunSummary | undefined;
+  try {
+    summary = await runViteInstall(workspace.rootDir, interactive, installArgs, {
+      silent: true,
+      packageManager,
+      skipLifecycleSetup: true,
+    });
+    return summary;
+  } finally {
+    if (summary?.status === 'installed') {
+      preparation?.commit();
+    } else {
+      preparation?.restore();
+    }
   }
 }
 
@@ -848,32 +986,33 @@ async function executeMigrationPlan(
   updateMigrationProgress('Updating setup-vp workflows');
   migrateSetupVpVersion(workspaceInfo.rootDir, report);
 
-  // 4. Run vp install to ensure the project is ready
-  updateMigrationProgress('Installing dependencies');
-  const initialInstallSummary = await runViteInstall(
-    workspaceInfo.rootDir,
+  // 4. Run vp install to ensure the project is ready, unless installing against
+  // the pre-migration package.json would prune the running CLI from node_modules.
+  const skipInitialInstall = wouldPreMigrationInstallPruneRunningCli(
+    workspaceInfo,
+    import.meta.filename,
+  );
+  if (!skipInitialInstall) {
+    updateMigrationProgress('Installing dependencies');
+  }
+  const initialInstallSummary = await runMigrationInstall(
+    workspaceInfo,
     interactive,
-    undefined,
-    {
-      silent: true,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-    },
+    workspaceInfo.packageManager,
+    { refreshLockfile: false, skip: skipInitialInstall },
   );
 
   const importRuleConfig = await resolveImportRuleConfig(workspaceInfo.rootDir, report);
 
-  // 4. Check vite and vitest version is supported by migration
+  // 4. Check that migration supports the installed Vite, Vitest and electron-vite
   updateMigrationProgress('Validating toolchain');
   const isViteSupported = checkViteVersion(workspaceInfo.rootDir);
   const isVitestSupported = checkVitestVersion(workspaceInfo.rootDir);
-  if (!isViteSupported || !isVitestSupported) {
+  const isElectronViteSupported = checkElectronViteVersion(getWorkspaceProjectPaths(workspaceInfo));
+  if (!isViteSupported || !isVitestSupported || !isElectronViteSupported) {
     failMigrationProgress('Migration failed');
     cancelAndExit('Vite+ cannot automatically migrate this project yet.', 1);
   }
-
-  // 5. Check for Rolldown-incompatible config patterns (root + workspace packages)
-  await checkWorkspaceRolldownCompatibility(workspaceInfo, report, updateMigrationProgress);
 
   await fixBaseUrlForWorkspace(workspaceInfo, plan.fixBaseUrl, updateMigrationProgress, report);
 
@@ -944,6 +1083,17 @@ async function executeMigrationPlan(
   // Only now apply Vitest compatibility edits, using the original runner version.
   vitestV5Plan = applyRefreshedVitestV5Migration(vitestV5Plan);
 
+  // 6d. Check for Rolldown-incompatible config patterns (root + workspace
+  // packages). The esbuild minifier switch edits Vite configs, so it runs after
+  // the last step that can stop the migration: a re-run then still finds the
+  // esbuild minifiers. It runs before the rewrite changes the config imports.
+  await checkWorkspaceRolldownCompatibility(
+    workspaceInfo,
+    report,
+    updateMigrationProgress,
+    plan.esbuildMinifiers,
+  );
+
   // Preserve lint-staged whenever hook setup is disabled/unsafe or existing
   // project-owned hooks remain authoritative.
   const skipStagedMigration = shouldSkipStagedMigrationForHooks(
@@ -956,6 +1106,7 @@ async function executeMigrationPlan(
   // 7. Rewrite configs
   updateMigrationProgress('Rewriting configs');
   report.warnings.push(...migrateNativePreviewPack(workspaceInfo, report).warnings);
+  const typeScriptPinDirs = upgradeTypeScriptPrereleasePins(workspaceInfo, report);
   if (workspaceInfo.isMonorepo) {
     rewriteMonorepo(workspaceInfo, skipStagedMigration, true, report, importRuleConfig);
   } else {
@@ -974,7 +1125,6 @@ async function executeMigrationPlan(
   }
 
   clearMigrationProgress();
-  completeVitestV5Migration(vitestV5Plan, report);
 
   // 8. Install git hooks
   if (plan.shouldSetupHooks) {
@@ -983,7 +1133,7 @@ async function executeMigrationPlan(
       workspaceInfo.rootDir,
       true,
       report,
-      plan.packageManager,
+      { packageManager: plan.packageManager, packageManagerVersion: downloadResult.version },
       workspaceInfo.packages,
     );
   }
@@ -1019,36 +1169,18 @@ async function executeMigrationPlan(
   );
 
   // 12. Reinstall after migration
-  // The migration intentionally rewrites overrides/catalogs/deps, so the
-  // existing lockfile is guaranteed to be stale. Tell each package manager to
-  // re-resolve instead of refusing the install (pnpm/yarn default to
-  // frozen-lockfile under CI, npm/bun need an explicit --force).
-  const installArgs =
-    plan.packageManager === PackageManager.npm || plan.packageManager === PackageManager.bun
-      ? ['--force']
-      : ['--no-frozen-lockfile'];
-  const npmReinstallPreparation =
-    plan.packageManager === PackageManager.npm
-      ? prepareNpmViteAliasReinstall(workspaceInfo.rootDir, getWorkspaceProjectPaths(workspaceInfo))
-      : undefined;
   updateMigrationProgress('Installing dependencies');
-  const finalInstallSummary = await runViteInstall(
-    workspaceInfo.rootDir,
+  const finalInstallSummary = await runMigrationInstall(
+    workspaceInfo,
     interactive,
-    installArgs,
-    {
-      silent: true,
-      packageManager: workspaceInfo.packageManager,
-      packageManagerVersion: workspaceInfo.downloadPackageManager.version,
-    },
+    workspaceInfo.packageManager,
+    { refreshLockfile: true, typeScriptPinDirs },
   );
-  if (finalInstallSummary.status === 'failed') {
-    npmReinstallPreparation?.restore();
-  } else {
-    npmReinstallPreparation?.commit();
-  }
 
   clearMigrationProgress();
+  // Summarize Vitest v5 findings after installing dependencies so the report can
+  // point to the project's local node_modules/vite-plus/docs/... guide offline.
+  completeVitestV5Migration(vitestV5Plan, report);
   // Process the initial install first so the final install's exit code "wins":
   // if the initial install failed but the final install succeeded, the
   // migration should still report success (exit 0). The initial call opts out
@@ -1063,6 +1195,12 @@ async function executeMigrationPlan(
     finalInstallSummary,
     workspaceInfo.rootDir,
     report,
+  );
+  await reconcilePendingBuilds(
+    finalInstallSummary,
+    report,
+    workspaceInfo.packageManager,
+    workspaceInfo.rootDir,
   );
   if (
     finalInstallSummary.status === 'installed' &&
@@ -1258,10 +1396,10 @@ async function main() {
       workspaceInfoOptional.rootDir,
       retainedImportDependencies.vitest.has(workspaceInfoOptional.rootDir),
     );
-    const deferredOxlintOwnerDirs =
-      importRuleConfig === null
-        ? collectOxlintOwnerDirs(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages)
-        : [];
+    const oxlintOwnerDirs = collectOxlintOwnerDirs(
+      workspaceInfoOptional.rootDir,
+      workspaceInfoOptional.packages,
+    );
 
     // finalizeCoreMigrationForExistingVitePlus rewrites Vite/Vitest imports across
     // every workspace package via a synchronous native directory walk; on a large
@@ -1270,9 +1408,11 @@ async function main() {
     // this message synchronously on start(), before the walk begins.
     updateMigrationProgress('Rewriting toolchain imports across the workspace');
     // A clean checkout has no installed tool manifests. Decide after the install.
-    const nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
+    let nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
       deferUnchecked: true,
+      convertYarnPnp,
     });
+    const typeScriptPinDirs = upgradeTypeScriptPrereleasePins(workspaceInfoOptional, report);
     const coreMigrationResult = finalizeCoreMigrationForExistingVitePlus(
       workspaceInfoOptional,
       true,
@@ -1283,6 +1423,7 @@ async function main() {
     if (
       nativePreview.changed ||
       nativePreview.deferred ||
+      typeScriptPinDirs.length > 0 ||
       coreMigrationResult.dependencies ||
       coreMigrationResult.scripts ||
       coreMigrationResult.tsconfigTypes ||
@@ -1304,6 +1445,24 @@ async function main() {
       didMigrate = true;
     }
 
+    function updateRouteTreeIgnores(): void {
+      if (!fullSetup || !workspaceInfoOptional.isMonorepo) {
+        return;
+      }
+      const { rootDir, packages } = workspaceInfoOptional;
+      const dependencies = collectProjectDependencyNames(rootDir, packages);
+      if (ignoreTanStackRouteTrees(workspaceInfoOptional, dependencies, true, report)) {
+        didMigrate = true;
+      }
+    }
+
+    // Route trees can be the only pending change. A baseUrl repair already
+    // prevents the early return and can create root or package lint settings.
+    const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
+    if (!hasBaseUrl) {
+      updateRouteTreeIgnores();
+    }
+
     // finalizeCore has finished; stop the spinner before the interactive setup
     // prompts below (collectMigrationSetupPlan / framework shims, in --full mode)
     // so they don't render on top of the still-running progress line.
@@ -1321,10 +1480,14 @@ async function main() {
     // table. Suppress it when the user passed an explicit per-action flag
     // (--hooks/--agent/--editor): that ran the action they asked for, so a
     // "Skipped ... hooks ... setup" line would contradict the action above it.
+    // Count only runner uses that `--full` changes: a use that it keeps with a
+    // warning would print the hint on every run.
     const skippedSetupCandidates =
       !fullSetup &&
       !hasExplicitExistingVitePlusSetupRequest(options) &&
-      hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options);
+      hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options, {
+        includeKeptUses: false,
+      });
 
     if (
       !didMigrate &&
@@ -1375,6 +1538,7 @@ async function main() {
     let needsInstall =
       nativePreview.changed ||
       !!nativePreview.deferred ||
+      typeScriptPinDirs.length > 0 ||
       coreMigrationResult.dependencies ||
       nodeUpgrades > 0;
     async function reconcileBootstrap(dependencies: RetainedImportDependencies): Promise<boolean> {
@@ -1391,30 +1555,28 @@ async function main() {
       needsInstall = true;
     }
 
-    let fixBaseUrl = false;
-    if (fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional)) {
+    if (hasBaseUrl) {
       // Interactive only: stop the "Configuring package manager" spinner so it
       // does not animate beneath the confirm prompt; the next progress update
       // restarts it. Non-interactive shows no prompt, so its output is unchanged.
       if (options.interactive) {
         clearMigrationProgress();
       }
-      fixBaseUrl = await confirmBaseUrlFix(options.interactive);
-    }
-
-    // Check if tsconfig baseUrl migration is needed
-    const fixedBaseUrlProjectPaths = await fixBaseUrlForWorkspace(
-      workspaceInfoOptional,
-      fixBaseUrl,
-      updateMigrationProgress,
-      report,
-    );
-    if (fixedBaseUrlProjectPaths.length > 0) {
-      updateMigrationProgress('Updating lint defaults');
-      for (const projectPath of fixedBaseUrlProjectPaths) {
-        injectLintTypeCheckDefaults(projectPath, true, report);
+      const fixBaseUrl = await confirmBaseUrlFix(options.interactive);
+      const fixedProjects = await fixBaseUrlForWorkspace(
+        workspaceInfoOptional,
+        fixBaseUrl,
+        updateMigrationProgress,
+        report,
+      );
+      if (fixedProjects.length > 0) {
+        updateMigrationProgress('Updating lint defaults');
+        for (const projectPath of fixedProjects) {
+          injectLintTypeCheckDefaults(projectPath, true, report);
+        }
+        didMigrate = true;
       }
-      didMigrate = true;
+      updateRouteTreeIgnores();
     }
     clearMigrationProgress();
 
@@ -1617,50 +1779,40 @@ async function main() {
       ['package.json', 'pnpm-workspace.yaml', '.yarnrc.yml'].includes(path.basename(file)),
     );
 
-    // Merge configs and reinstall once if any tool or bootstrap migration happened
-    if (eslintMigrated || prettierMigrated || tsupMigrated) {
+    // Merge configs and finalize newly migrated tools before formatting/reinstall.
+    const hasStandaloneOxc =
+      fullSetup && hasStandaloneOxcConfigs(workspaceInfoOptional, { includeConflicts: true });
+    if (eslintMigrated || prettierMigrated || tsupMigrated || hasStandaloneOxc) {
       updateMigrationProgress('Rewriting configs');
-      const rootDir = workspaceInfoOptional.rootDir;
-      // Full setup only merges the root here; untouched packages still need their JSON dependencies.
-      const oxlintConfigs = workspaceInfoOptional.isMonorepo
-        ? prepareOxlintConfigs([
-            rootDir,
-            ...workspaceInfoOptional.packages.map((pkg) => path.join(rootDir, pkg.path)),
-          ])
-        : undefined;
-      mergeViteConfigFiles(
-        rootDir,
-        true,
+      const fullConfigResult = finalizeExistingVitePlusFullConfigs(workspaceInfoOptional, {
+        eslintMigrated,
+        prettierMigrated,
+        tsupMigrated,
+        mergeStandaloneOxc: fullSetup,
         report,
-        workspaceInfoOptional.packages,
-        rootDir,
-        oxlintConfigs,
-      );
-      if (oxlintConfigs) {
-        removeMigratedOxlintConfigs(oxlintConfigs);
+        importRuleConfig,
+        oxlintOwnerDirs,
+      });
+      if (fullConfigResult.changed) {
+        didMigrate = true;
       }
-      if (tsupMigrated) {
-        mergeTsdownConfigFile(workspaceInfoOptional.rootDir, true, report);
-        for (const pkg of workspaceInfoOptional.packages ?? []) {
-          mergeTsdownConfigFile(path.join(workspaceInfoOptional.rootDir, pkg.path), true, report);
-        }
+      if (fullConfigResult.needsInstall) {
+        needsInstall = true;
       }
-      needsInstall = true;
-      didMigrate = true;
-      report.eslintMigrated = eslintMigrated;
-      report.prettierMigrated = prettierMigrated;
-      report.tsupMigrated = tsupMigrated;
     }
 
     if (plan.shouldSetupHooks) {
-      await ensureExistingPackageManager();
+      const manager = await ensureExistingPackageManager();
       updateMigrationProgress('Configuring git hooks');
       if (
         installGitHooks(
           workspaceInfoOptional.rootDir,
           true,
           report,
-          packageManager,
+          {
+            packageManager: manager.packageManager,
+            packageManagerVersion: manager.downloadPackageManager.version,
+          },
           workspaceInfoOptional.packages,
         )
       ) {
@@ -1669,67 +1821,56 @@ async function main() {
       }
     }
 
-    async function installExistingDependencies(): Promise<void> {
+    let installedAfterPnpConversion = false;
+    async function installExistingDependencies(): Promise<CommandRunSummary> {
       await ensureExistingPackageManager();
       updateMigrationProgress('Installing dependencies');
-      const npmReinstallPreparation =
-        packageManager === PackageManager.npm
-          ? prepareNpmViteAliasReinstall(
-              workspaceInfoOptional.rootDir,
-              getWorkspaceProjectPaths(workspaceInfoOptional),
-            )
-          : undefined;
-      const installSummary = await runViteInstall(
-        workspaceInfoOptional.rootDir,
+      const installSummary = await runMigrationInstall(
+        workspaceInfoOptional,
         options.interactive,
-        // Migration steps rewrote package.json/config, so the lockfile is now
-        // stale; tell each package manager to re-resolve instead of refusing
-        // (pnpm/yarn default to frozen-lockfile under CI, npm/bun need --force).
-        packageManager === PackageManager.npm || packageManager === PackageManager.bun
-          ? ['--force']
-          : ['--no-frozen-lockfile'],
-        {
-          silent: true,
-          packageManager,
-          packageManagerVersion,
-        },
+        packageManager,
+        { refreshLockfile: true, typeScriptPinDirs },
       );
       if (installSummary.status === 'failed') {
         clearMigrationProgress();
-        npmReinstallPreparation?.restore();
-      } else {
-        npmReinstallPreparation?.commit();
       }
       finalInstallOk = installSummary.status !== 'failed';
+      installedAfterPnpConversion = convertYarnPnp && installSummary.status === 'installed';
       canFormatMigratedProject = finalInstallOk && canFormatMigratedProject;
       installDurationMs += handleInstallResult(
         installSummary,
         workspaceInfoOptional.rootDir,
         report,
       );
+      await reconcilePendingBuilds(
+        installSummary,
+        report,
+        packageManager,
+        workspaceInfoOptional.rootDir,
+      );
+      return installSummary;
     }
     if (needsInstall) {
       clearMigrationProgress();
       completeVitestV5Migration(vitestV5Plan, report);
-      await installExistingDependencies();
-    }
-    if (nativePreview.deferred) {
-      // The install can be skipped or fail. Then the tools are still unknown.
-      const installed = finalInstallOk
-        ? migrateNativePreviewPack(workspaceInfoOptional, report, { deferUnchecked: true })
-        : nativePreview;
-      if (installed.deferred) {
-        report.warnings.push(
-          'Install dependencies, then run vp migrate again to migrate declaration builds that use @typescript/native-preview. Migration checks the TypeScript peer ranges of installed tools first.',
-        );
-      } else {
-        report.warnings.push(...installed.warnings);
-        if (installed.changed) {
+      const { status } = await installExistingDependencies();
+      if (nativePreview.deferred && status === 'installed') {
+        nativePreview = migrateNativePreviewPack(workspaceInfoOptional, report, {
+          deferUnchecked: true,
+        });
+        report.warnings.push(...nativePreview.warnings);
+        if (nativePreview.changed) {
           await installExistingDependencies();
         }
       }
     }
+    if (nativePreview.deferred) {
+      report.warnings.push(
+        'Install dependencies, then run vp migrate again to migrate declaration builds that use @typescript/native-preview. Migration checks the TypeScript peer ranges of installed tools first.',
+      );
+    }
 
+    let resolvedDependencies = retainedImportDependencies;
     if (importRuleConfig === null) {
       let resolvedImportRuleConfig: string | null = null;
       if (needsInstall && finalInstallOk) {
@@ -1738,27 +1879,39 @@ async function main() {
       }
       if (resolvedImportRuleConfig === null) {
         warnUnresolvedImportRuleConfig(report);
+      } else {
+        resolvedDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          resolvedImportRuleConfig,
+        );
       }
-      const resolvedDependencies =
-        resolvedImportRuleConfig === null
-          ? retainedImportDependencies
-          : collectRetainedImportDependencies(workspaceInfoOptional, resolvedImportRuleConfig);
       updateMigrationProgress('Rewriting toolchain imports across the workspace');
       didMigrate =
         rewriteAllImports(workspaceInfoOptional.rootDir, true, report, {
-          oxlintOwnerDirs: deferredOxlintOwnerDirs,
+          oxlintOwnerDirs,
           importRuleConfig: resolvedImportRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
+          projectPaths: getWorkspaceProjectPaths(workspaceInfoOptional),
         }) || didMigrate;
-      // The first install used the owners we could identify without loading
-      // the config. Sync again only if the resolved rule changes dependencies.
-      if (
-        !isDeepStrictEqual(resolvedDependencies, retainedImportDependencies) &&
-        bootstrapPending(resolvedDependencies) &&
-        (await reconcileBootstrap(resolvedDependencies))
-      ) {
-        didMigrate = true;
-        await installExistingDependencies();
-      }
+    }
+
+    // After PnP conversion the installed manifests reveal which peers are
+    // required. Apply both dependency updates before a single reinstall.
+    const removedOxlintPlugins =
+      installedAfterPnpConversion &&
+      dropDeadOxlintPluginsDependency(
+        workspaceInfoOptional.rootDir,
+        workspaceInfoOptional.packages,
+      );
+    const shouldRecheckBootstrap =
+      installedAfterPnpConversion ||
+      !isDeepStrictEqual(resolvedDependencies, retainedImportDependencies);
+    const bootstrapChanged =
+      shouldRecheckBootstrap &&
+      bootstrapPending(resolvedDependencies) &&
+      (await reconcileBootstrap(resolvedDependencies));
+    if (removedOxlintPlugins || bootstrapChanged) {
+      didMigrate = true;
+      await installExistingDependencies();
     }
 
     if (plan.selectedAgentTargetPaths && plan.selectedAgentTargetPaths.length > 0) {
@@ -1813,7 +1966,7 @@ async function main() {
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
-    if (didMigrate || report.warnings.length > 0) {
+    if (didMigrate || report.warnings.length > 0 || report.pendingBuilds.length > 0) {
       clearMigrationProgress();
       showMigrationSummary({
         projectRoot: workspaceInfoOptional.rootDir,

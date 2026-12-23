@@ -13,6 +13,7 @@ use crate::{
     download_package_manager_for_cwd,
     error::Error,
     package_manager_override,
+    pnpm_switch::with_pnpm_command_line,
     resolution::{CommandResolution, run_resolution},
 };
 
@@ -83,7 +84,11 @@ async fn dispatch_with_manager(
             } else {
                 let builder =
                     PackageManager::builder(cwd).package_manager_type(PackageManagerType::Pnpm);
-                if local_cli { builder.for_local_cli() } else { builder }.build().await?
+                let builder = if local_cli { builder.for_local_cli() } else { builder };
+                // The flags of the command decide which pnpm version runs it.
+                // The global CLI sets the same command line before its PATH
+                // setup. The local CLI sets it only here.
+                with_pnpm_command_line(command.pnpm_command_line(cwd), builder.build()).await?
             }
         }
         ManagerSource::Environment(package_manager) => {

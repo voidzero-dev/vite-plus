@@ -6,7 +6,11 @@
     "lint": "npx eslint .",
     "lint:fix": "pnpm exec eslint --fix .",
     "lint:bunx": "bunx eslint .",
-    "lint:bare": "eslint --fix --ext .ts,.tsx ."
+    "lint:bare": "eslint --fix --ext .ts,.tsx .",
+    "lint:cross-env": "cross-env NODE_ENV=test eslint --cache .",
+    "lint:cross-env-bunx": "cross-env NODE_ENV=test bunx --bun eslint --cache .",
+    "lint:cross-env-npx": "cross-env NODE_ENV=test npx eslint .",
+    "lint:cross-env-arg": "cross-env NODE_ENV=test echo eslint --cache"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

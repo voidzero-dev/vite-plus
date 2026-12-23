@@ -33,20 +33,35 @@ env:
 
 jobs:
   detect-changes:
+    # rolldown-nightly.yml builds and tests these two branches, and nobody merges them.
+    if: >-
+      !contains(fromJSON('["nightly/rolldown", "nightly/rolldown-manual"]'), github.head_ref) ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      # snapshots is OR-ed in because the PTY runner stores its assertions
-      # as .md files (fixtures/**/snapshots/*.md), which the code filter's
-      # markdown exclusion would otherwise classify as docs-only.
-      code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      # PTY snapshots count as code even when stored as Markdown.
+      code-changed: >-
+        ${{ steps.filter.outputs.snapshots == 'true' ||
+            (steps.filter.outputs.code == 'true' && steps.homebrew.outputs.published-only != 'true') }}
+      docs-only: ${{ steps.filter.outputs.code == 'false' && steps.filter.outputs.snapshots == 'false' }}
+      android-changed: ${{ steps.android-filter.outputs.android }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      # Only the two nightly branches pin unreleased upstream commits
+      # (rfcs/rolldown-nightly-builds.md). This job does not run for them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::Only the nightly/rolldown branches can pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
       - name: Read Node.js version
         id: node-version
         run: |
@@ -70,21 +85,46 @@ jobs:
               - 'crates/vp_cli_snapshots/**'
             homebrew:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
 
-      - name: Check whether published Homebrew tests are required
+      # Inputs of the test-android job. A separate step, because the filters
+      # above require a file to match every pattern, and here one is enough.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: android-filter
+        with:
+          filters: |
+            android:
+              - 'crates/vp_shared/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/clone/**'
+              - '.github/actions/setup-rust/**'
+
+      - name: Select Homebrew release checks
         id: homebrew
         if: github.event_name == 'pull_request'
         env:
-          RELEASE_PR: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
+          RELEASE_BRANCH: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
+          # Explicit installation tests need the CLI build even on release PRs.
+          PUBLISHED_ONLY_REQUESTED: >-
+            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+                steps.filter.outputs.non-formula == 'false' &&
+                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
+                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const formula = fs.readFileSync('HomebrewFormula/vp.rb', 'utf8');
           const enabled = !/^\s*disable!\s/m.test(formula);
-          const required = process.env.RELEASE_PR === 'true' ||
+          const required = process.env.RELEASE_BRANCH === 'true' ||
             (process.env.FORMULA_CHANGED === 'true' && enabled);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+          const publishedOnly = required && process.env.PUBLISHED_ONLY_REQUESTED === 'true';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\npublished-only=${publishedOnly}\n`);
           JS
 
   homebrew-published:
@@ -101,7 +141,7 @@ jobs:
     # Docs-only changes skip the full CI matrix, so nothing else format-checks
     # them (code changes get `vp check` in cli-e2e-test). The required `done`
     # job waits for this check and propagates failures.
-    if: needs.detect-changes.outputs.code-changed == 'false'
+    if: needs.detect-changes.outputs.docs-only == 'true'
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     permissions:
@@ -161,7 +201,7 @@ jobs:
 
       - run: cargo check --all-targets --all-features
         env:
-          RUSTFLAGS: '-D warnings --cfg tokio_unstable' # also update .cargo/config.toml
+          RUSTFLAGS: '-D warnings'
 
       - run: just test
 
@@ -197,25 +237,25 @@ jobs:
 
       # Unset the empty RUSTFLAGS from `cargo xwin env` so Cargo merges
       # xwin's target flags with the Windows flags in .cargo/config.toml.
+      # The vendored `rolldown` package's tests use the `RewriteSameSizeWithOldMtime`
+      # variant only under `cfg(unix)`, so `-D warnings` rejects them on Windows.
+      # Excluding the package skips its tests; its library still gets checked as
+      # a dependency. Remove the exclusion after Rolldown fixes the warning.
       - name: Check Windows target
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
-          cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
-          cargo check --all-targets --all-features --target x86_64-pc-windows-msvc
+          cargo check --workspace --exclude rolldown --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
       # vp_cli_snapshots is excluded there too: its snapshot suite needs a
       # built vp and node at runtime and joins the Windows archive later.
-      # vp_trampoline is not a workspace member.
-      # Run its portable parser and layout tests on Unix.
-      # The Windows CLI snapshot suite tests Windows shim behavior.
       - name: Build test archive
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
-          cargo nextest archive $(for d in crates/*/; do n=$(basename $d); [ "$n" = "vp_cli_snapshots" ] || [ "$n" = "vp_trampoline" ] || echo -n "-p $n "; done) -p vite-plus-cli \
+          cargo nextest archive $(for d in crates/*/; do n=$(basename $d); [ "$n" = "vp_cli_snapshots" ] || echo -n "-p $n "; done) -p vite-plus-cli \
             --target x86_64-pc-windows-msvc --archive-file windows-tests.tar.zst
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -259,7 +299,7 @@ jobs:
         with:
           name: windows-test-archive
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
 
@@ -304,9 +344,7 @@ jobs:
       # build-dep since voidzero-dev/vite-task#344) can't link against a
       # static musl libc. vite+ ships as a NAPI module that links musl libc
       # dynamically anyway, so matching here is correct.
-      # Must mirror `.cargo/config.toml` rustflags — RUSTFLAGS env overrides
-      # both [build] and [target.*] levels.
-      RUSTFLAGS: --cfg tokio_unstable -C target-feature=-crt-static
+      RUSTFLAGS: -C target-feature=-crt-static
     steps:
       - name: Install Alpine dependencies
         shell: sh {0}
@@ -344,6 +382,68 @@ jobs:
       # Skip separate cargo check — cargo test already compiles everything.
       - run: just test
 
+  # vp publishes no Android build, but Termux users compile it, and on Android
+  # crates/vp_shared/src/http.rs loads the CA roots itself. No other job
+  # compiles or runs that code. The runner's NDK cross-compiles the vp_shared
+  # test binary, and adb runs it in an emulator as the shell user, against the
+  # CA directories of a real Android system image.
+  test-android:
+    needs: detect-changes
+    if: >-
+      needs.detect-changes.outputs.code-changed == 'true' &&
+      needs.detect-changes.outputs.android-changed == 'true'
+    name: Test (Android)
+    # GitHub-hosted: the image ships the Android SDK and NDK and exposes KVM.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          save-cache: ${{ github.ref_name == 'main' }}
+          cache-key: test-android
+
+      - name: Add the Android Rust target
+        run: rustup target add x86_64-linux-android
+
+      # aws-lc-sys compiles C for the target, and rustc links through the
+      # NDK's clang. API level 24 is the oldest Android that Termux supports.
+      - name: Build vp_shared tests
+        run: |
+          ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
+          export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          test_binary=$(
+            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
+              --message-format=json-render-diagnostics |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
+          )
+          test -f "$test_binary"
+          echo "TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # API level 34 (Android 14) is the first with the Conscrypt APEX CA
+      # directory, so the image has both directories that http.rs reads. The
+      # action runs each script line in its own shell, and adb shell exits
+      # with the status of the test binary.
+      - name: Run HTTP client tests in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: aosp_atd
+          arch: x86_64
+          script: |
+            adb push "$TEST_BINARY" /data/local/tmp/vp_shared_tests
+            adb shell "cd /data/local/tmp && chmod 755 vp_shared_tests && TMPDIR=/data/local/tmp ./vp_shared_tests http:: --test-threads=1"
+
   lint:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -369,22 +469,36 @@ jobs:
         run: |
           cargo shear
           cargo fmt --check
-          cargo fmt --manifest-path crates/vp_trampoline/Cargo.toml --check
           just lint
           # RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items
 
-      - uses: crate-ci/typos@7f9d0819ca1c008ade73f4b41fa9d258d48f605b # v1.51.1
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
           files: .
 
       - name: Install docs dependencies
         run: pnpm -C docs install --frozen-lockfile
 
-      # Retry once because `pnpm dedupe --check` re-resolves all dependencies and
-      # can non-deterministically flag optional transitive peers (e.g. oxc-resolver
-      # via dts-resolver) as dedup-able depending on async resolution order.
+      # `pnpm dedupe --check` resolves all dependencies again with live registry
+      # metadata, so it can fail when no dependency can be deduplicated:
+      # - The async resolution order can flag optional transitive peers (e.g.
+      #   oxc-resolver via dts-resolver) as dedup-able. One retry covers this.
+      # - A package deprecated after the last lockfile write makes pnpm add a
+      #   `deprecated:` line. pnpm then reports that no dependency resolution
+      #   would change. The step warns and passes, and the daily upgrade-deps
+      #   workflow refreshes the lockfile with `pnpm dedupe`.
       - name: Deduplicate dependencies
-        run: pnpm dedupe --check || pnpm dedupe --check
+        run: |
+          log="$RUNNER_TEMP/dedupe-check.log"
+          check() { pnpm dedupe --check 2>&1 | tee "$log"; }
+          if check || check; then
+            exit 0
+          fi
+          if grep -qF 'no dependency resolution would change' "$log"; then
+            echo "::warning title=Stale lockfile metadata::pnpm-lock.yaml has stale registry metadata and no dependency to deduplicate. Run 'pnpm dedupe' to refresh it."
+            exit 0
+          fi
+          exit 1
 
       - wait: rust-lint
 
@@ -1010,7 +1124,7 @@ jobs:
         run: cargo test -p vp_cli_snapshots --no-run --message-format=json > "$RUNNER_TEMP/snapshot-test-build.json"
 
       - name: Test snapshot runner utilities
-        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit
+        run: cargo test -p vp_cli_snapshots --test redact_unit --test shard_unit --test registry_pack_unit --test report_unit --test schedule_unit --test prewarm_unit
 
       - name: Package CLI test binaries
         run: |
@@ -1077,7 +1191,8 @@ jobs:
                 sudo apt-get update
                 sudo apt-get install --yes "$snapshot_shell"
               else
-                brew install "$snapshot_shell"
+                # The snapshots only need the binaries. Fish 4.9.3 can fail during Homebrew's post-install step.
+                brew install --skip-post-install "$snapshot_shell"
               fi
             fi
             "$snapshot_shell" --version
@@ -1088,7 +1203,7 @@ jobs:
         uses: hustcer/setup-nu@eacad52a4634c4f8d17a94916f93be6856861b9c # v3.29
         with:
           # renovate: datasource=github-releases depName=nushell/nushell
-          version: '0.116.1'
+          version: '0.118.0'
 
       - uses: ./.github/actions/setup-ci-node
 
@@ -1216,7 +1331,7 @@ jobs:
         with:
           name: windows-snapshot-test-archive
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
 
@@ -1426,6 +1541,16 @@ jobs:
               tsc --version
               vp uninstall -g typescript
 
+              # Without a CA store, the bundled Mozilla roots keep HTTPS working
+              # on musl. Drop the cached Node.js index so that the command
+              # connects, and check the trace line of the fallback.
+              data_dir=\$(VP_DUMP_DIRS=1 vp | awk '\$1 == \"data\" { print \$2 }')
+              rm -f \"\$data_dir/js_runtime/node/index_cache.json\"
+              mv /etc/ssl /etc/ssl.hidden
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 || { cat /tmp/fallback.log; exit 1; }
+              grep -F 'bundled Mozilla root certificates' /tmp/fallback.log || { cat /tmp/fallback.log; exit 1; }
+              mv /etc/ssl.hidden /etc/ssl
+
               git config --global --add safe.directory /workspace
               RUST_BACKTRACE=1 pnpm test:unit
             "
@@ -1436,6 +1561,8 @@ jobs:
   # is built inside a bookworm container so the binary's glibc floor matches
   # the runtime image, then runs in node:24-bookworm-slim (the image from the
   # report) where HTTPS must work through the bundled Mozilla roots fallback.
+  # The same image checks that SSL_CERT_FILE, which replaces the system store
+  # on Linux, is never widened with the bundled roots.
   certless-image-test:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -1451,7 +1578,7 @@ jobs:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: certless-image-test
 
-      # Mounting the host rustup and cargo homes reuses the pinned nightly
+      # Mounting the host rustup and cargo homes reuses the pinned toolchain
       # that setup-rust installed and the restored registry cache, so the
       # container downloads nothing on a warm run (rustup dist binaries
       # target glibc 2.17 and run on bookworm's 2.36). `rustup show` still
@@ -1474,11 +1601,19 @@ jobs:
       - name: Restore Cargo cache ownership
         run: sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo/registry" "$HOME/.cargo/git" target
 
+      # A CA that signed no server certificate, for the restricted trust store check.
+      - name: Create a private CA
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout /dev/null -subj "/CN=vp test private CA" -days 1 \
+            -out "$RUNNER_TEMP/private-ca.pem"
+
       - name: Run vp in node:24-bookworm-slim without a CA store
         run: |
           docker run --rm \
             -e VP_NODE_DIST_MIRROR \
             -v "${{ github.workspace }}/target/debug/vp:/usr/local/bin/vp:ro" \
+            -v "$RUNNER_TEMP/private-ca.pem:/private-ca.pem:ro" \
             node:24-bookworm-slim bash -c '
               set -ex
               # The image must actually lack the CA bundle, or this job stops
@@ -1486,9 +1621,38 @@ jobs:
               test ! -e /etc/ssl/certs/ca-certificates.crt
               # Exercise commands on the mounted build without installing a published package.
               touch /usr/local/bin/.vp-setup-complete
-              vp --version
+
+              # Run the failing checks first. Once the Node.js index is cached
+              # (`vp --version` also caches it), vp answers from the cache when
+              # a request fails.
+
+              # SSL_CERT_FILE replaces the system store on Linux. A file that
+              # supplies no certificates fails the client build and is named in
+              # the error; vp does not fall back to the bundled roots.
+              if SSL_CERT_FILE=/missing.pem vp env list-remote --lts > /tmp/missing.log 2>&1; then
+                cat /tmp/missing.log
+                exit 1
+              fi
+              grep -F "SSL_CERT_FILE=\"/missing.pem\" replaces the system CA store" /tmp/missing.log \
+                || { cat /tmp/missing.log; exit 1; }
+
+              # A populated trust store stays authoritative: with only the
+              # private CA, the certificate of the mirror is rejected.
+              if SSL_CERT_FILE=/private-ca.pem vp env list-remote --lts > /tmp/restricted.log 2>&1; then
+                cat /tmp/restricted.log
+                exit 1
+              fi
+              grep -Fi "certificate" /tmp/restricted.log || { cat /tmp/restricted.log; exit 1; }
+
               # HTTPS to the Node.js mirror through the shared client; exits nonzero
-              # without the bundled-roots fallback.
+              # without the bundled-roots fallback. The trace line shows that the
+              # bundled roots, not a CA file in the image, verified the server.
+              VP_LOG=vp_shared=debug vp env list-remote --lts > /tmp/fallback.log 2>&1 \
+                || { cat /tmp/fallback.log; exit 1; }
+              grep -F "bundled Mozilla root certificates" /tmp/fallback.log \
+                || { cat /tmp/fallback.log; exit 1; }
+              vp --version
+              # The index is cached now; this run checks its content.
               vp env list-remote --lts --json > /tmp/vp-versions.json
               node -e "const versions = require(\"/tmp/vp-versions.json\"); if (!versions.node?.length) process.exit(1)"
             '
@@ -1701,6 +1865,7 @@ jobs:
       - test-windows
       - build-windows-cli
       - test-musl
+      - test-android
       - lint
       - cli-e2e-test
       - cli-e2e-test-musl

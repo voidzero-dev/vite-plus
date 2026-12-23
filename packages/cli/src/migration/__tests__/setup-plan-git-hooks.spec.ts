@@ -369,6 +369,75 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       expect(readPackageJson(tmpDir).scripts?.prepare).toBe('vp config && tsc -b');
     });
 
+    it.each([
+      ['yarn', '4.19.0', true, 'postinstall', 'vp config || true'],
+      ['yarn', '4.19.0', undefined, 'prepare', 'vp config'],
+      ['yarn', '1.22.22', true, 'prepare', 'vp config'],
+      ['pnpm', '12.11.2', true, 'prepare', 'vp config'],
+    ] as const)(
+      'writes the hook refresh for %s %s with private=%s to %s',
+      (packageManager, packageManagerVersion, isPrivate, lifecycle, command) => {
+        writePackageJson(tmpDir, { private: isPrivate });
+        writeProjectHooks();
+
+        expect(
+          installGitHooks(tmpDir, true, undefined, { packageManager, packageManagerVersion }),
+        ).toBe(true);
+
+        expect(readPackageJson(tmpDir).scripts).toEqual({ [lifecycle]: command });
+      },
+    );
+
+    it('keeps a Yarn Modern postinstall that already refreshes the hooks', () => {
+      writePackageJson(tmpDir, { private: true, scripts: { postinstall: 'vp config || true' } });
+      writeProjectHooks();
+
+      expect(
+        installGitHooks(tmpDir, true, undefined, {
+          packageManager: PackageManager.yarn,
+          packageManagerVersion: '4.19.0',
+        }),
+      ).toBe(true);
+
+      expect(readPackageJson(tmpDir).scripts).toEqual({ postinstall: 'vp config || true' });
+    });
+
+    it('prepends vp config to an existing Yarn Modern postinstall script', () => {
+      writePackageJson(tmpDir, {
+        private: true,
+        scripts: { prepare: 'tsc -b', postinstall: 'node setup.js' },
+      });
+      writeProjectHooks();
+
+      expect(
+        installGitHooks(tmpDir, true, undefined, {
+          packageManager: PackageManager.yarn,
+          packageManagerVersion: '4.19.0',
+        }),
+      ).toBe(true);
+
+      expect(readPackageJson(tmpDir).scripts).toEqual({
+        prepare: 'tsc -b',
+        postinstall: 'vp config || true && node setup.js',
+      });
+    });
+
+    it('prepends the Yarn Modern refresh once to a postinstall that needs shell evaluation', () => {
+      writePackageJson(tmpDir, {
+        private: true,
+        scripts: { postinstall: 'echo "$(node --version)"' },
+      });
+      writeProjectHooks();
+      const manager = { packageManager: PackageManager.yarn, packageManagerVersion: '4.19.0' };
+
+      expect(installGitHooks(tmpDir, true, undefined, manager)).toBe(true);
+      expect(installGitHooks(tmpDir, true, undefined, manager)).toBe(true);
+
+      expect(readPackageJson(tmpDir).scripts).toEqual({
+        postinstall: 'vp config || true && echo "$(node --version)"',
+      });
+    });
+
     it('still runs the existing preflight checks', async () => {
       git(tmpDir, 'init', '-q');
       writeProjectHooks();

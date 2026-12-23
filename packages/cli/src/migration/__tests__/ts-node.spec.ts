@@ -588,6 +588,27 @@ describe('ts-node migration', () => {
     expect(report.warnings).toContainEqual(expect.stringContaining(`${file} still uses ts-node`));
   });
 
+  it('ignores ts-node uses in Git-ignored directories', () => {
+    write('.gitignore', 'node_modules/\nbower_components/\n');
+    const sample = "exports.config = { onPrepare() { require('ts-node').register(); } };\n";
+    write('bower_components/some-lib/samples/app/protractor.conf.js', sample);
+    expect(detectTsNodeProject(root)).toBe(false);
+
+    write('vendor/some-lib/samples/app/protractor.conf.js', sample);
+    expect(detectTsNodeProject(root)).toBe(true);
+  });
+
+  it('scans a Git-ignored workspace package in full', () => {
+    // Root the ignore rules at the repository, as in a real checkout.
+    fs.mkdirSync(path.join(root, '.git'));
+    write('.gitignore', 'packages/generated/\n');
+    write('packages/generated/package.json', { name: 'generated' });
+    write('packages/generated/src/register.js', "require('ts-node').register();\n");
+    expect(detectTsNodeProject(root, [{ name: 'generated', path: 'packages/generated' }])).toBe(
+      true,
+    );
+  });
+
   it.each(['dependencies', 'optionalDependencies', 'peerDependencies'])(
     'preserves scripts that need ts-node at runtime through %s',
     (field) => {
@@ -608,9 +629,19 @@ describe('ts-node migration', () => {
     });
     const report = createMigrationReport();
     expect(detectTsNodeProject(root)).toBe(true);
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
     expect(migrateTsNodeToVpx(root, undefined, report).changed).toBe(false);
     expect(report.tsNodeMigrated).toBe(false);
     expect(report.warnings).toContainEqual(expect.stringContaining('type-checks'));
+  });
+
+  it('separates kept uses from uses that migration changes', () => {
+    write('src/register.cjs', "require('ts-node').register();\n");
+    expect(detectTsNodeProject(root)).toBe(true);
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(false);
+
+    write('package.json', { scripts: { seed: 'ts-node -T a.ts' } });
+    expect(detectTsNodeProject(root, undefined, { includeKeptUses: false })).toBe(true);
   });
 
   it('retains workspace and nested-package dependencies until all their users migrate', () => {
