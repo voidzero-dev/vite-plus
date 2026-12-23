@@ -81,6 +81,10 @@ pub struct PackageMetadata {
     /// Absent for local sources and older installs whose script policy is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_install: Option<RegistryInstall>,
+    /// Whether npm blocked install scripts, so `vp update -g <package>` installs
+    /// the package again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked_scripts: bool,
     /// Package manager used for installation (npm, yarn, pnpm)
     pub manager: String,
     /// Installation timestamp
@@ -125,6 +129,7 @@ impl PackageMetadata {
             version_spec: None,
             source_spec: None,
             registry_install: None,
+            blocked_scripts: false,
             manager,
             installed_at: Timestamp::now(),
         }

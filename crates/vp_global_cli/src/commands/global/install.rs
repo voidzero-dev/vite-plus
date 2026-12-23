@@ -28,9 +28,9 @@ use crate::{
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
-            exact_version_spec, is_local_package_spec, latest_release_spec, non_registry_spec,
-            parse_package_spec, real_folder_path, split_package_spec, unsupported_node_message,
-            update_version_spec, version_satisfies,
+            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
+            real_folder_path, split_package_spec, unsupported_node_message, update_version_spec,
+            version_satisfies,
         },
     },
     error::Error,
@@ -152,9 +152,6 @@ pub struct InstallTarget {
     /// name prefers releases whose `engines` fit the current Node.js, so it
     /// can pick another version than the caller resolved.
     pub version: Option<String>,
-    /// Whether an update resolved a bare name in `spec` to the `latest` release.
-    /// It can hold that release back and install another one.
-    pub is_latest: bool,
     /// Registry deprecation message of `version`. npm prints its own warning
     /// only in output that stays hidden on success.
     pub deprecated: Option<String>,
@@ -162,7 +159,7 @@ pub struct InstallTarget {
 
 impl From<String> for InstallTarget {
     fn from(spec: String) -> Self {
-        Self { spec, version: None, is_latest: false, deprecated: None }
+        Self { spec, version: None, deprecated: None }
     }
 }
 
@@ -421,6 +418,7 @@ pub async fn install(
         metadata.version_spec = update_version_spec(&target.spec);
         metadata.source_spec = non_registry_spec(&target.spec);
         metadata.registry_install = registry_install;
+        metadata.blocked_scripts = !blocked_scripts.is_empty();
 
         let mut rollback = BinRollback::default();
         let result = async {
@@ -491,14 +489,10 @@ pub async fn install(
             output::warn(&deprecation_message(&package_name, version, message));
         }
         if !blocked_scripts.is_empty() {
-            let spec = if target.is_latest {
-                latest_release_spec(&target.spec)
-            } else {
-                target.spec.clone()
-            };
             let hint = BlockedScriptsHint {
                 package_name: &package_name,
-                spec: &spec,
+                spec: &target.spec,
+                update,
                 // An update always passes the Node.js version, so it is not a choice of the user.
                 node_option: options.node_version.filter(|_| !update),
                 // npm copies the folder if the `install-links` setting is on.
@@ -717,8 +711,9 @@ fn blocked_scripts(npm_stderr: &[u8]) -> Vec<String> {
 #[derive(Default)]
 struct BlockedScriptsHint<'a> {
     package_name: &'a str,
-    /// Spec that installs the same release again.
     spec: &'a str,
+    /// Whether `vp update -g` installed the package.
+    update: bool,
     /// Value of `--node`.
     node_option: Option<&'a str>,
     /// Real path of the local folder that `spec` names.
@@ -745,11 +740,16 @@ impl BlockedScriptsHint<'_> {
             })
             .collect();
         let allowed = format!("`{}`", allowed.join(","));
-        let mut args = vec!["vp", "install", "-g"];
+        // `vp install -g` can resolve a name or range to an older release than the update did.
+        let operation = if self.update { "update" } else { "install" };
+        // An update by name uses the recorded tag or range, but `latest` is not recorded.
+        let is_recorded = self.update && update_version_spec(self.spec).is_some();
+        let spec = if is_recorded { self.package_name } else { self.spec };
+        let mut args = vec!["vp", operation, "-g"];
         if let Some(node_version) = self.node_option {
             args.extend(["--node", node_version]);
         }
-        args.push(source.as_deref().unwrap_or(self.spec));
+        args.push(source.as_deref().unwrap_or(spec));
         let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
         let command = format_command_args(None, &args);
         // A setting or a command with a redacted credential would fail.
@@ -1784,7 +1784,29 @@ printf '#!/bin/sh\n' > "$package/cli"
         );
         // No shell-independent quotes exist for `^`.
         assert_eq!(hint("tool@^1"), expected("`tool,@scope/native`", "install the package again"));
+        let update_hint = |spec: &str| {
+            let package_name = "tool";
+            last_line(BlockedScriptsHint { package_name, spec, update: true, ..Default::default() })
+        };
+        for spec in ["tool", "tool@^1", "tool@npm:other@1"] {
+            assert_eq!(
+                update_hint(spec),
+                expected("`tool,@scope/native`", "run `vp update -g tool` again")
+            );
+        }
+        // The `tag` setting of npm can give a bare name another release.
+        assert_eq!(
+            update_hint("tool@latest"),
+            expected("`tool,@scope/native`", "run `vp update -g \"tool@latest\"` again")
+        );
         let url = "tool@https://example.com/tool.tgz";
+        assert_eq!(
+            update_hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp update -g \"{url}\"` again")
+            )
+        );
         assert_eq!(
             hint(url),
             expected(

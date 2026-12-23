@@ -58,13 +58,15 @@ vp install -g --force typescript@5.7.3
 
 npm 12 blocks the install scripts of packages that its `allow-scripts` setting does not cover. The installation or update succeeds, but a command that needs its `postinstall` script can fail. Vite+ then lists the blocked scripts in a warning. An update with npm 12 also blocks the scripts of a package that an older npm installed.
 
-To allow the scripts, add the packages to your user `.npmrc` file and install the package again:
+To allow the scripts, add the packages to your user `.npmrc` file:
 
 ```ini [~/.npmrc]
 allow-scripts=@opencode/cli,esbuild
 ```
 
 Put all packages in one list, because npm reads only the last `allow-scripts` line. The `npm_config_allow_scripts` environment variable overrides the list in `.npmrc`. For a package from a folder, tarball, Git repository, or URL, add its source, such as `my-tool@/path/to/my-tool.tgz`, instead of its name. Use the real path of a folder, without symlinks, and omit the `#ref` of a Git source.
+
+Then repeat the `vp install -g` command. After an update, run `vp update -g` with the package name, such as `vp update -g @opencode/cli`. Without a newer version, it installs the same version again, and it keeps the recorded tag or range. For a package from a folder, tarball, Git repository, or URL, use its source instead of its name.
 
 npm 12 also refuses to install from a Git repository or a remote URL. To allow the packages that you name on the command line, set `allow-git=root` or `allow-remote=root` in your user `.npmrc` file.
 
