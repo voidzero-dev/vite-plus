@@ -40,7 +40,7 @@ catalog:
   '@vitest/utils': 5.1.2
   bingo: ^0.18.0
   cac: ^7.1.0
-  cross-spawn: ^7.0.5
+  cross-spawn: ^7.1.2
   detect-indent: ^7.0.2
   detect-newline: ^4.0.1
   emnapi: 2.0.0-beta.6

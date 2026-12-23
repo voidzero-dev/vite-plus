@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Version};
 use vt_path::AbsolutePathBuf;
 
-use super::{bin_config::BinConfig, config::get_packages_dir};
+use super::{
+    bin_config::BinConfig,
+    config::{get_node_modules_dir, get_packages_dir},
+};
 use crate::{commands::global, error::Error};
 
 // This is legacy, for old Vite+ version's compatibility
@@ -71,6 +74,10 @@ pub struct PackageMetadata {
     /// `None` means the implicit `latest` tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_spec: Option<String>,
+    /// Spec that reinstalls a package that did not come from the registry.
+    /// Absent for registry packages and for installs older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_spec: Option<String>,
     /// Absent for local sources and older installs whose script policy is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_install: Option<RegistryInstall>,
@@ -116,6 +123,7 @@ impl PackageMetadata {
             bins,
             js_bins,
             version_spec: None,
+            source_spec: None,
             registry_install: None,
             manager,
             installed_at: Timestamp::now(),
@@ -130,6 +138,27 @@ impl PackageMetadata {
             Some(spec) => format!("{}@{spec}", self.name),
             None => self.name.clone(),
         }
+    }
+
+    /// Spec that reinstalls this package from its folder, tarball, Git
+    /// repository, or URL. `None` for a registry package, and for a tarball,
+    /// Git, or URL install whose metadata has no `source_spec`.
+    pub fn non_registry_spec(&self) -> Option<String> {
+        self.source_spec.clone().or_else(|| {
+            if self.registry_install.is_some() {
+                return None;
+            }
+            // Older installs have no recorded source, but npm links a folder.
+            // Its `linked` install strategy links registry packages too, to a
+            // store inside the installation.
+            // npm computes relative links from the real path.
+            let installation_dir = dunce::canonicalize(self.installation_dir().ok()?).ok()?;
+            let installation_dir = AbsolutePathBuf::new(installation_dir)?;
+            let link = get_node_modules_dir(&installation_dir, &self.name);
+            let target = link.parent()?.join(std::fs::read_link(&link).ok()?).clean()?;
+            (!target.as_path().starts_with(&installation_dir))
+                .then(|| format!("{}@{}", self.name, target.as_path().display()))
+        })
     }
 
     /// Registry package installed under this name, when it is an npm alias.
@@ -414,6 +443,43 @@ mod tests {
         assert_eq!(metadata.update_spec(), "typescript@npm:cowsay@^1.5");
         assert_eq!(metadata.latest_version_spec().as_deref(), Some("npm:cowsay"));
         assert_eq!(metadata.latest_spec(), "typescript@npm:cowsay");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unrecorded_link_is_local_only_outside_the_installation() {
+        use std::os::unix::fs::symlink;
+
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let root = dunce::canonicalize(temp_dir.path()).unwrap();
+        // A symlinked home at another depth: npm's relative links start at the real path.
+        let home = root.join("home");
+        std::fs::create_dir_all(root.join("real/home")).unwrap();
+        symlink("real/home", &home).unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, &home)], |_| {
+            let metadata = PackageMetadata::new(
+                "some-pkg".to_string(),
+                "1.0.0".to_string(),
+                "22.0.0".to_string(),
+                None,
+                vec![],
+                HashSet::new(),
+                "npm".to_string(),
+            );
+            let node_modules = metadata.installation_dir().unwrap().join("lib/node_modules");
+            let link = node_modules.join("some-pkg");
+            let store = ".store/some-pkg@1.0.0/node_modules/some-pkg";
+            std::fs::create_dir_all(node_modules.join(store)).unwrap();
+            symlink(store, &link).unwrap();
+            assert_eq!(metadata.non_registry_spec(), None);
+
+            let folder = root.join("folder");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::remove_file(&link).unwrap();
+            symlink("../../../../../../folder", &link).unwrap();
+            let expected = format!("some-pkg@{}", folder.display());
+            assert_eq!(metadata.non_registry_spec(), Some(expected));
+        });
     }
 
     #[test]

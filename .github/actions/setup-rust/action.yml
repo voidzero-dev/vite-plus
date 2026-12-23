@@ -51,7 +51,10 @@ runs:
         ZSTD_CLEVEL: '9'
       with:
         prefix-key: v2-rust
-        shared-key: ${{ inputs.cache-key }}
+        # Keys that end in `-ci` hold dependencies built with [profile.ci]. The key
+        # does not cover the profile, and rust-cache saves nothing after an exact
+        # match. Raise the version here when that profile changes.
+        shared-key: ${{ inputs.cache-key }}${{ endsWith(inputs.cache-key, '-ci') && '-v2' || '' }}
         save-if: ${{ inputs.save-cache == 'true' }}
         cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
         cache-targets: ${{ inputs.target-dir && 'false' || 'true' }}
