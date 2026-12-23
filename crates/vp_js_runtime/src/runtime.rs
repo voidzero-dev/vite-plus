@@ -864,7 +864,6 @@ pub async fn select_project_node_version(
 /// Currently only supports Node.js runtime.
 pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result<JsRuntime, Error> {
     let provider = NodeProvider::new();
-    let cache_dir = crate::cache::get_cache_dir()?;
 
     // A parse error in the project's own package.json fails. The walk skips a
     // manifest that does not parse, so check this one explicitly.
@@ -880,7 +879,7 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
     );
 
     // Resolve version (if range/partial → exact)
-    let version = resolve_version_for_project(version_req, &provider, &cache_dir).await?;
+    let version = resolve_version_for_project(version_req, &provider).await?;
 
     // Check compatibility with lower priority sources
     if let Some(selected) = &selected {
@@ -899,7 +898,6 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
 async fn resolve_version_for_project(
     version_req: &str,
     provider: &NodeProvider,
-    cache_dir: &AbsolutePath,
 ) -> Result<Str, Error> {
     if version_req.is_empty() {
         // No source specified - fetch latest LTS from network
@@ -926,15 +924,7 @@ async fn resolve_version_for_project(
         return Ok(normalized.into());
     }
 
-    // Check local cache first
-    if let Some(cached) = provider.find_cached_version(version_req, cache_dir).await? {
-        tracing::debug!("Found cached version {cached} satisfying {version_req}");
-        return Ok(cached);
-    }
-
-    // Resolve from network
-    tracing::debug!("Resolving version requirement from network: {version_req}");
-    provider.resolve_version(version_req).await
+    Ok(provider.resolve_project_range(version_req).await?.0)
 }
 
 /// Check if the resolved version satisfies the lower-priority constraints of
