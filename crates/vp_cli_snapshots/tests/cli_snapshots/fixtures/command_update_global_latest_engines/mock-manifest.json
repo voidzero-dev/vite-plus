@@ -129,5 +129,48 @@
         "deprecated": "Accidentally published; use 1.0.0"
       }
     }
+  },
+  "vp-test-engine-postinstall": {
+    "name": "vp-test-engine-postinstall",
+    "dist-tags": {
+      "latest": "2.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vp-test-engine-postinstall",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-engine-postinstall": "cli.cjs"
+        },
+        "scripts": {
+          "postinstall": "node postinstall.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-engine-postinstall/-/vp-test-engine-postinstall-1.0.0.tgz",
+          "integrity": "sha512-DUFt0xT8ZGjp9PbaFIe8iLwEHn7EAxqzIs6ZTFF6thwXYclGaM8+ReuZB28bCL3eh3Efy+l92gRejiRi3sqa3g=="
+        }
+      },
+      "2.0.0": {
+        "name": "vp-test-engine-postinstall",
+        "version": "2.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-engine-postinstall": "cli.cjs"
+        },
+        "scripts": {
+          "postinstall": "node postinstall.cjs"
+        },
+        "engines": {
+          "node": ">=99"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-engine-postinstall/-/vp-test-engine-postinstall-2.0.0.tgz",
+          "integrity": "sha512-oPUpIBnpyRnWzJBE0nxHCPbISMq45C03qakG9KnBQoIyCd9vreHotFtSmKq009Q7lXFnJbGY/mJ6ipgTXgqujQ=="
+        }
+      }
+    }
   }
 }

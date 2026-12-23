@@ -27,7 +27,7 @@ pub mod packages;
 pub struct Release {
     pub version: String,
     /// npm prefers the default tag over a higher version within a range.
-    is_latest: bool,
+    pub(crate) is_latest: bool,
     pub node_engine: Option<String>,
     pub deprecated: Option<String>,
 }
@@ -436,6 +436,15 @@ pub(crate) fn exact_version_spec(package_name: &str, spec: &str, version: &str) 
     }
 }
 
+/// Adds the `latest` tag to a spec without a tag, range, or version. npm can
+/// select an older release for a bare name, because of `engines` or a deprecation.
+pub(crate) fn latest_release_spec(spec: &str) -> String {
+    match split_package_spec(registry_query_spec(spec)) {
+        (_, None) => format!("{spec}@latest"),
+        _ => spec.to_owned(),
+    }
+}
+
 /// `npm view` rejects alias specs, so query the aliased package itself.
 fn registry_query_spec(spec: &str) -> &str {
     if !is_local_package_spec(spec)
@@ -445,6 +454,18 @@ fn registry_query_spec(spec: &str) -> &str {
         return target;
     }
     spec
+}
+
+/// Real path of the local folder that `spec` names, with or without a package
+/// name. `None` when the path has no symlinks.
+pub(crate) fn real_folder_path(spec: &str) -> Option<AbsolutePathBuf> {
+    let path = if is_local_package_spec(spec) { spec } else { split_package_spec(spec).1? };
+    let path = resolve_local_package_path(path).ok().filter(|_| is_local_package_spec(path))?;
+    let path = path.clean()?;
+    let real = dunce::canonicalize(&path).ok().filter(|real| real.is_dir())?;
+    // npm resolves symlinks but keeps the letter case that the user typed.
+    let has_symlink = !real.as_os_str().eq_ignore_ascii_case(path.as_path().as_os_str());
+    has_symlink.then(|| AbsolutePathBuf::new(real)).flatten()
 }
 
 fn resolve_local_package_path(spec: &str) -> Result<AbsolutePathBuf, Error> {
@@ -765,6 +786,20 @@ mod tests {
             exact_version_spec("alias", "alias@npm:@types/node@^20", "20.1.0"),
             "alias@npm:@types/node@20.1.0"
         );
+    }
+
+    #[test]
+    fn latest_release_spec_adds_the_tag_to_a_bare_name() {
+        for (spec, expected) in [
+            ("pkg", "pkg@latest"),
+            ("@scope/pkg", "@scope/pkg@latest"),
+            ("alias@npm:@scope/pkg", "alias@npm:@scope/pkg@latest"),
+            ("pkg@next", "pkg@next"),
+            ("pkg@^1", "pkg@^1"),
+            ("alias@npm:pkg@1", "alias@npm:pkg@1"),
+        ] {
+            assert_eq!(latest_release_spec(spec), expected);
+        }
     }
 
     #[test]

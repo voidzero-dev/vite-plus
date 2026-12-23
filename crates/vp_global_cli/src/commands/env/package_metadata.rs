@@ -149,16 +149,21 @@ impl PackageMetadata {
                 return None;
             }
             // Older installs have no recorded source, but npm links a folder.
-            // Its `linked` install strategy links registry packages too, to a
-            // store inside the installation.
-            // npm computes relative links from the real path.
-            let installation_dir = dunce::canonicalize(self.installation_dir().ok()?).ok()?;
-            let installation_dir = AbsolutePathBuf::new(installation_dir)?;
-            let link = get_node_modules_dir(&installation_dir, &self.name);
-            let target = link.parent()?.join(std::fs::read_link(&link).ok()?).clean()?;
-            (!target.as_path().starts_with(&installation_dir))
-                .then(|| format!("{}@{}", self.name, target.as_path().display()))
+            let folder = self.linked_folder()?;
+            Some(format!("{}@{}", self.name, folder.as_path().display()))
         })
+    }
+
+    /// Real path of the folder that npm linked for this package, if any.
+    pub(crate) fn linked_folder(&self) -> Option<AbsolutePathBuf> {
+        // npm computes relative links from the real path.
+        let installation_dir = dunce::canonicalize(self.installation_dir().ok()?).ok()?;
+        let installation_dir = AbsolutePathBuf::new(installation_dir)?;
+        let link = get_node_modules_dir(&installation_dir, &self.name);
+        let target = link.parent()?.join(std::fs::read_link(&link).ok()?).clean()?;
+        // The `linked` install strategy of npm links registry packages too, to a
+        // store inside the installation.
+        (!target.as_path().starts_with(&installation_dir)).then_some(target)
     }
 
     /// Registry package installed under this name, when it is an npm alias.

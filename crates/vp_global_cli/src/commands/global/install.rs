@@ -28,8 +28,9 @@ use crate::{
         },
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
-            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
-            split_package_spec, unsupported_node_message, update_version_spec, version_satisfies,
+            exact_version_spec, is_local_package_spec, latest_release_spec, non_registry_spec,
+            parse_package_spec, real_folder_path, split_package_spec, unsupported_node_message,
+            update_version_spec, version_satisfies,
         },
     },
     error::Error,
@@ -151,6 +152,9 @@ pub struct InstallTarget {
     /// name prefers releases whose `engines` fit the current Node.js, so it
     /// can pick another version than the caller resolved.
     pub version: Option<String>,
+    /// Whether an update resolved a bare name in `spec` to the `latest` release.
+    /// It can hold that release back and install another one.
+    pub is_latest: bool,
     /// Registry deprecation message of `version`. npm prints its own warning
     /// only in output that stays hidden on success.
     pub deprecated: Option<String>,
@@ -158,7 +162,7 @@ pub struct InstallTarget {
 
 impl From<String> for InstallTarget {
     fn from(spec: String) -> Self {
-        Self { spec, version: None, deprecated: None }
+        Self { spec, version: None, is_latest: false, deprecated: None }
     }
 }
 
@@ -487,14 +491,21 @@ pub async fn install(
             output::warn(&deprecation_message(&package_name, version, message));
         }
         if !blocked_scripts.is_empty() {
-            // An update always passes the Node.js version, so it is not a choice of the user.
-            let node_option = options.node_version.filter(|_| !update);
-            output::warn(&blocked_scripts_message(
-                &package_name,
-                &target.spec,
-                node_option,
-                &blocked_scripts,
-            ));
+            let spec = if target.is_latest {
+                latest_release_spec(&target.spec)
+            } else {
+                target.spec.clone()
+            };
+            let hint = BlockedScriptsHint {
+                package_name: &package_name,
+                spec: &spec,
+                // An update always passes the Node.js version, so it is not a choice of the user.
+                node_option: options.node_version.filter(|_| !update),
+                // npm copies the folder if the `install-links` setting is on.
+                local_folder: metadata.linked_folder().or_else(|| real_folder_path(&target.spec)),
+                env_name: vp_pm_cli::npm_config_env_name("allow-scripts"),
+            };
+            output::warn(&hint.message(&blocked_scripts));
         }
         if index + 1 < packages_count {
             output::raw("");
@@ -576,7 +587,9 @@ async fn install_one(
     let install_id = new_install_id();
     let install_dir = PackageMetadata::installation_dir_for(package_name, &install_id)?;
     let lock_file = lock_install_dir(&install_dir)?;
-    tokio::fs::create_dir_all(&install_dir).await?;
+    // With `strict-allow-scripts`, npm fails if the parent of `node_modules` does not exist.
+    let root = if cfg!(windows) { install_dir.clone() } else { install_dir.join("lib") };
+    tokio::fs::create_dir_all(&root).await?;
 
     // 2. Run npm install with prefix set to the final installation directory.
     let mut command = registry.command()?;
@@ -700,45 +713,63 @@ fn blocked_scripts(npm_stderr: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Warning for the scripts that npm blocked while it installed `package_name` from `spec`.
-/// `node_option` is the value of `--node`.
-fn blocked_scripts_message(
-    package_name: &str,
-    spec: &str,
-    node_option: Option<&str>,
-    blocked_scripts: &[String],
-) -> String {
-    let source = non_registry_spec(spec);
-    // npm matches a folder, tarball, Git repository, or URL by its source, not by its name.
-    // `#` starts a comment in `.npmrc`, and npm does not match a Git tag or branch.
-    let allowed_source = source.as_deref().and_then(|source| source.split('#').next());
-    let allowed: Vec<_> = blocked_scripts
-        .iter()
-        .filter_map(|entry| entry.split_once(' '))
-        .map(|(package, _)| match (split_package_spec(package).0, allowed_source) {
-            (name, Some(source)) if name == package_name => source,
-            (name, _) => name,
-        })
-        .collect();
-    let allowed = format!("`{}`", allowed.join(","));
-    let mut args = vec!["vp", "install", "-g"];
-    if let Some(node_version) = node_option {
-        args.extend(["--node", node_version]);
+/// How to run the scripts that npm blocked while it installed a package.
+#[derive(Default)]
+struct BlockedScriptsHint<'a> {
+    package_name: &'a str,
+    /// Spec that installs the same release again.
+    spec: &'a str,
+    /// Value of `--node`.
+    node_option: Option<&'a str>,
+    /// Real path of the local folder that `spec` names.
+    local_folder: Option<AbsolutePathBuf>,
+    /// Environment variable that overrides `allow-scripts` in `.npmrc`.
+    env_name: Option<String>,
+}
+
+impl BlockedScriptsHint<'_> {
+    fn message(&self, blocked_scripts: &[String]) -> String {
+        let source = non_registry_spec(self.spec);
+        // npm matches a folder, tarball, Git repository, or URL by its source, not by its name.
+        let allowed_source = source.as_deref().map(|source| match &self.local_folder {
+            Some(folder) => folder.as_path().display().to_string(),
+            // `#` starts a comment in `.npmrc`, and npm does not match a Git tag or branch.
+            None => source.split('#').next().unwrap_or(source).to_owned(),
+        });
+        let allowed: Vec<_> = blocked_scripts
+            .iter()
+            .filter_map(|entry| entry.split_once(' '))
+            .map(|(package, _)| match (split_package_spec(package).0, &allowed_source) {
+                (name, Some(source)) if name == self.package_name => source.as_str(),
+                (name, _) => name,
+            })
+            .collect();
+        let allowed = format!("`{}`", allowed.join(","));
+        let mut args = vec!["vp", "install", "-g"];
+        if let Some(node_version) = self.node_option {
+            args.extend(["--node", node_version]);
+        }
+        args.push(source.as_deref().unwrap_or(self.spec));
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let command = format_command_args(None, &args);
+        // A setting or a command with a redacted credential would fail.
+        let is_usable = |text: &String| !text.contains("***");
+        let allowed = Some(allowed).filter(is_usable);
+        let command = command.filter(is_usable).map(|command| format!("run `{command}` again"));
+        let list = match &self.env_name {
+            Some(name) => {
+                format!("list in the `{name}` environment variable, which overrides .npmrc files,")
+            }
+            None => "`allow-scripts` list in your user .npmrc file".to_owned(),
+        };
+        format!(
+            "npm blocked these install scripts:\n  {}\nTo allow them, add {} to the \
+             comma-separated {list} and {}.",
+            blocked_scripts.join("\n  "),
+            allowed.as_deref().unwrap_or("the packages"),
+            command.as_deref().unwrap_or("install the package again"),
+        )
     }
-    args.push(source.as_deref().unwrap_or(spec));
-    let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
-    let command = format_command_args(None, &args);
-    // A setting or a command with a redacted credential would fail.
-    let is_usable = |text: &String| !text.contains("***");
-    let allowed = Some(allowed).filter(is_usable);
-    let command = command.filter(is_usable).map(|command| format!("run `{command}` again"));
-    format!(
-        "npm blocked these install scripts:\n  {}\nTo allow them, add {} to the comma-separated \
-         `allow-scripts` list in your user .npmrc file and {}.",
-        blocked_scripts.join("\n  "),
-        allowed.as_deref().unwrap_or("the packages"),
-        command.as_deref().unwrap_or("install the package again"),
-    )
 }
 
 fn new_install_id() -> String {
@@ -1715,11 +1746,11 @@ printf '#!/bin/sh\n' > "$package/cli"
     fn test_blocked_scripts_message_names_the_setting_and_the_command() {
         let blocked = ["tool@1.0.0 (install: a)", "@scope/native@2.0.0 (install: b)"];
         let blocked = blocked.map(str::to_owned);
-        let hint_with_node = |spec: &str, node_option: Option<&str>| {
-            let message = blocked_scripts_message("tool", spec, node_option, &blocked);
-            message.lines().last().unwrap().to_owned()
+        let last_line =
+            |hint: BlockedScriptsHint| hint.message(&blocked).lines().last().unwrap().to_owned();
+        let hint = |spec: &str| {
+            last_line(BlockedScriptsHint { package_name: "tool", spec, ..Default::default() })
         };
-        let hint = |spec: &str| hint_with_node(spec, None);
         let expected = |packages: &str, retry: &str| {
             format!(
                 "To allow them, add {packages} to the comma-separated `allow-scripts` list in \
@@ -1732,8 +1763,24 @@ printf '#!/bin/sh\n' > "$package/cli"
             expected("`tool,@scope/native`", "run `vp install -g \"tool@next\"` again")
         );
         assert_eq!(
-            hint_with_node("tool", Some("24.24.0")),
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                node_option: Some("24.24.0"),
+                ..Default::default()
+            }),
             expected("`tool,@scope/native`", "run `vp install -g --node 24.24.0 tool` again")
+        );
+        assert_eq!(
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                env_name: Some("npm_config_allow_scripts".to_owned()),
+                ..Default::default()
+            }),
+            "To allow them, add `tool,@scope/native` to the comma-separated list in the \
+             `npm_config_allow_scripts` environment variable, which overrides .npmrc files, and \
+             run `vp install -g tool` again."
         );
         // No shell-independent quotes exist for `^`.
         assert_eq!(hint("tool@^1"), expected("`tool,@scope/native`", "install the package again"));

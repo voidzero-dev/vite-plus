@@ -64,7 +64,7 @@ To allow the scripts, add the packages to your user `.npmrc` file and install th
 allow-scripts=@opencode/cli,esbuild
 ```
 
-Put all packages in one list, because npm reads only the last `allow-scripts` line. For a package from a folder, tarball, Git repository, or URL, add its source, such as `my-tool@/path/to/my-tool.tgz`, instead of its name. Use the real path of a folder, without symlinks, and omit the `#ref` of a Git source.
+Put all packages in one list, because npm reads only the last `allow-scripts` line. The `npm_config_allow_scripts` environment variable overrides the list in `.npmrc`. For a package from a folder, tarball, Git repository, or URL, add its source, such as `my-tool@/path/to/my-tool.tgz`, instead of its name. Use the real path of a folder, without symlinks, and omit the `#ref` of a Git source.
 
 npm 12 also refuses to install from a Git repository or a remote URL. To allow the packages that you name on the command line, set `allow-git=root` or `allow-remote=root` in your user `.npmrc` file.
 

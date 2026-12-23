@@ -989,12 +989,15 @@ async fn managed_update(
         } else {
             to_update.push(InstallTarget {
                 spec: package.spec,
+                is_latest: package.wanted_release.is_latest,
                 version: Some(package.wanted_release.version),
                 deprecated: package.wanted_release.deprecated,
             });
         }
     }
 
+    let held_back_specs =
+        held_back.iter().map(|package| package.spec.clone()).collect::<HashSet<_>>();
     let releases = global::update_releases(&held_back, concurrency * 3).await?;
     for (package, releases) in held_back.into_iter().zip(releases) {
         let releases = match releases {
@@ -1015,6 +1018,7 @@ async fn managed_update(
                 to_update.push(InstallTarget {
                     spec: package.spec,
                     version: Some(release.version.clone()),
+                    is_latest: false,
                     deprecated: None,
                 });
             }
@@ -1047,7 +1051,8 @@ async fn managed_update(
             let version = (!failed_specs.contains(package.spec.as_str())
                 && js_semver::Version::parse(&package.version).is_ok())
             .then_some(package.version);
-            InstallTarget { spec: package.spec, version, deprecated: None }
+            let is_latest = version.is_some() && !held_back_specs.contains(&package.spec);
+            InstallTarget { spec: package.spec, version, is_latest, deprecated: None }
         }));
     }
 
