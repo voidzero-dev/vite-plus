@@ -428,7 +428,7 @@ describe('executeRemoteTemplate with a Node.js range', () => {
   const installed = JSON.stringify({
     node: [{ version: '90.1.0', lts: 'Lithium', installed: true }],
   });
-  const vpEnv: Record<string, string> = {
+  const defaultVpEnv: Record<string, string> = {
     'list-remote node --all --json': installed,
     'current node --json (90.1.0)': JSON.stringify({
       node: { bin_path: path.join(selectedDir, 'node') },
@@ -436,8 +436,10 @@ describe('executeRemoteTemplate with a Node.js range', () => {
     'process.versions.node': '90.1.0',
     'current node --json': JSON.stringify({ node: { version: '90.2.0', source: 'engines.node' } }),
   };
+  let vpEnv: Record<string, string>;
 
   beforeEach(() => {
+    vpEnv = { ...defaultVpEnv };
     vi.stubEnv('VP_CLI_BIN', '/vite-plus/bin/vp');
     vi.stubEnv('VP_RESOLVE_SOURCE', 'default');
     vi.spyOn(log, 'step').mockImplementation(() => {});
@@ -541,6 +543,42 @@ describe('executeRemoteTemplate with a Node.js range', () => {
       .mocked(runCommandSilently)
       .mock.calls.filter(([{ args }]) => args.includes('list-remote'));
     expect(queries).toHaveLength(1);
+  });
+
+  it('sets up a project that excludes the npm of that release on the global default', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-npm-'));
+    const version = '10.9.9';
+    vi.stubEnv('PATH', process.env.PATH);
+    vpEnv['current node --json'] = JSON.stringify({
+      node: { version: process.versions.node, source: 'default' },
+    });
+    vpEnv['npm --version (90.1.0)'] = '11.19.1';
+    try {
+      fs.mkdirSync(path.join(root, 'app'));
+      writeJsonFile(path.join(root, 'app/package.json'), {
+        devEngines: { packageManager: { name: 'npm', version } },
+      });
+
+      const { result, messages } = await generateWithRange('90', 0, {
+        rootDir: root,
+        packageManager: 'npm',
+        downloadPackageManager: {
+          name: 'npm',
+          version,
+          packageName: 'npm',
+          installDir: '',
+          binPrefix: path.dirname(process.execPath),
+          binPaths: {},
+        },
+      });
+
+      expect(result.node).toBeUndefined();
+      expect(messages.at(-1)).toBe(
+        `Using Node.js ${process.versions.node} for the new project because it excludes the npm version of Node.js 90.1.0`,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('does not suggest a new default after the template failed on that release', async () => {

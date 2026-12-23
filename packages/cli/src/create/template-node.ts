@@ -5,12 +5,12 @@ import { compareReversed, isValid, satisfies, tryParseRange } from 'verkit';
 
 import cliPackage from '../../package.json' with { type: 'json' };
 import type { WorkspaceInfo } from '../types/index.ts';
-import { PackageManager } from '../types/index.ts';
+import { isPackageManager, PackageManager } from '../types/index.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommandSilently } from '../utils/command.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from '../utils/json-value.ts';
-import { editJsonFile } from '../utils/json.ts';
+import { editJsonFile, readJsonFile } from '../utils/json.ts';
 import { splitPackageSpecifier } from '../utils/package.ts';
 import { isSamePath } from '../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../utils/spinner.ts';
@@ -260,16 +260,70 @@ export function applyTemplateNode(
  * Keep `node` for the commands that set up the new project when they would use
  * the fallback version, which the template excludes. `vp` commands apply a version
  * that the project declares, also when `vp env current` cannot resolve it.
+ *
+ * Returns `undefined` when only the npm of the current Node.js can install the project.
  */
 export async function keepTemplateNode(
+  workspaceInfo: WorkspaceInfo,
   projectPath: string,
   node: TemplateNode,
-): Promise<ProjectNode> {
+): Promise<ProjectNode | undefined> {
   const undeclared = await usesFallbackNode(projectPath);
   if (undeclared) {
+    if (await needsCurrentNpm(workspaceInfo, projectPath, node)) {
+      return undefined;
+    }
     applyTemplateNode(node, process.env);
   }
   return { version: node.version, undeclared };
+}
+
+/**
+ * Whether the template declares an npm version that matches the npm of the current
+ * Node.js, but not the npm of `node`.
+ */
+async function needsCurrentNpm(
+  workspaceInfo: WorkspaceInfo,
+  projectPath: string,
+  node: TemplateNode,
+): Promise<boolean> {
+  if (!usesBundledNpm(workspaceInfo)) {
+    return false;
+  }
+  const { devEngines } = readJsonFile(path.join(projectPath, 'package.json'));
+  const declared = isObjectValue(devEngines) ? devEngines.packageManager : undefined;
+  if (
+    !declared ||
+    !(workspaceInfo.packageManagerOverride || selectsNpm(declared)) ||
+    !acceptsNpm(declared, workspaceInfo.downloadPackageManager.version)
+  ) {
+    return false;
+  }
+  const envs = { ...process.env };
+  applyTemplateNode(node, envs);
+  const version = await readProjectCommand(projectPath, ['npm', '--version'], { envs });
+  return version !== undefined && isValid(version) && !acceptsNpm(declared, version);
+}
+
+/** `vp install` uses the first supported package manager in `devEngines.packageManager`. */
+function selectsNpm(declared: JsonValue): boolean {
+  const names = [declared].flat().map((entry) => isObjectValue(entry) && entry.name);
+  return names.find(isPackageManager) === PackageManager.npm;
+}
+
+/** Whether npm `version` installs a project with this `devEngines.packageManager`. */
+function acceptsNpm(declared: JsonValue, version: string): boolean {
+  const packageManagers = [declared].flat().filter(isObjectValue);
+  // npm applies only the last `onFail`. The default is `error`.
+  const onFail = packageManagers.at(-1)?.onFail;
+  return (
+    onFail === 'ignore' ||
+    onFail === 'warn' ||
+    packageManagers.some(
+      ({ name, version: range = '*' }) =>
+        name === PackageManager.npm && typeof range === 'string' && satisfies(version, range),
+    )
+  );
 }
 
 /** Whether nothing in `projectPath` and its parents selects a Node.js version. */
@@ -281,9 +335,9 @@ async function usesFallbackNode(projectPath: string): Promise<boolean> {
 async function readProjectCommand(
   projectPath: string,
   args: Array<string>,
-  timeoutMs?: number,
+  options?: { envs?: NodeJS.ProcessEnv; timeoutMs?: number },
 ): Promise<string | undefined> {
-  return await readOutput({ ...getVpCommand(['exec', ...args]), cwd: projectPath, timeoutMs });
+  return await readOutput({ ...getVpCommand(['exec', ...args]), cwd: projectPath, ...options });
 }
 
 /**
@@ -292,7 +346,7 @@ async function readProjectCommand(
  */
 export async function readProjectNodeVersion(projectPath: string): Promise<string | undefined> {
   const args = ['node', '-p', 'process.versions.node'];
-  const version = await readProjectCommand(projectPath, args, 10_000);
+  const version = await readProjectCommand(projectPath, args, { timeoutMs: 10_000 });
   return version && isValid(version) ? version : undefined;
 }
 

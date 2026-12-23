@@ -195,7 +195,12 @@ export async function executeRemoteTemplate(
   }
   if (templateNode && exitCode === 0 && result.projectDir) {
     const projectPath = path.join(workspaceInfo.rootDir, result.projectDir);
-    result.node = await keepTemplateNode(projectPath, templateNode);
+    result.node = await keepTemplateNode(workspaceInfo, projectPath, templateNode);
+    if (!result.node && !silent) {
+      log.info(
+        `Using Node.js ${accent(process.versions.node)} for the new project because it excludes the npm version of Node.js ${accent(templateNode.version)}`,
+      );
+    }
   }
   return result;
 }

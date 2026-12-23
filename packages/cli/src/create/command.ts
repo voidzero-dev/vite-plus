@@ -9,7 +9,7 @@ import type { ProjectNode } from './template-node.ts';
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
-  /** Set by `executeRemoteTemplate` when the template did not run on the current Node.js. */
+  /** Set by `executeRemoteTemplate` when the new project does not use the current Node.js. */
   node?: ProjectNode;
 }
 

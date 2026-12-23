@@ -434,6 +434,8 @@ Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps
 
 The selection does not change the user default and writes no Node.js version to the new project. If the project declares no version, the summary suggests a `vp env pin` command. After `vp env off npm`, and without such a system npm, a new project gets the npm version of the Node.js release that installs it, also when `VP_PACKAGE_MANAGER` names another version. With `--keep-existing`, the version files that the target already has can select that release. If that release cannot be downloaded, `vp create` declares npm without a version, so a later install accepts its npm.
 
+After `vp env off npm`, and without such a system npm, a template can declare an npm version in `devEngines.packageManager` that excludes the npm of the selected release. If the npm of the resolved version matches, `vp create` runs only the template on the selected release. The resolved version then installs and formats the project, and the summary suggests no pin.
+
 ### Cache Behavior
 
 Version resolution results are cached for performance:
