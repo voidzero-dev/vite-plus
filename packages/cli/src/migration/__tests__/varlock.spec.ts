@@ -243,6 +243,7 @@ describe('migrateVarlockToVitePlus', () => {
 
   it('names the add command for the root of a pnpm workspace', () => {
     packageJson({ dependencies: { varlock: '^1.10.0' }, devDependencies: { vite: '^7.0.0' } });
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
     write('apps/web/package.json', '{ "name": "web", "dependencies": { "varlock": "^1.10.0" } }\n');
     write('apps/web/vite.config.ts', VITE_CONFIG);
     write('apps/web/.env.schema', 'APP_ENV=development\n');
