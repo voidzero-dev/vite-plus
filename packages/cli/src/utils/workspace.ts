@@ -282,20 +282,27 @@ export function updateWorkspaceConfig(projectPath: string, workspaceInfo: Worksp
   // Strip ./ (or / for npm) while preserving the negation marker.
   const prefix = workspaceInfo.packageManager === PackageManager.npm ? /^(!?)\.?\/+/ : /^(!?)\.\//;
   const packageJsonPath = `${projectPath}/package.json`;
+  let needsExplicitPath = false;
   for (const rawPattern of workspaceInfo.workspacePatterns) {
     const pattern = rawPattern.replace(prefix, '$1');
-    const matched = pattern.startsWith('!')
-      ? minimatch(packageJsonPath, `${pattern}/package.json`, { flipNegate: true })
-      : minimatch(projectPath, pattern);
-    if (matched) {
+    if (!minimatch(packageJsonPath, `${pattern}/package.json`, { flipNegate: true })) {
+      continue;
+    }
+    if (
+      pattern.startsWith('!') ||
+      workspaceInfo.packageManager === PackageManager.pnpm ||
+      minimatch(projectPath, pattern)
+    ) {
       return;
     }
+
+    // tools/** matches tools/package.json, but Yarn 4 needs an explicit tools entry.
+    // Check the remaining patterns before adding just this directory.
+    needsExplicitPath = true;
   }
 
-  // Derive pattern from project path (e.g., "packages/my-app" -> "packages/*", "website" -> "website", "foo/bar/app" -> "foo/bar/*")
   const parentDir = path.dirname(projectPath);
-  // path.dirname returns '.' for single-segment paths, treat that as no parent
-  const pattern = parentDir === '.' ? projectPath : `${parentDir}/*`;
+  const pattern = parentDir === '.' || needsExplicitPath ? projectPath : `${parentDir}/*`;
 
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     editYamlFile(path.join(workspaceInfo.rootDir, 'pnpm-workspace.yaml'), (doc) => {
