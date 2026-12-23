@@ -527,8 +527,9 @@ project selects: neither the bundled npm nor the npm that the project pins goes
 before it. For a managed runtime, a directory with only the selected `node` then
 goes first on PATH. The bin directory of the runtime goes last, so its other
 tools, such as Corepack, stay available. The shims, the package-manager commands
-such as `vp install` and `vp dlx`, and `vp env exec` follow this rule. An npm
-version in the arguments of `vp env exec` wins over the system npm.
+such as `vp install` and `vp dlx`, the commands that run in JavaScript such as
+`vp run` and `vp exec`, and `vp env exec` follow this rule. An npm version in the
+arguments of `vp env exec` wins over the system npm.
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.
