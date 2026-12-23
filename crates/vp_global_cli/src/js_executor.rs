@@ -513,12 +513,20 @@ async fn prepare_child_path(
 ) -> Result<ToolPathEnv, Error> {
     let mut env = ToolPathEnv::from_env();
     // As in `find_system_node_runtime`, an unreadable config selects no system tool.
-    let has_system_npm = !runtime.is_system()
-        && config::load_config().await.is_ok_and(|config| {
-            shim::dispatch::find_system_first_npm(&config, env.path(), project_path).is_some()
-        });
-    if has_system_npm {
-        shim::dispatch::keep_selected_node_first(&mut env, runtime, project_path)?;
+    let system_npm = if runtime.is_system() {
+        None
+    } else {
+        config::load_config().await.ok().and_then(|config| {
+            shim::dispatch::find_system_first_npm(&config, env.path(), project_path)
+        })
+    };
+    if system_npm.is_some() {
+        shim::dispatch::keep_selected_node_first(
+            &mut env,
+            runtime,
+            system_npm.as_deref(),
+            project_path,
+        )?;
     } else {
         env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions { dedupe_anywhere: true })?;
     }

@@ -530,6 +530,14 @@ tools, such as Corepack, stay available. The shims, the package-manager commands
 such as `vp install` and `vp dlx`, the commands that run in JavaScript such as
 `vp run` and `vp exec`, and `vp env exec` follow this rule. An npm version in the
 arguments of `vp env exec` wins over the system npm.
+
+The system npm runs on the selected `node`. Some npm installs start a fixed
+Node.js instead: on Windows, the launchers prefer the `node.exe` beside them, and
+Fedora writes the path of one Node.js into `npm-cli.js`. For these, a directory in
+`<CACHE>/npm-launcher` goes before the directory of the system npm. Its `npm` and
+`npx` start the same npm on the `node` of PATH, so `devEngines.runtime` and
+`npm_node_execpath` agree with the selected Node.js.
+
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.

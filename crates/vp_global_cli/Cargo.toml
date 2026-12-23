@@ -53,6 +53,9 @@ vt_workspace = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+junction = { workspace = true }
+
 [target.'cfg(windows)'.dev-dependencies]
 winreg = { workspace = true }
 

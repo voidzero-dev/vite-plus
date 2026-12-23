@@ -116,6 +116,8 @@ pub(crate) fn warn_missing_local_cli_if_project(cwd: &AbsolutePath) {
 pub(crate) struct SystemFirstPackageManager {
     kind: PackageManagerType,
     outside_vite_plus: Option<AbsolutePathBuf>,
+    /// Runs the system npm on the selected Node.js.
+    npm_launcher_dir: Option<AbsolutePathBuf>,
 }
 
 impl SystemFirstPackageManager {
@@ -124,7 +126,7 @@ impl SystemFirstPackageManager {
             return None;
         }
         let outside_vite_plus = dispatch::find_tool_outside_vite_plus(&kind.to_string());
-        Some(Self { kind, outside_vite_plus })
+        Some(Self { kind, outside_vite_plus, npm_launcher_dir: None })
     }
 
     fn executable_on_process_path(&self) -> Option<AbsolutePathBuf> {
@@ -136,7 +138,11 @@ impl SystemFirstPackageManager {
     /// Probe JavaScript launchers only after the selected Node.js is on PATH.
     pub(crate) async fn resolve(&self, cwd: &AbsolutePath) -> Option<PackageManager> {
         let executable = self.executable_on_process_path()?;
-        PackageManager::from_system_executable(self.kind, &executable, cwd).await
+        let manager = PackageManager::from_system_executable(self.kind, &executable, cwd).await?;
+        Some(match &self.npm_launcher_dir {
+            Some(dir) => manager.with_bin_prefix(dir.clone()),
+            None => manager,
+        })
     }
 }
 
@@ -154,7 +160,7 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
     let config = env::config::load_config().await?;
     // Defer spec errors so runtime selection can report the position of invalid JSON.
     let spec = env::package_manager::resolve_current_spec(project_path).await;
-    let system_first = match &spec {
+    let mut system_first = match &spec {
         Ok(Some(package_manager)) => {
             SystemFirstPackageManager::new(package_manager.package_manager_type, &config)
         }
@@ -176,8 +182,19 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
         } else {
             executor.ensure_cli_runtime().await?
         };
-        if dispatch::find_system_first_npm(&config, path_env.path(), project_path).is_some() {
-            dispatch::keep_selected_node_first(&mut path_env, runtime, project_path)?;
+        let system_npm = dispatch::find_system_first_npm(&config, path_env.path(), project_path);
+        if system_npm.is_some() {
+            let npm_launcher_dir = dispatch::keep_selected_node_first(
+                &mut path_env,
+                runtime,
+                system_npm.as_deref(),
+                project_path,
+            )?;
+            if let Some(manager) = &mut system_first
+                && manager.kind == PackageManagerType::Npm
+            {
+                manager.npm_launcher_dir = npm_launcher_dir;
+            }
         } else {
             // A later PATH entry for the selected runtime does not make it win
             // the `node` lookup, so move it to the front.

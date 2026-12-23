@@ -208,6 +208,7 @@ async fn execute_with_version(
     let mut system_package_manager = None;
     // Package managers of the system that the command can name, each with its directory.
     let mut system_bin_dirs: Vec<_> = system_npm
+        .as_ref()
         .and_then(|npm| Some((PackageManagerType::Npm, npm.parent()?.to_absolute_path_buf())))
         .into_iter()
         .collect();
@@ -294,7 +295,15 @@ async fn execute_with_version(
         child_env.prepend(dir, &tools, PrependOptions { dedupe_anywhere: already_selected })?;
     }
     if let Some(runtime) = &managed_runtime {
-        crate::shim::dispatch::keep_selected_node_first(&mut child_env, runtime, cwd)?;
+        let npm_launcher_dir = crate::shim::dispatch::keep_selected_node_first(
+            &mut child_env,
+            runtime,
+            system_npm.as_deref(),
+            cwd,
+        )?;
+        if let Some(dir) = npm_launcher_dir {
+            system_bin_dirs.insert(0, (PackageManagerType::Npm, dir));
+        }
     }
 
     // 5. Execute command
