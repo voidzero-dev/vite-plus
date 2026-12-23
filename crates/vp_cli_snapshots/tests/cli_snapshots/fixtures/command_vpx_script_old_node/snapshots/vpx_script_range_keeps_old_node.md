@@ -2,7 +2,7 @@
 
 A project range reuses the installed Node.js even when it is too old for script mode, so the error says how to install a newer one.
 
-## `node link-node.mjs 24.3.0`
+## `VP_NODE_VERSION=24.3.0 node link-node.mjs`
 
 
 ## `vpx ./a.ts`

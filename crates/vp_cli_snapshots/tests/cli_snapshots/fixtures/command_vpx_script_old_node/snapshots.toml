@@ -11,6 +11,6 @@ name = "vpx_script_range_keeps_old_node"
 vp = "global"
 comment = "A project range reuses the installed Node.js even when it is too old for script mode, so the error says how to install a newer one."
 steps = [
-  { argv = ["node", "link-node.mjs", "24.3.0"], snapshot = false },
+  { argv = ["node", "link-node.mjs"], envs = [["VP_NODE_VERSION", "24.3.0"]], snapshot = false },
   { argv = ["vpx", "./a.ts"], continue-on-failure = true },
 ]
