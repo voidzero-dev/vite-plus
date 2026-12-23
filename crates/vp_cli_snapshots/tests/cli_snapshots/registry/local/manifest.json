@@ -94,6 +94,30 @@
       }
     }
   },
+  "vp-test-postinstall": {
+    "name": "vp-test-postinstall",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vp-test-postinstall",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-postinstall": "cli.cjs"
+        },
+        "scripts": {
+          "postinstall": "node postinstall.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-postinstall/-/vp-test-postinstall-1.0.0.tgz",
+          "integrity": "sha512-Gag0Vhd4X2rIbumWS3OnXTISlu2DbULjcHAsnDJAMLogtjWGtIV0qnCj0474NGsruXxo+W625Yz23obymiRKrw=="
+        }
+      }
+    }
+  },
   "vp-test-upper": {
     "name": "vp-test-upper",
     "dist-tags": {

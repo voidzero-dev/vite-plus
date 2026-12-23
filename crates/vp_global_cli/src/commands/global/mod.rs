@@ -8,9 +8,13 @@ use tar::Archive;
 use tokio::process::Command;
 use vp_shared::{PrependOptions, RedactedUrl, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
+use vt_str::Str;
 
 use self::outdated::OutdatedPackage;
-use crate::{commands::env::config::resolve_global_version, error::Error};
+use crate::{
+    commands::env::{config::resolve_global_version, package_manager::select_global_npm},
+    error::Error,
+};
 
 pub(crate) mod bin_lock;
 pub mod install;
@@ -64,6 +68,14 @@ pub(crate) const LEGACY_PACKAGE_MANAGER_PACKAGES: &[&str] = &["yarn", "pnpm", "b
 struct NpmRegistry {
     npm_path: AbsolutePathBuf,
     node_bin_dir: AbsolutePathBuf,
+    /// The npm that replaces the one bundled with Node.js.
+    selected_npm: Option<SelectedNpm>,
+}
+
+struct SelectedNpm {
+    version: Str,
+    /// Holds `npm`, `npx`, and `npm-cli.js`.
+    bin_dir: AbsolutePathBuf,
 }
 
 impl NpmRegistry {
@@ -73,21 +85,45 @@ impl NpmRegistry {
             vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &node_version)
                 .await?;
 
-        Ok(Self::new(runtime.get_bin_prefix()))
+        Self::with_selected_npm(runtime.get_bin_prefix()).await
     }
 
+    /// Use the npm that the user selected for global packages, if any.
+    async fn with_selected_npm(node_bin_dir: AbsolutePathBuf) -> Result<Self, Error> {
+        let mut registry = Self::new(node_bin_dir);
+        if let Some((npm, version, hash)) = select_global_npm().await? {
+            let (install_dir, _, version) =
+                vp_pm_cli::download_package_manager(npm, &version, hash.as_deref()).await?;
+            registry.selected_npm = Some(SelectedNpm { version, bin_dir: install_dir.join("bin") });
+        }
+        Ok(registry)
+    }
+
+    /// Use the npm bundled with Node.js.
     fn new(node_bin_dir: AbsolutePathBuf) -> Self {
         let npm_path =
             if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
 
-        Self { npm_path, node_bin_dir }
+        Self { npm_path, node_bin_dir, selected_npm: None }
     }
 
-    /// Run both lookups and installs with the selected Node.js runtime.
+    /// Run both lookups and installs with the selected Node.js runtime and npm.
     fn command(&self) -> Result<Command, Error> {
         let mut env = ToolPathEnv::from_env();
         env.prepend(&self.node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-        let mut command = Command::new(self.npm_path.as_path());
+        let mut command = match &self.selected_npm {
+            Some(npm) => {
+                // Lifecycle scripts can call npm too.
+                env.prepend(&npm.bin_dir, &["npm", "npx"], PrependOptions::default())?;
+                // Do not use the `npm` launcher. It runs in `/bin/sh`, and dash drops variables
+                // such as `npm_config_@scope:registry`.
+                let node = if cfg!(windows) { "node.exe" } else { "node" };
+                let mut command = Command::new(self.node_bin_dir.join(node).as_path());
+                command.arg(npm.bin_dir.join("npm-cli.js").as_path());
+                command
+            }
+            None => Command::new(self.npm_path.as_path()),
+        };
         command
             .envs(env.into_envs())
             // The spinner's raw stdin would be restored by Node when npm exits.
@@ -525,6 +561,21 @@ mod tests {
             node_engine: node_engine.map(ToString::to_string),
             deprecated: deprecated.map(ToString::to_string),
         }
+    }
+
+    #[test]
+    fn selected_npm_runs_without_its_shell_launcher() {
+        let root = current_dir().unwrap();
+        let mut registry = NpmRegistry::new(root.join("node"));
+        let bin_dir = root.join("npm");
+        let npm_cli = bin_dir.join("npm-cli.js");
+        registry.selected_npm = Some(SelectedNpm { version: "11.11.0".into(), bin_dir });
+
+        let command = registry.command().unwrap();
+        let command = command.as_std();
+        let node = if cfg!(windows) { "node.exe" } else { "node" };
+        assert_eq!(command.get_program(), registry.node_bin_dir.join(node).as_path());
+        assert_eq!(command.get_args().next(), Some(npm_cli.as_path().as_os_str()));
     }
 
     #[test]

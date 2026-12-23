@@ -10,6 +10,7 @@ use console::style;
 use futures::{StreamExt, stream::FuturesUnordered};
 use indexmap::IndexMap;
 use uuid::Uuid;
+use vp_cli_help::error::format_command_args;
 use vp_js_runtime::NodeProvider;
 use vp_shared::{output, progress::Progress};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
@@ -28,7 +29,7 @@ use crate::{
         global::{
             LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
             exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
-            unsupported_node_message, update_version_spec, version_satisfies,
+            split_package_spec, unsupported_node_message, update_version_spec, version_satisfies,
         },
     },
     error::Error,
@@ -43,7 +44,7 @@ struct Package<'a> {
 
 enum InstallOutcome {
     Reused(String),
-    Prepared(InstalledPackage),
+    Prepared(Box<InstalledPackage>),
 }
 
 struct InstalledPackage {
@@ -51,6 +52,8 @@ struct InstalledPackage {
     installed_version: Option<String>,
     /// The package's `engines.node` constraint.
     node_engine: Option<String>,
+    /// Install scripts that npm did not run, see [`blocked_scripts`].
+    blocked_scripts: Vec<String>,
     bin_names: Vec<String>,
     js_bins: HashSet<String>,
     install_id: String,
@@ -219,7 +222,10 @@ pub async fn install(
         };
 
     // 4. Install packages in parallel
-    let registry = NpmRegistry::new(runtime.get_bin_prefix());
+    let registry = match NpmRegistry::with_selected_npm(runtime.get_bin_prefix()).await {
+        Ok(registry) => registry,
+        Err(error) => return Err((None, Box::new(error))),
+    };
     let mut first_error = prepare_installs(&mut packages, &registry, &node_version, &options).await;
     let packages_count = packages.len();
 
@@ -230,13 +236,14 @@ pub async fn install(
             registry_install,
             installed_version,
             node_engine,
+            blocked_scripts,
             mut bin_names,
             mut js_bins,
             install_id,
             install_dir,
             lock_file,
         } = match install {
-            InstallOutcome::Prepared(install) => install,
+            InstallOutcome::Prepared(install) => *install,
             InstallOutcome::Reused(version) => {
                 output::raw(&format!(
                     "Already installed {} {} (use --force to reinstall)",
@@ -479,6 +486,16 @@ pub async fn install(
         if let (Some(version), Some(message)) = (&target.version, &target.deprecated) {
             output::warn(&deprecation_message(&package_name, version, message));
         }
+        if !blocked_scripts.is_empty() {
+            // An update always passes the Node.js version, so it is not a choice of the user.
+            let node_option = options.node_version.filter(|_| !update);
+            output::warn(&blocked_scripts_message(
+                &package_name,
+                &target.spec,
+                node_option,
+                &blocked_scripts,
+            ));
+        }
         if index + 1 < packages_count {
             output::raw("");
         }
@@ -497,7 +514,11 @@ async fn prepare_installs(
     let operation = if options.update { "Updating" } else { "Installing" };
     let count = packages.len();
     let noun = if count == 1 { "package" } else { "packages" };
-    output::info(&format!("{operation} {count} global {noun} with Node.js {node_version}"));
+    let npm = match &registry.selected_npm {
+        Some(npm) => format!(" and npm {}", npm.version),
+        None => String::new(),
+    };
+    output::info(&format!("{operation} {count} global {noun} with Node.js {node_version}{npm}"));
     let progress = Progress::counter(&format!("{operation} global packages"), count as u64);
 
     let mut queue = packages.iter_mut().map(|(name, package)| async move {
@@ -560,6 +581,9 @@ async fn install_one(
     // 2. Run npm install with prefix set to the final installation directory.
     let mut command = registry.command()?;
     command.args(["install", "-g", "--no-fund", package_spec]);
+    // `blocked_scripts` reads a warning that a lower log level or `json` in `.npmrc` hides.
+    // This also overrides a higher log level, but the log file of npm keeps the details.
+    command.args(["--loglevel=notice", "--no-json"]);
     if options.ignore_scripts {
         command.arg("--ignore-scripts");
     }
@@ -641,16 +665,80 @@ async fn install_one(
         }
     }
 
-    Ok(InstallOutcome::Prepared(InstalledPackage {
-        registry_install: source.map(|source| source.settings),
+    let blocked_scripts = blocked_scripts(&output.stderr);
+    Ok(InstallOutcome::Prepared(Box::new(InstalledPackage {
+        // Another npm version can run the blocked scripts, so do not reuse this installation.
+        registry_install: source
+            .filter(|_| blocked_scripts.is_empty())
+            .map(|source| source.settings),
         installed_version,
         node_engine,
+        blocked_scripts,
         bin_names,
         js_bins,
         install_id,
         install_dir,
         lock_file,
-    }))
+    })))
+}
+
+/// The packages whose install scripts npm blocked, such as
+/// `esbuild@0.28.1 (postinstall: node install.js)`.
+///
+/// npm 12 skips the scripts that its `allow-scripts` setting does not cover and exits
+/// successfully. npm 11 runs them and only prints a similar notice.
+fn blocked_scripts(npm_stderr: &[u8]) -> Vec<String> {
+    let stderr = String::from_utf8_lossy(npm_stderr);
+    console::strip_ansi_codes(&stderr)
+        .lines()
+        // The `heading` setting replaces `npm`.
+        .filter_map(|line| Some(line.split_once(" warn install-scripts ")?.1))
+        .skip_while(|line| !line.contains("install scripts blocked because"))
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|entry| entry.contains(" ("))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Warning for the scripts that npm blocked while it installed `package_name` from `spec`.
+/// `node_option` is the value of `--node`.
+fn blocked_scripts_message(
+    package_name: &str,
+    spec: &str,
+    node_option: Option<&str>,
+    blocked_scripts: &[String],
+) -> String {
+    let source = non_registry_spec(spec);
+    // npm matches a folder, tarball, Git repository, or URL by its source, not by its name.
+    // `#` starts a comment in `.npmrc`, and npm does not match a Git tag or branch.
+    let allowed_source = source.as_deref().and_then(|source| source.split('#').next());
+    let allowed: Vec<_> = blocked_scripts
+        .iter()
+        .filter_map(|entry| entry.split_once(' '))
+        .map(|(package, _)| match (split_package_spec(package).0, allowed_source) {
+            (name, Some(source)) if name == package_name => source,
+            (name, _) => name,
+        })
+        .collect();
+    let allowed = format!("`{}`", allowed.join(","));
+    let mut args = vec!["vp", "install", "-g"];
+    if let Some(node_version) = node_option {
+        args.extend(["--node", node_version]);
+    }
+    args.push(source.as_deref().unwrap_or(spec));
+    let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+    let command = format_command_args(None, &args);
+    // A setting or a command with a redacted credential would fail.
+    let is_usable = |text: &String| !text.contains("***");
+    let allowed = Some(allowed).filter(is_usable);
+    let command = command.filter(is_usable).map(|command| format!("run `{command}` again"));
+    format!(
+        "npm blocked these install scripts:\n  {}\nTo allow them, add {} to the comma-separated \
+         `allow-scripts` list in your user .npmrc file and {}.",
+        blocked_scripts.join("\n  "),
+        allowed.as_deref().unwrap_or("the packages"),
+        command.as_deref().unwrap_or("install the package again"),
+    )
 }
 
 fn new_install_id() -> String {
@@ -1485,7 +1573,8 @@ mod tests {
         use tokio::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |env| async move {
+        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
             std::fs::create_dir_all(&node_bin).unwrap();
@@ -1554,7 +1643,7 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, temp.path())],
+            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1594,6 +1683,77 @@ printf '#!/bin/sh\n' > "$package/cli"
             },
         )
         .await;
+    }
+
+    #[test]
+    fn test_blocked_scripts_come_from_the_npm_12_warning() {
+        // npm 12.2.3 wrote this for `npm install -g`; the second entry is added.
+        let stderr = b"npm warn deprecated old@1.0.0: use (new) instead\n\
+            npm warn install-scripts 2 packages had install scripts blocked because they are not covered by allowScripts:\n\
+            npm warn install-scripts   @opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)\n\
+            npm warn install-scripts   native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)\n\
+            npm warn install-scripts\n\
+            npm warn install-scripts Run `npm install -g --allow-scripts=@opencode/cli,native` to allow these scripts once, or `npm config set allow-scripts=@opencode/cli,native --location=user` to allow them for all global installs.\n";
+        let blocked = blocked_scripts(stderr);
+        assert_eq!(
+            blocked,
+            [
+                "@opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)",
+                "native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)",
+            ]
+        );
+        let stderr = String::from_utf8_lossy(stderr).replace("npm warn", "custom warn");
+        assert_eq!(blocked_scripts(stderr.as_bytes()), blocked);
+
+        // npm 11 runs the scripts that it lists.
+        let notice = b"npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:\n\
+            npm warn install-scripts   esbuild@0.28.1 (postinstall: node install.js)\n";
+        assert!(blocked_scripts(notice).is_empty());
+    }
+
+    #[test]
+    fn test_blocked_scripts_message_names_the_setting_and_the_command() {
+        let blocked = ["tool@1.0.0 (install: a)", "@scope/native@2.0.0 (install: b)"];
+        let blocked = blocked.map(str::to_owned);
+        let hint_with_node = |spec: &str, node_option: Option<&str>| {
+            let message = blocked_scripts_message("tool", spec, node_option, &blocked);
+            message.lines().last().unwrap().to_owned()
+        };
+        let hint = |spec: &str| hint_with_node(spec, None);
+        let expected = |packages: &str, retry: &str| {
+            format!(
+                "To allow them, add {packages} to the comma-separated `allow-scripts` list in \
+                 your user .npmrc file and {retry}."
+            )
+        };
+
+        assert_eq!(
+            hint("tool@next"),
+            expected("`tool,@scope/native`", "run `vp install -g \"tool@next\"` again")
+        );
+        assert_eq!(
+            hint_with_node("tool", Some("24.24.0")),
+            expected("`tool,@scope/native`", "run `vp install -g --node 24.24.0 tool` again")
+        );
+        // No shell-independent quotes exist for `^`.
+        assert_eq!(hint("tool@^1"), expected("`tool,@scope/native`", "install the package again"));
+        let url = "tool@https://example.com/tool.tgz";
+        assert_eq!(
+            hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp install -g \"{url}\"` again")
+            )
+        );
+        let git = "tool@git+https://example.com/tool.git";
+        assert_eq!(
+            hint(&format!("{git}#v1")),
+            expected(&format!("`{git},@scope/native`"), "install the package again")
+        );
+        assert_eq!(
+            hint("tool@https://user:secret@example.com/tool.tgz"),
+            expected("the packages", "install the package again")
+        );
     }
 
     #[test]
