@@ -10,9 +10,9 @@
 '`
 
 
-## `vp create @your-org:workspace --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks --directory node-repo --keep-existing`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin vp create @your-org:workspace --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks --directory node-repo --keep-existing`
 
-the install accepts the npm version that the project declares
+without a system npm, the install accepts the npm version that the project declares
 
 ```
 ◇ Scaffolded node-repo

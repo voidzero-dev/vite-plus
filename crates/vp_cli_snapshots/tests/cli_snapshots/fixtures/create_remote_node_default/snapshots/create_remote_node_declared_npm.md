@@ -9,7 +9,7 @@
 ## `vp env off npm`
 
 
-## `vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app --npm`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app --npm`
 
 runs only the generator on Node.js 24.22.1, because the npm of that version cannot install the project
 

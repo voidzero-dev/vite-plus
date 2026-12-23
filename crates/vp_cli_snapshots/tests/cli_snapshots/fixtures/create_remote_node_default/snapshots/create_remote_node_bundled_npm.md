@@ -9,7 +9,7 @@
 ## `vp env off npm`
 
 
-## `vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app`
 
 installs the project with the npm of the selected Node.js version
 
@@ -41,7 +41,7 @@ the project declares that npm version
 my-app/package.json: found "11.19.1"
 ```
 
-## `VP_PACKAGE_MANAGER=npm@10.9.9 vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-override`
+## `VP_PACKAGE_MANAGER=npm@10.9.9 PATH=${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin vp create vp-test-node-range --package-manager npm --no-interactive --no-agent --no-editor --no-git --no-hooks -- my-app-with-override`
 
 uses the same npm when the session selects a version, which `vp env off npm` ignores
 

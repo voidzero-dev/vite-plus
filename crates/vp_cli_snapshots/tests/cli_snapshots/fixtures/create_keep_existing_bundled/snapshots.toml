@@ -54,7 +54,7 @@ steps = [
   { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
   { argv = ["vp", "env", "off", "npm"], snapshot = false },
   { argv = ["vpt", "write-file", "node-repo/.node-version", "22.23.4\n"], snapshot = false },
-  { argv = ["vp", "create", "@your-org:workspace", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", "node-repo", "--keep-existing"], comment = "the install accepts the npm version that the project declares" },
+  { argv = ["vp", "create", "@your-org:workspace", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", "node-repo", "--keep-existing"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "without a system npm, the install accepts the npm version that the project declares" },
   { argv = ["vpt", "print-file", "node-repo/.node-version"], comment = "the existing version file stays" },
   { argv = ["vpt", "grep-file", "node-repo/package.json", "10.9.9"], comment = "the project declares the npm of that Node.js version" },
   { argv = ["vpt", "stat-file", "$VP_HOME/package_manager/pnpm", "--assert", "missing"], comment = "the `pnpm-workspace.yaml` of the template downloads no pnpm" },
