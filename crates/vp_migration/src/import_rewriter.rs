@@ -3442,7 +3442,14 @@ import { defineConfig as pack } from 'tsdown';
         let build = "import { build } from 'tsdown';\n";
         for (name, content) in [
             ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: true }});")),
+            // The config that the script loads can set `true`.
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: false }});")),
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle }});")),
             ("build.ts", format!("{build}build({{ deps: {{ 'skipNodeModulesBundle': true }} }});")),
+            (
+                "vite.config.ts",
+                "export default { pack: { skipNodeModulesBundle: node } };".to_owned(),
+            ),
             (
                 "build.js",
                 "const tsdown = require('tsdown');\nconst options = { skipNodeModulesBundle: true };\ntsdown.build(options);".to_owned(),
@@ -3474,31 +3481,11 @@ import { defineConfig as pack } from 'tsdown';
         ] {
             let actual = warnings("{}", name, &content);
             assert_eq!(actual.len(), 1, "{content}");
-            assert!(actual[0].contains("Set deps.neverBundle and deps.resolveDepSubpath to true"));
-        }
-
-        for (name, content) in [
-            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: node }});")),
-            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle }});")),
-            (
-                "build.ts",
-                format!(
-                    "{build}await build([{{ skipNodeModulesBundle: true }}, {{ skipNodeModulesBundle: !dev }}]);"
-                ),
-            ),
-            (
-                "vite.config.ts",
-                "export default { pack: { skipNodeModulesBundle: node } };".to_owned(),
-            ),
-        ] {
-            let actual = warnings("{}", name, &content);
-            assert_eq!(actual.len(), 1, "{content}");
-            assert!(actual[0].contains("Keep its condition in deps.neverBundle"), "{actual:?}");
+            assert!(actual[0].contains("ignores skipNodeModulesBundle"), "{actual:?}");
         }
 
         let skip = "await build({ skipNodeModulesBundle: true });";
         for (package, name, content) in [
-            ("{}", "build.ts", format!("{build}await build({{ skipNodeModulesBundle: false }});")),
             (
                 "{}",
                 "build.ts",

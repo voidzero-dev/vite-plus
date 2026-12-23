@@ -358,14 +358,6 @@ pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<Strin
 /// tsdown 0.23 removed this option and ignores it without a message.
 const REMOVED_SKIP: &str = "skipNodeModulesBundle";
 
-fn removed_skip_message(replacement: &str) -> String {
-    format!(
-        "Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. \
-         {replacement} External names, workspace packages, and path aliases need changes too: \
-         https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand"
-    )
-}
-
 /// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
 /// what the build then bundles depends on where the script runs and which config it loads.
 pub(crate) fn removed_skip_warning(
@@ -383,27 +375,15 @@ pub(crate) fn removed_skip_warning(
     let grep = SupportLang::TypeScript.ast_grep(content);
     // Other parts of a Vite config, such as plugins, can have an option of this name.
     let options = if is_pack_file { vec![grep.root()] } else { pack_options(&grep.root()) };
-    let mut always = false;
-    for object in options.iter().flat_map(|node| node.dfs()).filter(|node| node.kind() == "object")
-    {
-        if find_property(&object, REMOVED_SKIP).is_none() {
-            continue;
-        }
-        let value = property_value(&object, REMOVED_SKIP)
-            .map(|value| constant_initializer(&value).unwrap_or(value));
-        match value.as_ref().map(|value| value.kind()).as_deref() {
-            Some("false") => {}
-            Some("true") => always = true,
-            _ => {
-                return Some(removed_skip_message(
-                    "Keep its condition in deps.neverBundle, for example `isNode ? true : undefined`, \
-                     and set deps.resolveDepSubpath to true.",
-                ));
-            }
-        }
-    }
-    always.then(|| {
-        removed_skip_message("Set deps.neverBundle and deps.resolveDepSubpath to true instead.")
+    let found = options
+        .iter()
+        .flat_map(|node| node.dfs())
+        .any(|node| node.kind() == "object" && find_property(&node, REMOVED_SKIP).is_some());
+    found.then(|| {
+        "Vite+ ignores skipNodeModulesBundle, so the build can bundle different packages than before. \
+         Replace it with deps.neverBundle: \
+         https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand"
+            .to_owned()
     })
 }
 

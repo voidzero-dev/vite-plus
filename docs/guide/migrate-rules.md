@@ -85,7 +85,7 @@ The transform does not evaluate configuration code. Objects with spreads, comput
 
 ### Replace `skipNodeModulesBundle` by hand
 
-Migration warns about `skipNodeModulesBundle` in scripts that call `build()` and in pack configs that it cannot upgrade. Vite+ ignores this option, so packages from `node_modules` can end up in the output. These options keep the previous output:
+Migration warns about `skipNodeModulesBundle` in scripts that call `build()` and in pack configs that it cannot upgrade. Vite+ ignores this option, so packages from `node_modules` can end up in the output. These options keep the output of `skipNodeModulesBundle: true`:
 
 ```ts
 await build({
@@ -101,8 +101,9 @@ await build({
 ```
 
 - `neverBundle: true` keeps every import that looks like a package name out of the output. List workspace packages and tsconfig `paths` aliases to bundle in `alwaysBundle`. A string matches only that exact import, so use a regular expression to include subpaths.
-- If `skipNodeModulesBundle` depends on a condition, keep the condition: `neverBundle: isNode ? true : undefined`. Names that you add to `alwaysBundle` need the same condition.
-- `resolveDepSubpath: true` keeps the file extension in subpath imports of packages without `exports`. Node.js cannot load them without it.
+- If `skipNodeModulesBundle` depends on a condition, keep the condition: `neverBundle: isNode ? (true as const) : []`. Names that you add to `alwaysBundle` need the same condition. Leave out `as const` in JavaScript files.
+- If `skipNodeModulesBundle` is `false`, use `neverBundle: []`. Unlike `undefined`, an empty list also overrides `neverBundle: true` in a tsdown config that the script loads.
+- `resolveDepSubpath: true` keeps the file extension in subpath imports of packages without `exports`. Node.js cannot load them without it. If the script or the tsdown config it loads already sets `resolveDepSubpath`, keep that value.
 - Move names from `external` or an existing `neverBundle` list to `inputOptions.external`, also in a tsdown config that the script loads. `inputOptions.external` applies to declaration files too.
 
 Then run the script and compare the output with the previous build.
