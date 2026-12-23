@@ -76,6 +76,8 @@ steps = [
   { argv = ["vp", "env", "off", "npm"], snapshot = false },
   { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app", "--npm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "runs only the generator on Node.js 24.22.1, because the npm of that version cannot install the project" },
   { argv = ["vpt", "grep-file", "my-app/package.json", "\"version\": \"10.9.9\""], comment = "the project keeps the npm version of the template" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-from-pnpm", "--npm", "--vite-plus"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "does the same when pnpm runs the generator, because the project selects npm" },
+  { argv = ["vpt", "grep-file", "my-app-from-pnpm/package.json", "\"version\": \"10.9.9\""] },
 ]
 
 # `vp env off npm` prefers the npm of the system. A managed `node` keeps it on PATH for its children.

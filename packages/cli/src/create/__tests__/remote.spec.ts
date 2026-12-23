@@ -569,6 +569,10 @@ describe('executeRemoteTemplate with a Node.js range', () => {
     vpEnv['current node --json'] = JSON.stringify({
       node: { version: process.versions.node, source: 'default' },
     });
+    vpEnv['current --json'] = JSON.stringify({
+      package_manager: { name: 'npm', mode: 'system_first' },
+    });
+    vpEnv['npm --version'] = version;
     vpEnv['npm --version (90.1.0)'] = '11.19.1';
     try {
       fs.mkdirSync(path.join(root, 'app'));
@@ -578,15 +582,6 @@ describe('executeRemoteTemplate with a Node.js range', () => {
 
       const { result, messages } = await generateWithRange('90', 0, {
         rootDir: root,
-        packageManager: 'npm',
-        downloadPackageManager: {
-          name: 'npm',
-          version,
-          packageName: 'npm',
-          installDir: '',
-          binPrefix: path.dirname(process.execPath),
-          binPaths: {},
-        },
       });
 
       expect(result.node).toBeUndefined();

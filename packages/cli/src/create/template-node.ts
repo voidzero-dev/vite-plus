@@ -5,7 +5,7 @@ import { compareReversed, isValid, satisfies, tryParseRange } from 'verkit';
 
 import cliPackage from '../../package.json' with { type: 'json' };
 import type { WorkspaceInfo } from '../types/index.ts';
-import { isPackageManager, PackageManager } from '../types/index.ts';
+import { PackageManager } from '../types/index.ts';
 import type { RunCommandOptions } from '../utils/command.ts';
 import { getVpCommand, runCommandSilently } from '../utils/command.ts';
 import type { JsonObject, JsonValue } from '../utils/json-value.ts';
@@ -108,8 +108,8 @@ async function readVpOutput(
   });
 }
 
-/** The `node` value in the JSON output of a `vp env` command, or `undefined` when it fails. */
-async function readVpEnvNode(args: Array<string>, cwd: string): Promise<JsonValue | undefined> {
+/** The JSON output of a `vp env` command. The object is empty after a failure. */
+async function readVpEnv(args: Array<string>, cwd: string): Promise<JsonObject> {
   const output = await readVpOutput({
     args: ['env', ...args, '--json'],
     cwd,
@@ -117,21 +117,21 @@ async function readVpEnvNode(args: Array<string>, cwd: string): Promise<JsonValu
     timeoutMs: 10_000,
   });
   try {
-    return output === undefined ? undefined : parseJsonObject(output).node;
+    return output === undefined ? {} : parseJsonObject(output);
   } catch {
-    return undefined;
+    return {};
   }
 }
 
 /** The Node.js version that `vp env` selects in `cwd`. The object is empty after a failure. */
 async function readCurrentNode(cwd: string): Promise<JsonObject> {
-  const node = await readVpEnvNode(['current', 'node'], cwd);
+  const { node } = await readVpEnv(['current', 'node'], cwd);
   return isObjectValue(node) ? node : {};
 }
 
 async function listNodeReleases(cwd: string): Promise<Array<NodeRelease>> {
-  const index = await readVpEnvNode(['list-remote', 'node', '--all'], cwd);
-  const node = index ?? (await readVpEnvNode(['list', 'node'], cwd));
+  const { node: index } = await readVpEnv(['list-remote', 'node', '--all'], cwd);
+  const node = index ?? (await readVpEnv(['list', 'node'], cwd)).node;
   return (Array.isArray(node) ? node : []).filter(isObjectValue).flatMap((release) =>
     typeof release.version === 'string'
       ? {
@@ -278,13 +278,12 @@ export function applyTemplateNode(node: TemplateNode, envs: NodeJS.ProcessEnv) {
  * Returns `undefined` when only the npm of the current Node.js can install the project.
  */
 export async function keepTemplateNode(
-  workspaceInfo: WorkspaceInfo,
   projectPath: string,
   node: TemplateNode,
 ): Promise<ProjectNode | undefined> {
   const undeclared = await usesFallbackNode(projectPath);
   if (undeclared) {
-    if (await needsCurrentNpm(workspaceInfo, projectPath, node)) {
+    if (await needsCurrentNpm(projectPath, node)) {
       return undefined;
     }
     applyTemplateNode(node, process.env);
@@ -293,36 +292,36 @@ export async function keepTemplateNode(
 }
 
 /**
- * Whether the template declares an npm version that matches the npm of the current
- * Node.js, but not the npm of `node`.
+ * Whether npm installs the project, and the npm version that the template declares matches
+ * the npm of the current Node.js, but not the npm of `node`.
  */
-async function needsCurrentNpm(
-  workspaceInfo: WorkspaceInfo,
-  projectPath: string,
-  node: TemplateNode,
-): Promise<boolean> {
-  if (!usesBundledNpm(workspaceInfo)) {
-    return false;
-  }
+async function needsCurrentNpm(projectPath: string, node: TemplateNode): Promise<boolean> {
   const { devEngines } = readJsonFile(path.join(projectPath, 'package.json'));
   const declared = isObjectValue(devEngines) ? devEngines.packageManager : undefined;
-  if (
-    !declared ||
-    !(workspaceInfo.packageManagerOverride || selectsNpm(declared)) ||
-    !acceptsNpm(declared, workspaceInfo.downloadPackageManager.version)
-  ) {
+  if (!declared || !(await usesSystemFirstNpm(projectPath))) {
     return false;
   }
+  // Both versions are the same when a system npm is before Node.js on PATH.
+  const matches = async (envs?: NodeJS.ProcessEnv) => {
+    const version = await readProjectCommand(projectPath, ['npm', '--version'], { envs });
+    return version && isValid(version) ? acceptsNpm(declared, version) : undefined;
+  };
   const envs = { ...process.env };
   applyTemplateNode(node, envs);
-  const version = await readProjectCommand(projectPath, ['npm', '--version'], { envs });
-  return version !== undefined && isValid(version) && !acceptsNpm(declared, version);
+  return (await matches()) === true && (await matches(envs)) === false;
 }
 
-/** `vp install` uses the first supported package manager in `devEngines.packageManager`. */
-function selectsNpm(declared: JsonValue): boolean {
-  const names = [declared].flat().map((entry) => isObjectValue(entry) && entry.name);
-  return names.find(isPackageManager) === PackageManager.npm;
+/**
+ * Whether `vp install` uses an npm that Vite+ does not manage in `projectPath`. The package
+ * manager that runs the template can be another one.
+ */
+async function usesSystemFirstNpm(projectPath: string): Promise<boolean> {
+  const { package_manager: selected } = await readVpEnv(['current'], projectPath);
+  return (
+    isObjectValue(selected) &&
+    selected.name === PackageManager.npm &&
+    selected.mode === 'system_first'
+  );
 }
 
 /** Whether npm `version` installs a project with this `devEngines.packageManager`. */

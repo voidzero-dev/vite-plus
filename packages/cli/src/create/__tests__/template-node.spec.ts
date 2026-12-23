@@ -326,11 +326,25 @@ const workspace = (binPrefix: string, override: Partial<WorkspaceInfo> = {}) => 
   });
 };
 
+const exact = { name: 'npm', version: '10.9.9' };
+const systemFirst = (name: string) => ({ name, mode: 'system_first' });
+
 describe('keepTemplateNode', () => {
   const node = selected('90.1.0', '90');
   const current = 'current node --json';
-  const info = workspace(nodeDir);
   let project: string;
+
+  const declareNpm = (packageManager: JsonValue) =>
+    writeJsonFile(path.join(project, 'package.json'), { devEngines: { packageManager } });
+
+  /** Answer for a project that `packageManager` installs. The current Node.js has npm 10.9.9. */
+  const mockInstall = (packageManager: JsonValue, selectedNpm = '11.19.1') =>
+    mockVpEnv({
+      [current]: { node: { version: process.versions.node, source: 'default' } },
+      'current --json': { package_manager: packageManager },
+      'npm --version': '10.9.9\n',
+      'npm --version (90.1.0)': `${selectedNpm}\n`,
+    });
 
   beforeEach(() => {
     project = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-node-'));
@@ -344,7 +358,7 @@ describe('keepTemplateNode', () => {
   it('leaves the later commands to a version that the new project declares', async () => {
     mockVpEnv({ [current]: { node: { version: '90.2.0', source: '.node-version' } } });
 
-    expect(await keepTemplateNode(info, project, node)).toEqual({
+    expect(await keepTemplateNode(project, node)).toEqual({
       version: '90.1.0',
       undeclared: false,
     });
@@ -356,7 +370,7 @@ describe('keepTemplateNode', () => {
     async (source) => {
       mockVpEnv({ [current]: { node: { version: process.versions.node, source } } });
 
-      expect(await keepTemplateNode(info, project, node)).toEqual({
+      expect(await keepTemplateNode(project, node)).toEqual({
         version: '90.1.0',
         undeclared: true,
       });
@@ -370,7 +384,7 @@ describe('keepTemplateNode', () => {
     const { PATH } = process.env;
     mockVpEnv({});
 
-    expect(await keepTemplateNode(info, project, node)).toEqual({
+    expect(await keepTemplateNode(project, node)).toEqual({
       version: '90.1.0',
       undeclared: false,
     });
@@ -379,57 +393,50 @@ describe('keepTemplateNode', () => {
   });
 
   describe('with an npm version from the template', () => {
-    beforeEach(() => {
-      const fallback = { version: process.versions.node, source: 'default' };
-      mockVpEnv({ [current]: { node: fallback }, 'npm --version (90.1.0)': '11.19.1\n' });
-    });
-
-    // The current Node.js comes with npm 10.9.9.
-    it.each<[string, JsonValue, WorkspaceInfo?]>([
-      ['a version', { name: 'npm', version: '10.9.9', onFail: 'download' }],
+    it.each<[string, JsonValue]>([
+      ['a version', { ...exact, onFail: 'download' }],
       ['a range', { name: 'npm', version: '^10.0.0' }],
       [
         'a list',
         [
+          { name: 'pnpm', version: '10' },
           { name: 'npm', version: '10' },
-          { name: 'pnpm', onFail: 'error' },
         ],
-      ],
-      [
-        'a list and VP_PACKAGE_MANAGER selects npm',
-        [{ name: 'pnpm' }, { name: 'npm', version: '10' }],
-        workspace(nodeDir, { packageManagerOverride: 'npm' }),
       ],
     ])(
       'sets the project up on the current Node.js when only its npm matches %s',
-      async (_, npm, workspaceInfo = info) => {
+      async (_, npm) => {
         const { PATH } = process.env;
-        const devEngines = { packageManager: npm };
-        writeJsonFile(path.join(project, 'package.json'), { devEngines });
+        mockInstall(systemFirst('npm'));
+        declareNpm(npm);
 
-        expect(await keepTemplateNode(workspaceInfo, project, node)).toBeUndefined();
+        expect(await keepTemplateNode(project, node)).toBeUndefined();
         expect(process.env.VP_NODE_VERSION).toBeUndefined();
         expect(process.env.PATH).toBe(PATH);
       },
     );
 
-    it.each<[string, JsonValue, WorkspaceInfo?]>([
-      ['both match', { name: 'npm', version: '>=10' }],
-      ['none matches', { name: 'npm', version: '12' }],
-      ['the template accepts each version', { name: 'npm' }],
-      ['npm only shows a warning', { name: 'npm', version: '10.9.9', onFail: 'warn' }],
-      ['another package manager is first', [{ name: 'pnpm' }, { name: 'npm', version: '10' }]],
-      ['Vite+ manages npm', { name: 'npm', version: '10.9.9' }, workspace('/npm/10.9.9/bin')],
-    ])('keeps the selected version when %s', async (_, npm, workspaceInfo = info) => {
-      const devEngines = { packageManager: npm };
-      writeJsonFile(path.join(project, 'package.json'), { devEngines });
+    it.each<[string, { npm?: JsonValue; packageManager?: JsonValue; selectedNpm?: string }]>([
+      ['both match', { npm: { name: 'npm', version: '>=10' } }],
+      ['none matches', { npm: { name: 'npm', version: '12' } }],
+      ['the template accepts each version', { npm: { name: 'npm' } }],
+      ['npm only shows a warning', { npm: { ...exact, onFail: 'warn' } }],
+      ['another package manager installs the project', { packageManager: systemFirst('pnpm') }],
+      ['Vite+ manages npm', { packageManager: { name: 'npm', mode: 'managed' } }],
+      ['each Node.js uses the same system npm', { selectedNpm: '10.9.9' }],
+    ])(
+      'keeps the selected version when %s',
+      async (_, { npm = exact, packageManager = systemFirst('npm'), selectedNpm }) => {
+        mockInstall(packageManager, selectedNpm);
+        declareNpm(npm);
 
-      expect(await keepTemplateNode(workspaceInfo, project, node)).toEqual({
-        version: '90.1.0',
-        undeclared: true,
-      });
-      expect(process.env.VP_NODE_VERSION).toBe('90.1.0');
-    });
+        expect(await keepTemplateNode(project, node)).toEqual({
+          version: '90.1.0',
+          undeclared: true,
+        });
+        expect(process.env.VP_NODE_VERSION).toBe('90.1.0');
+      },
+    );
   });
 });
 
