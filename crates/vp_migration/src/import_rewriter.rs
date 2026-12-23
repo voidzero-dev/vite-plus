@@ -3449,17 +3449,51 @@ import { defineConfig as pack } from 'tsdown';
             ),
             (
                 "options.ts",
-                "import type { UserConfig } from 'tsdown';\nexport const base: UserConfig = { skipNodeModulesBundle };".to_owned(),
+                "import type { UserConfig } from 'tsdown';\nconst skipNodeModulesBundle = true;\nexport const base: UserConfig = { skipNodeModulesBundle };".to_owned(),
             ),
             (
                 "vite.config.ts",
                 "export default { pack: { deps: { skipNodeModulesBundle: true, neverBundle: ['a'] } } };"
                     .to_owned(),
             ),
+            (
+                "vite.config.ts",
+                "const deps = { skipNodeModulesBundle: true };\nexport default { pack: { deps } };"
+                    .to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "const shared = { deps: { skipNodeModulesBundle: true } };\nexport default { pack() { return { deps: shared.deps }; } };"
+                    .to_owned(),
+            ),
+            (
+                "vite.config.ts",
+                "const base = { skipNodeModulesBundle: true };\nconst options = { ...base };\nconst pack = [options];\nexport default defineConfig(() => ({ pack }));"
+                    .to_owned(),
+            ),
         ] {
             let actual = warnings("{}", name, &content);
             assert_eq!(actual.len(), 1, "{content}");
-            assert!(actual[0].contains("Vite+ ignores skipNodeModulesBundle"), "{actual:?}");
+            assert!(actual[0].contains("Set deps.neverBundle and deps.resolveDepSubpath to true"));
+        }
+
+        for (name, content) in [
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle: node }});")),
+            ("build.ts", format!("{build}await build({{ skipNodeModulesBundle }});")),
+            (
+                "build.ts",
+                format!(
+                    "{build}await build([{{ skipNodeModulesBundle: true }}, {{ skipNodeModulesBundle: !dev }}]);"
+                ),
+            ),
+            (
+                "vite.config.ts",
+                "export default { pack: { skipNodeModulesBundle: node } };".to_owned(),
+            ),
+        ] {
+            let actual = warnings("{}", name, &content);
+            assert_eq!(actual.len(), 1, "{content}");
+            assert!(actual[0].contains("Keep its condition in deps.neverBundle"), "{actual:?}");
         }
 
         let skip = "await build({ skipNodeModulesBundle: true });";
@@ -3480,6 +3514,12 @@ import { defineConfig as pack } from 'tsdown';
                 "{}",
                 "vite.config.ts",
                 "export default { plugins: [lib({ skipNodeModulesBundle: true })], pack: {} };"
+                    .to_owned(),
+            ),
+            (
+                "{}",
+                "vite.config.ts",
+                "const shared = { lib: { skipNodeModulesBundle: true }, deps: {} };\nexport default { plugins: [lib(shared.lib)], pack: { deps: shared.deps } };"
                     .to_owned(),
             ),
             // The package keeps its own tsdown, which can still support the option.

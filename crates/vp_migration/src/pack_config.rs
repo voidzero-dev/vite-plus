@@ -358,12 +358,13 @@ pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<Strin
 /// tsdown 0.23 removed this option and ignores it without a message.
 const REMOVED_SKIP: &str = "skipNodeModulesBundle";
 
-const REMOVED_SKIP_WARNING: &str = concat!(
-    "Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. ",
-    "Set deps.neverBundle and deps.resolveDepSubpath to true instead. ",
-    "External names, workspace packages, and path aliases need changes too: ",
-    "https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand",
-);
+fn removed_skip_message(replacement: &str) -> String {
+    format!(
+        "Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. \
+         {replacement} External names, workspace packages, and path aliases need changes too: \
+         https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand"
+    )
+}
 
 /// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
 /// what the build then bundles depends on where the script runs and which config it loads.
@@ -380,23 +381,58 @@ pub(crate) fn removed_skip_warning(
         return None;
     }
     let grep = SupportLang::TypeScript.ast_grep(content);
-    grep.root()
-        .dfs()
-        .any(|node| {
-            node.kind() == "object"
-                && find_property(&node, REMOVED_SKIP).is_some()
-                && property_value(&node, REMOVED_SKIP).is_none_or(|value| value.kind() != "false")
-                // Other parts of a Vite config, such as plugins, can have an option of this name.
-                && (is_pack_file || is_inside_pack(&node))
-        })
-        .then(|| REMOVED_SKIP_WARNING.to_owned())
+    // Other parts of a Vite config, such as plugins, can have an option of this name.
+    let options = if is_pack_file { vec![grep.root()] } else { pack_options(&grep.root()) };
+    let mut always = false;
+    for object in options.iter().flat_map(|node| node.dfs()).filter(|node| node.kind() == "object")
+    {
+        if find_property(&object, REMOVED_SKIP).is_none() {
+            continue;
+        }
+        let value = property_value(&object, REMOVED_SKIP)
+            .map(|value| constant_initializer(&value).unwrap_or(value));
+        match value.as_ref().map(|value| value.kind()).as_deref() {
+            Some("false") => {}
+            Some("true") => always = true,
+            _ => {
+                return Some(removed_skip_message(
+                    "Keep its condition in deps.neverBundle, for example `isNode ? true : undefined`, \
+                     and set deps.resolveDepSubpath to true.",
+                ));
+            }
+        }
+    }
+    always.then(|| {
+        removed_skip_message("Set deps.neverBundle and deps.resolveDepSubpath to true instead.")
+    })
 }
 
-fn is_inside_pack<D: Doc>(node: &Node<'_, D>) -> bool {
-    node.ancestors().any(|ancestor| {
-        ancestor.kind() == "pair"
-            && ancestor.field("key").is_some_and(|key| pair_key_matches(&key, "pack"))
-    })
+/// Every `pack` property, and the local constants it references.
+fn pack_options<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>> {
+    let mut options: Vec<_> = root
+        .dfs()
+        .filter(|node| node.kind() == "object")
+        .filter_map(|object| find_property(&object, "pack"))
+        .collect();
+    let mut index = 0;
+    while let Some(option) = options.get(index).cloned() {
+        for reference in option.dfs().filter(|node| {
+            matches!(node.kind().as_ref(), "identifier" | "shorthand_property_identifier")
+        }) {
+            let Some(mut value) = constant_initializer(&reference) else { continue };
+            // `shared.deps` uses only this option of `shared`.
+            if let Some(member) = reference.parent().and_then(|parent| parent.field("property"))
+                && let Some(member_value) = property_value(&value, &member.text())
+            {
+                value = member_value;
+            }
+            if !options.iter().any(|known| known.range() == value.range()) {
+                options.push(value);
+            }
+        }
+        index += 1;
+    }
+    options
 }
 
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {

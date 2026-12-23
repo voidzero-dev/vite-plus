@@ -101,6 +101,7 @@ await build({
 ```
 
 - `neverBundle: true` keeps every import that looks like a package name out of the output. List workspace packages and tsconfig `paths` aliases to bundle in `alwaysBundle`. A string matches only that exact import, so use a regular expression to include subpaths.
+- If `skipNodeModulesBundle` depends on a condition, keep the condition: `neverBundle: isNode ? true : undefined`. Names that you add to `alwaysBundle` need the same condition.
 - `resolveDepSubpath: true` keeps the file extension in subpath imports of packages without `exports`. Node.js cannot load them without it.
 - Move names from `external` or an existing `neverBundle` list to `inputOptions.external`, also in a tsdown config that the script loads. `inputOptions.external` applies to declaration files too.
 
