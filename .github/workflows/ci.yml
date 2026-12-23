@@ -1294,16 +1294,14 @@ jobs:
   # build-windows-tests, the global vp comes prebuilt from build-windows-cli,
   # and the JS CLI is built here (skip-native) for the local flavor.
   cli-snapshot-test-windows:
-    name: CLI snapshot test (Windows, shard ${{ matrix.shard }}/6)
+    name: CLI snapshot test (Windows, shard ${{ matrix.shard }}/3)
     needs:
       - build-windows-cli
       - build-windows-tests
     strategy:
       fail-fast: false
       matrix:
-        # The cases use all four vCPUs of the runner and cost twice their Linux
-        # time, so Windows needs twice the shards.
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     # Runs on the Namespace Windows runner. This is a PTY snapshot suite that
     # opens a pseudo-console (ConPTY) and spawns vp into it. It previously stayed
     # on GitHub-hosted windows-latest because Namespace's Windows runners ran
@@ -1446,7 +1444,7 @@ jobs:
           test_exit=0
           # This fixture requires case-sensitive directory support, which the
           # default temp directory on these runners does not provide.
-          run_snapshots --partition hash:${{ matrix.shard }}/6 \
+          run_snapshots --partition hash:${{ matrix.shard }}/3 \
             -E 'not test(windows_case_sensitive_shims)' || test_exit=$?
 
           if [[ '${{ matrix.shard }}' == '1' ]]; then
