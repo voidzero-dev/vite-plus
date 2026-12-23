@@ -379,7 +379,7 @@ describe('keepTemplateNode', () => {
     },
   );
 
-  // `vp env current` needs the release index for a range. The commands in the project can use an installed release without it.
+  // `vp env current` needs the release index when no installed release matches a range.
   it('leaves the later commands to the project when the source is unknown', async () => {
     const { PATH } = process.env;
     mockVpEnv({});
@@ -451,7 +451,7 @@ const pin = (version?: string) => ({
 });
 
 describe('updateBundledNpm', () => {
-  // For a range, `vp env current` can name a newer release than the one that runs commands.
+  // The two versions differ to show which one is used.
   const answers = {
     'current node --json': { node: { version: '90.2.0', source: 'engines.node' } },
     'npm --version': '11.19.1\n',
