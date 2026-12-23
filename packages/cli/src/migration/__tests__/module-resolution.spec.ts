@@ -96,52 +96,68 @@ describe('replaceNode10ModuleResolution', () => {
     },
   );
 
-  it.each([
-    ['.storybook/tsconfig.json', undefined],
-    ['build/cjs.json', 'tsc -p build/cjs.json'],
-    ['build config/cjs.json', 'vue-tsc --noEmit --project "build config/cjs.json"'],
-    ['build/cjs.json', 'pnpm exec tsc -p build/cjs.json && echo done'],
-    ['build/cjs.json', 'tsc -b build/cjs.json'],
-    ['build/cjs.json', 'tsc --build build/esm.json build/cjs.json --force'],
-  ])('keeps the option for a CommonJS config in %s (script: %s)', (file, build) => {
-    write('package.json', JSON.stringify({ scripts: { build } }));
-    write('tsconfig.json', esConfig);
-    write(
-      file,
-      JSON.stringify({ extends: '../tsconfig.json', compilerOptions: { module: 'CommonJS' } }),
-    );
-    expect(migrate()).toHaveLength(1);
-    expect(read('tsconfig.json')).toBe(esConfig);
-  });
+  it.each(['.storybook/tsconfig.json', 'build/cjs.json', 'build config/cjs.json'])(
+    'keeps the option for a CommonJS config in %s',
+    (file) => {
+      write('tsconfig.json', esConfig);
+      write(
+        file,
+        JSON.stringify({ extends: '../tsconfig.json', compilerOptions: { module: 'CommonJS' } }),
+      );
+      expect(migrate()).toHaveLength(1);
+      expect(read('tsconfig.json')).toBe(esConfig);
+    },
+  );
 
-  it('keeps the option in a base without a module that a script selects', () => {
-    const config = '{ "compilerOptions": { "moduleResolution": "node" } }';
-    write('package.json', '{ "scripts": { "build": "tsc -p tsconfig.base.json" } }');
+  it.each([
+    ['package.json', '{ "scripts": { "build": "tsc -p tsconfig.base.json" } }'],
+    ['tsconfig.json', '{ "files": [], "references": [{ "path": "./tsconfig.base.json" }] }'],
+    ['typedoc.json', '{ "tsconfig": "./tsconfig.base.json" }'],
+    ['Makefile', 'build:\n\ttsc -p tsconfig.base.json\n'],
+  ])('keeps the option in a base without a module, which %s can build', (file, content) => {
+    const config = '{ "compilerOptions": { "composite": true, "moduleResolution": "node" } }';
     write('tsconfig.base.json', config);
     write(
-      'tsconfig.json',
+      'tsconfig.esm.json',
       '{ "extends": "./tsconfig.base.json", "compilerOptions": { "module": "ESNext" } }',
     );
+    write(file, content);
     expect(migrate()).toHaveLength(1);
     expect(read('tsconfig.base.json')).toBe(config);
+  });
+
+  it('changes referenced configs with an ES module', () => {
+    write(
+      'tsconfig.json',
+      '{ "references": [{ "path": "./tsconfig.app.json" }, { "path": "packages/a" }] }',
+    );
+    write('tsconfig.app.json', esConfig);
+    write('packages/a/package.json', '{}');
+    write('packages/a/tsconfig.json', esConfig);
+    expect(migrate(['packages/a'])).toEqual([]);
+    expect(read('tsconfig.app.json')).toBe(bundlerConfig);
+    expect(read('packages/a/tsconfig.json')).toBe(bundlerConfig);
   });
 
   it.each([
     ['TypeScript 4', '4.9.5', 'tsc -p ../../tsconfig.build.json'],
     ['a CommonJS script', '5.9.3', 'tsc -p ../../tsconfig.build.json --module commonjs'],
-  ])('keeps the option in a root config that a package uses with %s', (_, version, build) => {
+    ['a CommonJS script for another package', '5.9.3', 'cd ../b && tsc -m commonjs'],
+  ])('keeps the option in every config when a package has %s', (_, version, build) => {
     write('tsconfig.build.json', esConfig);
+    write('packages/b/package.json', '{}');
+    write('packages/b/tsconfig.json', esConfig);
     write('packages/a/package.json', JSON.stringify({ scripts: { build } }));
     write(
       'packages/a/node_modules/typescript/package.json',
       JSON.stringify({ name: 'typescript', version }),
     );
-    expect(migrate(['packages/a'])).toHaveLength(1);
+    expect(migrate(['packages/a', 'packages/b'])).toHaveLength(2);
     expect(read('tsconfig.build.json')).toBe(esConfig);
+    expect(read('packages/b/tsconfig.json')).toBe(esConfig);
   });
 
-  it('ignores a script path that cannot be read', () => {
-    write('package.json', '{ "scripts": { "build": "tsc -p loop.json" } }');
+  it('ignores a JSON file that cannot be read', () => {
     write('tsconfig.json', esConfig);
     fs.symlinkSync('loop.json', path.join(root, 'loop.json'));
     expect(migrate()).toEqual([]);
@@ -163,20 +179,20 @@ describe('replaceNode10ModuleResolution', () => {
     expect(read('tsconfig.json')).toBe(esConfig);
   });
 
-  it('changes a config with an inherited target and a base that leaves the module open', () => {
+  it('changes a config that inherits an ES target or module', () => {
     write('strict.json', '{ "compilerOptions": { "target": "ES2022" } }');
+    write('src/esm.json', '{ "compilerOptions": { "module": "ESNext" } }');
     write(
       'tsconfig.json',
       '{ "extends": "./strict.json", "compilerOptions": { "moduleResolution": "node" } }',
     );
-    write('tsconfig.base.json', '{ "compilerOptions": { "moduleResolution": "node" } }');
     write(
       'src/tsconfig.json',
-      '{ "extends": "../tsconfig.base.json", "compilerOptions": { "module": "ESNext" } }',
+      '{ "extends": "./esm.json", "compilerOptions": { "moduleResolution": "node" } }',
     );
     expect(migrate()).toEqual([]);
     expect(read('tsconfig.json')).toContain('"bundler"');
-    expect(read('tsconfig.base.json')).toContain('"bundler"');
+    expect(read('src/tsconfig.json')).toContain('"bundler"');
   });
 
   it.each(['tsconfig.json', 'tsconfig.build.json'])(
@@ -240,15 +256,12 @@ describe('replaceNode10ModuleResolution', () => {
     expect(read('tsconfig.json')).toBe(esConfig);
   });
 
-  it.each(['tsc --module ESNext', 'tsc --module commonjs --moduleResolution node --noEmit'])(
-    'changes the option with the script %s',
-    (build) => {
-      write('package.json', JSON.stringify({ scripts: { build } }));
-      write('tsconfig.json', esConfig);
-      expect(migrate()).toEqual([]);
-      expect(read('tsconfig.json')).toBe(bundlerConfig);
-    },
-  );
+  it('changes the option with an ES module in a script', () => {
+    write('package.json', '{ "scripts": { "build": "tsc --module ESNext" } }');
+    write('tsconfig.json', esConfig);
+    expect(migrate()).toEqual([]);
+    expect(read('tsconfig.json')).toBe(bundlerConfig);
+  });
 
   it.each([
     ['4.9.5', esConfig, 1],
@@ -270,7 +283,7 @@ describe('replaceNode10ModuleResolution', () => {
     expect(read('packages/a/tsconfig.json')).toBe(esConfig);
   });
 
-  it('keeps a shared base only for the packages that build CommonJS', () => {
+  it('keeps a shared base that one package builds as CommonJS', () => {
     write('tsconfig.json', esConfig);
     write('tsconfig.base.json', esConfig);
     write('packages/a/package.json', '{}');
@@ -278,20 +291,9 @@ describe('replaceNode10ModuleResolution', () => {
       'packages/a/tsconfig.json',
       '{ "extends": "../../tsconfig.base", "compilerOptions": { "module": "CommonJS" } }',
     );
-    write('packages/b/package.json', '{ "scripts": { "build": "tsc -m commonjs" } }');
-    write('packages/b/tsconfig.json', esConfig);
-    expect(migrate(['packages/a', 'packages/b'])).toHaveLength(2);
+    expect(migrate(['packages/a'])).toHaveLength(1);
     expect(read('tsconfig.json')).toBe(bundlerConfig);
     expect(read('tsconfig.base.json')).toBe(esConfig);
-    expect(read('packages/b/tsconfig.json')).toBe(esConfig);
-  });
-
-  it('keeps the option in a package that a root script builds as CommonJS', () => {
-    write('package.json', '{ "scripts": { "build": "tsc -p packages/a -m commonjs" } }');
-    write('packages/a/package.json', '{}');
-    write('packages/a/tsconfig.json', esConfig);
-    expect(migrate(['packages/a'])).toHaveLength(1);
-    expect(read('packages/a/tsconfig.json')).toBe(esConfig);
   });
 
   it('counts one change when the workspace lists its root', () => {

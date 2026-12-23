@@ -76,14 +76,12 @@ export function cleanupDeprecatedTsconfigOptions(
 const NODE10_RE = /^node(?:10)?$/i;
 const ES_RE = /^(?:es(?:6|next|20\d{2})|preserve)$/i;
 const COMMONJS_SCRIPT_RE = /(?:\bmodule|\s-m)[\s=:\\"']+(?:commonjs|umd|amd|system)\b/i;
-const TSC_COMMAND_RE = /\btsc\b[^;&|]*/gi;
 
 function matches(value: JsonValue | undefined, pattern: RegExp): boolean {
   return typeof value === 'string' && pattern.test(value);
 }
 
-/** Returns `undefined` for a base that leaves the module to the configs that extend it. */
-function hasEsModule(tsconfigPath: string, setsResolution: boolean): boolean | undefined {
+function hasEsModule(tsconfigPath: string): boolean {
   const tsNodeModule = readTsconfigOption(tsconfigPath, 'module', tsNodeOptionsOf);
   if (tsNodeModule && !matches(tsNodeModule.value, ES_RE)) {
     return false;
@@ -91,10 +89,7 @@ function hasEsModule(tsconfigPath: string, setsResolution: boolean): boolean | u
   // Without `module`, TypeScript 5 derives it from `target` and defaults to CommonJS.
   const option =
     readTsconfigOption(tsconfigPath, 'module') ?? readTsconfigOption(tsconfigPath, 'target');
-  if (option) {
-    return matches(option.value, ES_RE);
-  }
-  return setsResolution && path.basename(tsconfigPath) !== 'tsconfig.json' ? undefined : false;
+  return matches(option?.value, ES_RE);
 }
 
 function findPackageDir(filePath: string): string {
@@ -110,37 +105,28 @@ function usesTypeScript4(packageDir: string): boolean {
   return version !== undefined && satisfies(version, '<5.0.0');
 }
 
-function readScripts(packageDir: string): Array<string> {
+function buildsCommonJs(packageDir: string): boolean {
   const pkg: unknown = readPackageJsonIfExists(path.join(packageDir, 'package.json'));
   const scripts = isJsonObject(pkg) ? pkg.scripts : undefined;
-  return (isObjectValue(scripts) ? Object.values(scripts) : []).filter(
-    (script) => typeof script === 'string',
+  return (
+    isObjectValue(scripts) &&
+    Object.values(scripts).some((script) => matches(script, COMMONJS_SCRIPT_RE))
   );
 }
 
-/** Find the config files that package scripts pass to `tsc -p` or `tsc -b`, whatever their names. */
-function findScriptConfigs(packageDir: string): Array<string> {
-  return readScripts(packageDir)
-    .flatMap((script) => script.match(TSC_COMMAND_RE) ?? [])
-    .flatMap((command) => command.match(/"[^"]+\.json"|'[^']+\.json'|[^\s"']+\.json/g) ?? [])
-    .map((file) => path.resolve(packageDir, file.replaceAll(/["']/g, '')));
-}
-
-function buildsCommonJs(packageDir: string): boolean {
-  return readScripts(packageDir)
-    .flatMap((script) => script.split(/[&|;]/))
-    .some((command) => COMMONJS_SCRIPT_RE.test(command) && !command.includes('--moduleResolution'));
-}
-
-function needsNode10(packageDir: string): boolean {
-  return usesTypeScript4(packageDir) || buildsCommonJs(packageDir);
+function extendsConfig(file: string): boolean {
+  try {
+    return fs.readFileSync(file, 'utf8').includes('"extends"');
+  } catch {
+    return false;
+  }
 }
 
 /**
  * TypeScript 7, which type-aware linting uses, removed `moduleResolution: node`.
  * TypeScript 4 does not know `bundler`, and TypeScript 5 rejects it with a
- * CommonJS `module`, so replace a value only when it suits every config that
- * inherits it.
+ * CommonJS `module`, so replace a value only when it suits the config that sets it
+ * and every config that inherits it. Any of them can be built on its own.
  */
 export function replaceNode10ModuleResolution(
   workspace: Pick<WorkspaceInfo, 'rootDir' | 'packages'>,
@@ -148,7 +134,7 @@ export function replaceNode10ModuleResolution(
 ): void {
   const rootDir = fs.realpathSync(workspace.rootDir);
   const packageDirs = getWorkspaceProjectPaths({ ...workspace, rootDir });
-  const named = globSync('**/*tsconfig*.json', {
+  const files = globSync('**/*.json', {
     cwd: rootDir,
     absolute: true,
     dot: true,
@@ -156,29 +142,27 @@ export function replaceNode10ModuleResolution(
     followSymbolicLinks: false,
     ignore: ['**/{node_modules,.cache,.git,.next,.nuxt,.output,.svelte-kit,.turbo,.vite,.yarn}/**'],
   }).map((file) => path.normalize(file));
+  const named = files.filter((file) => path.basename(file).includes('tsconfig'));
   const dirs = new Set([...packageDirs, ...named.map((file) => path.dirname(file))]);
-  const scriptConfigs = new Map(packageDirs.map((dir) => [dir, findScriptConfigs(dir)]));
   const configs = new Set([...named, ...Array.from(dirs, findReferencedTsconfigFiles).flat()]);
+  // A script can build a config of any other package.
+  const needsNode10 = packageDirs.some((dir) => usesTypeScript4(dir) || buildsCommonJs(dir));
 
-  const rootNeedsNode10 = needsNode10(rootDir);
-  const replaceable = new Map<string, boolean | undefined>();
-  for (const config of new Set([...configs, ...Array.from(scriptConfigs.values()).flat()])) {
+  const replaceable = new Map<string, boolean>();
+  // Any JSON file can be a config that a tool or a script selects. It can keep the option in a
+  // file that it extends, but is not changed itself.
+  const others = files.filter((file) => !configs.has(file) && extendsConfig(file));
+  for (const config of [...configs, ...others]) {
     const resolution = readTsconfigOption(config, 'moduleResolution');
     if (!resolution || !matches(resolution.value, NODE10_RE)) {
       continue;
     }
     const source = fs.realpathSync(resolution.file);
-    // A config that only scripts use can keep the option in a base, but is not changed itself.
     if (!configs.has(config) && !replaceable.has(source)) {
       continue;
     }
-    const previous = replaceable.get(source);
-    const scriptDirs = packageDirs.filter((dir) => scriptConfigs.get(dir)?.includes(config));
-    const current =
-      rootNeedsNode10 || [findPackageDir(config), ...scriptDirs].some(needsNode10)
-        ? false
-        : hasEsModule(config, resolution.file === config && scriptDirs.length === 0);
-    replaceable.set(source, previous === false ? false : (current ?? previous));
+    const replace = replaceable.get(source) !== false && !needsNode10 && hasEsModule(config);
+    replaceable.set(source, replace);
   }
 
   for (const [filePath, replace] of replaceable) {
