@@ -97,6 +97,7 @@ describe('JavaScript command NAPI arguments', () => {
       interactive: false,
     });
     expect(expectParsed(parseMigrateArgs([]))).toEqual({});
+    expect(expectParsed(parseMigrateArgs(['--strict']))).toEqual({ strict: true });
   });
 
   it('returns validated create values and exact template arguments', () => {
