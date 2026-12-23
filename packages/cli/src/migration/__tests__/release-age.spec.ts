@@ -75,7 +75,7 @@ describe.each([
       {
         from: 'the environment',
         userFile: 'unused',
-        env: { NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE: '@acme/*' },
+        env: { NPM_CONFIG_MIN_RELEASE_AGE_EXCLUDE: 'vite-plus' },
       },
     ] as Array<Source>,
   },
@@ -113,7 +113,8 @@ describe.each([
       const source = gate + extra;
       fs.writeFileSync(path.join(project, file), source);
       fs.mkdirSync(path.dirname(path.join(home, userFile)), { recursive: true });
-      fs.writeFileSync(path.join(home, userFile), content ?? userHeader + list('@acme/widget'));
+      const inherited = packageManager === PackageManager.npm ? 'vite-plus' : '@acme/widget';
+      fs.writeFileSync(path.join(home, userFile), content ?? userHeader + list(inherited));
       for (const [name, value] of Object.entries(env)) {
         vi.stubEnv(name, name === 'XDG_CONFIG_HOME' ? path.join(home, value) : value);
       }
@@ -123,6 +124,11 @@ describe.each([
       expect(rewriteReleaseAgeExclusions(project, packageManager, { report })).toBe(false);
       expect(read()).toBe(source);
       expect(report.warnings).toEqual([expect.stringContaining(`${file} is unchanged`)]);
+      // A failed npm lookup also leaves the file unchanged, but reports every package as missing.
+      expect(report.warnings[0]).not.toContain(inherited);
+      expect(report.warnings[0]).toContain(
+        packageManager === PackageManager.npm ? '@vitest/*' : 'minimumReleaseAgeExcludes',
+      );
     });
 
     it('adds to the list of the project without the names of the user', () => {
