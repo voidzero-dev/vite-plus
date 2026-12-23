@@ -40,3 +40,25 @@ the project still declares no package manager
   }
 }
 ```
+
+## `vpt rm corepack-cache`
+
+
+## `PATH=${workspace}/system-bin${PATH_SEPARATOR}${PATH} vp migrate --no-interactive`
+
+an up-to-date project needs no Yarn
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+▲ No package manager is declared in package.json; using yarn for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
+This project is already using Vite+! Happy coding!
+```
+
+## `vpt stat-file corepack-cache`
+
+Corepack downloaded nothing
+
+```
+corepack-cache: missing
+```

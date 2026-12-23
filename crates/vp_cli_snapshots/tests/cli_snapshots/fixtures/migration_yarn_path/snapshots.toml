@@ -91,4 +91,7 @@ steps = [
   { argv = ["vpt", "chmod", "+x", "system-bin/yarn"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Corepack can pin Yarn when Vite+ asks for its version" },
   { argv = ["vpt", "print-file", "package.json"], comment = "the project still declares no package manager" },
+  { argv = ["vpt", "rm", "corepack-cache"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "an up-to-date project needs no Yarn" },
+  { argv = ["vpt", "stat-file", "corepack-cache"], comment = "Corepack downloaded nothing" },
 ]

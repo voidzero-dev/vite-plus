@@ -1,5 +1,10 @@
 #!/bin/sh
-# Like Corepack, pins a project that declares no package manager, and runs the `yarnPath` release.
+# Like Corepack, downloads Yarn when the cache is empty, pins a project that declares no package
+# manager, and runs the `yarnPath` release.
+if [ ! -e corepack-cache ]; then
+  [ "$COREPACK_ENABLE_NETWORK" != 0 ] || exit 1
+  echo yarn >corepack-cache
+fi
 if [ "$COREPACK_ENABLE_AUTO_PIN" != 0 ] && ! grep -q packageManager package.json; then
   printf '{\n  "packageManager": "yarn@4.19.0",%s\n' "$(tail -n +2 package.json)" >package.json.tmp
   mv package.json.tmp package.json

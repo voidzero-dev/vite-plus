@@ -642,6 +642,28 @@ impl PackageManager {
         executable: &AbsolutePath,
         cwd: &AbsolutePath,
     ) -> Option<Self> {
+        let command = tokio::process::Command::new(executable.as_path());
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    /// Like [`Self::from_system_executable`], but a Corepack shim downloads nothing.
+    /// The result is `None` when its cache does not have the package manager.
+    pub(crate) async fn from_system_executable_offline(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+    ) -> Option<Self> {
+        let mut command = tokio::process::Command::new(executable.as_path());
+        command.env("COREPACK_ENABLE_NETWORK", "0");
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    async fn from_system_command(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+        mut command: tokio::process::Command,
+    ) -> Option<Self> {
         // Only npm skips `--version`; `npm_version_from_package_json` explains why.
         let version = if client == PackageManagerType::Npm
             && let Some(version) = npm_version_from_package_json(executable)
@@ -649,7 +671,6 @@ impl PackageManager {
             version.to_string()
         } else {
             // Corepack rejects a manager that the current project does not pin.
-            let mut command = tokio::process::Command::new(executable.as_path());
             let output = query_version(command.current_dir(cwd)).await.ok()?;
             if !output.status.success() {
                 return None;

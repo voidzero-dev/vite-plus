@@ -124,15 +124,15 @@ pub async fn is_available_for_local_cli(
 
 /// The version of the system package manager that [`provide_for_local_cli`] uses.
 ///
-/// This never downloads. It returns `None` when `kind` comes from a download, and
-/// when no usable `kind` exists.
+/// This never downloads. It returns `None` when `kind` comes from a download, when
+/// Corepack must download it first, and when no usable `kind` exists.
 pub async fn system_version_for_local_cli(
     cwd: &AbsolutePath,
     kind: PackageManagerType,
 ) -> Result<Option<Str>, Error> {
     match Source::resolve(cwd, kind).await {
         Ok(Source::System { executable, .. }) => {
-            Ok(PackageManager::from_system_executable(kind, &executable, cwd)
+            Ok(PackageManager::from_system_executable_offline(kind, &executable, cwd)
                 .await
                 .map(|package_manager| package_manager.version))
         }
@@ -276,6 +276,36 @@ mod tests {
 
         std::fs::write(&config, "{}").unwrap();
         assert_eq!(version(Some("fake-pnpm.sh")).await.unwrap(), None, "Vite+ manages pnpm");
+    }
+
+    /// A Corepack shim downloads a package manager that it does not have. The version
+    /// check must not cause that, but an install can.
+    #[tokio::test(flavor = "current_thread")]
+    async fn system_version_causes_no_corepack_download() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(home.path().to_path_buf()).unwrap();
+        let bin = home.path().join("system-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::test_scripts::link_fixture("fake-corepack-download.sh", bin.join("yarn"));
+        let downloads = home.path().join("corepack-downloads");
+        let vars = [
+            (env_vars::VP_HOME, Some(home.path().as_os_str())),
+            ("PATH", Some(bin.as_os_str())),
+            // The user's own setting must not turn the network on for the version check.
+            ("COREPACK_ENABLE_NETWORK", Some(OsStr::new("1"))),
+        ];
+        let kind = PackageManagerType::Yarn;
+
+        let version =
+            EnvConfig::with_vars_async(vars, |_| system_version_for_local_cli(&cwd, kind)).await;
+        assert_eq!(version.unwrap(), None, "Corepack has no Yarn in its cache");
+        assert!(!downloads.exists(), "the version check downloaded Yarn");
+
+        let provided =
+            EnvConfig::with_vars_async(vars, |_| provide_for_local_cli(&cwd, kind, "latest", None))
+                .await;
+        assert_eq!(provided.unwrap().0.get_version(), "1.22.22");
+        assert!(downloads.exists(), "an install lets Corepack download Yarn");
     }
 
     /// Under `VP_ENV_FORBIDDEN=1`, neither a download nor a managed pnpm on PATH

@@ -52,6 +52,14 @@ the new Yarn checks the release age
 yarnPath: .yarn/releases/yarn-4.19.0.cjs
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
   - vitest
   - '@vitest/*'
 catalog:
