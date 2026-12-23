@@ -360,16 +360,23 @@ const REMOVED_SKIP: &str = "skipNodeModulesBundle";
 
 const REMOVED_SKIP_WARNING: &str = concat!(
     "Vite+ ignores skipNodeModulesBundle, so packages from node_modules can end up in the output. ",
-    "Set deps.neverBundle to true instead, ",
-    "move names from external or deps.neverBundle to inputOptions.external, ",
-    "and list workspace packages to bundle in deps.alwaysBundle. ",
-    "See https://viteplus.dev/guide/migrate-rules#pack-configuration",
+    "Set deps.neverBundle and deps.resolveDepSubpath to true instead. ",
+    "External names, workspace packages, and path aliases need changes too: ",
+    "https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand",
 );
 
 /// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
 /// what the build then bundles depends on where the script runs and which config it loads.
-pub(crate) fn removed_skip_warning(content: &str, is_pack_config: bool) -> Option<String> {
-    if !content.contains(REMOVED_SKIP) || !(is_pack_config || imports_bundled_pack(content)) {
+pub(crate) fn removed_skip_warning(
+    content: &str,
+    is_tsdown_config: bool,
+    is_vite_config: bool,
+) -> Option<String> {
+    if !content.contains(REMOVED_SKIP) {
+        return None;
+    }
+    let is_pack_file = is_tsdown_config || imports_bundled_pack(content);
+    if !is_pack_file && !is_vite_config {
         return None;
     }
     let grep = SupportLang::TypeScript.ast_grep(content);
@@ -379,8 +386,17 @@ pub(crate) fn removed_skip_warning(content: &str, is_pack_config: bool) -> Optio
             node.kind() == "object"
                 && find_property(&node, REMOVED_SKIP).is_some()
                 && property_value(&node, REMOVED_SKIP).is_none_or(|value| value.kind() != "false")
+                // Other parts of a Vite config, such as plugins, can have an option of this name.
+                && (is_pack_file || is_inside_pack(&node))
         })
         .then(|| REMOVED_SKIP_WARNING.to_owned())
+}
+
+fn is_inside_pack<D: Doc>(node: &Node<'_, D>) -> bool {
+    node.ancestors().any(|ancestor| {
+        ancestor.kind() == "pair"
+            && ancestor.field("key").is_some_and(|key| pair_key_matches(&key, "pack"))
+    })
 }
 
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {

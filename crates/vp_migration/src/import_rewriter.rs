@@ -2730,7 +2730,8 @@ fn rewrite_import(
     if result.warnings.is_empty() {
         result.warnings.extend(pack_config::removed_skip_warning(
             &result.content,
-            preserve_defaults.is_some(),
+            is_tsdown_config && !skip_packages.skip_tsdown,
+            is_vite_config,
         ));
     }
     Ok(result)
@@ -3474,6 +3475,12 @@ import { defineConfig as pack } from 'tsdown';
                 "{}",
                 "tsdown.config.ts",
                 "export default { skipNodeModulesBundle: true };".to_owned(),
+            ),
+            (
+                "{}",
+                "vite.config.ts",
+                "export default { plugins: [lib({ skipNodeModulesBundle: true })], pack: {} };"
+                    .to_owned(),
             ),
             // The package keeps its own tsdown, which can still support the option.
             (r#"{"dependencies":{"tsdown":"^0.22.0"}}"#, "build.ts", format!("{build}{skip}")),
