@@ -885,12 +885,9 @@ async fn managed_update(
             // It is not a local package, so `parse_package_spec` there won't return `Err()`
             let (package_name, version_spec) = global::parse_package_spec(package).unwrap();
             if let Some(metadata) = PackageMetadata::load(&package_name).await? {
-                if let Some(source) = metadata.non_registry_spec() {
-                    if version_spec.is_some() {
-                        // The versions can be equal, but the packages are not.
-                        to_update.push(package.clone().into());
-                        continue;
-                    }
+                if version_spec.is_none()
+                    && let Some(source) = metadata.non_registry_spec()
+                {
                     let args = ["vp", "update", "-g", &source].map(str::to_owned);
                     // A command with a redacted credential would fail.
                     let command = format_command_args(None, &args).filter(|c| !c.contains("***"));
@@ -973,7 +970,7 @@ async fn managed_update(
     for package in report.outdated {
         // A newer `latest` alone (e.g. a version-pinned package) is not
         // updatable; only a newer wanted version is.
-        if package.wanted == package.current {
+        if package.wanted == package.current && !package.replaces_source {
             continue;
         }
         // A routine update installs the newest release that supports the
