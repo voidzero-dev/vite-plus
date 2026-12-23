@@ -268,7 +268,7 @@ describe('the command that adds varlock', () => {
     expect(addVarlockArgs(dir, workspace('pnpm', 'latest'))).toEqual(['add', '-w', dependency]);
     expect(addVarlockArgs(dir, workspace('yarn', '1.22.22'))).toEqual(['add', '-w', dependency]);
     // `1.x` is the version of a project where only a Yarn 1 lockfile selects Yarn.
-    for (const range of ['1.x', '1', '^1.22.0']) {
+    for (const range of ['1.x', '1', '^1.22.0', '>=1.22.0 <2']) {
       expect(addVarlockArgs(dir, workspace('yarn', range))).toEqual(['add', '-w', dependency]);
     }
     // A directory of the root package without its own package.json.
@@ -284,7 +284,7 @@ describe('the command that adds varlock', () => {
     write('package.json', '{}\n');
     write('apps/web/package.json', '{}\n');
     const plain = ['add', dependency];
-    // pnpm does not read the packages in package.json, and fails with -w outside a workspace.
+    // pnpm fails with -w without a pnpm-workspace.yaml, also when package.json has workspaces.
     expect(addVarlockArgs(dir, workspace('pnpm', '10.34.10'))).toEqual(plain);
     write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
     // A workspace package.
@@ -293,9 +293,10 @@ describe('the command that adds varlock', () => {
     );
     // A pnpm-workspace.yaml with settings only.
     expect(addVarlockArgs(dir, workspace('pnpm', '12.11.2', []))).toEqual(plain);
-    // Yarn 2 and later reject the flag.
-    expect(addVarlockArgs(dir, workspace('yarn', '4.9.2'))).toEqual(plain);
-    expect(addVarlockArgs(dir, workspace('yarn', 'latest'))).toEqual(plain);
+    // Yarn 2 and later reject the flag. `default` is the version for their lockfiles.
+    for (const version of ['4.9.2', 'latest', 'default', '^1.22.0 || ^4.0.0', '>=1.22.0']) {
+      expect(addVarlockArgs(dir, workspace('yarn', version))).toEqual(plain);
+    }
     expect(addVarlockArgs(dir, workspace('npm', '11.6.0'))).toEqual(plain);
     expect(addVarlockArgs(dir, workspace('bun', '1.3.0'))).toEqual(plain);
     expect(addVarlockArgs(dir, workspace(undefined, 'latest'))).toEqual(plain);

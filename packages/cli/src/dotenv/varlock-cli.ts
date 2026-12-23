@@ -4,6 +4,7 @@
 
 import path from 'node:path';
 
+import type { PackageManagerOverride } from '../../binding/index.js';
 import { getPackageManagerOverride } from '../../binding/index.js';
 import { isPackageManager } from '../types/package.ts';
 import type { RunInteractiveCommandOptions } from '../utils/command.ts';
@@ -14,16 +15,16 @@ import { addVarlockArgs, addVarlockCommand, varlockVersionWarning } from './varl
 
 /** The workspace of `cwd`, with the package manager that `vp add` runs there. */
 async function addWorkspace(cwd: string): Promise<AddWorkspace | undefined> {
+  const workspace = await detectWorkspace(cwd).catch(() => undefined);
+  let override: PackageManagerOverride | null = null;
   try {
-    const workspace = await detectWorkspace(cwd);
-    const override = getPackageManagerOverride();
-    return isPackageManager(override?.name)
-      ? { ...workspace, packageManager: override.name, packageManagerVersion: override.version }
-      : workspace;
+    override = getPackageManagerOverride();
   } catch {
-    // `vp add` stops with the same error.
-    return undefined;
+    // `vp add` reports the invalid value of `VP_PACKAGE_MANAGER`.
   }
+  return workspace && isPackageManager(override?.name)
+    ? { ...workspace, packageManager: override.name, packageManagerVersion: override.version }
+    : workspace;
 }
 
 /**
