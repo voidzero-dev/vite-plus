@@ -91,8 +91,8 @@ output for every program accepted by tsx.
 [Glob imports](./vpx-script-execution.md#glob-imports) are part of the shared loader, so
 the public entry expands `import.meta.glob` as `vpx` does.
 Node.js' own watch mode does not read the glob report of the loader. It restarts
-only for files that the script loaded. `vpx --watch` also restarts when a matching
-file is created or deleted.
+only for files that the script loaded, so a new matching file restarts the script
+only under `vpx --watch`.
 
 The first nonempty environment variable in this order selects one tsconfig for
 resolution and transforms:
