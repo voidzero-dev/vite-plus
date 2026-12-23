@@ -92,4 +92,12 @@ impl Error {
     pub fn is_user_message(&self) -> bool {
         matches!(self, Self::UserMessage(_) | Self::PmCli(vp_pm_cli::Error::UserMessage(_)))
     }
+
+    /// See [`vp_error::Error::unsupported_declaration`].
+    pub fn unsupported_declaration(&self) -> Option<vp_error::UnsupportedDeclaration<'_>> {
+        match self {
+            Self::Install(error) => error.unsupported_declaration(),
+            _ => None,
+        }
+    }
 }

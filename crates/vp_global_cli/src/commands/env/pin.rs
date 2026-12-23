@@ -98,7 +98,22 @@ pub async fn execute(
 }
 
 async fn show_package_manager_pin(cwd: &AbsolutePathBuf) -> Result<ExitStatus, Error> {
-    match resolve_package_manager_from_package_json(cwd)? {
+    let resolution = resolve_package_manager_from_package_json(cwd);
+    if let Err(error) = &resolution
+        && let Some(declaration) = error.unsupported_declaration()
+    {
+        vp_shared::output::print_stdout_line(format_args!(
+            "Pinned package manager: {} (not managed by Vite+)",
+            declaration.declared
+        ));
+        vp_shared::output::print_stdout_line(format_args!(
+            "  Source: {} ({})",
+            declaration.package_json_path.as_path().display(),
+            declaration.field
+        ));
+        return Ok(ExitStatus::default());
+    }
+    match resolution? {
         Some(resolution) => {
             vp_shared::output::print_stdout_line(format_args!(
                 "Pinned package manager: {}@{}",
@@ -1040,7 +1055,28 @@ async fn unpin_package_manager(
             return Ok(());
         }
     };
-    let effective = resolve_package_manager_from_package_json(&root)?;
+    let mut effective = resolve_package_manager_from_package_json(&root);
+    if let Err(error) = &effective
+        && let Some(declaration) = error.unsupported_declaration()
+    {
+        if !matches!(scope, EnvScope::PackageManager(_))
+            && !matches!(target, Some(PinTarget::DevEngines))
+        {
+            // Keep a pin that `vp env pin` cannot write again.
+            vp_shared::output::print_stdout_line(format_args!(
+                "Vite+ does not manage {}. No changes made.",
+                declaration.declared
+            ));
+            vp_shared::output::print_stdout_line(format_args!(
+                "  Source: {} ({})",
+                package_manager_display_path(&package_json_path, cwd).display(),
+                declaration.field
+            ));
+            return Ok(());
+        }
+        effective = Ok(None);
+    }
+    let effective = effective?;
     let expected = match scope {
         EnvScope::PackageManager(package_manager) => Some(package_manager),
         _ if matches!(target, Some(PinTarget::DevEngines)) => {

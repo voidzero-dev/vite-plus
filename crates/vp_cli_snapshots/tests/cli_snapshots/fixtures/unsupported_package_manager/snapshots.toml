@@ -1,0 +1,62 @@
+[[case]]
+name = "unsupported_package_manager_shims"
+vp = "global"
+steps = [
+  { argv = ["node", "-p", "process.version === `v22.23.4`"], comment = "Node.js does not need the package manager of the project. Snapshots mask versions, so compare first." },
+  { argv = ["node", "assert-npm.cjs"], comment = "npm and npx come from the selected Node.js, as in a project that declares no package manager" },
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "vlt@latest"], snapshot = false },
+  { argv = ["node", "assert-npm.cjs"], comment = "The version rules of packageManager apply only to supported package managers" },
+]
+
+[[case]]
+name = "unsupported_package_manager_env"
+vp = "global"
+steps = [
+  { argv = ["vp", "env", "current"], snapshot = false },
+  { argv = ["vp", "env", "current", "pm"], comment = "Show the declaration, and say that Vite+ does not manage it" },
+  { argv = ["vp", "env", "current", "pm", "--json"], comment = "The JSON output omits package_manager, because Vite+ selects none" },
+  { argv = ["vp", "env", "exec", "node", "--version"] },
+  { argv = ["vp", "env", "install"], comment = "Without a scope, install only Node.js" },
+  { argv = ["vp", "env", "install", "pm"], comment = "The pm scope asks for the package manager, so it fails", continue-on-failure = true },
+  { argv = ["vp", "env", "print", "pm"], continue-on-failure = true },
+  { argv = ["vp", "env", "pin"], comment = "Show the declaration of the project" },
+  { argv = ["vp", "env", "unpin", "pm"], comment = "Vite+ cannot pin this package manager again, so it keeps the declaration" },
+  { argv = ["vp", "env", "unpin", "pm", "--target", "package-manager"] },
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
+name = "unsupported_package_manager_env_shell"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false, comment = "source the env file so the output has no platform-specific IDE guidance" },
+  { argv = ["vp", "env", "doctor", "pm"], comment = "Warn about the declaration, because vp install cannot use it" },
+  { argv = ["vp", "env", "print"], snapshot = false },
+  { argv = ["vp", "env", "use", "--no-install"], comment = "Without a scope, select only Node.js" },
+  { argv = ["vp", "env", "use", "pm", "--no-install"], continue-on-failure = true },
+]
+
+[[case]]
+name = "unsupported_package_manager_commands"
+vp = "global"
+steps = [
+  { argv = ["vp", "install"], comment = "A command that runs the package manager fails and names the declaration", continue-on-failure = true },
+  { argv = ["vp", "add", "example"], continue-on-failure = true },
+  { argv = ["vp", "dlx", "example"], continue-on-failure = true },
+  { argv = ["vpx", "example"], continue-on-failure = true },
+  { argv = ["vpt", "list-dir", "."], comment = "No other package manager wrote a lockfile" },
+]
+
+[[case]]
+name = "unsupported_dev_engines_package_manager"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"private":true,"devEngines":{"runtime":{"name":"node","version":"22.23.4"},"packageManager":{"name":"vlt","version":"1.0.0"}}}'], snapshot = false },
+  { argv = ["node", "assert-npm.cjs"], comment = "onFail defaults to error, which stops only the commands that run the package manager" },
+  { argv = ["vp", "env", "current", "pm"] },
+  { argv = ["vp", "env", "pin"] },
+  { argv = ["vp", "env", "unpin", "pm"] },
+  { argv = ["vp", "install"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json"],
+]
