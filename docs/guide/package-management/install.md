@@ -37,7 +37,7 @@ vp install react
 | `--save-catalog`         | Save the dependency to the default catalog.                                 | Requires package names.                                                                              |
 | `-g, --global`           | Install globally.                                                           | Requires the global CLI. Uses the [global package store](./global-packages). Requires package names. |
 | `--node <version>`       | Node.js version to use for global installation.                             | Requires --global.                                                                                   |
-| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer.                                                       |
+| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer. Defaults to 5.                                        |
 
 ## Compatibility
 
@@ -52,7 +52,7 @@ The commands below describe project operations. Global mode is described under [
 | Option                   | npm                       | pnpm                  | Yarn Classic          | Yarn Modern           | Bun                              | Notes                                              |
 | ------------------------ | ------------------------- | --------------------- | --------------------- | --------------------- | -------------------------------- | -------------------------------------------------- |
 | `-P, --prod`             | Yes                       | Yes                   | Yes                   | With package names    | Yes                              | Yarn Modern only warns in install mode.            |
-| `-D, --dev`              | Yes                       | Yes                   | Yes                   | With package names    | Yes                              |                                                    |
+| `-D, --dev`              | Yes                       | Yes                   | Yes                   | With package names    | Yes                              | Without package names, pnpm skips dependencies.    |
 | `--no-optional`          | Yes                       | Yes                   | Yes                   | No                    | Yes                              |                                                    |
 | `--frozen-lockfile`      | Without package names     | Without package names | Yes                   | Without package names | Yes                              |                                                    |
 | `--no-frozen-lockfile`   | Without package names     | Without package names | Without package names | Without package names | CLI only                         | Bun honors `frozenLockfile` in `bunfig.toml`.      |
