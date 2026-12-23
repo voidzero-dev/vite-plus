@@ -135,21 +135,16 @@ impl JsExecutor {
     ///
     /// Sets up:
     /// - `VP_CLI_BIN`: So JS scripts can invoke vp commands
-    /// - `PATH`: Prepends the runtime bin directory so child processes can find the JS runtime
-    fn create_js_command(
-        runtime_binary: &AbsolutePath,
-        runtime_bin_prefix: &AbsolutePath,
-    ) -> Result<Command, Error> {
+    /// - `PATH`: From [`prepare_child_path`], so child processes can find the JS runtime
+    fn create_js_command(runtime_binary: &AbsolutePath, path_env: ToolPathEnv) -> Command {
         let mut cmd = Command::new(runtime_binary.as_path());
         if let Ok(bin_path) = Self::get_bin_path() {
             tracing::debug!("Set VP_CLI_BIN to {:?}", bin_path);
             cmd.env(env_vars::VP_CLI_BIN, bin_path.as_path());
         }
 
-        let mut env = ToolPathEnv::from_env();
-        env.prepend(runtime_bin_prefix, &["node"], PrependOptions { dedupe_anywhere: true })?;
-        cmd.envs(env.into_envs());
-        Ok(cmd)
+        cmd.envs(path_env.into_envs());
+        cmd
     }
 
     /// Get the CLI's package.json directory (parent of `scripts_dir`).
@@ -279,8 +274,8 @@ impl JsExecutor {
         // Use project's runtime based on its devEngines.runtime configuration
         let runtime = self.ensure_project_runtime(project_path).await?;
         let node_binary = runtime.get_binary_path();
-        let bin_prefix = runtime.get_bin_prefix();
-        self.run_js_entry(project_path, &node_binary, &bin_prefix, args).await
+        let path_env = prepare_child_path(runtime, project_path).await?;
+        self.run_js_entry(project_path, &node_binary, path_env, args).await
     }
 
     /// Delegate `migrate`, escalating to the global CLI when the project's local
@@ -324,11 +319,11 @@ impl JsExecutor {
     ) -> Result<ExitStatus, Error> {
         let runtime = self.ensure_cli_runtime().await?;
         let node_binary = runtime.get_binary_path();
-        let bin_prefix = runtime.get_bin_prefix();
+        let path_env = prepare_child_path(runtime, project_path).await?;
         let scripts_dir = self.get_scripts_dir()?;
         let entry_point = scripts_dir.join("bin.js");
 
-        let mut cmd = Self::create_js_command(&node_binary, &bin_prefix)?;
+        let mut cmd = Self::create_js_command(&node_binary, path_env);
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
         vp_command::sync_child_pwd(&mut cmd, project_path);
 
@@ -351,8 +346,8 @@ impl JsExecutor {
     ) -> Result<ExitStatus, Error> {
         let runtime = self.ensure_cli_runtime().await?;
         let node_binary = runtime.get_binary_path();
-        let bin_prefix = runtime.get_bin_prefix();
-        self.run_js_entry(project_path, &node_binary, &bin_prefix, args).await
+        let path_env = prepare_child_path(runtime, project_path).await?;
+        self.run_js_entry(project_path, &node_binary, path_env, args).await
     }
 
     /// Prepare a JS command with the entry point resolved.
@@ -360,7 +355,7 @@ impl JsExecutor {
         &self,
         project_path: &AbsolutePath,
         node_binary: &AbsolutePath,
-        bin_prefix: &AbsolutePath,
+        path_env: ToolPathEnv,
         args: &[String],
     ) -> Result<Command, Error> {
         // Try to resolve vite-plus from the project directory using oxc_resolver
@@ -383,7 +378,7 @@ impl JsExecutor {
             "Delegating to CLI via JS entry point",
         );
 
-        let mut cmd = Self::create_js_command(node_binary, bin_prefix)?;
+        let mut cmd = Self::create_js_command(node_binary, path_env);
         cmd.arg(entry_point.as_path()).args(args).current_dir(project_path.as_path());
         if let Some(raw_subcommand) = &self.raw_subcommand {
             cmd.env(vp_shared::env_vars::VP_RAW_SUBCOMMAND, raw_subcommand);
@@ -406,10 +401,10 @@ impl JsExecutor {
         &self,
         project_path: &AbsolutePath,
         node_binary: &AbsolutePath,
-        bin_prefix: &AbsolutePath,
+        path_env: ToolPathEnv,
         args: &[String],
     ) -> Result<ExitStatus, Error> {
-        let cmd = self.prepare_js_entry(project_path, node_binary, bin_prefix, args)?;
+        let cmd = self.prepare_js_entry(project_path, node_binary, path_env, args)?;
         Ok(vp_command::execute_with_terminal_guard(cmd).await?)
     }
 
@@ -507,6 +502,37 @@ async fn find_system_node_runtime() -> Option<JsRuntime> {
     Some(JsRuntime::from_system(JsRuntimeType::Node, system_node))
 }
 
+/// Prepare the PATH for the children of a JS command that runs on `runtime`.
+///
+/// Directories already on PATH keep their order. A system-first npm there also
+/// wins over the npm bundled with a managed `runtime`, as in
+/// `prepend_js_runtime_to_path_env`.
+async fn prepare_child_path(
+    runtime: &JsRuntime,
+    project_path: &AbsolutePath,
+) -> Result<ToolPathEnv, Error> {
+    let mut env = ToolPathEnv::from_env();
+    // As in `find_system_node_runtime`, an unreadable config selects no system tool.
+    let system_npm = if runtime.is_system() {
+        None
+    } else {
+        config::load_config().await.ok().and_then(|config| {
+            shim::dispatch::find_system_first_npm(&config, env.path(), project_path)
+        })
+    };
+    if system_npm.is_some() {
+        shim::dispatch::keep_selected_node_first(
+            &mut env,
+            runtime,
+            system_npm.as_deref(),
+            project_path,
+        )?;
+    } else {
+        env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions { dedupe_anywhere: true })?;
+    }
+    Ok(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,21 +605,11 @@ mod tests {
     fn test_create_js_command_uses_direct_binary() {
         use std::ffi::OsStr;
 
-        let (runtime_binary, runtime_bin_prefix, expected_program) = if cfg!(windows) {
-            (
-                AbsolutePathBuf::new("C:\\node\\node.exe".into()).unwrap(),
-                AbsolutePathBuf::new("C:\\node".into()).unwrap(),
-                "C:\\node\\node.exe",
-            )
-        } else {
-            (
-                AbsolutePathBuf::new("/usr/local/bin/node".into()).unwrap(),
-                AbsolutePathBuf::new("/usr/local/bin".into()).unwrap(),
-                "/usr/local/bin/node",
-            )
-        };
+        let expected_program =
+            if cfg!(windows) { "C:\\node\\node.exe" } else { "/usr/local/bin/node" };
+        let runtime_binary = AbsolutePathBuf::new(expected_program.into()).unwrap();
 
-        let cmd = JsExecutor::create_js_command(&runtime_binary, &runtime_bin_prefix).unwrap();
+        let cmd = JsExecutor::create_js_command(&runtime_binary, ToolPathEnv::from_env());
 
         // The command should use the node binary directly
         assert_eq!(cmd.as_std().get_program(), OsStr::new(expected_program));
@@ -614,15 +630,15 @@ mod tests {
         .unwrap();
 
         // A nonexistent binary makes any attempt to probe Node fail.
-        let bin_prefix = project_path.join("runtime");
-        let node_binary = bin_prefix.join(if cfg!(windows) { "node.exe" } else { "node" });
+        let node_binary =
+            project_path.join("runtime").join(if cfg!(windows) { "node.exe" } else { "node" });
         let entry_point = scripts_dir.join("bin.js");
         let executor = JsExecutor::new(Some(scripts_dir)).without_missing_local_cli_warning();
         let cmd = executor
             .prepare_js_entry(
                 &project_path,
                 &node_binary,
-                &bin_prefix,
+                ToolPathEnv::from_env(),
                 &["test".into(), "run".into()],
             )
             .unwrap();

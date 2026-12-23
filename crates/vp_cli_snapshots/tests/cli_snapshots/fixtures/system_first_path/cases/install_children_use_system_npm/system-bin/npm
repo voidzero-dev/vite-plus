@@ -1,0 +1,6 @@
+#!/bin/sh
+case "${1-}" in
+  --version) echo 10.9.0 ;;
+  install | exec) node && npm run && npx tool && bundled-tool ;;
+  *) echo "system npm, running on: $(node)" ;;
+esac

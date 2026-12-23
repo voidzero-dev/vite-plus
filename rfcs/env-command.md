@@ -522,10 +522,22 @@ Package-manager installations report the executables available in their bin
 directory; a system installation may lack an alias. Bundled npm follows the
 selected Node runtime, while an independently selected npm keeps its own bin
 directory ahead of the runtime's bundled npm.
-A system-first npm on PATH keeps its position: neither the bundled npm nor the
-npm that the project pins goes before it. For a managed runtime, a directory with
-only the selected `node` then goes first on PATH. The bin directory of the runtime
-goes last, so its other tools, such as Corepack, stay available.
+A system-first npm on PATH keeps its position, whichever package manager the
+project selects: neither the bundled npm nor the npm that the project pins goes
+before it. For a managed runtime, a directory with only the selected `node` then
+goes first on PATH. The bin directory of the runtime goes last, so its other
+tools, such as Corepack, stay available. The shims, the package-manager commands
+such as `vp install` and `vp dlx`, the commands that run in JavaScript such as
+`vp run` and `vp exec`, and `vp env exec` follow this rule. An npm version in the
+arguments of `vp env exec` wins over the system npm.
+
+The system npm runs on the selected `node`. Some npm installs start a fixed
+Node.js instead: on Windows, the launchers prefer the `node.exe` beside them, and
+Fedora writes the path of one Node.js into `npm-cli.js`. For these, a directory in
+`<CACHE>/npm-launcher` goes before the directory of the system npm. Its `npm` and
+`npx` start the same npm on the `node` of PATH, so `devEngines.runtime` and
+`npm_node_execpath` agree with the selected Node.js.
+
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.
@@ -1517,7 +1529,8 @@ When `--node` **is provided**:
 1. **Version Resolution**: Specified versions are resolved to exact versions
 2. **Auto-Install**: If the version isn't installed, it's downloaded automatically
 3. **PATH Construction**: Constructs PATH with specified version's bin directory
-   - A system-first package manager keeps precedence over the npm bundled with that version. If its directory also contains `node`, a directory with only the specified `node` goes first on PATH.
+   - A system-first npm keeps precedence over the npm bundled with that version, also when the project selects another package manager. A directory with only the specified `node` then goes first on PATH, and the bin directory of that version goes last.
+   - `--npm` and `--package-manager npm@<version>` win over a system-first npm.
 4. **Tool Tracking**: Records the supplied tools in `VP_PATH_INJECTED_TOOLS`, together with the new PATH
 
 ### Examples

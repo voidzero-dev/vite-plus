@@ -8346,6 +8346,7 @@ dependencies = [
  "indoc",
  "jiff",
  "js-semver",
+ "junction",
  "oxc_resolver",
  "pathdiff",
  "rustc-hash",
