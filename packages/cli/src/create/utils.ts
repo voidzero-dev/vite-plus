@@ -373,13 +373,19 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   }
 }
 
-// Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
-// ending. Other whitespace is part of the pattern, so that line has no effect.
+/**
+ * The lines of a `.gitignore` as Git reads them. Git ignores a byte order mark,
+ * trailing spaces without a backslash, and the CR of a CRLF line ending. Other
+ * whitespace around a rule is part of the pattern: ` .env` does not match
+ * `.env`. Such lines are left out, because a copy without the whitespace would
+ * be another rule.
+ */
 function gitignoreLines(content: string): Array<string> {
   return content
     .replace(/^\uFEFF/, '')
     .split('\n')
-    .map((line) => line.replace(/ *\r?$/, ''));
+    .map((line) => line.replace(/(?<!\\) *\r?$/, ''))
+    .filter((line) => line === line.trim());
 }
 
 function isNodeModulesRule(line: string): boolean {
@@ -403,7 +409,7 @@ function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
  * Such a rule can be `.env*`, so the tracked files get their exceptions again.
  */
 function envFileExceptions(content: string): Array<string> {
-  const lines = content.split(/\r?\n/).map((entry) => entry.trim());
+  const lines = gitignoreLines(content);
   const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
   const rules = first === -1 ? [] : lines.slice(first);
   const ofEnvFiles = rules.filter((line) =>
@@ -443,8 +449,7 @@ export function appendMissingGitignorePatterns(
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
   const added: Array<string> = [];
-  for (const rawLine of templateContent.split(/\r?\n/)) {
-    const line = rawLine.trim();
+  for (const line of gitignoreLines(templateContent)) {
     if (line === '' || line.startsWith('#')) {
       continue;
     }
