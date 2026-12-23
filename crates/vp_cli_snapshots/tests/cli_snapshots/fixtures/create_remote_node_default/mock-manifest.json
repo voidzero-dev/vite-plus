@@ -1,0 +1,21 @@
+{
+  "create-vp-test-node-version": {
+    "name": "create-vp-test-node-version",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-node-version",
+        "version": "1.0.0",
+        "bin": {
+          "create-vp-test-node-version": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-node-version/-/create-vp-test-node-version-1.0.0.tgz",
+          "integrity": "sha512-G+q9nSACiIRZm5S9aMnyS44vkmM+G1xs+na7/Lya8/2Ou79pBT7xtex+lkmSJ6IPvNPeWuWSJmSMyhPip+QZGw=="
+        }
+      }
+    }
+  }
+}

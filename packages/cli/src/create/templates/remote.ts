@@ -14,6 +14,7 @@ import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { checkNpmPackageExists, splitPackageSpecifier } from '../../utils/package.ts';
 import type { CommandRunSummary } from '../../utils/prompts.ts';
+import { accent } from '../../utils/terminal.ts';
 import { CREATE_DLX } from '../../utils/user-agent.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
@@ -37,6 +38,17 @@ export async function executeRemoteTemplate(
     log.step('Generating project…');
   }
 
+  // The global CLI sets the source when no session or project selects Node.js.
+  const defaultNode =
+    process.env.VP_RESOLVE_SOURCE === 'default'
+      ? `Node.js ${accent(process.versions.node)} from your Vite+ global default`
+      : undefined;
+  const logDefaultNode = () => {
+    if (defaultNode && !silent) {
+      log.info(`Using ${defaultNode}`);
+    }
+  };
+
   const isDegitTemplate = templateInfo.command === 'degit';
   let result: ExecutionWithProjectDir;
   if (templateInfo.command === 'node') {
@@ -44,6 +56,7 @@ export async function executeRemoteTemplate(
     const command = templateInfo.command;
     const args = templateInfo.args;
     const envs = templateInfo.envs;
+    logDefaultNode();
     if (!silent) {
       log.info(`Running: ${gray(`${command} ${args.join(' ')}`)}`);
     }
@@ -66,6 +79,7 @@ export async function executeRemoteTemplate(
         return { exitCode: 1 };
       }
     }
+    logDefaultNode();
     result = await runRemoteTemplateCommand(
       workspaceInfo,
       workspaceInfo.rootDir,
@@ -86,6 +100,14 @@ export async function executeRemoteTemplate(
     log.info(`  ${gray('•')} Make sure the repository exists`);
     log.info(`  ${gray('•')} Check your internet connection`);
     log.info(`  ${gray('•')} Repository might be private (requires authentication)`);
+  } else if (defaultNode && exitCode !== 0) {
+    log.info(
+      [
+        `The template ran on ${defaultNode}.`,
+        `${gray('•')} If it needs a newer version, run ${accent('vp env default lts')} to change that default`,
+        `${gray('•')} Run ${accent('vp env current')} to see which version Vite+ uses and why`,
+      ].join('\n'),
+    );
   }
   return result;
 }

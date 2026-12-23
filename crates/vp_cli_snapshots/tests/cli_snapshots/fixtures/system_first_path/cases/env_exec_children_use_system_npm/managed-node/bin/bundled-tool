@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "other tool bundled with the selected node"

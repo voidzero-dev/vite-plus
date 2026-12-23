@@ -1,0 +1,10 @@
+# The fake `create-vp-test-node-version` CLI requires Node.js 24 or newer.
+[[case]]
+name = "create_remote_node_default"
+vp = "global"
+env = { VP_PACKAGE_MANAGER = "pnpm@10.18.0" }
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "names the global default that selects Node.js, and suggests the latest LTS when the generator fails", continue-on-failure = true },
+  { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "does not name the default when the session selects Node.js" },
+]

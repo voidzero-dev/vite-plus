@@ -612,6 +612,12 @@ impl PackageManager {
         Self { client, version: version.into(), bin_prefix }
     }
 
+    /// Run the executables in `bin_prefix`, which start the same package manager.
+    #[must_use]
+    pub fn with_bin_prefix(self, bin_prefix: AbsolutePathBuf) -> Self {
+        Self { bin_prefix, ..self }
+    }
+
     /// Describe a package manager found on PATH, or `None` when its version cannot be read.
     pub async fn from_system_executable(
         client: PackageManagerType,
