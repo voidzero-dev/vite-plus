@@ -1192,6 +1192,7 @@ fix: $NEW_IMPORT
 ///
 /// This rewrites:
 /// - `import { ... } from 'tsdown'` → `import { ... } from 'vite-plus/pack'`
+/// - `import { ... } from 'tsdown/config'` → `import { ... } from 'vite-plus/pack'`
 /// - `declare module 'tsdown' { ... }` → `declare module 'vite-plus/pack' { ... }`
 const REWRITE_TSDOWN_RULES: &str = r#"---
 id: rewrite-tsdown-import
@@ -1199,14 +1200,14 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: import_statement
 transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1215,7 +1216,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: export_statement
     field: source
@@ -1223,7 +1224,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1232,7 +1233,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: arguments
     inside:
@@ -1244,7 +1245,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1253,7 +1254,7 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: arguments
     inside:
@@ -1265,7 +1266,7 @@ transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1274,14 +1275,14 @@ language: TypeScript
 rule:
   pattern: $STR
   kind: string
-  regex: ^['"]tsdown['"]$
+  regex: ^['"]tsdown(/config)?['"]$
   inside:
     kind: module
 transform:
   NEW_IMPORT:
     replace:
       source: $STR
-      replace: tsdown
+      replace: tsdown(/config)?
       by: "vite-plus/pack"
 fix: $NEW_IMPORT
 ---
@@ -1900,6 +1901,19 @@ static RE_REF_TSDOWN_CLIENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^(\s*///\s*<reference\s+types\s*=\s*["'])tsdown/client(["']\s*/>)"#).unwrap()
 });
 
+static RE_REF_VITE_PLUS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*///\s*<reference\s+types\s*=\s*["']vite-plus["']\s*/>\s*$"#).unwrap()
+});
+
+fn imports_vite_plus(source: &str) -> bool {
+    SupportLang::TypeScript.ast_grep(source).root().children().any(|node| {
+        node.kind() == "import_statement"
+            && node
+                .field("source")
+                .is_some_and(|source| source.text().trim_matches(['"', '\'']) == "vite-plus")
+    })
+}
+
 /// Apply a single regex replacement, updating `content` in place if matched.
 /// Uses `Cow::Owned` variant check to avoid O(n) string comparison on no-match.
 /// Uses `replace` (not `replace_all`) since each line contains at most one reference directive.
@@ -2169,9 +2183,19 @@ fn rewrite_reference_types(
 
     if changed {
         let suffix = &content[preamble_end..];
+        // `typescript/triple-slash-reference` rejects a reference to a module that the file
+        // imports. `vite` and `vitest/config` are two modules, but both become `vite-plus`.
+        if imports_vite_plus(suffix) {
+            let at_top = preamble_lines.first().is_some_and(|line| RE_REF_VITE_PLUS.is_match(line));
+            preamble_lines.retain(|line| !RE_REF_VITE_PLUS.is_match(line));
+            if at_top && preamble_lines.first().is_some_and(String::is_empty) {
+                preamble_lines.remove(0);
+            }
+        }
         let mut result = preamble_lines.join(line_ending);
         // Re-add the line ending between preamble and suffix if the original had one
-        if preamble_end < content.len() || preamble.ends_with('\n') {
+        if !preamble_lines.is_empty() && (preamble_end < content.len() || preamble.ends_with('\n'))
+        {
             result.push_str(line_ending);
         }
         result.push_str(suffix);
@@ -2228,7 +2252,7 @@ pub struct RewriteImportsOptions {
     pub oxlint_owner_dirs: Vec<PathBuf>,
     /// Directories of the packages that migration covers, or `None` for all of
     /// them. Migration leaves the manifests of other packages alone, such as
-    /// those excluded from the workspace, so they keep their `oxfmt`.
+    /// those excluded from the workspace, so they keep their `oxfmt` and `tsdown`.
     pub project_dirs: Option<Vec<PathBuf>>,
 }
 
@@ -2445,7 +2469,8 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
                 || has_package("dependencies", "vitest"),
             skip_vitest_browser: declares_runtime("@vitest/browser"),
             skip_vitest_browser_preview: declares_runtime("@vitest/browser-preview"),
-            skip_tsdown: declares_runtime("tsdown"),
+            skip_tsdown: declares_runtime("tsdown")
+                || (!covered && has_package("devDependencies", "tsdown")),
             skip_oxfmt: declares_runtime("oxfmt")
                 || (!covered && has_package("devDependencies", "oxfmt")),
             skip_oxlint: declares_runtime("oxlint") || declares_runtime("@oxlint/plugins"),
@@ -3062,15 +3087,16 @@ import { defineConfig as pack } from 'tsdown';
     }
 
     #[test]
-    fn packages_outside_the_migration_keep_the_oxfmt_they_declare() {
+    fn packages_outside_the_migration_keep_the_tools_they_declare() {
         let temp = tempdir().unwrap();
         let root = temp.path();
-        let source = "import { format } from 'oxfmt';\n";
-        let manifest = r#"{"devDependencies":{"oxfmt":"*"}}"#;
+        let source =
+            "import { format } from 'oxfmt';\nimport { defineConfig } from 'tsdown/config';\n";
+        let manifest = r#"{"devDependencies":{"oxfmt":"*","tsdown":"*"}}"#;
         for (dir, package_json) in [
             ("packages/app", manifest),
             ("packages/fixtures", manifest),
-            // Migration removes the root `oxfmt` that these scripts use.
+            // Migration removes the root tools that these scripts use.
             ("scripts", r#"{"type":"commonjs"}"#),
         ] {
             write_pack_fixture(root, &format!("{dir}/package.json"), package_json);
@@ -3088,7 +3114,8 @@ import { defineConfig as pack } from 'tsdown';
         .unwrap();
 
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-        let rewritten = source.replace("oxfmt", "vite-plus/fmt");
+        let rewritten =
+            source.replace("oxfmt", "vite-plus/fmt").replace("tsdown/config", "vite-plus/pack");
         assert!(result.errors.is_empty());
         assert_eq!(read("packages/fixtures/format.ts"), source);
         assert_eq!(read("packages/app/format.ts"), rewritten);
@@ -4836,6 +4863,27 @@ export default defineConfig({
   entry: 'src/index.ts',
 });"#
         );
+    }
+
+    #[test]
+    fn test_rewrite_import_content_tsdown_config() {
+        let source = r#"import { defineConfig, type UserConfig } from "tsdown/config";
+export { mergeConfig } from 'tsdown/config';
+const { defineConfig: fromRequire } = require('tsdown/config');
+const { defineConfig: fromImport } = await import('tsdown/config');
+declare module 'tsdown/config' {}
+const name = 'tsdown/config';"#;
+        let expected = r#"import { defineConfig, type UserConfig } from "vite-plus/pack";
+export { mergeConfig } from 'vite-plus/pack';
+const { defineConfig: fromRequire } = require('vite-plus/pack');
+const { defineConfig: fromImport } = await import('vite-plus/pack');
+declare module 'vite-plus/pack' {}
+const name = 'tsdown/config';"#;
+        let result = rewrite_import_content(source, &SkipPackages::default()).unwrap();
+        assert_eq!(result.content, expected);
+
+        let skip = SkipPackages { skip_tsdown: true, ..Default::default() };
+        assert!(!rewrite_import_content(source, &skip).unwrap().updated);
     }
 
     #[test]
@@ -6796,6 +6844,40 @@ import { defineConfig } from 'vite-plus';
 
 export default defineConfig({});"#
         );
+    }
+
+    #[test]
+    fn test_rewrite_reference_types_drops_reference_to_imported_module() {
+        let import = "import { defineConfig } from 'vite-plus';\n";
+        for (before, after) in [
+            (
+                "/// <reference types=\"vitest/config\" />\nimport { defineConfig } from 'vite';\n",
+                import.to_string(),
+            ),
+            (
+                "\n// Docs\n/// <reference types='vitest/config' />\n/// <reference types='vitest' />\n\nimport { defineConfig } from 'vite';\n",
+                format!("\n// Docs\n/// <reference types='vite-plus/test' />\n\n{import}"),
+            ),
+            (
+                "/// <reference types='vite' />\n\nimport {\n  defineConfig,\n} from 'vitest/config';\n",
+                "import {\n  defineConfig,\n} from 'vite-plus';\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\nimport /* Vite's */ 'vite';\n",
+                "import /* Vite's */ 'vite-plus';\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\n/*\nimport { defineConfig } from 'vite-plus';\n*/\nexport default {};\n",
+                "/// <reference types='vite-plus' />\n/*\nimport { defineConfig } from 'vite-plus';\n*/\nexport default {};\n".to_string(),
+            ),
+            (
+                "/// <reference types='vitest/config' />\nexport default { test: {} };\n",
+                "/// <reference types='vite-plus' />\nexport default { test: {} };\n".to_string(),
+            ),
+        ] {
+            let result = rewrite_import_content(before, &SkipPackages::default()).unwrap();
+            assert_eq!(result.content, after);
+        }
     }
 
     #[test]

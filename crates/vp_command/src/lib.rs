@@ -277,7 +277,7 @@ where
     let mut path_accesses = HashMap::<RelativePathBuf, AccessMode>::new();
     for access in tracked_accesses.iter() {
         tracing::debug!("Path access: {:?}", access);
-        let (ipc_path, mode) = match access {
+        let (tracked_path, mode) = match access {
             fspy::PathAccess::Read(path) => (path, AccessMode::READ),
             fspy::PathAccess::Write(path) => (path, AccessMode::WRITE),
             fspy::PathAccess::ReadWrite(path) => (path, AccessMode::READ | AccessMode::WRITE),
@@ -287,22 +287,24 @@ where
             // out of this map, as before fspy reported them.
             fspy::PathAccess::RenameTarget(_) | fspy::PathAccess::Mkdir(_) => continue,
         };
-        let relative_path = ipc_path
-            .strip_path_prefix(cwd, |strip_result| {
-                let Ok(stripped_path) = strip_result else {
-                    return None;
-                };
-                if stripped_path.as_os_str().is_empty() {
-                    return None;
-                }
-                tracing::debug!("stripped_path: {:?}", stripped_path);
-                Some(RelativePathBuf::new(stripped_path).map_err(|err| {
-                    Error::InvalidRelativePath { path: stripped_path.into(), reason: err }
-                }))
-            })
-            .transpose()?;
-        let Some(relative_path) = relative_path else {
+        let path = tracked_path.to_path();
+        let Some(abs_path) = AbsolutePath::new(&path) else {
             continue;
+        };
+        let relative_path = match abs_path.strip_prefix(cwd) {
+            Ok(Some(relative_path)) if !relative_path.as_str().is_empty() => {
+                tracing::debug!("stripped_path: {:?}", relative_path);
+                relative_path
+            }
+            Ok(_) => continue,
+            Err(err) => {
+                return Err(Error::InvalidRelativePath {
+                    path: err.stripped_path.into(),
+                    reason: vt_path::relative::FromPathError::InvalidPathData(
+                        err.invalid_path_data_error,
+                    ),
+                });
+            }
         };
         path_accesses.entry(relative_path).and_modify(|existing| *existing |= mode).or_insert(mode);
     }
@@ -754,7 +756,7 @@ mod tests {
                     .err()
                     .unwrap()
                     .to_string()
-                    .contains("could not resolve the full path of program 'npm-not-exists'")
+                    .contains("could not find program 'npm-not-exists'")
             );
         }
     }

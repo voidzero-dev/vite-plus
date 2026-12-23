@@ -69,5 +69,6 @@ pub use providers::{
 pub use runtime::{
     JsRuntime, JsRuntimeType, ProjectNodeVersion, VersionResolution, VersionSource,
     download_runtime, download_runtime_for_project, download_runtime_with_provider,
-    ensure_managed_node_allowed, resolve_node_version, select_project_node_version,
+    ensure_managed_node_allowed, resolve_binary_only_link, resolve_node_version,
+    select_project_node_version,
 };

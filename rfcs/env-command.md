@@ -391,7 +391,7 @@ New LTS codenames are added dynamically based on the Node.js release schedule. v
 
 ### Version Resolution Priority
 
-When resolving which Node.js version to use, vite-plus checks the following sources in order. 2–5 are checked in the current directory, walking up to the filesystem root; the first directory with any of them wins. 6–7 apply only when none is found:
+When resolving which Node.js version to use, vite-plus checks the following sources in order. 2–5 are checked in the current directory, walking up to the filesystem root; the first directory with any of them wins. 6–7 apply only when none is found. Global package commands skip 2–5:
 
 0. **`VP_NODE_VERSION` env var** (session override, highest priority)
    - Set by `vp env use` via shell wrapper eval
@@ -522,6 +522,10 @@ Package-manager installations report the executables available in their bin
 directory; a system installation may lack an alias. Bundled npm follows the
 selected Node runtime, while an independently selected npm keeps its own bin
 directory ahead of the runtime's bundled npm.
+A system-first npm on PATH keeps its position: neither the bundled npm nor the
+npm that the project pins goes before it. For a managed runtime, a directory with
+only the selected `node` then goes first on PATH. The bin directory of the runtime
+goes last, so its other tools, such as Corepack, stay available.
 JS delegation retains the order of directories already on PATH. Explicit version
 selection promotes its selected directories instead; both use the shared helper's
 existing `PrependOptions` policy.
@@ -1167,7 +1171,7 @@ Note: `npm install -g` passes through to the real npm (Node-version-specific). U
 
 ### How It Works
 
-`vp install -g` and `vp add -g` resolve Node.js from `--node` or the current directory.
+Global package commands resolve Node.js in the order listed in the [global packages guide](../docs/guide/package-management/global-packages.md).
 The [global package installer](../crates/vp_global_cli/src/commands/global/install.rs)
 then checks each requested package independently. Reusing an installation avoids
 resolving and unpacking its dependencies and running its lifecycle scripts again.
@@ -1242,7 +1246,7 @@ When running `tsc`:
 ### Installation with Specific Node.js Version
 
 ```bash
-# Install a global package (uses Node.js version from current directory)
+# Install a global package
 vp install -g typescript
 
 # Install with a specific Node.js version
@@ -1254,7 +1258,7 @@ vp install -g --node lts typescript
 vp install -g typescript eslint prettier
 ```
 
-The `--node` flag allows you to specify which Node.js version to use for installation. If not provided, it resolves the version from the current directory (same as shim behavior).
+The `--node` flag allows you to specify which Node.js version to use for installation. Without it, the order in [How It Works](#how-it-works) applies.
 
 ### Upgrade and Uninstall
 
@@ -1511,6 +1515,7 @@ When `--node` **is provided**:
 1. **Version Resolution**: Specified versions are resolved to exact versions
 2. **Auto-Install**: If the version isn't installed, it's downloaded automatically
 3. **PATH Construction**: Constructs PATH with specified version's bin directory
+   - A system-first package manager keeps precedence over the npm bundled with that version. If its directory also contains `node`, a directory with only the specified `node` goes first on PATH.
 4. **Tool Tracking**: Records the supplied tools in `VP_PATH_INJECTED_TOOLS`, together with the new PATH
 
 ### Examples

@@ -21,7 +21,7 @@ Node and package-manager modes are independent: a system package manager must re
 ## `vp env off pnpm`
 
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH} NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp install`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH} VP_PM_REGISTRY=http://127.0.0.1:9 vp install`
 
 a system-first package manager resolves offline and receives the Node.js selected by system-first Node mode
 
@@ -31,7 +31,7 @@ VITE+ - The Unified Toolchain for the Web
 system-node
 ```
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH} NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env exec --node 20.20.2 pnpm --version`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH} VP_PM_REGISTRY=http://127.0.0.1:9 vp env exec --node 20.20.2 pnpm --version`
 
 explicit Node execution inspects the system manager before resolving its declared range
 

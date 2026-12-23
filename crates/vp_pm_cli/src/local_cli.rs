@@ -202,7 +202,7 @@ mod tests {
             let vars = [
                 (env_vars::VP_HOME, Some(home.path().as_os_str().to_owned())),
                 ("PATH", Some(bin.into_os_string())),
-                ("NPM_CONFIG_REGISTRY", Some(registry.clone().into())),
+                (env_vars::VP_PM_REGISTRY, Some(registry.clone().into())),
             ];
             EnvConfig::with_vars_async(vars, |_| {
                 managed_for_local_cli(&cwd, PackageManagerType::Pnpm, "10.18.0", None)
