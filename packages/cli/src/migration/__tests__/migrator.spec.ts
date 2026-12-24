@@ -12253,6 +12253,21 @@ describe('source-tree scan read amplification (#2420)', () => {
     expect(reads).toEqual([0, 0, 1]);
   });
 
+  it('stops listing directories at the first tsconfig that lists Vitest types', () => {
+    for (const name of ['a', 'b']) {
+      const dir = path.join(tmpDir, name);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(
+        path.join(dir, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+      );
+    }
+    const listings = vi.spyOn(fs, 'readdirSync');
+    expect(sourceTreeReferencesRetainedVitestModule(tmpDir)).toBe(true);
+    // The root and the first of the two directories.
+    expect(listings).toHaveBeenCalledTimes(2);
+  });
+
   it('gives each reader the answer and the reads of its own scan in any request order', () => {
     const files = Object.entries({
       'plain.ts': 'export {};\n',
