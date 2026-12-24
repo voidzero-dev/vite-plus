@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use napi::{Error, anyhow, bindgen_prelude::*};
 use napi_derive::napi;
 use vp_error::Error::{UnrecognizedPackageManager, UnsupportedPackageManager};
-use vp_pm_cli::{PackageManagerType, get_package_manager_type_and_version};
+use vp_pm_cli::{
+    PackageManager, PackageManagerSource, PackageManagerType, get_package_manager_type_and_version,
+};
 use vt_path::AbsolutePathBuf;
 use vt_workspace::{Error::PackageJsonNotFound, WorkspaceFile, find_workspace_root};
 
@@ -144,6 +146,61 @@ pub async fn download_package_manager(
     })
 }
 
+/// Return the version that runs in `cwd` when the package manager starts there.
+///
+/// A Yarn launcher can hand over to another release through `yarnPath`, as
+/// `vp install` takes into account. Every other package manager runs itself.
+#[napi]
+pub async fn effective_package_manager_version(
+    package_manager: DownloadPackageManagerResult,
+    cwd: String,
+) -> Result<String> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    let DownloadPackageManagerResult { name, version, bin_prefix, .. } = package_manager;
+    let Some(client) = PackageManagerType::from_name(&name) else { return Ok(version) };
+    let bin_prefix =
+        AbsolutePathBuf::new(bin_prefix.into()).ok_or(Error::from_reason("invalid bin prefix"))?;
+    let manager = PackageManager::from_bin_prefix(client, version, bin_prefix);
+    let version =
+        vp_pm_cli::effective_version(&cwd, &manager).await.map_err(anyhow::Error::from)?;
+    Ok(version.to_string())
+}
+
+/// Whether `yarnPath` can select another Yarn release than the launcher in `cwd`.
+///
+/// This check needs no download. If it returns `true`, `effectivePackageManagerVersion`
+/// gives the version that runs.
+#[napi]
+pub fn yarn_may_delegate(cwd: String) -> Result<bool> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    Ok(vp_pm_cli::project_may_delegate(&cwd))
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct SystemPackageManager {
+    /// Missing if the version is unknown without a download, as for a Corepack shim
+    /// with an empty cache, or if the package manager fails to run.
+    pub version: Option<String>,
+}
+
+/// Return the system package manager that `downloadPackageManager` uses in `cwd`,
+/// or `null` if it downloads one or finds none.
+///
+/// This check needs no download.
+#[napi]
+pub async fn system_package_manager(
+    name: String,
+    cwd: String,
+) -> Result<Option<SystemPackageManager>> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    let Some(kind) = PackageManagerType::from_name(&name) else { return Ok(None) };
+    let system = vp_pm_cli::system_for_local_cli(&cwd, kind).await.map_err(anyhow::Error::from)?;
+    Ok(system.map(|system| SystemPackageManager {
+        version: system.version.map(|version| version.to_string()),
+    }))
+}
+
 /// List the package managers `downloadPackageManager` can provide.
 ///
 /// Without a global install, only the package managers on PATH are available.
@@ -174,6 +231,8 @@ pub async fn available_package_managers(cwd: Option<String>) -> Result<Vec<Strin
 pub struct DetectWorkspaceResult {
     pub package_manager_name: Option<String>,
     pub package_manager_version: Option<String>,
+    /// The integrity hash that comes with the version, such as `sha512.<hex>`.
+    pub package_manager_hash: Option<String>,
     pub is_monorepo: bool,
     pub root: Option<String>,
 }
@@ -189,6 +248,7 @@ pub struct DetectWorkspaceResult {
 /// Returns a `DetectWorkspaceResult` containing:
 /// - The name of the package manager
 /// - The version of the package manager
+/// - The integrity hash that pins the package manager
 /// - Whether the workspace is a monorepo
 /// - The workspace root, where the package.json file is located.
 ///
@@ -210,6 +270,7 @@ pub async fn detect_workspace(cwd: String) -> Result<DetectWorkspaceResult> {
             return Ok(DetectWorkspaceResult {
                 package_manager_name: None,
                 package_manager_version: None,
+                package_manager_hash: None,
                 is_monorepo: false,
                 root: None,
             });
@@ -226,16 +287,30 @@ pub async fn detect_workspace(cwd: String) -> Result<DetectWorkspaceResult> {
     let workspace_root_path = workspace_root.path.as_path().to_string_lossy().to_string();
 
     match get_package_manager_type_and_version(&workspace_root, None) {
-        Ok((package_manager_type, version, _, _)) => Ok(DetectWorkspaceResult {
-            package_manager_name: Some(package_manager_type.to_string()),
-            package_manager_version: Some(version.to_string()),
-            is_monorepo,
-            root: Some(workspace_root_path),
-        }),
+        Ok((package_manager_type, version, hash, source)) => {
+            let mut version = version.to_string();
+            let mut hash = hash.map(|hash| hash.to_string());
+            // As in `vp install`, a lockfile only selects the package manager, not its version.
+            if source == PackageManagerSource::LockfileOrConfig
+                && let Some(selected) = vp_pm_cli::version_for_lockfile(package_manager_type)
+                    .await
+                    .map_err(anyhow::Error::from)?
+            {
+                (version, hash) = selected;
+            }
+            Ok(DetectWorkspaceResult {
+                package_manager_name: Some(package_manager_type.to_string()),
+                package_manager_version: Some(version),
+                package_manager_hash: hash,
+                is_monorepo,
+                root: Some(workspace_root_path),
+            })
+        }
         Err(UnsupportedPackageManager(_) | UnrecognizedPackageManager) => {
             Ok(DetectWorkspaceResult {
                 package_manager_name: None,
                 package_manager_version: None,
+                package_manager_hash: None,
                 is_monorepo,
                 root: Some(workspace_root_path),
             })
@@ -294,6 +369,46 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.reason, "invalid cwd");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn detect_workspace_returns_the_hash_of_the_selected_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+        let mut config = vp_pm_cli::Config::default();
+        config.set_default_package_manager_version(
+            PackageManagerType::Yarn,
+            "4.1.0+sha512.def".to_string(),
+        );
+        let config = serde_json::to_vec(&config).unwrap();
+
+        for (manifest, default, expected) in [
+            (r#"{"packageManager":"yarn@4.0.0+sha512.abc"}"#, true, ("4.0.0", Some("sha512.abc"))),
+            ("{}", true, ("4.1.0", Some("sha512.def"))),
+            ("{}", false, ("1.x", None)),
+        ] {
+            std::fs::write(project.join("package.json"), manifest).unwrap();
+            let vp_home = tempfile::tempdir_in(dir.path()).unwrap();
+            if default {
+                std::fs::write(vp_home.path().join("config.json"), &config).unwrap();
+            }
+            let result = vp_shared::EnvConfig::with_vars_async(
+                [(vp_shared::env_vars::VP_HOME, Some(vp_home.path().as_os_str()))],
+                |_| detect_workspace(project.to_string_lossy().to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (
+                    result.package_manager_version.as_deref().unwrap(),
+                    result.package_manager_hash.as_deref()
+                ),
+                expected,
+                "{manifest}"
+            );
+        }
     }
 
     /// Without a global install, a missing pnpm falls back to the npm on PATH only when asked.

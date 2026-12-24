@@ -15,7 +15,7 @@
 
 If none of these declarations or files is present, Vite+ defaults to pnpm. Vite+ downloads the matching package manager as needed. Detection does not rewrite `package.json`.
 
-Yarn Classic is Yarn 1. Yarn Modern is Yarn 2 or later.
+Yarn Classic is Yarn 1. Yarn Modern is Yarn 2 or later. If `yarn.lock` comes from Yarn Classic, Vite+ uses Yarn Classic unless `package.json` or `vp env default` selects Yarn.
 
 ## Pinning a Version
 

@@ -174,6 +174,27 @@ describe('mergeIntoTarget', () => {
     );
   });
 
+  it.each([' node_modules', ' **/node_modules', '\t**/node_modules/', '**/node_modules\t'])(
+    'adds a working node_modules rule after %j in an existing .gitignore',
+    (rule) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      write(sourceDir, '.gitignore', 'node_modules\n');
+      write(targetDir, '.gitignore', `${rule}\n`);
+
+      expect(mergeIntoTarget(sourceDir, targetDir).gitignorePatterns).toEqual([
+        { path: '.gitignore', patterns: ['node_modules'] },
+      ]);
+
+      const files = ['node_modules/a/index.js', 'packages/b/node_modules/a/index.js'];
+      expect(
+        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', ...files], {
+          cwd: targetDir,
+          encoding: 'utf8',
+        }),
+      ).toBe(`${files.join('\n')}\n`);
+    },
+  );
+
   it('leaves out negations that would re-include an existing entry', () => {
     write(
       sourceDir,

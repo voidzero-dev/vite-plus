@@ -27,7 +27,7 @@ mod yarn_path;
 
 pub use cli::{ManagedGlobalCommand, PackageManagerCommand, PmCommand};
 pub use config::{
-    npm_authorization_for_url, npm_global_install_fingerprint, npm_registry,
+    npm_authorization_for_url, npm_config_env_name, npm_global_install_fingerprint, npm_registry,
     npm_registry_for_scope, npm_user_config_path,
 };
 pub use dispatch::{
@@ -37,7 +37,10 @@ pub use dispatch::{
 pub use env_forbidden::ensure_managed_package_manager_allowed;
 pub use error::Error;
 pub use lifecycle_env::LifecycleEnvContext;
-pub use local_cli::{is_available_for_local_cli, managed_for_local_cli, provide_for_local_cli};
+pub use local_cli::{
+    SystemPackageManager, is_available_for_local_cli, managed_for_local_cli, provide_for_local_cli,
+    system_for_local_cli,
+};
 pub use package_manager::{
     CACHE_NAMESPACE, EnvironmentPackageManagerResolution, LEGACY_VERIFIED_NAMESPACE,
     PINNED_PNPM_INTEGRITY, PINNED_PNPM_VERSION, PackageManager, PackageManagerBuilder,
@@ -60,5 +63,8 @@ pub use resolution::{
     PublishArgs, RebuildArgs, RemoveArgs, SearchArgs, StageCommand, TeamCommand, TokenCommand,
     UnlinkArgs, UpdateArgs, VersionArgs, ViewArgs, WhoamiArgs, WhyArgs,
 };
-pub use spec::{PackageManagerSpec, package_manager_override, parse_package_manager_spec};
+pub use spec::{
+    PackageManagerSpec, package_manager_override, parse_package_manager_spec, version_for_lockfile,
+};
 pub use user_config::{Config, ShimMode, get_config_path, load_config, save_config};
+pub use yarn_path::{effective_version, project_may_delegate};

@@ -4291,6 +4291,7 @@ export interface CreateArgs {
  * Returns a `DetectWorkspaceResult` containing:
  * - The name of the package manager
  * - The version of the package manager
+ * - The integrity hash that pins the package manager
  * - Whether the workspace is a monorepo
  * - The workspace root, where the package.json file is located.
  *
@@ -4309,6 +4310,8 @@ export declare function detectWorkspace(cwd: string): Promise<DetectWorkspaceRes
 export interface DetectWorkspaceResult {
   packageManagerName?: string;
   packageManagerVersion?: string;
+  /** The integrity hash that comes with the version, such as `sha512.<hex>`. */
+  packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
 }
@@ -4397,6 +4400,17 @@ export interface DownloadPackageManagerResult {
    */
   binPaths: Record<string, string>;
 }
+
+/**
+ * Return the version that runs in `cwd` when the package manager starts there.
+ *
+ * A Yarn launcher can hand over to another release through `yarnPath`, as
+ * `vp install` takes into account. Every other package manager runs itself.
+ */
+export declare function effectivePackageManagerVersion(
+  packageManager: DownloadPackageManagerResult,
+  cwd: string,
+): Promise<string>;
 
 /** Re-enable blocking stdio after Node.js has initialized its lazy standard streams. */
 export declare function ensureBlockingStdio(): void;
@@ -4856,6 +4870,25 @@ export interface StagedArgs {
   verbose?: boolean;
 }
 
+/**
+ * Return the system package manager that `downloadPackageManager` uses in `cwd`,
+ * or `null` if it downloads one or finds none.
+ *
+ * This check needs no download.
+ */
+export declare function systemPackageManager(
+  name: string,
+  cwd: string,
+): Promise<SystemPackageManager | null>;
+
+export interface SystemPackageManager {
+  /**
+   * Missing if the version is unknown without a download, as for a Corepack shim
+   * with an empty cache, or if the package manager fails to run.
+   */
+  version?: string;
+}
+
 /** Result of moving task cache settings under `cache` */
 export interface TaskCacheConfigResult {
   /** The updated vite config content */
@@ -4923,6 +4956,14 @@ export interface VpDirsJs {
  * `vite-plus` when needed.
  */
 export declare function wrapLazyPlugins(viteConfigPath: string): MergeJsonConfigResult;
+
+/**
+ * Whether `yarnPath` can select another Yarn release than the launcher in `cwd`.
+ *
+ * This check needs no download. If it returns `true`, `effectivePackageManagerVersion`
+ * gives the version that runs.
+ */
+export declare function yarnMayDelegate(cwd: string): boolean;
 
 export declare namespace oxcNode {
   export class OxcTransformer {
