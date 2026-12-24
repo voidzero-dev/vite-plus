@@ -60,7 +60,12 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 import type { JsonObject, JsonValue } from '../../cli/src/utils/json-value.ts';
-import { isObjectValue, parseJsonObject, isStringRecord } from '../../cli/src/utils/json-value.ts';
+import {
+  isObjectValue,
+  isStringRecord,
+  parseJsonObject,
+  parseJsonValue,
+} from '../../cli/src/utils/json-value.ts';
 import { exitCodeFromClose } from './exit-code.ts';
 import { packLocalVitePlusPackages } from './pack-local-vite-plus.ts';
 import { RegistryCache, rewriteTarballs, upstreamUrl } from './registry-cache.ts';
@@ -476,6 +481,12 @@ const localPackuments = new Map<string, Packument>(); // package name -> local-o
 // Far in the past so package-manager minimum-release-age gates never
 // quarantine the locally served versions.
 const LOCAL_PACKAGE_TIME = '2020-01-01T00:00:00.000Z';
+// Vite+ pins these packages to exact versions, and `vp migrate` does not exempt
+// them from release-age gates. Snapshot cases get them with the same old time,
+// so an upstream release cannot fail the cases that set a gate. The exempt
+// packages (`RELEASE_AGE_EXEMPT_PACKAGES` in the migrator) keep their real
+// times, because those cases test the exemptions.
+const AGED_PACKAGE_RE = /^(?:@oxc-project\/.+|yuku|@yuku-toolchain\/.+)$/;
 const VITE_PLUS_PLATFORM_PACKAGE_PREFIX = '@voidzero-dev/vite-plus-cli-';
 const SLSA_PROVENANCE_V1 = 'https://slsa.dev/provenance/v1';
 let localPackagesLoaded = false;
@@ -532,6 +543,17 @@ function loadLocalPackages(): void {
 // runner validates them under its package lock before making any requests.
 if (!snapshotRunner) {
   loadLocalPackages();
+}
+
+function agePublishTimes(name: string, response: JsonValue): JsonValue {
+  if (!AGED_PACKAGE_RE.test(name) || !isObjectValue(response) || !isObjectValue(response.time)) {
+    return response;
+  }
+  const time: JsonObject = {};
+  for (const version of Object.keys(response.time)) {
+    time[version] = LOCAL_PACKAGE_TIME;
+  }
+  return { ...response, time };
 }
 
 // Serialize a manifest/packument with its `{REGISTRY}` placeholders (only our
@@ -816,7 +838,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
         address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
       const body =
         response.contentType.includes('json') && response.status === 200
-          ? serializeForRegistry(JSON.parse(response.body.toString()), registry)
+          ? serializeForRegistry(
+              agePublishTimes(key, parseJsonValue(response.body.toString())),
+              registry,
+            )
           : response.body;
       res.writeHead(response.status, { 'content-type': response.contentType });
       res.end(req.method === 'HEAD' ? undefined : body);
