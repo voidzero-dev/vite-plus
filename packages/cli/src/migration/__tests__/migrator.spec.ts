@@ -65,6 +65,7 @@ const {
   collectProjectDependencyNames,
   collectProviderSourceModes,
   sourceTreeReferencesRetainedVitestModule,
+  findPackagesLoadingVitestTypes,
   usesVitestBrowserMode,
   usesWebdriverioProvider,
   finalizeCoreMigrationForExistingVitePlus,
@@ -13693,7 +13694,7 @@ describe('source-tree scan read amplification (#2420)', () => {
   const PLAYWRIGHT_SETUP_SOURCE = [
     "import { playwright } from '@vitest/browser-playwright';",
     '',
-    "declare module 'vitest' {",
+    "declare module 'vitest/config' {",
     '  interface ProvidedContext {',
     '    port: number;',
     '  }',
@@ -13821,6 +13822,57 @@ describe('source-tree scan read amplification (#2420)', () => {
     const listings = vi.spyOn(fs, 'readdirSync');
     expect(sourceTreeReferencesRetainedVitestModule(tmpDir, sourceScans)).toBe(true);
     expect(listings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no other use', false, {}, {}],
+    ['a dev dependency', false, { devDependencies: { vitest: '^4.0.0' } }, {}],
+    ['a dependency', true, { dependencies: { vitest: '^4.0.0' } }, {}],
+    ['a peer dependency', true, { peerDependencies: { vitest: '^4.0.0' } }, {}],
+    ['types from an extended config', true, {}, { extends: '../../tsconfig.base.json' }],
+    ['no import in the file', true, {}, {}, ''],
+    ['a dynamic import', true, {}, {}, "import('./b.js');\n"],
+    ['import.meta', true, {}, {}, 'import.meta.url;\n'],
+  ])('keeps Vitest for a declaration in a package with %s: %s', (...args) => {
+    const [, expected, pkg, tsconfig, imports = "import 'vitest';\n"] = args;
+    const dir = path.join(tmpDir, 'packages/a');
+    writePkgAt(dir, { name: 'a', ...pkg });
+    fs.writeFileSync(
+      path.join(dir, 'setup.ts'),
+      `${imports}declare module 'vitest' {\nexport interface A {}\n}\n`,
+    );
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(tsconfig));
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } }),
+    );
+    expect(sourceTreeReferencesRetainedVitestModule(dir)).toBe(expected);
+    expect(sourceTreeReferencesRetainedVitestModule(dir, createPackageSourceScanCache())).toBe(
+      expected,
+    );
+  });
+
+  it('finds the packages that load Vitest types, also outside the workspace', () => {
+    const types = JSON.stringify({ compilerOptions: { types: ['vitest/globals'] } });
+    for (const [dir, tsconfig] of [
+      ['.', 'tsconfig.test.json'],
+      ['packages/a', 'test/tsconfig.json'],
+      ['fixtures/own', 'tsconfig.json'],
+      ['packages/build', 'tsconfig.json'],
+    ]) {
+      writePkgAt(path.join(tmpDir, dir), { name: 'a' });
+      const file = path.join(tmpDir, dir, tsconfig);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, types);
+    }
+    writePkgAt(path.join(tmpDir, 'packages/b'), { name: 'b' });
+    fs.writeFileSync(path.join(tmpDir, 'packages/b/tsconfig.json'), '{}');
+    const dirs = ['packages/a', 'packages/b', 'packages/build'].map((dir) =>
+      path.join(tmpDir, dir),
+    );
+    expect(new Set(findPackagesLoadingVitestTypes(tmpDir, dirs))).toEqual(
+      new Set([tmpDir, dirs[0], path.join(tmpDir, 'fixtures/own'), dirs[2]]),
+    );
   });
 
   it('checks tsconfigs before reading more sources when a scan stops early', () => {

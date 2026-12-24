@@ -160,7 +160,7 @@ Covered by unit tests in `migrator.spec.ts` (vitest removal, required-peer provi
 | Internal `@vitest/*` packages and `@vitest/eslint-plugin` exclusions                        | `migration-upgrade-vitest-non-runtime-only-npm`                                            |
 | Playwright and WebdriverIO browser restoration, including pnpm driver approvals             | `migration-upgrade-browser-source-only-pnpm`, `migration-upgrade-browser-webdriverio-pnpm` |
 | Package-local Vitest in an existing monorepo with shared root overrides                     | `migration-upgrade-monorepo-vitest-localized-pnpm`                                         |
-| Retained upstream module augmentations                                                      | `migration-rewrite-declare-module`                                                         |
+| Module augmentations that move to `vite-plus/test`                                          | `migration-rewrite-declare-module`                                                         |
 | Unmanaged/CI override mode preserves user-owned Vitest                                      | `migration-vitest-unmanaged-override`                                                      |
 | Deliberate protocol-pinned `vite-plus` spec                                                 | `migration-upgrade-vite-plus-protocol-pin-npm`                                             |
 | Idempotent rerun on an already-current project                                              | `migration-from-tsdown`, `migration-from-tsdown-json-config`                               |

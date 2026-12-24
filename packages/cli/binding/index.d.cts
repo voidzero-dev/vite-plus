@@ -4773,6 +4773,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  *   specifiers throughout packages that declare `@nuxt/test-utils`
  * * `project_dirs` - Directories of the packages that migration covers; all of
  *   them when omitted
+ * * `vitest_types_dirs` - Directories of the packages that load `vitest` types through a
+ *   TypeScript config, so their `declare module 'vitest'` stays
  *
  * # Returns
  *
@@ -4796,6 +4798,7 @@ export declare function rewriteImportsInDirectory(
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
   projectDirs?: Array<string> | undefined | null,
+  vitestTypesDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**

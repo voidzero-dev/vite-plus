@@ -103,6 +103,7 @@ pub fn find_retained_oxc_packages(
             import_rule,
             preserve_vitest_in_nuxt_packages: true,
             oxlint_owner_dirs: oxlint_owner_dirs.into_iter().map(PathBuf::from).collect(),
+            vitest_types_dirs: Vec::new(),
             project_dirs: Some(project_dirs.into_iter().map(PathBuf::from).collect()),
         },
     )
@@ -501,6 +502,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 ///   specifiers throughout packages that declare `@nuxt/test-utils`
 /// * `project_dirs` - Directories of the packages that migration covers; all of
 ///   them when omitted
+/// * `vitest_types_dirs` - Directories of the packages that load `vitest` types through a
+///   TypeScript config, so their `declare module 'vitest'` stays
 ///
 /// # Returns
 ///
@@ -524,6 +527,7 @@ pub fn rewrite_imports_in_directory(
     oxlint_owner_dirs: Option<Vec<String>>,
     import_rule_config: Option<String>,
     project_dirs: Option<Vec<String>>,
+    vitest_types_dirs: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -535,6 +539,11 @@ pub fn rewrite_imports_in_directory(
             import_rule,
             preserve_vitest_in_nuxt_packages: preserve_vitest_in_nuxt_packages.unwrap_or(false),
             oxlint_owner_dirs: oxlint_owner_dirs
+                .unwrap_or_default()
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            vitest_types_dirs: vitest_types_dirs
                 .unwrap_or_default()
                 .into_iter()
                 .map(std::path::PathBuf::from)

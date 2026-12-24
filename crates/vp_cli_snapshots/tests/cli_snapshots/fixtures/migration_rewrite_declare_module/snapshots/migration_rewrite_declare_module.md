@@ -7,23 +7,24 @@ record the original runner version without adding a direct dependency
 
 ## `vp migrate --no-interactive`
 
-retained vitest augmentations should keep a package-local vitest
+move the vitest declaration to vite-plus/test
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 2 config updates applied
+• 2 config updates applied, 1 file had imports rewritten
 ```
 
 ## `vpt print-file src/index.ts`
 
-declare module 'vite'/'vitest' outside config files are preserved: through the core alias a 'vite' augmentation reaches the UserConfig that types vite-plus defineConfig, while vite-plus exports no UserConfig symbol to merge a rewritten augmentation with
+declare module 'vitest' moves, and declare module 'vite' outside config files is preserved: through the core alias a 'vite' augmentation reaches the UserConfig that types vite-plus defineConfig
 
 ```
 import type { RuntimeEnvConfig } from './runtime.env.config.js';
 import type { RuntimeHtmlConfig } from './runtime.html.config.js';
+import type {} from 'vite-plus/test';
 
 declare module 'vite' {
   interface UserConfig {
@@ -38,7 +39,7 @@ declare module 'vite' {
   }
 }
 
-declare module 'vitest' {
+declare module 'vite-plus/test' {
   export const describe: any;
   export const it: any;
   export const expect: any;

@@ -14,7 +14,11 @@ import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
+import {
+  extendsVitestTypes,
+  hasVitestTypesInTsconfig,
+  TSCONFIG_FILE_RE,
+} from '../../utils/tsconfig.ts';
 import { collectLintStagedTools, projectUsesVitestDirectly } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
@@ -22,6 +26,7 @@ import {
   CODE_EXTENSIONS,
   collectOxlintOwnerDirs,
   DISABLED_IMPORT_RULE_CONFIG,
+  findPackageDir,
   MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
@@ -425,9 +430,22 @@ function hintMatcher(hints: ReadonlyArray<string>): ContentPredicate {
   return (content) => hints.some((hint) => content.includes(hint));
 }
 
+// The import rewriter moves these declarations to `vite-plus/test*`.
+const VITEST_DECLARATION_RE = /\bdeclare\s+module\s+['"]vitest(?:\/(?:browser|node))?['"]/;
+
+/**
+ * Whether the rewriter can leave a declaration, because the file has no top-level import or
+ * export. A wrong `true` only keeps `vitest`, so an import after the declaration doesn't count.
+ */
+function mayKeepVitestDeclaration(content: string): boolean {
+  const start = content.search(VITEST_DECLARATION_RE);
+  return start >= 0 && !/^(?:import\b(?!\s*[.(])|export\b)/m.test(content.slice(0, start));
+}
+
 function matchesRetainedVitestModule(content: string): boolean {
   return (
-    /\bdeclare\s+module\s+['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
+    mayKeepVitestDeclaration(content) ||
+    /\bdeclare\s+module\s+['"]vitest\/(?!(?:browser|node)['"])/.test(content) ||
     content.includes('vitest/package.json') ||
     /\brequire\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content) ||
     /\bimport\.meta\.resolve\s*\(\s*['"]vitest(?:\/[^'"]*)?['"]/.test(content)
@@ -440,6 +458,7 @@ function matchesRetainedVitestModule(content: string): boolean {
 const SOURCE_SIGNAL_PREDICATES = {
   browserMode: hintMatcher(VITEST_BROWSER_SPECIFIER_HINTS),
   retainedVitestModule: matchesRetainedVitestModule,
+  vitestDeclaration: (content) => VITEST_DECLARATION_RE.test(content),
   webdriverioProvider: hintMatcher(WEBDRIVERIO_PROVIDER_SPECIFIER_HINTS),
   [PLAYWRIGHT_PROVIDER]: hintMatcher(PLAYWRIGHT_PROVIDER_SPECIFIER_HINTS),
 } satisfies Record<string, ContentPredicate>;
@@ -459,8 +478,56 @@ export function sourceTreeReferencesRetainedVitestModule(
 ): boolean {
   return (
     tsconfigListsVitestTypes(projectPath, sourceScans) ||
-    matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans)
+    matchesSourceSignal(projectPath, 'retainedVitestModule', sourceScans) ||
+    (matchesSourceSignal(projectPath, 'vitestDeclaration', sourceScans) &&
+      keepsVitestDeclarations(projectPath, sourceScans))
   );
+}
+
+/**
+ * Whether `declare module 'vitest'` stays, as in the import rewriter in `vp_migration`.
+ * Packages with `@nuxt/test-utils` keep it too, and always get a direct Vitest.
+ */
+function keepsVitestDeclarations(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  return (
+    pkg?.dependencies?.vitest !== undefined ||
+    pkg?.peerDependencies?.vitest !== undefined ||
+    packageLoadsVitestTypes(projectPath, sourceScans)
+  );
+}
+
+/**
+ * The packages below `rootDir`, and itself, where `packageLoadsVitestTypes` is true. The scan
+ * from the root skips directories such as `build`, so each of `projectPaths` is checked too.
+ */
+export function findPackagesLoadingVitestTypes(
+  rootDir: string,
+  projectPaths: ReadonlyArray<string> = [],
+): Array<string> {
+  const files = scannedSourceFiles(rootDir, {
+    extensions: new Set(),
+    fileNamePattern: TSCONFIG_FILE_RE,
+    crossPackageBoundaries: true,
+  });
+  return [
+    ...projectPaths.filter((dir) => packageLoadsVitestTypes(dir)),
+    ...Array.from(files).flatMap((file) =>
+      extendsVitestTypes([file.path]) ? [findPackageDir(path.dirname(file.path))] : [],
+    ),
+  ];
+}
+
+/** Whether a TypeScript config of the package, or one that it extends, loads `vitest` types. */
+function packageLoadsVitestTypes(
+  projectPath: string,
+  sourceScans?: PackageSourceScanCache,
+): boolean {
+  const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
+  return extendsVitestTypes(Array.from(tsconfigFilesOf(projectPath, scan)));
 }
 
 function tsconfigListsVitestTypes(
@@ -469,22 +536,27 @@ function tsconfigListsVitestTypes(
 ): boolean {
   const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
   const listsVitestTypes = () => {
-    if (scan && !scan.files) {
-      return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
-    }
-    // A source scan may have stopped early. Check configs without reading more sources.
     // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
-    for (const file of scannedSourceFiles(projectPath, {
-      extensions: new Set(),
-      fileNamePattern: TSCONFIG_FILE_RE,
-    })) {
-      if (hasVitestTypesInTsconfig(file.path)) {
+    for (const file of tsconfigFilesOf(projectPath, scan)) {
+      if (hasVitestTypesInTsconfig(file)) {
         return true;
       }
     }
     return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
+}
+
+function* tsconfigFilesOf(projectPath: string, scan?: PackageSourceScan): Generator<string> {
+  if (scan && !scan.files) {
+    yield* scan.tsconfigFiles;
+    return;
+  }
+  // A source scan may have stopped early. Check configs without reading more sources.
+  const options = { extensions: new Set<string>(), fileNamePattern: TSCONFIG_FILE_RE };
+  for (const file of scannedSourceFiles(projectPath, options)) {
+    yield file.path;
+  }
 }
 
 export function usesVitestBrowserMode(
