@@ -116,7 +116,8 @@ const SVELTE_RUNE_GLOBALS = {
   $host: 'readonly',
 } satisfies Record<string, 'readonly'>;
 
-function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
+/** The configs in a resolved `extends` tree, in the order in which Oxlint applies them. */
+export function oxlintConfigLayers(config: OxlintConfig): Array<OxlintConfig> {
   return [...(config.extends ?? []).flatMap(oxlintConfigLayers), config];
 }
 

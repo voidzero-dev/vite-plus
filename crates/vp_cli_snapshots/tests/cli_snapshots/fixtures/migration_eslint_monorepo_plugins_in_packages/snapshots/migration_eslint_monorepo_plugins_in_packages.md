@@ -72,6 +72,50 @@ the shared lint config keeps its plugin dependencies and ESLint peer
 }
 ```
 
+## `vpt print-file packages/ui/package.json`
+
+workspace with its own Oxlint config: the JS plugin of that config stays, eslint and eslint-plugin-vue are removed
+
+```
+{
+  "name": "@test/ui",
+  "devDependencies": {
+    "eslint-plugin-kumo": "^1.0.0"
+  }
+}
+```
+
+## `vpt print-file packages/ui/vite.config.ts`
+
+lint keeps the eslint-plugin-kumo entry and its rule
+
+```
+// vp migrate: merged packages%2Fui%2F.oxlintrc.json (5ca739fc8053ba5d210e96dcb0b79f95).
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  lint: {
+    "jsPlugins": [
+      "eslint-plugin-kumo",
+      {
+        "name": "vite-plus",
+        "specifier": "vite-plus/oxlint-plugin"
+      }
+    ],
+    "rules": {
+      "kumo/no-foo": "error",
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
+    },
+    "options": {
+      "typeAware": true,
+      "typeCheck": true
+    }
+  },
+
+});
+```
+
 ## `vpt stat-file packages/app/eslint.config.mjs --assert-not file`
 
 workspace eslint config is deleted

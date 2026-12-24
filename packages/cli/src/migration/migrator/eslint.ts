@@ -33,6 +33,8 @@ import {
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   matchSubpathMapTargets,
+  oxlintConfigLayers,
+  prepareOxlintConfigs,
   resolveOxlintConfigExtends,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -296,14 +298,6 @@ export async function migrateEslintToOxlint(
     options.report.eslintMigrated = true;
   }
 
-  // Read the generated `.oxlintrc.json` to find any packages it references
-  // in `lint.jsPlugins`. Those packages need to stay in `package.json` so
-  // Oxlint can actually `import()` them at lint time — without this carve-out,
-  // the next step would strip them via `isEslintEcosystemDep` and we'd
-  // immediately invalidate the config we just generated. Files of the
-  // project are skipped, because they have no `package.json` entry to preserve.
-  const preserveJsPlugins = collectJsPluginPackageNames(projectPath);
-
   // Step 3-5: Cleanup runs uniformly across the root and every workspace
   // package — delete eslint config files, scrub ESLint-ecosystem deps from
   // package.json, and rewrite eslint references in any local lint-staged
@@ -316,6 +310,10 @@ export async function migrateEslintToOxlint(
     projectPath,
     ...(packages ?? []).map((p) => path.join(projectPath, p.path)),
   ].filter((target) => fs.existsSync(path.join(target, 'package.json')));
+  // Oxlint imports the packages in `jsPlugins` at lint time, so the cleanup must
+  // not remove them. Every target keeps them, because hoisting can supply a
+  // plugin that only another workspace package declares.
+  const preserveJsPlugins = collectJsPluginPackageNames(cleanupTargets);
   for (const target of cleanupTargets) {
     deleteEslintConfigFiles(target, options?.report, options?.silent);
   }
@@ -537,39 +535,35 @@ export function reportRemovedExtends(
 }
 
 /**
- * Read `<projectPath>/.oxlintrc.json` (if any) and collect the package
- * names referenced via `lint.jsPlugins[]`, also through an import map
- * or a path into `node_modules`. Files of the project are excluded,
- * because they have no `package.json` entry we'd accidentally strip.
+ * Collect the package names in the `jsPlugins` of the Oxlint config of each project,
+ * and of the files that it extends, also through an import map or a path into
+ * `node_modules`. Files of the project have no `package.json` entry.
  */
-function collectJsPluginPackageNames(projectPath: string): Set<string> {
-  const out = new Set<string>();
-  const oxlintConfigPath = path.join(projectPath, '.oxlintrc.json');
-  if (!fs.existsSync(oxlintConfigPath)) {
-    return out;
-  }
-  let config: OxlintConfig;
-  try {
-    config = readJsonFile(oxlintConfigPath, true);
-  } catch {
-    return out;
-  }
+function collectJsPluginPackageNames(projectPaths: Array<string>): Set<string> {
+  const names = new Set<string>();
   const resolver = createJsPluginResolver();
-  const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
-    for (const entry of jsPlugins ?? []) {
-      const specifier = typeof entry === 'string' ? entry : entry.specifier;
-      for (const dependency of jsPluginDependencies(resolver, projectPath, specifier)) {
-        out.add(dependency);
+  for (const [configPath, prepared] of prepareOxlintConfigs(projectPaths).configs) {
+    try {
+      const layers: Array<OxlintConfig> =
+        prepared instanceof Error
+          ? [readJsonFile(configPath, true)]
+          : oxlintConfigLayers(prepared.file.config);
+      for (const layer of layers) {
+        for (const { jsPlugins } of [layer, ...(layer.overrides ?? [])]) {
+          for (const entry of jsPlugins ?? []) {
+            const specifier = typeof entry === 'string' ? entry : entry.specifier;
+            const configDir = path.dirname(configPath);
+            for (const dependency of jsPluginDependencies(resolver, configDir, specifier)) {
+              names.add(dependency);
+            }
+          }
+        }
       }
-    }
-  };
-  collectFrom(config.jsPlugins);
-  if (Array.isArray(config.overrides)) {
-    for (const override of config.overrides) {
-      collectFrom(override.jsPlugins);
+    } catch {
+      // The config merge reports and preserves an invalid config.
     }
   }
-  return out;
+  return names;
 }
 
 function deleteEslintConfigFiles(basePath: string, report?: MigrationReport, silent = false): void {
@@ -653,10 +647,10 @@ function isEslintEcosystemDep(name: string): boolean {
  * be inconsistent with the rest of the flow (which already replaces
  * vite-related overrides and adds vite-plus across all packages).
  *
- * `preserved` names packages that `@oxlint/migrate` referenced via
- * `lint.jsPlugins` and that Oxlint will need to `import()` at lint time,
- * and packages that project files still import. They override
- * `isEslintEcosystemDep` so the cleanup step doesn't break either.
+ * `preserved` names packages in the `jsPlugins` of an Oxlint config, which
+ * Oxlint will need to `import()` at lint time, and packages that project
+ * files still import. They override `isEslintEcosystemDep` so the cleanup
+ * step doesn't break either.
  */
 export function rewriteEslintPackageJson(
   packageJsonPath: string,
