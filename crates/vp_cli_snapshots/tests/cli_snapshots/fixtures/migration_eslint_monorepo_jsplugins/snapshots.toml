@@ -1,0 +1,10 @@
+[[case]]
+name = "migration_eslint_monorepo_jsplugins"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "migrate ESLint across the workspace", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/ui/package.json"], comment = "workspace with its own Oxlint config: the JS plugin of that config stays, eslint and eslint-plugin-vue are removed", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/ui/vite.config.ts"], comment = "lint keeps the eslint-plugin-kumo entry and its rule", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/web/package.json"], comment = "workspace with a lint block: the JS plugin of that block stays, eslint is removed", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/web/vite.config.ts"], comment = "the lint block keeps the eslint-plugin-acme entry and its rule", continue-on-failure = true },
+]
