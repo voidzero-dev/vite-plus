@@ -222,11 +222,13 @@ jobs:
         run: |
           mkdir -p sync-versions
           cp ../../../packages/cli/dist/sync-versions/bin.mjs sync-versions/bin.mjs
+          # The notices of the npm packages in bin.mjs. ./LICENSE has the notices for vp.
+          cp ../../../packages/cli/LICENSE sync-versions/LICENSE
           cp ../../../packages/cli/dist/toolchain.json toolchain.json
           if [ -f vp.exe ]; then
-            7z a "vp-${{ matrix.target }}.zip" vp.exe vp-shim.exe LICENSE sync-versions/bin.mjs toolchain.json
+            7z a "vp-${{ matrix.target }}.zip" vp.exe vp-shim.exe LICENSE sync-versions/bin.mjs sync-versions/LICENSE toolchain.json
           else
-            tar -czf "vp-${{ matrix.target }}.tar.gz" vp LICENSE sync-versions/bin.mjs toolchain.json
+            tar -czf "vp-${{ matrix.target }}.tar.gz" vp LICENSE sync-versions/bin.mjs sync-versions/LICENSE toolchain.json
           fi
 
       - name: Verify packaged sync-versions planner
