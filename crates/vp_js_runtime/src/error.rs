@@ -37,8 +37,28 @@ pub enum Error {
     #[error("Failed to parse SHASUMS256.txt: {reason}")]
     ShasumsParseFailed { reason: Str },
 
-    /// Hash not found in SHASUMS file
-    #[error("Hash not found for {filename} in SHASUMS256.txt")]
+    /// Hash not found in SHASUMS file: the source has no archive for the
+    /// platform, or its checksum file is incomplete
+    #[cfg_attr(
+        not(target_os = "android"),
+        error(
+            "Could not find a checksum for {filename} in SHASUMS256.txt from the download source. \
+             Check the mirror if you set {mirror}, use a Node.js version with a build for your \
+             platform, or install Node.js with your system package manager and run \
+             `vp env off node` to use it",
+            mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR
+        )
+    )]
+    #[cfg_attr(
+        target_os = "android",
+        error(
+            "Could not find a checksum for {filename} in SHASUMS256.txt from the download source. \
+             Node.js publishes no Android builds. Install Node.js with your system package \
+             manager and run `vp env off node` to use it, or set {mirror} to a mirror with \
+             Android builds",
+            mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR
+        )
+    )]
     HashNotFound { filename: Str },
 
     /// PGP signature verification of the SHASUMS file failed

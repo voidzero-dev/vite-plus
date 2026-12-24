@@ -1492,6 +1492,8 @@ mod tests {
 
     /// Downloads a real Node.js release: only the published archive proves that its
     /// signed checksums, top-level directory, and binary path match what the provider expects.
+    /// Node.js publishes no Android archives.
+    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_node_integration() {
         // Share immutable runtime installs with the global CLI integration tests.
@@ -1961,7 +1963,15 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                    assert!(matches!(result, Err(Error::HashNotFound { .. })));
+                    let error = result.unwrap_err();
+                    assert!(matches!(error, Error::HashNotFound { .. }));
+                    // An empty checksum file does not prove that the release lacks an archive.
+                    let message = error.to_string();
+                    assert!(
+                        message.starts_with("Could not find a checksum for node-v20.17.0-"),
+                        "{message}"
+                    );
+                    assert!(message.contains(env_vars::VP_NODE_DIST_MIRROR), "{message}");
                 }
                 checksums.assert_hits_async(2).await;
                 let staging =
