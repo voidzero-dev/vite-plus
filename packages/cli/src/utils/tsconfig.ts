@@ -4,8 +4,15 @@ import path from 'node:path';
 import { styleText } from 'node:util';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import type { ParseError } from 'jsonc-parser';
-import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
+import type { Edit, Node, ParseError } from 'jsonc-parser';
+import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  parse as parseJsonc,
+  parseTree,
+  visit,
+} from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
@@ -73,12 +80,9 @@ export function findReferencedTsconfigFiles(projectPath: string): Array<string> 
       if (!config) {
         continue;
       }
-      if (files === projects && Array.isArray(config.references)) {
-        for (const ref of config.references) {
-          if (isObjectValue(ref) && typeof ref.path === 'string') {
-            const target = path.resolve(path.dirname(file), ref.path);
-            projects.add(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
-          }
+      if (files === projects) {
+        for (const target of referencedConfigs(config, file)) {
+          projects.add(target);
         }
       }
       for (const specifier of [config.extends].flat()) {
@@ -92,6 +96,19 @@ export function findReferencedTsconfigFiles(projectPath: string): Array<string> 
     }
   }
   return [...configs];
+}
+
+function referencedConfigs(config: JsonObject, file: string): Array<string> {
+  const targets: Array<string> = [];
+  if (Array.isArray(config.references)) {
+    for (const ref of config.references) {
+      if (isObjectValue(ref) && typeof ref.path === 'string') {
+        const target = path.resolve(path.dirname(file), ref.path.replaceAll('\\', '/'));
+        targets.push(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
+      }
+    }
+  }
+  return targets;
 }
 
 function isPackageConfig(root: string, file: string): boolean {
@@ -332,11 +349,30 @@ export async function fixBaseUrlInTsconfig(
       if (!options?.silent) {
         log.info(`Running vp dlx ${BASEURL_TSCONFIG_FIX_PACKAGE} ${fixArgs.join(' ')}`);
       }
-      const result = await runCommandSilently({
-        ...getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]),
-        cwd: projectPath,
-        envs: process.env,
-      });
+      const configs = readConfigsForFixer(projectPath, files);
+      const runFixer = () =>
+        runCommandSilently({
+          ...getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]),
+          cwd: projectPath,
+          envs: process.env,
+        });
+      let result = await runFixer();
+      const misread = configs.filter(isMisread);
+      if (misread.length > 0) {
+        restoreConfigs(configs);
+        for (const { file, input } of misread) {
+          fs.writeFileSync(file, input);
+        }
+        let isFixed = false;
+        try {
+          result = await runFixer();
+          isFixed = result.exitCode === 0;
+        } finally {
+          if (!isFixed) {
+            restoreConfigs(configs);
+          }
+        }
+      }
 
       if (result.exitCode !== 0) {
         if (!options?.silent) {
@@ -367,6 +403,131 @@ export async function fixBaseUrlInTsconfig(
 
   options?.onStatus?.('fixed', projectPath);
   return 'fixed';
+}
+
+interface FixerConfig {
+  file: string;
+  original: Buffer;
+  /** The original with the commas where ts5to6 looks for them. */
+  input: string;
+}
+
+/**
+ * Reads the configs that ts5to6 can change: the ones that it finds in the package, and the ones
+ * that they extend or reference.
+ */
+function readConfigsForFixer(projectPath: string, projects: Array<string>): Array<FixerConfig> {
+  const root = findFixerRoot(projectPath);
+  const files = new Set(projects);
+  for (const file of fs.globSync('**/tsconfig*.json', {
+    cwd: root,
+    exclude: ['**/node_modules/**'],
+  })) {
+    files.add(path.join(root, file));
+  }
+  const configs: Array<FixerConfig> = [];
+  for (const file of files) {
+    try {
+      const original = fs.readFileSync(file);
+      const text = original.toString();
+      const config = parseTsconfig(text);
+      if (!config) {
+        continue;
+      }
+      configs.push({ file, original, input: moveCommasForFixer(text) });
+      for (const target of referencedConfigs(config, file)) {
+        files.add(target);
+      }
+      for (const specifier of [config.extends].flat()) {
+        const base = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
+        if (base !== undefined) {
+          files.add(base);
+        }
+      }
+    } catch {
+      // ts5to6 reports a file that it needs and cannot read.
+    }
+  }
+  return configs;
+}
+
+/** The folder in which ts5to6 looks for configs. */
+function findFixerRoot(projectPath: string): string {
+  let dir = path.resolve(projectPath);
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  return projectPath;
+}
+
+function isChanged({ file, original }: FixerConfig): boolean {
+  return !fs.readFileSync(file).equals(original);
+}
+
+/** Whether ts5to6 left an invalid config, or added an option inside a comment. */
+function isMisread({ file, original, input }: FixerConfig): boolean {
+  if (input === original.toString()) {
+    return false;
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  const comments = findComments(original.toString());
+  // The tool adds no comments, so a new comment is an old one with an option in it.
+  return !parseTsconfig(text) || findComments(text).some((comment) => !comments.includes(comment));
+}
+
+function findComments(text: string): Array<string> {
+  const comments: Array<string> = [];
+  visit(text, {
+    onComment: (offset, length) => comments.push(text.slice(offset, offset + length)),
+  });
+  return comments;
+}
+
+function restoreConfigs(configs: Array<FixerConfig>): void {
+  for (const config of configs) {
+    if (isChanged(config)) {
+      fs.writeFileSync(config.file, config.original);
+    }
+  }
+}
+
+/**
+ * ts5to6 1.1.1 does not find a comma that comes after a comment. Then, or if `baseUrl` is the only
+ * option, it can leave an invalid config. Puts the commas that it looks for directly after the
+ * value: the one after `baseUrl`, and the ones at the end of the objects that it can add a property
+ * to.
+ */
+function moveCommasForFixer(text: string): string {
+  const root = parseTree(text, [], { allowTrailingComma: true });
+  if (!root) {
+    return text;
+  }
+  const commaAfter = (property: Node) => {
+    const end = property.offset + property.length;
+    const [trivia] = /^(?:\s|\/\/.*|\/\*[^]*?\*\/)*/.exec(text.slice(end)) ?? [''];
+    const offset = end + trivia.length;
+    return text[offset] === ',' ? { end, offset } : undefined;
+  };
+  const options = findNodeAtLocation(root, ['compilerOptions'])?.children ?? [];
+  const paths = findNodeAtLocation(root, ['compilerOptions', 'paths'])?.children;
+  const baseUrl = findNodeAtLocation(root, ['compilerOptions', 'baseUrl'])?.parent;
+  const edits: Array<Edit> = [];
+  for (const property of new Set([baseUrl, options.at(-1), paths?.at(-1), root.children?.at(-1)])) {
+    const comma = property && commaAfter(property);
+    if (comma) {
+      edits.push(
+        { offset: comma.end, length: 0, content: ',' },
+        { offset: comma.offset, length: 1, content: '' },
+      );
+    }
+  }
+  if (baseUrl && !commaAfter(baseUrl)) {
+    edits.push({ offset: baseUrl.offset + baseUrl.length, length: 0, content: ',' });
+  }
+  return applyEdits(text, edits);
 }
 
 export function removeDeprecatedTsconfigFalseOption(filePath: string, optionName: string): boolean {
@@ -663,14 +824,17 @@ function readOption(
 }
 
 function readTsconfig(file: string): JsonObject | undefined {
-  const errors: Array<ParseError> = [];
-  let tsconfig: unknown;
   try {
-    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-    tsconfig = parseJsonc(text, errors, { allowTrailingComma: true });
+    return parseTsconfig(fs.readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
+}
+
+function parseTsconfig(text: string): JsonObject | undefined {
+  const errors: Array<ParseError> = [];
+  const json = text.replace(/^\uFEFF/, '');
+  const tsconfig: unknown = parseJsonc(json, errors, { allowTrailingComma: true });
   return errors.length === 0 && isJsonObject(tsconfig) ? tsconfig : undefined;
 }
 
@@ -722,8 +886,11 @@ function isLocalExtends(specifier: string): boolean {
 function resolveExtends(specifier: string, fromFile: string): string | undefined {
   const dir = path.dirname(fromFile);
   if (isLocalExtends(specifier)) {
-    const file = path.resolve(dir, specifier);
-    for (const candidate of [file, `${file}.json`]) {
+    const file = path.resolve(dir, specifier.replaceAll('\\', '/'));
+    // Only `.` and `..` can name a folder.
+    const isFolder = specifier === '.' || specifier === '..';
+    const candidates = isFolder ? [path.join(file, 'tsconfig.json')] : [file, `${file}.json`];
+    for (const candidate of candidates) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
         return candidate;
       }
