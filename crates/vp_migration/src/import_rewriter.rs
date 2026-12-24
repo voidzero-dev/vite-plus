@@ -2721,8 +2721,11 @@ fn rewrite_import(
         file_path.to_str(),
     )?;
     if let Some(preserve_defaults) = preserve_defaults {
-        let rewritten =
+        let mut rewritten =
             pack_config::rewrite_pack_config(&result.content, is_tsdown_config, preserve_defaults);
+        if pack_config::expects_js_extension(file_path, root, is_tsdown_config, &content) {
+            rewritten = pack_config::keep_js_extension(&rewritten, is_tsdown_config);
+        }
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
@@ -3231,6 +3234,44 @@ import { defineConfig as pack } from 'tsdown';
             assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
             let actual = std::fs::read_to_string(package.join("vite.config.ts")).unwrap();
             assert!(actual.contains("resolveDepSubpath: true"), "{actual}");
+        }
+    }
+
+    #[test]
+    fn pack_configs_written_for_old_tsdown_keep_the_js_extension() {
+        let standalone =
+            "import { defineConfig } from 'tsdown';\nexport default defineConfig({ dts: true });";
+        let bundled = standalone.replace("'tsdown'", "'vite-plus/pack'");
+        let pack = "export default { pack: { dts: true } };";
+        for (version, with_vite_plus, file, content, keeps_js) in [
+            ("0.15.12", false, "tsdown.config.ts", standalone, true),
+            ("0.15.12", false, "packages/app/tsdown.config.ts", standalone, true),
+            // Migration moves the options of tsdown.config.json into `pack`.
+            ("0.15.12", false, "vite.config.ts", pack, true),
+            ("0.15.12", true, "tsdown.config.ts", standalone, true),
+            ("0.15.12", true, "tsdown.config.ts", bundled.as_str(), false),
+            // `vp pack` already builds a config without an import in a Vite+ project.
+            ("0.15.12", true, "tsdown.config.ts", "export default { dts: true };", false),
+            ("0.15.12", false, "tsdown.config.ts", "export default { dts: true };", true),
+            ("0.15.12", true, "vite.config.ts", pack, false),
+            ("0.16.0", false, "tsdown.config.ts", standalone, false),
+            ("invalid", false, "tsdown.config.ts", standalone, false),
+        ] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            write_pack_fixture(root, ".gitignore", "node_modules/\n");
+            write_tsdown_fixture(root, version);
+            if with_vite_plus {
+                write_toolchain_fixture(root, "0.23.0");
+            }
+            write_pack_fixture(root, file, content);
+            assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
+            let actual = std::fs::read_to_string(root.join(file)).unwrap();
+            assert_eq!(
+                actual.contains("fixedExtension: false"),
+                keeps_js,
+                "tsdown {version}, Vite+ installed: {with_vite_plus}, {file}: {actual}"
+            );
         }
     }
 

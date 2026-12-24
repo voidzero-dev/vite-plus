@@ -45,6 +45,19 @@ steps = [
 ]
 
 [[case]]
+name = "migration_from_tsdown_015"
+vp = "global"
+comment = "Keep the .js file names of tsdown 0.15 and preserve the result on a second migration."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies.tsdown", "0.15.12"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/tsdown/package.json", '{"name":"tsdown","version":"0.15.12"}'], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "tsdown.config.ts"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "tsdown.config.ts"],
+]
+
+[[case]]
 name = "migration_from_tsdown_named_exports"
 vp = "global"
 steps = [

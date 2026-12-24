@@ -25,6 +25,12 @@ const ATTW_PROFILE_DEFAULT: &str = concat!(
     "// https://tsdown.dev/options/lint#profiles\n",
     "profile: 'strict'",
 );
+const FIXED_EXTENSION_DEFAULT: &str = concat!(
+    "\n// tsdown <0.16 compatibility: keep the `.js` file names.\n",
+    "// Remove to emit `.mjs` and `.cjs`, and update the paths in package.json.\n",
+    "// https://tsdown.dev/reference/api/Interface.UserConfig#fixedextension\n",
+    "fixedExtension: false",
+);
 
 /// Upgrade the configuration options removed in tsdown 0.23 without evaluating
 /// user code. Only direct pack objects and standalone tsdown configs qualify.
@@ -45,14 +51,43 @@ pub(crate) fn rewrite_pack_config(
         let source = object.text();
         let rewritten = rewrite_options(&object, preserve_legacy_defaults);
         if rewritten != source {
-            let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
-            let indentation: String =
-                line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
-            edits.push((object.range(), indent_compatibility_defaults(&rewritten, &indentation)));
+            edits.push((
+                object.range(),
+                indent_compatibility_defaults(&rewritten, line_indentation(content, &object)),
+            ));
         }
     }
     // Select the declaration generator after the other option edits.
     rewrite_pack_dts_generators(&apply_edits(content, edits, 0), standalone)
+}
+
+/// Since 0.16, tsdown names the output `.mjs` and `.cjs` on Node.js by default,
+/// while package.json still points to the `.js` files.
+pub(crate) fn keep_js_extension(content: &str, standalone: bool) -> String {
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    let mut edits = Vec::new();
+    for object in grep.root().dfs().filter(|node| node.kind() == "object") {
+        if !is_pack_object(&object, standalone) {
+            continue;
+        }
+        let source = object.text();
+        let rewritten = edit_object(&source, |config| {
+            let other_platform = config.value("platform").is_some_and(|platform| {
+                platform.kind() == "string" && platform.text().trim_matches(['\'', '"']) != "node"
+            });
+            // `outExtensions` may name only some of the files, so it needs the default too.
+            if !other_platform {
+                config.set_default("fixedExtension", FIXED_EXTENSION_DEFAULT);
+            }
+        });
+        if rewritten != source {
+            edits.push((
+                object.range(),
+                indent_compatibility_defaults(&rewritten, line_indentation(content, &object)),
+            ));
+        }
+    }
+    apply_edits(content, edits, 0)
 }
 
 /// Read the source toolchain before the migration's final install. Restrict
@@ -78,13 +113,35 @@ pub(crate) fn preserve_legacy_defaults(
     legacy.unwrap_or(true)
 }
 
+/// Whether the config was written for a tsdown before 0.16. No Vite+ release
+/// that migration upgrades bundles one that old.
+pub(crate) fn expects_js_extension(
+    file: &Path,
+    root: &Path,
+    is_tsdown_config: bool,
+    original_content: &str,
+) -> bool {
+    let Some(directory) = file.parent() else { return false };
+    let written_for_tsdown =
+        is_tsdown_config && imports_any(original_content, &["tsdown", "tsdown/config"]);
+    let bundled = imports_bundled_pack(original_content)
+        || (!written_for_tsdown && bundled_legacy_defaults(directory, root).is_some());
+    !bundled
+        && standalone_version(directory, root)
+            .is_some_and(|version| version < js_semver::Version::new(0, 16, 0))
+}
+
 fn standalone_legacy_defaults(directory: &Path, root: &Path) -> Option<bool> {
+    standalone_version(directory, root).map(|version| is_legacy_version(&version))
+}
+
+fn standalone_version(directory: &Path, root: &Path) -> Option<js_semver::Version> {
     for current in directory.ancestors().take_while(|directory| directory.starts_with(root)) {
         let manifest_path = current.join("node_modules/tsdown/package.json");
         if manifest_path.exists() {
             let content = std::fs::read_to_string(manifest_path).ok()?;
             let package: serde_json::Value = serde_json::from_str(&content).ok()?;
-            return legacy_defaults_for_version(package.get("version")?.as_str()?);
+            return js_semver::Version::parse(package.get("version")?.as_str()?).ok();
         }
     }
     None
@@ -102,7 +159,8 @@ fn bundled_legacy_defaults(directory: &Path, root: &Path) -> Option<bool> {
         {
             let legacy = vp_toolchain::node_by_id(&manifest, "tsdown")
                 .and_then(|node| node.version.as_deref())
-                .and_then(legacy_defaults_for_version);
+                .and_then(|version| js_semver::Version::parse(version).ok())
+                .map(|version| is_legacy_version(&version));
             return Some(legacy.unwrap_or(true));
         }
         if package_dir.join("package.json").is_file() {
@@ -114,13 +172,15 @@ fn bundled_legacy_defaults(directory: &Path, root: &Path) -> Option<bool> {
     None
 }
 
-fn legacy_defaults_for_version(version: &str) -> Option<bool> {
-    js_semver::Version::parse(version)
-        .ok()
-        .map(|version| version < js_semver::Version::new(0, 23, 0))
+fn is_legacy_version(version: &js_semver::Version) -> bool {
+    *version < js_semver::Version::new(0, 23, 0)
 }
 
 fn imports_bundled_pack(content: &str) -> bool {
+    imports_any(content, &["vite-plus/pack"])
+}
+
+fn imports_any(content: &str, modules: &[&str]) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(content);
     grep.root().dfs().any(|node| {
         let source = match node.kind().as_ref() {
@@ -137,10 +197,14 @@ fn imports_bundled_pack(content: &str) -> bool {
             _ => None,
         };
         source.is_some_and(|source| {
-            source.kind() == "string"
-                && matches!(source.text().as_ref(), "'vite-plus/pack'" | "\"vite-plus/pack\"")
+            source.kind() == "string" && modules.contains(&source.text().trim_matches(['\'', '"']))
         })
     })
+}
+
+fn line_indentation<'a, D: Doc>(content: &'a str, object: &Node<'_, D>) -> &'a str {
+    let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
 fn indent_compatibility_defaults(source: &str, object_indentation: &str) -> String {
@@ -153,14 +217,17 @@ fn indent_compatibility_defaults(source: &str, object_indentation: &str) -> Stri
         let comment_start = comment.range().start - PREFIX.len();
         let Some(before) = source[..comment_start].strip_suffix('\n') else { continue };
         let start = before.len();
-        let Some(property) = [RESOLVE_DEP_SUBPATH_DEFAULT, ATTW_PROFILE_DEFAULT]
-            .into_iter()
-            .find(|property| source[start..].starts_with(property))
+        let Some(property) =
+            [RESOLVE_DEP_SUBPATH_DEFAULT, ATTW_PROFILE_DEFAULT, FIXED_EXTENSION_DEFAULT]
+                .into_iter()
+                .find(|property| source[start..].starts_with(property))
         else {
             continue;
         };
         let indentation: String = if let Some((_, line)) = before.rsplit_once('\n') {
             line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect()
+        } else if property == FIXED_EXTENSION_DEFAULT {
+            object_indentation.to_owned()
         } else {
             // A new deps object can start on the pack object's first line.
             format!("{object_indentation}  ")
@@ -751,6 +818,29 @@ mod tests {
             let input = format!("export default {{ pack: {options} }};");
             assert_eq!(rewrite_pack_config(&input, false, false), input);
         }
+    }
+
+    #[test]
+    fn keeps_the_js_extension_unless_the_config_decides_it() {
+        for (options, added) in [
+            ("{ entry: 'src/index.ts' }", true),
+            ("{ platform: 'node' }", true),
+            ("{ platform }", true),
+            ("{ platform: 'browser' }", false),
+            ("{ fixedExtension: true }", false),
+            ("{ outExtensions: () => ({ dts: '.d.ts' }) }", true),
+            ("{ ...shared }", false),
+        ] {
+            let input = format!("export default defineConfig([{options}]);");
+            let actual = keep_js_extension(&input, true);
+            assert_eq!(actual.contains("fixedExtension: false"), added, "{actual}");
+            assert_eq!(actual != input, added, "{actual}");
+            assert_eq!(keep_js_extension(&actual, true), actual);
+        }
+        assert_eq!(
+            keep_js_extension("export default {\n  dts: true,\n};", true),
+            "export default { \n  // tsdown <0.16 compatibility: keep the `.js` file names.\n  // Remove to emit `.mjs` and `.cjs`, and update the paths in package.json.\n  // https://tsdown.dev/reference/api/Interface.UserConfig#fixedextension\n  fixedExtension: false,\n  dts: true,\n};"
+        );
     }
 
     fn migrate(options: &str) -> String {
