@@ -171,7 +171,7 @@ One process can have several copies of Vite+. Vite loads the config of a package
 The hooks of the integration get five changes:
 
 - An id that the integration leaves out of a bundle goes through `resolveId`. Vite merges its `external` list with a function `external` of the user into an array that Rolldown rejects.
-- With `'resolved-env'`, the setup module for server code has the secrets. So it does not load in the browser.
+- With `'resolved-env'`, the setup module for server code has the secrets. So it does not load in the browser. With `@encryptInjectedEnv`, a build stops when the user did not set the key. varlock creates a key for a dev server and for `varlock/auto-load`, but no server gets that one.
 - Each hook that writes values into code or a page first checks that the process has the env of this build or dev server, and loads it again if not. Another build can run at the same time, a plugin can start a dev server in a build, and a plugin of `vp dev` can call `build()`, each with the env of its own mode. `vp dev` also checks this before it handles a request, for server code that reads `ENV`.
 - In Vite 5, which has no environments, the integration takes the mode of the last config in the process. For a dev server, it writes the names of all items into client code. So `load` and `transform` get the mode of their own config.
 - `transformIndexHtml` runs before Vite takes the module scripts out of a page. So the integration replaces `%ENV.KEY%` in these scripts too.

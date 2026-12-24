@@ -55,6 +55,8 @@ interface ProcessState {
   loadedTexts: Map<string, Set<string>>;
   /** The builds in a test process that run now: what gives each one its env. */
   runningBuilds: Set<() => void>;
+  /** The keys for `@encryptInjectedEnv` that varlock created for this process only. */
+  temporaryKeys?: Set<string>;
 }
 
 const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');

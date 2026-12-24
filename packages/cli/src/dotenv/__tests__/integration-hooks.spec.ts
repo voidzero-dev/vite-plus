@@ -4,10 +4,11 @@ import path from 'node:path';
 
 import type { Plugin, UserConfig } from 'vite';
 import { build, createServer } from 'vite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { errorMessage } from '../../utils/error.ts';
 import { callConfigHooks, handlerOf, integrationHooks } from '../integration-hooks.ts';
+import { resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
 
 const INIT_MODULE = '\0varlock-ssr-init';
@@ -67,8 +68,30 @@ describe('integrationHooks', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
+    resetProcessState();
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  /** Build a server whose output has the env, for a schema with `@encryptInjectedEnv`. */
+  const buildServer = async () => {
+    const hooks = integrationHooks(plugins, {
+      externals: [],
+      serverInitHasSecrets: true,
+      serverInitNeedsKey: true,
+      isBuild: true,
+    });
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        { name: 'entry', resolveId: (id) => (/\bserver$/.test(id) ? INIT_MODULE : undefined) },
+        { name: 'varlock', ...hooks },
+      ],
+      build: { ssr: 'server', write: false },
+    });
+  };
 
   it('has every hook but `config`', () => {
     const hooks = Object.keys(
@@ -188,6 +211,26 @@ describe('integrationHooks', () => {
       'import "cloudflare:workers"',
       'import "vue"',
     ]);
+  });
+
+  it('encrypts the env in the server output only with a key that a server can have', async () => {
+    vi.stubEnv('_VARLOCK_ENV_KEY', undefined);
+    await expect(buildServer()).rejects.toThrow('`_VARLOCK_ENV_KEY` is not set');
+    // A dev server that a plugin starts in the build creates a key for this process.
+    const lifecycle: Plugin = {
+      name: 'lifecycle',
+      config: () => void vi.stubEnv('_VARLOCK_ENV_KEY', 'temporary'),
+    };
+    const main: Plugin = {
+      name: 'main',
+      async config(config, env) {
+        await callConfigHooks(this, [lifecycle], config, env);
+      },
+    };
+    await resolveTestConfig({ plugins: [main] }, { command: 'serve', mode: 'development' });
+    await expect(buildServer()).rejects.toThrow('`_VARLOCK_ENV_KEY` is not set');
+    vi.stubEnv('_VARLOCK_ENV_KEY', 'of the user');
+    await expect(buildServer()).resolves.toBeUndefined();
   });
 
   it.each([

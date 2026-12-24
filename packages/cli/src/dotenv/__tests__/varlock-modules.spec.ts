@@ -3,14 +3,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { encryptEnvBlobSync } from 'varlock/encrypt-env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { errorMessage } from '../../utils/error.ts';
+import { requireOwnKey } from '../encryption-key.ts';
 import type { importVarlock as ImportVarlock } from '../varlock-modules.ts';
 import { varlockResolver } from '../varlock-modules.ts';
 import { supportedVarlockRange } from '../varlock.ts';
 import { resetProcessState } from './fake-integration.ts';
 
 const VARLOCK = '/app/node_modules/varlock';
+/** A key for `@encryptInjectedEnv`. */
+const KEY = 'a'.repeat(64);
 
 let importVarlock: typeof ImportVarlock;
 let version: string;
@@ -79,6 +84,28 @@ describe('importVarlock', () => {
     expect(seen).toEqual(['of the config', undefined]);
     expect(userEnv()).toEqual({ A: '1' });
     expect(directory).toBe('/app');
+  });
+
+  it.each([
+    ['varlock created', {}, KEY, '`_VARLOCK_ENV_KEY` is not set'],
+    ['the user set', { VARLOCK_ENV_KEY: KEY }, KEY, undefined],
+    ['the config set', {}, KEY.replaceAll('a', 'b'), undefined],
+  ])('knows that %s the key after `varlock/auto-load`', async (_, shell, key, reason) => {
+    vi.stubGlobal('__varlockLoadedEnv', { config: {}, settings: { encryptInjectedEnv: true } });
+    vi.stubEnv('__VARLOCK_ENV', encryptEnvBlobSync('{}', KEY));
+    vi.stubEnv('_VARLOCK_ENV_KEY', key);
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => shell,
+      initVarlockEnv() {},
+    }));
+    await importVarlock('/app', '/env');
+    let failure: string | undefined;
+    try {
+      requireOwnKey();
+    } catch (error) {
+      failure = errorMessage(error);
+    }
+    expect(failure?.split(/, but |\. /)[1]).toBe(reason);
   });
 
   it('names the version when varlock does not load, and tries again', async () => {
