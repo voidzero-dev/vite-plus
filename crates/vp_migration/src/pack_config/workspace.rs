@@ -1,4 +1,8 @@
-use std::{path::Path, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
@@ -10,13 +14,27 @@ use crate::import_rewriter::{is_tsdown_config_file, is_vite_config_file};
 /// Whether a config above the package passes it a `fixedExtension` other than `false`.
 /// In workspace mode, tsdown merges the config of each package over the root config.
 /// Every package below that config counts, whichever packages its `workspace` selects.
-pub(crate) fn inherits_fixed_extension(package: &Path, root: &Path) -> bool {
-    package
-        .ancestors()
-        .skip(1)
-        .take_while(|directory| directory.starts_with(root))
-        .flat_map(|directory| std::fs::read_dir(directory).into_iter().flatten().flatten())
-        .any(|entry| passes_fixed_extension(&entry.path()))
+/// `scanned` holds the answer for each directory above a package, so that sibling packages
+/// read their common directories once.
+pub(crate) fn inherits_fixed_extension(
+    package: &Path,
+    root: &Path,
+    scanned: &mut HashMap<PathBuf, bool>,
+) -> bool {
+    package.ancestors().skip(1).take_while(|directory| directory.starts_with(root)).any(
+        |directory| {
+            if let Some(passes) = scanned.get(directory) {
+                return *passes;
+            }
+            let passes = std::fs::read_dir(directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| passes_fixed_extension(&entry.path()));
+            scanned.insert(directory.to_path_buf(), passes);
+            passes
+        },
+    )
 }
 
 fn passes_fixed_extension(config: &Path) -> bool {

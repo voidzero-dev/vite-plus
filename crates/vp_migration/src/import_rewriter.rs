@@ -2572,6 +2572,7 @@ pub fn rewrite_imports_in_directory_with_options(
 
     // Pre-compute package context for each file (requires mutable cache, done sequentially).
     let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
+    let mut scanned: HashMap<PathBuf, bool> = HashMap::new();
     let oxlint_owner_dirs: HashSet<PathBuf> = options.oxlint_owner_dirs.into_iter().collect();
     let project_dirs: Option<HashSet<PathBuf>> =
         options.project_dirs.map(|dirs| dirs.into_iter().collect());
@@ -2592,8 +2593,9 @@ pub fn rewrite_imports_in_directory_with_options(
                             context.skip_packages.skip_oxlint = true;
                         }
                         // Read the root config now, because migration edits the files in parallel.
-                        context.inherits_fixed_extension = package_dir
-                            .is_some_and(|dir| pack_config::inherits_fixed_extension(dir, root));
+                        context.inherits_fixed_extension = package_dir.is_some_and(|dir| {
+                            pack_config::inherits_fixed_extension(dir, root, &mut scanned)
+                        });
                         context
                     })
                 } else {
@@ -3312,7 +3314,7 @@ import { defineConfig as pack } from 'tsdown';
             ("{ workspace: false, fixedExtension: true }", "tsdown", true),
             ("{ fixedExtension: true }", "tsdown -W 'packages/*'", false),
             ("{ fixedExtension: true }", "vp pack --workspace", false),
-            // Without workspace mode, the root config does not build this package.
+            // Without workspace mode, the root config does not build these packages.
             ("{ fixedExtension: true }", "tsdown -w", true),
         ] {
             for (root_config, content) in [
@@ -3326,20 +3328,25 @@ import { defineConfig as pack } from 'tsdown';
                 let manifest = serde_json::json!({ "scripts": { "build": script } });
                 write_pack_fixture(root, "package.json", &manifest.to_string());
                 write_pack_fixture(root, root_config, &content);
-                write_pack_fixture(root, "packages/app/package.json", "{}");
-                let file = "packages/app/tsdown.config.ts";
-                write_pack_fixture(
-                    root,
-                    file,
-                    &format!("{import}export default defineConfig({{}});"),
-                );
+                let packages = ["packages/app", "packages/lib"];
+                for package in packages {
+                    write_pack_fixture(root, &format!("{package}/package.json"), "{}");
+                    write_pack_fixture(
+                        root,
+                        &format!("{package}/tsdown.config.ts"),
+                        &format!("{import}export default defineConfig({{}});"),
+                    );
+                }
                 assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
-                let actual = std::fs::read_to_string(root.join(file)).unwrap();
-                assert_eq!(
-                    actual.contains("fixedExtension: false"),
-                    keeps_js,
-                    "{root_config}, {script}: {options}"
-                );
+                for package in packages {
+                    let config = root.join(package).join("tsdown.config.ts");
+                    let actual = std::fs::read_to_string(config).unwrap();
+                    assert_eq!(
+                        actual.contains("fixedExtension: false"),
+                        keeps_js,
+                        "{package}, {root_config}, {script}: {options}"
+                    );
+                }
             }
         }
     }
