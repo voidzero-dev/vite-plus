@@ -17,7 +17,7 @@ From the workspace root.
 ● You may need to run "vp install" manually in <workspace>
 ◇ Scaffolded tools/my-generator with generator scaffold
 • Node <version>  npm <version>
-✗ Dependencies were not installed
+✗ Dependencies were not installed (exit code 1)
 → Next: npm install && npx vp fmt tools/my-generator vite.config.ts
 ```
 
@@ -37,6 +37,6 @@ From a package directory: the retry changes to the workspace root first.
 ● You may need to run "vp install" manually in <workspace>
 ◇ Scaffolded tools/vite-plus-generator with generator scaffold
 • Node <version>  npm <version>
-✗ Dependencies were not installed
+✗ Dependencies were not installed (exit code 1)
 → Next: cd ../.. && npm install && npx vp fmt tools/vite-plus-generator vite.config.ts
 ```
