@@ -10,6 +10,8 @@
 // The copies can have different versions. So keep what a field means, and make a
 // new field optional: an older copy can create the object.
 
+import type { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { ConfigEnv } from 'vite';
 
 import type { JsonObject } from '../utils/json-value.ts';
@@ -60,6 +62,8 @@ interface ProcessState {
   temporaryKeys?: Set<string>;
   /** A digest of each value that the parent processes resolved, and whether it is a secret. */
   parentValues?: Readonly<JsonObject>;
+  /** In a test worker, `true` for the code of a vite.config.ts function. */
+  configScope?: AsyncLocalStorage<true>;
 }
 
 const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');

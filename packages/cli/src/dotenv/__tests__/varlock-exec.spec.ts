@@ -277,6 +277,27 @@ describe('execSyncVarlock', () => {
     expect(graph?.overrideKeys).not.toContain('NAME');
   });
 
+  it('leaves a frozen env as it is, which varlock takes in place of a load', async () => {
+    // Such as `varlock run -- vp build` with the output of `varlock freeze`.
+    const { PARENT_VALUES, recordParentValues } = await import('../parent-env.ts');
+    vi.stubEnv(PARENT_VALUES, undefined);
+    const items = { NAME: { value: 'deploy' }, STAGE: { value: 'deploy' } };
+    const frozen = JSON.stringify({ config: items, overrideKeys: [], frozen: true });
+    recordParentValues((name) => ({ __VARLOCK_ENV: frozen })[name], decryptEnvBlobSync);
+    const env = { __VARLOCK_ENV: frozen, NAME: 'deploy', STAGE: 'deploy', SHELL: 'zsh' };
+    request();
+    for (const setting of ['1', ' TRUE ']) {
+      load({ ...env, _VARLOCK_USE_INJECTED_ENV: setting });
+      expect(cli.runs.at(-1)?.options.env).toMatchObject(env);
+    }
+    // Without the setting, varlock loads the env files.
+    for (const setting of [undefined, '0']) {
+      load({ ...env, _VARLOCK_USE_INJECTED_ENV: setting });
+      const { __VARLOCK_ENV: text = '' } = cli.runs.at(-1)?.options.env ?? {};
+      expect(parseEnvGraph(text)?.overrideKeys).toContain('SHELL');
+    }
+  });
+
   it('says so also when varlock encrypted the inherited env', () => {
     // `varlock/auto-load` does that for a schema with `@encryptInjectedEnv`.
     const inherited = { config: { STAGE: { value: 'test' } }, overrideKeys: [] };
@@ -295,20 +316,22 @@ describe('execSyncVarlock', () => {
     ['with a schema', { __VARLOCK_ENV: '{"config":{"A":{"value":"test"}},"overrideKeys":[]}' }],
     ['without a schema', {}],
   ])('leaves out the keys that Vitest writes into a worker of tests %s', (_, inherited) => {
-    const ofVite = { ...inherited, BASE_URL: '/docs/', MODE: 'test', DEV: '1' };
+    const ofVite = { ...inherited, BASE_URL: '/', MODE: 'test', DEV: '1' };
     request({ variables: { MODE: 'fast' } });
     load({ ...ofVite, VITEST_WORKER_ID: '1' });
     expect(cli.runs[0].options.env).toMatchObject({ MODE: 'fast' });
     expect(cli.runs[0].options.env).not.toHaveProperty('BASE_URL');
     expect(cli.runs[0].options.env).not.toHaveProperty('DEV');
-    // A test starts `vp build` with the address of its server.
+    // A test starts `vp build` with the address of its server, or with a path.
     request();
-    load({ ...ofVite, VITEST_WORKER_ID: '1', BASE_URL: 'http://localhost:4000' });
-    expect(cli.runs[1].options.env).toMatchObject({ BASE_URL: 'http://localhost:4000' });
-    expect(cli.runs[1].options.env).not.toHaveProperty('MODE');
+    for (const address of ['http://localhost:4000', '/preview/']) {
+      load({ ...ofVite, VITEST_WORKER_ID: '1', BASE_URL: address });
+      expect(cli.runs.at(-1)?.options.env).toMatchObject({ BASE_URL: address });
+      expect(cli.runs.at(-1)?.options.env).not.toHaveProperty('MODE');
+    }
     // Another process, such as one of `vp dotenv exec`.
     load(ofVite);
-    expect(cli.runs[2].options.env).toMatchObject({ BASE_URL: '/docs/', MODE: 'test', DEV: '1' });
+    expect(cli.runs.at(-1)?.options.env).toMatchObject({ BASE_URL: '/', MODE: 'test', DEV: '1' });
   });
 
   it.each([

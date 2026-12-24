@@ -52,8 +52,8 @@ function runVarlock(command: string, options: ExecOptions): ExecVarlockResult {
 /**
  * `env` without the keys that Vite sets itself, such as `MODE`, when it comes from
  * a test worker. Vitest writes them there, so they are no variables for the app
- * that a test builds. But a test can set `BASE_URL` to the address of a server.
- * The one of Vite is a path.
+ * that a test builds. But a test can set `BASE_URL`, such as to the address of a
+ * server. Vitest always writes `/`.
  */
 function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (env.VITEST_WORKER_ID === undefined) {
@@ -61,8 +61,7 @@ function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   }
   return Object.fromEntries(
     Object.entries(env).filter(
-      ([name, value]) =>
-        !VITE_KEYS.has(name) || (name === 'BASE_URL' && value?.startsWith('/') === false),
+      ([name, value]) => !VITE_KEYS.has(name) || (name === 'BASE_URL' && value !== '/'),
     ),
   );
 }
@@ -82,6 +81,15 @@ function inheritedGraph(env: NodeJS.ProcessEnv): LoadedEnvGraph | undefined {
 }
 
 /**
+ * Whether varlock takes `graph`, the output of `varlock freeze`, in place of a
+ * load, because `env` tells it to.
+ */
+function isFrozen(graph: LoadedEnvGraph, env: NodeJS.ProcessEnv): boolean {
+  const { _VARLOCK_USE_INJECTED_ENV: setting = '' } = env;
+  return graph.frozen === true && ['1', 'true'].includes(setting.trim().toLowerCase());
+}
+
+/**
  * `env`, where the graph in `__VARLOCK_ENV` names the variables that are not its
  * items as overrides. varlock ignores them otherwise, because it compares `env`
  * with the items of that graph only. A worker of `vp test` has the graph of the
@@ -93,7 +101,7 @@ function inheritedGraph(env: NodeJS.ProcessEnv): LoadedEnvGraph | undefined {
  */
 function withOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const graph = inheritedGraph(env);
-  if (graph?.overrideKeys === undefined) {
+  if (graph?.overrideKeys === undefined || isFrozen(graph, env)) {
     return env;
   }
   const isOfUser = (name: string) => !isParentValue(name, env[name]);

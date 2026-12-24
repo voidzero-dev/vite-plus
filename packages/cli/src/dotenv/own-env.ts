@@ -3,12 +3,14 @@
 // the config before a restart. varlock wrote the values into `process.env`. A
 // worker of `vp test` gets those of the tests from the main process.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { injectedItems, injectedText, TEST_ENV_MARK } from './integration.ts';
+import { injectedText, TEST_ENV_MARK } from './integration.ts';
 import {
   currentLoadRequest,
   forgetAppliedGraph,
@@ -25,6 +27,7 @@ import {
   startEnvironment,
   usedSchemas,
 } from './process-schema.ts';
+import { processState } from './process-state.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 import type { ClientEnvConfig } from './vite5.ts';
@@ -62,11 +65,12 @@ function testGraph(): LoadedEnvGraph | undefined {
 /**
  * The names of the variables whose values `environment` has from the schema of the
  * tests, in a worker. A value from the shell, from `test.env`, or from a global
- * setup is not one of them.
+ * setup is not one of them. Vitest also writes the client keys, so a schema with
+ * `@disableProcessEnvInjection` gives values too.
  */
 export function testItems(environment: NodeJS.ProcessEnv): Set<string> {
   const graph = testGraph();
-  const items = Object.entries(injectedItems(graph)).filter(([name, item]) => {
+  const items = Object.entries(graph?.config ?? {}).filter(([name, item]) => {
     const text = injectedText(item, graph?.settings);
     return text !== undefined && text === environment[name] && !graph?.overrideKeys?.includes(name);
   });
@@ -94,7 +98,25 @@ function configEnvironment(): NodeJS.ProcessEnv {
   return environment;
 }
 
-/** Whether a worker has the env for `mode` and the files of `envDir` as the env of the tests. */
+/**
+ * Call the function of a vite.config.ts. In a worker, it belongs to an app that a
+ * test file builds or serves, so `loadEnv` gives it no values of the tests:
+ * `define` could write a secret into the client code.
+ */
+export function callConfig<T>(config: () => T): T {
+  // Other commands do not pay for the storage, which makes each promise slower in Node.js 22.
+  if (testGraph() === undefined) {
+    return config();
+  }
+  const state = processState();
+  state.configScope ??= new AsyncLocalStorage();
+  return state.configScope.run(true, config);
+}
+
+/**
+ * Whether a test file asks for the env of the tests: a worker has it for `mode`
+ * and the files of `envDir`.
+ */
 function isEnvOfTests(mode: string, envDir: string | false): boolean {
   const { [TEST_ENV_MARK]: testMode } = startEnvironment();
   const directory = testGraph()?.basePath;
@@ -102,6 +124,7 @@ function isEnvOfTests(mode: string, envDir: string | false): boolean {
     directory !== undefined &&
     mode === testMode &&
     envDir !== false &&
+    processState().configScope?.getStore() !== true &&
     envFileDirectories(directory).includes(realPath(envDir))
   );
 }
@@ -116,7 +139,8 @@ const COPIED_BY_VITE = ['VITE_USER_NODE_ENV', 'BROWSER', 'BROWSER_ARGS'];
  * in the next ones, and after a restart of `vp dev`.
  *
  * A config that imports `varlock/auto-load` asks for the resolved values, and so
- * does a test file or a setup file that reads the env files of the tests.
+ * does a test file or a setup file that reads the env files of the tests. The
+ * config of an app that such a file builds does not.
  */
 export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
   const schema = loadedSchema();

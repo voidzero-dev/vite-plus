@@ -32,6 +32,7 @@ import type { InlineConfig as VitestInlineConfig } from 'vitest/node';
 
 import { withConfigMetadataResolution } from './config-metadata.ts';
 import type { CreateTemplateEntry } from './create/org-manifest.ts';
+import { callConfig } from './dotenv/own-env.ts';
 import type { DotenvOptions } from './dotenv/vite-plugin.ts';
 import { dotenvEntry, isDotenvEntry } from './dotenv/vite-plugin.ts';
 import type { PackUserConfig } from './pack.ts';
@@ -1200,7 +1201,7 @@ function injectPlugin<T extends UserConfig>(config: T): T {
 function injectPluginIntoConfig(config: ViteUserConfigExport): ViteUserConfigExport {
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
-      const result = config(env);
+      const result = callConfig(() => config(env));
       if (types.isPromise(result)) {
         return result.then(injectPlugin);
       }
@@ -1248,7 +1249,7 @@ export function defineConfig(config: ViteUserConfigExport): ViteUserConfigExport
 function injectPluginIntoProjectExport(config: UserProjectConfigExport): UserProjectConfigExport {
   if (typeof config === 'function') {
     return (env: ConfigEnv) => {
-      const result = config(env);
+      const result = callConfig(() => config(env));
       return types.isPromise(result) ? result.then(injectPlugin) : injectPlugin(result);
     };
   }

@@ -543,14 +543,17 @@ describe('a variable that a script sets for another schema', () => {
 });
 
 describe('a variable that changes while several builds run in a test process', () => {
-  const apps = new Set(['web', 'api', 'docs', 'cms']);
+  const apps = new Set(['web', 'api', 'docs', 'cms', 'cli', 'broken']);
   let tests: KeptEnv | undefined;
 
   beforeEach(() => {
     varlock.injectsEnv = true;
-    // No item of `cms` has the name.
-    varlock.graphs = { cms: { config: { OTHER: { value: 'cms' } } } };
-    for (const name of ['test', 'web', 'api', 'docs']) {
+    // No item of `cms` has the name, and the one of `cli` has no value.
+    varlock.graphs = {
+      cms: { config: { OTHER: { value: 'cms' } } },
+      cli: { config: { TITLE: {} } },
+    };
+    for (const name of ['test', 'web', 'api', 'docs', 'broken']) {
       varlock.graphs[name] = { config: { TITLE: { value: name } } };
     }
     for (const name of ['OTHER', 'ADDED', 'GONE']) {
@@ -573,8 +576,8 @@ describe('a variable that changes while several builds run in a test process', (
 
   /**
    * Do `steps`: the name of an app is the load of its build, and then each hook of
-   * it. `test` is a module of the tests that Vitest transforms. Another text is a
-   * new value.
+   * it. The env of `broken` is not valid. `test` is a module of the tests that
+   * Vitest transforms. Another text is a new value.
    */
   function run(steps: Array<string>): void {
     const envs = new Map<string, KeptEnv | undefined>();
@@ -587,6 +590,7 @@ describe('a variable that changes while several builds run in a test process', (
         envs.get(step)?.ensure();
       } else {
         const directory = path.join(root, step);
+        varlock.error = step === 'broken' ? 'invalid' : undefined;
         load(step, { root: directory, isBuild: true });
         envs.set(step, keepEnv(directory));
       }
@@ -601,6 +605,17 @@ describe('a variable that changes while several builds run in a test process', (
     ['again before the load of a third build', ['web', 'api', 'one', 'web', 'two', 'docs'], 'two'],
     ['next to a build without the item', ['web', 'cms', 'new', 'web', 'cms', 'web'], 'new'],
     ['while Vitest transforms a module', ['web', 'api', 'new', 'web', 'test', 'web'], 'new'],
+    ['before the load of an invalid env', ['web', 'api', 'new', 'web', 'broken', 'web'], 'new'],
+    [
+      'next to a build without a value for it',
+      ['cli', 'api', 'new', 'cli', 'broken', 'cli'],
+      'new',
+    ],
+    [
+      'after the load of an invalid env',
+      ['web', 'api', 'one', 'web', 'broken', 'two', 'web'],
+      'two',
+    ],
   ];
 
   it.each(FLOWS)('counts for a test that sets it %s', (_name, steps, expected) => {
@@ -627,6 +642,38 @@ describe('a variable that changes while several builds run in a test process', (
       environment: 'docs',
       variables: { TITLE: 'new' },
     });
+  });
+
+  it.each(['web', 'cli'])('has its old value after an invalid env, next to `%s`', (app) => {
+    start(true);
+    run([app, 'broken', app]);
+    endCommand(tests);
+    expect(process.env.TITLE).toBe('test');
+  });
+
+  it('counts for a load that runs again, because the env was not valid', () => {
+    start(false);
+    run(['web', 'api', 'new', 'web', 'broken']);
+    const { length } = varlock.loads;
+    run(['broken']);
+    expect(varlock.loads).toHaveLength(length + 1);
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'new' });
+  });
+
+  it('counts when a file changed, and the env of the build is no longer valid', () => {
+    start(true);
+    const web = path.join(root, 'web');
+    load('web', { root: web });
+    const env = keepEnv(web);
+    run(['api', 'new']);
+    env?.ensure();
+    // Such as the next config of a framework.
+    varlock.hasChangedFile = true;
+    varlock.error = 'invalid';
+    load('web', { root: web });
+    env?.ensure();
+    endCommand(tests);
+    expect(process.env.TITLE).toBe('new');
   });
 
   it('has its old value when a test sets it back', () => {

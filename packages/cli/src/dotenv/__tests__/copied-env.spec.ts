@@ -144,6 +144,15 @@ it('names the copies that only varlock can resolve', () => {
   expect([...unresolvedCopies(variables, root, 'production')]).toEqual(['VP_KEY', 'VP_URL']);
   // varlock reads the empty text of a file as no value.
   expect([...unresolvedCopies({ VP_NONE: '' }, root, 'production')]).toEqual(['VP_NONE']);
+  // The text turns something off that has a value in a file.
+  write({ '.env.local': 'VP_NONE=value\n' });
+  expect([...unresolvedCopies({ VP_NONE: '' }, root, 'production')]).toEqual([]);
+  // The file can be the one of a workspace root.
+  write({ '.env.schema': '# @import(./shared/)\n# ---\n', '.env.local': 'VP_NONE=\n' });
+  write({ '.env': 'VP_NONE=\n', '.env.local': 'VP_NONE=value\n' }, 'shared');
+  expect([...unresolvedCopies({ VP_NONE: '' }, root, 'production')]).toEqual([]);
+  write({ '.env.local': 'VP_NONE=\n' }, 'shared');
+  expect([...unresolvedCopies({ VP_NONE: '' }, root, 'production')]).toEqual(['VP_NONE']);
 });
 
 it('gives a copy the value that varlock set before it', () => {

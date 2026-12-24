@@ -60,6 +60,8 @@ export interface LoadedEnvGraph {
   absentSourcePaths?: Array<string>;
   /** The items whose value comes from the environment of the process. */
   overrideKeys?: Array<string>;
+  /** Set in the output of `varlock freeze`. */
+  frozen?: boolean;
   settings?: {
     disableProcessEnvInjection?: boolean;
     encryptInjectedEnv?: boolean;

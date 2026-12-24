@@ -60,6 +60,7 @@ describe('the local types of the varlock Vite integration', () => {
       LoadedEnvGraph['absentSourcePaths']
     >();
     expectTypeOf<LoadedGraph['overrideKeys']>().toEqualTypeOf<LoadedEnvGraph['overrideKeys']>();
+    expectTypeOf<LoadedGraph['frozen']>().toEqualTypeOf<LoadedEnvGraph['frozen']>();
     type Settings = NonNullable<LoadedEnvGraph['settings']>;
     expectTypeOf<Pick<LoadedGraph['settings'], keyof Settings>>().toEqualTypeOf<Settings>();
     expectTypeOf<LoadedSource['path']>().toEqualTypeOf<string | undefined>();
