@@ -145,6 +145,7 @@ minimumReleaseAgeExclude:
   - '@tsrs/*'
   - oxfmt
   - '@oxfmt/*'
+  - '@oxc-project/*'
   - vitest
   - '@vitest/*'
 ```

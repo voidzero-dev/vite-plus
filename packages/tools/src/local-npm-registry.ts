@@ -548,14 +548,17 @@ if (!snapshotRunner) {
 /** Give each version the time from the fixture's `mock-publish-times.json`, if it sets one. */
 function mockPublishTimes(name: string, response: JsonValue): JsonValue {
   const publishTime = publishTimes[name] ?? publishTimes[`${name.split('/')[0]}/*`];
-  if (publishTime === undefined || !isObjectValue(response) || !isObjectValue(response.time)) {
+  if (publishTime === undefined || !isObjectValue(response)) {
     return response;
   }
-  const time: JsonObject = {};
-  for (const version of Object.keys(response.time)) {
-    time[version] = publishTime;
+  // The short metadata has no `time`. pnpm reads `modified` there, and an old date ends its check.
+  const mocked: JsonObject = { ...response, modified: publishTime };
+  if (isObjectValue(response.time)) {
+    mocked.time = Object.fromEntries(
+      Object.keys(response.time).map((version) => [version, publishTime]),
+    );
   }
-  return { ...response, time };
+  return mocked;
 }
 
 // Serialize a manifest/packument with its `{REGISTRY}` placeholders (only our
