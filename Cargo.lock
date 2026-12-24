@@ -2496,12 +2496,6 @@ dependencies = [
 
 [[package]]
 name = "globstar"
-version = "0.0.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dca538c707e068f7366c981e3f98147ef0c47efec03db203d5c87e6151fbce27"
-
-[[package]]
-name = "globstar"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a73cffb62892e51808fe3595b2b1ac6c6851ab437f07ff0f77ba7171bf38677"
@@ -2512,7 +2506,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "854c3d4510d9d4b3e5d53265b9b463b251cf855dd98504be885dfe29883138a1"
 dependencies = [
- "globstar 0.2.0",
+ "globstar",
 ]
 
 [[package]]
@@ -4162,7 +4156,7 @@ dependencies = [
 name = "oxc-node"
 version = "0.0.0"
 dependencies = [
- "globstar 0.0.8",
+ "globstar",
  "idna",
  "memchr",
  "napi",
@@ -5921,7 +5915,7 @@ dependencies = [
 name = "rolldown_fs_watcher"
 version = "1.6.0"
 dependencies = [
- "globstar 0.2.0",
+ "globstar",
  "rolldown-notify",
  "rolldown-notify-debouncer-full",
  "rolldown_common",
@@ -6189,7 +6183,7 @@ version = "0.1.0"
 dependencies = [
  "arcstr",
  "futures",
- "globstar 0.2.0",
+ "globstar",
  "globstar-walk",
  "itoa",
  "oxc",

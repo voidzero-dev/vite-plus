@@ -7,13 +7,11 @@
  * the ones the loader uses under an `oxcNode` namespace.
  *
  * This script aligns `oxc` and `oxc_sourcemap` with the workspace so that the source maps
- * from Oxc's code generator have the type oxc-node expects. It also adapts an AST predicate
- * and applies upstream's source migration when Rolldown moves to Oxc 0.164.
+ * from Oxc's code generator have the type oxc-node expects. It also adapts an AST predicate.
  * It is idempotent. Keep it free of package imports: CI runs it right after checkout,
  * before dependencies are installed.
  */
 
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -39,34 +37,6 @@ export function syncOxcVersions(cargoToml: string, workspaceToml: string): strin
   return cargoToml;
 }
 
-function applyUpstreamPatch(rootDir: string, patchName: string): void {
-  const directory = join(rootDir, OXC_NODE_DIR);
-  const patch = join(import.meta.dirname, patchName);
-  const check = spawnSync('git', ['apply', '--check', patch], {
-    cwd: directory,
-    encoding: 'utf8',
-  });
-  if (check.status === 0) {
-    const applied = spawnSync('git', ['apply', patch], { cwd: directory, encoding: 'utf8' });
-    if (applied.status !== 0) {
-      throw new Error(`[patch-oxc-node] Could not apply ${patchName}: ${applied.stderr}`);
-    }
-    log(`✓ ${patchName}: applied upstream Oxc compatibility changes`);
-    return;
-  }
-
-  // A freshly synchronized checkout needs the patch; an already patched one is a no-op.
-  const reverse = spawnSync('git', ['apply', '--reverse', '--check', patch], {
-    cwd: directory,
-    encoding: 'utf8',
-  });
-  if (reverse.status !== 0) {
-    throw new Error(
-      `[patch-oxc-node] ${patchName} applies neither forward nor in reverse: ${check.stderr}`,
-    );
-  }
-}
-
 export function patchOxcNode(rootDir: string = process.cwd()): void {
   const workspaceToml = readFileSync(join(rootDir, 'Cargo.toml'), 'utf8');
   const cargoTomlPath = join(rootDir, OXC_NODE_DIR, 'Cargo.toml');
@@ -87,7 +57,6 @@ export function patchOxcNode(rootDir: string = process.cwd()): void {
     writeFileSync(libPath, patchedSource, 'utf8');
     log('✓ lib.rs: compatible await-using detection');
   }
-  applyUpstreamPatch(rootDir, 'oxc-node-0.164.patch');
 }
 
 if (

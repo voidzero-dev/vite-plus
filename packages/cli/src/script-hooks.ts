@@ -132,16 +132,20 @@ export function canRegisterSyncHooks(version: string): boolean {
  * The module name oxc-node gives the runtime helpers it injects, passed to its transformer
  * and load hook. Only these hooks emit it, so they redirect only their own helper imports,
  * not `@oxc-node/core/helpers/*` imports that another oxc-node copy produced.
+ *
+ * It must not parse as a URL: for a `require()` of an ES module, Node.js 22 and 24.11.0
+ * assert that an import with a scheme is a `file:`, `node:`, or `data:` URL before they
+ * call the resolve hook.
  */
-export const HELPER_MODULE_NAME = 'vite-plus:oxc-node';
+export const HELPER_MODULE_NAME = '@vite-plus/oxc-node';
 
 const OXC_NODE_HELPERS = `${HELPER_MODULE_NAME}/helpers/`;
 const RUNTIME_HELPERS = '@oxc-project/runtime/helpers/';
 
 /**
- * oxc-node lowers class fields, static blocks, `using`, and legacy decorators to
- * helper imports. The same helpers ship in `@oxc-project/runtime`, a dependency of
- * `vite-plus`; the hooks resolve them from here, because the user's project usually
+ * oxc-node lowers class fields, static blocks, `using`, `accessor` fields, and
+ * decorators to helper imports. The same helpers ship in `@oxc-project/runtime`, a
+ * dependency of `vite-plus`; the hooks resolve them from here, because the user's project usually
  * does not have it.
  */
 export function runtimeHelperSpecifier(specifier: string): string | undefined {
