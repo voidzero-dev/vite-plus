@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -28,9 +29,11 @@ beforeEach(() => {
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  rmSync(cwd, { recursive: true, force: true });
+  // Vite removes its bundled config asynchronously, so Windows can still lock the file here.
+  // `rmSync` ignores `maxRetries` for this error in Node.js 26.0.
+  await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 async function publish(source: string) {
