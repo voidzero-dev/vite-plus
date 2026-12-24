@@ -116,6 +116,16 @@ describe('tsup migration', () => {
     );
   });
 
+  it('migrates the root once when the workspace also lists it as a package', async () => {
+    await expect(
+      migrateTsupToTsdown(projectPath, false, PackageManager.pnpm, 'tsup.config.ts', [
+        { name: 'fixture', path: '.' },
+      ]),
+    ).resolves.toBe(true);
+
+    expect(mockRunCommandSilently).toHaveBeenCalledOnce();
+  });
+
   it('refuses to overwrite an existing tsdown config', async () => {
     const tsupConfigPath = path.join(projectPath, 'tsup.config.ts');
     const tsdownConfigPath = path.join(projectPath, 'tsdown.config.ts');

@@ -38,8 +38,9 @@ pub enum Error {
     #[error("Unsupported package manager: {0}")]
     UnsupportedPackageManager(Str),
 
-    #[error("devEngines.packageManager {0:?} is not supported (supported: pnpm, yarn, npm, bun)")]
-    UnsupportedDevEnginesPackageManager(Str),
+    /// A command that does not need the package manager can continue after this error.
+    #[error(transparent)]
+    UnsupportedDeclaration(#[from] UnsupportedDeclaration),
 
     #[error("Unrecognized any package manager, please specify the package manager")]
     UnrecognizedPackageManager,
@@ -147,6 +148,23 @@ impl Error {
                 | Self::UnsupportedHashAlgorithm(_)
         )
     }
+}
+
+/// A `package.json` declaration of a package manager that Vite+ does not support.
+#[derive(Error, Debug)]
+#[error(
+    "{field} {declared:?} in {} is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.",
+    .package_json_path.as_path().display()
+)]
+pub struct UnsupportedDeclaration {
+    pub field: &'static str,
+    /// `name@version` without the integrity hash for `packageManager`, or the name
+    /// of each entry for `devEngines.packageManager`.
+    pub declared: Str,
+    /// Whether `packageManager` has the exact version that the field requires.
+    /// Always false for `devEngines.packageManager`.
+    pub exact_version: bool,
+    pub package_json_path: AbsolutePathBuf,
 }
 
 /// Details of a package-manager download that vp cannot check, because the
