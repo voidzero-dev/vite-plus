@@ -15,7 +15,7 @@ npm does not support the `workspace:` protocol of the root dependency, so the in
 ● You may need to run "vp install" manually in <workspace>
 ◇ Scaffolded tools/my-generator with generator scaffold
 • Node <version>  npm <version>
-✗ Dependencies were not installed
+✗ Dependencies were not installed (exit code 1)
 → Next: vp install && vp fmt tools/my-generator vite.config.ts
 ```
 
