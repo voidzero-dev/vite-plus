@@ -185,6 +185,7 @@ if (!skipTs) {
         packageDir: promptsDir,
         licensePaths: [promptsLicensePath],
       },
+      ...(await varlockInlinedPackages()),
     ],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
@@ -203,6 +204,28 @@ if (!skipTs) {
 }
 await copyBundledDocs();
 await syncReadmeFromRoot();
+
+// The varlock integration inlines these packages in its published file, so the
+// module IDs belong to it. Its source map names them, and the `devDependencies`
+// supply their license texts.
+async function varlockInlinedPackages() {
+  const file = join(projectDir, 'node_modules/@varlock/vite-integration/dist/index.mjs.map');
+  const { sources } = parseJsonObject(await readFile(file, 'utf8'), file);
+  if (!Array.isArray(sources)) {
+    throw new Error(`${file} has no sources`);
+  }
+  return sources.flatMap((source) => {
+    if (typeof source !== 'string' || !source.includes('/node_modules/')) {
+      return [];
+    }
+    // `.bun/<name>@<version>/node_modules/<name>/<file>`
+    const [, version, name] = /@([^/@]+)\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(source) ?? [];
+    if (name === undefined) {
+      throw new Error(`Cannot find the package of ${source} in ${file}`);
+    }
+    return [{ packageDir: join(projectDir, 'node_modules', name), version }];
+  });
+}
 
 async function buildNapiBinding() {
   const buildCommand = createBuildCommand(napiArgs);
