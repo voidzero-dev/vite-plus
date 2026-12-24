@@ -124,3 +124,94 @@ export default defineConfig({
   { argv = ["vp", "migrate", "--no-interactive"] },
   { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
+
+[[case]]
+name = "migration_pack_tsdown_1"
+vp = "global"
+comment = "Migrate tsdown 1.0 aliases on an existing project and keep declaration-only output."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', external: ['peer'], noExternal: ['inline'], dts: { emitDtsOnly: true, incremental: false, parallel: true } } };"], snapshot = false },
+  ["vp", "pack"],
+  ["vpt", "list-dir", "dist"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vp", "pack", "--fail-on-warn"] },
+  { argv = ["vpt", "list-dir", "dist"] },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_conflicts"
+vp = "global"
+comment = "Warn about conflicting dependency and declaration options and preserve dynamic incremental settings."
+steps = [
+  { argv = ["vpt", "cp", "tsdown-1-conflicts.config.txt", "vite.config.ts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_formats"
+vp = "global"
+comment = "Preserve ESM and CJS output when migrating base options and ESM overrides together."
+steps = [
+  { argv = ["vpt", "cp", "tsdown-1-formats.config.txt", "vite.config.ts"], snapshot = false },
+  { argv = ["vp", "pack"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  { argv = ["vp", "pack", "--fail-on-warn"], snapshot = false },
+  ["vpt", "list-dir", "dist"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_callback"
+vp = "global"
+comment = "Migrate the options returned by a pack callback before building with strict warnings."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: async () => ({ entry: 'src/index.ts', external: ['peer'], noExternal: ['inline'], dts: { emitDtsOnly: true, parallel: true } }) };"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "pack", "--fail-on-warn"],
+  ["vpt", "list-dir", "dist"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_cjs_default"
+vp = "global"
+comment = "Keep the default property on CommonJS exports and declarations before and after migration."
+steps = [
+  { argv = ["vpt", "write-file", "src/index.ts", "export default 42;"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', format: 'cjs', cjsDefault: false, dts: true } };"], snapshot = false },
+  # JavaScript and declarations can finish in either order.
+  ["vp", "pack", "--logLevel", "warn"],
+  ["node", "-e", "console.log(require('./dist/index.cjs').default)"],
+  ["vpt", "print-file", "dist/index.d.cts"],
+  { argv = ["vpt", "rm", "-r", "dist"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vp", "pack", "--logLevel", "warn", "--fail-on-warn"],
+  ["node", "-e", "console.log(require('./dist/index.cjs').default)"],
+  ["vpt", "print-file", "dist/index.d.cts"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]
+
+[[case]]
+name = "migration_pack_tsdown_1_cjs_default_auto_dts"
+vp = "global"
+comment = "Leave automatic declaration detection intact when migrating CommonJS defaults."
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { pack: { entry: 'src/index.ts', format: 'cjs', cjsDefault: false } };"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "vite.config.ts"],
+]

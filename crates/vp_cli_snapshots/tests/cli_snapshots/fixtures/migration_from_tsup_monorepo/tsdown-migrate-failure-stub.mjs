@@ -5,7 +5,7 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const validArgs =
   args[0] === 'dlx' &&
-  args[1]?.startsWith('tsdown-migrate@') &&
+  args[1] === 'tsdown-migrate@0.23.10' &&
   args[2] === '--yes' &&
   args[3] === '--package-manager' &&
   args[4] === 'pnpm' &&
