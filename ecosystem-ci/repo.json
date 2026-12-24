@@ -80,7 +80,7 @@
   "vinext": {
     "repository": "https://github.com/cloudflare/vinext.git",
     "branch": "main",
-    "hash": "535ddd7d066349191613aa6c29f0a0c52a563278",
+    "hash": "43ad0ec4cf513237df5414415a33a5dd5f00dada",
     "forceFreshMigration": true
   },
   "videojs-v10": {
@@ -187,5 +187,11 @@
     "branch": "next",
     "hash": "5b6612bb8d5c51777dce9564f5dc48aabbdf848f",
     "playwright": true
+  },
+  "pkg-pr-registry-bridge": {
+    "repository": "https://github.com/voidzero-dev/pkg-pr-registry-bridge.git",
+    "branch": "main",
+    "hash": "11db9d7bd905b404e5dc2f877d45ae1d7f64a300",
+    "forceFreshMigration": true
   }
 }

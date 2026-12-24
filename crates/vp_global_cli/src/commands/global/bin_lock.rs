@@ -73,7 +73,10 @@ mod tests {
             let contender = open_lock_file().unwrap();
             assert!(try_lock(&contender, Instant::now()).is_err());
             drop(second);
-            assert!(try_lock(&contender, Instant::now()).unwrap());
+            // A child process that a parallel test started can have a copy of the
+            // descriptor, and that copy keeps the lock until the exec. Wait for the
+            // release, as for `first` above.
+            tokio::time::timeout(Duration::from_secs(5), acquire()).await.unwrap().unwrap();
         })
         .await;
     }

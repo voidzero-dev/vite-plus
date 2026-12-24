@@ -884,4 +884,28 @@ export default defineConfig({
       'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
     ]);
   });
+
+  it('reports a commit hook that skips formatting', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    fs.writeFileSync(
+      path.join(projectPath, 'vite.config.ts'),
+      `export default { staged: { '*': 'vp check --fix --no-fmt' } };\n`,
+    );
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+    expect(report.warnings).toEqual([
+      'vite.config.ts still runs vp check --fix --no-fmt. Remove --no-fmt to format staged files with Oxfmt.',
+    ]);
+  });
 });

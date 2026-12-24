@@ -40,4 +40,9 @@ export interface WorkspaceInfoOptional extends Omit<
   'packageManager' | 'downloadPackageManager'
 > {
   packageManager?: PackageManager;
+  // Set when a step already downloaded the package manager to find its version
+  downloadPackageManager?: DownloadPackageManagerResult;
+  // Set when a system package manager runs the install, but its version is unknown
+  // without a download. `packageManagerVersion` stays the detected version.
+  hasUnknownPackageManagerVersion?: boolean;
 }

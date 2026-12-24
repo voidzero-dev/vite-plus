@@ -169,16 +169,14 @@ pub async fn execute(
                 resolution.hash.map(|hash| hash.to_string()),
             ))
         } else {
-            package_manager::resolve_from_files_for(&cwd, scope.package_manager()).await?.map(
-                |resolution| {
-                    (
-                        resolution.package_manager_type,
-                        resolution.version.to_string(),
-                        resolution.source.to_string(),
-                        resolution.hash.map(|hash| hash.to_string()),
-                    )
-                },
-            )
+            package_manager::resolve_from_files_in(&cwd, scope).await?.map(|resolution| {
+                (
+                    resolution.package_manager_type,
+                    resolution.version.to_string(),
+                    resolution.source.to_string(),
+                    resolution.hash.map(|hash| hash.to_string()),
+                )
+            })
         }
     } else {
         None

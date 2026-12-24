@@ -24,6 +24,8 @@ jobs:
   build-rust:
     name: Build ${{ matrix.part || 'all' }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    # These jobs take 5 to 15 minutes, also without a Rust cache. The default limit is 6 hours.
+    timeout-minutes: 25
     permissions:
       contents: read
     env:

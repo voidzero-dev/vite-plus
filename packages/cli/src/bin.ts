@@ -64,7 +64,7 @@ async function loadCliConfig(
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
     const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    checkSnapshotFile = writeCheckSnapshot(result, cwd, noFmt);
+    checkSnapshotFile = writeCheckSnapshot(result, process.cwd(), noFmt);
   }
   // Rust can spawn tasks as soon as this promise settles.
   restoreBlockingStdin();

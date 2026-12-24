@@ -17,10 +17,10 @@
     "@types/aria-query": "5.0.4",
     "@types/node": "22.15.0",
     "@vitest/coverage-v8": "4.1.12",
-    "jsdom": "26.1.0",
+    "jsdom": "31.3.0",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
-    "typescript": "5.9.3",
+    "typescript": "7.1.2",
     "vite": "7.3.8",
     "vitest": "4.1.12"
   }

@@ -164,21 +164,21 @@ Upgrade the [global CLI](./upgrade.md#global-vp) to your target 1.0 release, the
 
 ### Without the Global CLI
 
-Use an existing Node.js runtime that satisfies `^22.18.0 || ^24.11.0 || >=26.0.0`. Run the target migrator through your package manager without adding it to the project first. For the `1.11.1` release:
+Use an existing Node.js runtime that satisfies `^22.18.0 || ^24.11.0 || >=26.0.0`. Run the target migrator through your package manager without adding it to the project first. For the `1.12.0` release:
 
 ::: code-group
 
 ```bash [pnpm]
-pnpm dlx --package=vite-plus@1.11.1 vp migrate --no-interactive
+pnpm dlx --package=vite-plus@1.12.0 vp migrate --no-interactive
 ```
 
 ```bash [npm]
-npx --package=vite-plus@1.11.1 vp migrate --no-interactive
+npx --package=vite-plus@1.12.0 vp migrate --no-interactive
 ```
 
 :::
 
-Replace `1.11.1` with your target release. For a preview, use the version from the PR and pass `--registry=https://registry-bridge.viteplus.dev` to `pnpm` or `npx` before the `vp` command. Keep the version in `--package` explicit so you run the target migrator rather than the old local CLI.
+Replace `1.12.0` with your target release. For a preview, use the version from the PR and pass `--registry=https://registry-bridge.viteplus.dev` to `pnpm` or `npx` before the `vp` command. Keep the version in `--package` explicit so you run the target migrator rather than the old local CLI.
 
 After migration, finish dependency installation and validate with the updated local CLI:
 
@@ -232,7 +232,7 @@ If you are migrating manually, update all the imports to `vite-plus/test*` (mapp
 
 Also review these Vitest 4 → 5 manual items that `vp migrate` only flags with `REVIEW` (or handles via temporary v4 compatibility settings) even when it exits `0`:
 
-- **Custom matcher augmentations and jest-dom types:** `interface Assertion<T>` becomes `interface Assertion<R extends void | Promise<void> = void, T = unknown>` with synchronous methods returning `R` and asynchronous methods returning `Promise<void>`, or use `interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>` — `Matchers` avoids generic-default clashes. Keep augmentation generic parameter defaults identical across merged declarations (`TS2428` otherwise). Upgrade `@testing-library/jest-dom` to `>=8.0.0` (Vitest 5 peer range), or set `skipLibCheck: true` when `tsc --noEmit` reports `TS2428`/`TS2320` in `node_modules/@testing-library/jest-dom` / `node_modules/vitest` `.d.ts` files. Register jest-dom matchers with `import '@testing-library/jest-dom/vitest'` in a file listed in `test.setupFiles` or in each test file that uses them. For type checking, include the TypeScript setup file in `tsconfig.json` or add `@testing-library/jest-dom/vitest` to `compilerOptions.types`. The `types` entry loads declarations only. For `tsconfig.json` `types` globals use `'vite-plus/test/globals'` instead of `'vitest/globals'` so `vitest` is not required as a direct dependency.
+- **Custom matcher augmentations and jest-dom types:** `interface Assertion<T>` becomes `interface Assertion<R extends void | Promise<void> = void, T = unknown>` with synchronous methods returning `R` and asynchronous methods returning `Promise<void>`, or use `interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>` — `Matchers` avoids generic-default clashes. Keep augmentation generic parameter defaults identical across merged declarations (`TS2428` otherwise). Upgrade `@testing-library/jest-dom` to `>=8.0.0` (Vitest 5 peer range) to remove its `TS2428` errors. Set `skipLibCheck: true` when `tsc --noEmit` still reports `TS2428`/`TS2320` in `node_modules` `.d.ts` files, and see the [review checklist](./vitest-v5.md#review-checklist) when it rejects valid jest-dom calls. Register jest-dom matchers with `import '@testing-library/jest-dom/vitest'` in a file listed in `test.setupFiles` or in each test file that uses them. For type checking, include the TypeScript setup file in `tsconfig.json` or add `@testing-library/jest-dom/vitest` to `compilerOptions.types`. The `types` entry loads declarations only. For `tsconfig.json` `types` globals use `'vite-plus/test/globals'` instead of `'vitest/globals'` so `vitest` is not required as a direct dependency.
 - **Unawaited async assertions:** `expect(promise).resolves.toBe(...)` inside a non-`async` callback (for example inside `.then(() => { ... })`) fails in Vitest 5. Make the enclosing function `async` and `await` the assertion. `vp lint` also flags it through `typescript/no-floating-promises` once `lint.options.typeCheck` is enabled.
 - **Mock history (`clearMocks`):** Vitest 5 enables `clearMocks: true` by default. Tests that assert calls made in setup or `beforeAll` need `test.clearMocks: false` (which `vp migrate` inserts as a compatibility setting) or explicit mock setup.
 - **Coverage thresholds and versions:** keep `@vitest/coverage-v8` at the exact bundled Vitest version (`5.1.2`) and keep `coverage.thresholds.perFile: true` (glob thresholds no longer inherit top-level `perFile` in Vitest 5). Verify coverage fails when a source file drops below threshold.
@@ -434,7 +434,7 @@ When no existing hook policy owns the workflow, `vp migrate` can move supported 
 
 The `vp migrate` command does not automatically convert Husky setups. When Husky is detected, Vite+ leaves its hooks, lifecycle scripts, configuration, and dependencies unchanged and shows a warning. You can migrate the project manually using the [Commit Hooks](/guide/commit-hooks).
 
-Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found.
+Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. The command stays `vp check --fix` if a script or a task in `vite.config.ts` runs `vp fmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `fmt` or `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
 
 If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
 

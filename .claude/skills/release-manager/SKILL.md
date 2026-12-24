@@ -214,10 +214,12 @@ BODY=$(gh pr view <PR#> --repo voidzero-dev/vite-plus --json body -q '.body')
 # every generate-notes PR present (minus documented omissions), none duplicated:
 echo "$BODY" | grep -oE 'voidzero-dev/vite-plus/pull/[0-9]+' | sort -u | wc -l
 echo "$BODY" | grep -oE '(vite-plus|vite-task)/pull/[0-9]+' | sort | uniq -d   # must be empty
-echo "$BODY" | grep -nE '[—–]'                                                  # must be empty
+echo "$BODY" | grep -nE '—|–'                                                  # must be empty
 echo "$BODY" | grep -c '\\`'                                                    # must be 0 (escaped backticks)
 echo "$BODY" | tail -1                                                          # boilerplate closing line intact
 ```
+
+Keep the dash check as an alternation. In a C locale, a bracket expression matches single bytes, so `[—–]` also reports the arrow of the upgrade table.
 
 Diff the body's PR numbers against `generate-notes` rather than only counting them: a count alone hides one missing entry offsetting one extra. Every number in the missing list must have a documented reason for omission.
 
@@ -438,6 +440,8 @@ Auto-merge being enabled is not a completed merge. Confirm `mergedAt` and the me
 8. `update-homebrew`: after a stable release is published, verifies its archives and npm packages, then opens the Homebrew formula update PR. Published-artifact installation tests run on that PR on all four supported platforms before maintainer review and merge.
 
 **When `Check core version` fails, select a new core version through a PR.** The usual cause is a second release PR that was prepared before the first one published the same core version. Run the Prepare Release workflow again with the same version. Its PR changes only `packages/core/package.json`, and merging it starts `release.yml` again, because that file is a trigger and the CLI version is still unpublished. Do not rerun the failed run: it checks the same commit and fails again.
+
+**When a build job hangs, cancel the run and rerun only the unfinished jobs.** Compare the duration of the open job with the same job in recent `Publish preview build` runs. A job log is not readable until the job ends, and a job without `timeout-minutes` can hang for 6 hours. Before the approval step, nothing is published. Ask the release manager, then run `gh run cancel <run-id>`, wait until the run is `completed`, and run `gh run rerun <run-id> --failed`. The rerun keeps the successful builds and the `check` result. Then read the log of the cancelled job for the cause.
 
 **When the `Release` job fails partway, fix the cause, then use "Re-run failed jobs", never "Re-run all jobs".** A full rerun repeats `check`, which now sees the new version on `unpkg.com/vite-plus@latest` and skips the whole release. A failed-jobs rerun reuses `check` and the build artifacts, and every npm publish step is idempotent: `.github/scripts/publish-npm-package.ts` skips versions the registry already serves (`<pkg>@X.Y.Z is already published; skipping upload.`), so only the unpublished packages upload. Confirm that from the rerun log. The rerun waits on the `release` environment again, and whoever started the rerun cannot approve it.
 

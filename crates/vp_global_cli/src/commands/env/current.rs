@@ -100,8 +100,15 @@ pub async fn execute(
         None
     };
 
+    let mut unsupported = None;
     let package_manager = if scope.includes_package_managers() {
-        resolve_package_manager_info(&cwd, scope, &config).await?
+        match resolve_package_manager_info(&cwd, scope, &config).await {
+            Err(Error::Install(vp_error::Error::UnsupportedDeclaration(declaration))) => {
+                unsupported = Some(declaration);
+                None
+            }
+            info => info?,
+        }
     } else {
         None
     };
@@ -145,6 +152,19 @@ pub async fn execute(
         ]);
         print_rows("Package Manager", &rows);
     }
+    if let Some(declaration) = unsupported {
+        if scope.includes_node() {
+            vp_shared::output::print_stdout_line(format_args!(""));
+        }
+        print_rows(
+            "Package Manager",
+            &[
+                ("Declared".into(), declaration.declared.to_string()),
+                ("Source".into(), declaration.field.into()),
+                ("Status".into(), "not managed by Vite+".into()),
+            ],
+        );
+    }
 
     Ok(ExitStatus::default())
 }
@@ -158,7 +178,7 @@ async fn resolve_package_manager_info(
     let selected = if scope.package_manager().is_some() {
         None
     } else {
-        package_manager::resolve_current_spec(cwd).await?
+        package_manager::resolve_declared_spec(cwd)?
     };
     let selected_type = selected
         .as_ref()

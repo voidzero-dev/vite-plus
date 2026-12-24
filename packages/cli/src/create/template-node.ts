@@ -354,8 +354,7 @@ async function readProjectCommand(
 }
 
 /**
- * Read the version that runs `vp` commands in an installed project. `vp env current`
- * can name a newer one: for a range, these commands prefer an installed release.
+ * Read the version that runs `vp` commands in an installed project.
  */
 export async function readProjectNodeVersion(projectPath: string): Promise<string | undefined> {
   const args = ['node', '-p', 'process.versions.node'];

@@ -254,6 +254,16 @@ export async function migratePrettierToOxfmt(
       if (viteConfigPath && ignorePatterns?.length) {
         appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns);
       }
+      // The commit hook of an earlier migration that kept Prettier.
+      if (
+        viteConfigPath &&
+        fs.readFileSync(viteConfigPath, 'utf8').includes('vp check --fix --no-fmt')
+      ) {
+        warnMigration(
+          `${viteConfig} still runs vp check --fix --no-fmt. Remove --no-fmt to format staged files with Oxfmt.`,
+          options?.report,
+        );
+      }
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
       if (result.reviewNotes) {
         warnMigration(result.reviewNotes, options?.report);

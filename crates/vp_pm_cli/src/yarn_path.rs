@@ -81,13 +81,10 @@ async fn query_version(cwd: &AbsolutePath, manager: &PackageManager) -> Result<S
         vp_command::resolve_bin("yarn", Some(manager.bin_prefix.as_path().as_os_str()), cwd)?;
     let (program, prefix_args) = vp_command::rewrite_cmd_to_powershell(&executable)
         .unwrap_or_else(|| (executable, Vec::new()));
-    let output = vp_command::build_command(&program, cwd)
-        .args(prefix_args)
-        .arg("--version")
-        .envs(env.into_envs())
-        .env_remove("NODE_OPTIONS")
-        .output()
-        .await?;
+    let mut command = vp_command::build_command(&program, cwd);
+    let output =
+        crate::package_manager::query_version(command.args(prefix_args).envs(env.into_envs()))
+            .await?;
     if !output.status.success() {
         return Err(Error::UserMessage(vt_str::format!(
             "Failed to read the Yarn version selected by yarnPath:\n{}{}",
@@ -169,6 +166,27 @@ mod tests {
         let version =
             vp_shared::EnvConfig::with_vars_async(vars, |_| query_version(&dir, &manager)).await;
         assert_eq!(version.unwrap(), "3.8.7");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn version_queries_add_no_corepack_pin() {
+        // Like Corepack, the fake yarn writes a `packageManager` field to a project without one.
+        let (_dir, dir) = temp_dir();
+        let yarn = dir.join("yarn");
+        crate::test_scripts::link_fixture("fake-corepack-auto-pin.sh", &yarn);
+        fs::write(dir.join("package.json"), "{}").unwrap();
+
+        let vars = [("COREPACK_ENABLE_AUTO_PIN", Some(std::ffi::OsStr::new("1")))];
+        let version = vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            let kind = PackageManagerType::Yarn;
+            let manager = PackageManager::from_system_executable(kind, &yarn, &dir).await.unwrap();
+            assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), "{}");
+            query_version(&dir, &manager).await
+        })
+        .await;
+        assert_eq!(version.unwrap(), "4.19.0");
+        assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), "{}");
     }
 
     #[cfg(unix)]
