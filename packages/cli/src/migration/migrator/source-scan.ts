@@ -722,12 +722,14 @@ const IMPORTED_PACKAGE = new RegExp(
  * Find the devDependencies of a replaced tool that project files still import, and report
  * them. Maps each package directory to the names to keep, each with a file that imports it.
  * Call this after the tool's config files are deleted, because their imports do not count.
+ * `visitSource` gets the content of each scanned file, so a caller needs no second scan.
  */
 export function keepImportedDevDependencies(
   workspace: WorkspaceProjects,
   tool: string,
   isReplaced: (name: string) => boolean,
   report?: MigrationReport,
+  visitSource?: (content: string) => void,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
   const projectPaths = getWorkspaceProjectPaths(workspace);
   const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
@@ -766,6 +768,7 @@ export function keepImportedDevDependencies(
   sourceTreeMatches(
     workspace.rootDir,
     (content, file) => {
+      visitSource?.(content);
       for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
         for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
           keepSuppliers(name, file);

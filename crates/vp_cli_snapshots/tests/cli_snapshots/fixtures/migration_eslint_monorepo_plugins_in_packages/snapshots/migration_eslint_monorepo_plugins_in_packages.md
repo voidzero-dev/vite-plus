@@ -116,6 +116,39 @@ export default defineConfig({
 });
 ```
 
+## `vpt print-file packages/web/package.json`
+
+workspace with a lint block: the JS plugin of that block stays, eslint is removed
+
+```
+{
+  "name": "@test/web",
+  "devDependencies": {
+    "eslint-plugin-acme": "^1.0.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
+```
+
+## `vpt print-file packages/web/vite.config.ts`
+
+the lint block keeps the eslint-plugin-acme entry and its rule
+
+```
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  lint: {
+    plugins: ['eslint'],
+    jsPlugins: ['eslint-plugin-acme'],
+    rules: {
+      'acme/no-bar': 'error',
+    },
+  },
+});
+```
+
 ## `vpt stat-file packages/app/eslint.config.mjs --assert-not file`
 
 workspace eslint config is deleted

@@ -317,16 +317,18 @@ export async function migrateEslintToOxlint(
   for (const target of cleanupTargets) {
     deleteEslintConfigFiles(target, options?.report, options?.silent);
   }
+  const sourceJsPlugins = new Set<string>();
   const imported = keepImportedDevDependencies(
     { rootDir: projectPath, packages },
     'ESLint',
     (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
     options?.report,
+    (source) => addSourceJsPluginNames(source, sourceJsPlugins),
   );
   for (const target of cleanupTargets) {
     rewriteEslintPackageJson(
       path.join(target, 'package.json'),
-      new Set([...preserveJsPlugins, ...(imported.get(target)?.keys() ?? [])]),
+      new Set([...preserveJsPlugins, ...sourceJsPlugins, ...(imported.get(target)?.keys() ?? [])]),
     );
     rewriteEslintLintStagedConfigFiles(target, options?.report);
   }
@@ -564,6 +566,26 @@ function collectJsPluginPackageNames(projectPaths: Array<string>): Set<string> {
     }
   }
   return names;
+}
+
+// A string literal, up to the end of the package name that it can start with.
+const QUOTED_PACKAGE = /['"`]((?:@[^/'"`]+\/)?[^/'"`]+)/g;
+
+/**
+ * Collect the strings of a source file that sets `jsPlugins`, such as the `lint` block
+ * of `vite.config.ts` or a module that it imports. Values can be dynamic, so the strings
+ * need not be in the `jsPlugins` array: a package that stays by mistake does no harm.
+ */
+function addSourceJsPluginNames(source: string, names: Set<string>): void {
+  if (!source.includes('jsPlugins')) {
+    return;
+  }
+  for (const [, name] of source.matchAll(QUOTED_PACKAGE)) {
+    // `eslint` and `typescript-eslint` name native plugins in `plugins`.
+    if (!isNativePluginName(name) && !OXLINT_PLUGIN_ALIASES.has(name)) {
+      names.add(name);
+    }
+  }
 }
 
 function deleteEslintConfigFiles(basePath: string, report?: MigrationReport, silent = false): void {

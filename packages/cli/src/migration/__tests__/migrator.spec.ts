@@ -1901,6 +1901,76 @@ describe('rewriteEslintPackageJson', () => {
 
       expect(readJson(memberPkgPath).devDependencies).toEqual({ 'eslint-plugin-kumo': '^1.0.0' });
     });
+
+    it.each(['vite.config.ts', 'packages/a/vite.config.ts'])(
+      'keeps the JS plugin packages of the lint block in %s',
+      async (configFile) => {
+        writePkg({ devDependencies: { eslint: '^9.0.0' } });
+        const memberPkgPath = writeWorkspaceFile(
+          'packages/a/package.json',
+          JSON.stringify({
+            devDependencies: {
+              '@acme/eslint-plugin': '^1.0.0',
+              eslint: '^9.0.0',
+              'eslint-plugin-kumo': '^1.0.0',
+              'eslint-plugin-unused': '^1.0.0',
+              'typescript-eslint': '^8.0.0',
+            },
+          }),
+        );
+        writeWorkspaceFile(
+          configFile,
+          `import { defineConfig } from 'vite-plus';
+          export default defineConfig({
+            lint: {
+              plugins: ['eslint', 'typescript-eslint'],
+              jsPlugins: ['eslint-plugin-kumo', { name: 'acme', specifier: '@acme/eslint-plugin/oxlint' }],
+              rules: { 'kumo/no-foo': 'error' },
+            },
+          });`,
+        );
+        const report = createMigrationReport();
+
+        await migrateEslintToOxlint(tmpDir, false, undefined, packages, { silent: true, report });
+
+        expect(readJson(memberPkgPath).devDependencies).toEqual({
+          '@acme/eslint-plugin': '^1.0.0',
+          'eslint-plugin-kumo': '^1.0.0',
+        });
+        expect(report.warnings).toEqual([]);
+      },
+    );
+
+    it('keeps the JS plugin packages of a shared lint module in each package', async () => {
+      writePkg({ devDependencies: { eslint: '^9.0.0' } });
+      const pkgPaths = ['a', 'shared'].map((name) =>
+        writeWorkspaceFile(
+          `packages/${name}/package.json`,
+          JSON.stringify({ devDependencies: { 'eslint-plugin-kumo': '^1.0.0' } }),
+        ),
+      );
+      writeWorkspaceFile(
+        'packages/shared/lint.ts',
+        "export const shared = { jsPlugins: ['eslint-plugin-kumo'] };",
+      );
+      writeWorkspaceFile(
+        'packages/a/vite.config.ts',
+        "import { shared } from '../shared/lint';\nexport default { lint: { extends: [shared] } };",
+      );
+
+      await migrateEslintToOxlint(
+        tmpDir,
+        false,
+        undefined,
+        [...packages, { name: 'shared', path: 'packages/shared' }],
+        { silent: true },
+      );
+
+      // Oxlint loads the plugin from the package that uses the module.
+      for (const pkgPath of pkgPaths) {
+        expect(readJson(pkgPath).devDependencies).toEqual({ 'eslint-plugin-kumo': '^1.0.0' });
+      }
+    });
   });
 });
 

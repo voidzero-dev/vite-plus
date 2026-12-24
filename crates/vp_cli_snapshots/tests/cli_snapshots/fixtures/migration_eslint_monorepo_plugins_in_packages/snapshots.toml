@@ -8,6 +8,8 @@ steps = [
   { argv = ["vpt", "print-file", "packages/lint-config/package.json"], comment = "the shared lint config keeps its plugin dependencies and ESLint peer", continue-on-failure = true },
   { argv = ["vpt", "print-file", "packages/ui/package.json"], comment = "workspace with its own Oxlint config: the JS plugin of that config stays, eslint and eslint-plugin-vue are removed", continue-on-failure = true },
   { argv = ["vpt", "print-file", "packages/ui/vite.config.ts"], comment = "lint keeps the eslint-plugin-kumo entry and its rule", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/web/package.json"], comment = "workspace with a lint block: the JS plugin of that block stays, eslint is removed", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/web/vite.config.ts"], comment = "the lint block keeps the eslint-plugin-acme entry and its rule", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "packages/app/eslint.config.mjs", "--assert-not", "file"], comment = "workspace eslint config is deleted", continue-on-failure = true },
   { argv = ["vpt", "print-file", "packages/app/.lintstagedrc.json"], comment = "workspace lint-staged rewritten (eslint --fix → vp lint --fix)", continue-on-failure = true },
 ]
