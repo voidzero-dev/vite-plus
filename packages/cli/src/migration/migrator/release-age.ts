@@ -11,6 +11,7 @@ import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
 import type { MigrationReport } from '../report.ts';
+import { ensurePnpmReleaseAgeExemptions } from './catalog.ts';
 import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
 
@@ -124,6 +125,27 @@ function readInheritedBunExclusions(): Set<string> {
   return fs.statSync(file, { throwIfNoEntry: false })?.isFile()
     ? readBunExclusions(fs.readFileSync(file, 'utf8'))
     : new Set();
+}
+
+/**
+ * Put the Vite+-managed exemptions for the project's release-age gate on disk
+ * before a pre-rewrite `vp dlx` step installs a pinned tool through the
+ * project's package manager (the `@oxlint/migrate` ESLint converter). pnpm
+ * would otherwise quarantine the freshly published pin and abort the
+ * migration. The rewrite phase writes the same exemptions again,
+ * idempotently. Yarn keeps its own list in .yarnrc.yml, written with
+ * version-dependent flags by its own writer and not handled here.
+ */
+export function ensureReleaseAgeExemptions(
+  projectPath: string,
+  packageManager: PackageManager | undefined,
+  report?: MigrationReport,
+): void {
+  if (packageManager === PackageManager.pnpm) {
+    ensurePnpmReleaseAgeExemptions(projectPath);
+  } else if (packageManager === PackageManager.npm || packageManager === PackageManager.bun) {
+    rewriteReleaseAgeExclusions(projectPath, packageManager, { report });
+  }
 }
 
 /**

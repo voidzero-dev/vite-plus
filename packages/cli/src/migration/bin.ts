@@ -983,7 +983,7 @@ async function executeMigrationPlan(
       interactive,
       plan.eslintConfigFile,
       workspaceInfo.packages,
-      { silent: true, report },
+      { silent: true, packageManager: workspaceInfo.packageManager, report },
     );
     if (!eslintOk) {
       failMigrationProgress('Migration failed');
@@ -1583,7 +1583,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         options.interactive,
         plan.eslintConfigFile,
         workspaceInfoOptional.packages,
-        { silent: true, report },
+        { silent: true, packageManager, report },
       );
       if (!eslintOk) {
         clearMigrationProgress();

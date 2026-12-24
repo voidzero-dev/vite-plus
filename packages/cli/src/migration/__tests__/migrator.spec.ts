@@ -45,6 +45,7 @@ vi.mock(import('../../utils/constants.ts'), async (importOriginal) => {
 
 const {
   ensurePnpmVitestVitePeer,
+  ensurePnpmReleaseAgeExemptions,
   rewritePackageJson,
   createCatalogDependencyResolver,
   rewriteStandaloneProject,
@@ -5951,6 +5952,72 @@ describe('ensureVitePlusBootstrap', () => {
     expect(utilPkg.devDependencies?.vite).toBeUndefined();
     expect(utilPkg.dependencies?.vite).toBeUndefined();
     expect(fs.readFileSync(path.join(utilDir, 'package.json'), 'utf8')).toBe(utilJson);
+  });
+});
+
+describe('ensurePnpmReleaseAgeExemptions', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-release-age-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const workspacePath = () => path.join(tmpDir, 'pnpm-workspace.yaml');
+
+  it('exempts the Vite+ family when the pnpm age gate is on (#4106)', () => {
+    fs.writeFileSync(workspacePath(), 'minimumReleaseAge: 10080\npackages:\n  - packages/*\n');
+
+    expect(ensurePnpmReleaseAgeExemptions(tmpDir)).toBe(true);
+
+    const workspace = readYamlObject(workspacePath()) as {
+      minimumReleaseAge?: number;
+      packages?: Array<string>;
+      minimumReleaseAgeExclude?: Array<string>;
+    };
+    // The converter pin is covered by the `@oxlint/*` entry.
+    expect(workspace.minimumReleaseAge).toBe(10_080);
+    expect(workspace.packages).toEqual(['packages/*']);
+    expect(workspace.minimumReleaseAgeExclude).toContain('@oxlint/*');
+    for (const exclude of ['vite-plus', '@voidzero-dev/*', 'oxlint', 'vitest', '@vitest/*']) {
+      expect(workspace.minimumReleaseAgeExclude).toContain(exclude);
+    }
+  });
+
+  it('preserves the user entries and is idempotent', () => {
+    fs.writeFileSync(
+      workspacePath(),
+      ['minimumReleaseAge: 1440', 'minimumReleaseAgeExclude:', '  - my-internal-pkg', ''].join(
+        '\n',
+      ),
+    );
+
+    expect(ensurePnpmReleaseAgeExemptions(tmpDir)).toBe(true);
+    expect(ensurePnpmReleaseAgeExemptions(tmpDir)).toBe(false);
+
+    const workspace = readYamlObject(workspacePath()) as {
+      minimumReleaseAgeExclude?: Array<string>;
+    };
+    expect(workspace.minimumReleaseAgeExclude).toContain('my-internal-pkg');
+    expect(workspace.minimumReleaseAgeExclude).toContain('@oxlint/*');
+  });
+
+  it.each([
+    ['age gate off', 'minimumReleaseAge: 0\n'],
+    ['age gate absent', 'packages:\n  - packages/*\n'],
+    ['no pnpm-workspace.yaml', null],
+  ])('leaves the project untouched when the %s', (_name, content) => {
+    if (content !== null) {
+      fs.writeFileSync(workspacePath(), content);
+    }
+
+    expect(ensurePnpmReleaseAgeExemptions(tmpDir)).toBe(false);
+
+    const onDisk = fs.existsSync(workspacePath()) ? fs.readFileSync(workspacePath(), 'utf8') : null;
+    expect(onDisk).toBe(content);
   });
 });
 

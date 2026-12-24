@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { coerce, isLessThan, isRangeSubset, tryParseRange } from 'verkit';
-import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
+import { isMap, isScalar, isSeq, parseDocument, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
 import type { WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -470,21 +470,58 @@ export function rewritePnpmWorkspaceYaml(
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
     // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
-      const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
-      if (existingExclude && !isSeq(existingExclude)) {
-        throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
-      }
-      const minimumReleaseAgeExclude = isSeq(existingExclude) ? existingExclude : new YAMLSeq();
-      const existing = yamlSequenceValues(minimumReleaseAgeExclude);
-      for (const exclude of RELEASE_AGE_EXEMPT_PACKAGES) {
-        if (!existing.has(exclude)) {
-          minimumReleaseAgeExclude.add(scalarString(exclude));
-        }
-      }
-      doc.setIn(['minimumReleaseAgeExclude'], minimumReleaseAgeExclude);
-    }
+    addPnpmReleaseAgeExemptions(doc);
   });
+}
+
+/**
+ * pnpm-workspace.yaml `minimumReleaseAgeExclude` block, shared by the early
+ * converter exemption ([`ensurePnpmReleaseAgeExemptions`]) and the workspace
+ * rewrite, so the two cannot drift. Returns whether an entry was added.
+ */
+function addPnpmReleaseAgeExemptions(doc: YamlDocument): boolean {
+  if (!releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
+    return false;
+  }
+  const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
+  if (existingExclude && !isSeq(existingExclude)) {
+    throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
+  }
+  const minimumReleaseAgeExclude = isSeq(existingExclude) ? existingExclude : new YAMLSeq();
+  const existing = yamlSequenceValues(minimumReleaseAgeExclude);
+  let changed = false;
+  for (const exclude of RELEASE_AGE_EXEMPT_PACKAGES) {
+    if (!existing.has(exclude)) {
+      minimumReleaseAgeExclude.add(scalarString(exclude));
+      changed = true;
+    }
+  }
+  if (changed) {
+    doc.setIn(['minimumReleaseAgeExclude'], minimumReleaseAgeExclude);
+  }
+  return changed;
+}
+
+/**
+ * Put the Vite+-managed release-age exemptions into an existing pnpm-workspace.yaml
+ * whose `minimumReleaseAge` gate is on. Migration runs its pinned `vp dlx` tools
+ * (the `@oxlint/migrate` ESLint converter) through the project's pnpm *before* the
+ * rewrite phase, and pnpm applies the gate to that transient install — without the
+ * exemptions on disk up front, the freshly published pin is quarantined with
+ * `ERR_PNPM_NO_MATURE_MATCHING_VERSION` and the whole migration aborts. Returns
+ * whether the file changed; an absent file or a disabled gate leaves it untouched.
+ */
+export function ensurePnpmReleaseAgeExemptions(projectPath: string): boolean {
+  const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
+    return false;
+  }
+  const doc = parseDocument(fs.readFileSync(pnpmWorkspaceYamlPath, 'utf8'));
+  if (!addPnpmReleaseAgeExemptions(doc)) {
+    return false;
+  }
+  fs.writeFileSync(pnpmWorkspaceYamlPath, doc.toString({ singleQuote: true }), 'utf8');
+  return true;
 }
 
 /**

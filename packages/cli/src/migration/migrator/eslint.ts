@@ -10,6 +10,7 @@ import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
 
 import { ResolverFactory, rewriteEslint } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import type { PackageManager } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { isJsonObject, isObjectValue } from '../../utils/json-value.ts';
@@ -29,6 +30,7 @@ import {
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { ensureReleaseAgeExemptions } from './release-age.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
@@ -229,12 +231,18 @@ export async function migrateEslintToOxlint(
   interactive: boolean,
   eslintConfigFile?: string,
   packages?: Array<WorkspacePackage>,
-  options?: { silent?: boolean; report?: MigrationReport },
+  options?: { silent?: boolean; packageManager?: PackageManager; report?: MigrationReport },
 ): Promise<boolean> {
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
 
   // Steps 1-2: Only run @oxlint/migrate if there's an eslint config at root
   if (eslintConfigFile) {
+    // The converter is installed by the project's package manager, so the
+    // project's release-age gate applies to the transient install. Exempt the
+    // pinned toolchain before the first `vp dlx` runs, or pnpm quarantines
+    // the freshly published converter pin and the migration aborts.
+    ensureReleaseAgeExemptions(projectPath, options?.packageManager, options?.report);
+
     // Pin @oxlint/migrate to the bundled oxlint version when the registry
     // has it; the package trails oxlint releases, so resolve the newest
     // published version that is not newer than the pin.
