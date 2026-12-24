@@ -437,13 +437,16 @@ function tsconfigListsVitestTypes(
       return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
     }
     // A source scan may have stopped early. Check configs without reading more sources.
-    // Copy the generator, because it has no `some()` on Node.js 20, which `vp migrate` upgrades.
-    return [
-      ...scannedSourceFiles(projectPath, {
-        extensions: new Set(),
-        fileNamePattern: TSCONFIG_FILE_RE,
-      }),
-    ].some((file) => hasVitestTypesInTsconfig(file.path));
+    // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
+    for (const file of scannedSourceFiles(projectPath, {
+      extensions: new Set(),
+      fileNamePattern: TSCONFIG_FILE_RE,
+    })) {
+      if (hasVitestTypesInTsconfig(file.path)) {
+        return true;
+      }
+    }
+    return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }
