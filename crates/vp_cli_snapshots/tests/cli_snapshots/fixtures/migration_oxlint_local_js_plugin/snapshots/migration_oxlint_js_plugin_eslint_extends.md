@@ -29,6 +29,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 3 config updates applied
 • ESLint rules migrated to Oxlint
+• Kept eslint as a peer dependency of Oxlint JS plugins: @acme/eslint-plugin
 • Package manager settings configured
 ! Warnings:
   - `@oxlint/migrate` removed `extends` from .oxlintrc.json: ./base.json. The config no longer uses the rules of these files. The migration also removed the rules that need their JS plugins: template/no-foo. Merge the rules that you need into `lint` in vite.config.ts.

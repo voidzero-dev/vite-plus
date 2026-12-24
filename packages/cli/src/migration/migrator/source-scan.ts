@@ -620,32 +620,36 @@ export function projectListsRequiredOxlintPluginsPeer(
     if (originalDependencyNames && !originalDependencyNames.has(name)) {
       continue;
     }
-    const metadata = detectPackageMetadata(projectPath, name);
-    if (!metadata) {
-      if (retainUnknownPeers) {
-        return true;
-      }
-      continue;
-    }
-    try {
-      const installedPkg = readJsonFile(path.join(metadata.path, 'package.json')) as {
-        peerDependencies?: Record<string, string>;
-        peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-      };
-      if (
-        typeof installedPkg.peerDependencies?.[OXLINT_PLUGINS_PACKAGE] === 'string' &&
-        installedPkg.peerDependenciesMeta?.[OXLINT_PLUGINS_PACKAGE]?.optional !== true
-      ) {
-        return true;
-      }
-    } catch {
-      // An unknown peer contract is not evidence that the provider is unused.
-      if (retainUnknownPeers) {
-        return true;
-      }
+    // An unknown peer contract is not evidence that the provider is unused.
+    if (
+      readRequiredPeers(projectPath, name)?.includes(OXLINT_PLUGINS_PACKAGE) ??
+      retainUnknownPeers
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/** The required peers of an installed package, or `undefined` if its metadata is not available. */
+export function readRequiredPeers(projectPath: string, name: string): Array<string> | undefined {
+  const metadata = detectPackageMetadata(projectPath, name);
+  if (!metadata) {
+    return undefined;
+  }
+  try {
+    const { peerDependencies, peerDependenciesMeta } = readJsonFile(
+      path.join(metadata.path, 'package.json'),
+    ) as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    return Object.keys(peerDependencies ?? {}).filter(
+      (peer) => peerDependenciesMeta?.[peer]?.optional !== true,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> {

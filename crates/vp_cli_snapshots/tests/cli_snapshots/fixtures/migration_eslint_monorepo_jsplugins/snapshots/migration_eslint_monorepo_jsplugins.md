@@ -2,7 +2,7 @@
 
 ## `vp migrate --no-interactive`
 
-migrate ESLint across the workspace
+migrate ESLint across the workspace, eslint stays only in the packages that declare a JS plugin
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -11,16 +11,36 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 6 config updates applied
 • ESLint rules migrated to Oxlint
+• Kept eslint as a peer dependency of Oxlint JS plugins: eslint-plugin-kumo, eslint-plugin-acme
+```
+
+## `vpt print-file package.json`
+
+root: eslint is removed
+
+```
+{
+  "name": "migration-eslint-monorepo-jsplugins",
+  "devDependencies": {
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "packageManager": "pnpm@10.18.0",
+  "scripts": {
+    "prepare": "vp config"
+  }
+}
 ```
 
 ## `vpt print-file packages/ui/package.json`
 
-workspace with its own Oxlint config: the JS plugin of that config stays, eslint and eslint-plugin-vue are removed
+workspace with its own Oxlint config: the JS plugin of that config stays with eslint as its peer, eslint-plugin-vue is removed
 
 ```
 {
   "name": "@test/ui",
   "devDependencies": {
+    "eslint": "^9.0.0",
     "eslint-plugin-kumo": "^1.0.0"
   }
 }
@@ -59,12 +79,13 @@ export default defineConfig({
 
 ## `vpt print-file packages/web/package.json`
 
-workspace with a lint block: the JS plugin of that block stays, eslint is removed
+workspace with a lint block: the JS plugin of that block stays with eslint as its peer
 
 ```
 {
   "name": "@test/web",
   "devDependencies": {
+    "eslint": "^9.0.0",
     "eslint-plugin-acme": "^1.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"

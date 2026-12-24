@@ -33,6 +33,7 @@ import {
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   readInjectedDefaults,
+  removeEslintPeers,
   rewriteToolLintStagedConfigFiles,
   sourceTreeMatches,
 } from '../migrator.ts';
@@ -310,10 +311,11 @@ export async function migratePrettierToOxfmt(
     rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, imported.get(dir));
   }
 
-  if (
-    !eslintUsesPrettier &&
-    collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)
-  ) {
+  if (!collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)) {
+    if (options?.report) {
+      removeEslintPeers(PRETTIER_ESLINT_PLUGIN, options.report);
+    }
+  } else if (!eslintUsesPrettier) {
     warnMigration(
       `${PRETTIER_ESLINT_PLUGIN} is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.`,
       options?.report,

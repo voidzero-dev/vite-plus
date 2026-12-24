@@ -1391,6 +1391,19 @@ describe('rewriteEslintPackageJson', () => {
     return filePath;
   }
 
+  function writePackages(manifests: Record<string, Record<string, string>>): void {
+    for (const [dir, devDependencies] of Object.entries(manifests)) {
+      writeWorkspaceFile(`${dir}/package.json`, JSON.stringify({ devDependencies }));
+    }
+  }
+
+  function installPackage(name: string, manifest: JsonObject = {}, dir = '.'): void {
+    writeWorkspaceFile(
+      `${dir}/node_modules/${name}/package.json`,
+      JSON.stringify({ name, version: '1.0.0', ...manifest }),
+    );
+  }
+
   // Each project maps `#lint` to another plugin.
   function writeImportMaps(plugins: Record<string, string>): Array<string> {
     return Object.entries(plugins).map(([dir, plugin]) => {
@@ -1762,6 +1775,7 @@ describe('rewriteEslintPackageJson', () => {
       path.join(tmpDir, '.oxlintrc.json'),
       JSON.stringify({ jsPlugins: [specifier] }),
     );
+    installPackage('eslint-plugin-acme');
 
     await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true });
 
@@ -1817,11 +1831,174 @@ describe('rewriteEslintPackageJson', () => {
       await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true });
 
       expect(readJson(pkgPath).devDependencies).toEqual({
+        // The peers of the plugins are unknown before an install.
+        ...(!installed && { eslint: '^9.0.0' }),
         '@acme/eslint-plugin': 'file:./tools/lint',
         'eslint-plugin-acme': '^1.0.0',
       });
     },
   );
+
+  describe('with a JS plugin that has peer dependencies', () => {
+    const packages = [
+      { name: 'a', path: 'packages/a' },
+      { name: 'b', path: 'packages/b' },
+    ];
+
+    async function migrate(...dirs: Array<string>) {
+      const report = createMigrationReport();
+      await migrateEslintToOxlint(tmpDir, false, undefined, packages, { silent: true, report });
+      expect(report.warnings).toEqual([]);
+      return {
+        devDependencies: dirs.map(
+          (dir) => readJson(path.join(tmpDir, dir, 'package.json')).devDependencies,
+        ),
+        eslintPeers: report.eslintPeers,
+      };
+    }
+
+    it('keeps a required peer in the package that declares the plugin', async () => {
+      writePackages({
+        '.': { eslint: '9.39.5' },
+        'packages/a': {
+          '@typescript-eslint/eslint-plugin': '^8.0.0',
+          '@types/eslint': '^9.0.0',
+          eslint: '9.39.5',
+          'eslint-plugin-kumo': '^1.0.0',
+        },
+        'packages/b': { eslint: '9.39.5' },
+      });
+      writeWorkspaceFile(
+        'packages/a/.oxlintrc.json',
+        JSON.stringify({ jsPlugins: ['eslint-plugin-kumo'] }),
+      );
+      installPackage(
+        'eslint-plugin-kumo',
+        {
+          peerDependencies: { '@typescript-eslint/eslint-plugin': '^8.0.0', eslint: '^9.0.0' },
+          peerDependenciesMeta: { '@typescript-eslint/eslint-plugin': { optional: true } },
+        },
+        'packages/a',
+      );
+
+      await expect(migrate('.', 'packages/a', 'packages/b')).resolves.toEqual({
+        devDependencies: [
+          undefined,
+          { eslint: '9.39.5', 'eslint-plugin-kumo': '^1.0.0' },
+          undefined,
+        ],
+        eslintPeers: [
+          { dir: path.join(tmpDir, 'packages/a'), name: 'eslint', plugins: ['eslint-plugin-kumo'] },
+        ],
+      });
+    });
+
+    it.each([
+      ['the root', '.', 'packages/b'],
+      ['another package if the root does not list it', 'packages/b', '.'],
+    ])('keeps a required peer of %s', async (_, supplier, other) => {
+      writePackages({
+        '.': {},
+        'packages/a': { 'eslint-plugin-kumo': '^1.0.0' },
+        'packages/b': supplier === '.' ? { eslint: '^9.0.0' } : {},
+        [supplier]: { eslint: '^9.0.0' },
+      });
+      writeWorkspaceFile(
+        'packages/a/.oxlintrc.json',
+        JSON.stringify({ jsPlugins: ['eslint-plugin-kumo'] }),
+      );
+      installPackage('eslint-plugin-kumo', { peerDependencies: { eslint: '^9.0.0' } });
+
+      const { devDependencies } = await migrate(supplier, other);
+      expect(devDependencies[0]).toEqual({ eslint: '^9.0.0' });
+      expect(devDependencies[1] ?? {}).toEqual({});
+    });
+
+    it('keeps the required peers of a required peer', async () => {
+      writePackages({
+        '.': {
+          '@typescript-eslint/parser': '^8.0.0',
+          eslint: '^9.0.0',
+          'eslint-config-acme': '^1.0.0',
+          'eslint-plugin-kumo': '^1.0.0',
+        },
+      });
+      writeWorkspaceFile('.oxlintrc.json', JSON.stringify({ jsPlugins: ['eslint-plugin-kumo'] }));
+      installPackage('eslint-plugin-kumo', {
+        peerDependencies: { '@typescript-eslint/parser': '^8.0.0', typescript: '*' },
+      });
+      installPackage('@typescript-eslint/parser', {
+        peerDependencies: { '@typescript-eslint/parser': '*', eslint: '^9.0.0' },
+      });
+
+      const { devDependencies, eslintPeers } = await migrate('.');
+      expect(devDependencies).toEqual([
+        {
+          '@typescript-eslint/parser': '^8.0.0',
+          eslint: '^9.0.0',
+          'eslint-plugin-kumo': '^1.0.0',
+        },
+      ]);
+      expect(eslintPeers.map(({ name, plugins }) => [name, plugins])).toEqual([
+        ['@typescript-eslint/parser', ['eslint-plugin-kumo']],
+        ['eslint', ['eslint-plugin-kumo']],
+      ]);
+    });
+
+    it.each([
+      ['has only optional peers', { eslint: '^9.0.0' }, { eslint: { optional: true } }, false],
+      ['has no peers', undefined, undefined, false],
+      ['is not installed', undefined, undefined, true],
+    ])('for a plugin that %s', async (_, peerDependencies, peerDependenciesMeta, keepsEslint) => {
+      writePackages({ '.': { eslint: '^9.0.0', 'eslint-plugin-kumo': '^1.0.0' } });
+      writeWorkspaceFile(
+        'vite.config.ts',
+        "import kumo from 'vite-plugin-kumo';\nexport default { plugins: [kumo()], lint: { jsPlugins: ['eslint-plugin-kumo'] } };",
+      );
+      if (!keepsEslint) {
+        installPackage('eslint-plugin-kumo', {
+          ...(peerDependencies && { peerDependencies }),
+          ...(peerDependenciesMeta && { peerDependenciesMeta }),
+        });
+      }
+
+      await expect(migrate('.')).resolves.toMatchObject({
+        devDependencies: [
+          { ...(keepsEslint && { eslint: '^9.0.0' }), 'eslint-plugin-kumo': '^1.0.0' },
+        ],
+        eslintPeers: keepsEslint ? [{ name: 'eslint', plugins: ['eslint-plugin-kumo'] }] : [],
+      });
+    });
+
+    it('does not report a peer that is also a JS plugin', async () => {
+      const devDependencies = { '@acme/eslint-plugin': '^1.0.0', 'eslint-plugin-kumo': '^1.0.0' };
+      writePackages({ '.': devDependencies });
+      writeWorkspaceFile(
+        '.oxlintrc.json',
+        JSON.stringify({ jsPlugins: ['eslint-plugin-kumo', '@acme/eslint-plugin'] }),
+      );
+      installPackage('@acme/eslint-plugin');
+      installPackage('eslint-plugin-kumo', { peerDependencies: { '@acme/eslint-plugin': '*' } });
+
+      await expect(migrate('.')).resolves.toEqual({
+        devDependencies: [devDependencies],
+        eslintPeers: [],
+      });
+    });
+
+    it('does not count an unknown package that a source file only mentions', async () => {
+      writePackages({ '.': { eslint: '^9.0.0', 'vite-plugin-kumo': '^1.0.0' } });
+      writeWorkspaceFile(
+        'vite.config.ts',
+        "import kumo from 'vite-plugin-kumo';\nexport default { plugins: [kumo()], lint: { jsPlugins: ['./lint.js'] } };",
+      );
+
+      await expect(migrate('.')).resolves.toEqual({
+        devDependencies: [{ 'vite-plugin-kumo': '^1.0.0' }],
+        eslintPeers: [],
+      });
+    });
+  });
 
   describe('with an Oxlint config in a workspace package', () => {
     const packages = [{ name: 'a', path: 'packages/a' }];
@@ -1852,6 +2029,9 @@ describe('rewriteEslintPackageJson', () => {
             "overrides": [{ "files": ["*.ts"], "jsPlugins": ["eslint-plugin-override"] }]
           }`,
         );
+        for (const name of ['hoisted', 'kumo', 'override']) {
+          installPackage(`eslint-plugin-${name}`);
+        }
 
         await migrateEslintToOxlint(tmpDir, false, undefined, packages, { silent: true });
 
@@ -1996,6 +2176,10 @@ describe('rewriteEslintPackageJson', () => {
             },
           });`,
         );
+        for (const name of ['@acme/eslint-plugin', 'eslint-plugin-kumo', 'eslint-plugin-local']) {
+          installPackage(name);
+        }
+        installPackage('eslint-plugin-react-hooks', { peerDependencies: { eslint: '^9.0.0' } });
         const report = createMigrationReport();
 
         await migrateEslintToOxlint(tmpDir, false, undefined, packages, { silent: true, report });
