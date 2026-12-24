@@ -96,6 +96,7 @@ jobs:
         if: env.VITE_PLUS_SOURCE == 'local'
         with:
           cache-key: cli-snapshot-test-aarch64-apple-darwin-ci
+          reuse-rolldown-crates: true
 
       - name: Build with upstream
         if: env.VITE_PLUS_SOURCE == 'local'
