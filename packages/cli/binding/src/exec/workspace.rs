@@ -182,18 +182,10 @@ pub(super) async fn execute_exec_workspace(
     // Track per-package results for --report-summary
     let mut summary: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
+    let mut forwarded = Ok(());
     let exit_status = if args.parallel && !single_package {
         // Parallel: spawn all processes with independent timing via tokio::spawn
-        let mut handles: Vec<(
-            String,
-            tokio::task::JoinHandle<
-                std::io::Result<(
-                    std::process::ExitStatus,
-                    std::time::Duration,
-                    std::io::Result<()>,
-                )>,
-            >,
-        )> = Vec::new();
+        let mut handles = Vec::with_capacity(selected.len());
         // Large writes to a pipe are not atomic. With `2>&1`, both streams must take turns.
         let stdout_turn = Arc::new(Mutex::new(()));
         let one_destination = same_file::Handle::stdout()
@@ -247,13 +239,12 @@ pub(super) async fn execute_exec_workspace(
                     forward_output(header, stdout, tokio::io::stdout(), stdout_turn),
                     forward_output(String::new(), stderr, tokio::io::stderr(), stderr_turn),
                 );
-                Ok((status?, duration, stdout.and(stderr)))
+                status.map(|status| (status, duration, stdout.and(stderr)))
             });
             handles.push((pkg_name, handle));
         }
 
         let mut worst_exit = 0u8;
-        let mut forwarded = Ok(());
         for (name, handle) in handles {
             let (status, duration, output) = handle
                 .await
@@ -275,9 +266,6 @@ pub(super) async fn execute_exec_workspace(
                 );
             }
         }
-
-        // Report lost output only after every command finished.
-        forwarded.map_err(|e| Error::Anyhow(e.into()))?;
 
         ExitStatus(worst_exit)
     } else {
@@ -363,6 +351,9 @@ pub(super) async fn execute_exec_workspace(
             ));
         }
     }
+
+    // Report lost output only after every command finished and the summary is written.
+    forwarded.map_err(|e| Error::Anyhow(e.into()))?;
 
     Ok(exit_status)
 }
