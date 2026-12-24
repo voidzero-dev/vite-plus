@@ -57,6 +57,9 @@ runs:
           exit 1
         fi
         echo "key=-rolldown-$(git -C rolldown rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+        # rust-cache reads this value in its post step, where a nested action
+        # sees only the inputs of the outermost composite action.
+        echo "CACHE_ROLLDOWN_CRATES=true" >> "$GITHUB_ENV"
 
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.restore-cache == 'true'
@@ -71,7 +74,7 @@ runs:
         # match. Raise the version here when that profile changes.
         shared-key: ${{ inputs.cache-key }}${{ endsWith(inputs.cache-key, '-ci') && '-v2' || '' }}${{ steps.rolldown.outputs.key }}
         save-if: ${{ inputs.save-cache == 'true' }}
-        cache-workspace-crates: ${{ inputs.reuse-rolldown-crates }}
+        cache-workspace-crates: ${{ env.CACHE_ROLLDOWN_CRATES || 'false' }}
         cache-targets: ${{ inputs.target-dir && 'false' || 'true' }}
         cache-directories: ${{ inputs.target-dir || '' }}
 
