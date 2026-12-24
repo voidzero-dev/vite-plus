@@ -51,3 +51,27 @@ skip-platforms = ["windows"]
 steps = [
   { argv = ["node", "pipe-isolation.cjs"], comment = "A package that makes its stdout pipe non-blocking does not break the writes of another package" },
 ]
+
+[[case]]
+name = "exec_parallel_keeps_merged_lines_whole"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "merged-streams.cjs"], comment = "Lines from stdout and stderr stay whole when both go to one pipe" },
+]
+
+[[case]]
+name = "exec_parallel_survives_early_reader_exit"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "early-reader-exit.cjs"], comment = "Commands finish successfully after the reader goes away" },
+]
+
+[[case]]
+name = "exec_parallel_starts_with_paused_reader"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "paused-reader.cjs"], comment = "Every package starts even when nobody reads the output yet" },
+]

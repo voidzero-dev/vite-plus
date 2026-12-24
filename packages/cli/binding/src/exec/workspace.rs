@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, io::IsTerminal, process::Stdio, sync::Arc};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::Mutex,
+};
 use vp_error::Error;
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt::ExitStatus;
@@ -14,24 +17,41 @@ use super::args::ExecArgs;
 /// Forward output as it arrives. Lines of different packages do not mix, except lines that are
 /// longer than the buffer.
 async fn forward_output(
+    header: String,
     from: Option<impl AsyncRead + Unpin>,
     mut to: impl AsyncWrite + Unpin,
+    turn: Arc<Mutex<()>>,
 ) -> std::io::Result<()> {
     const BUFFER_SIZE: usize = 64 * 1024;
 
     let Some(mut from) = from else { return Ok(()) };
     let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+    let mut reader_open = write_batch(&mut to, header.as_bytes(), &turn).await.is_ok();
     while from.read_buf(&mut buffer).await? > 0 {
         let end = match buffer.iter().rposition(|byte| *byte == b'\n') {
             Some(newline) => newline + 1,
             None if buffer.len() >= BUFFER_SIZE => buffer.len(),
             None => continue,
         };
-        to.write_all(&buffer[..end]).await?;
-        to.flush().await?;
+        // After the reader goes away, keep draining the pipe so that the command can finish.
+        if reader_open {
+            reader_open = write_batch(&mut to, &buffer[..end], &turn).await.is_ok();
+        }
         buffer.drain(..end);
     }
-    to.write_all(&buffer).await?;
+    if reader_open {
+        write_batch(&mut to, &buffer, &turn).await?;
+    }
+    Ok(())
+}
+
+async fn write_batch(
+    to: &mut (impl AsyncWrite + Unpin),
+    batch: &[u8],
+    turn: &Mutex<()>,
+) -> std::io::Result<()> {
+    let _turn = turn.lock().await;
+    to.write_all(batch).await?;
     to.flush().await
 }
 
@@ -166,6 +186,12 @@ pub(super) async fn execute_exec_workspace(
                 Result<(std::process::ExitStatus, std::time::Duration), std::io::Error>,
             >,
         )> = Vec::new();
+        // Large writes to a pipe are not atomic. With `2>&1`, both streams must take turns.
+        let stdout_turn = Arc::new(Mutex::new(()));
+        let one_destination = same_file::Handle::stdout()
+            .and_then(|stdout| Ok(stdout == same_file::Handle::stderr()?))
+            .unwrap_or(false);
+        let stderr_turn = if one_destination { Arc::clone(&stdout_turn) } else { Arc::default() };
         for &idx in &selected {
             let pkg = &package_graph[idx];
             let pkg_name = pkg.package_json.name.to_string();
@@ -187,25 +213,31 @@ pub(super) async fn execute_exec_workspace(
 
             // Node.js makes a pipe non-blocking for every process that shares it, and then other
             // commands can fail to write. Give each command its own pipes, except on a terminal.
-            if !std::io::stdout().is_terminal() {
+            let mut header = String::new();
+            if std::io::stdout().is_terminal() {
+                vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
+            } else {
+                // A full pipe would block this loop, so the forwarder writes the line.
+                header = format!("{pkg_name}$ {cmd_display}\n");
                 cmd.stdout(Stdio::piped());
             }
             if !std::io::stderr().is_terminal() {
                 cmd.stderr(Stdio::piped());
             }
 
-            vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
-
             let start = std::time::Instant::now();
             let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
+            let (stdout_turn, stderr_turn) = (Arc::clone(&stdout_turn), Arc::clone(&stderr_turn));
             let handle = tokio::spawn(async move {
                 let wait = async { child.wait().await.map(|status| (status, start.elapsed())) };
+                // `biased` lets the header take the first turn when both streams share it.
                 let (result, _, _) = tokio::join!(
+                    biased;
                     wait,
-                    forward_output(stdout, tokio::io::stdout()),
-                    forward_output(stderr, tokio::io::stderr()),
+                    forward_output(header, stdout, tokio::io::stdout(), stdout_turn),
+                    forward_output(String::new(), stderr, tokio::io::stderr(), stderr_turn),
                 );
                 result
             });
