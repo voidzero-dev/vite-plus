@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readJsonFile, writeJsonFile } from '../utils/json.ts';
+import { findMisplacedVuePlugins } from './migrator.ts';
 
 const VITE_PLUS_CORE_PACKAGE = '@voidzero-dev/vite-plus-core';
 
@@ -82,7 +83,8 @@ export interface NpmReinstallPreparation {
  * npm can also keep a workspace member's own TypeScript install after migration
  * changes the member's pin to the version at the root, so the member runs the
  * old compiler even after `npm ci`. `typescriptDirs` names the packages whose
- * TypeScript pin migration changed; their installs get the same treatment.
+ * TypeScript pin migration changed; their installs get the same treatment, and so
+ * does the Vue plugin of VitePress 1.
  */
 export function prepareNpmReinstall(
   rootDir: string,
@@ -91,16 +93,17 @@ export function prepareNpmReinstall(
 ): NpmReinstallPreparation {
   const packageLockPath = path.join(rootDir, 'package-lock.json');
   const moved: Array<MovedInstall> = [];
-  const typescriptInstalls = typescriptDirs.map((dir) =>
-    path.join(dir, 'node_modules', 'typescript'),
-  );
+  const staleInstalls = [
+    ...typescriptDirs.map((dir) => path.join(dir, 'node_modules', 'typescript')),
+    ...findMisplacedVuePlugins(rootDir, projectPaths),
+  ];
   let changed = false;
 
   if (fs.existsSync(packageLockPath)) {
     try {
       const packageLock = readJsonFile(packageLockPath) as NpmPackageLock;
       let lockChanged = false;
-      for (const installPath of typescriptInstalls) {
+      for (const installPath of staleInstalls) {
         const key = lockPath(rootDir, installPath);
         if (packageLock.packages?.[key]) {
           delete packageLock.packages[key];
@@ -142,7 +145,7 @@ export function prepareNpmReinstall(
     changed =
       removeStaleInstalledVite(path.join(projectPath, 'node_modules', 'vite'), moved) || changed;
   }
-  for (const installPath of typescriptInstalls) {
+  for (const installPath of staleInstalls) {
     if (fs.existsSync(installPath)) {
       moveInstallAside(installPath, moved);
       changed = true;

@@ -92,6 +92,7 @@ import {
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
+  keepVitePress1Vite,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
@@ -1398,6 +1399,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       pendingCoreMigration,
       importRuleConfig,
     );
+    if (packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION) {
+      keepVitePress1Vite(
+        workspaceInfoOptional.rootDir,
+        packageManager,
+        packageManagerVersion,
+        workspaceInfoOptional.packages,
+        { dryRun: true, manualWarnings: coreMigrationResult.manualWarnings },
+      );
+    }
     if (
       nativePreview.changed ||
       nativePreview.deferred ||

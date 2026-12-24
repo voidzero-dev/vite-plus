@@ -102,11 +102,81 @@ describe('keepVitePress1Vite', () => {
     expect(keepVitePress1Vite(project, PackageManager.pnpm, '11.0.0', packages)).toBe(false);
   });
 
-  it('changes nothing for VitePress 2', () => {
-    installVitePress('2.0.0-alpha.21');
-    writeJson('package.json', { devDependencies: { vitepress: '^2.0.0-alpha.21' } });
+  it.each([
+    { installed: '2.0.0-alpha.21', declared: '^2.0.0-alpha.21', changed: false },
+    { installed: '2.0.0-alpha.21', declared: 'next', changed: false },
+    // The install of another branch
+    { installed: '1.6.4', declared: '2.0.0-alpha.21', changed: false },
+    { installed: '1.6.4', declared: 'npm:vitepress@2.0.0-alpha.21', changed: false },
+    { installed: '2.0.0-alpha.21', declared: '^1.6.4', changed: true },
+    { installed: '1.6.4', declared: '>=1', changed: true },
+    { installed: '1.6.4', declared: 'latest', changed: true },
+  ])('with $declared declared and $installed installed: $changed', (entry) => {
+    installVitePress(entry.installed);
+    writeJson('package.json', { devDependencies: { vitepress: entry.declared } });
 
-    expect(keepVitePress1Vite(project, PackageManager.npm, '11.0.0', undefined)).toBe(false);
+    expect(keepVitePress1Vite(project, PackageManager.npm, '11.0.0', undefined)).toBe(
+      entry.changed,
+    );
+  });
+
+  it('prefers the catalog entry over the install of another branch', () => {
+    writeJson('package.json', { devDependencies: { vitepress: 'catalog:' } });
+    fs.writeFileSync(
+      path.join(project, 'pnpm-workspace.yaml'),
+      'catalog:\n  vitepress: 2.0.0-alpha.21\n',
+    );
+
+    expect(keepVitePress1Vite(project, PackageManager.pnpm, '11.0.0', undefined)).toBe(false);
+  });
+
+  it.each([
+    { name: 'a workspace package declares it', app: { devDependencies: '^5.2.1' }, changed: false },
+    { name: 'it is a peer dependency', app: { peerDependencies: '^5.2.1' }, changed: false },
+    {
+      name: 'npm locked 5 for a wide range',
+      app: { peerDependencies: '^5.0.0 || ^6.0.0' },
+      locked: '5.2.4',
+      changed: false,
+    },
+    {
+      name: 'npm locked 6 for a wide range',
+      app: { peerDependencies: '^5.0.0 || ^6.0.0' },
+      locked: '6.1.2',
+      changed: true,
+    },
+    {
+      name: 'the package itself uses 6 and accepts 5 as a peer',
+      app: { devDependencies: '^6.0.0', peerDependencies: '^5.0.0 || ^6.0.0' },
+      locked: '5.2.4',
+      changed: true,
+    },
+    {
+      name: 'Bun is used',
+      app: { devDependencies: '^5.2.1' },
+      packageManager: PackageManager.bun,
+      changed: true,
+    },
+  ])('keeps Vite 5 next to an own Vue plugin 5, when $name: $changed', (entry) => {
+    const { app, locked, changed, packageManager = PackageManager.npm } = entry;
+    const plugin = '@vitejs/plugin-vue';
+    writeJson('package.json', { devDependencies: { vitepress: '^1.6.4' } });
+    writeJson(
+      'app/package.json',
+      Object.fromEntries(Object.entries(app).map(([field, range]) => [field, { [plugin]: range }])),
+    );
+    writeJson('package-lock.json', {
+      packages: locked ? { [`node_modules/${plugin}`]: { version: locked } } : {},
+    });
+    const packages = [{ name: 'app', path: 'app' }];
+    const report = createMigrationReport();
+
+    expect(keepVitePress1Vite(project, packageManager, '11.0.0', packages, { report })).toBe(
+      changed,
+    );
+    expect(report.warnings.map((text) => text.includes('`@vitejs/plugin-vue` to 6'))).toEqual(
+      changed ? [] : [true],
+    );
   });
 
   it.each([
@@ -146,5 +216,12 @@ describe('keepVitePress1Vite', () => {
 
     expect(keepVitePress1Vite(project, packageManager, version, packages, { report })).toBe(false);
     expect(report.warnings).toEqual([expect.stringContaining(name)]);
+
+    const manualWarnings: Array<string> = [];
+    keepVitePress1Vite(project, packageManager, version, packages, {
+      dryRun: true,
+      manualWarnings,
+    });
+    expect(manualWarnings).toEqual(report.warnings);
   });
 });

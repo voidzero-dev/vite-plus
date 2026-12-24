@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { coerce } from 'verkit';
+import { coerce, normalizeRange, satisfies } from 'verkit';
 
 import type { WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
@@ -10,17 +10,54 @@ import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { editYamlFile, scalarString } from '../../utils/yaml.ts';
-import type { MigrationReport } from '../report.ts';
 import {
   createCatalogDependencyResolver,
+  getWorkspaceProjectPaths,
   pnpmSupportsWorkspaceSettings,
   readPnpmWorkspaceOverrides,
-} from './catalog.ts';
+} from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
+import type { DependencyBag } from './shared.ts';
 import { readPackageJsonIfExists, warnMigration } from './shared.ts';
-import { getWorkspaceProjectPaths } from './source-scan.ts';
 
 // VitePress 1.6 depends on this range, and every earlier 1.x release accepts it.
 const VITE_RANGE = '^5.4.14';
+
+// VitePress 1 depends on `@vitejs/plugin-vue` 5, which loads Vite itself.
+const VUE_PLUGIN = '@vitejs/plugin-vue';
+
+type NpmLockPackages = Record<string, { version?: string }>;
+
+function readJsonIfValid(file: string): {
+  version?: string;
+  overrides?: JsonObject;
+  packages?: NpmLockPackages;
+} {
+  try {
+    return readJsonFile(file);
+  } catch {
+    return {};
+  }
+}
+
+function readNpmLock(rootDir: string): NpmLockPackages {
+  return readJsonIfValid(path.join(rootDir, 'package-lock.json')).packages ?? {};
+}
+
+function npmLockKey(rootDir: string, dir: string, name: string): string {
+  const installPath = path.join(dir, 'node_modules', name);
+  return path.relative(rootDir, installPath).replaceAll('\\', '/');
+}
+
+/** The major version that a range in a package.json selects. */
+function selectedMajor(spec: string | undefined, resolved: string | undefined): number | undefined {
+  const range = spec?.replace(/^npm:.+@/, '');
+  // After a branch switch, the install can still hold a version outside the declared range.
+  const useResolved =
+    resolved &&
+    (!range || !normalizeRange(range) || satisfies(resolved, range, { includePrerelease: true }));
+  return coerce(useResolved ? resolved : (range ?? ''))?.major;
+}
 
 /** Whether the project already chose a Vite for VitePress, in any form its package manager has. */
 function hasVitePressRule(overrides: JsonObject): boolean {
@@ -32,9 +69,32 @@ function hasVitePressRule(overrides: JsonObject): boolean {
 }
 
 /**
+ * With the rule for VitePress 1 in place, find the copies of its Vue plugin that npm
+ * would keep next to the managed Vite, by the lockfile or the install.
+ */
+export function findMisplacedVuePlugins(
+  rootDir: string,
+  projectPaths: Array<string>,
+): Array<string> {
+  const { overrides = {} } = readJsonIfValid(path.join(rootDir, 'package.json'));
+  if (!hasVitePressRule(overrides)) {
+    return [];
+  }
+  const locked = readNpmLock(rootDir);
+  return projectPaths.flatMap((dir) => {
+    const installPath = path.join(dir, 'node_modules', VUE_PLUGIN);
+    const { version } =
+      locked[npmLockKey(rootDir, dir, VUE_PLUGIN)] ??
+      readJsonIfValid(path.join(installPath, 'package.json'));
+    return version?.startsWith('5.') ? [installPath] : [];
+  });
+}
+
+/**
  * Let VitePress 1 keep Vite 5 next to the managed `vite` override. It supports no
  * later Vite: on Vite 8 its build fails, unless another package installs esbuild.
- * Where the package manager cannot do that, warn.
+ * Where the package manager cannot do that, warn. `manualWarnings` receives the
+ * warning also with `dryRun`, for a project that needs no other change.
  * Returns whether a file changed, or would change with `dryRun`.
  */
 export function keepVitePress1Vite(
@@ -42,28 +102,34 @@ export function keepVitePress1Vite(
   packageManager: PackageManager | undefined,
   packageManagerVersion: string | undefined,
   packages: Array<WorkspacePackage> | undefined,
-  { dryRun = false, report }: { dryRun?: boolean; report?: MigrationReport } = {},
+  {
+    dryRun = false,
+    report,
+    manualWarnings,
+  }: { dryRun?: boolean; report?: MigrationReport; manualWarnings?: Array<string> } = {},
 ): boolean {
   if (!packageManager) {
     return false;
   }
   const version = packageManagerVersion ?? '';
   const resolveCatalog = createCatalogDependencyResolver(rootDir, packageManager, version);
-  const majors = new Set<number>();
-  for (const dir of getWorkspaceProjectPaths({ rootDir, packages })) {
-    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    const spec = pkg?.dependencies?.vitepress ?? pkg?.devDependencies?.vitepress;
-    const vitepress =
-      spec &&
-      coerce(
-        detectPackageMetadata(dir, 'vitepress')?.version ??
-          resolveCatalog?.(spec, 'vitepress') ??
-          spec,
-      );
-    if (vitepress) {
-      majors.add(vitepress.major);
-    }
-  }
+  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
+  const locked = packageManager === PackageManager.npm ? readNpmLock(rootDir) : {};
+  // A package that lists a dependency in several fields uses the first of `fields`.
+  const collectMajors = (name: string, fields: ReadonlyArray<keyof DependencyBag>) =>
+    new Set(
+      projectPaths.flatMap((dir) => {
+        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+        const version =
+          locked[npmLockKey(rootDir, dir, name)]?.version ??
+          locked[npmLockKey(rootDir, rootDir, name)]?.version ??
+          detectPackageMetadata(dir, name)?.version;
+        const declared = fields.map((field) => pkg?.[field]?.[name]).find(Boolean);
+        const spec = declared?.startsWith('catalog:') ? resolveCatalog?.(declared, name) : declared;
+        return (declared && selectedMajor(spec, version)) || [];
+      }),
+    );
+  const majors = collectMajors('vitepress', ['dependencies', 'devDependencies']);
   if (!majors.has(1)) {
     return false;
   }
@@ -103,10 +169,25 @@ export function keepVitePress1Vite(
       'Bun before 1.4.0 cannot keep Vite 5 for it. Upgrade Bun, then run `vp migrate` again.';
   } else if (!isPnpm && majors.size > 1) {
     problem = `${packageManager} cannot keep Vite 5 for only one of the VitePress versions in this workspace. ${upgrade}`;
+  } else if (
+    packageManager === PackageManager.npm &&
+    // The order in which npm prefers them.
+    collectMajors(VUE_PLUGIN, [
+      'devDependencies',
+      'optionalDependencies',
+      'dependencies',
+      'peerDependencies',
+    ]).has(5)
+  ) {
+    // npm can share that copy with VitePress, and then every later install fails with ERESOLVE.
+    problem =
+      'npm cannot keep Vite 5 for it next to `@vitejs/plugin-vue` 5. Upgrade `@vitejs/plugin-vue` to 6, then run `vp migrate` again.';
   }
   if (problem) {
+    const warning = `VitePress 1 does not support Vite 8, and ${problem}`;
+    manualWarnings?.push(warning);
     if (!dryRun) {
-      warnMigration(`VitePress 1 does not support Vite 8, and ${problem}`, report);
+      warnMigration(warning, report);
     }
     return false;
   }

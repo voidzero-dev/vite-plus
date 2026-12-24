@@ -136,6 +136,29 @@ describe('prepareNpmReinstall', () => {
     expect(fs.existsSync(path.join(libTypeScript, 'package.json'))).toBe(true);
   });
 
+  const vueRule = { overrides: { vitepress: { vite: '^5.4.14' } } };
+  it.each([
+    { name: 'with the rule for VitePress 1', manifest: vueRule, plugin: '5.2.4', moved: true },
+    { name: 'without that rule', manifest: {}, plugin: '5.2.4', moved: false },
+    { name: 'when it is an own plugin 6', manifest: vueRule, plugin: '6.1.2', moved: false },
+  ])('installs the hoisted Vue plugin again only $name', ({ manifest, plugin, moved }) => {
+    const rootDir = createTempDir();
+    const pluginInstall = path.join(rootDir, 'node_modules', '@vitejs', 'plugin-vue');
+    writePackage(pluginInstall, '@vitejs/plugin-vue');
+    fs.writeFileSync(path.join(rootDir, 'package.json'), JSON.stringify(manifest));
+    const lockFile = path.join(rootDir, 'package-lock.json');
+    const locked = {
+      'node_modules/vitepress': { version: '1.6.4' },
+      'node_modules/@vitejs/plugin-vue': { version: plugin },
+    };
+    fs.writeFileSync(lockFile, JSON.stringify({ packages: locked }));
+
+    expect(prepareNpmReinstall(rootDir).changed).toBe(moved);
+    expect(fs.existsSync(pluginInstall)).toBe(!moved);
+    const packages = fixtureObject(readJsonFile(lockFile), 'packages');
+    expect(Object.keys(packages)).toEqual(moved ? ['node_modules/vitepress'] : Object.keys(locked));
+  });
+
   it('does not throw on a malformed package-lock.json and still prunes install trees', () => {
     const rootDir = createTempDir();
     const workspaceDir = path.join(rootDir, 'packages', 'app');
