@@ -14,12 +14,12 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 2 config updates applied, 1 file had imports rewritten
 ! Warnings:
-  - Kept .oxlintrc.json, still in use by .github/workflows/ci.yml. Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.
+  - Kept .oxlintrc.json, still in use by .github/workflows/ci.yml, package.json. Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.
 ```
 
 ## `vpt print-file package.json`
 
-The scripts no longer select a JSON config
+Only the script of the removed config changes
 
 ```
 {
@@ -27,7 +27,7 @@ The scripts no longer select a JSON config
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "vp lint src",
+    "lint": "vp lint -c .oxlintrc.json src",
     "fmt": "vp fmt --check src"
   },
   "devDependencies": {
@@ -81,12 +81,12 @@ export default defineConfig({
 
 ## `vp run lint`
 
-The script reports the migrated rule
+The script still uses the kept config
 
 **Exit code:** 1
 
 ```
-$ vp lint src ⊘ cache disabled
+$ vp lint -c .oxlintrc.json src ⊘ cache disabled
 
   × eslint(no-console): Unexpected console statement.
    ╭─[src/index.js:1:1]

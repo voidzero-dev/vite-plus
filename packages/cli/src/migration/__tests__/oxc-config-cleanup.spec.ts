@@ -74,11 +74,12 @@ describe('cleanup of merged Oxc configs', () => {
   });
 
   it('drops config flags in scripts and removes the merged configs', () => {
+    write('README.md', 'See .oxlintrc.json.\n');
     write('package.json', {
       name: 'cleanup-test',
       scripts: {
         lint: 'FOO=1 oxlint --config=./.oxlintrc.json src',
-        fmt: 'oxfmt -c .oxfmtrc.json --check && oxlint -c .oxlintrc.json',
+        fmt: 'oxfmt -c .oxfmtrc.json --check && oxlint -c .oxlintrc.json package.json README.md',
         '//': ['a comment'],
       },
     });
@@ -87,7 +88,7 @@ describe('cleanup of merged Oxc configs', () => {
 
     expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({
       lint: 'FOO=1 vp lint src',
-      fmt: 'vp fmt --check && vp lint',
+      fmt: 'vp fmt --check && vp lint package.json README.md',
       '//': ['a comment'],
     });
     expect(exists('.oxlintrc.json')).toBe(false);
@@ -181,24 +182,121 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('.oxlintrc.json')).toBe(true);
   });
 
-  it('keeps the flags of a config that another script writes', () => {
+  // The rules in the Vite config are the ones from before the file changes.
+  it.each([
+    ['a script', { prelint: 'cp ci.json\t.oxlintrc.json' }, 'ci.json', '{}'],
+    [
+      'a copy from another directory',
+      { prelint: 'cp ci/.oxlintrc.json .' },
+      'ci/.oxlintrc.json',
+      '{}',
+    ],
+    [
+      'a Node.js helper',
+      { prelint: 'node scripts/prepare-lint.mjs' },
+      'scripts/prepare-lint.mjs',
+      "import { copyFileSync } from 'node:fs';\ncopyFileSync('ci.json', '.oxlintrc.json');\n",
+    ],
+    [
+      'a helper outside the project',
+      { prelint: `node ../scripts/prepare-lint.mjs ${'a'.repeat(5000)} < /dev/null` },
+      '../scripts/prepare-lint.mjs',
+      "copyFileSync('ci.json', '.oxlintrc.json');\n",
+    ],
+    [
+      'a helper with a config flag',
+      { prelint: 'node copy-oxlint.mjs --config ci/.oxlintrc.json' },
+      'ci/.oxlintrc.json',
+      '{}',
+    ],
+    [
+      'a download',
+      { prelint: 'curl -so.oxlintrc.json https://example.invalid/oxlint.json' },
+      'ci.json',
+      '{}',
+    ],
+    [
+      'a CI step',
+      {},
+      '.github/workflows/ci.yml',
+      'run: cp ci.json .oxlintrc.json && npm run lint\n',
+    ],
+  ])('keeps the flag of a config that %s can write', (_, scripts, filename, content) => {
     write('package.json', {
       name: 'cleanup-test',
-      scripts: {
-        prelint: 'cp ci.json .oxlintrc.json',
-        lint: 'oxlint -c .oxlintrc.json',
-        fmt: 'oxfmt -c .oxfmtrc.json',
-      },
+      scripts: { lint: 'oxlint -c .oxlintrc.json', fmt: 'oxfmt -c .oxfmtrc.json', ...scripts },
     });
+    write(filename, content);
 
-    expect(migrate().warnings).toHaveLength(1);
+    const { warnings } = migrate();
 
-    expect(readJsonFile(path.join(project, 'package.json')).scripts).toMatchObject({
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/still in use by .*package\.json/);
+    expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({
+      ...scripts,
       lint: 'vp lint -c .oxlintrc.json',
       fmt: 'vp fmt',
     });
     expect(exists('.oxlintrc.json')).toBe(true);
     expect(exists('.oxfmtrc.json')).toBe(false);
+  });
+
+  it('keeps the flag of a package config that a root helper can write', () => {
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    for (const name of ['a', 'b']) {
+      write(`packages/${name}/package.json`, {
+        name,
+        scripts: { lint: 'oxlint -c .oxlintrc.json', root: 'oxfmt -c ../../.oxfmtrc.json' },
+      });
+      write(`packages/${name}/.oxlintrc.json`, {});
+    }
+    write('scripts/sync.mjs', "cpSync('packages/a/.oxlintrc.json', `packages/${name}/`);\n");
+
+    expect(migrate(['a', 'b']).warnings).toHaveLength(1);
+
+    for (const name of ['a', 'b']) {
+      expect(readJsonFile(path.join(project, `packages/${name}/package.json`)).scripts).toEqual({
+        lint: 'vp lint -c .oxlintrc.json',
+        root: 'vp fmt -c ../../vite.config.ts',
+      });
+      expect(exists(`packages/${name}/.oxlintrc.json`)).toBe(true);
+    }
+  });
+
+  it('checks the scripts of a workspace package in a gitignored directory', () => {
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    write('.gitignore', 'packages/a\n');
+    const scripts = { prelint: 'node prepare.mjs', lint: 'oxlint -c .oxlintrc.json' };
+    write('packages/a/package.json', { name: 'a', scripts });
+    write('packages/a/prepare.mjs', "copyFileSync('ci.json', '.oxlintrc.json');\n");
+    write('packages/a/.oxlintrc.json', {});
+
+    expect(migrate(['a']).warnings[0]).toContain('packages/a/package.json');
+
+    expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual({
+      ...scripts,
+      lint: 'vp lint -c .oxlintrc.json',
+    });
+    expect(exists('packages/a/.oxlintrc.json')).toBe(true);
+  });
+
+  it('lists only the packages that still select a kept config', () => {
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    for (const name of ['a', 'b']) {
+      write(`packages/${name}/package.json`, {
+        name,
+        scripts: { lint: 'oxlint -c .oxlintrc.json' },
+      });
+      write(`packages/${name}/.oxlintrc.json`, {});
+    }
+    write('lint.sh', 'npx oxlint -c packages/b/.oxlintrc.json\n');
+
+    const { warnings } = migrate(['a', 'b']);
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      'Kept packages/b/.oxlintrc.json, still in use by lint.sh, packages/b/package.json.',
+    );
   });
 
   it('ignores files that list or describe a config', () => {
@@ -230,7 +328,7 @@ describe('cleanup of merged Oxc configs', () => {
     ]);
 
     expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual({
-      lint: 'vp lint -c ../../vite.config.ts',
+      lint: 'vp lint -c ../../.oxlintrc.json',
     });
     expect(exists('.oxlintrc.json')).toBe(true);
     expect(exists('.oxfmtrc.json')).toBe(true);
@@ -284,7 +382,7 @@ describe('cleanup of merged Oxc configs', () => {
     expect(warning?.includes('packages/a')).toBe(exists('packages/a/.oxlintrc.jsonc'));
   });
 
-  it('updates the scripts of a workspace root', () => {
+  it('updates the scripts of a workspace', () => {
     write('package.json', {
       name: 'root',
       private: true,
@@ -292,7 +390,10 @@ describe('cleanup of merged Oxc configs', () => {
       scripts: { fmt: 'oxfmt -c .oxfmtrc.json' },
     });
     write('.oxfmtrc.json', {});
-    write('packages/a/package.json', { name: 'a' });
+    write('packages/a/package.json', {
+      name: 'a',
+      scripts: { fmt: 'oxfmt -c ../../.oxfmtrc.json' },
+    });
 
     const report = migrate(['a']);
 
@@ -300,6 +401,9 @@ describe('cleanup of merged Oxc configs', () => {
     expect(report.mergedConfigCount).toBe(2);
     expect(readJsonFile(path.join(project, 'package.json')).scripts).toMatchObject({
       fmt: 'vp fmt',
+    });
+    expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual({
+      fmt: 'vp fmt -c ../../vite.config.ts',
     });
     expect(exists('.oxfmtrc.json')).toBe(false);
   });
@@ -317,19 +421,22 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
   });
 
-  it('updates the commands when a retry merges a config', () => {
+  it.each([
+    ['updates', 'vp lint', ''],
+    ['keeps', 'vp lint -c .oxlintrc.json', 'lint:\n\tnpx oxlint -c .oxlintrc.json\n'],
+  ])('%s the commands when a retry merges a config', (_, lint, makefile) => {
     write('.oxlintrc.json', { extends: ['./base.json'] });
     write('package.json', { name: 'root', scripts: { lint: 'oxlint -c .oxlintrc.json' } });
-    write('Makefile', 'lint:\n\tnpx oxlint -c .oxlintrc.json\n');
+    write('Makefile', makefile);
     migrate();
     write('base.json', { rules: { 'no-debugger': 'error' } });
     const report = createMigrationReport();
 
     expect(retryPreservedOxlintConfigs(project, true, report)).toBe(true);
 
-    expect(report.warnings).toHaveLength(1);
-    expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({ lint: 'vp lint' });
-    expect(exists('.oxlintrc.json')).toBe(true);
+    expect(report.warnings).toHaveLength(makefile ? 1 : 0);
+    expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({ lint });
+    expect(exists('.oxlintrc.json')).toBe(!!makefile);
   });
 
   it('removes all workspace configs when only migration comments name them', () => {

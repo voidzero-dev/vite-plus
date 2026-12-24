@@ -26,7 +26,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 2 config updates applied
 ! Warnings:
-  - Kept .oxlintrc.json, still in use by .github/workflows/ci.yml, vite.config.ts. Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.
+  - Kept .oxlintrc.json, still in use by .github/workflows/ci.yml, vite.config.ts, package.json. Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.
 ```
 
 ## `vp run lint-example`
