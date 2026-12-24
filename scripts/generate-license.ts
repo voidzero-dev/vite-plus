@@ -21,12 +21,15 @@ interface GenerateLicenseFileOptions {
 
 interface PackageReference {
   packageDir: string;
+  // The bundled version, if it can differ from the version in `packageDir`.
+  version?: string;
   // License files to use when the package directory does not contain all of them.
   licensePaths?: Array<string>;
 }
 
 interface DependencyInfo {
-  name: string;
+  // `name@version`
+  id: string;
   license?: string;
   licenseText?: string;
   author?: string;
@@ -78,12 +81,12 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
     addPackageReference(packageRefs, extraPackage);
   }
 
-  // Several versions of a package can be bundled. List it once per license text.
+  // pnpm can install one version several times. List it once per license text.
   const dependencies = new Map<string, DependencyInfo>();
   for (const packageRef of packageRefs.values()) {
     const dependency = readDependencyInfo(packageRef);
     if (dependency) {
-      dependencies.set(`${dependency.name}\n${dependency.licenseText ?? ''}`, dependency);
+      dependencies.set(`${dependency.id}\n${dependency.licenseText ?? ''}`, dependency);
     }
   }
 
@@ -110,7 +113,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       }
     }
 
-    let text = `## ${sameDeps.map((dependency) => dependency.name).join(', ')}\n`;
+    let text = `## ${sameDeps.map((dependency) => dependency.id).join(', ')}\n`;
     const depInfos = sameDeps.map((dependency) => getDependencyInformation(dependency));
 
     if (
@@ -120,9 +123,9 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       )
     ) {
       const { license, names } = depInfos[0];
-      const repositoryText = depInfos
-        .flatMap((info) => (info.repository ? [info.repository] : []))
-        .join(', ');
+      const repositories = new Set(
+        depInfos.flatMap((info) => (info.repository ? [info.repository] : [])),
+      );
 
       if (license) {
         text += `License: ${license}\n`;
@@ -130,8 +133,9 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       if (names) {
         text += `By: ${names}\n`;
       }
-      if (repositoryText) {
-        text += `Repositories: ${repositoryText}\n`;
+      if (repositories.size > 0) {
+        const label = repositories.size === 1 ? 'Repository' : 'Repositories';
+        text += `${label}: ${[...repositories].join(', ')}\n`;
       }
     } else {
       for (let j = 0; j < depInfos.length; j++) {
@@ -195,6 +199,40 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   }
 }
 
+export interface LicenseNotice {
+  hasLicense: boolean;
+  hasText: boolean;
+}
+
+// Map each `name@version` in a generated license file to its notice. The CLI
+// quotes the file of prompts, so read the sections in quoted texts too.
+export function readLicenseNotices(content: string): Map<string, LicenseNotice> {
+  const notices = new Map<string, LicenseNotice>();
+  for (const section of content.split(/^(?=## )/m).slice(1)) {
+    const [heading, ...lines] = section.split('\n');
+    const text = lines
+      .filter((line) => line.startsWith('>'))
+      .map((line) => line.replace(/^> ?/, ''))
+      .join('\n');
+    const notice = {
+      hasLicense: lines.some((line) => line.startsWith('License: ')),
+      hasText: text.trim() !== '',
+    };
+    for (const id of heading.slice('## '.length).split(', ')) {
+      // Skip the headings without a version. They belong to a quoted text.
+      if (id.includes('@', 1)) {
+        notices.set(id, notice);
+      }
+    }
+    for (const [id, nested] of readLicenseNotices(text)) {
+      if (!notices.has(id)) {
+        notices.set(id, nested);
+      }
+    }
+  }
+  return notices;
+}
+
 function addPackageReference(
   packageRefs: Map<string, PackageReference>,
   packageRef: PackageReference,
@@ -204,15 +242,15 @@ function addPackageReference(
     return;
   }
 
-  const normalizedDir = fs.realpathSync(packageRef.packageDir);
-  const existing = packageRefs.get(normalizedDir);
+  const key = `${fs.realpathSync(packageRef.packageDir)}\n${packageRef.version ?? ''}`;
+  const existing = packageRefs.get(key);
   if (!existing) {
-    packageRefs.set(normalizedDir, packageRef);
+    packageRefs.set(key, packageRef);
     return;
   }
 
   if (!existing.licensePaths && packageRef.licensePaths) {
-    packageRefs.set(normalizedDir, packageRef);
+    packageRefs.set(key, packageRef);
   }
 }
 
@@ -224,8 +262,9 @@ function readDependencyInfo(packageRef: PackageReference): DependencyInfo | null
 
   const name =
     typeof pkgJson.name === 'string' ? pkgJson.name : path.basename(packageRef.packageDir);
+  const version = packageRef.version ?? pkgJson.version;
   const dependency: DependencyInfo = {
-    name,
+    id: typeof version === 'string' ? `${name}@${version}` : name,
     license: typeof pkgJson.license === 'string' ? pkgJson.license : undefined,
     contributors: [],
     maintainers: [],
@@ -283,7 +322,7 @@ function readLicenseText({ packageDir, licensePaths }: PackageReference): string
 }
 
 function sortDependencies(dependencies: Array<DependencyInfo>): Array<DependencyInfo> {
-  return dependencies.toSorted((a, b) => a.name.localeCompare(b.name));
+  return dependencies.toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
 function sortLicenses(licenses: Set<string>): Array<string> {

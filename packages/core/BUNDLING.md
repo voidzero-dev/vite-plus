@@ -368,7 +368,8 @@ RELEASE_BUILD=1 pnpm -C packages/core build
    ├── Bundle tsdown with Rolldown    Find CJS modules
    ├── buildCjsDeps()                 Bundle detected CJS deps
    └── Bundle types with dts plugin   Generate declarations
-   generateLicenseFile()          List the packages that own the bundled modules
+   generateLicenseFile()          List the packages that own the bundled modules,
+                                  and the packages that tsdown and Rolldown inline
 5. mergePackageJson()             Merge metadata + record versions
 ```
 

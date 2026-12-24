@@ -162,8 +162,15 @@ const customFlags = new Set(['--skip-native', '--skip-ts', '--skip-format']);
 const napiArgs = process.argv.slice(2).filter((arg) => !customFlags.has(arg));
 
 if (!skipTs) {
-  const bundledModules = await buildWithTsdown();
   const promptsDir = join(projectDir, '..', 'prompts');
+  const promptsLicensePath = join(promptsDir, 'dist', 'LICENSE');
+  if (!existsSync(promptsLicensePath)) {
+    throw new Error(
+      `Missing ${promptsLicensePath}. From the repository root, run ` +
+        '`pnpm --filter @voidzero-dev/vite-plus-prompts build`.',
+    );
+  }
+  const bundledModules = await buildWithTsdown();
   generateLicenseFile({
     title: 'Vite-Plus CLI license',
     packageName: 'Vite-Plus',
@@ -176,7 +183,7 @@ if (!skipTs) {
       {
         // Its dist contains inlined packages. The build of prompts writes their notices.
         packageDir: promptsDir,
-        licensePaths: [join(promptsDir, 'dist', 'LICENSE')],
+        licensePaths: [promptsLicensePath],
       },
     ],
   });

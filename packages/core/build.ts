@@ -24,7 +24,7 @@ import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { bundledModuleIds, generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
-import { isObjectValue } from '../cli/src/utils/json-value.ts';
+import { isObjectValue, isStringRecord } from '../cli/src/utils/json-value.ts';
 import type { PackageManifest } from '../tools/src/package-manifest.ts';
 import { readPackageManifest } from '../tools/src/package-manifest.ts';
 import { assertViteConfigPatched } from '../tools/src/patch-vite-config.ts';
@@ -115,6 +115,7 @@ if (sbomDir) {
   linkCopiedImports();
   await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
 }
+const { inlinedDependencies } = readPackageManifest(join(tsdownSourceDir, 'package.json'));
 generateLicenseFile({
   title: 'Vite-Plus core license',
   packageName: 'Vite-Plus',
@@ -137,13 +138,24 @@ generateLicenseFile({
       packageDir: join(projectDir, '..', 'cli', 'node_modules', '@oxc-project', 'runtime'),
     },
     {
-      // Its `LICENSE.md` also covers `es-module-lexer`, which Vite emits as
-      // prebuilt chunks without module IDs.
+      // Rolldown contains a copy of the source. The package has no license text.
+      packageDir: join(projectDir, 'node_modules', 'locate-character'),
+    },
+    {
       packageDir: rolldownViteSourceDir,
+    },
+    {
+      // Vite emits it as prebuilt chunks without module IDs.
+      packageDir: join(rolldownViteSourceDir, 'node_modules', 'es-module-lexer'),
     },
     {
       packageDir: tsdownSourceDir,
     },
+    // tsdown inlines these packages in its published files, so the module IDs
+    // belong to tsdown. The `devDependencies` supply their license texts.
+    ...Object.entries(isStringRecord(inlinedDependencies) ? inlinedDependencies : {}).map(
+      ([name, version]) => ({ packageDir: join(projectDir, 'node_modules', name), version }),
+    ),
   ],
 });
 if (!existsSync(join(projectDir, 'LICENSE'))) {
