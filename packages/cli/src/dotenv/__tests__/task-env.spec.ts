@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LoadedEnvGraph } from '../integration.ts';
+import { resetProcessState } from './fake-integration.ts';
 
 // The variables of the shell, which a cached task does not have.
 const runner = vi.hoisted(() => ({
@@ -39,8 +40,7 @@ let task: Awaited<ReturnType<typeof importModule>>;
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-task-'));
-  // The module keeps the variables that it added to the process.
-  vi.resetModules();
+  resetProcessState();
   task = await importModule();
 });
 
@@ -192,11 +192,13 @@ describe('trackVariables', () => {
     ]);
   });
 
-  it('tracks a variable that Vite+ added to the process', () => {
+  it('tracks a variable that Vite+ added to the process, also with another copy', async () => {
     reserve('VP_TEST_ADDED');
     fs.writeFileSync(path.join(root, '.env.schema'), 'VP_TEST_ADDED=\n');
     runner.env = { VP_TEST_ADDED: 'shell' };
     task.addHiddenVariables(root);
+    vi.resetModules();
+    task = await importModule();
     task.trackVariables(
       { config: { VP_TEST_ADDED: { value: 'shell' } } },
       { secrets: false, userEnv: { VP_TEST_ADDED: 'shell' } },

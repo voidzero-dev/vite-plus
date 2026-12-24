@@ -188,11 +188,20 @@ function createDotenvPlugins(): Array<Plugin> {
               },
             };
           }
-          if (env.command === 'build' && loadedSchema() !== undefined) {
-            const { replaceHtmlKeys } = await import('./client-env.ts');
-            main.transformIndexHtml = {
-              order: 'pre',
-              handler: (html) => ownConfig && replaceHtmlKeys(html, ownConfig),
+          if (env.command === 'build') {
+            main.configEnvironment = {
+              // The last hook before Vite reads the env. Another build can load
+              // its schema until then.
+              order: 'post',
+              async handler() {
+                if (loadedSchema() !== undefined) {
+                  const { replaceHtmlKeys } = await import('./client-env.ts');
+                  main.transformIndexHtml = {
+                    order: 'pre',
+                    handler: (html) => ownConfig && replaceHtmlKeys(html, ownConfig),
+                  };
+                }
+              },
             };
           }
           return undefined;

@@ -125,7 +125,7 @@ describe('unloadUnusedSchema', () => {
 });
 
 describe('loadEnv', () => {
-  it('has no value that varlock resolved for an earlier config', () => {
+  it('has no value that varlock resolved for an earlier config', async () => {
     fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nVITE_KEY=own\n');
     fs.writeFileSync(path.join(root, '.env.staging'), 'VITE_RATE=1.20\n');
     vi.stubEnv('VITE_SHELL', 'shell');
@@ -135,6 +135,11 @@ describe('loadEnv', () => {
     const values = { VITE_API: 'schema', VITE_KEY: 'schema', VITE_SCHEMA: 'schema' };
     loadSchemaWith(values, { VITE_KEY: 'shell' });
     expect(loadEnv('staging', root)).toEqual(own);
+    // Another copy of Vite+, such as the CommonJS build next to the ES module.
+    vi.resetModules();
+    const copy = await import('../own-env.ts');
+    expect(copy.loadEnv).not.toBe(loadEnv);
+    expect(copy.loadEnv('staging', root)).toEqual(own);
     expect(process.env).toMatchObject(values);
   });
 

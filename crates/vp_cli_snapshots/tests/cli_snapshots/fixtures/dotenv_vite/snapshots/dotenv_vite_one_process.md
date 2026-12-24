@@ -1,6 +1,6 @@
 # dotenv_vite_one_process
 
-Each config of a process has its own env: two builds at the same time, and the tests after a global setup that builds.
+Each config of a process has its own env: two builds at the same time, a build of a CommonJS package without a schema, and the tests after a global setup that builds.
 
 ## `vp install --ignore-scripts`
 
@@ -48,12 +48,39 @@ test('\''has the env of the tests'\'', () => {
 '`
 
 
+## `vpt write-file docs/package.json '{ "name": "docs", "private": true }
+'`
+
+
+## `vpt write-file docs/vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
+
+export default defineConfig({
+  dotenv: { schema: false },
+  build: { modulePreload: { polyfill: false }, rolldownOptions: { output: { entryFileNames: '\''[name].js'\'' } } },
+});
+'`
+
+
+## `vpt write-file docs/.env 'VITE_API_URL=https://docs.example.com
+'`
+
+
+## `vpt write-file docs/index.html '<title>%VITE_API_URL%</title>
+<script type="module" src="/main.js"></script>
+'`
+
+
+## `vpt write-file docs/main.js 'document.body.textContent = '\''docs: '\'' + import.meta.env.VITE_API_URL;
+'`
+
+
 ## `vpt write-file setup.ts 'import { build } from '\''vite-plus'\'';
 
 export default async () => {
   await Promise.all(
     ['\''staging'\'', '\''production'\''].map((mode) => build({ mode, logLevel: '\''warn'\'', build: { outDir: '\''dist/'\'' + mode } })),
   );
+  await build({ root: '\''docs'\'', logLevel: '\''warn'\'' });
 };
 '`
 
@@ -109,4 +136,18 @@ dist/production/assets/index.js: found "env: https://prod.example.com, client: h
 
 ```
 dist/production/index.html: found "<title>https://prod.example.com</title>"
+```
+
+## `vpt grep-file docs/dist/index.js 'docs: https://docs.example.com'`
+
+the config of this package loads the CommonJS build of Vite+
+
+```
+docs/dist/index.js: found "docs: https://docs.example.com"
+```
+
+## `vpt grep-file docs/dist/index.html <title>https://docs.example.com</title>`
+
+```
+docs/dist/index.html: found "<title>https://docs.example.com</title>"
 ```

@@ -49,8 +49,6 @@ let stages: Array<unknown>;
 
 beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-test-run-')));
-  // The modules keep the last load of the process.
-  vi.resetModules();
   resetProcessState();
   modules = await importModules();
   // vite.config.ts imports vite-plus first.
