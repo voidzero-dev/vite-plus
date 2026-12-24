@@ -74,6 +74,34 @@
       "enabled": false
     },
     {
+      "description": "Hold cross-spawn below 8. Version 8 has no default export, which breaks the CLI build, and on Windows it throws for a command path that contains % or ^.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["pnpm-workspace.yaml"],
+      "matchPackageNames": ["cross-spawn"],
+      "allowedVersions": "<8.0.0"
+    },
+    {
+      "description": "Hold TypeScript in the eval fixtures whose tools reject TypeScript 7: typescript-eslint requires <6.1.0, ts-jest requires <7, and tsup does not support it. The eval step does not fail pull requests, so CI stays green when a fixture cannot install.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "evals/cases/migrate-eslint-prettier/fixture/package.json",
+        "evals/cases/migrate-jest/fixture/package.json",
+        "evals/cases/migrate-tsup-tsx-library/fixture/package.json"
+      ],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<6.1.0"
+    },
+    {
+      "description": "Hold jest-dom below 8 in the eval fixtures. Version 8 requires Vitest 5, but migrate-vitest-v5 starts from Vitest 4, and version 8 removes the matcher type conflict that migrate-jest tests.",
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "evals/cases/migrate-jest/fixture/package.json",
+        "evals/cases/migrate-vitest-v5/fixture/package.json"
+      ],
+      "matchPackageNames": ["@testing-library/jest-dom"],
+      "allowedVersions": "<8.0.0"
+    },
+    {
       "description": "Require review for Windows SDK and cargo-xwin updates.",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/actions/setup-xwin/action.yml"],
