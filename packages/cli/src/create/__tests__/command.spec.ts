@@ -206,6 +206,34 @@ describe('runCommandAndDetectProjectDir', () => {
         }),
       ).toBe(path.join('packages', 'my-app'));
     });
+
+    it.each([[['ui', 'feature/web']], [['feature/web', 'ui']]])(
+      'prefers a new nested package over a replaced sibling with writes to %j',
+      async (writtenDirs) => {
+        writePackageJson('ui');
+
+        expect(
+          await detectProjectDir(writtenDirs, () => {
+            replacePackageJson('ui', 'edited-ui');
+            writePackageJson('feature/web');
+          }),
+        ).toBe(path.join('packages', 'feature/web'));
+      },
+    );
+
+    it('ignores an existing directory that it cannot read', async () => {
+      const privateDir = path.join(packagesDir, 'private');
+      fs.mkdirSync(privateDir);
+      fs.chmodSync(privateDir, 0o000);
+
+      try {
+        expect(
+          await detectProjectDir(['private', 'my-app'], () => writePackageJson('my-app')),
+        ).toBe(path.join('packages', 'my-app'));
+      } finally {
+        fs.chmodSync(privateDir, 0o700);
+      }
+    });
   });
 });
 

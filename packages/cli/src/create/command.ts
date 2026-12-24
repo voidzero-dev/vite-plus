@@ -13,8 +13,13 @@ export interface ExecutionWithProjectDir extends ExecutionResult {
   node?: ProjectNode;
 }
 
+/** Returns `null` when the file is not accessible, so that it can exist or not. */
 function lstatPackageJson(dir: string) {
-  return fs.lstatSync(path.join(dir, 'package.json'), { bigint: true, throwIfNoEntry: false });
+  try {
+    return fs.lstatSync(path.join(dir, 'package.json'), { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
 }
 
 export async function runCommandAndDetectProjectDir(
@@ -22,13 +27,13 @@ export async function runCommandAndDetectProjectDir(
   parentDir?: string,
 ): Promise<ExecutionWithProjectDir> {
   const cwd = parentDir ? path.join(options.cwd, parentDir) : options.cwd;
-  const existingPackages = new Map<string, fs.BigIntStats>();
+  const existingPackages = new Map<string, fs.BigIntStats | null>();
   if (parentDir) {
     fs.mkdirSync(cwd, { recursive: true });
     // Get existing packages before running the command
     for (const entry of fs.readdirSync(cwd, { withFileTypes: true })) {
-      const stats = entry.isDirectory() && lstatPackageJson(path.join(cwd, entry.name));
-      if (stats) {
+      const stats = entry.isDirectory() ? lstatPackageJson(path.join(cwd, entry.name)) : undefined;
+      if (stats !== undefined) {
         existingPackages.set(entry.name, stats);
       }
     }
@@ -47,8 +52,9 @@ export async function runCommandAndDetectProjectDir(
 
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
-  let projectDir: string | undefined;
-  let minDepth = Infinity;
+  const newDirs: Array<string> = [];
+  const replacedDirs: Array<string> = [];
+  let writesToCwd = false;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
     // The binding returns slash-separated relative paths even on Windows.
@@ -56,32 +62,35 @@ export async function runCommandAndDetectProjectDir(
       const dir = path.posix.dirname(filePath);
 
       if (dir === '.' || dir === '') {
-        projectDir ??= '.';
+        writesToCwd = true;
         continue;
       }
-      const segments = dir.split('/');
-      if (segments.includes('node_modules')) {
+      if (dir.split('/').includes('node_modules')) {
         continue;
       }
-      let depth = segments.length;
       const before = existingPackages.get(dir);
-      if (before) {
-        // A template can edit an existing sibling package, which is not the project.
-        // A template that replaces an existing project creates a new package.json file.
-        const after = lstatPackageJson(path.join(cwd, dir));
-        if (!after || (after.ino === before.ino && after.birthtimeNs === before.birthtimeNs)) {
-          continue;
-        }
-        // Rank it after a sibling that did not exist, but before its own nested packages.
-        depth += 0.5;
+      if (before === undefined) {
+        newDirs.push(dir);
+        continue;
       }
-
-      if (depth < minDepth) {
-        minDepth = depth;
-        projectDir = dir;
+      // A template can edit an existing sibling package, which is not the project.
+      // A template that replaces an existing project creates a new package.json file.
+      const after = lstatPackageJson(path.join(cwd, dir));
+      if (
+        before &&
+        after &&
+        (after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs)
+      ) {
+        replacedDirs.push(dir);
       }
     }
   }
+
+  // Prefer a new package over a replaced one, except when the replaced one contains it.
+  const [newDir] = newDirs
+    .filter((dir) => !replacedDirs.some((replaced) => dir.startsWith(`${replaced}/`)))
+    .toSorted((a, b) => a.split('/').length - b.split('/').length);
+  let projectDir: string | undefined = newDir ?? replacedDirs[0] ?? (writesToCwd ? '.' : undefined);
 
   // If parentDir is provided, join it with the project directory
   if (parentDir && projectDir) {
