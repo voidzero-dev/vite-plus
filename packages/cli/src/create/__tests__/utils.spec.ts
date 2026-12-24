@@ -16,6 +16,7 @@ import {
   getProjectDirFromPackageName,
   renameFiles,
   shouldConfigureEditorsForCreate,
+  trackWorkspaceFiles,
 } from '../utils.ts';
 
 describe('getProjectDirFromPackageName', () => {
@@ -42,6 +43,57 @@ describe('editor configuration policy', () => {
   it('keeps --no-editor as an explicit opt-out in every workspace mode', () => {
     expect(shouldConfigureEditorsForCreate({ isMonorepo: false, editor: false })).toBe(false);
     expect(shouldConfigureEditorsForCreate({ isMonorepo: true, editor: false })).toBe(false);
+  });
+});
+
+describe('trackWorkspaceFiles', () => {
+  let root: string;
+
+  function write(name: string, content: string) {
+    fs.writeFileSync(path.join(root, name), content);
+  }
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-workspace-files-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('lists changed and new workspace files of a Vite+ workspace', async () => {
+    write('package.json', '{"devDependencies":{"vite-plus":"catalog:"}}');
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write('other.yaml', 'a: 1\n');
+    const getChangedFiles = trackWorkspaceFiles(root);
+    expect(await getChangedFiles()).toEqual([]);
+
+    write('pnpm-workspace.yaml', "catalog:\n  '@vitest/ui': 5.0.0\n");
+    write('.yarnrc.yml', 'nodeLinker: node-modules\n');
+    write('other.yaml', 'a: 2\n');
+    expect(await getChangedFiles()).toEqual(['pnpm-workspace.yaml', '.yarnrc.yml']);
+  });
+
+  it.each([
+    ['does not depend on Vite+', '{"private":true}', undefined],
+    ['has no package.json', undefined, undefined],
+    [
+      'disables the format check',
+      '{"devDependencies":{"vite-plus":"catalog:"}}',
+      'export default { check: { fmt: false } };',
+    ],
+  ])('lists nothing when the workspace root %s', async (_name, packageJson, config) => {
+    if (packageJson) {
+      write('package.json', packageJson);
+    }
+    if (config) {
+      write('vite.config.ts', config);
+    }
+    write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\n");
+    const getChangedFiles = trackWorkspaceFiles(root);
+
+    write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\ncatalog:\n  vite: 8.0.0\n");
+    expect(await getChangedFiles()).toEqual([]);
   });
 });
 

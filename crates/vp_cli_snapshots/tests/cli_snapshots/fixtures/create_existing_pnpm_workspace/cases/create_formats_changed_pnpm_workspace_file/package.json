@@ -1,0 +1,8 @@
+{
+  "name": "vite-plus-workspace",
+  "private": true,
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  },
+  "packageManager": "pnpm@11.24.0"
+}
