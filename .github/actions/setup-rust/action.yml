@@ -17,8 +17,11 @@ inputs:
   cache-key:
     description: Shared cache key prefix.
     default: main
-  cache-workspace-crates:
-    description: Whether to include workspace crates in the cache.
+  reuse-rolldown-crates:
+    description: >-
+      Whether to cache the crates of the pinned Rolldown checkout. Run the
+      clone action first. The build must use `napi build --binary-only`,
+      because type generation makes Cargo rebuild these crates.
     default: 'false'
   target-dir:
     description: Custom Cargo target directory.
@@ -43,6 +46,18 @@ runs:
       env:
         SETUP_RUST_ACTION_PATH: ${{ github.action_path }}
 
+    # The key pins the Rolldown commit, so cached crates match their sources.
+    - name: Resolve Rolldown cache key
+      id: rolldown
+      if: inputs.reuse-rolldown-crates == 'true'
+      shell: bash
+      run: |
+        if [[ -n "$(git -C rolldown status --porcelain -- crates)" ]]; then
+          echo "::error::Rolldown crates differ from the pinned commit"
+          exit 1
+        fi
+        echo "key=-rolldown-$(git -C rolldown rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.restore-cache == 'true'
       env:
@@ -54,11 +69,22 @@ runs:
         # Keys that end in `-ci` hold dependencies built with [profile.ci]. The key
         # does not cover the profile, and rust-cache saves nothing after an exact
         # match. Raise the version here when that profile changes.
-        shared-key: ${{ inputs.cache-key }}${{ endsWith(inputs.cache-key, '-ci') && '-v2' || '' }}
+        shared-key: ${{ inputs.cache-key }}${{ endsWith(inputs.cache-key, '-ci') && '-v2' || '' }}${{ steps.rolldown.outputs.key }}
         save-if: ${{ inputs.save-cache == 'true' }}
-        cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
+        cache-workspace-crates: ${{ inputs.reuse-rolldown-crates }}
         cache-targets: ${{ inputs.target-dir && 'false' || 'true' }}
         cache-directories: ${{ inputs.target-dir || '' }}
+
+    # Cargo compares modification times, and a checkout gives every file the
+    # current time. A fixed time lets Cargo reuse the cached Rolldown crates.
+    # Refresh the other workspace crates: main can save a cache after this job
+    # checked out its sources, and Cargo would then reuse the crates from main.
+    - name: Set source times for cached crates
+      if: inputs.reuse-rolldown-crates == 'true'
+      shell: bash
+      run: |
+        find crates packages/cli/binding oxc-node -name '*.rs' -exec touch {} +
+        find rolldown/crates -exec env TZ=UTC touch -h -t 200001010000 {} +
 
     - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
       if: inputs.tools

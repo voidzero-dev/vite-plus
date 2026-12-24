@@ -290,13 +290,60 @@ jobs:
           path: windows-tests.tar.zst
           retention-days: 7
 
-      # Separate archive for the PTY snapshot suite (excluded from the
-      # unit-test archive above): its suite needs vp, node, and a built
-      # packages/cli/dist at runtime, which only cli-snapshot-test-windows
-      # provides. The archive carries the cli_snapshots test binary plus the
-      # vpt helper; nextest rewrites CARGO_MANIFEST_DIR/CARGO_BIN_EXE_vpt at
-      # run time so the relocated binaries find fixtures and helpers.
+  # Separate archive for the PTY snapshot suite (excluded from the
+  # unit-test archive above): its suite needs vp, node, and a built
+  # packages/cli/dist at runtime, which only cli-snapshot-test-windows
+  # provides. The archive carries the cli_snapshots test binary plus the
+  # vpt helper; nextest rewrites CARGO_MANIFEST_DIR/CARGO_BIN_EXE_vpt at
+  # run time so the relocated binaries find fixtures and helpers.
+  # Most changes leave the runner alone, so this job caches the archive and
+  # the snapshot shards do not wait for the unit-test build.
+  build-windows-snapshot-tests:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code-changed == 'true'
+    name: Build Windows snapshot tests
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
+    env:
+      XWIN_ACCEPT_LICENSE: '1'
+      # See build-windows-tests.
+      CXXFLAGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      # The runner reads its fixtures at run time. The key covers all other
+      # files in the crate, and Cargo.lock covers its dependencies, which are
+      # all external. Raise the version when the build step below changes.
+      - name: Restore snapshot test archive
+        id: archive-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: windows-snapshot-tests.tar.zst
+          key: >-
+            windows-snapshot-tests-v1-${{
+              hashFiles(
+                'Cargo.lock',
+                'Cargo.toml',
+                'rust-toolchain.toml',
+                '.cargo/config.toml',
+                'crates/vp_cli_snapshots/**',
+                '!crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**',
+                '.github/actions/setup-xwin/action.yml'
+              )
+            }}
+
+      - uses: ./.github/actions/clone
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+
+      # Restore only: build-windows-tests saves this Rust cache.
+      - uses: ./.github/actions/setup-xwin
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        with:
+          cache-key: windows-cross
+          tools: cargo-nextest
+
       - name: Build snapshot test archive
+        if: steps.archive-cache.outputs.cache-hit != 'true'
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
@@ -310,7 +357,14 @@ jobs:
         with:
           name: windows-snapshot-test-archive
           path: windows-snapshot-tests.tar.zst
+          if-no-files-found: error
           retention-days: 7
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        with:
+          path: windows-snapshot-tests.tar.zst
+          key: ${{ steps.archive-cache.outputs.cache-primary-key }}
 
   test-windows:
     needs: build-windows-tests
@@ -1131,6 +1185,8 @@ jobs:
         with:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: cli-snapshot-test-${{ matrix.target }}-ci
+          # The Linux GNU build generates the binding types.
+          reuse-rolldown-crates: ${{ matrix.target == 'aarch64-apple-darwin' }}
 
       - uses: ./.github/actions/setup-ci-node
 
@@ -1328,13 +1384,14 @@ jobs:
   # Runs the PTY snapshot suite (crates/vp_cli_snapshots) on Windows with
   # BOTH vp flavors, without a Rust toolchain on the runner: the test binary
   # and vpt arrive cross-compiled in the nextest archive from
-  # build-windows-tests, the global vp comes prebuilt from build-windows-cli,
-  # and the JS CLI is built here (skip-native) for the local flavor.
+  # build-windows-snapshot-tests, the global vp comes prebuilt from
+  # build-windows-cli, and the JS CLI is built here (skip-native) for the
+  # local flavor.
   cli-snapshot-test-windows:
     name: CLI snapshot test (Windows, shard ${{ matrix.shard }}/3)
     needs:
       - build-windows-cli
-      - build-windows-tests
+      - build-windows-snapshot-tests
     strategy:
       fail-fast: false
       matrix:
@@ -1911,6 +1968,7 @@ jobs:
       - docs-fmt
       - test
       - build-windows-tests
+      - build-windows-snapshot-tests
       - test-windows
       - build-windows-cli
       - test-musl

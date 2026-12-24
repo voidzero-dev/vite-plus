@@ -144,21 +144,15 @@ runs:
       with:
         tool: cargo-zigbuild@0.25.0
 
-    # Test binaries can share dependencies in one Cargo build. Release builds
-    # optimize the CLI for size. The musl CLI and addon need different CRT modes.
+    # Build the CLI first so the process that unpacks the GNU toolchain
+    # releases its memory before the binding build starts on the 8 GB runner.
     - name: Build Rust CLI and NAPI binding (Linux GNU)
       if: steps.native.outputs.build == 'true' && contains(inputs.target, 'linux') && !contains(inputs.target, 'musl')
       shell: bash
       run: |
-        args=(--profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" --use-napi-cross)
-        if [[ "$INPUTS_PROFILE" == ci ]]; then
-          args+=(-- -p vite-plus-cli -p vp_global_cli)
-        else
-          # Let the toolchain unpacker exit before the release binding build on 8 GB runners.
-          CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
-            pnpm exec napi build --use-napi-cross --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
-        fi
-        pnpm --filter=vite-plus build-native "${args[@]}"
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          pnpm exec napi build --use-napi-cross --target "$INPUTS_TARGET" --profile "$INPUTS_PROFILE" -p vp_global_cli
+        pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" --use-napi-cross
       env:
         INPUTS_TARGET: ${{ inputs.target }}
         INPUTS_PROFILE: ${{ inputs.profile }}
@@ -181,13 +175,15 @@ runs:
         TARGET_CFLAGS: ${{ contains(inputs.target, 'aarch64') && '-D_BSD_SOURCE' || '' }}
         DEBUG: napi:*
 
-    - name: Build NAPI binding and include the CLI for tests (non-Linux targets)
+    - name: Build NAPI bindings (non-Linux targets)
       if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') && inputs.skip-binding != 'true'
       shell: bash
       run: |
         args=(--profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET")
+        # Test builds use the committed types, which the Linux GNU job checks.
+        # Type generation makes Cargo rebuild the cached Rolldown crates.
         if [[ "$INPUTS_PROFILE" == ci ]]; then
-          args+=(-- -p vite-plus-cli -p vp_global_cli)
+          args+=(--binary-only)
         fi
         pnpm --filter=vite-plus build-native "${args[@]}"
       env:
@@ -196,9 +192,7 @@ runs:
         DEBUG: napi:*
 
     - name: Build Rust CLI binary (non-Linux targets)
-      if: >-
-        steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux') &&
-        (inputs.profile != 'ci' || inputs.skip-binding == 'true')
+      if: steps.native.outputs.build == 'true' && !contains(inputs.target, 'linux')
       shell: bash
       run: |
         cargo build --profile "$INPUTS_PROFILE" --target "$INPUTS_TARGET" -p vp_global_cli
