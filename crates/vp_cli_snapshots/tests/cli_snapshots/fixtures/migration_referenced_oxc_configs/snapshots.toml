@@ -1,0 +1,15 @@
+[[case]]
+name = "migration_referenced_oxc_configs"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "Both configs merge, and the CI workflow keeps .oxlintrc.json" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "The scripts no longer select a JSON config" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
+  { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"] },
+  { argv = ["vp", "run", "lint"], comment = "The script reports the migrated rule", continue-on-failure = true },
+  { argv = ["vp", "run", "fmt"], comment = "The script uses the migrated format options" },
+  { argv = ["vp", "lint", "-c", ".oxlintrc.json", "src"], comment = "The command in the CI workflow still works", continue-on-failure = true },
+]
