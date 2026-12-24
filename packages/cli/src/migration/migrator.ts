@@ -15,6 +15,7 @@ export * from './migrator/vitest-v5.ts';
 export * from './migrator/catalog.ts';
 export * from './migrator/yarn.ts';
 export * from './migrator/release-age.ts';
+export * from './migrator/vitepress.ts';
 export * from './migrator/source-scan.ts';
 export * from './migrator/vite-plus-bootstrap.ts';
 export * from './migrator/package-json.ts';
