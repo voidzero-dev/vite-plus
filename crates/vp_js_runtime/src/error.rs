@@ -37,8 +37,12 @@ pub enum Error {
     #[error("Failed to parse SHASUMS256.txt: {reason}")]
     ShasumsParseFailed { reason: Str },
 
-    /// Hash not found in SHASUMS file
-    #[error("Hash not found for {filename} in SHASUMS256.txt")]
+    /// Hash not found in SHASUMS file: the release has no archive for the platform
+    #[error(
+        "SHASUMS256.txt does not list {filename}: this Node.js release has no prebuilt archive \
+         for your platform. Use another Node.js version, or install Node.js with your system \
+         package manager and run `vp env off node` to use it"
+    )]
     HashNotFound { filename: Str },
 
     /// PGP signature verification of the SHASUMS file failed

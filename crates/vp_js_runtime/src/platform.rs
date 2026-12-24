@@ -148,7 +148,6 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64"),
-            (Platform { os: Os::Android, arch: Arch::X64 }, "android-x64"),
             (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),

@@ -101,6 +101,7 @@ jobs:
           filters: |
             android:
               - 'crates/vp_shared/**'
+              - 'crates/vp_js_runtime/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -440,14 +441,15 @@ jobs:
 
       # aws-lc-sys compiles C for the target, and rustc links through the
       # NDK's clang. API level 24 is the oldest Android that Termux supports.
-      - name: Build vp_shared tests
+      # vp_js_runtime only needs to compile. The emulator runs vp_shared alone.
+      - name: Build tests
         run: |
           ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
           export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
           test_binary=$(
-            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
+            cargo test -p vp_shared -p vp_js_runtime --lib --target x86_64-linux-android --no-run \
               --message-format=json-render-diagnostics |
               jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
           )

@@ -403,9 +403,6 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
         return Ok(runtime);
     }
 
-    // Validate platform support before taking the install lock or logging a download.
-    let download_info = provider.get_download_info(version, platform)?;
-
     // Lock before downloading so concurrent commands share one download and
     // extraction. A peer may finish installing while we wait for the lock.
     let _lock = lock_installation(install_dir, version).await?;
@@ -415,6 +412,9 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
 
     let download_message = format!("Downloading {} v{version}...", provider.name());
     tracing::info!("{download_message}");
+
+    // Get download info from provider
+    let download_info = provider.get_download_info(version, platform);
 
     // Staying beside the install dir keeps the final rename on one filesystem.
     let staging_path = crate::cache::staging_dir(&runtime_dir, version);
@@ -1102,7 +1102,6 @@ mod tests {
     use crate::provider::{ArchiveFormat, DownloadInfo};
 
     /// A fixed version index, so resolved versions don't move with new Node.js releases.
-    #[cfg(not(target_os = "android"))]
     const NODE_INDEX: &str = r#"[
         {"version": "v25.1.0", "lts": false},
         {"version": "v24.11.0", "lts": "Krypton"},
@@ -1115,7 +1114,6 @@ mod tests {
     /// Run `test` on an empty project dir with an empty `VP_HOME`, against a local
     /// mirror serving [`NODE_INDEX`] and a mock archive for every listed version.
     /// `downloads` lists each expected archive download; repeat a version to expect it twice.
-    #[cfg(not(target_os = "android"))]
     async fn with_mock_mirror<Fut: Future<Output = ()>>(
         downloads: &[&str],
         test: impl FnOnce(AbsolutePathBuf) -> Fut,
@@ -1146,9 +1144,7 @@ mod tests {
                 let mut archives = Vec::new();
                 for entry in &entries {
                     let version = entry.version.trim_start_matches('v');
-                    let info = NodeProvider::new()
-                        .get_download_info(version, Platform::current())
-                        .unwrap();
+                    let info = NodeProvider::new().get_download_info(version, Platform::current());
                     let archive = mock_runtime_archive(&info);
                     let hash = hex::encode(Sha256::digest(&archive));
                     server
@@ -1239,7 +1235,6 @@ mod tests {
         });
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_dev_engines() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -1259,7 +1254,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_multiple_runtimes() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -1283,7 +1277,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_no_dev_engines() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -1308,7 +1301,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_does_not_write_back_when_no_version() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -1341,7 +1333,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_does_not_write_back_when_version_specified() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -1372,7 +1363,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_v_prefix_exact_version() {
         with_mock_mirror(&["20.18.0"], |temp_path| async move {
@@ -1392,7 +1382,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_no_package_json() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -1476,7 +1465,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_inherits_parent_node_version() {
         with_mock_mirror(&["20.18.0"], |temp_path| async move {
@@ -1504,6 +1492,7 @@ mod tests {
 
     /// Downloads a real Node.js release: only the published archive proves that its
     /// signed checksums, top-level directory, and binary path match what the provider expects.
+    /// Node.js publishes no Android archives.
     #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_node_integration() {
@@ -1539,7 +1528,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_node_cache_reuse() {
         // One expected download: the second call must be served from the cache
@@ -1554,7 +1542,6 @@ mod tests {
     }
 
     /// Test that incomplete installations are cleaned up and re-downloaded
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_incomplete_installation_cleanup() {
         with_mock_mirror(&["20.18.0", "20.18.0"], |_| async {
@@ -1577,7 +1564,6 @@ mod tests {
 
     /// A killed install leaves its staging dir behind, so the next install must
     /// resume that partial archive and then remove the staging dir.
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_interrupted_download_resumes_from_staging() {
         use httpmock::prelude::*;
@@ -1593,8 +1579,7 @@ mod tests {
             ],
             |_| async {
                 let version = "20.17.0";
-                let info =
-                    NodeProvider::new().get_download_info(version, Platform::current()).unwrap();
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
                 let archive = mock_runtime_archive(&info);
                 let hash = hex::encode(Sha256::digest(&archive));
                 server
@@ -1648,7 +1633,6 @@ mod tests {
     }
 
     /// Shared setup for tests that stage an archive before installing 20.17.0.
-    #[cfg(not(target_os = "android"))]
     async fn mock_staged_install(
         server: &httpmock::MockServer,
         staged: impl FnOnce(&[u8]) -> Vec<u8>,
@@ -1656,7 +1640,7 @@ mod tests {
         use httpmock::prelude::*;
         use sha2::{Digest, Sha256};
 
-        let info = NodeProvider::new().get_download_info("20.17.0", Platform::current()).unwrap();
+        let info = NodeProvider::new().get_download_info("20.17.0", Platform::current());
         let archive = mock_runtime_archive(&info);
         let hash = hex::encode(Sha256::digest(&archive));
         server
@@ -1673,7 +1657,6 @@ mod tests {
 
     /// An attempt killed during extraction leaves a complete archive, which the
     /// next attempt must install without downloading it again.
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_verified_staged_archive_is_not_downloaded_again() {
         use httpmock::prelude::*;
@@ -1710,7 +1693,6 @@ mod tests {
 
     /// A mirror that stays busy fails the install but keeps the partial archive
     /// for the next attempt, instead of restarting the download from zero.
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_busy_mirror_keeps_the_partial_archive() {
         use httpmock::prelude::*;
@@ -1757,7 +1739,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_failed_verification_removes_staging() {
         use httpmock::prelude::*;
@@ -1772,8 +1753,7 @@ mod tests {
             ],
             |_| async {
                 let version = "20.17.0";
-                let info =
-                    NodeProvider::new().get_download_info(version, Platform::current()).unwrap();
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
                 let archive = mock_runtime_archive(&info);
                 server
                     .mock_async(|when, then| {
@@ -1803,7 +1783,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_failed_publish_removes_staging() {
         with_mock_mirror(&["20.18.0"], |_| async {
@@ -1872,7 +1851,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     fn mock_runtime_archive(info: &crate::provider::DownloadInfo) -> Vec<u8> {
         use std::io::{Cursor, Write};
 
@@ -1902,7 +1880,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_concurrent_downloads() {
         use httpmock::prelude::*;
@@ -1917,8 +1894,7 @@ mod tests {
             ],
             |_| async {
                 let version = "20.17.0";
-                let info =
-                    NodeProvider::new().get_download_info(version, Platform::current()).unwrap();
+                let info = NodeProvider::new().get_download_info(version, Platform::current());
                 let archive = mock_runtime_archive(&info);
                 let hash = hex::encode(Sha256::digest(&archive));
                 let checksums = server
@@ -1960,7 +1936,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_failed_download_releases_installation_lock() {
         use httpmock::prelude::*;
@@ -2003,7 +1978,6 @@ mod tests {
     // Multi-source version reading tests
     // ==========================================
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_node_version_file_takes_priority() {
         with_mock_mirror(&["20.18.0"], |temp_path| async move {
@@ -2025,7 +1999,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_dev_engines_takes_priority_over_engines_node() {
         with_mock_mirror(&["22.21.0"], |temp_path| async move {
@@ -2044,7 +2017,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_only_engines_node_source() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2061,7 +2033,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_node_version_file_partial_version() {
         with_mock_mirror(&["20.18.1"], |temp_path| async move {
@@ -2080,7 +2051,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_node_version_file_single_part_version() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2111,7 +2081,6 @@ mod tests {
     // Invalid version validation tests
     // ==========================================
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_node_version_file_is_ignored() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -2130,7 +2099,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_engines_node_is_ignored() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -2146,7 +2114,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_dev_engines_runtime_with_ignore_falls_through() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -2164,7 +2131,6 @@ mod tests {
 
     // npm and pnpm reject Node.js aliases in devEngines.runtime.version, and
     // npm treats onFail "download" like "error" for an invalid version
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_dev_engines_runtime_fails_for_error_and_download() {
         with_mock_mirror(&[], |temp_path| async move {
@@ -2194,7 +2160,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_dev_engines_runtime_alias_with_warn_falls_through_to_engines_node() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2211,7 +2176,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_parent_dev_engines_runtime_alias_falls_through_to_parent_engines_node() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2232,7 +2196,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_parent_node_version_ignores_unparsable_parent_package_json() {
         with_mock_mirror(&["20.18.0"], |temp_path| async move {
@@ -2250,7 +2213,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_node_version_file_falls_through_to_dev_engines_alias_error() {
         with_mock_mirror(&[], |temp_path| async move {
@@ -2265,7 +2227,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_node_version_file_skips_invalid_dev_engines_constraint() {
         with_mock_mirror(&["20.18.0"], |temp_path| async move {
@@ -2280,7 +2241,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_node_version_file_falls_through_to_valid_engines() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2298,7 +2258,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_invalid_engines_falls_through_to_valid_dev_engines() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2438,7 +2397,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_lts_alias_in_node_version() {
         with_mock_mirror(&["20.19.0"], |temp_path| async move {
@@ -2459,7 +2417,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_lts_latest_alias() {
         with_mock_mirror(&["24.11.0"], |temp_path| async move {
@@ -2480,7 +2437,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(not(target_os = "android"))]
     #[tokio::test]
     async fn test_download_runtime_for_project_with_latest_alias_in_node_version() {
         with_mock_mirror(&["25.1.0"], |temp_path| async move {
@@ -2843,28 +2799,6 @@ mod tests {
         .await;
     }
 
-    #[cfg(target_os = "android")]
-    #[tokio::test]
-    async fn test_download_node_returns_unsupported_platform_on_android() {
-        let vp_home = TempDir::new().unwrap();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(vp_home.path().as_os_str()))],
-            |_| async {
-                let expected_platform = Platform::current().to_string();
-                let err = download_runtime(JsRuntimeType::Node, "24.0.0").await.unwrap_err();
-                assert!(
-                    matches!(
-                        err,
-                        Error::UnsupportedPlatform { ref platform, ref runtime }
-                            if platform.as_str() == expected_platform && runtime == "node"
-                    ),
-                    "expected UnsupportedPlatform on Android, got: {err:?}"
-                );
-            },
-        )
-        .await;
-    }
-
     /// The release whose real, signed checksum files are vendored in `assets/test`.
     const SIGNED_VERSION: &str = "22.13.1";
     const SIGNED_ARCHIVE: &str = "node-v22.13.1-linux-x64.tar.gz";
@@ -3069,17 +3003,13 @@ mod tests {
             "node"
         }
 
-        fn platform_string(&self, _platform: Platform) -> Result<Str, Error> {
-            Ok("linux-x64".into())
+        fn platform_string(&self, _platform: Platform) -> Str {
+            "linux-x64".into()
         }
 
-        fn get_download_info(
-            &self,
-            version: &str,
-            _platform: Platform,
-        ) -> Result<DownloadInfo, Error> {
+        fn get_download_info(&self, version: &str, _platform: Platform) -> DownloadInfo {
             let (url, signature) = signed_release_urls(&self.base_url, true);
-            Ok(DownloadInfo {
+            DownloadInfo {
                 archive_url: format!("{}/v{version}/{SIGNED_ARCHIVE}", self.base_url).into(),
                 archive_filename: SIGNED_ARCHIVE.into(),
                 archive_format: ArchiveFormat::TarGz,
@@ -3088,7 +3018,7 @@ mod tests {
                     signature: Some(signature),
                 },
                 extracted_dir_name: format!("node-v{version}-linux-x64").into(),
-            })
+            }
         }
 
         fn binary_relative_path(&self, _platform: Platform) -> Str {

@@ -88,20 +88,10 @@ pub trait JsRuntimeProvider: Send + Sync {
 
     /// Get the platform string used in download URLs for this runtime
     /// e.g., "linux-x64", "darwin-arm64", "win-x64"
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsupportedPlatform`] if this provider does not publish
-    /// prebuilt binaries for `platform`.
-    fn platform_string(&self, platform: Platform) -> Result<Str, Error>;
+    fn platform_string(&self, platform: Platform) -> Str;
 
     /// Get download information for a specific version and platform
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::UnsupportedPlatform`] if this provider does not publish
-    /// prebuilt binaries for `platform`.
-    fn get_download_info(&self, version: &str, platform: Platform) -> Result<DownloadInfo, Error>;
+    fn get_download_info(&self, version: &str, platform: Platform) -> DownloadInfo;
 
     /// Get the relative path to the runtime binary from the install directory
     /// e.g., "bin/node" on Unix, "node.exe" on Windows
