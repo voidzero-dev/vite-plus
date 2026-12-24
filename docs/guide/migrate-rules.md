@@ -349,6 +349,18 @@ The migration also skips a package that declares `oxlint` or `@oxlint/plugins` i
 
 The cleanup retains a development dependency on `@oxlint/plugins` when source, package import aliases, or built plugins still reference it. This includes ignored output in directories such as `dist`, `build`, and `out`.
 
+### Oxlint JS Plugin Rules
+
+Oxlint does not start if a rule names a plugin that it cannot find. The migration removes these references when it moves an Oxlint config into `vite.config.ts`, and it prints a warning with the removed names:
+
+- It removes a package name in `jsPlugins` if no `package.json` in the workspace lists the package outside `peerDependencies`, and the rules of that package. For a specifier such as `#lint`, it checks the package or file that `imports` in `package.json` names. It does not check entries in the `{ name, specifier }` form.
+- It keeps a workspace package that the package manager links or that Oxlint can resolve. npm, Yarn, and Bun link all workspace packages. pnpm and isolated installs of Bun link only the packages that a `package.json` lists. If a Bun project has no `node_modules`, the migration assumes an isolated install.
+- It keeps the package that contains the config if the `package.json` of the package has `exports`.
+- In a config with `extends`, it also keeps a package that is only in `node_modules`. It checks each file on its own, and it checks the `jsPlugins` of a file that other configs extend only if the file is the `.oxlintrc.json` in the workspace root.
+- It removes a rule when no `jsPlugins` entry can provide it. A disabled rule goes without a warning, because its removal changes nothing.
+
+Oxlint takes the name of a plugin from the plugin code, so the package name or file path does not always show it. `@e18e/eslint-plugin`, for example, provides the `e18e/*` rules. The migration reads a literal `meta.name` from a local plugin file, also if the file re-exports the plugin from another file, and it does not run the file. If the name of an entry is not certain and matches none of the configured rules, the migration keeps the rules that it cannot assign to an entry. An entry in the `{ name, specifier }` form provides only the rules under its name. A plugin in one override also counts for the rules in the base config and in other overrides, because Oxlint loads all plugins before it reads the rules.
+
 ### esbuild Minification
 
 Vite 8 no longer installs esbuild, so `build.minify: 'esbuild'` and `build.cssMinify: 'esbuild'` fail the build after the upgrade. Migration finds these values in `vite.config.*`, at the top level and under `environments.<name>.build`, and asks what to do:

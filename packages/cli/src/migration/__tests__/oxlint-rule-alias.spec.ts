@@ -12,6 +12,7 @@ describe('Oxlint rule aliases during migration', () => {
       rules: {
         '@typescript-eslint/no-explicit-any': 'error',
         '@typescript-eslint/eslint-plugin/no-explicit-any': 'warn',
+        '@typescript-eslint/no-unused-private-class-members': 'error',
         'typescript-eslint/no-non-null-assertion': 'error',
         'eslint-plugin-react/self-closing-comp': 'error',
         'react-hooks/exhaustive-deps': 'warn',
@@ -37,6 +38,7 @@ describe('Oxlint rule aliases during migration', () => {
     expect(config.rules).toEqual({
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/eslint-plugin/no-explicit-any': 'warn',
+      '@typescript-eslint/no-unused-private-class-members': 'error',
       'typescript-eslint/no-non-null-assertion': 'error',
       'eslint-plugin-react/self-closing-comp': 'error',
       'react-hooks/exhaustive-deps': 'warn',
