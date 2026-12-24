@@ -12,11 +12,15 @@ vi.mock('vite/package.json', () => ({
   default: { bundledVersions: { tsdown: '0.99.0' } },
 }));
 
-const { mockConfirm, mockInfo, mockWarn } = vi.hoisted(() => ({
-  mockConfirm: vi.fn<typeof promptConfirm>(),
-  mockInfo: vi.fn<typeof promptLog.info>(),
-  mockWarn: vi.fn<typeof promptLog.warn>(),
-}));
+const { mockConfirm, mockInfo, mockProbeVersion, mockRunCommandSilently, mockWarn } = vi.hoisted(
+  () => ({
+    mockConfirm: vi.fn<typeof promptConfirm>(),
+    mockInfo: vi.fn<typeof promptLog.info>(),
+    mockProbeVersion: vi.fn<typeof runCommandSilently>(),
+    mockRunCommandSilently: vi.fn<typeof runCommandSilently>(),
+    mockWarn: vi.fn<typeof promptLog.warn>(),
+  }),
+);
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   log: {
@@ -28,7 +32,10 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 
 vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
   ...(await importOriginal()),
-  runCommandSilently: vi.fn<typeof runCommandSilently>(),
+  runCommandSilently: (options: RunCommandOptions) =>
+    options.args.includes('--version')
+      ? mockProbeVersion(options)
+      : mockRunCommandSilently(options),
 }));
 vi.mock('../../utils/cli-prompts.ts', () => ({
   confirm: mockConfirm,
@@ -36,13 +43,11 @@ vi.mock('../../utils/cli-prompts.ts', () => ({
 }));
 
 import { PackageManager } from '../../types/index.ts';
-import { runCommandSilently } from '../../utils/command.ts';
+import type { RunCommandOptions, runCommandSilently } from '../../utils/command.ts';
 import { TSDOWN_MIGRATION_SKILL_URL } from '../../utils/constants.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { confirmTsupMigration, detectTsupProject, migrateTsupToTsdown } from '../migrator/tsup.ts';
 import { createMigrationReport } from '../report.ts';
-
-const mockRunCommandSilently = vi.mocked(runCommandSilently);
 
 function manualMigrationOptions(targetLabel = 'the project root'): string {
   return [
@@ -76,17 +81,20 @@ describe('tsup migration', () => {
       path.join(projectPath, 'tsup.config.ts'),
       "import { defineConfig } from 'tsup';\nexport default defineConfig({ dts: true });\n",
     );
-    mockRunCommandSilently.mockResolvedValue({
-      exitCode: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    });
+    for (const mock of [mockProbeVersion, mockRunCommandSilently]) {
+      mock.mockResolvedValue({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      });
+    }
     mockConfirm.mockResolvedValue(true);
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
     fs.rmSync(projectPath, { recursive: true, force: true });
+    mockProbeVersion.mockReset();
     mockRunCommandSilently.mockReset();
     mockConfirm.mockReset();
     mockInfo.mockReset();
@@ -112,6 +120,39 @@ describe('tsup migration', () => {
           'npm',
           '--no-install',
         ],
+      }),
+    );
+  });
+
+  it.each([
+    [
+      'rejects the bundled version',
+      async () => ({
+        exitCode: 1,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from('ERR_PNPM_NO_MATURE_MATCHING_VERSION'),
+      }),
+    ],
+    ['does not start', () => Promise.reject(new Error('spawn ENOENT'))],
+  ])('uses the newest accepted release when the package manager %s', async (_, probe) => {
+    mockProbeVersion.mockImplementation(probe);
+
+    await expect(
+      migrateTsupToTsdown(projectPath, false, PackageManager.pnpm, 'tsup.config.ts', undefined, {
+        silent: true,
+      }),
+    ).resolves.toBe(true);
+
+    expect(mockProbeVersion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [expect.any(String), 'dlx', 'tsdown-migrate@0.99.0', '--version'],
+        cwd: projectPath,
+      }),
+    );
+    expect(mockRunCommandSilently).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(['dlx', 'tsdown-migrate@>=0.23.0 <=0.99.0', '--no-install']),
+        envs: expect.objectContaining({ PNPM_CONFIG_RESOLUTION_MODE: 'highest' }),
       }),
     );
   });

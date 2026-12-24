@@ -6,6 +6,8 @@ import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import type { RunCommandOptions } from '../../utils/command.ts';
+import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import {
   VITEST_VERSION,
   VITE_PLUS_OVERRIDE_PACKAGES,
@@ -49,6 +51,48 @@ export function releaseAgeEnabled(value: unknown): boolean {
   }
   const age = Number(value);
   return Number.isNaN(age) || age > 0;
+}
+
+/** The command that runs a migration tool with the package manager of the project. */
+export function getMigrationToolCommand(
+  spec: string,
+  args: ReadonlyArray<string>,
+): Pick<RunCommandOptions, 'command' | 'args' | 'envs'> {
+  return {
+    ...getVpCommand(['dlx', spec, ...args]),
+    // With `lowest-direct` in the user's config, pnpm 12 selects the oldest release for `dlx`.
+    envs: { ...process.env, PNPM_CONFIG_RESOLUTION_MODE: 'highest' },
+  };
+}
+
+/**
+ * Select the package spec that `vp dlx` runs for a migration tool.
+ *
+ * The bundled version does not run while a release-age gate blocks it, or when the tool has no
+ * release for it yet. The range then lets the package manager select the newest release that it
+ * accepts. The range is not the first choice, because npm runs an older installed copy that
+ * satisfies it, and npm prefers an older release when `engines` excludes the current Node.js.
+ *
+ * `oldest` is the first release that has the options that the caller passes.
+ */
+export async function resolveMigrationToolSpec(
+  name: string,
+  { bundled, oldest }: { bundled: string; oldest: string },
+  cwd: string,
+): Promise<string> {
+  const bundledSpec = `${name}@${bundled}`;
+  try {
+    const { exitCode } = await runCommandSilently({
+      ...getMigrationToolCommand(bundledSpec, ['--version']),
+      cwd,
+    });
+    if (exitCode === 0) {
+      return bundledSpec;
+    }
+  } catch {
+    // The caller runs the tool with the range and reports the error.
+  }
+  return `${name}@>=${oldest} <=${bundled}`;
 }
 
 export interface RetainedImportDependencies {

@@ -1,0 +1,11 @@
+{
+  "name": "migration-release-age-eslint",
+  "private": true,
+  "scripts": {
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0"
+  },
+  "packageManager": "pnpm@12.28.0"
+}

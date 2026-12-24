@@ -1,0 +1,50 @@
+{
+  "@oxlint/migrate": {
+    "name": "@oxlint/migrate",
+    "dist-tags": {
+      "latest": "1.45.0"
+    },
+    "versions": {
+      "1.43.0": {
+        "name": "@oxlint/migrate",
+        "version": "1.43.0",
+        "bin": {
+          "oxlint-migrate": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.43.0.tgz",
+          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+        }
+      },
+      "1.44.0": {
+        "name": "@oxlint/migrate",
+        "version": "1.44.0",
+        "bin": {
+          "oxlint-migrate": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.44.0.tgz",
+          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+        }
+      },
+      "1.45.0": {
+        "name": "@oxlint/migrate",
+        "version": "1.45.0",
+        "bin": {
+          "oxlint-migrate": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.45.0.tgz",
+          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+        }
+      }
+    },
+    "time": {
+      "created": "2020-01-01T00:00:00.000Z",
+      "modified": "2020-01-02T00:00:00.000Z",
+      "1.43.0": "2020-01-01T00:00:00.000Z",
+      "1.44.0": "2020-01-02T00:00:00.000Z",
+      "1.45.0": "2099-01-01T00:00:00.000Z"
+    }
+  }
+}
