@@ -4422,11 +4422,22 @@ export declare function ensureBlockingStdio(): void;
  */
 export declare function findMonorepoRoot(cwd: string): string | null;
 
+/**
+ * `oxlint` and `oxfmt` imports that `rewriteImportsInDirectory` leaves alone when it gets the
+ * same options, in files under each manifest.
+ */
+export declare function findRetainedOxcPackages(
+  root: string,
+  oxlintOwnerDirs: Array<string>,
+  importRuleConfig: string | undefined | null,
+  projectDirs: Array<string>,
+): Array<RetainedImportPackage>;
+
 /** Upstream Vitest and browser imports preserved in files under each manifest. */
 export declare function findRetainedVitestPackages(
   root: string,
   importRuleConfig: string,
-): Array<RetainedVitestPackage>;
+): Array<RetainedImportPackage>;
 
 /** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
 export declare function getPackageManagerOverride(): PackageManagerOverride | null;
@@ -4650,7 +4661,7 @@ export declare function resolveNpmAuthorization(cwd: string, url: string): strin
 /** Resolve the npm registry for packages in `scope` (without `@`) from the npm config at `cwd`. */
 export declare function resolveNpmRegistry(cwd: string, scope?: string | undefined | null): string;
 
-export interface RetainedVitestPackage {
+export interface RetainedImportPackage {
   packageDir: string;
   dependencies: Array<string>;
 }

@@ -1,0 +1,15 @@
+{
+  "name": "migration-oxc-config-imports",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "build": "vp build",
+    "lint": "vp lint src"
+  },
+  "devDependencies": {
+    "oxfmt": "latest",
+    "oxlint": "latest",
+    "vite-plus": "latest"
+  }
+}

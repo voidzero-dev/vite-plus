@@ -1,0 +1,180 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { WorkspaceInfo } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import { readYamlFile } from '../../utils/yaml.ts';
+import {
+  collectRetainedImportDependencies,
+  detectVitePlusBootstrapPending,
+  ensureVitePlusBootstrap,
+  rewriteMonorepo,
+  rewriteMonorepoProject,
+  rewriteStandaloneProject,
+} from '../migrator.ts';
+
+describe('oxlint and oxfmt imports that migration keeps', () => {
+  let root: string;
+
+  const write = (filename: string, content: string | object) => {
+    const file = path.join(root, filename);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  };
+  const read = (filename: string) => fs.readFileSync(path.join(root, filename), 'utf8');
+  const devDependencies = (dir = '.') =>
+    readJsonFile(path.join(root, dir, 'package.json')).devDependencies;
+  const workspace = (packages: Array<string> = []): WorkspaceInfo => ({
+    rootDir: root,
+    isMonorepo: packages.length > 0,
+    monorepoScope: '',
+    workspacePatterns: packages,
+    parentDirs: [],
+    packages: packages.map((dir) => ({ name: path.basename(dir), path: dir })),
+    packageManager: PackageManager.pnpm,
+    packageManagerVersion: '12.11.2',
+    downloadPackageManager: {
+      name: PackageManager.pnpm,
+      packageName: 'pnpm',
+      version: '12.11.2',
+      installDir: root,
+      binPrefix: root,
+      binPaths: {},
+    },
+  });
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-retained-oxc-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['oxlint', 'oxlint.config.ts', "import { defineConfig } from 'oxlint';"],
+    ['oxlint', 'types.ts', "import type { OxlintConfig } from 'oxlint';"],
+    ['oxlint', 'plugin.ts', "import { defineConfig, defineRule } from 'oxlint';"],
+    ['oxlint', 'plugin.cjs', "const { RuleTester } = require('oxlint/plugins-dev');"],
+    ['oxlint', 'run.mjs', "import.meta.resolve('oxlint/package.json');"],
+    ['oxlint', 'oxlint.config.mjs', "/** @type {import('oxlint').OxlintConfig} */"],
+    ['oxfmt', 'oxfmt.config.ts', "import { defineConfig } from 'oxfmt';"],
+    ['oxfmt', 'format.mjs', "const { format } = await import('oxfmt');"],
+    // The import rewrite skips these files, so every reference in them stays.
+    ['oxlint', '.oxlint/index.mts', "import { defineConfig } from 'oxlint';"],
+    ['oxlint', '.oxlint/rule.test.mts', "import { RuleTester } from 'oxlint/plugins-dev';"],
+    ['oxfmt', 'src/Code.vue', "<script setup>import { format } from 'oxfmt';</script>"],
+  ])('keeps the %s devDependency that %s uses: %s', (tool, filename, source) => {
+    write('package.json', { devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.84.0' } });
+    write(filename, source);
+
+    rewriteStandaloneProject(root, workspace(), true, true);
+
+    expect(read(filename)).toBe(source);
+    const unused = tool === 'oxlint' ? 'oxfmt' : 'oxlint';
+    expect(devDependencies()).toHaveProperty(tool);
+    expect(devDependencies()).not.toHaveProperty(unused);
+    expect(devDependencies()).toHaveProperty('vite-plus');
+  });
+
+  it.each([
+    ['oxlint', "import { defineRule } from 'oxlint';", 'vite-plus/lint/plugins'],
+    ['oxfmt', "import { format } from 'oxfmt';", 'vite-plus/fmt'],
+  ])('removes the %s devDependency after `%s` moves to %s', (tool, source, target) => {
+    write('package.json', { devDependencies: { [tool]: '*' } });
+    write('index.ts', source);
+
+    rewriteStandaloneProject(root, workspace(), true, true);
+
+    expect(read('index.ts')).toContain(`from '${target}'`);
+    expect(devDependencies()).not.toHaveProperty(tool);
+  });
+
+  it('keeps the tool and its catalog entry only where the nearest package declares it', () => {
+    write('pnpm-workspace.yaml', 'packages: [packages/*]\ncatalog: { oxlint: ^1.0.0 }\n');
+    for (const dir of ['.', 'packages/app', 'packages/config', 'packages/lib']) {
+      const declares = dir !== 'packages/app';
+      write(path.join(dir, 'package.json'), {
+        name: path.basename(dir),
+        devDependencies: declares ? { oxlint: 'catalog:' } : {},
+      });
+    }
+    write('packages/app/oxlint.config.ts', "import { defineConfig } from 'oxlint';");
+    write('packages/config/index.ts', "import { defineConfig } from 'oxlint';");
+
+    rewriteMonorepo(workspace(['packages/app', 'packages/config', 'packages/lib']), true, true);
+
+    expect(devDependencies()).toHaveProperty('oxlint', 'catalog:');
+    expect(devDependencies('packages/config')).toMatchObject({
+      oxlint: 'catalog:',
+      'vite-plus': 'catalog:',
+    });
+    expect(devDependencies('packages/lib')).not.toHaveProperty('oxlint');
+    expect(readYamlFile(path.join(root, 'pnpm-workspace.yaml'))).toHaveProperty('catalog.oxlint');
+  });
+
+  it('drops the root tool when a package outside the workspace supplies its own', () => {
+    write('package.json', { devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.84.0' } });
+    write('fixtures/own/package.json', { devDependencies: { oxlint: '^1.0.0' } });
+    write(
+      'fixtures/own/index.ts',
+      "import { defineConfig } from 'oxlint';\nimport { defineConfig as fmt } from 'oxfmt';",
+    );
+
+    rewriteStandaloneProject(root, workspace(), true, true);
+
+    expect(devDependencies()).not.toHaveProperty('oxlint');
+    expect(devDependencies()).toHaveProperty('oxfmt', '^0.84.0');
+    expect(devDependencies('fixtures/own')).toEqual({ oxlint: '^1.0.0' });
+  });
+
+  it.each([
+    ['keeps', null],
+    ['removes', undefined],
+  ])('%s the tool of a plugin API import when the lint rule is %s', (action, ruleConfig) => {
+    write('package.json', { devDependencies: { oxlint: '^1.0.0' } });
+    write('plugin.ts', "import { defineRule } from 'oxlint';");
+
+    const { bundled } = collectRetainedImportDependencies({ rootDir: root }, ruleConfig);
+
+    expect(bundled).toEqual(new Map(action === 'keeps' ? [[root, new Set(['oxlint'])]] : []));
+  });
+
+  it('keeps the tool in a package that joins an existing workspace', () => {
+    write('package.json', { devDependencies: { oxlint: '^1.0.0' } });
+    write('oxlint.config.ts', "import { defineConfig } from 'oxlint';");
+
+    rewriteMonorepoProject(root, PackageManager.pnpm, { skipStagedMigration: true, silent: true });
+
+    expect(devDependencies()).toEqual({ oxlint: '^1.0.0', 'vite-plus': 'catalog:' });
+  });
+
+  it('keeps the tools in an existing Vite+ project and has nothing to change afterwards', () => {
+    write('package.json', {
+      devDependencies: { oxfmt: '^0.84.0', oxlint: '^1.0.0', 'vite-plus': 'latest' },
+    });
+    write('oxlint.config.ts', "import { defineConfig } from 'oxlint';");
+    const pending = () =>
+      detectVitePlusBootstrapPending(
+        root,
+        PackageManager.pnpm,
+        [],
+        '12.11.2',
+        collectRetainedImportDependencies({ rootDir: root }, undefined),
+      );
+    expect(pending()).toBe(true);
+
+    ensureVitePlusBootstrap(
+      workspace(),
+      undefined,
+      collectRetainedImportDependencies({ rootDir: root }, undefined),
+    );
+
+    expect(devDependencies()).toHaveProperty('oxlint', '^1.0.0');
+    expect(devDependencies()).not.toHaveProperty('oxfmt');
+    expect(pending()).toBe(false);
+  });
+});

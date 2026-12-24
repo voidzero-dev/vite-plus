@@ -4302,7 +4302,7 @@ describe('ensureVitePlusBootstrap', () => {
     ensureVitePlusBootstrap(workspace);
     expect(pending()).toBe(false);
 
-    const owners = { vitest: new Set([templateDir]), browser: new Map<string, Set<string>>() };
+    const owners = { vitest: new Set([templateDir]), bundled: new Map<string, Set<string>>() };
     expect(pending(owners)).toBe(true);
     ensureVitePlusBootstrap(workspace, undefined, owners);
     expect(readJson(path.join(templateDir, 'package.json'))).toHaveProperty(
@@ -4356,7 +4356,7 @@ describe('ensureVitePlusBootstrap', () => {
       });
       const retained = {
         vitest: new Set<string>(),
-        browser: new Map([[templateDir, new Set([browser, preview])]]),
+        bundled: new Map([[templateDir, new Set([browser, preview])]]),
       };
 
       ensureVitePlusBootstrap(workspace, undefined, retained);

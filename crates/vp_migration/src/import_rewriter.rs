@@ -1801,6 +1801,16 @@ static PARSED_OXLINT_PLUGIN_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = Lazy
         .expect("failed to parse oxlint plugin rewrite rules")
 });
 
+/// A module reference to `oxlint` or `oxfmt`, with or without a subpath. It also matches the
+/// forms that no rule rewrites, such as `require.resolve('oxlint')` and JSDoc `import('oxlint')`.
+/// A match in other text only keeps a dependency that the project already declares.
+static RE_OXC_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?s)(?:\b(?:from|import|require|resolve|module)|\btypes\s*=)\s*\(?\s*(?:/\*.*?\*/\s*)*['"`](oxlint|oxfmt)(?:/[^'"`]*)?['"`]"#,
+    )
+    .unwrap()
+});
+
 // Regex patterns for rewriting `/// <reference types="..." />` directives.
 // These cannot be handled by ast-grep because triple-slash references are parsed as comments.
 
@@ -2237,6 +2247,25 @@ struct PackageRewriteContext {
     installed_separately: bool,
 }
 
+impl PackageRewriteContext {
+    /// The skips for one file of the package. The lint rule covers Vite, Vitest, and Oxlint
+    /// plugin imports. Migration handles tsdown and oxfmt independently of this rule.
+    fn skip_packages_for_file(
+        &self,
+        import_rule: &ImportRuleConfig,
+        root: &Path,
+        file_path: &Path,
+    ) -> SkipPackages {
+        let mut skip_packages = self.skip_packages;
+        if !import_rule.is_enabled_for(root, file_path) {
+            skip_packages.skip_vite = true;
+            skip_packages.skip_vitest = true;
+            skip_packages.skip_oxlint = true;
+        }
+        skip_packages
+    }
+}
+
 /// Options controlling directory-wide import rewriting.
 #[derive(Debug, Clone, Default)]
 pub struct RewriteImportsOptions {
@@ -2365,6 +2394,57 @@ pub fn find_retained_vitest_packages(
     }
     owners.retain(|_, dependencies| !dependencies.is_empty());
     Ok(owners)
+}
+
+/// Group the `oxlint` and `oxfmt` references that the import rewrite leaves alone by their
+/// nearest manifest. Vite+ does not export every name of these packages, such as
+/// `defineConfig`, so these files still need the package. Call this before migration edits
+/// the manifests, with the options of the rewrite.
+pub fn find_retained_oxc_packages(
+    root: &Path,
+    options: &RewriteImportsOptions,
+) -> Result<BTreeMap<PathBuf, BTreeSet<&'static str>>, Error> {
+    let rewritten: HashMap<PathBuf, PackageRewriteContext> =
+        collect_files_with_context(root, options)?.into_iter().collect();
+    let found: Vec<(PathBuf, BTreeSet<&'static str>)> = file_walker::find_importing_files(root)?
+        .files
+        .into_par_iter()
+        .filter_map(|path| {
+            let content = std::fs::read_to_string(&path).ok()?;
+            // Every reference stays in a file that the rewrite does not cover.
+            let skip_packages = rewritten
+                .get(&path)
+                .map(|context| context.skip_packages_for_file(&options.import_rule, root, &path));
+            let packages = retained_oxc_packages(&content, skip_packages.as_ref());
+            if packages.is_empty() {
+                return None;
+            }
+            let manifest = find_nearest_package_json(&path, root)?;
+            Some((manifest.parent()?.to_path_buf(), packages))
+        })
+        .collect();
+
+    let mut owners: BTreeMap<PathBuf, BTreeSet<&'static str>> = BTreeMap::new();
+    for (owner, packages) in found {
+        owners.entry(owner).or_default().extend(packages);
+    }
+    Ok(owners)
+}
+
+/// The packages that `content` still names after a rewrite with `skip_packages`, or without
+/// a rewrite for `None`.
+fn retained_oxc_packages(
+    content: &str,
+    skip_packages: Option<&SkipPackages>,
+) -> BTreeSet<&'static str> {
+    if !RE_OXC_REFERENCE.is_match(content) {
+        return BTreeSet::new();
+    }
+    let rewritten = skip_packages.map(|skip| rewrite_oxc_imports(content, skip));
+    RE_OXC_REFERENCE
+        .captures_iter(rewritten.as_deref().unwrap_or(content))
+        .map(|captures| if &captures[1] == "oxlint" { "oxlint" } else { "oxfmt" })
+        .collect()
 }
 
 /// Canonical Vite/Vitest config entry basenames, the single source shared with
@@ -2557,20 +2637,21 @@ pub fn rewrite_imports_in_directory(root: &Path) -> Result<BatchRewriteResult, E
     rewrite_imports_in_directory_with_options(root, RewriteImportsOptions::default())
 }
 
-/// Rewrite imports with package-scoped compatibility options.
-pub fn rewrite_imports_in_directory_with_options(
+/// Find the files that the import rewrite covers, each with the context of its package.
+fn collect_files_with_context(
     root: &Path,
-    options: RewriteImportsOptions,
-) -> Result<BatchRewriteResult, Error> {
+    options: &RewriteImportsOptions,
+) -> Result<Vec<(PathBuf, PackageRewriteContext)>, Error> {
     let walk_result = file_walker::find_ts_files(root)?;
 
     // Pre-compute package context for each file (requires mutable cache, done sequentially).
     let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
-    let oxlint_owner_dirs: HashSet<PathBuf> = options.oxlint_owner_dirs.into_iter().collect();
-    let project_dirs: Option<HashSet<PathBuf>> =
-        options.project_dirs.map(|dirs| dirs.into_iter().collect());
+    let oxlint_owner_dirs: HashSet<&Path> =
+        options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect();
+    let project_dirs: Option<HashSet<&Path>> =
+        options.project_dirs.as_ref().map(|dirs| dirs.iter().map(PathBuf::as_path).collect());
 
-    let files_with_context: Vec<(PathBuf, PackageRewriteContext)> = walk_result
+    Ok(walk_result
         .files
         .into_iter()
         .filter_map(|file_path| {
@@ -2596,20 +2677,20 @@ pub fn rewrite_imports_in_directory_with_options(
                 && file_walker::is_in_source_dot_dir(root, &file_path);
             (!skipped).then_some((file_path, package_context))
         })
-        .collect();
+        .collect())
+}
 
+/// Rewrite imports with package-scoped compatibility options.
+pub fn rewrite_imports_in_directory_with_options(
+    root: &Path,
+    options: RewriteImportsOptions,
+) -> Result<BatchRewriteResult, Error> {
     // Process files in parallel using rayon
-    let results: Vec<(PathBuf, FileResult, bool)> = files_with_context
+    let results: Vec<(PathBuf, FileResult, bool)> = collect_files_with_context(root, &options)?
         .into_par_iter()
         .map(|(file_path, package_context)| {
-            let mut skip_packages = package_context.skip_packages;
-            // The lint rule covers Vite, Vitest, and Oxlint plugin imports.
-            // Migration handles tsdown and oxfmt independently of this rule.
-            if !options.import_rule.is_enabled_for(root, &file_path) {
-                skip_packages.skip_vite = true;
-                skip_packages.skip_vitest = true;
-                skip_packages.skip_oxlint = true;
-            }
+            let skip_packages =
+                package_context.skip_packages_for_file(&options.import_rule, root, &file_path);
             if skip_packages.all_skipped() && !is_vite_config_file(&file_path) {
                 return (file_path, FileResult::Unchanged(Vec::new()), false);
             }
@@ -2837,25 +2918,10 @@ fn rewrite_import_content_full(
         }
     }
 
-    // Apply oxfmt rules if not skipped (using pre-parsed rules)
-    if !skip_packages.skip_oxfmt && new_content.contains("oxfmt") {
-        let oxfmt_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXFMT_RULES);
-        if oxfmt_content != new_content {
-            new_content = oxfmt_content;
-            updated = true;
-        }
-    }
-
-    // Apply Oxlint JS-plugin API rules if not skipped (using pre-parsed rules).
-    // Unlike `vite`, these are NOT scoped to config entry files: the imports
-    // that break live in the plugin and rule sources themselves.
-    if !skip_packages.skip_oxlint {
-        let oxlint_content =
-            ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXLINT_PLUGIN_RULES);
-        if oxlint_content != new_content {
-            new_content = oxlint_content;
-            updated = true;
-        }
+    let oxc_content = rewrite_oxc_imports(&new_content, skip_packages);
+    if oxc_content != new_content {
+        new_content = oxc_content;
+        updated = true;
     }
 
     // Apply reference type rewriting (/// <reference types="..." />)
@@ -2882,6 +2948,20 @@ fn rewrite_import_content_full(
     }
 
     Ok(RewriteResult { content: new_content, updated, preserved_vitest, warnings: Vec::new() })
+}
+
+/// Apply the oxfmt rules and the Oxlint JS-plugin API rules if not skipped (using pre-parsed
+/// rules). Unlike `vite`, these are NOT scoped to config entry files: the imports that break
+/// live in the plugin and rule sources themselves.
+fn rewrite_oxc_imports(content: &str, skip_packages: &SkipPackages) -> String {
+    let mut content = content.to_string();
+    if !skip_packages.skip_oxfmt && content.contains("oxfmt") {
+        content = ast_grep::apply_loaded_rules(&content, &*PARSED_OXFMT_RULES);
+    }
+    if !skip_packages.skip_oxlint && content.contains("oxlint") {
+        content = ast_grep::apply_loaded_rules(&content, &*PARSED_OXLINT_PLUGIN_RULES);
+    }
+    content
 }
 
 #[cfg(test)]
@@ -2968,6 +3048,121 @@ mod tests {
             }
         }
         assert_eq!(find_retained_vitest_packages(root, &config).unwrap(), expected);
+    }
+
+    #[test]
+    fn finds_oxc_references_that_the_rewrite_leaves_alone() {
+        let lint = &["oxlint"];
+        let fmt = &["oxfmt"];
+        for (source, expected) in [
+            ("import { defineConfig } from 'oxlint';", &lint[..]),
+            ("import { defineConfig, defineRule } from \"oxlint\";", lint),
+            ("import oxlint from 'oxlint';", lint),
+            ("import * as oxlint from 'oxlint';", lint),
+            ("import 'oxlint';", lint),
+            ("export * from 'oxlint';", lint),
+            ("const { RuleTester } = require('oxlint/plugins-dev');", lint),
+            ("const file = require.resolve('oxlint/package.json');", lint),
+            ("const lint = await import(/* lazy */ 'oxlint');", lint),
+            ("/** @type {import('oxlint').OxlintConfig} */\nexport default {};", lint),
+            ("declare module 'oxlint' {}", lint),
+            ("/// <reference types=\"oxlint\" />", lint),
+            ("import { defineRule } from 'oxlint';", &[]),
+            ("import { RuleTester } from 'oxlint/plugins-dev';", &[]),
+            ("import { defineRule } from '@oxlint/plugins';", &[]),
+            ("import x from 'oxlint-tsgolint';", &[]),
+            ("spawnSync('oxlint');", &[]),
+            ("import { defineConfig } from 'oxfmt';", fmt),
+            ("const { format } = require('oxfmt');", fmt),
+            ("import { format } from 'oxfmt';", &[]),
+            ("import type { OxfmtConfig } from 'oxfmt';", &[]),
+        ] {
+            assert_eq!(
+                retained_oxc_packages(source, Some(&SkipPackages::default())),
+                expected.iter().copied().collect(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn groups_retained_oxc_references_by_manifest_with_the_skips_of_the_rewrite() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let plugin_api = "import { defineRule } from 'oxlint';\nimport { format } from 'oxfmt';\n";
+        for (dir, file) in [
+            ("", "app.ts"),
+            ("off", "off.ts"),
+            ("owner", "plugin.ts"),
+            ("unmanaged", "format.ts"),
+            ("node_modules/lib", "index.ts"),
+            // The rewrite does not cover the files below, so both references stay.
+            ("hidden", ".oxlint/plugin.ts"),
+            ("hidden", ".git/hooks/index.js"),
+            ("component", "App.vue"),
+            (".github/scripts", "release.mjs"),
+        ] {
+            write_pack_fixture(&root.join(dir), "package.json", "{}");
+            write_pack_fixture(&root.join(dir), file, plugin_api);
+        }
+        write_pack_fixture(
+            root,
+            "unmanaged/package.json",
+            r#"{ "devDependencies": { "oxfmt": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            ".github/scripts/package.json",
+            r#"{ "dependencies": { "@actions/core": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            "config/oxlint.config.ts",
+            "import { defineConfig } from 'oxlint';",
+        );
+        let options = RewriteImportsOptions {
+            import_rule: ImportRuleConfig::from_json(
+                r#"{
+                "enabled": true,
+                "overrides": [{ "files": ["off/**"], "excludeFiles": [], "enabled": false }]
+            }"#,
+            )
+            .unwrap(),
+            oxlint_owner_dirs: vec![root.join("owner")],
+            project_dirs: Some(
+                ["", "off", "owner", "hidden", "component"].map(|dir| root.join(dir)).to_vec(),
+            ),
+            ..Default::default()
+        };
+
+        let retained = find_retained_oxc_packages(root, &options).unwrap();
+
+        // The scan reports exactly the files that still name a package after the rewrite.
+        rewrite_imports_in_directory_with_options(root, options).unwrap();
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(!RE_OXC_REFERENCE.is_match(&read("app.ts")));
+        let mut expected = BTreeMap::from([(root.to_path_buf(), BTreeSet::from(["oxlint"]))]);
+        for (dir, file) in [
+            ("off", "off.ts"),
+            ("owner", "plugin.ts"),
+            ("unmanaged", "format.ts"),
+            ("hidden", ".oxlint/plugin.ts"),
+            ("component", "App.vue"),
+            (".github/scripts", "release.mjs"),
+        ] {
+            let content = read(&format!("{dir}/{file}"));
+            let names: BTreeSet<_> = ["oxlint", "oxfmt"]
+                .into_iter()
+                .filter(|name| content.contains(&format!("from '{name}'")))
+                .collect();
+            expected.insert(root.join(dir), names);
+        }
+        assert_eq!(expected[&root.join("off")], BTreeSet::from(["oxlint"]));
+        assert_eq!(expected[&root.join("unmanaged")], BTreeSet::from(["oxfmt"]));
+        for dir in ["hidden", "component", ".github/scripts"] {
+            assert_eq!(expected[&root.join(dir)], BTreeSet::from(["oxlint", "oxfmt"]), "{dir}");
+        }
+        assert_eq!(retained, expected);
     }
 
     #[test]

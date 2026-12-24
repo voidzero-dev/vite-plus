@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  findRetainedOxcPackages,
   findRetainedVitestPackages,
   GitignoreMatcher,
   isDirectoryGitignored,
@@ -19,6 +20,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
   CODE_EXTENSIONS,
+  collectOxlintOwnerDirs,
   DISABLED_IMPORT_RULE_CONFIG,
   MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
@@ -38,33 +40,22 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
   return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
-/** Find the managed packages that supply imports preserved by the lint rule. */
+/**
+ * Find the managed packages that supply imports the migration leaves alone: Vitest imports
+ * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
+ */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
 ): RetainedImportDependencies {
-  const retained = { vitest: new Set<string>(), browser: new Map<string, Set<string>>() };
-  if (importRuleConfig === undefined) {
-    return retained;
-  }
-  const imports = findRetainedVitestPackages(
-    workspace.rootDir,
-    importRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
-  );
-  if (imports.length === 0) {
-    return retained;
-  }
-
-  const declarations = new Map(
-    getWorkspaceProjectPaths(workspace).map((dir) => {
-      const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-      return [dir, { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies }];
-    }),
-  );
+  const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
+  const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const declarations = new Map(projectPaths.map((dir) => [dir, readDeclarations(dir)]));
 
   function retainSuppliers(packageDir: string, name: string): void {
     // Unmanaged templates resolve imports through their workspace ancestors.
-    // Keep browser peer contracts on the way to the nearest install declaration.
+    // Keep peer contracts on the way to the nearest install declaration.
     for (let dir = packageDir; ; dir = path.dirname(dir)) {
       const pkg = declarations.get(dir);
       const installed = pkg?.installed.has(name);
@@ -75,9 +66,9 @@ export function collectRetainedImportDependencies(
           return;
         }
       } else if (installed || pkg?.peers?.[name] !== undefined) {
-        const names = retained.browser.get(dir) ?? new Set<string>();
+        const names = retained.bundled.get(dir) ?? new Set<string>();
         names.add(name);
-        retained.browser.set(dir, names);
+        retained.bundled.set(dir, names);
       }
       if (installed || dir === workspace.rootDir || dir === path.dirname(dir)) {
         return;
@@ -85,12 +76,41 @@ export function collectRetainedImportDependencies(
     }
   }
 
-  for (const { packageDir, dependencies } of imports) {
+  const vitestImports =
+    ruleConfig === undefined ? [] : findRetainedVitestPackages(workspace.rootDir, ruleConfig);
+  for (const { packageDir, dependencies } of vitestImports) {
     for (const name of dependencies) {
       retainSuppliers(packageDir, name);
     }
   }
+
+  // Without a declaration there is nothing to keep, so skip the scan of the source tree.
+  const declaresOxcTool = [...declarations.values()].some(
+    ({ installed }) => installed.has('oxlint') || installed.has('oxfmt'),
+  );
+  const oxcImports = declaresOxcTool
+    ? findRetainedOxcPackages(
+        workspace.rootDir,
+        collectOxlintOwnerDirs(workspace.rootDir, workspace.packages),
+        ruleConfig,
+        projectPaths,
+      )
+    : [];
+  for (const { packageDir, dependencies } of oxcImports) {
+    // Migration does not edit a manifest outside the workspace, so its own tools stay.
+    const unmanaged = declarations.has(packageDir) ? undefined : readDeclarations(packageDir);
+    for (const name of dependencies) {
+      if (!unmanaged?.installed.has(name)) {
+        retainSuppliers(packageDir, name);
+      }
+    }
+  }
   return retained;
+}
+
+function readDeclarations(dir: string) {
+  const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+  return { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies };
 }
 
 // Workspace-wide direct-vitest signal for the SHARED sinks a monorepo root
@@ -608,8 +628,9 @@ export function projectListsRequiredOxlintPluginsPeer(
   const dependencyNames = collectInstallDependencyNames(pkg);
   dependencyNames.delete(OXLINT_PLUGINS_PACKAGE);
   // These toolchain packages do not require an @oxlint/plugins peer.
-  dependencyNames.delete(VITE_PLUS_NAME);
-  dependencyNames.delete('vite');
+  for (const name of [VITE_PLUS_NAME, 'vite', 'oxlint', 'oxfmt']) {
+    dependencyNames.delete(name);
+  }
   for (const name of dependencyNames) {
     if (originalDependencyNames && !originalDependencyNames.has(name)) {
       continue;

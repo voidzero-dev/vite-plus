@@ -21,6 +21,12 @@ const TS_JS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs
 /// as `.output/` and `.vercel/`, so those stay hidden.
 const SOURCE_DOT_DIRS: &[&str] = &[".changeset", ".config", ".github", ".storybook", ".vitepress"];
 
+/// Framework components whose code can import a package. The import rewrite does not parse them.
+const COMPONENT_EXTENSIONS: &[&str] = &["astro", "svelte", "vue"];
+
+/// Version control metadata, never project source.
+const VCS_DIRS: &[&str] = &[".git", ".hg", ".svn"];
+
 /// Whether `path` lies in one of the [`SOURCE_DOT_DIRS`] below `root`.
 pub fn is_in_source_dot_dir(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|path| {
@@ -165,6 +171,16 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 /// }
 /// ```
 pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
+    walk_files(root, false)
+}
+
+/// Find the files whose code can import a package: the result of [`find_ts_files`], plus
+/// hidden files, files in every hidden directory such as `.oxlint/`, and framework components.
+pub fn find_importing_files(root: &Path) -> Result<WalkResult, Error> {
+    walk_files(root, true)
+}
+
+fn walk_files(root: &Path, include_unrewritten: bool) -> Result<WalkResult, Error> {
     let mut files = Vec::new();
 
     let mut builder = WalkBuilder::new(root);
@@ -186,7 +202,11 @@ pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
             match entry.file_name().to_string_lossy().as_ref() {
                 "node_modules" => false,
                 "cache" | "dist" => !path.parent().is_some_and(|dir| dir.ends_with(".vitepress")),
-                name if name.starts_with('.') && !SOURCE_DOT_DIRS.contains(&name) => {
+                name if VCS_DIRS.contains(&name) => false,
+                name if !include_unrewritten
+                    && name.starts_with('.')
+                    && !SOURCE_DOT_DIRS.contains(&name) =>
+                {
                     let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
                     path.strip_prefix(&walk_root).is_ok_and(|path| {
                         rules
@@ -210,7 +230,8 @@ pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
 
         // Check extension
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && TS_JS_EXTENSIONS.contains(&ext)
+            && (TS_JS_EXTENSIONS.contains(&ext)
+                || (include_unrewritten && COMPONENT_EXTENSIONS.contains(&ext)))
         {
             files.push(path.to_path_buf());
         }
