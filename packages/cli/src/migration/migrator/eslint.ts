@@ -553,10 +553,8 @@ export function collectInstalledPackageCounts(
   packages?: Array<WorkspacePackage>,
 ): Map<string, number> {
   const counts = new Map<string, number>();
-  const paths = getWorkspaceProjectPaths({ rootDir: projectPath, packages });
-  const manifests = new Set(paths.map((dir) => path.join(dir, 'package.json')));
-  for (const manifest of manifests) {
-    const pkg = readPackageJsonIfExists(manifest);
+  for (const dir of getWorkspaceProjectPaths({ rootDir: projectPath, packages })) {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
     if (pkg) {
       updateInstalledPackageCounts(counts, pkg, 1);
     }
