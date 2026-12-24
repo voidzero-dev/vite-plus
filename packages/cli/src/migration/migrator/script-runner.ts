@@ -16,6 +16,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   CODE_EXTENSIONS,
+  COMMAND_LAUNCHERS,
   declaresRuntimeDependency,
   getCommandStartIndex,
   isPlainRecord,
@@ -144,18 +145,6 @@ const USE_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.turbo',
   '.vite',
   'coverage',
-]);
-
-// Programs that run commands given as quoted arguments, and which arguments those are,
-// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
-// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
-const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
-const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
-  ['bash', shellCommand],
-  ['concurrently', () => true],
-  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
-  ['sh', shellCommand],
-  ['zsh', shellCommand],
 ]);
 
 export interface ScriptRunnerCommandRewrite {

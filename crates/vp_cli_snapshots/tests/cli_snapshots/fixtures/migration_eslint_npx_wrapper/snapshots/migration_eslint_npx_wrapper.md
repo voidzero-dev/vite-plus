@@ -11,6 +11,8 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 4 config updates applied
 • ESLint rules migrated to Oxlint
+! Warnings:
+  - Migration removed eslint, but these files still use it: package.json. Use `vp lint` in them instead, or install eslint again.
 ```
 
 ## `vpt print-file package.json`
