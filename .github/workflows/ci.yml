@@ -1279,6 +1279,17 @@ jobs:
           VP_SNAP_ARTIFACTS_DIR: ${{ runner.temp }}/snapshot-artifacts
           VP_SNAP_REGISTRY_CACHE_DIR: ${{ runner.temp }}/snapshot-registry-cache
 
+      # A process that a signal stops prints no error. The macOS report names
+      # the signal, its sender, and the stack.
+      - name: Collect macOS crash reports
+        if: ${{ failure() && runner.os == 'macOS' }}
+        run: |
+          reports="$RUNNER_TEMP/snapshot-artifacts/crash-reports"
+          mkdir -p "$reports"
+          # One of the directories can be absent or hold files that the runner user cannot read.
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports \
+            -name '*.ips' -mtime -1 -print -exec cp {} "$reports/" \; || true
+
       - name: Upload snapshot diagnostics and timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
