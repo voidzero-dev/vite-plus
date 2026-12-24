@@ -25,9 +25,7 @@ jobs:
           reuse-rolldown-crates: true
       - uses: ./.github/actions/setup-ci-node
       - name: Build binding
-        run: time pnpm --filter=vite-plus build-native --profile ci --target aarch64-apple-darwin --binary-only
-      - name: Build vp
-        run: time cargo build --profile ci --target aarch64-apple-darwin -p vp_global_cli
+        run: time pnpm --filter=vite-plus build-native --profile ci --target aarch64-apple-darwin --skip-format --binary-only
   warm:
     needs: seed
     runs-on: macos-latest
@@ -48,6 +46,4 @@ jobs:
       - uses: ./.github/actions/setup-ci-node
       - run: find rolldown/crates -name '*.rs' -exec touch {} +
       - name: Build binding
-        run: time pnpm --filter=vite-plus build-native --profile ci --target aarch64-apple-darwin --binary-only
-      - name: Build vp
-        run: time cargo build --profile ci --target aarch64-apple-darwin -p vp_global_cli
+        run: time pnpm --filter=vite-plus build-native --profile ci --target aarch64-apple-darwin --skip-format --binary-only
