@@ -1,0 +1,6 @@
+[[case]]
+name = "check_fix_format_duration"
+vp = "local"
+steps = [
+  { argv = ["node", "format-duration.js"], comment = "The formatting time excludes a slow lint rule" },
+]
