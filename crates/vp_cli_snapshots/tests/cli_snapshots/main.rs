@@ -587,6 +587,17 @@ impl CaseHome {
         if seed_runtime && let Some(seed) = flavor::js_runtime_seed_dir() {
             flavor::link_dir(&seed, &vp_home.join(flavor::JS_RUNTIME_DIR));
         }
+        // Yarn 4 unpacks packages with a WebAssembly module in worker threads.
+        // On arm64, V8 in Node.js 26 can publish a wrapper for the imports of
+        // that module before it flushes the instruction cache. Another worker
+        // then stops the process with SIGILL, and Yarn prints no error. The
+        // `async` mode unpacks in the main thread. Yarn 2 and 3 reject the
+        // setting in the environment but ignore it in the home directory.
+        // Remove this file when the Node.js releases of the suite contain the
+        // fix: <https://github.com/nodejs/node/issues/67467>
+        if cfg!(target_arch = "aarch64") {
+            std::fs::write(this.home.join(".yarnrc.yml"), "taskPoolMode: async\n").unwrap();
+        }
         this
     }
 

@@ -15,13 +15,14 @@
     "@testing-library/jest-dom": "8.0.0",
     "@types/jest": "30.0.0",
     "@types/node": "22.15.0",
+    "@typescript/native": "npm:typescript@7.1.2",
     "jest": "30.5.2",
     "jest-environment-jsdom": "30.5.2",
     "jsdom": "31.3.0",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "ts-jest": "29.4.15",
-    "typescript": "5.9.3",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.4.4"
   }
 }
