@@ -532,6 +532,10 @@ jobs:
 
       - wait: rust-lint
 
+      # Some crates ship without a license file, so a new version needs a reviewed notice.
+      - name: Check Rust license notices
+        run: node packages/cli/update-rust-notices.ts --check
+
   # Cross-compiles the Windows release NAPI binding (vite-plus .node) and CLI
   # binaries (vp.exe, vp-shim.exe, vp-setup.exe) on a fast Linux runner with
   # cargo-xwin, then publishes them as the windows-cli-binaries artifact. The
