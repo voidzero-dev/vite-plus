@@ -45,3 +45,16 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The missing eslint-plugin-local and the perf rule are removed, but both severities of local/no-foo stay because the local file provides it" },
   { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "The local plugin reports the violation as an error", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_oxlint_js_plugin_eslint_alias"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"custom/no-foo":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint/template-plugin.mjs"],"rules":{"template/no-foo":"error"}}]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "`@oxlint/migrate` keeps the ESLint alias `custom` of the template plugin, which Oxlint does not know, so the migration removes custom/no-foo" },
+  { argv = ["vp", "lint", "--threads=1", "vite.config.ts"], comment = "Lint starts and passes for a file without a violation" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "template/no-foo still reports the violation", continue-on-failure = true },
+]

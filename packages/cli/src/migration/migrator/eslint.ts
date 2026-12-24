@@ -288,9 +288,8 @@ export async function migrateEslintToOxlint(
   // in `lint.jsPlugins`. Those packages need to stay in `package.json` so
   // Oxlint can actually `import()` them at lint time — without this carve-out,
   // the next step would strip them via `isEslintEcosystemDep` and we'd
-  // immediately invalidate the config we just generated. Local-path
-  // specifiers (`./X`, `../X`, `/X`) are skipped — they're paths, not
-  // package names, and have no `package.json` entry to preserve.
+  // immediately invalidate the config we just generated. Files of the
+  // project are skipped, because they have no `package.json` entry to preserve.
   const preserveJsPlugins = collectJsPluginPackageNames(projectPath);
 
   // Step 3-5: Cleanup runs uniformly across the root and every workspace
@@ -327,9 +326,9 @@ export async function migrateEslintToOxlint(
 
 /**
  * Read `<projectPath>/.oxlintrc.json` (if any) and collect the package
- * names referenced via `lint.jsPlugins[]`. Local-path specifiers (`./X`,
- * `../X`, `/X`) are excluded — they have no `package.json` entry we'd
- * accidentally strip.
+ * names referenced via `lint.jsPlugins[]`, also through an import map
+ * or a path into `node_modules`. Files of the project are excluded,
+ * because they have no `package.json` entry we'd accidentally strip.
  */
 function collectJsPluginPackageNames(projectPath: string): Set<string> {
   const out = new Set<string>();
@@ -343,11 +342,13 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
   } catch {
     return out;
   }
+  const resolver = createJsPluginResolver();
   const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
     for (const entry of jsPlugins ?? []) {
       const specifier = typeof entry === 'string' ? entry : entry.specifier;
-      if (!isLocalJsPluginPath(specifier)) {
-        out.add(jsPluginPackageName(specifier));
+      const dependency = jsPluginDependency(resolver, projectPath, specifier);
+      if (dependency) {
+        out.add(dependency);
       }
     }
   };
@@ -625,20 +626,68 @@ function isLocalJsPluginPath(entry: string): boolean {
   return /^(?:\.{1,2}(?:[/\\]|$)|file:)/.test(entry) || path.win32.isAbsolute(entry);
 }
 
+function createJsPluginResolver(): ResolverFactory {
+  return new ResolverFactory({
+    conditionNames: ['module-sync', 'node', 'import'],
+    // The path of a linked package then contains the package name.
+    symlinks: false,
+  });
+}
+
+/** The package in `node_modules` that contains a file, or `undefined` for a file of the project. */
+function installedPackageName(configDir: string, file: string): string | undefined {
+  // The project itself can be in a `node_modules` directory.
+  const relativePath = path.relative(configDir, file).replaceAll('\\', '/');
+  const packagePath = relativePath.match(/^(?:.*\/)?node_modules\/(.+)/)?.[1];
+  return packagePath && jsPluginPackageName(packagePath);
+}
+
+/**
+ * Replace a `#` specifier with the package name or the file that the `imports` of the
+ * closest package.json give it. Returns `undefined` if Oxlint cannot resolve it.
+ */
+function resolveImportMapEntry(
+  resolver: ResolverFactory,
+  configDir: string,
+  specifier: string,
+): string | undefined {
+  if (!specifier.startsWith('#')) {
+    return specifier;
+  }
+  const file = resolver.sync(configDir, specifier).path;
+  return file && (installedPackageName(configDir, file) ?? file);
+}
+
+/** The package that Oxlint needs for a `jsPlugins` specifier, or `undefined` for a file of the project. */
+function jsPluginDependency(
+  resolver: ResolverFactory,
+  configDir: string,
+  specifier: string,
+): string | undefined {
+  const target = resolveImportMapEntry(resolver, configDir, specifier);
+  if (target && isLocalJsPluginPath(target)) {
+    return installedPackageName(configDir, path.resolve(configDir, target));
+  }
+  return target && jsPluginPackageName(target);
+}
+
 /**
  * Read a literal `meta.name` without running the plugin. The name is not `final`
- * when a wrapper call or a later use of `module.exports` can replace it.
+ * when a wrapper call, another reference to the object, or a later use of
+ * `module.exports` can replace it.
  */
 function readLocalJsPluginName(
   configDir: string,
   specifier: string,
 ): { name: string; final: boolean } | undefined {
   try {
-    const file = path.resolve(configDir, specifier);
+    const file = specifier.startsWith('file:')
+      ? fileURLToPath(specifier)
+      : path.resolve(configDir, specifier);
     const source = fs.readFileSync(file, 'utf8');
     const { program, bindings } = parseSource(file, source);
     const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
-    const constants = new Map<string, Node>();
+    const constants = new Map<string, { value: Node; shared: boolean }>();
     let defaultExport: Node | undefined;
     let commonJsExport: Node | undefined;
     for (const statement of program.body) {
@@ -648,10 +697,10 @@ function readLocalJsPluginName(
         for (const declarator of declaration.declarations) {
           if (declarator.id.type === 'Identifier' && declarator.init) {
             const binding = bindingsByStart.get(declarator.id.start);
-            const initializer = unwrapTypeExpression(declarator.init);
-            // Another reference to an object can modify its metadata.
-            if (binding?.constant && (binding.references.length === 1 || isString(initializer))) {
-              constants.set(declarator.id.name, initializer);
+            const value = unwrapTypeExpression(declarator.init);
+            if (binding?.constant) {
+              const shared = binding.references.length > 1 && !isString(value);
+              constants.set(declarator.id.name, { value, shared });
             }
           }
         }
@@ -672,13 +721,18 @@ function readLocalJsPluginName(
       }
     }
 
+    let final = !!defaultExport || source.split('exports').length === 2;
     function resolve(node: Node | undefined): Node | undefined {
       const value = node && unwrapTypeExpression(node);
-      return value?.type === 'Identifier' ? constants.get(value.name) : value;
+      if (value?.type !== 'Identifier') {
+        return value;
+      }
+      const constant = constants.get(value.name);
+      final &&= !constant?.shared;
+      return constant?.value;
     }
 
     let plugin = resolve(defaultExport ?? commonJsExport);
-    let final = !!defaultExport || source.split('exports').length === 2;
     if (plugin?.type === 'CallExpression') {
       plugin = resolve(plugin.arguments[0]);
       final = false;
@@ -759,22 +813,21 @@ export function sanitizeMigratedOxlintConfig(
   );
   const pluginNames = new Set<string>();
   const missingPlugins = new Set<string>();
+  const missingPluginNames = new Set<string>();
   let hasUnmatchedPlugin = usesExtends;
-  let resolver: ResolverFactory | undefined;
+  const resolver = createJsPluginResolver();
 
-  function isAvailable(specifier: string): boolean {
-    const packageName = jsPluginPackageName(specifier);
-    if (isLocalJsPluginPath(specifier) || availablePackages.has(packageName)) {
+  function isAvailable(specifier: string, target: string): boolean {
+    const packageName = jsPluginPackageName(target);
+    if (isLocalJsPluginPath(target) || availablePackages.has(packageName)) {
       return true;
     }
     // node_modules can still hold a package that the ESLint cleanup removed from
     // package.json, and the next install deletes it. A workspace package stays.
-    // An import map (`#lint`) usually names a file of the project.
-    if (!usesExtends && !workspacePackages.has(packageName) && !specifier.startsWith('#')) {
-      return false;
-    }
-    resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
-    return !!resolver.sync(configDir, specifier).path;
+    return (
+      (usesExtends || workspacePackages.has(packageName)) &&
+      !!resolver.sync(configDir, specifier).path
+    );
   }
 
   for (const layer of layers) {
@@ -787,27 +840,30 @@ export function sanitizeMigratedOxlintConfig(
         pluginNames.add(entry.name);
         return true;
       }
-      if (!isAvailable(entry)) {
+      const target = resolveImportMapEntry(resolver, configDir, entry);
+      if (target === undefined || !isAvailable(entry, target)) {
         missingPlugins.add(entry);
+        for (const name of suggestedPluginNames(target ?? entry)) {
+          missingPluginNames.add(name);
+        }
         return false;
       }
-      const local = isLocalJsPluginPath(entry)
-        ? readLocalJsPluginName(configDir, entry)
+      const local = isLocalJsPluginPath(target)
+        ? readLocalJsPluginName(configDir, target)
         : undefined;
-      const names = local ? [local.name] : suggestedPluginNames(entry);
+      const names = local ? [local.name] : suggestedPluginNames(target);
       for (const name of names) {
         pluginNames.add(name);
       }
       // The Prettier migration removes the rule of its plugin, but can keep the entry.
       hasUnmatchedPlugin ||=
         !local?.final &&
-        entry !== PRETTIER_ESLINT_PLUGIN &&
+        target !== PRETTIER_ESLINT_PLUGIN &&
         !names.some((name) => rulePlugins.has(name));
       return true;
     });
   }
 
-  const missingPluginNames = new Set([...missingPlugins].flatMap(suggestedPluginNames));
   const unknownPlugins = new Set<string>();
   const unsupportedRules = new Set<string>();
   const unprovidedRules = new Set<string>();
