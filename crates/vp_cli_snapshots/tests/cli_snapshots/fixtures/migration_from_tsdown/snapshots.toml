@@ -45,6 +45,19 @@ steps = [
 ]
 
 [[case]]
+name = "migration_from_tsdown_config_flag"
+vp = "global"
+comment = "Drop the default config file from a script, and keep tsdown for a script that builds with another one."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.build", "tsdown --config tsdown.config.ts"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.build:umd", "tsdown --config tsdown.umd.config.ts"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+]
+
+[[case]]
 name = "migration_from_tsdown_named_exports"
 vp = "global"
 steps = [

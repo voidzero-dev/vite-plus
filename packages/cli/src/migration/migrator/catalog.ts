@@ -1223,6 +1223,8 @@ export function rewriteRootWorkspacePackageJson(
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   retainedImportDependencies?: RetainedImportDependencies,
   usesWebdriverioProvider = false,
+  silent = false,
+  report?: MigrationReport,
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -1340,6 +1342,8 @@ export function rewriteRootWorkspacePackageJson(
   rewriteMonorepoProject(projectPath, packageManager, {
     packageManagerVersion: pnpmVersion,
     skipStagedMigration,
+    silent,
+    report,
     catalogDependencyResolver,
     workspaceContext: packages
       ? {

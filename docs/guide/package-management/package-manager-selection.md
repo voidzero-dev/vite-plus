@@ -15,6 +15,15 @@
 
 If none of these declarations or files is present, Vite+ defaults to pnpm. Vite+ downloads the matching package manager as needed. Detection does not rewrite `package.json`.
 
+If the project declares only package managers other than npm, pnpm, Yarn, or Bun, commands that need the package manager of the project stop with an error:
+
+- Commands that run it, such as `vp install`.
+- `vp env install pm`, `vp env use pm`, and `vp env print pm`. `use` and `print` must resolve the package manager even when they install nothing.
+
+`vp env current pm` succeeds, because it only reports the declaration. Node.js, the package-manager shims, and `vp env` commands without the `pm` scope still work.
+
+For a `devEngines.packageManager` entry with `onFail` set to `ignore` or `warn`, detection continues with the next item in the list.
+
 Yarn Classic is Yarn 1. Yarn Modern is Yarn 2 or later. If `yarn.lock` comes from Yarn Classic, Vite+ uses Yarn Classic unless `package.json` or `vp env default` selects Yarn.
 
 ## Pinning a Version

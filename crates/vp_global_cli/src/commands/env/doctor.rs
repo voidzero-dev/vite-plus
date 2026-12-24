@@ -404,8 +404,16 @@ async fn check_package_manager_resolution(
     let selected_type = if let Some(kind) = scope.package_manager() {
         Some(kind)
     } else {
-        match package_manager::resolve_current_spec(cwd).await {
+        match package_manager::resolve_declared_spec(cwd) {
             Ok(selected) => selected.map(|resolution| resolution.package_manager_type),
+            Err(Error::Install(vp_error::Error::UnsupportedDeclaration(declaration))) => {
+                print_check(" ", "Source", declaration.field);
+                print_warning(
+                    "Declared",
+                    &format!("{} (not managed by Vite+)", declaration.declared),
+                );
+                return true;
+            }
             Err(error) => {
                 print_check(
                     &style(output::CROSS).red().to_string(),

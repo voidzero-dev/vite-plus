@@ -33,8 +33,9 @@ import {
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
+/** The root and its workspace packages. A workspace can list the root itself (`packages: ['.']`). */
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
-  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+  return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
 /** Find the managed packages that supply imports preserved by the lint rule. */

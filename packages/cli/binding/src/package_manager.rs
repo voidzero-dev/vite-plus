@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use napi::{Error, anyhow, bindgen_prelude::*};
 use napi_derive::napi;
-use vp_error::Error::{UnrecognizedPackageManager, UnsupportedPackageManager};
+use vp_error::Error::{UnrecognizedPackageManager, UnsupportedDeclaration};
 use vp_pm_cli::{
     PackageManager, PackageManagerSource, PackageManagerType, get_package_manager_type_and_version,
 };
@@ -306,15 +306,20 @@ pub async fn detect_workspace(cwd: String) -> Result<DetectWorkspaceResult> {
                 root: Some(workspace_root_path),
             })
         }
-        Err(UnsupportedPackageManager(_) | UnrecognizedPackageManager) => {
-            Ok(DetectWorkspaceResult {
-                package_manager_name: None,
-                package_manager_version: None,
-                package_manager_hash: None,
-                is_monorepo,
-                root: Some(workspace_root_path),
+        // Other unsupported declarations stay errors: a `packageManager` version that is
+        // not exact, and `devEngines.packageManager`.
+        Err(
+            UnsupportedDeclaration(vp_error::UnsupportedDeclaration {
+                exact_version: true, ..
             })
-        }
+            | UnrecognizedPackageManager,
+        ) => Ok(DetectWorkspaceResult {
+            package_manager_name: None,
+            package_manager_version: None,
+            package_manager_hash: None,
+            is_monorepo,
+            root: Some(workspace_root_path),
+        }),
         Err(e) => {
             return Err(anyhow::Error::from(e).into());
         }
@@ -369,6 +374,27 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.reason, "invalid cwd");
+    }
+
+    #[tokio::test]
+    async fn detect_workspace_selects_none_only_for_a_valid_unsupported_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let detect = |field: &str| {
+            std::fs::write(
+                dir.path().join("package.json"),
+                format!(r#"{{"packageManager":"{field}"}}"#),
+            )
+            .unwrap();
+            detect_workspace(dir.path().to_string_lossy().to_string())
+        };
+
+        let result = detect("vlt@1.0.0").await.unwrap();
+        assert_eq!(result.package_manager_name, None);
+        assert!(result.root.is_some());
+
+        for field in ["vlt@latest", "vlt@^1.0.0", "vlt@1"] {
+            assert!(detect(field).await.is_err(), "{field}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
