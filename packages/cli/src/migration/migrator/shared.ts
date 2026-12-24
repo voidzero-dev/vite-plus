@@ -527,6 +527,14 @@ export function updateInstalledPackageCounts(
   }
 }
 
+/** The closest directory with a package.json, or the file system root. */
+export function findPackageDir(dir: string): string {
+  while (!fs.existsSync(path.join(dir, 'package.json')) && dir !== path.dirname(dir)) {
+    dir = path.dirname(dir);
+  }
+  return dir;
+}
+
 export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag | undefined {
   if (!fs.existsSync(packageJsonPath)) {
     return undefined;

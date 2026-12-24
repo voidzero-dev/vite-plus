@@ -12,7 +12,7 @@ import type { JsonValue, JsonObject } from '../../utils/json.ts';
 import { detectOxlintConfig } from '../detector.ts';
 import { ensureSvelteRuneGlobals } from '../migrator.ts';
 import type { OxlintConfigFile, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
-import { OXLINT_OWNER_CONFIG_KEYS } from './shared.ts';
+import { findPackageDir, OXLINT_OWNER_CONFIG_KEYS } from './shared.ts';
 
 interface OxlintConfigCache {
   sources: Map<string, JsonObject>;
@@ -398,7 +398,13 @@ export function prepareOxlintConfigModules(
         resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
         const original = resolver.sync(configDir, specifier);
         const migrated = resolver.sync(viteConfigDir, specifier);
-        if (original.path && original.path !== migrated.path) {
+        // The target can be missing before an install or a build, but a `#` specifier
+        // always uses the closest package.json.
+        const resolvesDifferently = original.path
+          ? original.path !== migrated.path
+          : specifier.startsWith('#') &&
+            findPackageDir(configDir) !== findPackageDir(viteConfigDir);
+        if (resolvesDifferently) {
           throw new Error(
             `JS plugin "${specifier}" in ${file.filename} resolves differently from the Vite config directory; migrate this plugin manually`,
           );

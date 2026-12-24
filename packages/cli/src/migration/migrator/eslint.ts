@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { styleText } from 'node:util';
+import { isDeepStrictEqual, styleText } from 'node:util';
 
 import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
@@ -13,6 +13,7 @@ import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { isJsonObject, isObjectValue } from '../../utils/json-value.ts';
+import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { fetchNpmResource, getNpmRegistry } from '../../utils/npm-config.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -27,9 +28,14 @@ import {
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
-import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
+import {
+  getWorkspaceProjectPaths,
+  keepImportedDevDependencies,
+  matchSubpathMapTargets,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
+  findPackageDir,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
   PRETTIER_ESLINT_PLUGIN,
@@ -247,6 +253,7 @@ export async function migrateEslintToOxlint(
     ];
 
     // Step 1: Generate .oxlintrc.json from ESLint config
+    const existingJsPlugins = readJsPlugins(projectPath);
     spinner.start('Migrating ESLint config to Oxlint...');
     const migrateResult = await runOxlintMigrateStep(
       projectPath,
@@ -259,6 +266,7 @@ export async function migrateEslintToOxlint(
     if (!migrateResult.ok) {
       return false;
     }
+    restoreJsPlugins(projectPath, existingJsPlugins);
     spinner.stop('ESLint config migrated to .oxlintrc.json');
     if (migrateResult.skippedRules) {
       warnMigration(migrateResult.skippedRules, options?.report);
@@ -324,6 +332,53 @@ export async function migrateEslintToOxlint(
   return true;
 }
 
+function readJsPlugins(projectPath: string): NonNullable<OxlintConfig['jsPlugins']> {
+  try {
+    const config: OxlintConfig = readJsonFile(path.join(projectPath, '.oxlintrc.json'), true);
+    return config.jsPlugins ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * `@oxlint/migrate --merge` keeps the rules of an existing config, but removes the
+ * `jsPlugins` entries whose specifier does not show the plugin name, such as a local file.
+ */
+export function restoreJsPlugins(
+  projectPath: string,
+  existing: NonNullable<OxlintConfig['jsPlugins']>,
+): void {
+  const generated = readJsPlugins(projectPath);
+  const isIn = (entries: typeof existing, entry: (typeof existing)[number]) =>
+    entries.some((other) => isDeepStrictEqual(other, entry));
+  const removed = existing.filter((entry) => !isIn(generated, entry));
+  if (removed.length === 0) {
+    return;
+  }
+  const resolver = createJsPluginResolver();
+  const names = new Set(
+    removed.map((entry) =>
+      typeof entry === 'string'
+        ? readLocalJsPluginName(resolver, projectPath, entry)?.name
+        : entry.name,
+    ),
+  );
+  // Oxlint does not load two plugins with the same name, and the tool guesses a package
+  // name for each plugin of the ESLint config.
+  const jsPlugins = generated.filter(
+    (entry) =>
+      isIn(existing, entry) ||
+      typeof entry !== 'string' ||
+      isLocalJsPluginPath(entry) ||
+      !names.has(suggestedPluginNames(entry)[0]),
+  );
+  editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => ({
+    ...config,
+    jsPlugins: [...jsPlugins, ...removed],
+  }));
+}
+
 /**
  * Read `<projectPath>/.oxlintrc.json` (if any) and collect the package
  * names referenced via `lint.jsPlugins[]`, also through an import map
@@ -346,8 +401,7 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
   const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
     for (const entry of jsPlugins ?? []) {
       const specifier = typeof entry === 'string' ? entry : entry.specifier;
-      const dependency = jsPluginDependency(resolver, projectPath, specifier);
-      if (dependency) {
+      for (const dependency of jsPluginDependencies(resolver, projectPath, specifier)) {
         out.add(dependency);
       }
     }
@@ -642,33 +696,53 @@ function installedPackageName(configDir: string, file: string): string | undefin
   return packagePath && jsPluginPackageName(packagePath);
 }
 
+function readClosestPackageJson(dir: string): JsonObject | undefined {
+  return readPackageJsonIfExists(path.join(findPackageDir(dir), 'package.json'));
+}
+
+/** A package can load itself by its name only through `exports`. */
+function isSelfReference(configDir: string, packageName: string): boolean {
+  const packageJson = readClosestPackageJson(configDir);
+  return packageJson?.name === packageName && packageJson.exports !== undefined;
+}
+
 /**
  * Replace a `#` specifier with the package name or the file that the `imports` of the
- * closest package.json give it. Returns `undefined` if Oxlint cannot resolve it.
+ * closest package.json give it. If the target is not on disk, because the dependencies
+ * are not installed or the plugin is not built, returns the targets of all conditions.
  */
 function resolveImportMapEntry(
   resolver: ResolverFactory,
   configDir: string,
   specifier: string,
-): string | undefined {
+): Array<string> {
   if (!specifier.startsWith('#')) {
-    return specifier;
+    return [specifier];
   }
   const file = resolver.sync(configDir, specifier).path;
-  return file && (installedPackageName(configDir, file) ?? file);
+  if (file) {
+    return [installedPackageName(configDir, file) ?? file];
+  }
+  const imports = readClosestPackageJson(configDir)?.imports;
+  if (!isObjectValue(imports)) {
+    return [];
+  }
+  return matchSubpathMapTargets(imports, specifier);
 }
 
-/** The package that Oxlint needs for a `jsPlugins` specifier, or `undefined` for a file of the project. */
-function jsPluginDependency(
+/** The packages that Oxlint can need for a `jsPlugins` specifier. A file of the project needs none. */
+function jsPluginDependencies(
   resolver: ResolverFactory,
   configDir: string,
   specifier: string,
-): string | undefined {
-  const target = resolveImportMapEntry(resolver, configDir, specifier);
-  if (target && isLocalJsPluginPath(target)) {
-    return installedPackageName(configDir, path.resolve(configDir, target));
-  }
-  return target && jsPluginPackageName(target);
+): Array<string> {
+  return resolveImportMapEntry(resolver, configDir, specifier)
+    .map((target) =>
+      isLocalJsPluginPath(target)
+        ? installedPackageName(configDir, path.resolve(configDir, target))
+        : jsPluginPackageName(target),
+    )
+    .filter((name) => name !== undefined);
 }
 
 /**
@@ -677,13 +751,17 @@ function jsPluginDependency(
  * `module.exports` can replace it.
  */
 function readLocalJsPluginName(
+  resolver: ResolverFactory,
   configDir: string,
   specifier: string,
 ): { name: string; final: boolean } | undefined {
   try {
-    const file = specifier.startsWith('file:')
-      ? fileURLToPath(specifier)
-      : path.resolve(configDir, specifier);
+    const target = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier;
+    // The target can be a directory or a file without its extension.
+    const file = resolver.sync(configDir, target).path;
+    if (!file) {
+      return undefined;
+    }
     const source = fs.readFileSync(file, 'utf8');
     const { program, bindings } = parseSource(file, source);
     const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
@@ -774,7 +852,7 @@ function suggestedPluginNames(specifier: string): Array<string> {
 
 /**
  * Remove references that stop Oxlint from starting (in-place), before the config
- * gets merged into `vite.config.ts`: `jsPlugins` specifiers that are not installed,
+ * gets merged into `vite.config.ts`: `jsPlugins` packages that no install provides,
  * unknown `plugins[]` names, unsupported rules, and rules that no JS plugin can
  * provide. Entries with a `name` stay without a check.
  *
@@ -788,8 +866,11 @@ function suggestedPluginNames(specifier: string): Array<string> {
  *
  * `usesExtends`: the config belongs to an `extends` tree, and another file in
  * the tree can also provide the plugins.
- * `workspacePackages`: the names of the packages that the package manager links
- * although no package.json lists them.
+ * `isBaseConfig`: other configs extend the config, and `@oxlint/migrate` did not write
+ * it. Its entries stay without a check.
+ * `workspacePackages`: the names of the packages in the workspace.
+ * `linksWorkspacePackages`: each install links all workspace packages, although no
+ * package.json lists them.
  */
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
@@ -798,8 +879,15 @@ export function sanitizeMigratedOxlintConfig(
   report?: MigrationReport,
   {
     usesExtends = false,
+    isBaseConfig = false,
     workspacePackages = new Set(),
-  }: { usesExtends?: boolean; workspacePackages?: ReadonlySetLike<string> } = {},
+    linksWorkspacePackages = false,
+  }: {
+    usesExtends?: boolean;
+    isBaseConfig?: boolean;
+    workspacePackages?: ReadonlySetLike<string>;
+    linksWorkspacePackages?: boolean;
+  } = {},
 ): void {
   // Oxlint loads the JS plugins of all layers before it reads the rules, so a
   // plugin in one override also provides rules in the base config.
@@ -819,7 +907,14 @@ export function sanitizeMigratedOxlintConfig(
 
   function isAvailable(specifier: string, target: string): boolean {
     const packageName = jsPluginPackageName(target);
-    if (isLocalJsPluginPath(target) || availablePackages.has(packageName)) {
+    // The dependencies can be missing in a new checkout, and a plugin of the workspace
+    // can need a build, so an entry can be correct although its target is not on disk.
+    if (
+      isLocalJsPluginPath(target) ||
+      availablePackages.has(packageName) ||
+      (linksWorkspacePackages && workspacePackages.has(packageName)) ||
+      isSelfReference(configDir, packageName)
+    ) {
       return true;
     }
     // node_modules can still hold a package that the ESLint cleanup removed from
@@ -840,25 +935,29 @@ export function sanitizeMigratedOxlintConfig(
         pluginNames.add(entry.name);
         return true;
       }
-      const target = resolveImportMapEntry(resolver, configDir, entry);
-      if (target === undefined || !isAvailable(entry, target)) {
+      const targets = resolveImportMapEntry(resolver, configDir, entry);
+      if (!isBaseConfig && !targets.some((target) => isAvailable(entry, target))) {
         missingPlugins.add(entry);
-        for (const name of suggestedPluginNames(target ?? entry)) {
+        for (const name of targets.flatMap(suggestedPluginNames)) {
           missingPluginNames.add(name);
         }
         return false;
       }
-      const local = isLocalJsPluginPath(target)
-        ? readLocalJsPluginName(configDir, target)
-        : undefined;
-      const names = local ? [local.name] : suggestedPluginNames(target);
+      let final = true;
+      const names = targets.flatMap((target) => {
+        const local = isLocalJsPluginPath(target)
+          ? readLocalJsPluginName(resolver, configDir, target)
+          : undefined;
+        final &&= !!local?.final;
+        return local ? [local.name] : suggestedPluginNames(target);
+      });
       for (const name of names) {
         pluginNames.add(name);
       }
       // The Prettier migration removes the rule of its plugin, but can keep the entry.
       hasUnmatchedPlugin ||=
-        !local?.final &&
-        target !== PRETTIER_ESLINT_PLUGIN &&
+        !final &&
+        !targets.includes(PRETTIER_ESLINT_PLUGIN) &&
         !names.some((name) => rulePlugins.has(name));
       return true;
     });

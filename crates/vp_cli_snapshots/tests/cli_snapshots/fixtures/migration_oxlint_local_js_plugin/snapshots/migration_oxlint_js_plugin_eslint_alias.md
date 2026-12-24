@@ -1,6 +1,9 @@
 # migration_oxlint_js_plugin_eslint_alias
 
-## `vpt write-file .oxlintrc.json '{"rules":{"custom/no-foo":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint/template-plugin.mjs"],"rules":{"template/no-foo":"error"}}]}'`
+## `vpt cp lint/template-plugin.mjs lint/index.js`
+
+
+## `vpt write-file .oxlintrc.json '{"rules":{"custom/no-foo":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint"],"rules":{"template/no-foo":"error"}}]}'`
 
 
 ## `vp migrate --no-interactive --no-agent --no-editor --no-hooks`
@@ -35,7 +38,7 @@ export default defineConfig({
     overrides: [
       {
         files: ["src/**"],
-        jsPlugins: ["./lint/template-plugin.mjs"],
+        jsPlugins: ["./lint"],
         rules: {
           "template/no-foo": "error",
         },

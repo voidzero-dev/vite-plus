@@ -86,6 +86,7 @@ const {
   migrateEslintToOxlint,
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
+  restoreJsPlugins,
   sanitizeMigratedOxlintConfig,
   detectIncompatibleEslintIntegration,
   checkElectronViteVersion,
@@ -1561,51 +1562,125 @@ describe('rewriteEslintPackageJson', () => {
     expect(readJson(pkgPath).devDependencies).toEqual({ 'eslint-plugin-acme': '^1.0.0' });
   });
 
-  it('keeps the packages that jsPlugins loads through an import map', async () => {
-    const pkgPath = writePkg({
-      imports: {
-        '#acme': 'eslint-plugin-acme',
-        '#linked': { node: '@acme/eslint-plugin/oxlint' },
-        '#local': './lint.js',
-      },
-      devDependencies: {
+  it.each([
+    ['', true],
+    [' before the dependencies are installed', false],
+  ])(
+    'keeps the packages that jsPlugins loads through an import map%s',
+    async (_when, installed) => {
+      const pkgPath = writePkg({
+        imports: {
+          '#acme': 'eslint-plugin-acme',
+          '#linked': { node: '@acme/eslint-plugin/oxlint' },
+          '#local': './lint.js',
+        },
+        devDependencies: {
+          '@acme/eslint-plugin': 'file:./tools/lint',
+          eslint: '^9.0.0',
+          'eslint-plugin-acme': '^1.0.0',
+          'eslint-plugin-unused': '^1.0.0',
+        },
+      });
+      if (installed) {
+        for (const [dir, name] of [
+          ['node_modules/eslint-plugin-acme', 'eslint-plugin-acme'],
+          ['node_modules/eslint-plugin-unused', 'eslint-plugin-unused'],
+          ['tools/lint', '@acme/eslint-plugin'],
+        ]) {
+          fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+          fs.writeFileSync(path.join(tmpDir, dir, 'package.json'), JSON.stringify({ name }));
+          fs.writeFileSync(path.join(tmpDir, dir, 'index.js'), '');
+          fs.writeFileSync(path.join(tmpDir, dir, 'oxlint.js'), '');
+        }
+        fs.mkdirSync(path.join(tmpDir, 'node_modules/@acme'));
+        fs.symlinkSync(
+          path.join(tmpDir, 'tools/lint'),
+          path.join(tmpDir, 'node_modules/@acme/eslint-plugin'),
+          'junction',
+        );
+      }
+      fs.writeFileSync(path.join(tmpDir, 'lint.js'), '');
+      fs.writeFileSync(
+        path.join(tmpDir, '.oxlintrc.json'),
+        JSON.stringify({
+          jsPlugins: ['#acme', '#local'],
+          overrides: [{ files: ['*.js'], jsPlugins: [{ name: 'linked', specifier: '#linked' }] }],
+        }),
+      );
+
+      await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true });
+
+      expect(readJson(pkgPath).devDependencies).toEqual({
         '@acme/eslint-plugin': 'file:./tools/lint',
-        eslint: '^9.0.0',
         'eslint-plugin-acme': '^1.0.0',
-        'eslint-plugin-unused': '^1.0.0',
-      },
-    });
-    for (const [dir, name] of [
-      ['node_modules/eslint-plugin-acme', 'eslint-plugin-acme'],
-      ['node_modules/eslint-plugin-unused', 'eslint-plugin-unused'],
-      ['tools/lint', '@acme/eslint-plugin'],
-    ]) {
-      fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, dir, 'package.json'), JSON.stringify({ name }));
-      fs.writeFileSync(path.join(tmpDir, dir, 'index.js'), '');
-      fs.writeFileSync(path.join(tmpDir, dir, 'oxlint.js'), '');
-    }
-    fs.mkdirSync(path.join(tmpDir, 'node_modules/@acme'));
-    fs.symlinkSync(
-      path.join(tmpDir, 'tools/lint'),
-      path.join(tmpDir, 'node_modules/@acme/eslint-plugin'),
-      'junction',
-    );
-    fs.writeFileSync(path.join(tmpDir, 'lint.js'), '');
+      });
+    },
+  );
+});
+
+describe('restoreJsPlugins', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-restore-js-plugins-'));
     fs.writeFileSync(
-      path.join(tmpDir, '.oxlintrc.json'),
-      JSON.stringify({
-        jsPlugins: ['#acme', '#local'],
-        overrides: [{ files: ['*.js'], jsPlugins: [{ name: 'linked', specifier: '#linked' }] }],
-      }),
+      path.join(tmpDir, 'template.js'),
+      "export default { meta: { name: 'template' } };\n",
     );
+  });
 
-    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 
-    expect(readJson(pkgPath).devDependencies).toEqual({
-      '@acme/eslint-plugin': 'file:./tools/lint',
-      'eslint-plugin-acme': '^1.0.0',
-    });
+  it.each<{
+    title: string;
+    existing: OxlintConfig['jsPlugins'];
+    generated: OxlintConfig['jsPlugins'];
+    expected: OxlintConfig['jsPlugins'];
+  }>([
+    {
+      title: 'restores the entries that the tool removed',
+      existing: ['./missing.js', './template.js', { name: 'custom', specifier: '#lint' }],
+      generated: ['eslint-plugin-new', './new.js'],
+      expected: [
+        'eslint-plugin-new',
+        './new.js',
+        './missing.js',
+        './template.js',
+        { name: 'custom', specifier: '#lint' },
+      ],
+    },
+    {
+      title: 'replaces a guessed package that has the name of a restored entry',
+      existing: ['./template.js', { name: 'custom', specifier: '#lint' }],
+      generated: ['eslint-plugin-template', 'eslint-plugin-custom', '@acme/eslint-plugin-custom'],
+      expected: [
+        '@acme/eslint-plugin-custom',
+        './template.js',
+        { name: 'custom', specifier: '#lint' },
+      ],
+    },
+    {
+      title: 'keeps an existing package, because its code can have another name',
+      existing: ['eslint-plugin-template', './template.js'],
+      generated: ['eslint-plugin-template'],
+      expected: ['eslint-plugin-template', './template.js'],
+    },
+    {
+      title: 'keeps the entries if the tool removed none',
+      existing: [{ name: 'template', specifier: './template.js' }],
+      generated: [{ name: 'template', specifier: './template.js' }, 'eslint-plugin-template'],
+      expected: [{ name: 'template', specifier: './template.js' }, 'eslint-plugin-template'],
+    },
+  ])('$title', ({ existing, generated, expected }) => {
+    const filePath = path.join(tmpDir, '.oxlintrc.json');
+    const rules = { 'template/no-foo': 'error' };
+    fs.writeFileSync(filePath, JSON.stringify({ jsPlugins: generated, rules }));
+
+    restoreJsPlugins(tmpDir, existing ?? []);
+
+    expect(readJson(filePath)).toEqual({ jsPlugins: expected, rules });
   });
 });
 
@@ -1984,7 +2059,7 @@ describe('sanitizeMigratedOxlintConfig', () => {
         JSON.stringify({ name: 'demo', imports: { '#lint/*': './*.js' } }),
       );
       const config: OxlintConfig = {
-        jsPlugins: ['#lint/acme', pathToFileURL(plugin).href, '#lint/missing'],
+        jsPlugins: ['#lint/acme', pathToFileURL(plugin).href, '#missing'],
         rules: { 'acme/no-foo': 'error', 'perf/prefer-date-now': 'error' },
       };
       const jsPlugins = config.jsPlugins!.slice(0, 2);
@@ -1994,6 +2069,100 @@ describe('sanitizeMigratedOxlintConfig', () => {
       expect(config).toEqual({ jsPlugins, rules: { 'acme/no-foo': 'error' } });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['./lint', './lint/index', './lint/index.js'])(
+    'reads the name of the local plugin that Oxlint loads for %s',
+    (specifier) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-plugin-'));
+      try {
+        fs.mkdirSync(path.join(root, 'lint'));
+        fs.writeFileSync(
+          path.join(root, 'lint/index.js'),
+          "export default { meta: { name: 'acme' } };\n",
+        );
+        const config: OxlintConfig = {
+          jsPlugins: [specifier],
+          rules: { 'acme/no-foo': 'error', 'custom/no-foo': 'error' },
+        };
+
+        sanitizeMigratedOxlintConfig(config, new Set(), root);
+
+        expect(config).toEqual({ jsPlugins: [specifier], rules: { 'acme/no-foo': 'error' } });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // An existing Vite+ project merges its configs before it installs dependencies.
+  it.each([
+    ['a listed package in an import map', '#lint', 'listed'],
+    ['a file in an import map that is not built yet', '#built', 'acme'],
+    ['a linked workspace package', 'eslint-plugin-linked', 'linked'],
+    ['a linked workspace package in an import map', '#linked', 'linked'],
+    ['a plugin that is not built yet and refers to itself', 'eslint-plugin-self', 'self'],
+  ])('keeps %s if the target is not on disk', (_description, specifier, name) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-not-installed-'));
+    try {
+      fs.writeFileSync(
+        path.join(root, 'package.json'),
+        JSON.stringify({
+          name: 'eslint-plugin-self',
+          exports: './dist/index.js',
+          imports: {
+            '#lint': { node: 'eslint-plugin-listed/oxlint' },
+            '#built': './dist/lint.js',
+            '#linked': 'eslint-plugin-linked',
+          },
+        }),
+      );
+      const configDir = path.join(root, 'config');
+      fs.mkdirSync(configDir);
+      const config: OxlintConfig = {
+        jsPlugins: [specifier, 'eslint-plugin-unlisted'],
+        rules: { [`${name}/no-foo`]: 'error', 'unlisted/no-foo': 'error' },
+      };
+
+      sanitizeMigratedOxlintConfig(
+        config,
+        new Set(['eslint-plugin-listed']),
+        configDir,
+        undefined,
+        {
+          workspacePackages: new Set(['eslint-plugin-linked']),
+          linksWorkspacePackages: true,
+        },
+      );
+
+      expect(config).toEqual({
+        jsPlugins: [specifier],
+        rules: { [`${name}/no-foo`]: 'error' },
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes a plugin that refers to itself without `exports`', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-self-reference-'));
+    try {
+      fs.writeFileSync(
+        path.join(root, 'package.json'),
+        JSON.stringify({ name: 'eslint-plugin-self', main: './index.js' }),
+      );
+      fs.writeFileSync(path.join(root, 'index.js'), 'export default {};\n');
+      const config: OxlintConfig = {
+        jsPlugins: ['eslint-plugin-self'],
+        rules: { 'self/no-foo': 'error' },
+      };
+
+      sanitizeMigratedOxlintConfig(config, new Set(), root);
+
+      expect(config).toEqual({ jsPlugins: [], rules: {} });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

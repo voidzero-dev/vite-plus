@@ -1617,7 +1617,8 @@ function collectConditionTargets(
   }
 }
 
-function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
+/** The targets of all conditions for a key of `imports` or `exports` in package.json. */
+export function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
   if (Object.hasOwn(map, request)) {
     const exact = map[request];
     if (exact === null) {
@@ -5993,6 +5994,20 @@ export function retryPreservedOxlintConfigs(
   return removeMigratedOxlintConfigs(prepared) || updated;
 }
 
+/**
+ * npm, Yarn and Bun link all workspace packages into the root node_modules. pnpm and the
+ * isolated installs of Bun link only the packages that a package.json lists.
+ */
+function linksAllWorkspacePackages(rootDir: string): boolean {
+  const exists = (file: string) => fs.existsSync(path.join(rootDir, file));
+  // Isolated installs are the default for new Bun workspaces. Only node_modules shows
+  // which layout the project uses.
+  if (exists('node_modules/.bun') || (exists('bun.lock') && !exists('node_modules'))) {
+    return false;
+  }
+  return !exists('pnpm-workspace.yaml');
+}
+
 function mergeOxlintConfigFile(
   projectPath: string,
   viteConfig: string,
@@ -6093,12 +6108,9 @@ function mergeOxlintConfigFile(
   // after a successful merge.
   const sanitizerReport = createMigrationReport();
   const workspacePackages = new Set(packages?.map((pkg) => pkg.name));
-  const rootPackage = readPackageJsonIfExists(
-    path.join(workspaceRoot ?? projectPath, 'package.json'),
-  ) as JsonObject | undefined;
-  if (typeof rootPackage?.name === 'string') {
-    workspacePackages.add(rootPackage.name);
-  }
+  const linksWorkspacePackages = linksAllWorkspacePackages(workspaceRoot ?? projectPath);
+  // `@oxlint/migrate` writes only this config, always as a regular file.
+  const rootConfig = path.join(fs.realpathSync(workspaceRoot ?? projectPath), '.oxlintrc.json');
   function sanitize(
     { filename, shared, extends: inherited }: OxlintConfigFile,
     config: OxlintConfig,
@@ -6108,7 +6120,12 @@ function mergeOxlintConfigFile(
       availablePackages,
       path.dirname(filename),
       sanitizerReport,
-      { usesExtends: shared || inherited.length > 0, workspacePackages },
+      {
+        usesExtends: shared || inherited.length > 0,
+        isBaseConfig: shared && fs.realpathSync(filename) !== rootConfig,
+        workspacePackages,
+        linksWorkspacePackages,
+      },
     );
   }
   try {
