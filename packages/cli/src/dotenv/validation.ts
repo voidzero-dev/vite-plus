@@ -20,6 +20,7 @@ import { isVitestConfig, ownSchemaRoot } from './process-schema.ts';
 import { currentEnvVariable, modeMismatchWarning } from './schema-header.ts';
 import { DOTENV_SCHEMA_FILE, environmentSelector } from './varlock.ts';
 import { isClientKey, unloadedEnvDir } from './vite-env-files.ts';
+import { viteEnvironments } from './vite5.ts';
 import { warnOnce } from './warn-once.ts';
 
 export type VpCommand = 'dev' | 'build' | 'preview' | 'test';
@@ -154,7 +155,8 @@ export function warnAboutSecondIntegration(
 function buildsServer(config: ResolvedConfig, command: VpCommand): boolean {
   return (
     command === 'build' &&
-    Object.values(config.environments).some(({ consumer }) => consumer === 'server')
+    // The server bundle of VitePress 1, which has no environments, only renders the pages.
+    viteEnvironments(config).some(({ consumer }) => consumer === 'server')
   );
 }
 

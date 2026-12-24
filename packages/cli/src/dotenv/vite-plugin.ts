@@ -29,6 +29,7 @@ import {
 } from './process-schema.ts';
 import type { DotenvPlugins } from './schema-plugins.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema, schemaEntryFiles } from './varlock.ts';
+import { defineClientEnv, isServer } from './vite5.ts';
 import { warnOnce } from './warn-once.ts';
 
 // The import of this module runs before the code of vite.config.ts.
@@ -128,7 +129,12 @@ function checkWithoutSchema(config: ResolvedConfig, env: ConfigEnv): void {
 function createDotenvPlugins(): Array<Plugin> {
   const plugins: DotenvPlugins = {
     main: { name: 'vite-plus:dotenv', enforce: 'pre' },
-    integration: { name: 'vite-plus:dotenv-integration', enforce: 'post' },
+    integration: {
+      name: 'vite-plus:dotenv-integration',
+      enforce: 'post',
+      // The last `config` hook, for `defineClientEnv`.
+      config: { order: 'post', handler: () => undefined },
+    },
     // Vite resolves the config again for each environment of a build. One
     // instance knows the client output when the server bundle closes.
     scan: { name: 'vite-plus:dotenv-scan-build-output', sharedDuringBuild: true },
@@ -150,11 +156,15 @@ function createDotenvPlugins(): Array<Plugin> {
           }
           const isOff = isSchemaOff(config);
           let ownConfig: ResolvedConfig | undefined;
+          const restoreEnv = defineClientEnv(plugins.integration, () =>
+            loadedSchema() === undefined ? undefined : restoreClientEnv,
+          );
           main.configResolved = {
             // Before a plugin that copies `config.env`.
             order: 'pre',
             handler(resolved) {
               ownConfig = resolved;
+              restoreEnv(resolved);
               restoreClientEnv(resolved);
               if (!isOff) {
                 checkWithoutSchema(resolved, env);
@@ -166,11 +176,14 @@ function createDotenvPlugins(): Array<Plugin> {
           }
           if (!isVitestConfig(config)) {
             main.resolveId = {
-              // Other imports do not call the hook.
+              // Other imports do not call the hook, except in Vite 5.
               filter: { id: /^varlock\/env$/ },
-              async handler() {
-                const { warnAboutMissingEnv } = await import('./client-env.ts');
-                warnAboutMissingEnv(this.environment.config);
+              async handler(id, _importer, options) {
+                const isEnv = id === 'varlock/env' && !isServer(this.environment, options);
+                if (isEnv && ownConfig !== undefined) {
+                  const { warnAboutMissingEnv } = await import('./client-env.ts');
+                  warnAboutMissingEnv(ownConfig);
+                }
                 return undefined;
               },
             };

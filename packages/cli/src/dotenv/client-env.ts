@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 
-import type { ResolvedConfig, ResolvedEnvironmentOptions } from 'vite';
+import type { ResolvedConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
@@ -19,6 +19,8 @@ import { itemNames } from './schema-items.ts';
 import { DOTENV_SCHEMA_FILE, readSchemas } from './varlock.ts';
 import type { ViteEnvFile } from './vite-env-files.ts';
 import { envPrefixes, isClientKey, viteEnvFiles } from './vite-env-files.ts';
+import type { ClientEnvConfig } from './vite5.ts';
+import { viteEnvironments } from './vite5.ts';
 import { warnOnce } from './warn-once.ts';
 
 /** Keys that Vite+ removed from the client env for one reason. */
@@ -109,10 +111,9 @@ function keysWithoutValue(
  * Warn about client code that imports `varlock/env` when the config has no
  * schema. `ENV` throws no error in a browser then: each value is `undefined`.
  */
-export function warnAboutMissingEnv(config: ResolvedConfig & ResolvedEnvironmentOptions): void {
-  // Another integration of varlock gives `ENV` its values.
-  const hasIntegration = config.plugins.some(({ name }) => name.includes('varlock'));
-  if (config.consumer !== 'client' || hasIntegration) {
+export function warnAboutMissingEnv(config: ResolvedConfig): void {
+  if (config.plugins.some(({ name }) => name.includes('varlock'))) {
+    // Another integration of varlock gives `ENV` its values.
     return;
   }
   const [reason, fix] =
@@ -129,10 +130,10 @@ export function warnAboutMissingEnv(config: ResolvedConfig & ResolvedEnvironment
 }
 
 /** The keys that the config sets itself through `define`, for any environment. */
-function definedKeys(config: ResolvedConfig): Set<string> {
+function definedKeys(config: ClientEnvConfig): Set<string> {
   const defines = [
     config.define,
-    ...Object.values(config.environments).map((environment) => environment.define),
+    ...viteEnvironments(config).map((environment) => environment.define),
   ];
   return new Set(defines.flatMap((define) => Object.keys(define ?? {})));
 }
@@ -157,7 +158,7 @@ function definedKeys(config: ResolvedConfig): Set<string> {
  * schema declares an item of that name.
  */
 export function filterClientEnv(
-  config: ResolvedConfig,
+  config: ClientEnvConfig,
   state: VarlockLoadState,
   { isInEnvironment, keepsUndeclared }: ClientEnvOptions,
 ): Array<RemovedKeys> {

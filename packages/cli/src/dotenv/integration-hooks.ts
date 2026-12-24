@@ -4,6 +4,7 @@ import type { ConfigEnv, ConfigPluginContext, Plugin, UserConfig } from 'vite';
 import { mergeConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
+import { isServer } from './vite5.ts';
 
 /** The config that the integration returns, without the ids that it leaves out of a bundle. */
 interface IntegrationConfig {
@@ -102,7 +103,7 @@ export function integrationHooks(
       if (
         serverInitHasSecrets &&
         id === SERVER_INIT_MODULE &&
-        this.environment.config.consumer === 'client'
+        !isServer(this.environment, options)
       ) {
         throw hookError(
           'The browser cannot load the server init module of varlock, which has the resolved secrets.',
