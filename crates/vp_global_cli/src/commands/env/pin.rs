@@ -98,8 +98,20 @@ pub async fn execute(
 }
 
 async fn show_package_manager_pin(cwd: &AbsolutePathBuf) -> Result<ExitStatus, Error> {
-    match resolve_package_manager_from_package_json(cwd)? {
-        Some(resolution) => {
+    match resolve_package_manager_from_package_json(cwd) {
+        Err(vp_error::Error::UnsupportedDeclaration(declaration)) => {
+            vp_shared::output::print_stdout_line(format_args!(
+                "Pinned package manager: {} (not managed by Vite+)",
+                declaration.declared
+            ));
+            vp_shared::output::print_stdout_line(format_args!(
+                "  Source: {} ({})",
+                declaration.package_json_path.as_path().display(),
+                declaration.field
+            ));
+        }
+        Err(error) => return Err(error.into()),
+        Ok(Some(resolution)) => {
             vp_shared::output::print_stdout_line(format_args!(
                 "Pinned package manager: {}@{}",
                 resolution.package_manager_type, resolution.version
@@ -110,7 +122,9 @@ async fn show_package_manager_pin(cwd: &AbsolutePathBuf) -> Result<ExitStatus, E
                 resolution.source
             ));
         }
-        None => vp_shared::output::print_stdout_line(format_args!("No package manager pinned.")),
+        Ok(None) => {
+            vp_shared::output::print_stdout_line(format_args!("No package manager pinned."));
+        }
     }
     Ok(ExitStatus::default())
 }
@@ -1040,7 +1054,10 @@ async fn unpin_package_manager(
             return Ok(());
         }
     };
-    let effective = resolve_package_manager_from_package_json(&root)?;
+    let effective = match resolve_package_manager_from_package_json(&root) {
+        Err(vp_error::Error::UnsupportedDeclaration(declaration)) => Err(declaration),
+        effective => Ok(effective?),
+    };
     let expected = match scope {
         EnvScope::PackageManager(package_manager) => Some(package_manager),
         _ if matches!(target, Some(PinTarget::DevEngines)) => {
@@ -1054,7 +1071,18 @@ async fn unpin_package_manager(
                 },
             )
         }
-        _ => effective.as_ref().map(|resolution| resolution.package_manager_type),
+        _ => match effective {
+            Ok(effective) => effective.map(|resolution| resolution.package_manager_type),
+            Err(declaration) => {
+                // Keep a pin that `vp env pin` cannot write again.
+                vp_shared::output::print_stdout_line(format_args!(
+                    "Vite+ does not manage {}. No changes made.",
+                    declaration.declared
+                ));
+                print_package_manager_target(&package_json_path, cwd, declaration.field);
+                return Ok(());
+            }
+        },
     };
     let mut changed = false;
     let mut checked_fields = Vec::new();
