@@ -13,8 +13,8 @@
     "fmt:check": "prettier --check ."
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.5",
-    "eslint": "^9.39.5",
+    "@eslint/js": "^10.0.0",
+    "eslint": "^10.0.0",
     "eslint-config-prettier": "^10.2.0",
     "prettier": "^3.10.3",
     "typescript": "^5.9.3",
