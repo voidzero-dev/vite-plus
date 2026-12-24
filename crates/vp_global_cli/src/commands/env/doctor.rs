@@ -6,19 +6,24 @@ use std::{
 };
 
 use console::style;
-use vp_js_runtime::NodeProvider;
+use vp_js_runtime::{JsRuntime, JsRuntimeType, NodeProvider};
 use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
-use vp_shared::{env_vars, output};
-use vt_path::{AbsolutePathBuf, current_dir};
+use vp_shared::{PrependOptions, ToolPathEnv, env_vars, output};
+use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     config::{self, ShimMode, get_bin_dir, load_config, resolve_version},
+    list::list_installed_versions,
     package_manager,
+    package_metadata::PackageMetadata,
     setup::shim_filename,
     spec::EnvScope,
 };
 use crate::{
-    commands::shell::{ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path},
+    commands::{
+        global::LEGACY_PACKAGE_MANAGER_PACKAGES,
+        shell::{ALL_SHELL_PROFILES, IDE_SHELL_PROFILES, ShellProfile, resolve_profile_path},
+    },
     error::Error,
     shim,
 };
@@ -186,6 +191,9 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
 
     // Section: Conflicts (conditional)
     check_conflicts();
+
+    // Section: Global Packages (conditional)
+    check_npm_copies(&environment_config, &cwd).await;
 
     // Section: IDE Setup (conditional - when env not found in IDE-relevant profiles)
     match &env_status {
@@ -1342,6 +1350,86 @@ fn check_conflicts() {
         print_hint("Consider removing other version managers from your PATH");
         print_hint("to avoid version conflicts.");
     }
+}
+
+/// Warn when npm has a newer copy of a package from `vp install -g`. A tool that upgrades itself
+/// with `npm install -g` reports success, but its command keeps running the older copy.
+async fn check_npm_copies(config: &config::Config, cwd: &AbsolutePath) {
+    let mut packages = PackageMetadata::list_all().await.unwrap_or_default();
+    // npm comes with Node.js, and `vp update -g --latest` cannot update the others to the version
+    // that npm has.
+    packages.retain(|package| {
+        package.name != "npm"
+            && !LEGACY_PACKAGE_MANAGER_PACKAGES.contains(&package.name.as_str())
+            && package.alias_target().is_none()
+            && package.non_registry_spec().is_none()
+    });
+    if packages.is_empty() {
+        return;
+    }
+
+    let prefixes = npm_global_prefixes(config, cwd);
+    let mut outdated = Vec::new();
+    for package in packages {
+        let npm_version =
+            prefixes.iter().filter_map(|prefix| npm_package_version(prefix, &package.name)).max();
+        let version = js_semver::Version::parse(&package.version).ok();
+        if let (Some(version), Some(npm_version)) = (version, npm_version)
+            && version < npm_version
+        {
+            if outdated.is_empty() {
+                print_section("Global Packages");
+            }
+            let message =
+                format!("Vite+ has {} {version}, but npm installed {npm_version}", package.name);
+            print_warning("", &style(message).yellow().to_string());
+            outdated.push(package.name);
+        }
+    }
+    if !outdated.is_empty() {
+        print_hint(&format!(
+            "Run 'vp update -g --latest {}' to update the copy of Vite+.",
+            outdated.join(" ")
+        ));
+    }
+}
+
+/// The folders that `npm install -g` uses: one for each Node.js version, or the `prefix` that the
+/// user set for all of them.
+fn npm_global_prefixes(config: &config::Config, cwd: &AbsolutePath) -> Vec<AbsolutePathBuf> {
+    let runtimes: Vec<_> =
+        list_installed_versions(JsRuntime::managed_dir(JsRuntimeType::Node).as_path())
+            .iter()
+            .map(|version| JsRuntime::managed(JsRuntimeType::Node, version))
+            .collect();
+    let mut prefixes: Vec<_> = runtimes.iter().map(|runtime| runtime.install_dir.clone()).collect();
+    if let Some(runtime) = runtimes.last() {
+        let bin_dir = runtime.get_bin_prefix();
+        let mut env = ToolPathEnv::from_env();
+        let npm = shim::dispatch::find_system_first_npm(config, env.path(), cwd)
+            .unwrap_or_else(|| bin_dir.join(if cfg!(windows) { "npm.cmd" } else { "npm" }));
+        if env.prepend(&bin_dir, &["node", "npm", "npx"], PrependOptions::default()).is_ok() {
+            prefixes.push(shim::dispatch::get_npm_global_prefix(&npm, &runtime.install_dir, &env));
+        }
+    }
+    prefixes
+}
+
+fn npm_package_version(prefix: &AbsolutePath, package: &str) -> Option<js_semver::Version> {
+    let folder = config::get_node_modules_dir(prefix, package);
+    // `npm link` made a link to a folder of the user.
+    if folder.as_path().is_symlink() {
+        return None;
+    }
+    let manifest = std::fs::read_to_string(folder.join("package.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    // npm can install another package under this name.
+    if manifest.get("name")?.as_str()? != package {
+        return None;
+    }
+    let version = js_semver::Version::parse(manifest.get("version")?.as_str()?).ok()?;
+    // `vp update -g --latest` would usually not install a prerelease.
+    version.pre_release.is_empty().then_some(version)
 }
 
 #[cfg(test)]
