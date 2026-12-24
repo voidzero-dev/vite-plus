@@ -13,9 +13,10 @@ vi.mock('@voidzero-dev/vite-task-client', { spy: true });
 
 type Filter = InlineConfig['filter'];
 
+// CI images set variables such as `APP_UID`, so the prefixes are specific to this spec.
 const runnerEnvs: Record<string, string> = {
-  APP_FOO: 'app',
-  CJS_FOO: 'cjs',
+  SPEC_APP_FOO: 'app',
+  SPEC_CJS_FOO: 'cjs',
   VITE_PACK_FOO: 'pack',
 };
 
@@ -52,7 +53,7 @@ describe('addRunnerEnvsPlugin', () => {
   async function resolve(config: InlineConfig, filter?: Filter) {
     const userConfig: InlineConfig = {
       cwd: packageDir,
-      envPrefix: 'APP_',
+      envPrefix: 'SPEC_APP_',
       logLevel: 'silent',
       ...config,
     };
@@ -67,17 +68,17 @@ describe('addRunnerEnvsPlugin', () => {
   }
 
   it('gives tsdown only the variables that match a prefix', async () => {
-    await expect(resolve({ envPrefix: ['APP_', 'CJS_'] })).resolves.toEqual({
-      envs: [{ APP_FOO: 'app', CJS_FOO: 'cjs' }],
-      prefixes: ['APP_', 'CJS_'],
+    await expect(resolve({ envPrefix: ['SPEC_APP_', 'SPEC_CJS_'] })).resolves.toEqual({
+      envs: [{ SPEC_APP_FOO: 'app', SPEC_CJS_FOO: 'cjs' }],
+      prefixes: ['SPEC_APP_', 'SPEC_CJS_'],
     });
     expect(process.env.VITE_PACK_FOO).toBeUndefined();
   });
 
-  it('keeps a value that the command sets, as in `APP_FOO=inline vp pack`', async () => {
-    vi.stubEnv('APP_FOO', 'inline');
+  it('keeps a value that the command sets, as in `SPEC_APP_FOO=inline vp pack`', async () => {
+    vi.stubEnv('SPEC_APP_FOO', 'inline');
     const { envs } = await resolve({});
-    expect(envs).toEqual([{ APP_FOO: 'inline' }]);
+    expect(envs).toEqual([{ SPEC_APP_FOO: 'inline' }]);
   });
 
   it('requests nothing for an empty prefix list', async () => {
@@ -85,22 +86,24 @@ describe('addRunnerEnvsPlugin', () => {
   });
 
   it('uses the prefix of each format', async () => {
-    await expect(resolve({ format: { esm: {}, cjs: { envPrefix: 'CJS_' } } })).resolves.toEqual({
-      envs: [{ APP_FOO: 'app' }, { CJS_FOO: 'cjs' }],
-      prefixes: ['APP_', 'CJS_'],
+    await expect(
+      resolve({ format: { esm: {}, cjs: { envPrefix: 'SPEC_CJS_' } } }),
+    ).resolves.toEqual({
+      envs: [{ SPEC_APP_FOO: 'app' }, { SPEC_CJS_FOO: 'cjs' }],
+      prefixes: ['SPEC_APP_', 'SPEC_CJS_'],
     });
   });
 
   it('does not request a prefix that every format replaces', async () => {
-    const { prefixes } = await resolve({ format: { cjs: { envPrefix: 'CJS_' } } });
-    expect(prefixes).toEqual(['CJS_']);
+    const { prefixes } = await resolve({ format: { cjs: { envPrefix: 'SPEC_CJS_' } } });
+    expect(prefixes).toEqual(['SPEC_CJS_']);
   });
 
   it('uses only the prefix that a plugin of a format sets', async () => {
-    const plugins = [{ name: 'user', tsdownConfig: () => ({ envPrefix: 'CJS_' }) }];
+    const plugins = [{ name: 'user', tsdownConfig: () => ({ envPrefix: 'SPEC_CJS_' }) }];
     await expect(resolve({ format: { cjs: { plugins } } })).resolves.toEqual({
-      envs: [{ CJS_FOO: 'cjs' }],
-      prefixes: ['CJS_'],
+      envs: [{ SPEC_CJS_FOO: 'cjs' }],
+      prefixes: ['SPEC_CJS_'],
     });
   });
 
@@ -125,13 +128,13 @@ describe('addRunnerEnvsPlugin', () => {
         {
           name: 'user',
           tsdownConfig: () => ({
-            envPrefix: 'APP_',
-            format: { esm: {}, cjs: { envPrefix: 'CJS_' } },
+            envPrefix: 'SPEC_APP_',
+            format: { esm: {}, cjs: { envPrefix: 'SPEC_CJS_' } },
           }),
         },
       ],
     });
-    expect(envs).toEqual([{ APP_FOO: 'app' }, { CJS_FOO: 'cjs' }]);
+    expect(envs).toEqual([{ SPEC_APP_FOO: 'app' }, { SPEC_CJS_FOO: 'cjs' }]);
   });
 
   // The filter check repeats tsdown's own. When they disagree, a build misses its variables.
@@ -141,7 +144,9 @@ describe('addRunnerEnvsPlugin', () => {
       'named workspace package': { workspace: ['packages/*'], name: 'custom' },
       'single package': {},
       'root directory': { cwd: undefined, entry: 'packages/a/src/index.ts' },
-      'name of one format': { format: { esm: { name: 'custom' }, cjs: { envPrefix: 'CJS_' } } },
+      'name of one format': {
+        format: { esm: { name: 'custom' }, cjs: { envPrefix: 'SPEC_CJS_' } },
+      },
       'name from a plugin': {
         plugins: [{ name: 'user', tsdownConfig: () => ({ name: 'custom' }) }],
       },
