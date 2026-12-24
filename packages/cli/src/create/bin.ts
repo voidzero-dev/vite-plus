@@ -83,6 +83,7 @@ import {
   checkProjectDirExists,
   promptPackageNameAndTargetDir,
   promptTargetDir,
+  selectReplacedPackage,
   suggestAvailableTargetDir,
 } from './prompts.ts';
 import { getRandomProjectName } from './random-name.ts';
@@ -1086,6 +1087,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     cancelAndExit('Failed to generate code', 1);
   }
   const shouldGenerateRoutes = shouldGenerateTanStackRoutes(templateInfo);
+  [templateInfo.requestedDir] = selectedTemplateArgs;
 
   if (selectedParentDir) {
     templateInfo.parentDir = selectedParentDir;
@@ -1237,7 +1239,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     failCreateProgress('Scaffolding failed');
     process.exit(result.exitCode);
   }
-  const projectDir = result.projectDir;
+  const projectDir =
+    result.projectDir ??
+    (result.replacedDirs &&
+      (await selectReplacedPackage(result.replacedDirs, options.interactive)));
   if (!projectDir) {
     clearCreateProgress();
     process.exit(0);
