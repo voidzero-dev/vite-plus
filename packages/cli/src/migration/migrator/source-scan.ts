@@ -15,7 +15,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { projectUsesVitestDirectly } from '../migrator.ts';
+import { collectLintStagedTools, projectUsesVitestDirectly } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
@@ -43,11 +43,13 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
 /**
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
+ * lint-staged commands also need these two tools until the project moves to `vp staged`.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
   report?: MigrationReport,
+  { keepsLintStaged = true }: { keepsLintStaged?: boolean } = {},
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
@@ -91,6 +93,11 @@ export function collectRetainedImportDependencies(
   );
   if (!declaresOxcTool) {
     return retained;
+  }
+  for (const [dir, tools] of keepsLintStaged ? collectLintStagedTools(projectPaths) : []) {
+    for (const name of ['oxlint', 'oxfmt'].filter((tool) => tools.has(tool))) {
+      retainSuppliers(dir, name);
+    }
   }
   const { packages, unreadablePaths } = findRetainedOxcPackages(
     workspace.rootDir,

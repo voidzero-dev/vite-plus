@@ -1341,7 +1341,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     // Find the packages that supply preserved imports before bootstrap changes their
     // manifests. If the config needs missing dependencies, retry after the normal install.
     const importRuleConfig = await tryResolveImportRuleConfig(workspaceInfoOptional.rootDir);
-    const retainedImportDependencies = collectRetainedImportDependencies(
+    let retainedImportDependencies = collectRetainedImportDependencies(
       workspaceInfoOptional,
       importRuleConfig,
       report,
@@ -1852,6 +1852,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       ) {
         didMigrate = true;
         needsInstall = true;
+        // Only the lint-staged commands that moved to `vp staged` can have needed a tool.
+        retainedImportDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          importRuleConfig,
+          report,
+        );
+        if (bootstrapPending(retainedImportDependencies)) {
+          await reconcileBootstrap(retainedImportDependencies);
+        }
       }
     }
 

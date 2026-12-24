@@ -29,6 +29,8 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
   const read = (filename: string) => fs.readFileSync(path.join(root, filename), 'utf8');
   const devDependencies = (dir = '.') =>
     readJsonFile(path.join(root, dir, 'package.json')).devDependencies;
+  const tools = () =>
+    ['oxfmt', 'oxlint'].filter((name) => read('package.json').includes(`"${name}":`));
   const workspace = (packages: Array<string> = []): WorkspaceInfo => ({
     rootDir: root,
     isMonorepo: packages.length > 0,
@@ -201,5 +203,74 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     expect(devDependencies()).toHaveProperty('oxlint', '^1.0.0');
     expect(devDependencies()).not.toHaveProperty('oxfmt');
     expect(pending()).toBe(false);
+  });
+
+  describe('that a kept lint-staged command runs', () => {
+    const DEV_DEPENDENCIES = { 'lint-staged': '^17', oxfmt: '^0.84.0', oxlint: '^1.0.0' };
+
+    it.each<[string, object, Record<string, string>, Array<string>]>([
+      [
+        'package.json',
+        { 'lint-staged': { '*.ts': 'oxlint --fix -c oxlint.config.ts' } },
+        {
+          'oxlint.config.ts':
+            "import { defineConfig } from 'oxlint';\nexport default defineConfig({});",
+        },
+        ['oxlint'],
+      ],
+      [
+        '.lintstagedrc.json',
+        {},
+        { '.lintstagedrc.json': '{ "*.ts": ["oxlint --fix", "pnpm exec oxfmt"] }' },
+        ['oxfmt', 'oxlint'],
+      ],
+      [
+        'lint-staged.config.mjs',
+        {},
+        { 'lint-staged.config.mjs': "export default { '*.ts': (files) => `oxfmt ${files}` };" },
+        ['oxfmt'],
+      ],
+      ['no command', { 'lint-staged': { '*.ts': 'pnpm run oxlint' } }, {}, []],
+    ])('keeps the tools in %s', (_name, pkg, files, expected) => {
+      write('package.json', { devDependencies: DEV_DEPENDENCIES, ...pkg });
+      write('pnpm-workspace.yaml', 'catalog: { oxlint: ^1.0.0 }\n');
+      for (const [file, content] of Object.entries(files)) {
+        write(file, content);
+      }
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(expected);
+
+      // An upgrade keeps them too.
+      const retained = collectRetainedImportDependencies({ rootDir: root }, undefined);
+      ensureVitePlusBootstrap(workspace(), undefined, retained);
+      expect(tools()).toEqual(expected);
+    });
+
+    it('keeps the tool and its catalog entry where a workspace package gets it', () => {
+      write('pnpm-workspace.yaml', 'packages: [packages/*]\ncatalog: { oxlint: ^1.0.0 }\n');
+      write('package.json', { devDependencies: { oxlint: 'catalog:' } });
+      write('packages/app/package.json', { name: 'app', 'lint-staged': { '*': 'oxlint' } });
+      write('packages/lib/package.json', { name: 'lib', devDependencies: { oxlint: 'catalog:' } });
+
+      rewriteMonorepo(workspace(['packages/app', 'packages/lib']), true, true);
+
+      expect(devDependencies()).toHaveProperty('oxlint', 'catalog:');
+      expect(devDependencies('packages/lib')).not.toHaveProperty('oxlint');
+      expect(readYamlFile(path.join(root, 'pnpm-workspace.yaml'))).toHaveProperty('catalog.oxlint');
+    });
+
+    it('removes the tool when migration moves the commands to vite.config.ts', () => {
+      write('package.json', {
+        devDependencies: DEV_DEPENDENCIES,
+        'lint-staged': { '*.ts': 'oxlint --fix' },
+      });
+
+      rewriteStandaloneProject(root, workspace(), false, true);
+
+      expect(read('vite.config.ts')).toContain('vp lint --fix');
+      expect(devDependencies()).not.toHaveProperty('oxlint');
+    });
   });
 });

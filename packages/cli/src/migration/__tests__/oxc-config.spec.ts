@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -7,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { WorkspaceInfo } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import { readJsonFile } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
 import {
   connectOxcConfigs,
   createEsmViteConfig,
@@ -33,6 +36,12 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
   };
   const read = (filename: string) => fs.readFileSync(path.join(root, filename), 'utf8');
   const exists = (filename: string) => fs.existsSync(path.join(root, filename));
+  const writePackage = (name: string, files: Record<string, string>) => {
+    write(`node_modules/${name}/package.json`, { name, version: '1.0.0' });
+    for (const [file, content] of Object.entries(files)) {
+      write(`node_modules/${name}/${file}.d.ts`, content);
+    }
+  };
   const writePreset = () => {
     write('node_modules/preset/package.json', {
       name: 'preset',
@@ -447,13 +456,16 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     write('tsconfig.json', { include: ['src'], references: [{ path: './tsconfig.node.json' }] });
     write(
       'tsconfig.node.json',
-      `{\n  // Vite\n  "compilerOptions": { "composite": true },\n  "include": ["vite.config.*"]\n}\n`,
+      `{\n  // Vite\n  "compilerOptions": { "composite": true, "noEmit": true, "allowImportingTsExtensions": true },\n  "include": ["vite.config.*"]\n}\n`,
     );
     write('tsconfig.app.json', {
       compilerOptions: { composite: true },
       include: ['*.config.ts', './lint/'],
     });
-    write('tsconfig.test.json', { include: ['vite.config.ts'] });
+    write('tsconfig.test.json', {
+      compilerOptions: { allowImportingTsExtensions: true },
+      include: ['vite.config.ts'],
+    });
     const unchanged = ['tsconfig.json', 'tsconfig.app.json', 'tsconfig.test.json'].map(read);
 
     connectOxcConfigs([root], true);
@@ -464,6 +476,195 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(['tsconfig.json', 'tsconfig.app.json', 'tsconfig.test.json'].map(read)).toEqual(
       unchanged,
     );
+  });
+
+  describe('in a TypeScript project that lists only the Vite config', () => {
+    const tsc = path.join(
+      path.dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+      'bin/tsc',
+    );
+    /** The error codes that `tsc` reports. */
+    const compile = (project: string) => {
+      const { status, stdout } = spawnSync(
+        process.execPath,
+        [tsc, '-p', path.join(root, project)],
+        {
+          encoding: 'utf8',
+        },
+      );
+      const codes = stdout.match(/\bTS\d+/g) ?? [];
+      return status === 0 ? codes : [`exit ${status}`, ...codes];
+    };
+    const NODE_PROJECT = 'packages/app/tsconfig.node.json';
+    const writeProject = (
+      options: object,
+      { file = NODE_PROJECT, include = ['vite.config.ts'] } = {},
+    ) =>
+      write(file, {
+        compilerOptions: {
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          target: 'ES2022',
+          types: [],
+          ...options,
+        },
+        include,
+      });
+    const DECLARATIONS = {
+      composite: true,
+      emitDeclarationOnly: true,
+      allowImportingTsExtensions: true,
+      outDir: 'build',
+    };
+
+    beforeEach(() => {
+      writePackage('vite-plus', {
+        index: 'export declare function defineConfig(config: object): object;\n',
+        lint: 'export interface OxlintConfig {\n  extends?: Array<object>;\n  rules?: object;\n  jsPlugins?: Array<unknown>;\n  options?: { typeAware?: boolean };\n}\n',
+      });
+      writePackage('oxlint', {
+        index: 'export declare function defineConfig<T extends object>(config: T): T;\n',
+      });
+      write('package.json', {
+        name: 'root',
+        private: true,
+        type: 'module',
+        devDependencies: { oxlint: '^1.0.0' },
+      });
+      write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
+      write(
+        'oxlint.config.ts',
+        `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: { 'no-console': 'error' } });\n`,
+      );
+      write('packages/app/package.json', {
+        name: 'app',
+        type: 'module',
+        devDependencies: { oxlint: '^1.0.0' },
+      });
+      write('packages/app/vite.config.ts', VITE_CONFIG);
+      write(
+        'packages/app/oxlint.config.ts',
+        `import { defineConfig } from 'oxlint';\nimport base from '../../oxlint.config.ts';\n\nexport default defineConfig({ extends: [base] });\n`,
+      );
+      write('packages/app/tsconfig.json', { files: [], references: [{ path: NODE_PROJECT }] });
+    });
+
+    it.each<[string, () => void, string]>([
+      [
+        'is outside the default root directory of its output',
+        () => writeProject(DECLARATIONS),
+        'TS6059: oxlint.config.ts is outside its root directory',
+      ],
+      [
+        'is outside its root directory',
+        () => writeProject({ ...DECLARATIONS, composite: false, declaration: true, rootDir: '.' }),
+        'TS6059: oxlint.config.ts is outside its root directory',
+      ],
+      [
+        'has a .ts extension',
+        () => writeProject({ composite: true, noEmit: true }),
+        "TS5097: it does not allow the import of '../../oxlint.config.ts'",
+      ],
+      [
+        'has a .ts extension, and a base sets the options',
+        () => {
+          writeProject({ noEmit: true }, { file: 'tsconfig.base.json' });
+          write(NODE_PROJECT, { extends: '../../tsconfig.base.json', files: ['vite.config.ts'] });
+        },
+        "TS5097: it does not allow the import of '../../oxlint.config.ts'",
+      ],
+      [
+        'is not in the list of a base',
+        () => {
+          writeProject(
+            { composite: true, noEmit: true, allowImportingTsExtensions: true },
+            { file: 'tsconfig.base.json', include: ['${configDir}/vite.config.ts'] },
+          );
+          write(NODE_PROJECT, { extends: '../../tsconfig.base.json' });
+        },
+        'TS6307: migration cannot add packages/app/oxlint.config.ts to its files',
+      ],
+    ])('keeps a config when a file that it imports %s', (_name, setup, reason) => {
+      setup();
+      const unchanged = ['oxlint.config.ts', 'vite.config.ts', 'tsconfig.node.json'].map((file) =>
+        read(`packages/app/${file}`),
+      );
+      expect(compile(NODE_PROJECT)).toEqual([]);
+
+      const { warnings } = migrate(['packages/app']);
+
+      expect(compile(NODE_PROJECT)).toEqual([]);
+      expect(
+        ['oxlint.config.ts', 'vite.config.ts', 'tsconfig.node.json'].map((file) =>
+          read(`packages/app/${file}`),
+        ),
+      ).toEqual(unchanged);
+      expect(manifest('packages/app').devDependencies).toHaveProperty('oxlint');
+      expect(warnings).toEqual([expect.stringContaining('`vp lint` does not read')]);
+      const [, message] = warnings[0].split(' would report ');
+      expect(message.replace(`${displayRelative(fs.realpathSync(root))}/`, '')).toContain(reason);
+    });
+
+    it.each<[string, () => void]>([
+      [
+        'allows the import',
+        () => writeProject({ composite: true, noEmit: true, allowImportingTsExtensions: true }),
+      ],
+      ['has a root directory above it', () => writeProject({ ...DECLARATIONS, rootDir: '../..' })],
+      [
+        'rewrites the extension',
+        () => writeProject({ noEmit: true, rewriteRelativeImportExtensions: true }),
+      ],
+      [
+        'lists the config of the package in the workspace root',
+        () => {
+          writeProject({ noEmit: true, allowImportingTsExtensions: true });
+          writeProject(
+            { composite: true, noEmit: true, allowImportingTsExtensions: true },
+            { file: 'tsconfig.node.json', include: ['packages/*/vite.config.ts'] },
+          );
+        },
+      ],
+    ])('connects the config when the project %s', (_name, setup) => {
+      setup();
+      const projects = [NODE_PROJECT, 'tsconfig.node.json'].filter(exists);
+      expect(projects.map(compile)).toEqual(projects.map(() => []));
+
+      const { warnings } = migrate(['packages/app']);
+
+      expect(projects.map(compile)).toEqual(projects.map(() => []));
+      expect(read('packages/app/vite.config.ts')).toContain('./oxlint.config.js');
+      expect(warnings).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['', []],
+    ['packages/web/', ['packages/web']],
+  ])('ignores the TanStack route tree next to %soxfmt.config.ts', (dir, packages) => {
+    write('package.json', { name: 'root' });
+    write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
+    write(`${dir}package.json`, {
+      name: 'web',
+      devDependencies: { '@tanstack/router-plugin': '^1.0.0', oxfmt: '^0.80.0' },
+    });
+    write(
+      `${dir}oxfmt.config.ts`,
+      `import { defineConfig } from 'oxfmt';\nexport default defineConfig({ ignorePatterns: ['dist'] });\n`,
+    );
+
+    migrate(packages);
+
+    const config = read(`${dir}vite.config.ts`);
+    expect(config).toContain(
+      'fmt: { ...oxfmtConfig, ignorePatterns: ["src/routeTree.gen.ts", ...((oxfmtConfig as { ignorePatterns?: Array<string> }).ignorePatterns ?? [])] }',
+    );
+
+    // `vp migrate --full` adds the same path.
+    const dependencies = new Map([[path.join(root, dir), new Set(['@tanstack/router-plugin'])]]);
+    ignoreTanStackRouteTrees({ ...workspace(), rootDir: path.join(root, dir) }, dependencies, true);
+    const [line] = config.match(/fmt: .*/) ?? [];
+    expect(read(`${dir}vite.config.ts`)).toContain(line);
   });
 
   it('ignores the TanStack route tree of a workspace package', () => {

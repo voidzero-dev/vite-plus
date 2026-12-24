@@ -23,7 +23,12 @@ import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { hasBaseUrlInTsconfig, includeInCompositeProjects } from '../../utils/tsconfig.ts';
+import type { TypeScriptModules } from '../../utils/tsconfig.ts';
+import {
+  findImportProblem,
+  hasBaseUrlInTsconfig,
+  includeInCompositeProjects,
+} from '../../utils/tsconfig.ts';
 import { isString, objectProperty, parseSource, propertyName } from '../ast-utils.ts';
 import type { ConfigFiles } from '../detector.ts';
 import {
@@ -35,6 +40,8 @@ import {
 } from '../detector.ts';
 import {
   appendRouteTreeIgnores,
+  collectProjectDependencyNames,
+  defaultFmtIgnorePatterns,
   ensureViteConfig,
   mergeConfigExpression,
   prependConfigLines,
@@ -76,6 +83,8 @@ type OxcConfigPlan =
       file: string;
       needsEsm: boolean;
       config: ConfigModule;
+      /** The files that the Vite config starts to import. */
+      modules: TypeScriptModules;
       /** The default block of an earlier migration, which the connection replaces. */
       defaults: ReturnType<typeof readInjectedDefaults>;
     };
@@ -85,6 +94,7 @@ function planOxcConfig(
   projectPath: string,
   configs: ConfigFiles,
   tool: OxcTool,
+  rootDir = projectPath,
 ): OxcConfigPlan | undefined {
   const filename = configs[tool.moduleConfig];
   // A package that runs the tool itself still needs a config that the tool accepts.
@@ -118,9 +128,22 @@ function planOxcConfig(
     };
   }
   const config = convertConfigModule(file, tool);
-  return config
-    ? { tool, file, needsEsm, config, defaults }
-    : { problem: manualConnection(file, viteConfig, tool) };
+  if (!config) {
+    return { problem: manualConnection(file, viteConfig, tool) };
+  }
+  const modules = readTypeScriptModules(file);
+  const failure = findImportProblem(
+    [projectPath, rootDir],
+    path.join(projectPath, viteConfig),
+    modules,
+  );
+  if (failure) {
+    const tsconfig = displayRelative(failure.tsconfigPath);
+    return {
+      problem: `\`vp ${tool.configKey}\` does not read ${displayRelative(file)}. If ${viteConfig} imported it, the TypeScript project ${tsconfig} would report ${failure.reason}. Change that project, then import the file in ${viteConfig} as the ${tool.configKey} config.`,
+    };
+  }
+  return { tool, file, needsEsm, config, modules, defaults };
 }
 
 function manualConnection(file: string, viteConfig: string, tool: OxcTool): string {
@@ -135,12 +158,12 @@ function createResolver(condition: 'import' | 'require'): ResolverFactory {
   });
 }
 
-/** Read the config and the local files that it imports, and return their paths. */
+/** Read the config and the local files that it imports. */
 function readLocalModules(
   config: string,
   includeTypes: boolean,
-  onModule?: (editor: SourceEditor, packageImports: Array<ImportSource>) => void,
-): Array<string> {
+  onModule: (editor: SourceEditor, packageImports: Array<ImportSource>) => void,
+): Set<string> {
   const resolver = createResolver('import');
   const files = new Set([fs.realpathSync(config)]);
   for (const file of files) {
@@ -164,9 +187,32 @@ function readLocalModules(
         packageImports.push(node);
       }
     }
-    onModule?.(editor, packageImports);
+    onModule(editor, packageImports);
   }
-  return [...files];
+  return files;
+}
+
+function readTypeScriptModules(config: string): TypeScriptModules {
+  const extensionImports = new Map<string, string>();
+  const files = readLocalModules(config, true, ({ ast, file }) => {
+    // TypeScript accepts any extension if the whole statement imports or exports types.
+    const node = ast.body.find(
+      (node) =>
+        isImportSource(node) &&
+        (node.type === 'ImportDeclaration' ? node.importKind : node.exportKind) !== 'type' &&
+        /^[.#].*\.[cm]?ts$/.test(node.source.value),
+    );
+    if (node && isImportSource(node)) {
+      extensionImports.set(file, node.source.value);
+    }
+  });
+  const modules = new Map<string, string | undefined>();
+  for (const file of files) {
+    if (/\.(?:m?ts|json)$/.test(file)) {
+      modules.set(file, extensionImports.get(file));
+    }
+  }
+  return modules;
 }
 
 /**
@@ -302,17 +348,23 @@ export function connectOxcConfigs(
   report?: MigrationReport,
 ): boolean {
   let changed = false;
+  const [rootDir] = projectPaths;
   for (const projectPath of projectPaths) {
     createEsmViteConfig(projectPath, silent, report);
     const configs = detectConfigs(projectPath);
     for (const tool of OXC_TOOLS) {
-      const plan = planOxcConfig(projectPath, configs, tool);
+      const plan = planOxcConfig(projectPath, configs, tool, rootDir);
       if (!plan) {
         continue;
       }
       if ('problem' in plan) {
         warnMigration(plan.problem, report);
       } else if (connectOxcConfig(projectPath, configs, plan, silent, report)) {
+        includeInCompositeProjects(
+          [projectPath, rootDir],
+          path.join(projectPath, detectConfigs(projectPath).viteConfig ?? 'vite.config.ts'),
+          plan.modules,
+        );
         changed = true;
       }
     }
@@ -370,13 +422,14 @@ function connectOxcConfig(
   }
   fs.writeFileSync(viteConfigPath, content);
   fs.writeFileSync(file, config.content);
-  if (defaults?.ignorePatterns.length) {
-    appendRouteTreeIgnores(viteConfigPath, tool.configKey, defaults.ignorePatterns);
+  const ignorePatterns = new Set(defaults?.ignorePatterns);
+  if (tool.configKey === 'fmt') {
+    const dependencies = collectProjectDependencyNames(projectPath).get(projectPath);
+    defaultFmtIgnorePatterns(dependencies).forEach((pattern) => ignorePatterns.add(pattern));
   }
-  const typeScriptFiles = readLocalModules(file, true).filter((name) =>
-    /\.(?:m?ts|json)$/.test(name),
-  );
-  includeInCompositeProjects(projectPath, viteConfig, typeScriptFiles);
+  if (ignorePatterns.size) {
+    appendRouteTreeIgnores(viteConfigPath, tool.configKey, [...ignorePatterns]);
+  }
   if (report) {
     report.mergedConfigCount++;
   }

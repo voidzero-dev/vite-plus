@@ -45,3 +45,17 @@ steps = [
   ["vpt", "stat-file", "vite.config.ts", "--assert", "missing"],
   ["vpt", "print-file", "package.json"],
 ]
+
+[[case]]
+name = "migration_oxc_config_files_kept"
+vp = "global"
+comment = "`tsconfig.node.json` checks `vite.config.ts` and does not allow the `.ts` import in `oxlint.config.ts`, so migration leaves that config alone. The lint-staged command stays without hook setup, so `oxfmt` stays too."
+steps = [
+  { argv = ["vpt", "write-file", "rules.ts", "export default { 'no-console': 'error' } as const\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "oxlint.config.ts", "import { defineConfig } from 'oxlint'\n\nimport rules from './rules.ts'\n\nexport default defineConfig({ rules })\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite'\n\nexport default defineConfig({})\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "tsconfig.node.json", "{ \"compilerOptions\": { \"composite\": true, \"noEmit\": true }, \"include\": [\"vite.config.ts\"] }\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "lint-staged", "{ \"*.ts\": \"oxfmt\" }"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json", "vite.config.ts", "oxlint.config.ts", "tsconfig.node.json"],
+]

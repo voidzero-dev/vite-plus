@@ -14,7 +14,12 @@ import { collectInstallDependencyNames, sourceTreeMatches } from '../migrator.ts
 import type { MigrationReport } from '../report.ts';
 import { isNode } from '../vitest-v5/ast.ts';
 import type { DependencyBag } from './shared.ts';
-import { COMMAND_LAUNCHERS, readPackageJsonIfExists, warnMigration } from './shared.ts';
+import {
+  COMMAND_LAUNCHERS,
+  LINT_STAGED_ALL_CONFIG_FILES,
+  readPackageJsonIfExists,
+  warnMigration,
+} from './shared.ts';
 
 type Manifest = DependencyBag & {
   name?: string;
@@ -538,6 +543,38 @@ const stringsIn = (value: JsonValue | undefined): Array<string> =>
     ? Object.values(value).flatMap(stringsIn)
     : [value].filter((item) => typeof item === 'string');
 
+/** The tools that the lint-staged commands of each package run. */
+export function collectLintStagedTools(
+  projectPaths: ReadonlyArray<string>,
+): Map<string, ReadonlySet<string>> {
+  const manifests = readManifests(projectPaths);
+  const tools = new Map<string, ReadonlySet<string>>();
+  for (const [dir, pkg] of manifests) {
+    const uses = new ToolUses(manifests, projectPaths[0]);
+    for (const command of stringsIn(pkg?.['lint-staged'])) {
+      uses.readShell(command, { cwd: dir, hasBin: true });
+    }
+    for (const name of LINT_STAGED_ALL_CONFIG_FILES) {
+      const file = path.join(dir, name);
+      try {
+        uses.readFile(file, fs.readFileSync(file, 'utf8'), { cwd: dir });
+      } catch {
+        // Most packages have no such file, and lint-staged cannot use an invalid one.
+      }
+    }
+    tools.set(dir, uses.used);
+  }
+  return tools;
+}
+
+const readManifests = (projectPaths: Iterable<string>): Manifests =>
+  new Map(
+    Array.from(projectPaths, (dir): [string, Manifest | undefined] => [
+      dir,
+      readPackageJsonIfExists(path.join(dir, 'package.json')),
+    ]),
+  );
+
 /**
  * Warn about files that still use a tool this migration removed from the workspace.
  * `before` lists the dependencies of the root and each workspace package at the start.
@@ -547,12 +584,7 @@ export function warnRemovedToolUses(
   report: MigrationReport,
 ): void {
   const [rootDir = ''] = before.keys();
-  const manifests = new Map(
-    Array.from(before.keys(), (dir): [string, Manifest | undefined] => [
-      dir,
-      readPackageJsonIfExists(path.join(dir, 'package.json')),
-    ]),
-  );
+  const manifests = readManifests(before.keys());
   const had = new Set([...before.values()].flatMap((names) => Array.from(names)));
   const has = new Set(
     [...manifests.values()].flatMap((pkg) => Array.from(collectInstallDependencyNames(pkg))),

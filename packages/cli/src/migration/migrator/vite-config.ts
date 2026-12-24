@@ -6202,6 +6202,11 @@ function usesTanStackRouter(dependencies?: ReadonlySet<string>): boolean {
   );
 }
 
+/** The generated files that a new `fmt` block ignores. */
+export function defaultFmtIgnorePatterns(dependencies?: ReadonlySet<string>): Array<string> {
+  return usesTanStackRouter(dependencies) ? [TANSTACK_ROUTE_TREE] : [];
+}
+
 export function injectFmtDefaults(
   projectPath: string,
   silent = false,
@@ -6212,9 +6217,8 @@ export function injectFmtDefaults(
   if (configs.oxfmtModuleConfig) {
     return;
   }
-  const defaults = usesTanStackRouter(directDependencies)
-    ? { ignorePatterns: [TANSTACK_ROUTE_TREE] }
-    : {};
+  const ignorePatterns = defaultFmtIgnorePatterns(directDependencies);
+  const defaults = ignorePatterns.length ? { ignorePatterns } : {};
   injectConfigDefaults(projectPath, 'fmt', defaults, {
     configs,
     tempFileName: '.vite-plus-fmt-init.oxfmtrc.json',
