@@ -110,6 +110,13 @@ pub fn parse_literal_commands(
         .collect()
 }
 
+/// List the simple commands in shell text at any depth, in source order, to find the
+/// programs that a script runs. `(` and `)` surround the commands of a subshell.
+#[napi]
+pub fn list_shell_commands(source: String) -> Vec<Vec<String>> {
+    vp_migration::list_shell_commands(&source)
+}
+
 /// Parse source and resolve lexical bindings for the TypeScript migration rules.
 #[napi]
 pub fn analyze_migration_source(filename: String, source: String) -> Result<String> {

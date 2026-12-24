@@ -23,7 +23,11 @@ export function logInstallResult(installSummary: CommandRunSummary | undefined) 
       )}`,
     );
   } else if (installSummary?.status === 'failed') {
-    log(`${styleText('red', '✗')} Dependencies were not installed`);
+    log(
+      `${styleText('red', '✗')} Dependencies were not installed (exit code ${
+        installSummary.exitCode ?? 1
+      })`,
+    );
     process.exitCode = 1;
   }
 }

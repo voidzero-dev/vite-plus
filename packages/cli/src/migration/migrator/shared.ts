@@ -73,6 +73,18 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'unset',
 ];
 
+// Programs that run commands given as quoted arguments, and which arguments those are,
+// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
+// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
+const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
+export const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
+  ['bash', shellCommand],
+  ['concurrently', () => true],
+  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
+  ['sh', shellCommand],
+  ['zsh', shellCommand],
+]);
+
 /** Locate the executable after a supported package-manager wrapper. */
 export function getCommandStartIndex(argv: ReadonlyArray<string>): number {
   if (!['pnpm', 'npm', 'yarn', 'bun', 'npx', 'bunx'].includes(argv[0])) {
@@ -136,7 +148,14 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
+/**
+ * The JSON configs to remove after the last merge. The value is the Vite config that received the
+ * settings, or `undefined` when the Vite config already had its own block.
+ */
+export type MergedOxcConfigs = Map<string, string | undefined>;
+
 export interface PreparedOxlintConfigs {
+  merged?: MergedOxcConfigs;
   configs: Map<string, OxlintConfigMigration | Error>;
   installedPackageCounts?: Map<string, number>;
 }
@@ -631,12 +650,13 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   names: ReadonlyArray<string>,
+  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of names) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (!declaresRuntimeDependency(pkg, name)) {
+    if (!declaresRuntimeDependency(pkg, name) && !(keepTsdown && name === 'tsdown')) {
       delete pkg.devDependencies?.[name];
     }
   }

@@ -38,6 +38,7 @@ import {
   managedOverridePackages,
   mergeManagedPnpmPeerDependencyRules,
   peerDependencyRulesHaveStaleEntry,
+  keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
   pnpmPackageJsonSettingsPending,
@@ -65,6 +66,7 @@ import {
   workspaceUsesWebdriverioProvider,
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
+  scriptsNeedTsdown,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
 import type {
@@ -89,6 +91,7 @@ import {
 } from './shared.ts';
 
 export type BootstrapPackageJson = {
+  scripts?: Record<string, string>;
   workspaces?: NpmWorkspaces;
   overrides?: JsonObject;
   resolutions?: Record<string, string>;
@@ -416,6 +419,7 @@ function reconcileVitePlusBootstrapPackage(
   removeBundledDevDependencies(
     pkg,
     bundledPackagesToRemove(retainedImportDependencies?.browser.get(projectPath)),
+    scriptsNeedTsdown(pkg) || (ensureVitePlus && catalogAdditions.has('tsdown')),
   );
 
   if (usesAnyOptInProvider && packageManager === PackageManager.npm) {
@@ -529,7 +533,7 @@ export function collectCatalogAdditions(
     const pkg = readJsonFile(packageJsonPath) as BootstrapPackageJson;
     // Migration keeps these declarations, and a `catalog:` reference among them still needs its entry.
     for (const name of REMOVE_PACKAGES) {
-      if (declaresRuntimeDependency(pkg, name)) {
+      if (declaresRuntimeDependency(pkg, name) || (name === 'tsdown' && scriptsNeedTsdown(pkg))) {
         names.add(name);
       }
     }
@@ -771,7 +775,12 @@ function bootstrapPendingForVersion(
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
-  if (rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true })) {
+  if (
+    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
+      dryRun: true,
+    })
+  ) {
     return true;
   }
   if (packageManager === PackageManager.yarn) {
@@ -1221,8 +1230,8 @@ export function ensureVitePlusBootstrap(
     workspaceInfo.packageManager === PackageManager.yarn
       ? findYarnWorkspaceHoisting(projectPath)
       : undefined;
-  for (const workspacePackage of workspaceInfo.packages) {
-    const packagePath = path.join(projectPath, workspacePackage.path);
+  // The root comes first, also when the workspace lists it.
+  for (const packagePath of bootstrapProjectPaths(projectPath, workspaceInfo.packages).slice(1)) {
     const childPackageJsonPath = path.join(packagePath, 'package.json');
     if (!fs.existsSync(childPackageJsonPath)) {
       continue;
@@ -1343,6 +1352,17 @@ export function ensureVitePlusBootstrap(
       report,
       npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
     })
+  ) {
+    result.packageManagerConfig = true;
+  }
+  if (
+    keepVitePress1Vite(
+      projectPath,
+      workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
+      workspaceInfo.packages,
+      { report },
+    )
   ) {
     result.packageManagerConfig = true;
   }

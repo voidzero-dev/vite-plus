@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
@@ -9,23 +9,39 @@ import type { ProjectNode } from './template-node.ts';
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
+  /**
+   * Existing packages that the template replaced, set when none of them is known to be the
+   * project. A template can also replace a sibling package.
+   */
+  replacedDirs?: Array<string>;
   /** Set by `executeRemoteTemplate` when the new project does not use the current Node.js. */
   node?: ProjectNode;
 }
 
+/** Returns `null` when the file is not accessible, so that it can exist or not. */
+function lstatPackageJson(dir: string) {
+  try {
+    return fs.lstatSync(path.join(dir, 'package.json'), { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+}
+
+/** `requestedDir` is the first template argument, which can be the target relative to `parentDir`. */
 export async function runCommandAndDetectProjectDir(
   options: RunCommandOptions,
   parentDir?: string,
+  requestedDir?: string,
 ): Promise<ExecutionWithProjectDir> {
   const cwd = parentDir ? path.join(options.cwd, parentDir) : options.cwd;
-  const existingDirs = new Set<string>();
+  const existingPackages = new Map<string, fs.BigIntStats | null>();
   if (parentDir) {
-    await fs.mkdir(cwd, { recursive: true });
-    // Get existing subdirectories before running the command
-    const entries = await fs.readdir(cwd, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        existingDirs.add(entry.name);
+    fs.mkdirSync(cwd, { recursive: true });
+    // Get existing packages before running the command
+    for (const entry of fs.readdirSync(cwd, { withFileTypes: true })) {
+      const stats = entry.isDirectory() ? lstatPackageJson(path.join(cwd, entry.name)) : undefined;
+      if (stats !== undefined) {
+        existingPackages.set(entry.name, stats);
       }
     }
   }
@@ -43,8 +59,9 @@ export async function runCommandAndDetectProjectDir(
 
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
-  let projectDir: string | undefined;
-  let minDepth = Infinity;
+  const newDirs: Array<string> = [];
+  const replacedDirs: Array<string> = [];
+  let writesToCwd = false;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
     // The binding returns slash-separated relative paths even on Windows.
@@ -52,29 +69,52 @@ export async function runCommandAndDetectProjectDir(
       const dir = path.posix.dirname(filePath);
 
       if (dir === '.' || dir === '') {
-        projectDir ??= '.';
+        writesToCwd = true;
         continue;
       }
-      const segments = dir.split('/');
-      if (segments.includes('node_modules') || existingDirs.has(dir)) {
+      if (dir.split('/').includes('node_modules')) {
         continue;
       }
-
-      if (segments.length < minDepth) {
-        minDepth = segments.length;
-        projectDir = dir;
+      const before = existingPackages.get(dir);
+      if (before === undefined) {
+        newDirs.push(dir);
+        continue;
+      }
+      // A template can edit an existing sibling package, which is not the project.
+      // A template that replaces an existing project creates a new package.json file.
+      const after = lstatPackageJson(path.join(cwd, dir));
+      if (
+        before &&
+        after &&
+        (after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs)
+      ) {
+        replacedDirs.push(dir);
       }
     }
   }
 
-  // If parentDir is provided, join it with the project directory
-  if (parentDir && projectDir) {
-    projectDir = path.join(parentDir, projectDir);
-  }
+  const requestedPath = requestedDir && path.resolve(cwd, requestedDir);
+  // A new package inside a replaced one, such as an example, is not the project.
+  const [newDir] = newDirs
+    .filter((dir) => !replacedDirs.some((replaced) => dir.startsWith(`${replaced}/`)))
+    .toSorted((a, b) => a.split('/').length - b.split('/').length);
+  const projectDir =
+    [...newDirs, ...replacedDirs].find((dir) => path.resolve(cwd, dir) === requestedPath) ??
+    newDir ??
+    (writesToCwd ? '.' : undefined);
 
+  // If parentDir is provided, join it with the project directory
+  const joinParentDir = (dir: string) => (parentDir ? path.join(parentDir, dir) : dir);
+  if (!projectDir && replacedDirs.length > 0) {
+    // The binding returns the paths in a random order.
+    return {
+      exitCode: result.exitCode,
+      replacedDirs: replacedDirs.map(joinParentDir).toSorted(),
+    };
+  }
   return {
     exitCode: result.exitCode,
-    projectDir,
+    projectDir: projectDir && joinParentDir(projectDir),
   };
 }
 

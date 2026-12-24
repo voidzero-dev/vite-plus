@@ -90,10 +90,16 @@ rule:
 fix: vp staged
 
 # tsdown => vp pack
+# `vp pack` has no `--config` option, so a command that passes a config file stays on tsdown.
 ---
 id: replace-tsdown
 language: bash
 rule:
   kind: command_name
   regex: '^tsdown$'
+  not:
+    precedes:
+      regex: '^["'']?(-c|--config([="'']|$))'
+      stopBy:
+        regex: '^--$'
 fix: vp pack

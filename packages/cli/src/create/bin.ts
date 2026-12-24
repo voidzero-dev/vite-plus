@@ -83,6 +83,7 @@ import {
   checkProjectDirExists,
   promptPackageNameAndTargetDir,
   promptTargetDir,
+  selectReplacedPackage,
   suggestAvailableTargetDir,
 } from './prompts.ts';
 import { getRandomProjectName } from './random-name.ts';
@@ -112,6 +113,7 @@ import {
   formatLocalVpCommand,
   formatTargetDir,
   shouldConfigureEditorsForCreate,
+  trackWorkspaceFiles,
   withDownloadedPackageManager,
   withProjectPackageManager,
 } from './utils.ts';
@@ -1085,6 +1087,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     cancelAndExit('Failed to generate code', 1);
   }
   const shouldGenerateRoutes = shouldGenerateTanStackRoutes(templateInfo);
+  [templateInfo.requestedDir] = selectedTemplateArgs;
 
   if (selectedParentDir) {
     templateInfo.parentDir = selectedParentDir;
@@ -1236,7 +1239,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     failCreateProgress('Scaffolding failed');
     process.exit(result.exitCode);
   }
-  const projectDir = result.projectDir;
+  const projectDir =
+    result.projectDir ??
+    (result.replacedDirs &&
+      (await selectReplacedPackage(result.replacedDirs, options.interactive)));
   if (!projectDir) {
     clearCreateProgress();
     process.exit(0);
@@ -1396,6 +1402,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       resumeCreateProgress();
     }
 
+    const getChangedWorkspaceFiles = trackWorkspaceFiles(workspaceInfo.rootDir);
     updateWorkspaceConfig(projectDir, workspaceInfo);
 
     // Register only after the workspace includes the generator. Cancelling an
@@ -1496,10 +1503,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     if (shouldGenerateRoutes) {
       await generateTanStackRoutes(workspaceInfo, fullPath, installSummary.status);
     }
+    formatPaths = [projectDir, ...(await getChangedWorkspaceFiles())];
     // Generator registration and route tree ignores can also change the root config.
-    formatPaths = updatedRootConfig
-      ? [projectDir, path.relative(rootDir, updatedRootConfig)]
-      : [projectDir];
+    if (updatedRootConfig) {
+      formatPaths.push(path.relative(rootDir, updatedRootConfig));
+    }
     fmtSummary = await formatProject(rootDir, installSummary, formatPaths);
     // The install and the format step ran from the workspace root, so a retry must too.
     installDir = displayRelative(rootDir, cwd);

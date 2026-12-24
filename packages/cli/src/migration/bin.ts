@@ -92,6 +92,7 @@ import {
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
+  keepVitePress1Vite,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
@@ -116,6 +117,7 @@ import {
   shouldSkipStagedMigrationForHooks,
   upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
+  warnRemovedToolUses,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
   wouldPreMigrationInstallPruneRunningCli,
@@ -1196,6 +1198,10 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       1,
     );
   }
+  const initialDependencies = collectProjectDependencyNames(
+    workspaceInfoOptional.rootDir,
+    workspaceInfoOptional.packages,
+  );
   const initialChangedPaths = await collectChangedFormatPaths(workspaceInfoOptional.rootDir);
   const preExistingChangedPaths = initialChangedPaths ? new Set(initialChangedPaths) : undefined;
   const resolvedPackageManager = workspaceInfoOptional.packageManager ?? 'unknown';
@@ -1398,6 +1404,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       pendingCoreMigration,
       importRuleConfig,
     );
+    if (packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION) {
+      keepVitePress1Vite(
+        workspaceInfoOptional.rootDir,
+        packageManager,
+        packageManagerVersion,
+        workspaceInfoOptional.packages,
+        { dryRun: true, manualWarnings: coreMigrationResult.manualWarnings },
+      );
+    }
     if (
       nativePreview.changed ||
       nativePreview.deferred ||
@@ -1959,6 +1974,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
+    warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
       showMigrationSummary({
@@ -2000,6 +2016,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     vitestV5Plan,
     preExistingChangedPaths,
   );
+  warnRemovedToolUses(initialDependencies, result.report);
   showMigrationSummary({
     projectRoot: workspaceInfoOptional.rootDir,
     packageManager: plan.packageManager,

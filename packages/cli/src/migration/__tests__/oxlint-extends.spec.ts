@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import { loadConfigFromFile } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -52,8 +53,7 @@ describe('Oxlint JSON extends migration', () => {
     }
   }
 
-  function migrateWorkspace(names = ['a', 'b']) {
-    const report = createMigrationReport();
+  function migrateWorkspace(names = ['a', 'b'], report = createMigrationReport()) {
     rewriteMonorepo(
       {
         rootDir: project,
@@ -156,6 +156,47 @@ describe('Oxlint JSON extends migration', () => {
     expect(lint!.jsPlugins).not.toContain('tsdown');
     expect(lint!.jsPlugins).toContain('oxfmt');
     expect(lint!.jsPlugins).toContain('vitest');
+  });
+
+  it.each([
+    ['an unsupported rule', { rules: { camelcase: 'error' } }, 'camelcase'],
+    [
+      'a missing plugin beside an extended package config',
+      { extends: ['./packages/b/.oxlintrc.json'], jsPlugins: ['eslint-plugin-vp-missing'] },
+      'eslint-plugin-vp-missing',
+    ],
+  ])('reports %s of the workspace root once', (_name, rootConfig, removed) => {
+    createWorkspace();
+    write('.oxlintrc.json', rootConfig);
+    write('packages/b/.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    const warn = vi.spyOn(promptLog, 'warn').mockImplementation(() => undefined);
+    const success = vi.spyOn(promptLog, 'success').mockImplementation(() => undefined);
+    try {
+      const report = migrateWorkspace();
+
+      expect(report.warnings).toEqual([expect.stringContaining(` ${removed}.`)]);
+      expect(report.mergedConfigCount).toBe(2);
+      expect(warn).not.toHaveBeenCalled();
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      success.mockRestore();
+    }
+  });
+
+  it('keeps the converted ESLint rules when the workspace root already has a lint block', () => {
+    createWorkspace();
+    write('vite.config.mjs', 'export default { lint: { rules: { "no-alert": "error" } } };');
+    const source = write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    const report = createMigrationReport();
+    report.eslintMigrated = true;
+
+    migrateWorkspace(['a', 'b'], report);
+
+    expect(fs.existsSync(source)).toBe(true);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('already has a lint config. Merge it manually.'),
+    ]);
   });
 
   it('resolves nested JSONC paths relative to each declaring file and retains inheritance order', async () => {
