@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { recordAppliedGraph } from '../load-request.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import { keepLoadedEnv, loadSchema, returnToTests } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
@@ -160,6 +159,43 @@ describe('loadSchema', () => {
     vi.stubEnv('TITLE', 'of the script');
     load('production');
     expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the script' });
+  });
+
+  it('gives back the value of a file when the config deletes the variable again', () => {
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: { value: 'of a file' }, GONE: {} } };
+    const titles = Array.from({ length: 3 }, () => {
+      // The shell sets it, and the config runs for each restart of `vp dev`.
+      vi.stubEnv('TITLE', undefined);
+      load('development');
+      return process.env.TITLE;
+    });
+    expect(titles).toEqual(['of a file', 'of a file', 'of a file']);
+    expect(process.env).not.toHaveProperty('GONE');
+    expect(varlock.loads).toHaveLength(1);
+  });
+
+  it('writes no value into `process.env` for a schema with `@disableProcessEnvInjection`', () => {
+    vi.stubEnv('TITLE', undefined);
+    varlock.graph = {
+      config: { TITLE: { value: 'of a file' } },
+      settings: { disableProcessEnvInjection: true },
+    };
+    load('development');
+    load('development');
+    expect(process.env).not.toHaveProperty('TITLE');
+  });
+
+  it('sees in the final load that the config of a test project deleted a variable', () => {
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: { value: 'of the shell' } } };
+    load('test', { isProvisional: true });
+    vi.stubEnv('TITLE', undefined);
+    load('test', { isProvisional: true });
+    load('test');
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: undefined });
   });
 
   it('takes a variable away that a script deleted after a load that failed', () => {
@@ -427,8 +463,7 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-auto-load-'));
     warnings = [];
     vi.spyOn(console, 'warn').mockImplementation((message: unknown) => void warnings.push(message));
-    // The integration adopts the graph at its import.
-    varlock.integration.varlockLoadedEnv = { basePath: directory, config: {} };
+    varlock.adopt({ basePath: directory, config: {}, absentSourcePaths: ['.env.local'] });
   });
 
   afterEach(() => {
@@ -444,6 +479,34 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     ]);
   });
 
+  it('gets them from each directory of the schema', () => {
+    fs.mkdirSync(path.join(directory, 'env'));
+    fs.writeFileSync(path.join(directory, 'env/.env.production.local'), 'A=1\n');
+    varlock.adopt({
+      basePath: directory,
+      config: {},
+      // The schema has `@import(./env/)`.
+      sources: [{ path: '.env.schema' }, { path: 'env/.env.local' }],
+      absentSourcePaths: ['.env.local'],
+    });
+    load('production', { root: directory });
+    expect(varlock.loads).toEqual([{ root: directory, environment: 'production' }]);
+    expect(warnings).toEqual([expect.stringContaining('of env/.env.production.local.')]);
+  });
+
+  it('stays without these files, and names them, because the user can add one', () => {
+    load('development', { root: directory });
+    // A second run of varlock can ask for the password of a secret manager again.
+    expect(varlock.loads).toEqual([]);
+    expect(warnings).toEqual([]);
+    // `vp dev` watches the files that the graph names.
+    expect(varlock.integration.varlockLoadedEnv?.absentSourcePaths).toEqual([
+      '.env.local',
+      '.env.development',
+      '.env.development.local',
+    ]);
+  });
+
   it('gives `loadEnv` the resolved values', async () => {
     const { isAutoLoaded } = await import('../process-schema.ts');
     expect(isAutoLoaded()).toBe(false);
@@ -452,9 +515,7 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
   });
 
   it('gets the variables that the config set after it', () => {
-    const graph = { basePath: directory, config: { TITLE: {}, PORT: { value: 4000 } } };
-    varlock.integration.varlockLoadedEnv = graph;
-    recordAppliedGraph(graph);
+    varlock.adopt({ basePath: directory, config: { TITLE: {}, PORT: { value: 4000 } } });
     vi.stubEnv('PORT', '4000');
     vi.stubEnv('TITLE', 'of the config');
     load('production', { root: directory });
@@ -463,14 +524,27 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     ]);
   });
 
-  it('gives no warning when `@currentEnv` selects the files', () => {
+  it('gives back the value of a file when the config deletes the variable after it', () => {
+    vi.stubEnv('TITLE', undefined);
+    varlock.adopt({
+      basePath: directory,
+      config: { TITLE: { value: 'of a file' } },
+      absentSourcePaths: ['.env.development', '.env.development.local'],
+    });
+    load('development', { root: directory });
+    expect(varlock.loads).toEqual([]);
+    expect(process.env.TITLE).toBe('of a file');
+  });
+
+  it('stays, without a warning, when `@currentEnv` selects the files', () => {
     fs.writeFileSync(path.join(directory, '.env.production'), 'A=1\n');
-    varlock.integration.varlockLoadedEnv = {
+    varlock.adopt({
       basePath: directory,
       config: {},
       absentSourcePaths: ['.env.development', '.env.development.local'],
-    };
+    });
     load('production', { root: directory });
+    expect(varlock.loads).toEqual([]);
     expect(warnings).toEqual([]);
   });
 });

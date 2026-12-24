@@ -7,11 +7,13 @@
 // refuses the load at import, and adds options to the loads that follow
 // (`loadSchema` in load-schema.ts).
 
+import { decryptEnvBlobSync, isEncryptedBlob } from 'varlock/encrypt-env';
 import type { ExecVarlockResult } from 'varlock/exec-sync-varlock';
 import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync-varlock';
 
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import type { LoadedEnvGraph } from './integration.ts';
 import { VARLOCK_VARIABLE } from './integration.ts';
 import {
   currentLoadRequest,
@@ -59,14 +61,27 @@ function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
+ * The graph in `__VARLOCK_ENV` of `env`, if any. `varlock/auto-load` encrypts it
+ * for a schema with `@encryptInjectedEnv`.
+ */
+function inheritedGraph(env: NodeJS.ProcessEnv): LoadedEnvGraph | undefined {
+  const { __VARLOCK_ENV: blob = '', _VARLOCK_ENV_KEY: key = '' } = env;
+  try {
+    return parseEnvGraph(isEncryptedBlob(blob) ? decryptEnvBlobSync(blob, key) : blob);
+  } catch {
+    // Another process encrypted it with another key.
+    return undefined;
+  }
+}
+
+/**
  * `env`, where the graph in `__VARLOCK_ENV` names the variables that are not its
  * items as overrides. varlock ignores them otherwise, because it compares `env`
  * with the items of that graph only. A worker of `vp test` has the graph of the
  * tests there, and a test file can build an app whose schema has other items.
  */
 function withOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { __VARLOCK_ENV: inherited = '' } = env;
-  const graph = parseEnvGraph(inherited);
+  const graph = inheritedGraph(env);
   if (graph?.overrideKeys === undefined) {
     return env;
   }

@@ -34,6 +34,8 @@ export interface RemovedKeys {
 export interface ClientEnvOptions {
   /** Whether the environment of this process has the key, for a key without a value in the graph. */
   isInEnvironment: (key: string) => boolean;
+  /** Whether the environment has a secret for the key that the parent process resolved. */
+  isParentSecret: (key: string) => boolean;
   /**
    * Whether a key stays that the graph does not have. The loaded schema does
    * not describe the env files of a test project without a schema.
@@ -78,12 +80,14 @@ function sensitiveKeys(
 }
 
 /**
- * The reasons for `keys`, which have no value in the graph. A key that no env
- * file sets needs none: the schema of a test project that does not run set it.
+ * The reasons for `keys`, which have no value in the graph. A key that neither an
+ * env file nor the parent process sets needs none: the schema of a test project
+ * that does not run set it.
  */
 function keysWithoutValue(
   keys: ReadonlyArray<string>,
   files: ReadonlyArray<ViteEnvFile>,
+  isParentSecret: ClientEnvOptions['isParentSecret'],
 ): Array<RemovedKeys> {
   const setBy = (key: string, isLoaded: boolean) =>
     files.some((file) => file.isLoaded === isLoaded && file.keys.has(key));
@@ -103,6 +107,12 @@ function keysWithoutValue(
       keys: keys.filter((key) => !unloaded.includes(key) && setBy(key, true)),
       reason: (list) => `varlock has no value for ${list}`,
       fix: `Check the item in ${DOTENV_SCHEMA_FILE}.`,
+    },
+    {
+      keys: keys.filter((key) => !files.some((file) => file.keys.has(key)) && isParentSecret(key)),
+      reason: (list) =>
+        `the parent process, such as \`vp dotenv exec\`, resolved ${list} as a secret`,
+      fix: `Mark an item whose value is not a secret \`@public\` in the ${DOTENV_SCHEMA_FILE} of that process.`,
     },
   ];
 }
@@ -160,7 +170,7 @@ function definedKeys(config: ClientEnvConfig): Set<string> {
 export function filterClientEnv(
   config: ClientEnvConfig,
   state: VarlockLoadState,
-  { isInEnvironment, keepsUndeclared }: ClientEnvOptions,
+  { isInEnvironment, isParentSecret, keepsUndeclared }: ClientEnvOptions,
 ): Array<RemovedKeys> {
   const graph = state.varlockLoadedEnv;
   const items = graph?.config ?? {};
@@ -194,7 +204,7 @@ export function filterClientEnv(
     ...(graph === undefined || sensitive.length === 0
       ? []
       : sensitiveKeys(sensitive, graph, envPrefixes(config)[0])),
-    ...keysWithoutValue(withoutValue, files),
+    ...keysWithoutValue(withoutValue, files, isParentSecret),
   ].filter(({ keys }) => keys.length > 0);
 }
 

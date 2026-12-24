@@ -81,6 +81,29 @@ describe('@varlock/vite-integration', () => {
     });
   });
 
+  it('keeps each variable that changed after its import', async () => {
+    const { getPreInjectionProcessEnv, initVarlockEnv } = await import('varlock/env');
+    await importVarlock(pkgRoot, pkgRoot);
+    // The import copied these two from the shell.
+    getPreInjectionProcessEnv().VP_TEST_CHANGED = 'of the shell';
+    getPreInjectionProcessEnv().VP_TEST_GONE = 'of the shell';
+    // Server code calls it when it imports varlock.
+    initVarlockEnv();
+    for (const text of ['of a plugin', 'of its next change']) {
+      vi.stubEnv('VP_TEST_CHANGED', text);
+      vi.stubEnv('VP_TEST_GONE', undefined);
+      vi.stubEnv('VP_TEST_ADDED', text);
+      initVarlockEnv();
+      const names = ['VP_TEST_CHANGED', 'VP_TEST_GONE', 'VP_TEST_ADDED', 'DB_HOST'];
+      expect(names.map((name) => process.env[name])).toEqual([
+        text,
+        undefined,
+        text,
+        'db.internal.example.com',
+      ]);
+    }
+  });
+
   it('names the item when it stops a response with a secret', async () => {
     const { scanForLeaks } = await import('varlock/env');
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -149,7 +172,7 @@ describe('@varlock/vite-integration', () => {
 
   // The last case, because the others need the env.
   it('forgets the values of `ENV` and the secrets', async () => {
-    const { ENV, redactSensitiveConfig } = await import('varlock/env');
+    const { ENV, getPreInjectionProcessEnv, redactSensitiveConfig } = await import('varlock/env');
     const { forgetEnv } = await importVarlock(pkgRoot, pkgRoot);
     const env: { DB_HOST?: string } = ENV;
     const value = 'db.internal.example.com';
@@ -158,7 +181,9 @@ describe('@varlock/vite-integration', () => {
     vi.stubEnv('__VARLOCK_ENV', undefined);
     // The init module for server code sets it.
     vi.stubGlobal('__varlockThrowOnMissingKeys', true);
+    getPreInjectionProcessEnv().DB_HOST = 'of the shell';
     forgetEnv();
+    expect(process.env.DB_HOST).toBe('of the shell');
     expect(() => env.DB_HOST).toThrow('`ENV.DB_HOST` does not exist');
     expect(redactSensitiveConfig(value)).toBe(value);
   });

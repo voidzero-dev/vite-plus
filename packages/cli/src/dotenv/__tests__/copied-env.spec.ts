@@ -37,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   resetProcessState();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -99,6 +100,20 @@ it('keeps the values of the shell, but not a text that only varlock resolves', (
     VP_TITLE: 'Local',
     VP_URL: 'https://user:pa$$word@other.test',
   });
+});
+
+it('does not take the values of `varlock/auto-load` for copies', () => {
+  write({ ...FILES, '.env.production': 'VP_HOST=live.test\n' });
+  // varlock did not know the mode, and Vite+ has no graph of its own yet.
+  const graph: LoadedEnvGraph = {
+    config: { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Local' } },
+  };
+  vi.stubGlobal('__varlockLoadedEnv', graph);
+  set({ VP_HOST: 'api.test', VP_TITLE: 'Local', VP_KEY: 'exec("get-key")' });
+  expect(removeCopiedVariables(root, 'production')).toEqual([]);
+  expect(process.env).toMatchObject({ VP_HOST: 'api.test', VP_TITLE: 'Local' });
+  // The config copied it.
+  expect(process.env).not.toHaveProperty('VP_KEY');
 });
 
 it('lets the file decide when a script changes a variable to its text', () => {

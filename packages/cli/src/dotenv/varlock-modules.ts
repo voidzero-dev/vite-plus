@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 import { errorMessage, hookError } from '../utils/error.ts';
 import type { VarlockIntegration } from './integration.ts';
+import { VARLOCK_VARIABLE } from './integration.ts';
 import { recordAppliedGraph } from './load-request.ts';
 import { processState } from './process-state.ts';
 import { addHiddenVariables } from './task-env.ts';
@@ -48,6 +49,55 @@ export function varlockResolver(root: string): ResolveHookSync {
   };
 }
 
+/** Set `process.env` back to `environment`, and keep the variables of varlock itself. */
+function resetEnvironment(environment: NodeJS.ProcessEnv): void {
+  for (const name of Object.keys(process.env)) {
+    if (!(name in environment) && !VARLOCK_VARIABLE.test(name)) {
+      delete process.env[name];
+    }
+  }
+  Object.assign(process.env, environment);
+}
+
+/** What all copies of varlock share in a process: the fields that Vite+ reads. */
+interface VarlockEnvState {
+  /** The copy of `process.env` from the first import of varlock. */
+  originalProcessEnv: NodeJS.ProcessEnv;
+  /** The variables that varlock wrote last. */
+  injectedProcessEnvKeys?: ReadonlyArray<string>;
+}
+
+/**
+ * Let varlock set back only the variables that it wrote. Before it writes the
+ * values of a graph, also when server code imports varlock, it sets each variable
+ * back to its copy of the environment. But vite.config.ts, a plugin, or a script
+ * can have changed one since. So the copy takes the variables as they are, each
+ * time varlock reads its names.
+ */
+function keepChangedVariables(): void {
+  const holder: typeof globalThis & { __varlockEnvState?: VarlockEnvState } = globalThis;
+  const { __varlockEnvState: state } = holder;
+  if (state === undefined) {
+    return;
+  }
+  state.originalProcessEnv = new Proxy(state.originalProcessEnv, {
+    ownKeys(copy) {
+      const written = new Set(state.injectedProcessEnvKeys);
+      for (const name of Object.keys({ ...copy, ...process.env })) {
+        if (written.has(name) || VARLOCK_VARIABLE.test(name)) {
+          continue;
+        }
+        if (process.env[name] === undefined) {
+          delete copy[name];
+        } else {
+          copy[name] = process.env[name];
+        }
+      }
+      return Reflect.ownKeys(copy);
+    },
+  });
+}
+
 /**
  * Import the runtime of `varlock`, and the varlock Vite integration, which
  * Vite+ bundles. The import loads no env: `varlock-exec.ts` defers that until
@@ -62,23 +112,29 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
   const hooks = nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
   // This process can have an env already, from `vp dotenv exec`, or from
   // `varlock/auto-load` in vite.config.ts. Then each import applies that env
-  // again, and so removes what Vite and the config set after it. For example,
+  // again, and so undoes what Vite and the config changed after it. For example,
   // a build without the `NODE_ENV` of Vite is a development build.
-  const environment = '__VARLOCK_ENV' in process.env ? { ...process.env } : {};
+  const environment = '__VARLOCK_ENV' in process.env ? { ...process.env } : undefined;
   try {
     // varlock's runtime copies `process.env` when `varlock/env` first loads,
     // which must be before `loadSchema`.
     const { getPreInjectionProcessEnv, initVarlockEnv } = await import('varlock/env');
+    const userEnv = { ...getPreInjectionProcessEnv() };
+    keepChangedVariables();
     // The integration copies `process.env` too, for its loads.
-    Object.assign(process.env, environment);
+    if (environment !== undefined) {
+      resetEnvironment(environment);
+    }
     const integration = await import('@varlock/vite-integration');
-    Object.assign(process.env, environment);
+    if (environment !== undefined) {
+      resetEnvironment(environment);
+    }
     if (integration.varlockLoadedEnv !== undefined) {
       recordAppliedGraph(integration.varlockLoadedEnv);
     }
     return {
       integration,
-      userEnv: getPreInjectionProcessEnv,
+      userEnv: () => userEnv,
       forgetEnv() {
         // Server code of `vp dev` has the env here with `'resolved-env'`, and
         // `initVarlockEnv` takes it first.

@@ -69,6 +69,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   initVarlockEnv.mockReset();
+  vi.doUnmock('../process-schema.ts');
   await Promise.all(servers.splice(0).map((server) => server.close()));
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -300,21 +301,26 @@ async function vitePressConfig(
 }
 
 const IDLE = {
-  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId', 'configEnvironment'],
-  'vite-plus:dotenv-integration': ['config'],
+  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId'],
+  'vite-plus:dotenv-integration': ['config', 'configEnvironment'],
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild'],
 };
 /** A test project without a schema can run next to one that has a schema. */
 const IDLE_PROJECT = {
   ...IDLE,
   'vite-plus:dotenv': ['config', 'configResolved', 'configureVitest'],
+  'vite-plus:dotenv-integration': ['config'],
 };
 /** A build without a schema, in a process that has the values of another config. */
 const IDLE_BUILD = {
   ...IDLE,
   'vite-plus:dotenv': [...IDLE['vite-plus:dotenv'], 'transformIndexHtml'],
 };
-const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
+const METADATA = {
+  ...IDLE,
+  'vite-plus:dotenv': ['config'],
+  'vite-plus:dotenv-integration': ['config'],
+};
 const INTEGRATION_HOOKS = [
   'config',
   'configureServer',
@@ -635,6 +641,27 @@ describe('a config with a schema', () => {
     ]);
   });
 
+  it('removes a secret of `varlock run` that the schema does not have', async () => {
+    // The command runs below `varlock run`, and not in a test.
+    vi.doMock(import('../process-schema.ts'), async (importOriginal) => ({
+      ...(await importOriginal()),
+      isTestWorker: () => false,
+    }));
+    const items = {
+      VITE_KEY: { value: 'sk', isSensitive: true },
+      VITE_SHELL: { value: 'shell', isSensitive: true },
+      VITE_PUBLIC: { value: 'public' },
+    };
+    await inheritEnv(items, ['VITE_SHELL']);
+    write('.env.schema');
+    const { resolved, warnings } = await resolve(defineConfig({ root }), 'serve');
+    expect(resolved.env).toMatchObject({ VITE_SHELL: 'shell', VITE_PUBLIC: 'public' });
+    expect(resolved.env).not.toHaveProperty('VITE_KEY');
+    expect(warnings).toEqual([
+      'Removed VITE_KEY from import.meta.env, because the parent process, such as `vp dotenv exec`, resolved VITE_KEY as a secret. Mark an item whose value is not a secret `@public` in the .env.schema of that process.',
+    ]);
+  });
+
   it('keeps an `external` function', async () => {
     write('.env.schema');
     const build = { rolldownOptions: { external: isExternal } };
@@ -831,6 +858,26 @@ describe('`vp dev`', () => {
     },
   );
 
+  it('keeps a variable of the shell that server code takes away with an invalid env', async () => {
+    write('.env.schema');
+    vi.stubEnv('TITLE', 'of the shell');
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: {} } };
+    varlock.error = 'TITLE is not a number';
+    const server = await startServer(defineConfig({ root }));
+    // Server code imports varlock, which then applies the invalid env.
+    vi.stubEnv('TITLE', undefined);
+    await server.restart();
+    expect(process.env.TITLE).toBe('of the shell');
+    expect(varlock.loads.at(-1)).not.toHaveProperty('variables');
+    vi.stubEnv('TITLE', undefined);
+    // The user removes the item.
+    varlock.graph = { config: {} };
+    varlock.error = undefined;
+    await server.restart();
+    expect(process.env.TITLE).toBe('of the shell');
+  });
+
   it('does not bring the old env back when it answers in a restart', async () => {
     write('.env.schema');
     varlock.injectsEnv = true;
@@ -908,6 +955,8 @@ describe('a config that VitePress 1 loads', () => {
     const warnings: Array<string> = [];
     const server = await startServer({ ...collect(warnings), ...(await vitePressConfig()) });
     await expect(server.transformRequest('/main.js')).resolves.toHaveProperty('code');
+    // It would restart on a late event for the new `.env`, and read the file again.
+    await server.close();
     const read = vi.spyOn(fs, 'readFileSync');
     const output = await buildOutput(root, { ...(await vitePressConfig()), ...collect(warnings) });
     expect(output).toContain('of the env file');
@@ -1168,12 +1217,13 @@ describe('several builds in one process', () => {
   );
 
   it.each([
-    ['before it', { hasCopy: false, isParallel: false }],
-    ['before it, with another copy of Vite+', { hasCopy: true, isParallel: false }],
-    ['while its config resolves', { hasCopy: false, isParallel: true }],
-  ])(
+    ['before it', {}],
+    ['before it, with another copy of Vite+', { hasCopy: true }],
+    ['while its config resolves', { hook: 'config' }],
+    ['in the last hook of its config', { hook: 'configEnvironment' }],
+  ] as Array<[string, { hasCopy?: boolean; hook?: 'config' | 'configEnvironment' }]>)(
     'keep their own page without a schema when an app with one builds %s',
-    async (_name, { hasCopy, isParallel }) => {
+    async (_name, { hasCopy = false, hook }) => {
       write('web/.env.schema');
       for (const app of ['web', 'docs']) {
         write(`${app}/index.html`, PAGE);
@@ -1186,13 +1236,17 @@ describe('several builds in one process', () => {
       const buildWeb = async () => {
         expect(await buildOutput(web, webConfig)).toContain('<title>production|live</title>');
       };
-      if (!isParallel) {
+      if (hook === undefined) {
         await buildWeb();
       }
       if (hasCopy) {
         await importOtherCopy();
       }
-      const plugins = isParallel ? [{ name: 'slow', config: buildWeb }] : [];
+      const slow: Plugin = { name: 'slow' };
+      if (hook !== undefined) {
+        slow[hook] = { order: 'post', handler: buildWeb };
+      }
+      const plugins = [slow];
       const define = { 'import.meta.env.VITE_ONLY': '"defined"' };
       const output = await buildOutput(docs, defineConfig({ root: docs, mode, define, plugins }));
       expect(output).toContain('<title>docs|defined</title>');

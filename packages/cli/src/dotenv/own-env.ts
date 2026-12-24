@@ -7,7 +7,7 @@ import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
-import type { LoadedEnvGraph } from './integration.ts';
+import type { LoadedEnvGraph, LoadedEnvItem } from './integration.ts';
 import { loadedText } from './integration.ts';
 import { currentLoadRequest, hasLoadedText, isTakenAway, loadedNames } from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
@@ -48,43 +48,48 @@ export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   return environment;
 }
 
-/** The env of the tests that this worker got from the main process of `vp test`, if any. */
+/**
+ * The env that this process got from its parent, if any: from `varlock run`, or
+ * in a worker, the env of the tests from the main process of `vp test`.
+ */
 function inheritedGraph(): LoadedEnvGraph | undefined {
   const { __VARLOCK_ENV: inherited = '' } = startEnvironment();
-  return isTestWorker() ? parseEnvGraph(inherited) : undefined;
+  return parseEnvGraph(inherited);
 }
 
 /**
- * `environment` without the values that varlock resolved for the tests of this
- * worker. They stay in `process.env` while a test file builds an app. A value
- * from the shell, from `test.env`, or from a global setup is not one of them.
+ * The items whose values `environment` has from the parent process. A value from
+ * the shell, from `test.env`, or from a global setup is not one of them.
  */
-export function withoutTestValues(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const graph = inheritedGraph();
-  if (graph === undefined) {
-    return environment;
-  }
-  const { config, overrideKeys = [] } = graph;
-  const { __VARLOCK_ENV: _graph, ...own } = environment;
-  for (const [name, item] of Object.entries(config)) {
-    if (!overrideKeys.includes(name) && own[name] === (loadedText(item) ?? '')) {
-      delete own[name];
-    }
-  }
-  return own;
+export function inheritedItems(environment: NodeJS.ProcessEnv): Map<string, LoadedEnvItem> {
+  const { config = {}, overrideKeys = [] } = inheritedGraph() ?? {};
+  return new Map(
+    Object.entries(config).filter(
+      ([name, item]) =>
+        !overrideKeys.includes(name) && environment[name] === (loadedText(item) ?? ''),
+    ),
+  );
 }
 
 /** Whether `process.env` can have values that varlock resolved for another config. */
 export function hasOtherValues(): boolean {
-  return loadedSchema() !== undefined || inheritedGraph() !== undefined;
+  return loadedSchema() !== undefined || (isTestWorker() && inheritedGraph() !== undefined);
 }
 
-/** The environment of a config that did not load a schema yet. */
+/**
+ * The environment of a config that did not load a schema yet. In a worker of
+ * `vp test`, it has no values of the tests, which stay in `process.env` while a
+ * test file builds an app. Below `varlock run`, each program gets the values.
+ */
 function configEnvironment(): NodeJS.ProcessEnv {
   const schema = loadedSchema();
-  return withoutTestValues(
-    schema === undefined ? { ...process.env } : ownEnvironment(schema.varlock),
-  );
+  const environment = schema === undefined ? { ...process.env } : ownEnvironment(schema.varlock);
+  if (isTestWorker()) {
+    for (const name of ['__VARLOCK_ENV', ...inheritedItems(environment).keys()]) {
+      delete environment[name];
+    }
+  }
+  return environment;
 }
 
 /** The variables that Vite's `loadEnv` copies from the env files into `process.env`. */

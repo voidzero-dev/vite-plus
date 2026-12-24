@@ -65,7 +65,11 @@ async function filter(
     sources: ['.env.schema', ...sources].map((file) => ({ path: file })),
   };
   const state: VarlockLoadState = { varlockLastError: error, varlockLoadedEnv };
-  const defaults = { isInEnvironment: () => false, keepsUndeclared: false };
+  const defaults = {
+    isInEnvironment: () => false,
+    isParentSecret: () => false,
+    keepsUndeclared: false,
+  };
   const removed = filterClientEnv(resolved, state, { ...defaults, ...options });
   warnAboutRemovedKeys(resolved, state, removed);
   const viteEnv = { BASE_URL, MODE, DEV, PROD };
