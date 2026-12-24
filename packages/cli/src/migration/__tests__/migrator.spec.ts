@@ -1839,6 +1839,41 @@ describe('rewriteEslintPackageJson', () => {
     },
   );
 
+  it.each([
+    ['the root', '.', 'eslint-plugin-kumo'],
+    ['the root, through an import map', '.', '#lint'],
+    ['a workspace package', 'packages/a', 'eslint-plugin-kumo'],
+    ['a workspace package, through an import map', 'packages/a', '#lint'],
+  ])('keeps the JS plugin of a base config of %s before an install', async (_, dir, specifier) => {
+    writePkg({ devDependencies: { eslint: '^9.0.0' } });
+    const pkgPath = writeWorkspaceFile(
+      `${dir}/package.json`,
+      JSON.stringify({
+        imports: { '#lint': { node: 'eslint-plugin-kumo/oxlint' } },
+        devDependencies: {
+          eslint: '^9.0.0',
+          'eslint-plugin-kumo': '^1.0.0',
+          'eslint-plugin-unused': '^1.0.0',
+        },
+      }),
+    );
+    writeWorkspaceFile('eslint.config.js', 'export default [];');
+    writeWorkspaceFile(`${dir}/.oxlintrc.json`, JSON.stringify({ extends: ['./config/a.json'] }));
+    writeWorkspaceFile(`${dir}/config/a.json`, JSON.stringify({ extends: ['./b.json'] }));
+    writeWorkspaceFile(`${dir}/config/b.json`, JSON.stringify({ jsPlugins: [specifier] }));
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, [{ name: 'a', path: 'packages/a' }], {
+      silent: true,
+    });
+
+    // The peers of the plugin are unknown, so `eslint` stays.
+    expect(readJson(pkgPath).devDependencies).toEqual({
+      eslint: '^9.0.0',
+      'eslint-plugin-kumo': '^1.0.0',
+    });
+    expect(fs.existsSync(path.join(tmpDir, 'eslint.config.js'))).toBe(false);
+  });
+
   describe('with a JS plugin that has peer dependencies', () => {
     const packages = [
       { name: 'a', path: 'packages/a' },
