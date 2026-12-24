@@ -769,10 +769,16 @@ describe('Prettier migration', () => {
     [1, 'failed', '{}'],
     [0, 'migrated', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
     [1, 'failed', "{ ignorePatterns: ['src/routeTree.gen.ts'] }"],
+    // `vp dotenv init` adds the file to which varlock writes the types of `ENV`.
+    [0, 'migrated', "{ ignorePatterns: ['src/routeTree.gen.ts', 'env.d.ts'] }"],
   ] as const)(
     'clears injected fmt defaults for the conversion (exit %s, %s, %s)',
     async (exitCode, outcome, fmt) => {
       fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+      fs.writeFileSync(
+        path.join(projectPath, '.env.schema'),
+        '# @generateTsTypes(path=env.d.ts)\n# ---\n',
+      );
       const viteConfigPath = path.join(projectPath, 'vite.config.ts');
       const viteConfig = `import { defineConfig } from 'vite-plus';
 
@@ -819,8 +825,16 @@ export default defineConfig({
       routes: standaloneRoutes,
       expected: ['fixtures/**', ...standaloneRoutes],
     },
+    {
+      fmt: '{ semi: false, ignorePatterns: ["*", "!*.ts"] }',
+      routes: ['apps/web/env.d.ts'],
+      expected: ['*', '!*.ts', 'apps/web/env.d.ts'],
+    },
   ])('merges Prettier output $fmt with $routes', async ({ fmt, routes, expected = routes }) => {
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const app = path.join(projectPath, 'apps/web');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, '.env.schema'), '# @generateTsTypes(path=env.d.ts)\n# ---\n');
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
     fs.writeFileSync(
       viteConfigPath,
@@ -848,6 +862,8 @@ export default defineConfig({
   it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
     ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
+    ['has a custom types glob', 'fmt: { ignorePatterns: ["**/*.d.ts"] },'],
+    ['has a types file of another tool', 'fmt: { ignorePatterns: ["env.d.ts"] },'],
     // Vite+ prepends its empty block. One after a spread overrides the spread,
     // and the converted options would land before it and lose to it.
     ['follows a spread', '...{ fmt: { semi: true } },\n  fmt: {},'],

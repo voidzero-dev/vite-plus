@@ -32,6 +32,8 @@ import {
   upsertJsonConfig,
   wrapLazyPlugins,
 } from '../../../binding/index.js';
+import { generatedOutputs } from '../../dotenv/schema-header.ts';
+import { DOTENV_SCHEMA_FILE, readSchemas } from '../../dotenv/varlock.ts';
 import {
   createDefaultVitePlusLintConfig,
   ensureVitePlusImportRuleDefaults,
@@ -6194,6 +6196,25 @@ function isRouteTreePath(file: string): boolean {
   );
 }
 
+/**
+ * Whether varlock writes types to `file`, a path from `rootDir`, for a schema in
+ * the same directory or above it. `vp dotenv init` adds such a file to `fmt`.
+ */
+function isVarlockTypesFile(file: string, rootDir: string): boolean {
+  const segments = file.split('/');
+  const schemas = segments.map((_, index) =>
+    path.join(rootDir, ...segments.slice(0, index), DOTENV_SCHEMA_FILE),
+  );
+  return readSchemas(schemas).some(({ file: schemaFile, schema }) =>
+    generatedOutputs(schema).some(
+      ({ types, path: output }) =>
+        types &&
+        output !== undefined &&
+        path.resolve(path.dirname(schemaFile), output) === path.resolve(rootDir, file),
+    ),
+  );
+}
+
 function usesTanStackRouter(dependencies?: ReadonlySet<string>): boolean {
   return ['@tanstack/react-start', '@tanstack/solid-start', '@tanstack/router-plugin'].some(
     (name) => dependencies?.has(name),
@@ -6486,7 +6507,7 @@ function parseConfigObject(source: string): ObjectExpression | undefined {
 
 /**
  * Only Vite+ defaults can be replaced during a later tool migration.
- * Keep the generated route tree paths so the new settings can inherit them.
+ * Keep the paths of generated files so the new settings can inherit them.
  */
 export function readInjectedDefaults(
   viteConfigPath: string,
@@ -6510,8 +6531,11 @@ export function readInjectedDefaults(
       if (patterns.type !== 'ArrayExpression' || !patterns.elements.length) {
         return undefined;
       }
+      const isDefault = (file: string) =>
+        isRouteTreePath(file) ||
+        (configKey === 'fmt' && isVarlockTypesFile(file, path.dirname(viteConfigPath)));
       for (const entry of patterns.elements) {
-        if (!isString(entry) || !isRouteTreePath(entry.value)) {
+        if (!isString(entry) || !isDefault(entry.value)) {
           return undefined;
         }
         ignorePatterns.push(entry.value);
@@ -6586,7 +6610,29 @@ function matchesRouteTree(route: string, pattern: string): boolean {
   });
 }
 
-function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): string | undefined {
+/**
+ * Whether `file` needs an entry after `patterns`, the list that replaces the one
+ * of Vite+. The last match decides: `!src/**` after `*` brings the file back.
+ * But a negation that matches no other file of the directory, such as
+ * `!**\/routeTree.gen.*`, is an exception that the user made for this file.
+ */
+function needsIgnore(file: string, patterns: ReadonlyArray<string>): boolean {
+  const matches = patterns.filter((pattern) => matchesRouteTree(file, pattern));
+  const { dir, ext } = path.posix.parse(file);
+  const neighbor = path.posix.join(dir, `other${ext}`);
+  const isException = matches.some(
+    (pattern) => pattern.startsWith('!') && !matchesRouteTree(neighbor, pattern),
+  );
+  const last = matches.at(-1);
+  return last === undefined || (last.startsWith('!') && !isException);
+}
+
+/** `replacesDefaults` says that the object in `text` replaces a block of Vite+ with `routes`. */
+function withRouteTreeIgnores(
+  text: string,
+  routes: ReadonlyArray<string>,
+  replacesDefaults = false,
+): string | undefined {
   const source = `(${text}\n)`;
   const config = parseConfigObject(source);
   if (!config) {
@@ -6599,8 +6645,11 @@ function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): stri
 
   const patterns = property?.value;
   const existing = patterns?.type === 'ArrayExpression' ? patterns.elements.filter(isString) : [];
-  const additions = routes.filter(
-    (route) => !existing.some(({ value }) => matchesRouteTree(route, value)),
+  const values = existing.map(({ value }) => value);
+  const additions = routes.filter((route) =>
+    replacesDefaults
+      ? needsIgnore(route, values)
+      : !values.some((pattern) => matchesRouteTree(route, pattern)),
   );
   if (!additions.length) {
     return undefined;
@@ -6654,12 +6703,13 @@ export function appendRouteTreeIgnores(
   viteConfigPath: string,
   configKey: ToolKey,
   routes: ReadonlyArray<string>,
+  replacesDefaults = false,
 ): boolean {
   const existing = existingConfigValue(viteConfigPath, configKey);
   if (!existing) {
     return false;
   }
-  const updated = withRouteTreeIgnores(existing.text, routes);
+  const updated = withRouteTreeIgnores(existing.text, routes, replacesDefaults);
   if (updated === undefined) {
     return false;
   }
@@ -6747,6 +6797,7 @@ function mergeAndRemoveJsonConfig(
       withRouteTreeIgnores(
         input ?? fs.readFileSync(fullJsonConfigPath, 'utf8'),
         defaults.ignorePatterns,
+        true,
       ) ?? input;
   }
   let result;
