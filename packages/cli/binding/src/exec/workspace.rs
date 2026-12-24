@@ -1,7 +1,13 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::{IsTerminal, Write},
+    process::Stdio,
+    sync::Arc,
+};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use vp_error::Error;
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt::ExitStatus;
@@ -9,6 +15,28 @@ use vt_path::AbsolutePathBuf;
 use vt_workspace::{PackageNodeIndex, package_graph::IndexedPackageGraph};
 
 use super::args::ExecArgs;
+
+/// Forward output as it arrives, in whole lines so that lines of different packages do not mix.
+async fn forward_output(
+    from: Option<impl AsyncRead + Unpin>,
+    mut to: impl Write,
+) -> std::io::Result<()> {
+    const BUFFER_SIZE: usize = 64 * 1024;
+
+    let Some(mut from) = from else { return Ok(()) };
+    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+    while from.read_buf(&mut buffer).await? > 0 {
+        let end = match buffer.iter().rposition(|byte| *byte == b'\n') {
+            Some(newline) => newline + 1,
+            None if buffer.len() >= BUFFER_SIZE => buffer.len(),
+            None => continue,
+        };
+        to.write_all(&buffer[..end])?;
+        buffer.drain(..end);
+    }
+    to.write_all(&buffer)?;
+    to.flush()
+}
 
 /// Execute `vp exec` across workspace packages.
 ///
@@ -160,14 +188,29 @@ pub(super) async fn execute_exec_workspace(
                 .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
                 .env("VP_PACKAGE_NAME", &pkg_name);
 
+            // Node.js makes a pipe non-blocking for every process that shares it, and then other
+            // commands can fail to write. Give each command its own pipes, except on a terminal.
+            if !std::io::stdout().is_terminal() {
+                cmd.stdout(Stdio::piped());
+            }
+            if !std::io::stderr().is_terminal() {
+                cmd.stderr(Stdio::piped());
+            }
+
             vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
 
             let start = std::time::Instant::now();
             let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
             let handle = tokio::spawn(async move {
-                let status = child.wait().await?;
-                let duration = start.elapsed();
-                Ok((status, duration))
+                let wait = async { child.wait().await.map(|status| (status, start.elapsed())) };
+                let (result, _, _) = tokio::join!(
+                    wait,
+                    forward_output(stdout, std::io::stdout()),
+                    forward_output(stderr, std::io::stderr()),
+                );
+                result
             });
             handles.push((pkg_name, handle));
         }

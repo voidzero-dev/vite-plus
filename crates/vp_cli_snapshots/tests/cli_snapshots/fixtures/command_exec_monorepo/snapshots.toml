@@ -43,3 +43,11 @@ skip-platforms = ["windows"]
 steps = [
   { argv = ["node", "stream-parallel.cjs"], comment = "Every package prints before any of them finishes" },
 ]
+
+[[case]]
+name = "exec_parallel_isolates_pipes"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "pipe-isolation.cjs"], comment = "A package that makes its stdout pipe non-blocking does not break the writes of another package" },
+]
