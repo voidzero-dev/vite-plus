@@ -1,0 +1,7 @@
+[[case]]
+name = "migration_removed_tool_uses"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "scripts still run oxfmt and oxlint" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a project without the tools gets no warning" },
+]

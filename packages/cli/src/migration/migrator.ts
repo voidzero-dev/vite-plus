@@ -5,6 +5,7 @@ export * from './migrator/tsup.ts';
 export * from './migrator/native-preview.ts';
 export * from './migrator/tsx.ts';
 export * from './migrator/script-runner.ts';
+export * from './migrator/removed-tools.ts';
 export * from './migrator/oxnode.ts';
 export * from './migrator/ts-node.ts';
 export * from './migrator/ts-node-config.ts';

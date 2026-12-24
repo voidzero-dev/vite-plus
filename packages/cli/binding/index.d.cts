@@ -4476,6 +4476,12 @@ export interface JsCommandResolvedResult {
   skipVitestRunPrefix?: boolean;
 }
 
+/**
+ * List the simple commands in shell text at any depth, in source order, to find the
+ * programs that a script runs. `(` and `)` surround the commands of a subshell.
+ */
+export declare function listShellCommands(source: string): Array<Array<string>>;
+
 /** A literal argument with its original JavaScript UTF-16 source range. */
 export interface LiteralCommandToken {
   value: string;
