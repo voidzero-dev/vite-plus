@@ -73,6 +73,18 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'unset',
 ];
 
+// Programs that run commands given as quoted arguments, and which arguments those are,
+// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
+// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
+const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
+export const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
+  ['bash', shellCommand],
+  ['concurrently', () => true],
+  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
+  ['sh', shellCommand],
+  ['zsh', shellCommand],
+]);
+
 /** Locate the executable after a supported package-manager wrapper. */
 export function getCommandStartIndex(argv: ReadonlyArray<string>): number {
   if (!['pnpm', 'npm', 'yarn', 'bun', 'npx', 'bunx'].includes(argv[0])) {
