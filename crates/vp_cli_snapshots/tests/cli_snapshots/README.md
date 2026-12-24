@@ -231,6 +231,11 @@ including when a milestone wait ends at EOF. Artifacts survive temporary
 workspace cleanup. CI uploads these files and timings on successful and failed
 runs. Listing tests with `--list` neither packs packages nor creates artifacts.
 
+When a macOS job fails, CI also uploads the crash reports of the last day in
+`crash-reports/`. If a command stops without an error message, look there for the
+signal and the process that sent it. A `JetsamEvent` report records a process
+that macOS stopped because of memory pressure.
+
 ## Case-specific project files
 
 Put shared inputs in the fixture root. For a case that needs several different
