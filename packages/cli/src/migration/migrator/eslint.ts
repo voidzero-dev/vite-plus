@@ -25,6 +25,7 @@ import {
   lookupProperty,
   memberName,
   parseSource,
+  propertyName,
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
@@ -366,26 +367,84 @@ function rulePluginNames(config: Parameters<typeof configLayers>[0]): Array<stri
     .filter((plugin) => plugin !== undefined);
 }
 
+function jsPluginSpecifier(entry: JsPluginEntry): string {
+  return typeof entry === 'string' ? entry : entry.specifier;
+}
+
 function includesEntry(entries: Array<JsPluginEntry>, entry: JsPluginEntry): boolean {
   return entries.some((other) => isDeepStrictEqual(other, entry));
 }
 
-/** The name of a JS plugin, or the names that its package suggests if the code does not show it. */
+/** The `names` can also be the names that the package of the entry suggests. */
+interface JsPluginNames extends LocalJsPlugin {
+  /** The code shows the name. */
+  certain: boolean;
+}
+
 function readJsPluginNames(
   resolver: ResolverFactory,
   configDir: string,
   entry: JsPluginEntry,
-): { names: Array<string>; certain: boolean } {
+): JsPluginNames {
   if (typeof entry !== 'string') {
-    return { names: [entry.name], certain: true };
+    return { names: [entry.name], certain: true, final: true, packages: [] };
   }
-  const name = readLocalJsPluginName(resolver, configDir, entry)?.name;
-  return name
-    ? { names: [name], certain: true }
-    : {
-        names: resolveImportMapEntry(resolver, configDir, entry).flatMap(suggestedPluginNames),
-        certain: false,
-      };
+  const local = readLocalJsPlugin(resolver, configDir, entry);
+  if (local && local.names.length > 0) {
+    return { ...local, certain: true };
+  }
+  return {
+    names: resolveImportMapEntry(resolver, configDir, entry).flatMap(suggestedPluginNames),
+    certain: false,
+    final: false,
+    // If the code has no name, Oxlint uses the name in the package.json of the entry, so an entry
+    // for the re-exported package has another name. Only a relative path needs a name in the code.
+    packages: /^\.{1,2}(?:[/\\]|$)/.test(entry) ? (local?.packages ?? []) : [],
+  };
+}
+
+/** The JS plugins that the files in `extends` load and the config itself does not load. */
+function readExtendedJsPlugins(
+  resolver: ResolverFactory,
+  projectPath: string,
+  existing: OxlintJsonConfig,
+): Array<JsPluginNames> {
+  function loadedFile(dir: string, entry: JsPluginEntry): string {
+    return realModulePath(resolveJsPluginModule(resolver, dir, jsPluginSpecifier(entry)));
+  }
+  const own = new Set(jsPluginEntries(existing).map((entry) => loadedFile(projectPath, entry)));
+  return (Array.isArray(existing.extends) ? existing.extends : []).flatMap((entry) => {
+    try {
+      const files = new Set<OxlintConfigFile>();
+      collectConfigFiles(resolveOxlintConfigExtends(path.resolve(projectPath, entry)), files);
+      // The rules of these files show the names that the code of a plugin does not show.
+      const ruleNames = [...files].flatMap(({ config }) => rulePluginNames(config));
+      const plugins = [...files].flatMap(({ filename, config }) => {
+        const dir = path.dirname(filename);
+        return jsPluginEntries(config)
+          .filter((plugin) => !own.has(loadedFile(dir, plugin)))
+          .map((plugin) => {
+            const result = readJsPluginNames(resolver, dir, plugin);
+            const name = result.names.find((item) => ruleNames.includes(item));
+            return name
+              ? { names: [name], certain: true, final: true, packages: result.packages }
+              : result;
+          });
+      });
+      if (plugins.some(({ final }) => !final)) {
+        plugins.push({
+          names: ruleNames,
+          certain: plugins.some(({ certain }) => !certain),
+          final: true,
+          packages: [],
+        });
+      }
+      return plugins;
+    } catch {
+      // Oxlint cannot read this file either.
+      return [];
+    }
+  });
 }
 
 /**
@@ -403,13 +462,25 @@ export function restoreJsPlugins(
     return;
   }
   const resolver = createJsPluginResolver();
-  const names = new Set(
-    existingEntries.map((entry) => readJsPluginNames(resolver, projectPath, entry).names[0]),
+  const plugins = existingEntries.map((entry) => readJsPluginNames(resolver, projectPath, entry));
+  // Oxlint does not start if a rule has no plugin, so the rules of the existing config also show
+  // the names of its plugins, unless a plugin of an extended file can provide the rule.
+  const extended = readExtendedJsPlugins(resolver, projectPath, existing);
+  const names = new Set([
+    ...plugins.map((plugin) => plugin.names[0]),
+    ...rulePluginNames(existing).filter((name) =>
+      extended.every((plugin) => plugin.final && !plugin.names.includes(name)),
+    ),
+  ]);
+  // Oxlint loads a file under one name only, and a name only once, so it cannot load these
+  // modules again.
+  const reExported = plugins.flatMap((plugin) => plugin.packages);
+  const aliased = existingEntries.flatMap((entry) =>
+    typeof entry === 'string'
+      ? []
+      : [resolveJsPluginModule(resolver, projectPath, entry.specifier)],
   );
-  // Oxlint loads a file under one name only.
-  const aliased = new Set(
-    existingEntries.map((entry) => (typeof entry === 'string' ? undefined : entry.specifier)),
-  );
+  const loaded = new Set([...aliased, ...reExported].map(realModulePath));
   const listed = collectInstalledPackageCounts(projectPath, packages);
   const replaced = new Set<string>();
   editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => {
@@ -427,11 +498,17 @@ export function restoreJsPlugins(
         ) {
           return true;
         }
-        if (aliased.has(entry)) {
+        if (loaded.has(realModulePath(resolveJsPluginModule(resolver, projectPath, entry)))) {
           return false;
         }
         const keep = !names.has(suggestedPluginNames(entry)[0]);
-        if (!keep && listed.has(jsPluginPackageName(entry))) {
+        const packageName = jsPluginPackageName(entry);
+        if (
+          !keep &&
+          listed.has(packageName) &&
+          // A workspace package can have its own copy of the same package.
+          !reExported.some((module) => installedPackageName(projectPath, module) === packageName)
+        ) {
           replaced.add(entry);
         }
         return keep;
@@ -449,6 +526,25 @@ export function restoreJsPlugins(
       `Removed ${[...replaced].join(', ')} from the generated lint config, because another JS plugin in .oxlintrc.json has the same name. ` +
         'Oxlint does not load two plugins with the same name, and it does not start if a rule is not in the plugin. ' +
         'Remove the rules that the other plugin does not provide.',
+      report,
+    );
+  }
+  const unlisted = new Set(
+    existingEntries
+      // The cleanup of the generated config reports a missing package that an entry names.
+      .filter((entry) => typeof entry !== 'string' || isLocalJsPluginPath(entry))
+      .flatMap((entry) => jsPluginDependencies(resolver, projectPath, jsPluginSpecifier(entry)))
+      .filter(
+        (name) =>
+          !listed.has(name) &&
+          !packages?.some((workspacePackage) => workspacePackage.name === name) &&
+          !isSelfReference(projectPath, name),
+      ),
+  );
+  if (unlisted.size > 0) {
+    warnMigration(
+      `JS plugins in .oxlintrc.json load ${[...unlisted].join(', ')}, but no package.json in this workspace lists it. ` +
+        'Oxlint does not start if the next install removes the package. Install each package (e.g. `vp install <name>`).',
       report,
     );
   }
@@ -470,27 +566,7 @@ export function reportRemovedExtends(
     return;
   }
   const resolver = createJsPluginResolver();
-  const removedPlugins = removed.flatMap((entry) => {
-    try {
-      const files = new Set<OxlintConfigFile>();
-      collectConfigFiles(resolveOxlintConfigExtends(path.resolve(projectPath, entry)), files);
-      const plugins = [...files].flatMap(({ filename, config }) =>
-        jsPluginEntries(config).map((plugin) =>
-          readJsPluginNames(resolver, path.dirname(filename), plugin),
-        ),
-      );
-      // The rules of these files show the names that the code of a plugin does not show.
-      return plugins.every(({ certain }) => certain)
-        ? plugins
-        : [
-            ...plugins,
-            { names: [...files].flatMap(({ config }) => rulePluginNames(config)), certain: true },
-          ];
-    } catch {
-      // Oxlint cannot read this file either.
-      return [];
-    }
-  });
+  const removedPlugins = readExtendedJsPlugins(resolver, projectPath, existing);
   const rules = new Set<string>();
   editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => {
     const remainingPlugins = jsPluginEntries(config).map((entry) =>
@@ -557,8 +633,11 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
   const resolver = createJsPluginResolver();
   const collectFrom = (jsPlugins: OxlintConfig['jsPlugins']): void => {
     for (const entry of jsPlugins ?? []) {
-      const specifier = typeof entry === 'string' ? entry : entry.specifier;
-      for (const dependency of jsPluginDependencies(resolver, projectPath, specifier)) {
+      for (const dependency of jsPluginDependencies(
+        resolver,
+        projectPath,
+        jsPluginSpecifier(entry),
+      )) {
         out.add(dependency);
       }
     }
@@ -887,36 +966,80 @@ function resolveImportMapEntry(
   return matchSubpathMapTargets(imports, specifier);
 }
 
-/** The packages that Oxlint can need for a `jsPlugins` specifier. A file of the project needs none. */
+/** The packages that Oxlint can need for a `jsPlugins` specifier, also if a local file re-exports them. */
 function jsPluginDependencies(
   resolver: ResolverFactory,
   configDir: string,
   specifier: string,
 ): Array<string> {
-  return resolveImportMapEntry(resolver, configDir, specifier)
-    .map((target) =>
-      isLocalJsPluginPath(target)
-        ? installedPackageName(configDir, path.resolve(configDir, target))
-        : jsPluginPackageName(target),
-    )
-    .filter((name) => name !== undefined);
+  return resolveImportMapEntry(resolver, configDir, specifier).flatMap((target) => {
+    if (!isLocalJsPluginPath(target)) {
+      return [jsPluginPackageName(target)];
+    }
+    const installed = installedPackageName(configDir, path.resolve(configDir, target));
+    return installed
+      ? [installed]
+      : (readLocalJsPlugin(resolver, configDir, target)?.packages ?? []).flatMap((module) =>
+          jsPluginDependencies(resolver, configDir, module),
+        );
+  });
 }
 
-/**
- * Read a literal `meta.name` without running the plugin. The name is not `final`
- * when a wrapper call, another reference to the object, or a later use of
- * `module.exports` can replace it.
- */
-function readLocalJsPluginName(
+/** The file that a specifier loads, or the specifier if the package is not installed. */
+function resolveJsPluginModule(
   resolver: ResolverFactory,
   configDir: string,
   specifier: string,
-): { name: string; final: boolean } | undefined {
+): string {
+  return resolver.sync(configDir, specifier).path ?? specifier;
+}
+
+/** Node.js loads one module for all links to a file. */
+function realModulePath(module: string): string {
+  return fs.existsSync(module) ? fs.realpathSync(module) : module;
+}
+
+interface LocalJsPlugin {
+  /** The name in the code, or nothing if a re-exported plugin does not show it. */
+  names: Array<string>;
+  /** Nothing can replace the name. */
+  final: boolean;
+  /** The modules in packages that the file re-exports. */
+  packages: Array<string>;
+}
+
+/** The module that a default import, a default re-export, or a `require` call loads. */
+function loadedModule(node: Node | undefined): string | undefined {
+  if (node?.type === 'ImportDeclaration' || node?.type === 'ExportNamedDeclaration') {
+    return node.source?.value;
+  }
+  if (
+    node?.type === 'CallExpression' &&
+    node.callee.type === 'Identifier' &&
+    node.callee.name === 'require' &&
+    isString(node.arguments[0])
+  ) {
+    return node.arguments[0].value;
+  }
+  return undefined;
+}
+
+/**
+ * Read a literal `meta.name` without running the plugin, and follow a file that only
+ * re-exports the plugin. The name is not `final` when a wrapper call, another reference
+ * to the object, or a later use of `module.exports` can replace it.
+ */
+function readLocalJsPlugin(
+  resolver: ResolverFactory,
+  configDir: string,
+  specifier: string,
+  importers: Array<string> = [],
+): LocalJsPlugin | undefined {
   try {
     const target = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier;
     // The target can be a directory or a file without its extension.
     const file = resolver.sync(configDir, target).path;
-    if (!file) {
+    if (!file || importers.includes(file)) {
       return undefined;
     }
     const source = fs.readFileSync(file, 'utf8');
@@ -939,8 +1062,27 @@ function readLocalJsPluginName(
             }
           }
         }
+      } else if (statement.type === 'ImportDeclaration') {
+        const local = statement.specifiers.find(
+          (item) =>
+            item.type === 'ImportDefaultSpecifier' ||
+            (item.type === 'ImportSpecifier' && propertyName(item.imported) === 'default'),
+        )?.local;
+        if (local) {
+          const shared = (bindingsByStart.get(local.start)?.references.length ?? 0) > 1;
+          constants.set(local.name, { value: statement, shared });
+        }
       } else if (statement.type === 'ExportDefaultDeclaration') {
         defaultExport = statement.declaration;
+      } else if (statement.type === 'ExportNamedDeclaration') {
+        const local = statement.specifiers.find(
+          (item) => propertyName(item.exported) === 'default',
+        )?.local;
+        if (!statement.source) {
+          defaultExport ??= local;
+        } else if (propertyName(local) === 'default') {
+          defaultExport = statement;
+        }
       } else if (statement.type === 'ExpressionStatement') {
         const expression = statement.expression;
         if (
@@ -958,16 +1100,29 @@ function readLocalJsPluginName(
 
     let final = !!defaultExport || source.split('exports').length === 2;
     function resolve(node: Node | undefined): Node | undefined {
-      const value = node && unwrapTypeExpression(node);
-      if (value?.type !== 'Identifier') {
-        return value;
+      let value = node && unwrapTypeExpression(node);
+      const names = new Set<string>();
+      while (value?.type === 'Identifier' && !names.has(value.name)) {
+        names.add(value.name);
+        const constant = constants.get(value.name);
+        final &&= !constant?.shared;
+        value = constant?.value;
       }
-      const constant = constants.get(value.name);
-      final &&= !constant?.shared;
-      return constant?.value;
+      return value;
     }
 
     let plugin = resolve(defaultExport ?? commonJsExport);
+    const module = loadedModule(plugin);
+    if (module) {
+      const dir = path.dirname(file);
+      const loaded = resolveJsPluginModule(resolver, dir, module);
+      const inner = readLocalJsPlugin(resolver, dir, loaded, [...importers, file]);
+      const packages =
+        !isLocalJsPluginPath(loaded) || installedPackageName(dir, path.resolve(dir, loaded))
+          ? [loaded]
+          : (inner?.packages ?? []);
+      return { names: inner?.names ?? [], final: final && !!inner?.final, packages };
+    }
     if (plugin?.type === 'CallExpression') {
       plugin = resolve(plugin.arguments[0]);
       final = false;
@@ -981,7 +1136,7 @@ function readLocalJsPluginName(
     }
     const name = resolve(lookupProperty(meta, 'name').property?.value);
     return isString(name) && name.value
-      ? { name: deriveJsPluginNamespace(name.value), final }
+      ? { names: [deriveJsPluginNamespace(name.value)], final, packages: [] }
       : undefined;
   } catch {
     return undefined;
@@ -1103,10 +1258,10 @@ export function sanitizeMigratedOxlintConfig(
       let final = true;
       const names = targets.flatMap((target) => {
         const local = isLocalJsPluginPath(target)
-          ? readLocalJsPluginName(resolver, configDir, target)
+          ? readLocalJsPlugin(resolver, configDir, target)
           : undefined;
         final &&= !!local?.final;
-        return local ? [local.name] : suggestedPluginNames(target);
+        return local?.names ?? suggestedPluginNames(target);
       });
       for (const name of names) {
         pluginNames.add(name);
