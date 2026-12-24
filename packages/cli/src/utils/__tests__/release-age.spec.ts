@@ -87,12 +87,12 @@ The latest release of @oxc-project/types is "0.164.0". Published at 12/22/2026
 `,
       '@oxc-project/types@0.164.0',
     ],
-  ])('names the pnpm settings with which waiting does not help: %s', (_name, output, packages) => {
+  ])('names the pnpm settings with which waiting may not help: %s', (_name, output, packages) => {
     const them = packages.includes(', ') ? 'them' : 'it';
     expect(describeReleaseAgeBlock(output)).toBe(
       blocked(
         packages,
-        `Exempt ${them}, or wait until the policy accepts ${them} (waiting does not help if your pnpm settings have \`resolutionMode: time-based\` or \`referenceTime\`).`,
+        `Exempt ${them}, or wait until the policy accepts ${them} (waiting may not help if your pnpm settings have \`resolutionMode: time-based\` or \`referenceTime\`).`,
       ),
     );
   });

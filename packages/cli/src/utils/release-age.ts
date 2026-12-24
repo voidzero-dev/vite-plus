@@ -11,9 +11,12 @@ const itOrThem = (packages: Array<string>) => (packages.length > 1 ? 'them' : 'i
 const adviseToWait = (packages: Array<string>) =>
   `${blockedByPolicy(packages)} Wait until the policy accepts ${itOrThem(packages)}, or exempt ${itOrThem(packages)}.`;
 
-/** The delay of pnpm moves with the time, except when one of these settings fixes the cutoff. */
+/**
+ * The delay of pnpm moves with the time, except when one of these settings fixes the cutoff:
+ * `time-based` does that for a dependency of a dependency.
+ */
 const adviseToWaitForPnpm = (packages: Array<string>) =>
-  `${blockedByPolicy(packages)} Exempt ${itOrThem(packages)}, or wait until the policy accepts ${itOrThem(packages)} (waiting does not help if your pnpm settings have \`resolutionMode: time-based\` or \`referenceTime\`).`;
+  `${blockedByPolicy(packages)} Exempt ${itOrThem(packages)}, or wait until the policy accepts ${itOrThem(packages)} (waiting may not help if your pnpm settings have \`resolutionMode: time-based\` or \`referenceTime\`).`;
 
 /**
  * npm does not say which setting gave the cutoff: `min-release-age` or a fixed `before`. It also

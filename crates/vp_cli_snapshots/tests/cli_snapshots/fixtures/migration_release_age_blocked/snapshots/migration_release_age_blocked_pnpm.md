@@ -22,10 +22,10 @@ VITE+ - The Unified Toolchain for the Web
 
 ■
 ● You may need to run "vp install" manually in <workspace>
-warn: Dependency installation failed (exit code 1). Your release-age policy blocks yuku@<version>. Exempt it, or wait until the policy accepts it (waiting does not help if your pnpm settings have `resolutionMode: time-based` or `referenceTime`). Then run `vp install` in <workspace>.
+warn: Dependency installation failed (exit code 1). Your release-age policy blocks yuku@<version>. Exempt it, or wait until the policy accepts it (waiting may not help if your pnpm settings have `resolutionMode: time-based` or `referenceTime`). Then run `vp install` in <workspace>.
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • 1 config update applied
 ! Warnings:
-  - Dependency installation failed (exit code 1). Your release-age policy blocks yuku@<version>. Exempt it, or wait until the policy accepts it (waiting does not help if your pnpm settings have `resolutionMode: time-based` or `referenceTime`). Then run `vp install` in <workspace>.
+  - Dependency installation failed (exit code 1). Your release-age policy blocks yuku@<version>. Exempt it, or wait until the policy accepts it (waiting may not help if your pnpm settings have `resolutionMode: time-based` or `referenceTime`). Then run `vp install` in <workspace>.
 ```
