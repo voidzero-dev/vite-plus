@@ -26,7 +26,13 @@ const VITE_RANGE = '^5.4.14';
 // VitePress 1 depends on `@vitejs/plugin-vue` 5, which loads Vite itself.
 const VUE_PLUGIN = '@vitejs/plugin-vue';
 
-type NpmLockPackages = Record<string, { version?: string }>;
+type NpmLockPackages = Record<
+  string,
+  DependencyBag & {
+    version?: string;
+    peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+  }
+>;
 
 function readJsonIfValid(file: string): {
   version?: string;
@@ -47,6 +53,53 @@ function readNpmLock(rootDir: string): NpmLockPackages {
 function npmLockKey(rootDir: string, dir: string, name: string): string {
   const installPath = path.join(dir, 'node_modules', name);
   return path.relative(rootDir, installPath).replaceAll('\\', '/');
+}
+
+/**
+ * Whether VitePress 1 and its Vue plugin are the only packages in the npm lockfile that use a
+ * Vite below 7. npm often installs that copy at the root, although no package.json lists it.
+ * A package.json must list VitePress and not the plugin, so that `keepVitePress1Vite` can keep
+ * Vite 5 for it.
+ */
+export function onlyVitePress1UsesOldVite(
+  rootDir: string,
+  packageManager: PackageManager | undefined,
+): boolean {
+  const locked = packageManager === PackageManager.npm ? readNpmLock(rootDir) : {};
+  const viteMajor = (dir: string) => {
+    let from = dir;
+    // Look in the parent folders, as Node.js does.
+    while (from !== '.' && !locked[path.posix.join(from, 'node_modules/vite')]) {
+      from = path.posix.dirname(from);
+    }
+    return coerce(locked[path.posix.join(from, 'node_modules/vite')]?.version ?? '')?.major;
+  };
+  const packages = Object.entries(locked);
+  const isListed = (name: string) =>
+    packages.some(
+      ([dir, { dependencies, devDependencies }]) =>
+        !dir.includes('node_modules/') && (dependencies?.[name] || devDependencies?.[name]),
+    );
+  return (
+    isListed('vitepress') &&
+    !isListed(VUE_PLUGIN) &&
+    packages.every(([dir, pkg]) => {
+      const needsVite =
+        [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+          (deps) => deps?.vite,
+        ) ||
+        (pkg.peerDependencies?.vite && !pkg.peerDependenciesMeta?.vite?.optional);
+      const major = needsVite ? viteMajor(dir) : undefined;
+      return (
+        major === undefined ||
+        major >= 7 ||
+        // Many prereleases of VitePress 1 need an older Vite.
+        (major >= 5 &&
+          (dir.endsWith(`node_modules/${VUE_PLUGIN}`) ||
+            (dir.endsWith('node_modules/vitepress') && pkg.version?.startsWith('1.'))))
+      );
+    })
+  );
 }
 
 /** The major version that a range in a package.json selects. */
