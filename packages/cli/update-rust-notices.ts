@@ -6,7 +6,9 @@ import { z } from 'zod';
 
 import type { LinkedCrate } from './rust-crates.ts';
 import {
+  findNotice,
   LICENSE_NAME_RE,
+  listComponents,
   listLinkedCrates,
   readRustNotices,
   run,
@@ -15,7 +17,7 @@ import {
 } from './rust-crates.ts';
 
 // Some crates ship without a license file. rust-notices.json has reviewed copies of their upstream
-// notices, by crate and version. After a dependency upgrade, run this script and review the diff:
+// notices, by crate and version, and the notices of other linked components. After a dependency upgrade, run this script and review the diff:
 //   node packages/cli/update-rust-notices.ts
 // It reads the license files at the commit that each new crate was published from. With --check, it
 // changes nothing and fails if a notice is missing.
@@ -30,15 +32,18 @@ const { targets } = packageJsonSchema.parse(
   JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')),
 ).napi;
 const packages = ['vite-plus-cli', 'vp_global_cli', 'vp_trampoline', 'vp_installer'];
-const cratesByLabel = new Map(
+const crates = new Map(
   targets
     .flatMap((target) => listLinkedCrates(packages, target))
     .filter(({ texts }) => texts.length === 0)
     .map((crate) => [crate.label, crate]),
 );
-const crates = [...cratesByLabel.values()];
+const labels = new Set([
+  ...crates.keys(),
+  ...targets.flatMap((target) => listComponents(packages, target)).map(({ label }) => label),
+]);
 const notices = readRustNotices();
-const missing = crates.filter(({ label }) => !notices.some(({ sources }) => label in sources));
+const findMissing = () => [...labels].flatMap((label) => findNotice(notices, label).missing);
 
 const checkouts = new Map<string, { dir: string; files: Array<string> }>();
 
@@ -59,9 +64,9 @@ function checkout(repository: string, commit: string) {
 }
 
 /** Copy the license files next to the crate manifest and in its parent directories. */
-function addUpstreamNotices({ label, license, repository, dir: crateDir }: LinkedCrate): boolean {
+function addUpstreamNotices({ label, license, repository, dir: crateDir }: LinkedCrate) {
   if (!repository) {
-    return false;
+    return;
   }
   const { git, path_in_vcs } = vcsInfoSchema.parse(
     JSON.parse(readFileSync(join(crateDir, '.cargo_vcs_info.json'), 'utf8')),
@@ -81,47 +86,66 @@ function addUpstreamNotices({ label, license, repository, dir: crateDir }: Linke
     license,
     upstreamTexts.map(({ text }) => text),
   );
-  for (const { file, text } of upstreamTexts.filter((entry) => selected.includes(entry.text))) {
-    const content = text.replaceAll('\r\n', '\n').trimEnd();
-    let notice = notices.find((entry) => entry.text.join('\n') === content);
-    if (!notice) {
-      notice = { sources: {}, text: content.split('\n') };
-      notices.push(notice);
-    }
-    notice.sources[label] = `${url}/blob/${git.sha1}/${file}`;
+  const entries = upstreamTexts
+    .filter(({ text }) => selected.includes(text))
+    .map(({ file, text }) => ({
+      url: `${url}/blob/${git.sha1}/${file}`,
+      content: text.replaceAll('\r\n', '\n').trimEnd(),
+    }));
+  if (entries.length === 0) {
+    return;
   }
-  return selected.length > 0;
+  notices.files[label] = entries.map((entry) => entry.url);
+  for (const entry of entries) {
+    const known = notices.texts.find(({ text }) => text.join('\n') === entry.content);
+    if (!known) {
+      notices.texts.push({ sources: [entry.url], text: entry.content.split('\n') });
+    } else if (!known.sources.includes(entry.url)) {
+      known.sources.push(entry.url);
+    }
+  }
 }
 
-/** Remove crate versions that Vite+ does not link. The names of other components have no version. */
-function removeUnusedNotices() {
-  return notices.flatMap(({ sources, text }) => {
-    const entries = Object.entries(sources)
-      .filter(([label]) => cratesByLabel.has(label) || !/ \d/.test(label))
-      .toSorted(([a], [b]) => a.localeCompare(b));
-    return entries.length > 0 ? { sources: Object.fromEntries(entries), text } : [];
-  });
+/** Sort the notices, and remove those of code that Vite+ does not link. */
+function writeNotices() {
+  const files = Object.entries(notices.files)
+    .filter(([label]) => labels.has(label))
+    .toSorted(([a], [b]) => a.localeCompare(b));
+  const usedFiles = new Set(files.flatMap(([, urls]) => urls));
+  const texts = notices.texts
+    .map(({ sources, text }) => ({
+      sources: sources.filter((source) => usedFiles.has(source)).toSorted(),
+      text,
+    }))
+    .filter(({ sources }) => sources.length > 0)
+    .toSorted((a, b) => a.sources[0].localeCompare(b.sources[0]));
+  writeFileSync(
+    rustNoticesPath,
+    `${JSON.stringify({ files: Object.fromEntries(files), texts }, null, 2)}\n`,
+  );
 }
 
-let unresolved = missing;
-if (!process.argv.includes('--check')) {
+const isCheck = process.argv.includes('--check');
+if (!isCheck) {
   try {
-    unresolved = missing.filter((crate) => !addUpstreamNotices(crate));
+    for (const crate of crates.values()) {
+      if (findNotice(notices, crate.label).missing.length > 0) {
+        addUpstreamNotices(crate);
+      }
+    }
   } finally {
     for (const { dir } of checkouts.values()) {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  const sorted = removeUnusedNotices().toSorted((a, b) =>
-    Object.keys(a.sources)[0].localeCompare(Object.keys(b.sources)[0]),
-  );
-  writeFileSync(rustNoticesPath, `${JSON.stringify(sorted, null, 2)}\n`);
+  writeNotices();
 }
-if (unresolved.length > 0) {
-  const list = unresolved.map(({ label, sourceUrl }) => `- ${label} ${sourceUrl}`).join('\n');
+const missing = findMissing();
+if (missing.length > 0) {
+  const list = missing.map((notice) => `- ${notice}`).join('\n');
   throw new Error(
-    process.argv.includes('--check')
-      ? `rust-notices.json has no notice for these crates. Run "node packages/cli/update-rust-notices.ts" and review the diff.\n${list}`
-      : `These crates have no license file at their upstream commit. Add their notices to rust-notices.json by hand.\n${list}`,
+    isCheck
+      ? `rust-notices.json does not have these notices. Run "node packages/cli/update-rust-notices.ts" and review the diff.\n${list}`
+      : `The script cannot copy these notices, because it found no license file at the upstream commit. Add them to rust-notices.json by hand.\n${list}`,
   );
 }

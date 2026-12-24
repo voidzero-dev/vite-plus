@@ -354,7 +354,7 @@ These are automatically installed via `optionalDependencies` based on the user's
 
 The release build runs `generate-rust-license.ts` for each target. It writes the `LICENSE` file of the platform packages and the release archives, with the license texts of the Rust crates that Cargo links for that target. The release publishes the same file next to `vp-setup.exe`.
 
-Some crates ship without a license file. `rust-notices.json` has reviewed copies of their upstream notices, by crate and version. If a dependency upgrade adds such a crate or version, the `Lint` job fails. Run `node packages/cli/update-rust-notices.ts`, which copies the license files from the commit that the crate was published from, and review the diff. If the source repository has no license file either, add the entry by hand. State what the manifest declares, and do not write a copyright line that upstream does not have.
+Some crates ship without a license file. For each such crate version, and for linked code outside Cargo's dependency graph, `rust-notices.json` lists the upstream notice files and has a reviewed copy of each text. If a dependency upgrade adds a crate or version, or if a text is missing, the `Lint` job fails. Run `node packages/cli/update-rust-notices.ts`, which copies the license files from the commit that the crate was published from, and review the diff. If the source repository has no license file either, add the entry by hand. State what the manifest declares, and do not write a copyright line that upstream does not have.
 
 See `publish-native-addons.ts` for the publishing pipeline.
 

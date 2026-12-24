@@ -20,12 +20,22 @@ const upstreamVersionsSchema = z.record(
   z.string(),
   z.object({ repo: z.string(), hash: z.string(), preview: z.boolean().optional() }),
 );
-const rustNoticesSchema = z.array(
-  z.object({ sources: z.record(z.string(), z.string()), text: z.array(z.string()) }),
-);
+const rustNoticesSchema = z.object({
+  /** The upstream files with the notices of each crate version or component. */
+  files: z.record(z.string(), z.array(z.string()).min(1)),
+  /** The lines of each text, and the upstream files that have this text. */
+  texts: z.array(z.object({ sources: z.array(z.string()), text: z.array(z.string()) })),
+});
 
-/** A license text, as lines, and the crates that it covers, each with the URL of the original. */
-export type RustNotice = z.infer<typeof rustNoticesSchema>[number];
+export type RustNotices = z.infer<typeof rustNoticesSchema>;
+
+/** Linked code that is not in Cargo's dependency graph. */
+export interface Component {
+  label: string;
+  version?: string;
+  license: string;
+  sourceUrl: string;
+}
 
 export interface LinkedCrate {
   /** Name and version, for example `napi 3.17.0`. */
@@ -67,8 +77,61 @@ export function run(command: string, args: Array<string>, cwd = repoRoot): strin
   });
 }
 
-export function readRustNotices(): Array<RustNotice> {
+export function readRustNotices(): RustNotices {
   return rustNoticesSchema.parse(JSON.parse(readFileSync(rustNoticesPath, 'utf8')));
+}
+
+/** The reviewed texts for a crate or component without a license file, and what is missing. */
+export function findNotice(
+  { files, texts }: RustNotices,
+  label: string,
+): { texts: Array<string>; missing: Array<string> } {
+  if (!Object.hasOwn(files, label)) {
+    return { texts: [], missing: [label] };
+  }
+  const found = files[label].map((file) => ({
+    file,
+    text: texts.find(({ sources }) => sources.includes(file))?.text.join('\n'),
+  }));
+  return {
+    texts: found.flatMap(({ text }) => text ?? []),
+    missing: found.filter(({ text }) => text === undefined).map(({ file }) => `${label} (${file})`),
+  };
+}
+
+export function listComponents(packages: Array<string>, target: string): Array<Component> {
+  const rustVersion = run('rustc', ['--version']).split(' ')[1];
+  const components: Array<Component> = [
+    {
+      label: 'Rust standard library',
+      version: rustVersion,
+      license: 'MIT OR Apache-2.0',
+      sourceUrl: `https://github.com/rust-lang/rust/blob/${rustVersion}/COPYRIGHT`,
+    },
+  ];
+  if (target.endsWith('-musl')) {
+    components.push({
+      label: 'musl libc',
+      license: 'MIT',
+      sourceUrl: 'https://musl.libc.org',
+    });
+  }
+  // The binding embeds these executables, which the build script of fspy downloads.
+  if (target.endsWith('-apple-darwin') && packages.includes('vite-plus-cli')) {
+    components.push(
+      {
+        label: 'uutils coreutils',
+        license: 'MIT',
+        sourceUrl: 'https://github.com/uutils/coreutils',
+      },
+      {
+        label: 'Oils for Unix',
+        license: 'Apache-2.0',
+        sourceUrl: 'https://github.com/oils-for-unix/oils',
+      },
+    );
+  }
+  return components;
 }
 
 /** License files of a crate, including those of bundled C and C++ sources such as mimalloc. */

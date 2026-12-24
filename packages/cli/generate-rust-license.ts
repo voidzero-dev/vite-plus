@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import {
+  findNotice,
+  listComponents,
   listLinkedCrates,
   readRustNotices,
   repoRoot,
@@ -65,17 +67,15 @@ function addText(content: string, usedBy: string) {
 }
 
 const notices = readRustNotices();
-const withoutNotice: Array<string> = [];
+const missingNotices: Array<string> = [];
 
 /** Add the reviewed notice of code that ships without a license file. */
 function addNotice(label: string, license: string, sourceUrl: string) {
-  const texts = notices
-    .filter(({ sources }) => label in sources)
-    .map(({ text }) => text.join('\n'));
-  if (texts.length === 0) {
+  const { texts, missing } = findNotice(notices, label);
+  if (missing.length > 0) {
     // Nightly builds use unreleased crates, and nobody reviews their notices.
     if (!upstreamVersions.rolldown?.preview) {
-      withoutNotice.push(label);
+      missingNotices.push(...missing);
       return;
     }
     texts.push(`This nightly build has no reviewed copyright notice. See ${sourceUrl}`);
@@ -98,31 +98,14 @@ for (const { label, license, sourceUrl, texts } of listLinkedCrates(packages, ta
   }
 }
 
-/** Add a component that is not in Cargo's dependency graph. */
-function addComponent(name: string, version: string, license: string, url: string) {
-  lines.push(`- ${[name, version].filter(Boolean).join(' ')} (${license}) ${url}`);
-  addNotice(name, license, url);
+for (const { label, version, license, sourceUrl } of listComponents(packages, target)) {
+  lines.push(`- ${version ? `${label} ${version}` : label} (${license}) ${sourceUrl}`);
+  addNotice(label, license, sourceUrl);
 }
 
-const rustVersion = run('rustc', ['--version']).split(' ')[1];
-addComponent(
-  'Rust standard library',
-  rustVersion,
-  'MIT OR Apache-2.0',
-  `https://github.com/rust-lang/rust/blob/${rustVersion}/COPYRIGHT`,
-);
-if (target.endsWith('-musl')) {
-  addComponent('musl libc', '', 'MIT', 'https://musl.libc.org');
-}
-// The binding embeds these executables, which the build script of fspy downloads.
-if (target.endsWith('-apple-darwin') && packages.includes('vite-plus-cli')) {
-  addComponent('uutils coreutils', '', 'MIT', 'https://github.com/uutils/coreutils');
-  addComponent('Oils for Unix', '', 'Apache-2.0', 'https://github.com/oils-for-unix/oils');
-}
-
-if (withoutNotice.length > 0) {
+if (missingNotices.length > 0) {
   throw new Error(
-    `rust-notices.json has no notice for: ${withoutNotice.join(', ')}. ` +
+    `rust-notices.json has no notice for: ${missingNotices.join(', ')}. ` +
       'Run "node packages/cli/update-rust-notices.ts" and review the diff.',
   );
 }
