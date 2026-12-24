@@ -559,6 +559,9 @@ export function isPlainRecord(value: unknown): value is YamlMapping {
   return isYamlMapping(value);
 }
 
+// `@oxlint/migrate` keeps this plugin, and the Prettier migration removes its rule.
+export const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
+
 export type DependencyBag = {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -586,6 +589,14 @@ export function updateInstalledPackageCounts(
       }
     }
   }
+}
+
+/** The closest directory with a package.json, or the file system root. */
+export function findPackageDir(dir: string): string {
+  while (!fs.existsSync(path.join(dir, 'package.json')) && dir !== path.dirname(dir)) {
+    dir = path.dirname(dir);
+  }
+  return dir;
 }
 
 export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag | undefined {

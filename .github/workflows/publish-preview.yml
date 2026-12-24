@@ -158,6 +158,14 @@ jobs:
           pattern: prompts
           merge-multiple: true
 
+      # Without these files, pnpm packs the root LICENSE, which has no notices
+      # for the bundled dependencies.
+      - name: Download LICENSE files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          name: licenses
+
       - uses: ./.github/actions/download-rolldown-binaries
         with:
           github-token: ${{ github.token }}
