@@ -22,7 +22,7 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
-import { loadRunnerEnvs } from './pack-env.ts';
+import { addRunnerEnvsPlugin } from './pack-env.ts';
 import { mergeFlags } from './pack-flags.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
@@ -242,7 +242,6 @@ cli
         for (const expanded of expandedConfigs) {
           // Default after merging so `pack.envPrefix` from the config file is kept.
           expanded.envPrefix ??= DEFAULT_ENV_PREFIXES;
-          loadRunnerEnvs(expanded);
           // When Vite+ supplies its own tsrs, the plugin's experimental notice must
           // not fail a `failOnWarn` build, and an info line replaces it. tsdown builds
           // its logger during resolution, so add the entry before resolution.
@@ -253,6 +252,8 @@ cli
           if (expanded.dts) {
             expanded.plugins = [expanded.plugins, externalDtsTypeOnlyPlugin()];
           }
+          // Last, so that it sees the changes of the other plugins to the config.
+          addRunnerEnvsPlugin(expanded, flags.filter);
           // --from-vite reads the file again for top-level plugins and aliases.
           // Defer factories so tsdown only initializes the plugins it consumes.
           const resolvedConfig = await rawConfigScope.run('pack', () =>

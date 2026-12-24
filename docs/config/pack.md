@@ -68,7 +68,9 @@ export default defineConfig({
 
 The values become part of the published files, so do not use a prefix that matches a secret.
 
-In a cached [`vp run`](/guide/cache#environment-variables) task or script, `vp pack` adds the variables with these prefixes to the cache key. List a variable in [`cache.env`](/config/run#cache-env) only if your config reads it from `process.env`.
+In a cached [`vp run`](/guide/cache#environment-variables) task or script, `vp pack` gets the variables with these prefixes and adds them to the cache key. If your config or a plugin reads a variable from `process.env`, use a task that lists it in [`cache.env`](/config/run#cache-env), even when the variable has one of these prefixes.
+
+An empty prefix selects all variables in a direct run. In a cached task, it does not add variables to the [clean environment](/guide/cache#environment-variables).
 
 ## Workspace
 
