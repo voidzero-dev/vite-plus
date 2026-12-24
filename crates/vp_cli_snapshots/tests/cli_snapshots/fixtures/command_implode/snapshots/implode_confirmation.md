@@ -93,7 +93,7 @@ warn: This will completely remove vite-plus from your system!
 Type boom to confirm:
 ```
 
-**← write-key:** `enter`
+**← write-line:** ``
 
 ```
 warn: This will completely remove vite-plus from your system!

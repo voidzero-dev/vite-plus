@@ -428,7 +428,7 @@ impl PnpmCommandLine {
     /// project in that directory declares the package manager.
     #[must_use]
     pub fn target_dir(&self) -> Option<AbsolutePathBuf> {
-        Some(self.cwd.as_deref()?.join(self.dir.as_deref()?).clean())
+        self.cwd.as_deref()?.join(self.dir.as_deref()?).clean()
     }
 
     /// Read a cluster of short options.

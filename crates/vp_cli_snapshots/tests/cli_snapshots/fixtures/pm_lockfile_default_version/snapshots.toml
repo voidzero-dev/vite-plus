@@ -4,7 +4,7 @@ vp = "global"
 comment = "A lockfile selects only the package-manager family, so the configured default supplies the version without a registry lookup."
 seed-runtime = false
 skip-platforms = ["windows"]
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vp", "env", "default", "pnpm@10.18.0", "--no-install"], snapshot = false },
   { argv = ["vp", "env", "default", "yarn@4.12.0", "--no-install"], snapshot = false },

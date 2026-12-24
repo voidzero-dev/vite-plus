@@ -162,8 +162,13 @@ export async function formatMigratedProject(
     };
     // `undefined` means "format the whole project" (single invocation); a path
     // list is batched so a huge monorepo cannot overflow the command line.
+    // Oxfmt fails when it supports none of the paths, such as only `.npmrc`.
     const batches =
-      paths === undefined ? [wholeProjectFormatPaths(projectRoot)] : chunkPathsByArgLength(paths);
+      paths === undefined
+        ? [wholeProjectFormatPaths(projectRoot)]
+        : chunkPathsByArgLength(paths).map((batch) =>
+            ['--no-error-on-unmatched-pattern'].concat(batch),
+          );
     let allFormatted = true;
     for (const batch of batches) {
       const result = await format(projectRoot, interactive, batch, formatOptions);

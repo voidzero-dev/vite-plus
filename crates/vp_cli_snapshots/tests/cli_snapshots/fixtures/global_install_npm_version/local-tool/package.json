@@ -1,0 +1,9 @@
+{
+  "name": "local-tool",
+  "version": "1.0.0",
+  "private": true,
+  "bin": "cli.cjs",
+  "scripts": {
+    "postinstall": "node cli.cjs"
+  }
+}

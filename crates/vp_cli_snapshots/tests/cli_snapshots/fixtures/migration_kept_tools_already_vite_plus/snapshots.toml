@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_kept_tools_already_vite_plus"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "`--full` converts only root configs, so package configs do not trigger the hint" },
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "package configs need a manual migration" },
+  ["vpt", "rm", "-r", "packages/app/.prettierrc", "packages/app/eslint.config.mjs", ".vite-hooks"],
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "without any config, `--full` still sets up Git hooks and prints no ESLint or Prettier warning" },
+  ["vpt", "stat-file", ".vite-hooks/pre-commit", "--assert", "file"],
+]

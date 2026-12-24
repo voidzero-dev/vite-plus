@@ -5,8 +5,9 @@ use std::{
     collections::HashMap,
     env, fmt,
     fs::{self, File},
-    io::{self, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
+    process::Output,
     time::Duration,
 };
 
@@ -14,7 +15,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::fs::remove_dir_all;
-use vp_error::Error;
+use vp_error::{Error, UnsupportedDeclaration};
 use vp_shared::OnFail;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
@@ -402,8 +403,16 @@ impl PackageManagerBuilder {
                 (Err(error), _) => return Err(error.into()),
             };
 
+        // `vp install` reports an invalid `VP_PACKAGE_MANAGER` itself; `vp run` ignores it.
+        let selected = if self.local_cli && source == PackageManagerSource::LockfileOrConfig {
+            crate::version_for_lockfile(package_manager_type).await.unwrap_or_default()
+        } else {
+            None
+        };
+
         // A lockfile selects npm, but does not request a version separate from Node's npm.
         if package_manager_type == PackageManagerType::Npm
+            && selected.is_none()
             && matches!(
                 source,
                 PackageManagerSource::LockfileOrConfig | PackageManagerSource::Default
@@ -413,10 +422,12 @@ impl PackageManagerBuilder {
         }
 
         if self.local_cli {
+            let (version, hash) = selected
+                .unwrap_or_else(|| (version_or_req.to_string(), hash.map(|hash| hash.to_string())));
             let result = crate::provide_for_local_cli(
                 &self.cwd,
                 package_manager_type,
-                &version_or_req,
+                &version,
                 hash.as_deref(),
             )
             .await
@@ -560,19 +571,26 @@ fn version_from_package_json(
     Version::parse(&manifest.version).ok()
 }
 
+/// Run a package manager only to read its version, which must not change the project.
+pub(crate) async fn query_version(command: &mut tokio::process::Command) -> io::Result<Output> {
+    command
+        .arg("--version")
+        // User preloads can print to stdout; only the actual command should run them.
+        .env_remove("NODE_OPTIONS")
+        // Corepack can write a `packageManager` field to a project without a declaration.
+        .env("COREPACK_ENABLE_AUTO_PIN", "0")
+        .output()
+        .await
+}
+
 // Version gates and migration must use the npm on PATH, not the latest registry release.
 async fn resolve_npm_from_path(cwd: &AbsolutePath) -> Result<PackageManager, Error> {
     let npm = vp_command::resolve_bin("npm", None, cwd)?;
     let version = if let Some(version) = npm_version_from_package_json(&npm) {
         version
     } else {
-        let output = tokio::process::Command::new(npm.as_path())
-            .arg("--version")
-            .current_dir(cwd)
-            // User preloads can print to stdout; only the actual command should run them.
-            .env_remove("NODE_OPTIONS")
-            .output()
-            .await?;
+        let output =
+            query_version(tokio::process::Command::new(npm.as_path()).current_dir(cwd)).await?;
         if !output.status.success() {
             return Err(io::Error::other("failed to read npm version").into());
         }
@@ -612,11 +630,39 @@ impl PackageManager {
         Self { client, version: version.into(), bin_prefix }
     }
 
+    /// Run the executables in `bin_prefix`, which start the same package manager.
+    #[must_use]
+    pub fn with_bin_prefix(self, bin_prefix: AbsolutePathBuf) -> Self {
+        Self { bin_prefix, ..self }
+    }
+
     /// Describe a package manager found on PATH, or `None` when its version cannot be read.
     pub async fn from_system_executable(
         client: PackageManagerType,
         executable: &AbsolutePath,
         cwd: &AbsolutePath,
+    ) -> Option<Self> {
+        let command = tokio::process::Command::new(executable.as_path());
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    /// Like [`Self::from_system_executable`], but a Corepack shim downloads nothing.
+    /// The result is `None` when its cache does not have the package manager.
+    pub(crate) async fn from_system_executable_offline(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+    ) -> Option<Self> {
+        let mut command = tokio::process::Command::new(executable.as_path());
+        command.env("COREPACK_ENABLE_NETWORK", "0");
+        Self::from_system_command(client, executable, cwd, command).await
+    }
+
+    async fn from_system_command(
+        client: PackageManagerType,
+        executable: &AbsolutePath,
+        cwd: &AbsolutePath,
+        mut command: tokio::process::Command,
     ) -> Option<Self> {
         // Only npm skips `--version`; `npm_version_from_package_json` explains why.
         let version = if client == PackageManagerType::Npm
@@ -625,14 +671,7 @@ impl PackageManager {
             version.to_string()
         } else {
             // Corepack rejects a manager that the current project does not pin.
-            let output = tokio::process::Command::new(executable.as_path())
-                .arg("--version")
-                .current_dir(cwd)
-                // User preloads can print to stdout; only the actual command should run them.
-                .env_remove("NODE_OPTIONS")
-                .output()
-                .await
-                .ok()?;
+            let output = query_version(command.current_dir(cwd)).await.ok()?;
             if !output.status.success() {
                 return None;
             }
@@ -699,9 +738,10 @@ impl PackageManager {
 /// from the workspace root.
 ///
 /// The returned version is exact when detected from the `packageManager` field,
-/// `"default"` when inferred from lockfiles/config files/default, and may be a
-/// semver range (or `"*"` for an absent version) when detected from
-/// `devEngines.packageManager` (see rfcs/dev-engines.md).
+/// `"default"` when inferred from lockfiles/config files/default, `"1.x"` when
+/// inferred from a Yarn 1 lockfile, and may be a semver range (or `"*"` for an
+/// absent version) when detected from `devEngines.packageManager` (see
+/// rfcs/dev-engines.md).
 pub fn get_package_manager_type_and_version(
     workspace_root: &WorkspaceRoot,
     default: Option<PackageManagerType>,
@@ -756,6 +796,14 @@ fn get_package_manager_from_workspace_files(
     let yarn_lock_path = workspace_root.path.join("yarn.lock");
     let yarnrc_yml_path = workspace_root.path.join(".yarnrc.yml");
     if is_exists_file(&yarn_lock_path)? || is_exists_file(&yarnrc_yml_path)? {
+        // Yarn 2+ would convert a Yarn 1 lockfile, which a frozen install refuses. But Yarn 1 can't
+        // install from a catalog, which `vp migrate` adds before Yarn 2+ converts the lockfile.
+        let version =
+            if is_yarn_classic_lockfile(&yarn_lock_path) && !has_yarn_catalog(&yarnrc_yml_path) {
+                "1.x".into()
+            } else {
+                version
+            };
         return Ok((PackageManagerType::Yarn, version, None, source));
     }
 
@@ -1167,7 +1215,13 @@ fn get_package_manager_from_dev_engines(
             ));
             Ok(None)
         }
-        OnFail::Error | OnFail::Download => Err(Error::UnsupportedDevEnginesPackageManager(names)),
+        OnFail::Error | OnFail::Download => Err(UnsupportedDeclaration {
+            field: "devEngines.packageManager",
+            declared: names,
+            exact_version: false,
+            package_json_path: workspace_root.path.join("package.json"),
+        }
+        .into()),
     }
 }
 
@@ -1249,14 +1303,20 @@ fn parse_package_manager_field(
         (version_with_hash, None)
     };
 
+    // Check the name first. The version rules apply only to a supported package manager.
+    let package_manager_type =
+        PackageManagerType::from_name(name).ok_or_else(|| UnsupportedDeclaration {
+            field: "packageManager",
+            declared: vt_str::format!("{name}@{version}"),
+            exact_version: semver::Version::parse(version).is_ok(),
+            package_json_path: package_json_path.to_absolute_path_buf(),
+        })?;
     // check if the version is a valid semver
     semver::Version::parse(version).map_err(|_| Error::PackageManagerVersionInvalid {
         name: name.into(),
         version: version.into(),
         package_json_path: package_json_path.to_absolute_path_buf(),
     })?;
-    let package_manager_type = PackageManagerType::from_name(name)
-        .ok_or_else(|| Error::UnsupportedPackageManager(name.into()))?;
 
     Ok(Some((package_manager_type, version.into(), hash)))
 }
@@ -1278,6 +1338,27 @@ fn is_exists_file(path: impl AsRef<Path>) -> Result<bool, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether Yarn 1 wrote this `yarn.lock`: its leading comments say `# yarn lockfile v1`.
+fn is_yarn_classic_lockfile(path: &AbsolutePath) -> bool {
+    File::open(path).is_ok_and(|file| {
+        BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .take_while(|line| line.starts_with('#'))
+            .any(|line| line.trim_end() == "# yarn lockfile v1")
+    })
+}
+
+/// Whether this `.yarnrc.yml` defines a catalog, which needs Yarn 4.10 or newer.
+fn has_yarn_catalog(path: &AbsolutePath) -> bool {
+    fs::read_to_string(path).is_ok_and(|config| {
+        config.trim_start_matches('\u{feff}').lines().any(|line| {
+            let key = line.split_once(':').map_or("", |(key, _)| key.trim_end());
+            matches!(key.trim_matches(['"', '\'']), "catalog" | "catalogs")
+        })
+    })
 }
 
 /// Whether a managed package manager install is complete (usable on the current
@@ -1630,12 +1711,17 @@ async fn fetch_package_manager_versions_with_config(
     ensure_managed_package_manager_allowed(package_manager_type)?;
     let package_name = package_manager_type.to_string();
     let mut versions = if matches!(package_manager_type, PackageManagerType::Yarn) {
-        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists
-        let (mut versions, cli_dist_versions) = tokio::try_join!(
+        // yarn >= 2.0.0 is published as `@yarnpkg/cli-dist`; merge both version lists.
+        // A mirror can carry only `yarn`.
+        let (versions, cli_dist_versions) = tokio::join!(
             fetch_registry_versions(&package_name, npm_config),
             fetch_registry_versions("@yarnpkg/cli-dist", npm_config),
-        )?;
-        versions.extend(cli_dist_versions);
+        );
+        let mut versions = versions?;
+        match cli_dist_versions {
+            Err(error) if is_not_found(&error) => {}
+            cli_dist_versions => versions.extend(cli_dist_versions?),
+        }
         versions
     } else {
         fetch_registry_versions(&package_name, npm_config).await?
@@ -2467,12 +2553,19 @@ async fn create_bun_shim_files(bin_prefix: &AbsolutePath) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, time::UNIX_EPOCH};
+    use std::{ffi::OsStr, fs, time::UNIX_EPOCH};
 
     use tempfile::{TempDir, tempdir};
     use vp_shared::{EnvConfig, env_vars};
 
     use super::*;
+
+    fn package_manager_registry_env<'a>(
+        home: &'a Path,
+        registry: &'a str,
+    ) -> [(&'static str, &'a OsStr); 2] {
+        [(env_vars::VP_HOME, home.as_os_str()), (env_vars::VP_PM_REGISTRY, OsStr::new(registry))]
+    }
 
     fn create_temp_dir() -> TempDir {
         tempdir().expect("Failed to create temp directory")
@@ -2980,10 +3073,11 @@ mod tests {
             let temp_dir = create_temp_dir();
             let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
             create_package_json(&cwd, r#"{"name":"example"}"#);
-            fs::write(cwd.join(lockfile), "").unwrap();
+            // Only Yarn reads this comment, as a Yarn 1 lockfile.
+            fs::write(cwd.join(lockfile), "# yarn lockfile v1\n").unwrap();
             let registry = empty_registry.base_url();
             EnvConfig::with_vars_async(
-                [(env_vars::NPM_CONFIG_REGISTRY, registry.as_str())],
+                [(env_vars::VP_PM_REGISTRY, registry.as_str())],
                 |_| async {
                     let selected = resolve_environment_package_manager_spec(&cwd, None).unwrap();
                     assert_eq!(
@@ -3061,11 +3155,14 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
-                (env_vars::NPM_CONFIG_REGISTRY, None),
+                // npm exec exports the project registry even when vp skips its .npmrc.
+                (env_vars::VP_PM_REGISTRY, None),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
-                ("npm_config_userconfig", Some(user.as_os_str())),
+                (env_vars::NPM_CONFIG_REGISTRY, Some(OsStr::new(&project_registry))),
+                ("npm_execpath", Some(OsStr::new("npm-cli.js"))),
+                ("npm_config_userconfig", None),
                 ("NPM_CONFIG_USERCONFIG", Some(user.as_os_str())),
-                ("npm_config_globalconfig", Some(global.as_os_str())),
+                ("npm_config_globalconfig", None),
                 ("NPM_CONFIG_GLOBALCONFIG", Some(global.as_os_str())),
             ],
             |_| async {
@@ -3196,10 +3293,7 @@ mod tests {
         vp_home: &Path,
     ) -> Result<PackageManager, Error> {
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home, &registry.base_url()),
             |_| async { builder.build().await },
         )
         .await
@@ -3261,7 +3355,7 @@ mod tests {
         let user = project.vp_home.path().join("user.npmrc");
         fs::write(&user, format!("@pnpm:registry={scoped}/\n")).unwrap();
         fs::write(project.cwd.join(".npmrc"), format!("@pnpm:registry={TEST_REGISTRY}\n")).unwrap();
-        let env = project.env(Some(("npm_config_userconfig", user.to_str().unwrap())));
+        let env = project.env(Some(("NPM_CONFIG_USERCONFIG", user.to_str().unwrap())));
         EnvConfig::with_vars_async(env, |_| async {
             let resolve = || {
                 resolve_package_manager_from_package_json(&project.cwd).unwrap().unwrap().version
@@ -3411,9 +3505,9 @@ mod tests {
         let vars = |forbidden: Option<&'static str>, pm: Option<&'static str>| {
             [
                 (env_vars::VP_HOME, Some(temp_dir.path().as_os_str())),
-                (env_vars::NPM_CONFIG_REGISTRY, Some(std::ffi::OsStr::new(registry.as_str()))),
-                (env_vars::VP_ENV_FORBIDDEN, forbidden.map(std::ffi::OsStr::new)),
-                (env_vars::VP_PM_MANAGER, pm.map(std::ffi::OsStr::new)),
+                (env_vars::VP_PM_REGISTRY, Some(OsStr::new(registry.as_str()))),
+                (env_vars::VP_ENV_FORBIDDEN, forbidden.map(OsStr::new)),
+                (env_vars::VP_PM_MANAGER, pm.map(OsStr::new)),
             ]
         };
         let is_disabled = |error: &Error, family: &str| matches!(error, Error::DisabledByEnvForbidden { tool } if tool == family);
@@ -3498,10 +3592,7 @@ mod tests {
         });
         let registry = server.base_url();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.as_path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-            ],
+            package_manager_registry_env(vp_home.as_path(), &registry),
             |_| async {
                 assert_eq!(
                     resolve_package_manager_version(PackageManagerType::Bun, "latest")
@@ -3676,10 +3767,7 @@ mod tests {
         let registry = server.base_url();
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry),
             |_| async {
                 for _ in 0..2 {
                     assert_eq!(
@@ -3717,10 +3805,7 @@ mod tests {
             let registry = server.base_url();
             let vp_home = create_temp_dir();
             EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-                ],
+                package_manager_registry_env(vp_home.path(), &registry),
                 |_| async {
                     let result =
                         resolve_package_manager_version(PackageManagerType::Pnpm, "latest").await;
@@ -3750,10 +3835,7 @@ mod tests {
         let registry = server.base_url();
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry),
             |_| async {
                 assert_eq!(
                     resolve_package_manager_version(PackageManagerType::Yarn, "berry")
@@ -3827,10 +3909,7 @@ mod tests {
         let registry = server.base_url();
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry),
             |_| async {
                 let error = resolve_package_manager_version(PackageManagerType::Npm, "latest-10")
                     .await
@@ -3975,8 +4054,8 @@ mod tests {
                 .unwrap();
                 EnvConfig::with_vars(
                     [
-                        ("npm_config_userconfig", user.as_path()),
-                        ("NPM_CONFIG_USERCONFIG", user.as_path()),
+                        ("npm_config_userconfig", None),
+                        ("NPM_CONFIG_USERCONFIG", Some(user.as_path())),
                     ],
                     |_| {
                         let urls = dist_tag_urls(
@@ -4240,13 +4319,122 @@ mod tests {
         assert_detected_from_files(&temp_dir_path, PackageManagerType::Pnpm);
     }
 
+    #[test]
+    fn test_detect_yarn_version_from_lockfile() {
+        let temp_dir = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        let detected_version = || {
+            let (workspace_root, _) = find_workspace_root(&cwd).unwrap();
+            let (kind, version, _, _) =
+                get_package_manager_type_and_version(&workspace_root, None).unwrap();
+            assert_eq!(kind, PackageManagerType::Yarn);
+            version
+        };
+        for (lockfile, version) in [
+            ("# THIS IS AN AUTOGENERATED FILE.\r\n# yarn lockfile v1\r\n\r\n", "1.x"),
+            ("# This file is generated by Yarn.\n\n__metadata:\n  version: 8\n", "default"),
+            ("", "default"),
+        ] {
+            fs::write(cwd.join("yarn.lock"), lockfile).unwrap();
+            assert_eq!(detected_version(), version, "{lockfile:?}");
+        }
+
+        fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+        for (config, version) in [
+            ("nodeLinker: node-modules\n", "1.x"),
+            ("nodeLinker: node-modules\ncatalog:\n  vite: latest\n", "default"),
+            ("catalogs:\n  dev:\n    vite: latest\n", "default"),
+            ("\u{feff}\"catalog\" : { vite: latest }\r\n", "default"),
+            ("# catalog: none\nnpmScopes:\n  catalog:\n    npmAlwaysAuth: true\n", "1.x"),
+        ] {
+            fs::write(cwd.join(".yarnrc.yml"), config).unwrap();
+            assert_eq!(detected_version(), version, "{config:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_cli_uses_selected_version_for_yarn_classic_lockfile() {
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        fs::write(cwd.join("yarn.lock"), "# yarn lockfile v1\n").unwrap();
+
+        let server = httpmock::MockServer::start();
+        for (default, selected, expected) in [
+            (None, None, "1.22.22"),
+            (Some("4.0.0"), None, "4.0.0"),
+            (Some("4.0.0"), Some("yarn@4.1.0"), "4.1.0"),
+            (Some("4.0.0"), Some("pnpm@10.0.0"), "4.0.0"),
+            (None, Some("yarn"), "1.22.22"),
+        ] {
+            let vp_home = create_temp_dir();
+            let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+            for version in ["1.22.22", "4.0.0", "4.1.0"] {
+                write_registry_install(
+                    &data_dir,
+                    "yarn",
+                    version,
+                    InstallState::Complete,
+                    &server.base_url(),
+                );
+            }
+            let mut config = crate::Config::default();
+            if let Some(default) = default {
+                config
+                    .set_default_package_manager_version(PackageManagerType::Yarn, default.into());
+            }
+            fs::write(data_dir.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+
+            let manager =
+                EnvConfig::with_vars_async([(env_vars::VP_PACKAGE_MANAGER, selected)], |_| {
+                    let builder = PackageManager::builder(&cwd).for_local_cli();
+                    build_with_registry(builder, &server, vp_home.path())
+                })
+                .await
+                .unwrap();
+            assert_eq!(manager.get_version(), expected, "{default:?} {selected:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_cli_uses_default_version_for_npm_lockfile() {
+        let project = create_temp_dir();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+        create_package_json(&cwd, r#"{"name": "test-package"}"#);
+        fs::write(cwd.join("package-lock.json"), "{}").unwrap();
+
+        let server = httpmock::MockServer::start();
+        let vp_home = create_temp_dir();
+        let data_dir = AbsolutePathBuf::new(vp_home.path().to_path_buf()).unwrap();
+        write_registry_install(
+            &data_dir,
+            "npm",
+            "11.0.0",
+            InstallState::Complete,
+            &server.base_url(),
+        );
+        let mut config = crate::Config::default();
+        config.set_default_package_manager_version(PackageManagerType::Npm, "11.0.0".into());
+        fs::write(data_dir.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+
+        let manager =
+            EnvConfig::with_vars_async([(env_vars::VP_PACKAGE_MANAGER, None::<&str>)], |_| {
+                let builder = PackageManager::builder(&cwd).for_local_cli();
+                build_with_registry(builder, &server, vp_home.path())
+            })
+            .await
+            .unwrap();
+        assert_eq!(manager.get_version(), "11.0.0");
+    }
+
     #[tokio::test]
     async fn test_detect_package_manager_with_yarn_lock() {
         let temp_dir = create_temp_dir();
         let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
         let package_content = r#"{"name": "test-package"}"#;
         create_package_json(&temp_dir_path, package_content);
-        fs::write(temp_dir_path.join("yarn.lock"), "# yarn lockfile v1").unwrap();
+        fs::write(temp_dir_path.join("yarn.lock"), "").unwrap();
 
         let manager =
             build_with_cached_installs(PackageManager::builder(&temp_dir_path)).await.unwrap();
@@ -4431,9 +4619,9 @@ mod tests {
             pnpm_switch_env()
                 .chain([
                     (env_vars::VP_HOME, self.vp_home.path().to_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, Some(TEST_REGISTRY)),
-                    ("npm_config_userconfig", Some("./empty.npmrc")),
-                    ("npm_config_globalconfig", Some("./empty.npmrc")),
+                    (env_vars::VP_PM_REGISTRY, Some(TEST_REGISTRY)),
+                    ("NPM_CONFIG_USERCONFIG", Some("./empty.npmrc")),
+                    ("NPM_CONFIG_GLOBALCONFIG", Some("./empty.npmrc")),
                 ])
                 .chain(extra.map(|(name, value)| (name, Some(value))))
         }
@@ -4788,7 +4976,11 @@ mod tests {
 
         let (workspace_root, _) = find_workspace_root(&temp_dir_path).unwrap();
         let result = get_package_manager_type_and_version(&workspace_root, None);
-        assert!(matches!(result, Err(Error::UnsupportedDevEnginesPackageManager(_))));
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedDeclaration(declaration))
+                if declaration.field == "devEngines.packageManager"
+        ));
     }
 
     #[tokio::test]
@@ -4856,7 +5048,11 @@ mod tests {
 
         let (workspace_root, _) = find_workspace_root(&temp_dir_path).unwrap();
         let result = get_package_manager_type_and_version(&workspace_root, None);
-        assert!(matches!(result, Err(Error::UnsupportedDevEnginesPackageManager(_))));
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedDeclaration(declaration))
+                if declaration.field == "devEngines.packageManager"
+        ));
     }
 
     #[tokio::test]
@@ -5199,16 +5395,20 @@ mod tests {
     async fn test_detect_package_manager_with_invalid_package_manager_field() {
         let temp_dir = create_temp_dir();
         let temp_dir_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        let package_content = r#"{"name": "test-package", "packageManager": "invalid@1.0.0"}"#;
-        create_package_json(&temp_dir_path, package_content);
+        for (field, declared) in [
+            ("invalid@1.0.0", "invalid@1.0.0"),
+            ("invalid@1.0.0+sha512.abc", "invalid@1.0.0"),
+            // An exact version is a rule for the supported package managers only.
+            ("invalid@latest", "invalid@latest"),
+        ] {
+            create_package_json(&temp_dir_path, &format!(r#"{{"packageManager": "{field}"}}"#));
 
-        let result = PackageManager::builder(temp_dir_path).build().await;
-        assert!(result.is_err());
-        // Check if it's the expected error type
-        if let Err(Error::UnsupportedPackageManager(name)) = result {
-            assert_eq!(name, "invalid");
-        } else {
-            panic!("Expected UnsupportedPackageManager error");
+            let result = PackageManager::builder(&temp_dir_path).build().await;
+            let Err(Error::UnsupportedDeclaration(declaration)) = result else {
+                panic!("Expected UnsupportedDeclaration error");
+            };
+            assert_eq!(declaration.declared, declared);
+            assert_eq!(declaration.field, "packageManager");
         }
     }
 
@@ -5260,10 +5460,7 @@ mod tests {
         let vp_home = create_temp_dir();
 
         let result = EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry),
             |_| async { PackageManager::builder(&temp_dir_path).build().await },
         )
         .await;
@@ -5554,10 +5751,7 @@ mod tests {
             // Credentials in the registry URL must not appear in errors.
             let registry = format!("http://user:secret@{}", server.address());
             let result = EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
-                ],
+                package_manager_registry_env(vp_home.path(), &registry),
                 |_| async { download_package_manager(kind, version, None).await },
             )
             .await;
@@ -5639,10 +5833,7 @@ mod tests {
                     mount_tarball(&server, &platform_package, version, platform_tgz.clone());
                 let vp_home = create_temp_dir();
                 let (result, verified_entries) = EnvConfig::with_vars_async(
-                    [
-                        (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                        (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                    ],
+                    package_manager_registry_env(vp_home.path(), &server.base_url()),
                     |_| async {
                         let result = download_package_manager(kind, version, Some(&pin)).await;
                         let verified = package_manager_dir(kind).join(CACHE_NAMESPACE);
@@ -5678,10 +5869,7 @@ mod tests {
         );
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 for _ in 0..2 {
                     let (target_dir, package_name, version) =
@@ -5737,10 +5925,7 @@ mod tests {
             mount_package(&server, &package, version, tarball);
 
             EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                ],
+                package_manager_registry_env(vp_home.path(), &server.base_url()),
                 |_| async {
                     let install_dir =
                         resolve_package_manager_install_dir(kind, version, None).unwrap();
@@ -5861,10 +6046,7 @@ mod tests {
             let runtime =
                 tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                ],
+                package_manager_registry_env(vp_home.path(), &server.base_url()),
                 |_| async {
                     let manager_dir = package_manager_dir(kind);
                     fs::create_dir_all(&manager_dir).unwrap();
@@ -5915,10 +6097,7 @@ mod tests {
 
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 for _ in 0..2 {
                     let (target_dir, package_name, version) =
@@ -5981,10 +6160,7 @@ mod tests {
 
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &other_registry.base_url()),
             |_| async {
                 download_package_manager(
                     PackageManagerType::Pnpm,
@@ -5998,10 +6174,7 @@ mod tests {
         .await;
 
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &trusted.base_url()),
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
                     PackageManagerType::Pnpm,
@@ -6037,11 +6210,8 @@ mod tests {
         });
         let expected_hash = format!("sha512.{}", hex::encode(Sha512::digest(yarn_js)));
 
-        vp_shared::EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-            ],
+        EnvConfig::with_vars_async(
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
                     PackageManagerType::Yarn,
@@ -6100,11 +6270,8 @@ mod tests {
         });
         let expected_hash = format!("sha512.{}", hex::encode(Sha512::digest(yarn_js)));
 
-        vp_shared::EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-            ],
+        EnvConfig::with_vars_async(
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
                     PackageManagerType::Yarn,
@@ -6168,11 +6335,8 @@ mod tests {
         });
 
         let vp_home = create_temp_dir();
-        vp_shared::EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&format!("http://{addr}"))),
-            ],
+        EnvConfig::with_vars_async(
+            package_manager_registry_env(vp_home.path(), &format!("http://{addr}")),
             |_| async {
                 let result = download_package_manager(
                     PackageManagerType::Yarn,
@@ -6232,7 +6396,7 @@ mod tests {
             when.method(GET).path("/yarn");
             then.status(200).json_body(serde_json::json!({ "versions": { "1.22.22": {} } }));
         });
-        let modern = server.mock(|when, then| {
+        let mut modern = server.mock(|when, then| {
             when.method(GET).path("/@yarnpkg/cli-dist");
             then.status(200).json_body(serde_json::json!({ "versions": { "4.9.2": {} } }));
         });
@@ -6254,6 +6418,15 @@ mod tests {
             }
             classic.assert_hits(2);
             modern.assert_hits(2);
+
+            // A mirror can carry only `yarn`.
+            modern.delete();
+            let range = js_semver::Range::parse("1.x").unwrap();
+            let version =
+                resolve_latest_satisfying_version(PackageManagerType::Yarn, &range, "1.x", &config)
+                    .await
+                    .unwrap();
+            assert_eq!(version, "1.22.22");
         })
         .await;
     }
@@ -6539,10 +6712,7 @@ mod tests {
             });
 
             EnvConfig::with_vars_async(
-                [
-                    (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                    (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                ],
+                package_manager_registry_env(vp_home.path(), &server.base_url()),
                 |_| async {
                     let result =
                         download_package_manager(PackageManagerType::Bun, "1.2.0", pin).await;
@@ -6615,10 +6785,7 @@ mod tests {
 
         let vp_home = create_temp_dir();
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 // An unpinned install fills the cache under the no-pin key.
                 download_package_manager(PackageManagerType::Bun, "1.2.0", None)
@@ -6681,10 +6848,7 @@ mod tests {
         let vp_home = create_temp_dir();
         // Cache the pinned version with the first registry selected.
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&other_registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &other_registry.base_url()),
             |_| async {
                 download_package_manager(PackageManagerType::Bun, "1.2.0", Some(main_pin.as_str()))
                     .await
@@ -6695,10 +6859,7 @@ mod tests {
 
         // Switching registries must fetch the new binary even with the same main pin.
         EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&trusted.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &trusted.base_url()),
             |_| async {
                 let (install_dir, _, _) = download_package_manager(
                     PackageManagerType::Bun,
@@ -6747,10 +6908,7 @@ mod tests {
         let registry_with_credentials = format!("http://user:s3cr3t@{}", &base["http://".len()..]);
         let vp_home = create_temp_dir();
         let install = EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry_with_credentials)),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry_with_credentials),
             |_| async {
                 let (install, _, _) = download_package_manager(
                     PackageManagerType::Bun,
@@ -6952,10 +7110,7 @@ mod tests {
         // VP_HOME pins <DATA> to the root, so installs land directly under it.
         let pnpm_dir = vp_home.path().join("package_manager").join("pnpm");
         EnvConfig::with_vars_async(
-            [
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&server.base_url())),
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-            ],
+            package_manager_registry_env(vp_home.path(), &server.base_url()),
             |_| async {
                 let result =
                     download_package_manager(PackageManagerType::Pnpm, "10.0.0", None).await;
@@ -7118,10 +7273,7 @@ mod tests {
             then.status(200).body(tgz);
         });
         let install_dir = EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home, &registry.base_url()),
             |_| async {
                 download_package_manager(PackageManagerType::Pnpm, "10.34.7", Some(pin.as_str()))
                     .await
@@ -7167,10 +7319,7 @@ mod tests {
             &platform_integrity,
         );
         let (installed, _, _) = EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry.base_url()),
             |_| async {
                 download_package_manager(PackageManagerType::Pnpm, "12.0.0-beta.0", None).await
             },
@@ -7217,10 +7366,7 @@ mod tests {
         let registry = MockServer::start();
         mount_package(&registry, "pnpm", "10.99.0", tgz);
         let (installed, _, _) = EnvConfig::with_vars_async(
-            [
-                (env_vars::VP_HOME, vp_home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry.base_url())),
-            ],
+            package_manager_registry_env(vp_home.path(), &registry.base_url()),
             |_| async { download_package_manager(PackageManagerType::Pnpm, "10.99.0", None).await },
         )
         .await

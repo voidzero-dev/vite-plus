@@ -27,3 +27,19 @@ after = [
   { argv = ["vpt", "json-edit", "$VP_HOME/bins/semver.json", "package", "semver"], continue-on-failure = true },
   { tty = false, argv = ["vp", "remove", "-g", "semver"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_global_ignores_project_node_version"
+vp = "global"
+comment = "Global packages use the default Node.js version, not the one the project declares."
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
+  { argv = ["vpt", "write-file", ".node-version", "20.20.2"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should find no Node.js mismatch", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "testnpm2"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "testnpm2@1.0.0"], comment = "should reuse the installation", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/testnpm2.json", '"node": "22.23.4"'], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".node-version", "99.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "outdated", "-g", "--format", "list"], comment = "should work when the project's version does not exist", continue-on-failure = true },
+]

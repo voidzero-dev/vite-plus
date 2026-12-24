@@ -3,6 +3,7 @@ name = "migration_prettier_review_warnings"
 vp = "global"
 steps = [
   ["vp", "migrate", "--no-interactive"],
-  ["vpt", "print-file", "package.json"],
+  { argv = ["vpt", "print-file", "package.json"], comment = "scripts/format.mjs imports prettier, so only the plugin is removed" },
   ["vpt", "print-file", "vite.config.ts"],
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a kept prettier without a config does not trigger the `vp migrate --full` hint" },
 ]

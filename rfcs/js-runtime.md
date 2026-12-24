@@ -373,13 +373,14 @@ This allows fallthrough to lower-priority sources when a higher-priority source 
 
 The version resolution is optimized to minimize network requests:
 
-| Version Specified  | Local Cache | Network Request | Result                     |
-| ------------------ | ----------- | --------------- | -------------------------- |
-| Exact (`20.18.0`)  | -           | **No**          | Use exact version directly |
-| Range (`^20.18.0`) | Match found | **No**          | Use cached version         |
-| Range (`^20.18.0`) | No match    | **Yes**         | Resolve from network       |
-| Empty/None         | Match found | **No**          | Use latest cached version  |
-| Empty/None         | No match    | **Yes**         | Get latest LTS version     |
+| Version Specified  | Local Cache | Network Request | Result                      |
+| ------------------ | ----------- | --------------- | --------------------------- |
+| Exact (`20.18.0`)  | -           | **No**          | Use exact version directly  |
+| Range (`^20.18.0`) | One match   | **No**          | Use installed version       |
+| Range (`^20.18.0`) | Several     | Index if needed | Prefer matching LTS install |
+| Range (`^20.18.0`) | No match    | Index if needed | Resolve from release index  |
+| Empty/None         | Match found | **No**          | Use latest cached version   |
+| Empty/None         | No match    | **Yes**         | Get latest LTS version      |
 
 **Exact versions** (e.g., `20.18.0`, `v20.18.0`) are detected using `js_semver::Version::parse()` and used directly without network validation. The `v` prefix is normalized (stripped) since download URLs already add it.
 
@@ -387,12 +388,12 @@ The version resolution is optimized to minimize network requests:
 
 **Semver ranges** (e.g., `^24.4.0`) trigger version resolution:
 
-1. First, check locally cached Node.js installations for a version that satisfies the range
-2. If a matching cached version exists, use the highest one (no network request)
+1. First, check locally installed Node.js releases for versions that satisfy the range
+2. If one matches, use it (no network request). If several match, use the highest one, preferring LTS releases according to the version index
 3. Otherwise, fetch the version index from `https://nodejs.org/dist/index.json`
 4. Cache the index locally with 1-hour TTL (supports ETag-based conditional requests)
 5. Use `js-semver` crate for npm-compatible range matching
-6. Return the highest version that satisfies the range
+6. Return the highest version that satisfies the range, preferring LTS releases
 
 ### Mismatch Detection
 

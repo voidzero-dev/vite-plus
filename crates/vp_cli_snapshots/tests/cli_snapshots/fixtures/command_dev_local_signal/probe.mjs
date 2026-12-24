@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect } from 'node:net';
 
-import { failAndStopGroup, linesWithin, parseListening } from './helpers.mjs';
+import { STEP_DEADLINE_MS, failAndStopGroup, linesWithin, parseListening } from './helpers.mjs';
 
 const workerMode = process.argv[2] === '--worker';
 
@@ -33,7 +33,7 @@ const child = spawn(
 try {
   const { port, pid } = await listenerInfo(child.stdout, child.pid);
   const response = await fetch(`http://127.0.0.1:${port}/probe/`, {
-    signal: AbortSignal.timeout(3_000),
+    signal: AbortSignal.timeout(STEP_DEADLINE_MS),
   });
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -45,10 +45,10 @@ try {
   }
 
   process.kill(pid, 'SIGTERM');
-  const [code, signal] = await once(child, 'exit', { signal: AbortSignal.timeout(5_000) });
+  const [code, signal] = await once(child, 'exit', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) });
   const socket = connect(port, '127.0.0.1');
   try {
-    await assert.rejects(once(socket, 'connect', { signal: AbortSignal.timeout(3_000) }), {
+    await assert.rejects(once(socket, 'connect', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) }), {
       code: 'ECONNREFUSED',
     });
   } finally {

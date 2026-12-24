@@ -1,13 +1,16 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import type { Context, ESTree } from '@oxlint/plugins';
 import { definePlugin, defineRule } from '@oxlint/plugins';
 
+import type { readLiteralConfig } from '../binding/index.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import {
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_NAME,
+  VITEST_MATCHER_TYPES_RULE_NAME,
 } from './oxlint-plugin-config.ts';
 import type { JsonObject } from './utils/json-value.ts';
 import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
@@ -322,6 +325,153 @@ function nearestPackageKeepsVitest(filename: string): boolean {
   );
 }
 
+const JEST_CONFIG_FILES = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'json'].map(
+  (extension) => `jest.config.${extension}`,
+);
+
+interface JestMember {
+  dir: string;
+  config: string | undefined;
+  usesVitest: boolean;
+}
+
+function jestConfigFile(dir: string): string | undefined {
+  return JEST_CONFIG_FILES.map((file) => path.join(dir, file)).find(fs.existsSync);
+}
+
+function scriptCommands(pkg: JsonObject): Array<string> {
+  if (!isObjectValue(pkg.scripts)) {
+    return [];
+  }
+  return Object.values(pkg.scripts).flatMap((script) =>
+    typeof script === 'string' ? script.split(/[;&|]/) : [],
+  );
+}
+
+// A dependency can be hoisted or left over. Check the package's scripts and
+// workspace selections. The root can define a project without a member config.
+function packageRunsJest(filename: string): boolean {
+  if (!path.isAbsolute(filename)) {
+    return false;
+  }
+  let member: JestMember | undefined;
+  let dir = path.dirname(filename);
+  while (true) {
+    const manifest = path.join(dir, 'package.json');
+    const pnpmWorkspace = fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+    if (fs.existsSync(manifest)) {
+      let pkg: JsonObject;
+      try {
+        pkg = parseJsonObject(fs.readFileSync(manifest, 'utf8'));
+      } catch {
+        return false;
+      }
+      const workspace = pnpmWorkspace || Object.hasOwn(pkg, 'workspaces');
+      if (workspace || !member) {
+        const commands = scriptCommands(pkg);
+        const usesJest = commands.some((command) => runsJest(command, pkg, dir, member));
+        if (workspace || usesJest) {
+          return usesJest;
+        }
+        const config = isObjectValue(pkg.jest) ? manifest : jestConfigFile(dir);
+        const usesVitest = commands.some((command) => /(?:^|\s)vp\s+test(?:$|\s)/.test(command));
+        member = { dir, config, usesVitest };
+      }
+    }
+    const parent = path.dirname(dir);
+    if (pnpmWorkspace || parent === dir) {
+      return false;
+    }
+    dir = parent;
+  }
+}
+
+// Only inspect literals. A config that needs evaluation must not run inside lint.
+function readJestConfig(pkg: JsonObject, dir: string): JsonObject | undefined {
+  if (isObjectValue(pkg.jest)) {
+    return pkg.jest;
+  }
+  const file = jestConfigFile(dir);
+  if (!file) {
+    return undefined;
+  }
+  try {
+    if (file.endsWith('.json')) {
+      return parseJsonObject(fs.readFileSync(file, 'utf8'));
+    }
+    // Load the native extractor only for workspace Jest config files.
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- Generated CommonJS binding.
+    const binding: { readLiteralConfig: typeof readLiteralConfig } = createRequire(import.meta.url)(
+      '../binding/index.cjs',
+    );
+    const fields = binding.readLiteralConfig(file, ['projects', 'rootDir']);
+    return fields === null ? undefined : parseJsonObject(fields);
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesJestProject(member: JestMember, root: string, project: string): boolean {
+  const target = path.resolve(
+    root,
+    project.replace(/^<rootDir>(?=[/\\]|$)/, () => root),
+  );
+  return (
+    path.matchesGlob(member.dir, target) ||
+    (member.config !== undefined && path.matchesGlob(member.config, target))
+  );
+}
+
+function isJestCommand(tokens: ReadonlyArray<string>): boolean {
+  let index = tokens.findIndex(
+    (token) => !/^(?:env|cross-env|\w+=.*|npm|pnpm|yarn|npx|bunx|exec|--)$/.test(token),
+  );
+  if (tokens[index] === 'vp' && tokens[index + 1] === 'exec') {
+    index += tokens[index + 2] === '--' ? 3 : 2;
+  }
+  const executable = tokens[index];
+  if (executable === 'node') {
+    return tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token));
+  }
+  return executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
+}
+
+function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMember): boolean {
+  const tokens = command.trim().replaceAll('--projects=', '--projects ').split(/\s+/);
+  if (!isJestCommand(tokens)) {
+    return false;
+  }
+  if (!member) {
+    return true;
+  }
+  // Command-line projects take precedence over the workspace config.
+  if (tokens.includes('--projects')) {
+    let readingProjects = false;
+    for (const token of tokens) {
+      if (token.startsWith('-')) {
+        readingProjects = token === '--projects';
+      } else if (
+        readingProjects &&
+        matchesJestProject(member, dir, token.replaceAll(/^['"]|['"]$/g, ''))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const config = readJestConfig(pkg, dir);
+  // Only require local evidence when the root selection is unclear.
+  const fallback = member.config !== undefined && !member.usesVitest;
+  if (!Array.isArray(config?.projects)) {
+    return fallback;
+  }
+  const root = typeof config.rootDir === 'string' ? path.resolve(dir, config.rootDir) : dir;
+  return config.projects.some((project) => {
+    const target = isObjectValue(project) ? project.rootDir : project;
+    return typeof target === 'string' ? matchesJestProject(member, root, target) : fallback;
+  });
+}
+
 // Migration keeps a bundled browser package that the package declares at
 // runtime, including optional declarations, so its imports stay upstream too.
 function declaresAtRuntime(pkg: JsonObject, name: string): boolean {
@@ -551,12 +701,155 @@ export const preferVitePlusImportsRule = defineRule({
   },
 });
 
+const VITEST_MATCHER_MODULES = new Set(['vitest', 'vite-plus/test']);
+const VITEST_MATCHER_INTERFACES = new Set(['Assertion', 'Matchers']);
+const JEST_MATCHER_INTERFACES = new Set(['Matchers', 'CustomMatchers', 'AsymmetricMatchers']);
+
+function enclosingModule(
+  node: ESTree.TSInterfaceDeclaration,
+): ESTree.TSModuleDeclaration | ESTree.TSGlobalDeclaration | undefined {
+  let current: ESTree.Node | null = node.parent;
+  while (current) {
+    if (current.type === 'TSModuleDeclaration') {
+      return current;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function isNamedTypeReference(
+  type: ESTree.TSType | undefined,
+  name: string | undefined,
+): type is ESTree.TSTypeReference {
+  return (
+    type?.type === 'TSTypeReference' &&
+    type.typeName.type === 'Identifier' &&
+    type.typeName.name === name
+  );
+}
+
+function bareTypeReference(type: ESTree.TSType | undefined, name: string | undefined): boolean {
+  return isNamedTypeReference(type, name) && type.typeArguments === null;
+}
+
+// An async matcher returns a promise even on a plain expect(value), where R is void.
+function isPromiseOfVoid(type: ESTree.TSType): boolean {
+  return (
+    isNamedTypeReference(type, 'Promise') &&
+    type.typeArguments?.params.length === 1 &&
+    type.typeArguments.params[0]?.type === 'TSVoidKeyword'
+  );
+}
+
+function matcherReturnType(
+  signature: ESTree.TSInterfaceDeclaration['body']['body'][number],
+): ESTree.TSType | undefined {
+  if (signature.type === 'TSMethodSignature' && signature.kind === 'method') {
+    return signature.returnType?.typeAnnotation;
+  }
+  if (signature.type === 'TSPropertySignature') {
+    const annotation = signature.typeAnnotation?.typeAnnotation;
+    if (annotation?.type === 'TSFunctionType') {
+      return annotation.returnType.typeAnnotation;
+    }
+  }
+  return undefined;
+}
+
+function checkVitestMatcherInterface(context: Context, node: ESTree.TSInterfaceDeclaration): void {
+  const parameters = node.typeParameters?.params ?? [];
+  const [first, second] = parameters;
+  // Both Vitest 5 parameters have defaults. An augmentation can omit trailing
+  // parameters, but the old Assertion<T> still names only the received type.
+  const legacyReceived = parameters.length === 1 && first?.name.name === 'T';
+  if (legacyReceived || parameters.length > 2) {
+    context.report({ node: node.id, messageId: 'legacyVitestMatcher' });
+  }
+  const resultName = legacyReceived ? undefined : first?.name.name;
+  const receivedName = legacyReceived ? first.name.name : second?.name.name;
+  for (const heritage of node.extends) {
+    const args = heritage.typeArguments?.params;
+    if (
+      heritage.expression.type === 'Identifier' &&
+      heritage.expression.name === 'CustomMatchers' &&
+      args?.length === 1 &&
+      bareTypeReference(args[0], receivedName)
+    ) {
+      context.report({ node: heritage, messageId: 'customMatchersBinding' });
+    }
+  }
+  for (const signature of node.body.body) {
+    const returnType = matcherReturnType(signature);
+    if (returnType && !isPromiseOfVoid(returnType) && !bareTypeReference(returnType, resultName)) {
+      context.report({ node: returnType, messageId: 'matcherReturn' });
+    }
+  }
+}
+
+export const vitestMatcherTypesRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Keep custom matcher declarations on Vitest 5 matcher result types.',
+      recommended: true,
+      url: 'https://viteplus.dev/guide/migrate-jest#custom-matchers-and-testing-library-jest-dom',
+    },
+    messages: {
+      jestMatcher:
+        "Jest matcher types do not augment Vitest. Declare this matcher on Matchers<R, T> in declare module 'vite-plus/test'. Return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.",
+      legacyVitestMatcher:
+        'Vitest 5 uses the matcher result R first and the received type T second. Use Matchers<R> for sync matchers or Matchers<R, T> when you need the received type. See docs/guide/migrate-jest.md.',
+      customMatchersBinding:
+        'CustomMatchers<T> binds the received type as the matcher result. Declare matchers on Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.',
+      matcherReturn:
+        'Return the first type parameter for synchronous matchers or Promise<void> for async matchers. The second parameter is the received type. See docs/guide/migrate-jest.md.',
+    },
+  },
+  createOnce(context: Context) {
+    let ownsCompatibilityTypes = false;
+    let usesJest: boolean | undefined;
+    return {
+      Program() {
+        usesJest = undefined;
+        ownsCompatibilityTypes =
+          path.relative(context.cwd, context.filename).split(path.sep)[0] === 'node_modules' ||
+          nearestPackageKeepsVitest(context.filename);
+      },
+      TSInterfaceDeclaration(node) {
+        if (ownsCompatibilityTypes) {
+          return;
+        }
+        const id = enclosingModule(node)?.id;
+        if (id?.type === 'Identifier' && id.name === 'jest') {
+          if (
+            JEST_MATCHER_INTERFACES.has(node.id.name) &&
+            !(usesJest ??= packageRunsJest(context.filename))
+          ) {
+            context.report({ node: node.id, messageId: 'jestMatcher' });
+          }
+          return;
+        }
+        if (
+          id?.type === 'Literal' &&
+          typeof id.value === 'string' &&
+          VITEST_MATCHER_MODULES.has(id.value) &&
+          VITEST_MATCHER_INTERFACES.has(node.id.name)
+        ) {
+          checkVitestMatcherInterface(context, node);
+        }
+      },
+    };
+  },
+});
+
 const plugin = definePlugin({
   meta: {
     name: VITE_PLUS_OXLINT_PLUGIN_NAME,
   },
   rules: {
     [PREFER_VITE_PLUS_IMPORTS_RULE_NAME]: preferVitePlusImportsRule,
+    [VITEST_MATCHER_TYPES_RULE_NAME]: vitestMatcherTypesRule,
   },
 });
 

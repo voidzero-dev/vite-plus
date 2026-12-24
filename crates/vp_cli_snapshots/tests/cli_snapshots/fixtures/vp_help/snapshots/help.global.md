@@ -11,12 +11,19 @@ Usage: vp [COMMAND]
 
 Start:
   create      Create a new project from a template
-  migrate     Migrate an existing project to Vite+
+  migrate     Migrate all tools to Vite+
   config      Configure hooks and agent integration
   hooks       Manage the Git hook dispatcher
   staged      Run linters on staged files
   install, i  Install all dependencies, or add packages if package names are provided
   env         Manage Node.js and package managers
+
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Guide: https://viteplus.dev/guide/migrate
 
 Develop:
   dev          Run the development server
@@ -40,7 +47,7 @@ Build:
 Manage Dependencies:
   add                        Add packages to dependencies
   remove, rm, un, uninstall  Remove packages from dependencies
-  update, up                 Update packages to their latest versions
+  update, up                 Update packages
   dedupe                     Deduplicate dependencies by removing older versions
   outdated                   Check for outdated packages
   list, ls                   List installed packages

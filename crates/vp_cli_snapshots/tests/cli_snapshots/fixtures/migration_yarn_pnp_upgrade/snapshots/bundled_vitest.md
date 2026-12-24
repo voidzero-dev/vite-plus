@@ -37,6 +37,14 @@ node_modules/vite-plus/package.json: file
 ```
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - "@voidzero-dev/*"
+  - oxlint
+  - "@oxlint/*"
+  - tsrs
+  - "@tsrs/*"
+  - oxfmt
+  - "@oxfmt/*"
   - vitest
   - "@vitest/*"
 catalog:

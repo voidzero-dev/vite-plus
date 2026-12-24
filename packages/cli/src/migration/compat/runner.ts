@@ -179,17 +179,21 @@ async function runCompatWorker(
 }
 
 /**
- * Resolve the config in the worker. Return undefined when the worker cannot
- * resolve the config. When a script runs a separate SSR build, a second
- * worker resolves the config as that build does, in its own process as the
- * build runs, and adds its SSR environment.
+ * Resolve the config in the worker. Return undefined when the project has no
+ * Vite config or the worker cannot resolve it. When a script runs a separate
+ * SSR build, a second worker resolves the config as that build does, in its
+ * own process as the build runs, and adds its SSR environment.
  */
 export async function checkRolldownCompatibility(
   rootDir: string,
 ): Promise<CompatResult | undefined> {
   const configFile = findViteConfig(rootDir);
-  const loaderArgs = configFile ? compatLoaderArgs(configFile) : [];
-  const ssrBuild = configFile !== undefined && hasSsrBuildScript(rootDir);
+  // Vite's defaults need no migration, so do not start a worker to resolve them.
+  if (!configFile) {
+    return undefined;
+  }
+  const loaderArgs = compatLoaderArgs(configFile);
+  const ssrBuild = hasSsrBuildScript(rootDir);
   try {
     const [client, ssr] = await Promise.all([
       runCompatWorker(rootDir, loaderArgs),

@@ -13,7 +13,7 @@ Local inventory reuses the cached concrete result of a floating default instead 
 ## `vp env default pnpm@latest --no-install`
 
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env list pnpm --json`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env list pnpm --json`
 
 local listing remains available when a floating default cannot reach the registry
 

@@ -703,6 +703,10 @@ function resolveEditorId(editor: string): EditorId | undefined {
     return aliasMatch.alias;
   }
 
+  const supported = new Intl.ListFormat('en', { type: 'disjunction' }).format(
+    EDITORS.map((option) => option.id),
+  );
+  log.warn(`Unknown editor "${editor}". Use ${supported}.`);
   return undefined;
 }
 

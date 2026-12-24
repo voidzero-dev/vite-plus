@@ -82,7 +82,7 @@ platform conventions:
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bin`    | Executables and shims; ownership follows the resolved mapping (`<BIN>/vp`, `<BIN>/node`, …)                                                          |
 | `data`   | CLI versions, managed runtimes, package managers (`<DATA>/current`, `<DATA>/js_runtime`, `<DATA>/package_manager`, `<DATA>/packages`, `<DATA>/bins`) |
-| `cache`  | Disposable caches (`resolve_cache.json`, `upgrade-check.json`, create-org tarballs)                                                                  |
+| `cache`  | Disposable caches (`resolve_cache.json`, `upgrade-check.json`, `npm-launcher/`, create-org tarballs)                                                 |
 | `config` | User configuration (`<CONFIG>/env*`, `<CONFIG>/config.json`)                                                                                         |
 | `state`  | State files (session version, external-install setup receipts under `<STATE>/self-setup`)                                                            |
 

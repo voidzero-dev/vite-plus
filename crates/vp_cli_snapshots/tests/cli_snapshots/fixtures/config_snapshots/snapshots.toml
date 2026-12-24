@@ -68,3 +68,14 @@ steps = [
   { argv = ["vp", "check", "input.js"] },
   { argv = ["vpt", "stat-file", "node_modules/.vite-temp"], comment = "Static settings require no runtime snapshot." },
 ]
+
+[[case]]
+name = "check_in_workspace_package"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "export const value = 1\n"], snapshot = false },
+  { argv = ["vp", "check", "--no-lint", "input.js"], cwd = "packages/app" },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "The tool reuses the root config that check evaluated in the package directory." },
+]

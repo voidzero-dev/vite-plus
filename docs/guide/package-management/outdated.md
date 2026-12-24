@@ -24,7 +24,7 @@ vp outdated -g
 | `--compatible`                 | Show only versions within compatible ranges.        |                                                                              |
 | `--sort-by <field>`            | Sort results by field.                              |                                                                              |
 | `-g, --global`                 | Check globally installed packages.                  | Requires the global CLI. Uses the [global package store](./global-packages). |
-| `--concurrency <number>`       | Number of global package checks to run in parallel. | Requires --global. Must be a positive integer.                               |
+| `--concurrency <number>`       | Number of global package checks to run in parallel. | Requires --global. Must be a positive integer. Defaults to 15.               |
 
 ## Compatibility
 
@@ -44,7 +44,7 @@ The commands below describe project operations. Global mode is described under [
 | `--filter <pattern>`           | 7.14.0 or later   | Yes               | No           | No          | Yes |                                                                           |
 | `-w, --workspace-root`         | 8.1.0 or later    | Yes               | No           | No          | No  |                                                                           |
 | `-P, --prod`                   | 7 or later        | Yes               | No           | No          | Yes |                                                                           |
-| `-D, --dev`                    | Yes               | Yes               | No           | No          | No  |                                                                           |
+| `-D, --dev`                    | Yes               | Yes               | No           | No          | No  | pnpm checks only devDependencies.                                         |
 | `--no-optional`                | 7 or later        | Yes               | No           | No          | Yes |                                                                           |
 | `--compatible`                 | No                | Yes               | No           | No          | No  |                                                                           |
 | `--sort-by <field>`            | No                | Yes               | No           | No          | No  |                                                                           |

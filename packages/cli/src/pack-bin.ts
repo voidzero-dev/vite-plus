@@ -3,12 +3,18 @@ import module from 'node:module';
 import path from 'node:path';
 
 import { cac } from 'cac';
-import type { InlineConfig, ResolvedConfig, TsdownHandle, UserConfig } from 'vite/pack';
+import type {
+  InlineConfig,
+  ResolvedConfig,
+  TsdownHandle,
+  UserConfig,
+  UserConfigFnContext,
+} from 'vite/pack';
 import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
 import { camelizeFlags, createConcurrencyExecutor } from 'vite/pack/internal';
 
 import { loadUserConfig } from './load-user-config.ts';
-import { resolvePackConfig } from './pack-config.ts';
+import { resolvePackConfig, resolvePackFunction } from './pack-config.ts';
 import {
   bundledTsrsVersion,
   createDtsGeneratorEnvironment,
@@ -149,31 +155,60 @@ cli
     }
 
     async function runBuild(): Promise<TsdownHandle> {
+      // The context that tsdown passes to a config function. `watch` acts on this build.
+      const ci = process.env.CI;
+      const build: { handle?: Promise<TsdownHandle> } = {};
+      const watchHandle = async () => {
+        if (!build.handle) {
+          throw new Error('`watch` cannot be used before config resolution is complete.');
+        }
+        return (await build.handle).watch;
+      };
+      const context: UserConfigFnContext = {
+        ci: ci !== undefined && ci !== '0' && ci.toLowerCase() !== 'false',
+        watch: {
+          restart: async () => (await watchHandle()).restart(),
+          close: async () => (await watchHandle()).close(),
+        },
+      };
+
       const loaded = flags.config === false ? undefined : await resolvePackConfig(process.cwd());
       const configDeps = new Set(loaded?.dependencies);
-      const pack = loaded?.config.pack;
+      const pack = await resolvePackFunction(loaded?.config.pack, flags, context);
       const packConfigs = Array.isArray(pack) ? pack : [pack ?? {}];
 
       // In workspace mode, each package reads the `pack` block of its own vite
       // config, where tsdown reads the package's tsdown config. A glob that
       // selects the root package, as in `['.', 'packages/*']`, finds the root
-      // config again. Its block is already the base of the merge, and a second
-      // merge would add every root plugin twice.
-      async function loadPackageConfigs(packageDir: string): Promise<Array<UserConfig>> {
+      // config again. Its block is already the base of the merge. Like tsdown,
+      // only call a config function again, because it can return other settings
+      // for `rootConfig`.
+      async function loadPackageConfigs(
+        packageDir: string,
+        rootConfig?: UserConfig,
+      ): Promise<Array<UserConfig>> {
         const packageConfigFile = flags.config === false ? undefined : findViteConfig(packageDir);
-        if (
-          packageConfigFile === undefined ||
-          (loaded !== undefined && path.resolve(packageConfigFile) === path.resolve(loaded.path))
-        ) {
+        if (packageConfigFile === undefined) {
           return [];
         }
-        const packageConfig = await loadUserConfig({
-          cwd: packageDir,
-          configFile: packageConfigFile,
-          fields: ['pack'],
-        });
+        const isRootFile =
+          loaded !== undefined && path.resolve(packageConfigFile) === path.resolve(loaded.path);
+        if (isRootFile && typeof loaded.config.pack !== 'function') {
+          return [];
+        }
+        const packageConfig = isRootFile
+          ? loaded
+          : await loadUserConfig({
+              cwd: packageDir,
+              configFile: packageConfigFile,
+              fields: ['pack'],
+            });
         packageConfig?.dependencies.forEach((dependency) => configDeps.add(dependency));
-        const packageBlock = packageConfig?.config.pack;
+        const packageBlock = await resolvePackFunction(
+          packageConfig?.config.pack,
+          { ...flags, cwd: packageDir },
+          { ...context, rootConfig },
+        );
         if (packageBlock === undefined) {
           return [];
         }
@@ -266,7 +301,8 @@ cli
         );
       }
 
-      return buildWithConfigs(configs, configDeps, runBuild);
+      build.handle = buildWithConfigs(configs, configDeps, runBuild);
+      return build.handle;
     }
 
     await runBuild();

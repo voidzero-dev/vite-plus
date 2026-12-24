@@ -214,10 +214,12 @@ BODY=$(gh pr view <PR#> --repo voidzero-dev/vite-plus --json body -q '.body')
 # every generate-notes PR present (minus documented omissions), none duplicated:
 echo "$BODY" | grep -oE 'voidzero-dev/vite-plus/pull/[0-9]+' | sort -u | wc -l
 echo "$BODY" | grep -oE '(vite-plus|vite-task)/pull/[0-9]+' | sort | uniq -d   # must be empty
-echo "$BODY" | grep -nE '[—–]'                                                  # must be empty
+echo "$BODY" | grep -nE '—|–'                                                  # must be empty
 echo "$BODY" | grep -c '\\`'                                                    # must be 0 (escaped backticks)
 echo "$BODY" | tail -1                                                          # boilerplate closing line intact
 ```
+
+Keep the dash check as an alternation. In a C locale, a bracket expression matches single bytes, so `[—–]` also reports the arrow of the upgrade table.
 
 Diff the body's PR numbers against `generate-notes` rather than only counting them: a count alone hides one missing entry offsetting one extra. Every number in the missing list must have a documented reason for omission.
 
@@ -276,7 +278,7 @@ Run `scripts/sync-forks.sh "$repo"` again immediately before you open each fork 
 
 **Validate in the project's own CI.** Beyond the local `vp migrate`, exercise the prerelease in the fork's real CI by opening a draft PR on the fork, following "Smoke-test via a fork PR" in TESTING.md: branch `update-vite-plus-prerelease-test-<version>` synced from `source`, apply the upgrade, open a **draft** PR on the fork (never upstream) **assigned to the release manager**, then watch its checks for upgrade-related failures. Offer this alongside the local sweep rather than treating it as an afterthought; it is the only level that exercises each project's own build and tests. Some projects' CIs install with a non-standard tool that cannot resolve preview builds through the bridge `.npmrc` (e.g. cnpmcore's `utoo`), so check the install step before trusting fork-CI results.
 
-The workflow triggers only on the `labeled` event, not on new pushes. To rebuild after the head moves (e.g. after a step 5 merge from `main`), remove and re-add the label (this cancels an in-flight build for the branch). The label events also start the PR's CI again and cancel the run in progress; that cancelled run's `done` check shows as failed until the new run finishes. A stale build whose diff to the new head is test-only is still valid for smoke testing; ask before re-triggering.
+The workflow triggers only on the `labeled` event, not on new pushes. To rebuild after the head moves (e.g. after a step 5 merge from `main`), remove and re-add the label (this cancels an in-flight build for the branch). The `preview-build` label does not restart the PR's CI. A stale build whose diff to the new head is test-only is still valid for smoke testing; ask before re-triggering.
 
 Record each project's base commit, starting version, resolved preview commit, fork PR head, and CI run. After a new preview build, identify which projects ran again and which retain earlier evidence. Do not report a partial repeat as a full-catalog run on the new preview.
 
@@ -388,7 +390,7 @@ Closing a cycle's PRs with `--delete-branch` removes their test branches, but ea
 
 ## 5. Release-branch CI
 
-Match checks to the current PR head and the latest applicable workflow runs. Superseded canceled runs can leave failed aggregate checks in the PR rollup. Each label added to the release PR (for example a `test: *` label or `preview-build`) starts a new set of `pull_request` runs and cancels the set in progress. A cancelled matrix job can then show as a failed check with an unexpanded name such as `vp create ${{ matrix.template.name }}`; confirm that a later run of the same workflow passed on the same head. When the latest run of a workflow is itself cancelled, rerun it. Check required statuses with `gh pr checks <PR#> --required`, and report required reviewer approval separately from technical CI readiness.
+Match checks to the current PR head and the latest applicable workflow runs. Superseded canceled runs can leave failed aggregate checks in the PR rollup. Each label added to the release PR (for example a `test: *` label or `preview-build`) starts new `pull_request` runs of Ecosystem CI and Test vp create and cancels the runs in progress. CI restarts only for `test: install-e2e`, `test: sfw`, and `ci: homebrew-release`, and Homebrew only for `test: install-e2e` and `ci: homebrew-release`. A cancelled matrix job can then show as a failed check with an unexpanded name such as `vp create ${{ matrix.template.name }}`; confirm that a later run of the same workflow passed on the same head. When the latest run of a workflow is itself cancelled, rerun it. Check required statuses with `gh pr checks <PR#> --required`, and report required reviewer approval separately from technical CI readiness.
 
 Fixes for CI failures go through a **separate PR to `main`**, never as commits on the release branch (the release-version syncs in step 2 are the exceptions). After the fix PR merges:
 
@@ -438,6 +440,8 @@ Auto-merge being enabled is not a completed merge. Confirm `mergedAt` and the me
 8. `update-homebrew`: after a stable release is published, verifies its archives and npm packages, then opens the Homebrew formula update PR. Published-artifact installation tests run on that PR on all four supported platforms before maintainer review and merge.
 
 **When `Check core version` fails, select a new core version through a PR.** The usual cause is a second release PR that was prepared before the first one published the same core version. Run the Prepare Release workflow again with the same version. Its PR changes only `packages/core/package.json`, and merging it starts `release.yml` again, because that file is a trigger and the CLI version is still unpublished. Do not rerun the failed run: it checks the same commit and fails again.
+
+**When a build job hangs, cancel the run and rerun only the unfinished jobs.** Compare the duration of the open job with the same job in recent `Publish preview build` runs. A job log is not readable until the job ends, and a job without `timeout-minutes` can hang for 6 hours. Before the approval step, nothing is published. Ask the release manager, then run `gh run cancel <run-id>`, wait until the run is `completed`, and run `gh run rerun <run-id> --failed`. The rerun keeps the successful builds and the `check` result. Then read the log of the cancelled job for the cause.
 
 **When the `Release` job fails partway, fix the cause, then use "Re-run failed jobs", never "Re-run all jobs".** A full rerun repeats `check`, which now sees the new version on `unpkg.com/vite-plus@latest` and skips the whole release. A failed-jobs rerun reuses `check` and the build artifacts, and every npm publish step is idempotent: `.github/scripts/publish-npm-package.ts` skips versions the registry already serves (`<pkg>@X.Y.Z is already published; skipping upload.`), so only the unpublished packages upload. Confirm that from the rerun log. The rerun waits on the `release` environment again, and whoever started the rerun cannot approve it.
 

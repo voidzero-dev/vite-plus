@@ -23,7 +23,7 @@ import { findNearestTsconfig, readTsconfigBooleanOption } from './utils/tsconfig
  * Under `failOnWarn` it fails a build that emitted correctly, so it is
  * suppressed when Vite+ selects `tsrs`. An info line replaces it.
  */
-export const TSRS_EXPERIMENTAL_WARNING = /^tsrs support is highly experimental\b/;
+export const TSRS_EXPERIMENTAL_WARNING = /^tsrs support is (?:highly )?experimental\b/;
 
 export type SuppressWarnings =
   | string

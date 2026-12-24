@@ -82,6 +82,39 @@ export interface ResolveFnOutput {
   importAttributes?: Record<string, string> | null;
 }
 
+/**
+ * An `import.meta.glob` call the transform expanded, as `@oxc-node/core/watch-report`
+ * sends it to the watcher in a `watch:glob` report.
+ */
+export interface WatchGlob {
+  /**
+   * The folder that the positive patterns share, and each link below it that leads back to
+   * a folder it is in and that a pattern names: a walk enters no such link by itself.
+   */
+  roots: Array<WatchGlobRoot>;
+  /** The positive patterns: absolute, with `/`, and the literal folder escaped. */
+  include: Array<string>;
+  /**
+   * The negative patterns, absolute too and without their `!`. One that matches a folder
+   * excludes everything in it.
+   */
+  exclude?: Array<string>;
+  /** `exhaustive`: names that start with `.` and `node_modules` count too. */
+  dot?: boolean;
+  /** `caseSensitive: false`. */
+  nocase?: boolean;
+  /** The files the call listed, the importer included. */
+  files?: Array<string>;
+}
+
+/** A folder the watcher walks for one [`WatchGlob`]. */
+export interface WatchGlobRoot {
+  /** An absolute path with `/`. */
+  base: string;
+  /** Levels below `base` to walk: 1 for the files in it, absent for no limit. */
+  depth?: number;
+}
+
 export interface CodegenOptions {
   /**
    * Remove whitespace.
@@ -4169,7 +4202,7 @@ export interface BatchRewriteResult {
   preservedVitestFiles: Array<string>;
   /** Files that had errors */
   errors: Array<BatchRewriteError>;
-  /** Pack configurations that need manual migration */
+  /** Pack options that need manual migration */
   warnings: Array<BatchRewriteError>;
 }
 
@@ -4258,6 +4291,7 @@ export interface CreateArgs {
  * Returns a `DetectWorkspaceResult` containing:
  * - The name of the package manager
  * - The version of the package manager
+ * - The integrity hash that pins the package manager
  * - Whether the workspace is a monorepo
  * - The workspace root, where the package.json file is located.
  *
@@ -4276,6 +4310,8 @@ export declare function detectWorkspace(cwd: string): Promise<DetectWorkspaceRes
 export interface DetectWorkspaceResult {
   packageManagerName?: string;
   packageManagerVersion?: string;
+  /** The integrity hash that comes with the version, such as `sha512.<hex>`. */
+  packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
 }
@@ -4365,6 +4401,17 @@ export interface DownloadPackageManagerResult {
   binPaths: Record<string, string>;
 }
 
+/**
+ * Return the version that runs in `cwd` when the package manager starts there.
+ *
+ * A Yarn launcher can hand over to another release through `yarnPath`, as
+ * `vp install` takes into account. Every other package manager runs itself.
+ */
+export declare function effectivePackageManagerVersion(
+  packageManager: DownloadPackageManagerResult,
+  cwd: string,
+): Promise<string>;
+
 /** Re-enable blocking stdio after Node.js has initialized its lazy standard streams. */
 export declare function ensureBlockingStdio(): void;
 
@@ -4428,6 +4475,12 @@ export interface JsCommandResolvedResult {
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
 }
+
+/**
+ * List the simple commands in shell text at any depth, in source order, to find the
+ * programs that a script runs. `(` and `)` surround the commands of a subshell.
+ */
+export declare function listShellCommands(source: string): Array<Array<string>>;
 
 /** A literal argument with its original JavaScript UTF-16 source range. */
 export interface LiteralCommandToken {
@@ -4515,6 +4568,7 @@ export interface MigrateArgs {
   hooks?: boolean;
   interactive?: boolean;
   full?: boolean;
+  strict?: boolean;
 }
 
 /**
@@ -4635,6 +4689,8 @@ export declare function rewriteEslint(scriptsJson: string): string | null;
  * * `root` - The root directory to search for files
  * * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
  *   specifiers throughout packages that declare `@nuxt/test-utils`
+ * * `project_dirs` - Directories of the packages that migration covers; all of
+ *   them when omitted
  *
  * # Returns
  *
@@ -4657,6 +4713,7 @@ export declare function rewriteImportsInDirectory(
   preserveVitestInNuxtPackages?: boolean | undefined | null,
   oxlintOwnerDirs?: Array<string> | undefined | null,
   importRuleConfig?: string | undefined | null,
+  projectDirs?: Array<string> | undefined | null,
 ): BatchRewriteResult;
 
 /**
@@ -4819,6 +4876,25 @@ export interface StagedArgs {
   verbose?: boolean;
 }
 
+/**
+ * Return the system package manager that `downloadPackageManager` uses in `cwd`,
+ * or `null` if it downloads one or finds none.
+ *
+ * This check needs no download.
+ */
+export declare function systemPackageManager(
+  name: string,
+  cwd: string,
+): Promise<SystemPackageManager | null>;
+
+export interface SystemPackageManager {
+  /**
+   * Missing if the version is unknown without a download, as for a Corepack shim
+   * with an empty cache, or if the package manager fails to run.
+   */
+  version?: string;
+}
+
 /** Result of moving task cache settings under `cache` */
 export interface TaskCacheConfigResult {
   /** The updated vite config content */
@@ -4886,6 +4962,14 @@ export interface VpDirsJs {
  * `vite-plus` when needed.
  */
 export declare function wrapLazyPlugins(viteConfigPath: string): MergeJsonConfigResult;
+
+/**
+ * Whether `yarnPath` can select another Yarn release than the launcher in `cwd`.
+ *
+ * This check needs no download. If it returns `true`, `effectivePackageManagerVersion`
+ * gives the version that runs.
+ */
+export declare function yarnMayDelegate(cwd: string): boolean;
 
 export declare namespace oxcNode {
   export class OxcTransformer {

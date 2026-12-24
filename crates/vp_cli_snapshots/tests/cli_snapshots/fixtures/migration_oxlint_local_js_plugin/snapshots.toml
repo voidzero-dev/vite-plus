@@ -1,0 +1,22 @@
+[[case]]
+name = "migration_oxlint_local_js_plugin"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Local plugin path and its rule namespace are kept in vite.config.ts" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "The migrated local plugin rule reports the violation", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_local_js_plugin_control"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"local/no-foo":"error","no-debugger":"error"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Without a local plugin, the unknown local/no-foo rule is stripped while no-debugger stays" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "No violation is reported when no local plugin is configured" },
+]

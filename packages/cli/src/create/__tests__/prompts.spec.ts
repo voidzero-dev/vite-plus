@@ -6,14 +6,15 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { cancelAndExit, select, text } from '../../utils/cli-prompts.ts';
 
-const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
+const { mockLogInfo, mockLogWarn, mockSelect, mockText } = vi.hoisted(() => ({
   mockLogInfo: vi.fn<(message: string) => void>(),
+  mockLogWarn: vi.fn<(message: string) => void>(),
   mockSelect: vi.fn<typeof select<string>>(),
   mockText: vi.fn<typeof text>(),
 }));
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
-  log: { info: mockLogInfo },
+  log: { info: mockLogInfo, warn: mockLogWarn },
 }));
 
 vi.mock('../../utils/cli-prompts.ts', () => ({
@@ -33,6 +34,7 @@ const {
   isTargetDirAvailable,
   promptPackageNameAndTargetDir,
   promptTargetDir,
+  selectReplacedPackage,
   suggestAvailableTargetDir,
 } = await import('../prompts.ts');
 
@@ -40,11 +42,13 @@ const tempDirs: Array<string> = [];
 
 beforeEach(() => {
   mockLogInfo.mockReset();
+  mockLogWarn.mockReset();
   mockSelect.mockReset();
   mockText.mockReset();
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -365,6 +369,32 @@ describe('target directory helpers', () => {
     expect(fs.readFileSync(originalPath, 'utf8')).toBe('original');
     expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
   });
+
+  it('does not remove a replacement whose file ID differs only beyond number precision', async () => {
+    const targetPath = path.join(makeTempDir(), 'new-project');
+    fs.writeFileSync(targetPath, 'original');
+    // NTFS file IDs are 64-bit. From 2^53, a number cannot represent each ID.
+    let fileId = 2n ** 53n;
+    const { lstatSync } = fs;
+    vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+      const stats = lstatSync(file, options);
+      if (stats && file === targetPath) {
+        stats.ino = typeof stats.ino === 'bigint' ? fileId : Number(fileId);
+      }
+      return stats;
+    });
+    mockSelect.mockImplementation(() => {
+      fs.writeFileSync(targetPath, 'replacement');
+      fileId += 1n;
+      return Promise.resolve('yes');
+    });
+
+    await expect(checkProjectDirExists(targetPath, true)).rejects.toThrow(
+      `Target path "${targetPath}" changed while waiting for confirmation. No files were removed. Please retry the command.`,
+    );
+
+    expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
+  });
 });
 
 function makeTarget(files: Record<string, string>) {
@@ -465,5 +495,31 @@ describe('keeping existing files', () => {
       checkProjectDirExists(targetDir, false, { canKeepExisting: true, keepExisting: true }),
     ).rejects.toThrow('Operation cancelled');
     expect(fs.existsSync(path.join(targetDir, 'yarn.lock'))).toBe(true);
+  });
+});
+
+describe('selectReplacedPackage', () => {
+  const dirs = ['packages/ui', 'packages/web'];
+
+  it('asks which replaced package is the new project', async () => {
+    mockSelect.mockResolvedValueOnce('packages/web');
+
+    expect(await selectReplacedPackage(dirs, true)).toBe('packages/web');
+    expect(mockSelect.mock.calls[0][0].options.map((option) => option.value)).toEqual([
+      ...dirs,
+      '',
+    ]);
+  });
+
+  it('selects no package when the user skips the setup', async () => {
+    mockSelect.mockResolvedValueOnce('');
+
+    expect(await selectReplacedPackage(dirs, true)).toBeUndefined();
+  });
+
+  it('explains why it selects no package without a prompt', async () => {
+    expect(await selectReplacedPackage(dirs, false)).toBeUndefined();
+    expect(mockSelect).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledWith(expect.stringContaining('packages/ui, packages/web'));
   });
 });

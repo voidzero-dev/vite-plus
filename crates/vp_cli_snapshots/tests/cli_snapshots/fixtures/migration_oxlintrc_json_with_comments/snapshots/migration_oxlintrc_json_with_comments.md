@@ -30,7 +30,8 @@ export default defineConfig({
     },
     "rules": {
       "no-console": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "globals": {},
     "ignorePatterns": [],

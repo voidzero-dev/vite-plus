@@ -1,0 +1,10 @@
+[[case]]
+name = "migration_release_age_npm"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", ".npmrc"],
+  ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "file"],
+]

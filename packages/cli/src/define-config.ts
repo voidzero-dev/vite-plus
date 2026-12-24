@@ -16,6 +16,7 @@ import type {
   UserConfig,
 } from 'vite';
 import { resolveConfig, searchForWorkspaceRoot } from 'vite';
+import type { UserConfigFn } from 'vite/pack';
 import type {
   ConfigEnv,
   TestProjectConfiguration,
@@ -69,7 +70,7 @@ declare module 'vite' {
       lint?: boolean;
     };
 
-    pack?: PackUserConfig | Array<PackUserConfig>;
+    pack?: PackUserConfig | Array<PackUserConfig> | UserConfigFn;
 
     /**
      * Default target directory for `vp dev` / `build` / `preview` / `pack`

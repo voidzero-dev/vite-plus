@@ -1,28 +1,47 @@
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
 import type { ExecutionResult, RunCommandOptions } from '../utils/command.ts';
+import type { ProjectNode } from './template-node.ts';
 
 /** Set by `runCommandAndDetectProjectDir` and the template executors
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
+  /**
+   * Existing packages that the template replaced, set when none of them is known to be the
+   * project. A template can also replace a sibling package.
+   */
+  replacedDirs?: Array<string>;
+  /** Set by `executeRemoteTemplate` when the new project does not use the current Node.js. */
+  node?: ProjectNode;
 }
 
+/** Returns `null` when the file is not accessible, so that it can exist or not. */
+function lstatPackageJson(dir: string) {
+  try {
+    return fs.lstatSync(path.join(dir, 'package.json'), { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return null;
+  }
+}
+
+/** `requestedDir` is the first template argument, which can be the target relative to `parentDir`. */
 export async function runCommandAndDetectProjectDir(
   options: RunCommandOptions,
   parentDir?: string,
+  requestedDir?: string,
 ): Promise<ExecutionWithProjectDir> {
   const cwd = parentDir ? path.join(options.cwd, parentDir) : options.cwd;
-  const existingDirs = new Set<string>();
+  const existingPackages = new Map<string, fs.BigIntStats | null>();
   if (parentDir) {
-    await fs.mkdir(cwd, { recursive: true });
-    // Get existing subdirectories before running the command
-    const entries = await fs.readdir(cwd, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        existingDirs.add(entry.name);
+    fs.mkdirSync(cwd, { recursive: true });
+    // Get existing packages before running the command
+    for (const entry of fs.readdirSync(cwd, { withFileTypes: true })) {
+      const stats = entry.isDirectory() ? lstatPackageJson(path.join(cwd, entry.name)) : undefined;
+      if (stats !== undefined) {
+        existingPackages.set(entry.name, stats);
       }
     }
   }
@@ -40,59 +59,78 @@ export async function runCommandAndDetectProjectDir(
 
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
-  let projectDir: string | undefined;
-  let currentDirPackageJsonWritten = false;
-  let minDepth = Infinity;
+  const newDirs: Array<string> = [];
+  const replacedDirs: Array<string> = [];
+  let writesToCwd = false;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
-    // Look for package.json writes
-    if (
-      pathAccess.write &&
-      filePath.endsWith('package.json') &&
-      !filePath.includes('node_modules')
-    ) {
-      // Extract directory from package.json path
-      const dir = path.dirname(filePath);
+    // The binding returns slash-separated relative paths even on Windows.
+    if (pathAccess.write && path.posix.basename(filePath) === 'package.json') {
+      const dir = path.posix.dirname(filePath);
 
-      // Defer current directory until after checking for a generated child directory.
       if (dir === '.' || dir === '') {
-        currentDirPackageJsonWritten = true;
+        writesToCwd = true;
         continue;
       }
-      // Skip if this is an existing directory (created before the command ran)
-      if (existingDirs.has(dir)) {
+      if (dir.split('/').includes('node_modules')) {
         continue;
       }
-
-      // Calculate depth (number of path segments)
-      const depth = dir.split(path.sep).length;
-
-      // Keep the closest (shallowest) directory
-      if (depth < minDepth) {
-        minDepth = depth;
-        projectDir = dir;
+      const before = existingPackages.get(dir);
+      if (before === undefined) {
+        newDirs.push(dir);
+        continue;
+      }
+      // A template can edit an existing sibling package, which is not the project.
+      // A template that replaces an existing project creates a new package.json file.
+      const after = lstatPackageJson(path.join(cwd, dir));
+      if (
+        before &&
+        after &&
+        (after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs)
+      ) {
+        replacedDirs.push(dir);
       }
     }
   }
 
-  if (!projectDir && currentDirPackageJsonWritten) {
-    projectDir = '.';
-  }
+  const requestedPath = requestedDir && path.resolve(cwd, requestedDir);
+  // A new package inside a replaced one, such as an example, is not the project.
+  const [newDir] = newDirs
+    .filter((dir) => !replacedDirs.some((replaced) => dir.startsWith(`${replaced}/`)))
+    .toSorted((a, b) => a.split('/').length - b.split('/').length);
+  const projectDir =
+    [...newDirs, ...replacedDirs].find((dir) => path.resolve(cwd, dir) === requestedPath) ??
+    newDir ??
+    (writesToCwd ? '.' : undefined);
 
   // If parentDir is provided, join it with the project directory
-  if (parentDir && projectDir) {
-    projectDir = path.join(parentDir, projectDir);
+  const joinParentDir = (dir: string) => (parentDir ? path.join(parentDir, dir) : dir);
+  if (!projectDir && replacedDirs.length > 0) {
+    // The binding returns the paths in a random order.
+    return {
+      exitCode: result.exitCode,
+      replacedDirs: replacedDirs.map(joinParentDir).toSorted(),
+    };
   }
-
   return {
     exitCode: result.exitCode,
-    projectDir,
+    projectDir: projectDir && joinParentDir(projectDir),
   };
 }
 
+/** The name of `PATH` in a copy of `process.env`, for example `Path` on Windows. */
+export function getPathKey(envs: NodeJS.ProcessEnv): string {
+  return Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+}
+
+/**
+ * Add a directory to the front of PATH. A listed directory keeps its position,
+ * because the directory of a system package manager can also contain a Node.js,
+ * which must not replace the selected one.
+ */
 export function prependToPathToEnvs(extraPath: string, envs: NodeJS.ProcessEnv) {
   const delimiter = path.delimiter;
-  const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const pathKey = getPathKey(envs);
 
   const current = envs[pathKey] ?? '';
 

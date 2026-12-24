@@ -2,39 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { readJsonFile, writeJsonFile } from '../utils/json.ts';
+import { findMisplacedVuePlugins } from './migrator.ts';
 
 const VITE_PLUS_CORE_PACKAGE = '@voidzero-dev/vite-plus-core';
 
-interface NpmLockPackage {
-  name?: string;
-  resolved?: string;
-}
-
 interface NpmPackageLock {
-  packages?: Record<string, NpmLockPackage>;
+  packages?: Record<string, { version?: string }>;
 }
 
 function isViteInstallPath(packagePath: string): boolean {
   return packagePath === 'node_modules/vite' || packagePath.endsWith('/node_modules/vite');
 }
 
-function isVitePlusCorePackage(pkg: NpmLockPackage | undefined): boolean {
-  return (
-    pkg?.name === VITE_PLUS_CORE_PACKAGE ||
-    pkg?.resolved?.includes('/@voidzero-dev/vite-plus-core/') === true
-  );
-}
-
-interface MovedViteInstall {
+interface MovedInstall {
   originalPath: string;
   backupPath: string;
 }
 
-// Dot-prefixed so npm treats the backup as an internal directory instead of an
-// installed package while it sits inside node_modules during the reinstall.
-const STALE_VITE_BACKUP_NAME = '.vite-plus-migrate-stale-vite';
+function lockPath(rootDir: string, packagePath: string): string {
+  return path.relative(rootDir, packagePath).replaceAll('\\', '/');
+}
 
-function removeStaleInstalledVite(packagePath: string, moved: Array<MovedViteInstall>): boolean {
+function removeStaleInstalledVite(packagePath: string, moved: Array<MovedInstall>): boolean {
   const packageJsonPath = path.join(packagePath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
@@ -48,28 +37,36 @@ function removeStaleInstalledVite(packagePath: string, moved: Array<MovedViteIns
   } catch {
     // A broken package directory also needs to be replaced by the reinstall.
   }
+  moveInstallAside(packagePath, moved);
+  return true;
+}
 
-  // Move the stale install aside instead of deleting it, so a failed reinstall
-  // can put the previously working Vite back rather than leaving the project
-  // with no vite package at all.
-  const backupPath = path.join(path.dirname(packagePath), STALE_VITE_BACKUP_NAME);
+// Move a stale install aside instead of deleting it, so a failed reinstall can
+// put the previously working package back rather than leaving the project
+// without it.
+function moveInstallAside(packagePath: string, moved: Array<MovedInstall>): void {
+  // Dot-prefixed so npm treats the backup as an internal directory instead of an
+  // installed package while it sits inside node_modules during the reinstall.
+  const backupPath = path.join(
+    path.dirname(packagePath),
+    `.vite-plus-migrate-stale-${path.basename(packagePath)}`,
+  );
   try {
     fs.rmSync(backupPath, { recursive: true, force: true });
     fs.renameSync(packagePath, backupPath);
     moved.push({ originalPath: packagePath, backupPath });
   } catch {
     // Rename can fail on locked files (Windows). The stale install must still
-    // go away or npm keeps resolving the real Vite instead of the alias.
+    // go away or npm keeps resolving it instead of the new spec.
     fs.rmSync(packagePath, { recursive: true, force: true });
   }
-  return true;
 }
 
-export interface NpmViteAliasReinstallPreparation {
+export interface NpmReinstallPreparation {
   changed: boolean;
-  /** The reinstall succeeded: delete the moved-aside stale Vite installs. */
+  /** The reinstall succeeded: delete the moved-aside stale installs. */
   commit: () => void;
-  /** The reinstall failed: put the previously working Vite installs back. */
+  /** The reinstall failed: put the previously working installs back. */
   restore: () => void;
 }
 
@@ -82,21 +79,39 @@ export interface NpmViteAliasReinstallPreparation {
  * the managed alias afresh; the caller commits or restores them depending on
  * whether the install succeeded, so a failed install does not strand the
  * project without any vite package.
+ *
+ * npm can also keep a workspace member's own TypeScript install after migration
+ * changes the member's pin to the version at the root, so the member runs the
+ * old compiler even after `npm ci`. `typescriptDirs` names the packages whose
+ * TypeScript pin migration changed; their installs get the same treatment, and so
+ * does the Vue plugin of VitePress 1.
  */
-export function prepareNpmViteAliasReinstall(
+export function prepareNpmReinstall(
   rootDir: string,
   projectPaths: Array<string> = [rootDir],
-): NpmViteAliasReinstallPreparation {
+  typescriptDirs: ReadonlyArray<string> = [],
+): NpmReinstallPreparation {
   const packageLockPath = path.join(rootDir, 'package-lock.json');
-  const moved: Array<MovedViteInstall> = [];
+  const moved: Array<MovedInstall> = [];
+  const staleInstalls = [
+    ...typescriptDirs.map((dir) => path.join(dir, 'node_modules', 'typescript')),
+    ...findMisplacedVuePlugins(rootDir, projectPaths),
+  ];
   let changed = false;
 
   if (fs.existsSync(packageLockPath)) {
     try {
       const packageLock = readJsonFile(packageLockPath) as NpmPackageLock;
       let lockChanged = false;
+      for (const installPath of staleInstalls) {
+        const key = lockPath(rootDir, installPath);
+        if (packageLock.packages?.[key]) {
+          delete packageLock.packages[key];
+          lockChanged = true;
+        }
+      }
 
-      for (const [packagePath, pkg] of Object.entries(packageLock.packages ?? {})) {
+      for (const packagePath of Object.keys(packageLock.packages ?? {})) {
         if (!isViteInstallPath(packagePath)) {
           continue;
         }
@@ -107,13 +122,10 @@ export function prepareNpmViteAliasReinstall(
           continue;
         }
 
-        if (!isVitePlusCorePackage(pkg)) {
-          delete packageLock.packages?.[packagePath];
-          lockChanged = true;
-          removeStaleInstalledVite(installPath, moved);
-        } else {
-          changed = removeStaleInstalledVite(installPath, moved) || changed;
-        }
+        // Core entries go too: npm keeps one where a new nested override asks for another Vite.
+        delete packageLock.packages?.[packagePath];
+        lockChanged = true;
+        removeStaleInstalledVite(installPath, moved);
       }
 
       if (lockChanged) {
@@ -132,6 +144,12 @@ export function prepareNpmViteAliasReinstall(
   for (const projectPath of projectPaths) {
     changed =
       removeStaleInstalledVite(path.join(projectPath, 'node_modules', 'vite'), moved) || changed;
+  }
+  for (const installPath of staleInstalls) {
+    if (fs.existsSync(installPath)) {
+      moveInstallAside(installPath, moved);
+      changed = true;
+    }
   }
 
   return {

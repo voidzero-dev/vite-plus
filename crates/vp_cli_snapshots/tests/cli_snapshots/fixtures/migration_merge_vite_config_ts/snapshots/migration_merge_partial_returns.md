@@ -25,12 +25,12 @@ VITE+ - The Unified Toolchain for the Web
 ! Warnings:
   - Failed to merge .oxlintrc.json into vite.config.ts
   - Failed to merge .oxfmtrc.json into vite.config.ts
+  - Failed to merge staged config into vite.config.ts
   - Vitest v5: 1 review item
 
 vite.config.ts
   3:29 REVIEW [dynamic-config] Review this dynamic config; explicit v4 compatibility settings need manual insertion.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
-  - Failed to merge staged config into vite.config.ts
 → Manual follow-up:
   - Please complete the merge manually and follow the instructions in the documentation: https://viteplus.dev/config/
   - Please add staged config to vite.config.ts manually, see https://viteplus.dev/guide/migrate#lint-staged

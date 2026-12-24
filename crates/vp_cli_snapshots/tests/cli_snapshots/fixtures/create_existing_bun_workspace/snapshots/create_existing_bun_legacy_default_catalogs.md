@@ -59,7 +59,7 @@ Bun 1.3.14 still needs shorthand references completed in catalog rather than cat
     "preview": "vp preview"
   },
   "devDependencies": {
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }

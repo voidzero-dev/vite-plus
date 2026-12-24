@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import {
   getProjectDirFromPackageName,
   renameFiles,
   shouldConfigureEditorsForCreate,
+  trackWorkspaceFiles,
 } from '../utils.ts';
 
 describe('getProjectDirFromPackageName', () => {
@@ -41,6 +43,57 @@ describe('editor configuration policy', () => {
   it('keeps --no-editor as an explicit opt-out in every workspace mode', () => {
     expect(shouldConfigureEditorsForCreate({ isMonorepo: false, editor: false })).toBe(false);
     expect(shouldConfigureEditorsForCreate({ isMonorepo: true, editor: false })).toBe(false);
+  });
+});
+
+describe('trackWorkspaceFiles', () => {
+  let root: string;
+
+  function write(name: string, content: string) {
+    fs.writeFileSync(path.join(root, name), content);
+  }
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-create-workspace-files-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('lists changed and new workspace files of a Vite+ workspace', async () => {
+    write('package.json', '{"devDependencies":{"vite-plus":"catalog:"}}');
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write('other.yaml', 'a: 1\n');
+    const getChangedFiles = trackWorkspaceFiles(root);
+    expect(await getChangedFiles()).toEqual([]);
+
+    write('pnpm-workspace.yaml', "catalog:\n  '@vitest/ui': 5.0.0\n");
+    write('.yarnrc.yml', 'nodeLinker: node-modules\n');
+    write('other.yaml', 'a: 2\n');
+    expect(await getChangedFiles()).toEqual(['pnpm-workspace.yaml', '.yarnrc.yml']);
+  });
+
+  it.each([
+    ['does not depend on Vite+', '{"private":true}', undefined],
+    ['has no package.json', undefined, undefined],
+    [
+      'disables the format check',
+      '{"devDependencies":{"vite-plus":"catalog:"}}',
+      'export default { check: { fmt: false } };',
+    ],
+  ])('lists nothing when the workspace root %s', async (_name, packageJson, config) => {
+    if (packageJson) {
+      write('package.json', packageJson);
+    }
+    if (config) {
+      write('vite.config.ts', config);
+    }
+    write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\n");
+    const getChangedFiles = trackWorkspaceFiles(root);
+
+    write('pnpm-workspace.yaml', "packages:\n  - 'apps/*'\ncatalog:\n  vite: 8.0.0\n");
+    expect(await getChangedFiles()).toEqual([]);
   });
 });
 
@@ -209,6 +262,53 @@ describe('ensureDefaultGitignoreEntries', () => {
     expect(gitignore()).toBe(existing);
   });
 
+  it('treats `**/node_modules` as a match', () => {
+    const existing = '**/node_modules\ndist\n';
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+  });
+
+  it('treats `**/node_modules/` (with trailing slash) as a match', () => {
+    const existing = '**/node_modules/\ndist\n';
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+  });
+
+  it.each(['**/node_modules  \n', '**/node_modules \r\n', '\uFEFF**/node_modules\n'])(
+    'treats %j as a match, because Git ignores the extra characters',
+    (existing) => {
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), existing);
+      ensureDefaultGitignoreEntries(projectDir);
+      expect(gitignore()).toBe(`${existing}\n${dotenvBlock}`);
+    },
+  );
+
+  it.each([' node_modules', ' **/node_modules', '\t**/node_modules/', '**/node_modules\t'])(
+    'adds a working rule after %j, because Git keeps the whitespace in the pattern',
+    (rule) => {
+      execFileSync('git', ['init', '-q'], { cwd: projectDir });
+      fs.writeFileSync(path.join(projectDir, '.gitignore'), `${rule}\n`);
+      ensureDefaultGitignoreEntries(projectDir);
+      expect(gitignore()).toBe(`${rule}\nnode_modules\n\n${dotenvBlock}`);
+
+      const files = ['node_modules/a/index.js', 'packages/b/node_modules/a/index.js'];
+      expect(
+        execFileSync('git', ['-c', 'core.excludesFile=', 'check-ignore', ...files], {
+          cwd: projectDir,
+          encoding: 'utf8',
+        }),
+      ).toBe(`${files.join('\n')}\n`);
+    },
+  );
+
+  it('does not consider a root-anchored `/node_modules` as already excluded', () => {
+    fs.writeFileSync(path.join(projectDir, '.gitignore'), '/node_modules\n');
+    ensureDefaultGitignoreEntries(projectDir);
+    expect(gitignore()).toBe(`/node_modules\nnode_modules\n\n${dotenvBlock}`);
+  });
+
   it('does not consider a `node_modules/sub` subpath as already excluded', () => {
     fs.writeFileSync(path.join(projectDir, '.gitignore'), 'node_modules/sub\n');
     ensureDefaultGitignoreEntries(projectDir);
@@ -367,7 +467,22 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/*\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode', 'package.json']);
-      expect(gitignore()).toBe(`.vscode/*\n${vscodeUnignoreBlock}`);
+      expect(gitignore()).toBe(
+        '.vscode/*\n!/.vscode/\n!.vscode/settings.json\n!.vscode/extensions.json\n',
+      );
+    });
+
+    it.skipIf(process.platform === 'win32')('does not append to a linked .gitignore', () => {
+      const target = path.join(projectDir, 'target');
+      fs.mkdirSync(path.join(target, '.vscode'), { recursive: true });
+      fs.writeFileSync(path.join(target, '.vscode/settings.json'), '{}\n');
+      const outside = path.join(projectDir, 'outside');
+      fs.writeFileSync(outside, 'original\n');
+      fs.symlinkSync(outside, path.join(target, '.gitignore'));
+
+      ensureGitignoreVsCodeEditorConfigs(target, ['.vscode']);
+
+      expect(fs.readFileSync(outside, 'utf8')).toBe('original\n');
     });
 
     it('leaves the ignore rules of existing VS Code settings unchanged', () => {
@@ -381,7 +496,7 @@ describe('ensureGitignoreVsCodeEditorConfigs', () => {
       writeVsCodeSettings();
       writeGitignore('.vscode/\n');
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
-      const expected = '.vscode/\n!.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
+      const expected = '.vscode/\n!/.vscode/\n.vscode/*\n!.vscode/extensions.json\n';
       expect(gitignore()).toBe(expected);
       ensureGitignoreVsCodeEditorConfigs(projectDir, ['.vscode/extensions.json']);
       expect(gitignore()).toBe(expected);
@@ -488,6 +603,23 @@ describe('appendMissingGitignorePatterns', () => {
     );
   });
 
+  it('treats node_modules with a leading globstar as present', () => {
+    fs.writeFileSync(gitignorePath, '**/node_modules\n');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, 'node_modules\ndist\n')).toEqual(['dist']);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(
+      '**/node_modules\n\n# Added by vp create\ndist\n',
+    );
+  });
+
+  it('treats a template node_modules with a leading globstar as present', () => {
+    fs.writeFileSync(gitignorePath, 'node_modules\n');
+
+    expect(appendMissingGitignorePatterns(gitignorePath, '**/node_modules\ndist\n')).toEqual([
+      'dist',
+    ]);
+  });
+
   it('adds no blank separator to an empty file', () => {
     fs.writeFileSync(gitignorePath, '');
 
@@ -495,4 +627,33 @@ describe('appendMissingGitignorePatterns', () => {
 
     expect(fs.readFileSync(gitignorePath, 'utf8')).toBe('# Added by vp create\ndist\n');
   });
+
+  it('preserves existing coverage rules', () => {
+    const content = 'coverage/*\n!coverage/.gitkeep\n';
+    fs.writeFileSync(gitignorePath, content);
+
+    expect(appendMissingGitignorePatterns(gitignorePath, '/coverage/\ndist\n')).toEqual(['dist']);
+    expect(fs.readFileSync(gitignorePath, 'utf8')).toBe(`${content}\n# Added by vp create\ndist\n`);
+  });
+
+  it.each(['coverage', '/coverage/', '**/coverage/**', '!coverage/.gitkeep'])(
+    'does not add /coverage/ next to %s',
+    (pattern) => {
+      fs.writeFileSync(gitignorePath, `${pattern}\n`);
+
+      expect(appendMissingGitignorePatterns(gitignorePath, '/coverage/\n')).toEqual([]);
+    },
+  );
+
+  it.each(['.coverage', 'coverage.xml', '# coverage reports', 'src/coverage/'])(
+    'adds coverage rules next to the unrelated line %s',
+    (line) => {
+      fs.writeFileSync(gitignorePath, `${line}\n`);
+
+      expect(appendMissingGitignorePatterns(gitignorePath, 'coverage\n/coverage/\n')).toEqual([
+        'coverage',
+        '/coverage/',
+      ]);
+    },
+  );
 });

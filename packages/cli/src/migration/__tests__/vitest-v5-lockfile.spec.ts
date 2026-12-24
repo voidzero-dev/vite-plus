@@ -181,6 +181,49 @@ describe('Vitest source versions from lockfiles', () => {
     },
   );
 
+  it.each(
+    formats.flatMap((format) => [
+      [format, '1.4.2', true] as const,
+      [format, '1.4.3', false] as const,
+    ]),
+  )('reads the Cloudflare plugin version from %s locks: %s', (format, version, blocks) => {
+    const plugin = '@cloudflare/vitest-plugin';
+    const { root, file, lock, plan } = project(format, '^1.4.0', version);
+    fs.writeFileSync(file, lock.replaceAll('vitest', plugin));
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({ devDependencies: { vitest: '4.1.11', [plugin]: '^1.4.0' } }),
+    );
+    expect(plan().findings.some(({ severity }) => severity === 'block')).toBe(blocks);
+  });
+
+  it.each(
+    (['npm', 'yarn', 'yarn-classic', 'bun'] as const).flatMap((format) => [
+      [format, '1.4.2', true] as const,
+      [format, '1.4.3', false] as const,
+    ]),
+  )('reads an aliased Cloudflare plugin from %s locks: %s', (format, version, blocks) => {
+    const name = '@cloudflare/vitest-pool-workers';
+    const plugin = '@cloudflare/vitest-plugin';
+    const spec = `npm:${plugin}@^1.4.2`;
+    const manifest = { devDependencies: { vitest: '4.1.11', [name]: spec } };
+    const { root, file, plan } = project(format);
+    const locks = {
+      npm: JSON.stringify({
+        packages: { '': manifest, [`node_modules/${name}`]: { name: plugin, version } },
+      }),
+      yarn: `__metadata:\n  version: 8\n"${name}@${spec}":\n  version: ${version}\n  resolution: "${plugin}@npm:${version}"\n`,
+      'yarn-classic': `# yarn lockfile v1\n\n"${name}@${spec}":\n  version "${version}"\n`,
+      bun: JSON.stringify({
+        workspaces: { '': manifest },
+        packages: { [name]: [`${plugin}@${version}`, '', {}, 'sha512-test'] },
+      }),
+    };
+    fs.writeFileSync(file, locks[format]);
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify(manifest));
+    expect(plan().findings.some(({ severity }) => severity === 'block')).toBe(blocks);
+  });
+
   it('resolves a pnpm importer alongside unrelated YAML aliases', () => {
     const fixture = project('pnpm');
     fs.writeFileSync(

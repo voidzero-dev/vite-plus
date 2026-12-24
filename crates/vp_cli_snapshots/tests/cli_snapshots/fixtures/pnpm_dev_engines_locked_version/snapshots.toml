@@ -13,7 +13,7 @@ vp = "global"
 comment = "A devEngines pnpm range selects the version that pnpm-lock.yaml locks, because pnpm switches to that version on startup."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -30,7 +30,7 @@ vp = "global"
 comment = "When pnpm does not switch to the locked version, the lock must not narrow the range."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -48,7 +48,7 @@ vp = "global"
 comment = "The flags of a pnpm command decide whether pnpm switches to the locked version, so they decide the version that Vite+ launches."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -73,7 +73,7 @@ vp = "global"
 comment = "pnpm reads the lockfile of the project that it runs in. --dir and --ignore-workspace select that project."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -97,7 +97,7 @@ vp = "global"
 comment = "app pins pnpm 12.28.0 and out pins pnpm 12.7.0. The arguments of a script in app do not select the pnpm of out."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -114,7 +114,7 @@ vp = "global"
 comment = "pnpm does not check the project version for config, get and set, unless --location project selects the project."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -132,7 +132,7 @@ vp = "global"
 comment = "pnpm reads pmOnFail from its global config.yaml. pnpm-workspace.yaml has priority over that file."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -153,7 +153,7 @@ vp = "global"
 comment = "lockfileDir moves pnpm-lock.yaml. A lockfile outside that directory does not select the version."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.7.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.7.0/$VPT_REGISTRY_KEY"], snapshot = false },
@@ -173,7 +173,7 @@ vp = "global"
 comment = "Only pnpm 12.28.0 is installed and no registry answers. When pnpm does not switch to the locked version, the installed version satisfies the range and nothing is downloaded."
 prewarm-package-managers = false # Fake pnpm installations; the case must not download pnpm.
 skip-platforms = ["windows"] # The fake pnpm installations are shell scripts.
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:9" }
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0"], snapshot = false },
   { argv = ["vpt", "cp", "-r", "pnpm-installs/12.28.0", "$VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY"], snapshot = false },

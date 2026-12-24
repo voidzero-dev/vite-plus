@@ -16,3 +16,14 @@ steps = [
   ["vpt", "print-file", "package.json"],
   { argv = ["vp", "dedupe", "--check"], continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_dedupe_pnpm10_install_options"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "dedupe", "--lockfile-only"], comment = "write the lockfile without installing dependencies" },
+  ["vpt", "stat-file", "pnpm-lock.yaml", "--assert", "file"],
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "dedupe"], comment = "install dependencies to populate the cache" },
+  { argv = ["vp", "dedupe", "--offline", "--ignore-scripts", "--silent"], comment = "accept the combined options and finish without output" },
+]

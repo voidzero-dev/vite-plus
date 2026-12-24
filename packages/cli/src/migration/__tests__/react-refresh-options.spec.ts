@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 
 import type { OxlintConfig } from 'oxlint';
 import { describe, expect, it } from 'vitest';
@@ -41,7 +42,7 @@ describe('React Refresh option migration', () => {
     const expected = structuredClone(config);
     const report = createMigrationReport();
 
-    sanitizeMigratedOxlintConfig(config, new Set(), report);
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
 
     expect(config).toEqual(expected);
     expect(report.warnings).toEqual([]);
@@ -63,7 +64,7 @@ describe('React Refresh option migration', () => {
     const expected = structuredClone(config);
     const report = createMigrationReport();
 
-    sanitizeMigratedOxlintConfig(config, new Set(), report);
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
 
     expect(config).toEqual(expected);
     expect(report.warnings).toEqual([]);

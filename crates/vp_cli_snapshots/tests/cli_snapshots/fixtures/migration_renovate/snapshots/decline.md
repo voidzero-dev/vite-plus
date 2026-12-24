@@ -23,6 +23,6 @@ a regular upgrade respects the earlier decline
 
 ```
 {
-  "extends": ["config:recommended","group:vitePlus"]
+  "extends": ["config:recommended", "group:vitePlus"]
 }
 ```

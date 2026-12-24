@@ -6,6 +6,8 @@ import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import type { RunCommandOptions } from '../../utils/command.ts';
+import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import {
   VITEST_VERSION,
   VITE_PLUS_OVERRIDE_PACKAGES,
@@ -18,8 +20,81 @@ import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping } from '../../utils/yaml.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import type { MigrationReport } from '../report.ts';
 import { addManualStep, addMigrationWarning } from '../report.ts';
+
+// Package-name patterns the migrator exempts from the package manager's release-age
+// gate. Vite+ pins its toolchain to exact, sometimes freshly published, versions, so
+// the gate would otherwise quarantine them and break `vp install`.
+// Shared between the writers and the pending checks so they cannot drift.
+export const RELEASE_AGE_EXEMPT_PACKAGES = [
+  'vite-plus',
+  '@voidzero-dev/*',
+  'oxlint',
+  '@oxlint/*',
+  'tsrs',
+  '@tsrs/*',
+  'oxfmt',
+  '@oxfmt/*',
+  'vitest',
+  '@vitest/*',
+] as const;
+
+// `0` (also quoted) turns the gate off and an empty value leaves it unset, so
+// neither needs an exemption. pnpm and npm expand variables such as `${VAR}` with
+// the install environment, which the migrator cannot know, so a value that is
+// not a number keeps the exemptions.
+export function releaseAgeEnabled(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const age = Number(value);
+  return Number.isNaN(age) || age > 0;
+}
+
+/** The command that runs a migration tool with the package manager of the project. */
+export function getMigrationToolCommand(
+  spec: string,
+  args: ReadonlyArray<string>,
+): Pick<RunCommandOptions, 'command' | 'args' | 'envs'> {
+  return {
+    ...getVpCommand(['dlx', spec, ...args]),
+    // With `lowest-direct` in the user's config, pnpm 12 selects the oldest release for `dlx`.
+    envs: { ...process.env, PNPM_CONFIG_RESOLUTION_MODE: 'highest' },
+  };
+}
+
+/**
+ * Select the package spec that `vp dlx` runs for a migration tool.
+ *
+ * The bundled version does not run while a release-age gate blocks it, or when the tool has no
+ * release for it yet. The range then lets the package manager select the newest release that it
+ * accepts. The spec is an alias of the package to itself, because npm runs an older installed
+ * copy that satisfies a plain range.
+ *
+ * `oldest` is the first release that has the options that the caller passes and writes a config
+ * that the bundled tools accept.
+ */
+export async function resolveMigrationToolSpec(
+  name: string,
+  { bundled, oldest }: { bundled: string; oldest: string },
+  cwd: string,
+): Promise<string> {
+  const bundledSpec = `${name}@${bundled}`;
+  try {
+    const { exitCode } = await runCommandSilently({
+      ...getMigrationToolCommand(bundledSpec, ['--version']),
+      cwd,
+    });
+    if (exitCode === 0) {
+      return bundledSpec;
+    }
+  } catch {
+    // The caller runs the tool with the range and reports the error.
+  }
+  return `${name}@npm:${name}@>=${oldest} <=${bundled}`;
+}
 
 export interface RetainedImportDependencies {
   /** Package directories that need a direct Vitest dependency. */
@@ -42,6 +117,18 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'set',
   'unset',
 ];
+
+// Programs that run commands given as quoted arguments, and which arguments those are,
+// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
+// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
+const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
+export const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
+  ['bash', shellCommand],
+  ['concurrently', () => true],
+  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
+  ['sh', shellCommand],
+  ['zsh', shellCommand],
+]);
 
 /** Locate the executable after a supported package-manager wrapper. */
 export function getCommandStartIndex(argv: ReadonlyArray<string>): number {
@@ -71,6 +158,20 @@ export const RETENTION_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.svn',
 ]);
 
+// Script files and framework components whose code can import a replaced tool.
+export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...SCRIPT_EXTENSIONS,
+  '.astro',
+  '.svelte',
+  '.vue',
+]);
+
+// The start of a module reference, up to its specifier. A comment can come before the
+// specifier, as in `import(/* @vite-ignore */ 'x')`.
+export const MODULE_REFERENCE_START =
+  /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]/
+    .source;
+
 // Oxlint does not inherit these fields through `extends`.
 export const OXLINT_OWNER_CONFIG_KEYS = new Set(['env', 'globals', 'settings', 'ignorePatterns']);
 
@@ -92,7 +193,14 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
+/**
+ * The JSON configs to remove after the last merge. The value is the Vite config that received the
+ * settings, or `undefined` when the Vite config already had its own block.
+ */
+export type MergedOxcConfigs = Map<string, string | undefined>;
+
 export interface PreparedOxlintConfigs {
+  merged?: MergedOxcConfigs;
   configs: Map<string, OxlintConfigMigration | Error>;
   installedPackageCounts?: Map<string, number>;
 }
@@ -396,6 +504,18 @@ export function checkVitestVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vitest', '4.0.0');
 }
 
+// electron-vite 6.0.0 is the first stable release that supports Vite 8. On Vite 8,
+// electron-vite 5 can bundle Electron's npm package when main or preload sets
+// `build.rollupOptions`.
+export function checkElectronViteVersion(projectPaths: ReadonlyArray<string>): boolean {
+  return projectPaths.every((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    const declared =
+      pkg?.dependencies?.['electron-vite'] ?? pkg?.devDependencies?.['electron-vite'];
+    return declared === undefined || checkPackageVersion(dir, 'electron-vite', '6.0.0');
+  });
+}
+
 /**
  * Check the package version is supported by auto migration
  * @param projectPath - The path to the project
@@ -564,12 +684,13 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   names: ReadonlyArray<string>,
+  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of names) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (!declaresRuntimeDependency(pkg, name)) {
+    if (!declaresRuntimeDependency(pkg, name) && !(keepTsdown && name === 'tsdown')) {
       delete pkg.devDependencies?.[name];
     }
   }

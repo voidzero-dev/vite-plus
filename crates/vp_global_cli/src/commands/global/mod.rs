@@ -6,11 +6,15 @@ use flate2::read::GzDecoder;
 use futures::StreamExt;
 use tar::Archive;
 use tokio::process::Command;
-use vp_shared::{PrependOptions, ToolPathEnv, progress::Progress};
+use vp_shared::{PrependOptions, RedactedUrl, ToolPathEnv, progress::Progress};
 use vt_path::{AbsolutePathBuf, current_dir};
+use vt_str::Str;
 
 use self::outdated::OutdatedPackage;
-use crate::{commands::env::config::resolve_version, error::Error};
+use crate::{
+    commands::env::{config::resolve_global_version, package_manager::select_global_npm},
+    error::Error,
+};
 
 pub(crate) mod bin_lock;
 pub mod install;
@@ -64,33 +68,62 @@ pub(crate) const LEGACY_PACKAGE_MANAGER_PACKAGES: &[&str] = &["yarn", "pnpm", "b
 struct NpmRegistry {
     npm_path: AbsolutePathBuf,
     node_bin_dir: AbsolutePathBuf,
+    /// The npm that replaces the one bundled with Node.js.
+    selected_npm: Option<SelectedNpm>,
+}
+
+struct SelectedNpm {
+    version: Str,
+    /// Holds `npm`, `npx`, and `npm-cli.js`.
+    bin_dir: AbsolutePathBuf,
 }
 
 impl NpmRegistry {
     async fn resolve() -> Result<Self, Error> {
-        let cwd = current_dir()?;
-        let resolution = resolve_version(&cwd).await?;
-        let runtime = vp_js_runtime::download_runtime(
-            vp_js_runtime::JsRuntimeType::Node,
-            &resolution.version,
-        )
-        .await?;
+        let node_version = resolve_global_version().await?;
+        let runtime =
+            vp_js_runtime::download_runtime(vp_js_runtime::JsRuntimeType::Node, &node_version)
+                .await?;
 
-        Ok(Self::new(runtime.get_bin_prefix()))
+        Self::with_selected_npm(runtime.get_bin_prefix()).await
     }
 
+    /// Use the npm that the user selected for global packages, if any.
+    async fn with_selected_npm(node_bin_dir: AbsolutePathBuf) -> Result<Self, Error> {
+        let mut registry = Self::new(node_bin_dir);
+        if let Some((npm, version, hash)) = select_global_npm().await? {
+            let (install_dir, _, version) =
+                vp_pm_cli::download_package_manager(npm, &version, hash.as_deref()).await?;
+            registry.selected_npm = Some(SelectedNpm { version, bin_dir: install_dir.join("bin") });
+        }
+        Ok(registry)
+    }
+
+    /// Use the npm bundled with Node.js.
     fn new(node_bin_dir: AbsolutePathBuf) -> Self {
         let npm_path =
             if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
 
-        Self { npm_path, node_bin_dir }
+        Self { npm_path, node_bin_dir, selected_npm: None }
     }
 
-    /// Run both lookups and installs with the selected Node.js runtime.
+    /// Run both lookups and installs with the selected Node.js runtime and npm.
     fn command(&self) -> Result<Command, Error> {
         let mut env = ToolPathEnv::from_env();
         env.prepend(&self.node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-        let mut command = Command::new(self.npm_path.as_path());
+        let mut command = match &self.selected_npm {
+            Some(npm) => {
+                // Lifecycle scripts can call npm too.
+                env.prepend(&npm.bin_dir, &["npm", "npx"], PrependOptions::default())?;
+                // Do not use the `npm` launcher. It runs in `/bin/sh`, and dash drops variables
+                // such as `npm_config_@scope:registry`.
+                let node = if cfg!(windows) { "node.exe" } else { "node" };
+                let mut command = Command::new(self.node_bin_dir.join(node).as_path());
+                command.arg(npm.bin_dir.join("npm-cli.js").as_path());
+                command
+            }
+            None => Command::new(self.npm_path.as_path()),
+        };
         command
             .envs(env.into_envs())
             // The spinner's raw stdin would be restored by Node when npm exits.
@@ -276,11 +309,7 @@ pub(crate) fn deprecation_message(package_name: &str, version: &str, message: &s
 
 /// Return true for package specs that refer to local filesystem content.
 pub(crate) fn is_local_package_spec(spec: &str) -> bool {
-    spec == "."
-        || spec == ".."
-        || spec.starts_with("./")
-        || spec.starts_with("../")
-        || spec.starts_with('/')
+    spec.starts_with(['.', '/'])
         || spec.starts_with("file:")
         || (cfg!(windows)
             && spec.len() >= 3
@@ -341,6 +370,39 @@ pub(crate) fn update_version_spec(spec: &str) -> Option<String> {
     }
 }
 
+/// Spec that reinstalls a package from the folder, tarball, Git repository, or
+/// URL that `spec` names. `None` when `spec` names a registry package.
+///
+/// Local paths become absolute, so the result works from any directory. URL
+/// credentials are redacted, because the result is stored and printed.
+pub(crate) fn non_registry_spec(spec: &str) -> Option<String> {
+    let absolute = |path: &str| match resolve_local_package_path(path) {
+        // npm expands `~` in a `file:` spec, but the shell doesn't.
+        Ok(resolved) if !path.starts_with("file:~") => {
+            resolved.clean().unwrap_or(resolved).as_path().display().to_string()
+        }
+        _ => path.to_owned(),
+    };
+    if is_local_package_spec(spec) {
+        return Some(absolute(spec));
+    }
+    let (name, Some(selector)) = split_package_spec(spec) else { return None };
+    let is_alias = selector.get(..4).is_some_and(|scheme| scheme.eq_ignore_ascii_case("npm:"));
+    // npm reads `owner/repo.tgz` as a GitHub repository, and any other tarball path as a file.
+    let source = if is_local_package_spec(selector)
+        || (is_tarball_spec(selector)
+            && !selector.contains(':')
+            && selector.matches('/').count() != 1)
+    {
+        absolute(selector)
+    } else if is_alias || is_registry_selector(selector) {
+        return None;
+    } else {
+        RedactedUrl::new(selector).to_string()
+    };
+    Some(format!("{name}@{source}"))
+}
+
 fn is_registry_selector(selector: &str) -> bool {
     !selector.contains([':', '/', '\\']) && !is_tarball_spec(selector)
 }
@@ -383,6 +445,18 @@ fn registry_query_spec(spec: &str) -> &str {
         return target;
     }
     spec
+}
+
+/// Real path of the local folder that `spec` names, with or without a package
+/// name. `None` when the path has no symlinks.
+pub(crate) fn real_folder_path(spec: &str) -> Option<AbsolutePathBuf> {
+    let path = if is_local_package_spec(spec) { spec } else { split_package_spec(spec).1? };
+    let path = resolve_local_package_path(path).ok().filter(|_| is_local_package_spec(path))?;
+    let path = path.clean()?;
+    let real = dunce::canonicalize(&path).ok().filter(|real| real.is_dir())?;
+    // npm resolves symlinks but keeps the letter case that the user typed.
+    let has_symlink = !real.as_os_str().eq_ignore_ascii_case(path.as_path().as_os_str());
+    has_symlink.then(|| AbsolutePathBuf::new(real)).flatten()
 }
 
 fn resolve_local_package_path(spec: &str) -> Result<AbsolutePathBuf, Error> {
@@ -499,6 +573,21 @@ mod tests {
             node_engine: node_engine.map(ToString::to_string),
             deprecated: deprecated.map(ToString::to_string),
         }
+    }
+
+    #[test]
+    fn selected_npm_runs_without_its_shell_launcher() {
+        let root = current_dir().unwrap();
+        let mut registry = NpmRegistry::new(root.join("node"));
+        let bin_dir = root.join("npm");
+        let npm_cli = bin_dir.join("npm-cli.js");
+        registry.selected_npm = Some(SelectedNpm { version: "11.11.0".into(), bin_dir });
+
+        let command = registry.command().unwrap();
+        let command = command.as_std();
+        let node = if cfg!(windows) { "node.exe" } else { "node" };
+        assert_eq!(command.get_program(), registry.node_bin_dir.join(node).as_path());
+        assert_eq!(command.get_args().next(), Some(npm_cli.as_path().as_os_str()));
     }
 
     #[test]
@@ -623,6 +712,34 @@ mod tests {
         assert_eq!(update_version_spec("some-pkg@archive.tgz"), None);
         assert_eq!(update_version_spec("some-pkg@archive.tar.gz"), None);
         assert_eq!(update_version_spec("some-pkg@archive.tar"), None);
+    }
+
+    #[test]
+    fn non_registry_spec_reinstalls_from_any_directory() {
+        let absolute = |path| {
+            let path = current_dir().unwrap().join(path).clean().unwrap();
+            path.as_path().display().to_string()
+        };
+        assert_eq!(non_registry_spec("./pkg"), Some(absolute("pkg")));
+        assert_eq!(non_registry_spec("file:./dir/../pkg.tgz"), Some(absolute("pkg.tgz")));
+        assert_eq!(
+            non_registry_spec("@scope/pkg@file:./pkg"),
+            Some(format!("@scope/pkg@{}", absolute("pkg")))
+        );
+        for path in ["a.tgz", "a/b/c.tgz", ".local"] {
+            let expected = format!("pkg@{}", absolute(path));
+            assert_eq!(non_registry_spec(&format!("pkg@{path}")), Some(expected));
+        }
+        assert_eq!(
+            non_registry_spec("pkg@https://user:secret@example.org/pkg.tgz").as_deref(),
+            Some("pkg@https://***@example.org/pkg.tgz")
+        );
+        for spec in ["pkg@github:user/repo", "pkg@https://example.org/pkg.tgz", "pkg@file:~/pkg"] {
+            assert_eq!(non_registry_spec(spec).as_deref(), Some(spec));
+        }
+        for spec in ["pkg", "@scope/pkg", "pkg@^1", "pkg@npm:@scope/other@1", "pkg@NPM:other"] {
+            assert_eq!(non_registry_spec(spec), None, "{spec}");
+        }
     }
 
     #[test]

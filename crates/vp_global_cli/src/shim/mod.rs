@@ -11,6 +11,7 @@
 mod cache;
 pub(crate) mod dispatch;
 pub(crate) mod exec;
+mod npm_launcher;
 
 use std::fs;
 

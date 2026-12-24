@@ -102,7 +102,7 @@ export default defineConfig({ overrides: [testOverride] });
 
 ## `vpt print-file vite.config.ts`
 
-the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. KNOWN PRE-EXISTING GAP, unrelated to the import rewrite: the merge drops `local/no-foo`. sanitizeMigratedOxlintConfig derives a plugin's rule namespace from its package name, and a relative-path plugin has no package name. Its namespace comes from `meta.name` at load time instead. Recorded here so a fix shows up as a snapshot diff
+the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. The merge keeps `local/no-foo`: the migrator reads the namespace from the literal `meta.name` in `lint/plugin.js` without loading the plugin.
 
 ```
 import { defineConfig } from 'vite-plus';
@@ -121,7 +121,9 @@ export default defineConfig({
       }
     ],
     "rules": {
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "local/no-foo": "error",
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
