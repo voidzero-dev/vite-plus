@@ -48,7 +48,7 @@ function schemaTexts(graph: LoadedEnvGraph): Array<string> {
     ['.env', `.env.${environment}`].flatMap((name) => [name, `${name}.local`]),
   );
   const files = loadedPaths(graph).filter((file) => !valueFiles.has(path.basename(file)));
-  return Array.from(readSchemas(files), ({ schema }) => schema);
+  return readSchemas(files).map(({ schema }) => schema);
 }
 
 /** The reasons for `keys`, which varlock treats as sensitive. */

@@ -101,12 +101,14 @@ export interface SchemaText {
   schema: string;
 }
 
-/** The text of each of `files` that exists. */
-export function readSchemas(files: ReadonlyArray<string>): IteratorObject<SchemaText> {
-  return files
-    .values()
-    .filter((file) => fs.existsSync(file))
-    .map((file) => ({ file, schema: fs.readFileSync(file, 'utf8') }));
+/**
+ * The text of each of `files` that exists. An array, because an iterator has no
+ * `some()` on Node.js 20, which `vp migrate` upgrades.
+ */
+export function readSchemas(files: ReadonlyArray<string>): Array<SchemaText> {
+  return files.flatMap((file) =>
+    fs.existsSync(file) ? [{ file, schema: fs.readFileSync(file, 'utf8') }] : [],
+  );
 }
 
 /**
