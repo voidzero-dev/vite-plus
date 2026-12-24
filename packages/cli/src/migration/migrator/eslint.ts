@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
+import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
@@ -18,6 +19,13 @@ import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
+import {
+  isString,
+  lookupProperty,
+  memberName,
+  parseSource,
+  unwrapTypeExpression,
+} from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -614,7 +622,81 @@ function isDisabledRule(value: unknown): boolean {
 }
 
 function isLocalJsPluginPath(entry: string): boolean {
-  return /^\.{1,2}(?:[/\\]|$)/.test(entry) || path.win32.isAbsolute(entry);
+  return /^(?:\.{1,2}(?:[/\\]|$)|file:)/.test(entry) || path.win32.isAbsolute(entry);
+}
+
+/**
+ * Read a literal `meta.name` without running the plugin. The name is not `final`
+ * when a wrapper call or a later use of `module.exports` can replace it.
+ */
+function readLocalJsPluginName(
+  configDir: string,
+  specifier: string,
+): { name: string; final: boolean } | undefined {
+  try {
+    const file = path.resolve(configDir, specifier);
+    const source = fs.readFileSync(file, 'utf8');
+    const { program, bindings } = parseSource(file, source);
+    const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
+    const constants = new Map<string, Node>();
+    let defaultExport: Node | undefined;
+    let commonJsExport: Node | undefined;
+    for (const statement of program.body) {
+      const declaration =
+        statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+        for (const declarator of declaration.declarations) {
+          if (declarator.id.type === 'Identifier' && declarator.init) {
+            const binding = bindingsByStart.get(declarator.id.start);
+            const initializer = unwrapTypeExpression(declarator.init);
+            // Another reference to an object can modify its metadata.
+            if (binding?.constant && (binding.references.length === 1 || isString(initializer))) {
+              constants.set(declarator.id.name, initializer);
+            }
+          }
+        }
+      } else if (statement.type === 'ExportDefaultDeclaration') {
+        defaultExport = statement.declaration;
+      } else if (statement.type === 'ExpressionStatement') {
+        const expression = statement.expression;
+        if (
+          expression.type === 'AssignmentExpression' &&
+          expression.operator === '=' &&
+          expression.left.type === 'MemberExpression' &&
+          expression.left.object.type === 'Identifier' &&
+          expression.left.object.name === 'module' &&
+          memberName(expression.left) === 'exports'
+        ) {
+          commonJsExport = expression.right;
+        }
+      }
+    }
+
+    function resolve(node: Node | undefined): Node | undefined {
+      const value = node && unwrapTypeExpression(node);
+      return value?.type === 'Identifier' ? constants.get(value.name) : value;
+    }
+
+    let plugin = resolve(defaultExport ?? commonJsExport);
+    let final = !!defaultExport || source.split('exports').length === 2;
+    if (plugin?.type === 'CallExpression') {
+      plugin = resolve(plugin.arguments[0]);
+      final = false;
+    }
+    if (plugin?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const meta = resolve(lookupProperty(plugin, 'meta').property?.value);
+    if (meta?.type !== 'ObjectExpression') {
+      return undefined;
+    }
+    const name = resolve(lookupProperty(meta, 'name').property?.value);
+    return isString(name) && name.value
+      ? { name: deriveJsPluginNamespace(name.value), final }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function jsPluginPackageName(specifier: string): string {
@@ -642,22 +724,28 @@ function suggestedPluginNames(specifier: string): Array<string> {
  * unknown `plugins[]` names, unsupported rules, and rules that no JS plugin can
  * provide. Entries with a `name` stay without a check.
  *
- * Oxlint takes the name of a JS plugin from its code (`meta.name`), so the
- * specifier does not always show it. An entry that matches no rule can provide
- * the rules that match no entry, so keep those rules. A wrong rule that stays
- * makes Oxlint fail with the name of the plugin, but a removed rule is lost.
+ * Oxlint takes the name of a JS plugin from its code (`meta.name`). A local file
+ * usually shows it as a literal, but the name of a package is a guess from its
+ * specifier. If the name of an entry is not certain and matches no rule, the entry
+ * can provide the rules that match no entry, so keep those rules. A wrong rule that
+ * stays makes Oxlint fail with the name of the plugin, but a removed rule is lost.
  * `@oxlint/migrate` removes the entries that match no rule, so the wrong rules
  * that it writes usually have no such entry next to them.
  *
  * `usesExtends`: the config belongs to an `extends` tree, and another file in
  * the tree can also provide the plugins.
+ * `workspacePackages`: the names of the packages that the package manager links
+ * although no package.json lists them.
  */
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
   availablePackages: ReadonlySetLike<string>,
   configDir: string,
   report?: MigrationReport,
-  usesExtends = false,
+  {
+    usesExtends = false,
+    workspacePackages = new Set(),
+  }: { usesExtends?: boolean; workspacePackages?: ReadonlySetLike<string> } = {},
 ): void {
   // Oxlint loads the JS plugins of all layers before it reads the rules, so a
   // plugin in one override also provides rules in the base config.
@@ -675,15 +763,18 @@ export function sanitizeMigratedOxlintConfig(
   let resolver: ResolverFactory | undefined;
 
   function isAvailable(specifier: string): boolean {
-    if (isLocalJsPluginPath(specifier) || availablePackages.has(jsPluginPackageName(specifier))) {
+    const packageName = jsPluginPackageName(specifier);
+    if (isLocalJsPluginPath(specifier) || availablePackages.has(packageName)) {
       return true;
     }
-    resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
-    const resolved = resolver.sync(configDir, specifier).path;
     // node_modules can still hold a package that the ESLint cleanup removed from
-    // package.json, and the next install deletes it. The real path of a workspace
-    // package is outside node_modules.
-    return !!resolved && (usesExtends || !/[/\\]node_modules[/\\]/.test(resolved));
+    // package.json, and the next install deletes it. A workspace package stays.
+    // An import map (`#lint`) usually names a file of the project.
+    if (!usesExtends && !workspacePackages.has(packageName) && !specifier.startsWith('#')) {
+      return false;
+    }
+    resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
+    return !!resolver.sync(configDir, specifier).path;
   }
 
   for (const layer of layers) {
@@ -700,13 +791,18 @@ export function sanitizeMigratedOxlintConfig(
         missingPlugins.add(entry);
         return false;
       }
-      const names = suggestedPluginNames(entry);
+      const local = isLocalJsPluginPath(entry)
+        ? readLocalJsPluginName(configDir, entry)
+        : undefined;
+      const names = local ? [local.name] : suggestedPluginNames(entry);
       for (const name of names) {
         pluginNames.add(name);
       }
       // The Prettier migration removes the rule of its plugin, but can keep the entry.
       hasUnmatchedPlugin ||=
-        entry !== PRETTIER_ESLINT_PLUGIN && !names.some((name) => rulePlugins.has(name));
+        !local?.final &&
+        entry !== PRETTIER_ESLINT_PLUGIN &&
+        !names.some((name) => rulePlugins.has(name));
       return true;
     });
   }
@@ -717,6 +813,10 @@ export function sanitizeMigratedOxlintConfig(
   const unprovidedRules = new Set<string>();
   for (const layer of layers) {
     if (layer.plugins) {
+      // A string is also iterable. The caller keeps the original file on an error.
+      if (!Array.isArray(layer.plugins)) {
+        throw new Error('Expected an array of plugin names: plugins');
+      }
       const plugins = new Set<NativePluginName>();
       for (const name of layer.plugins) {
         const plugin = normalizeOxlintPluginName(name);

@@ -337,6 +337,7 @@ export function prepareOxlintConfigModules(
   config: OxlintConfig,
   viteConfigPath: string,
   workspaceRoot: string,
+  sanitize: (file: OxlintConfigFile, config: OxlintConfig) => void,
 ): OxlintModulePlan {
   viteConfigPath = fs.realpathSync(viteConfigPath);
   const viteConfigDir = path.dirname(viteConfigPath);
@@ -452,6 +453,7 @@ export function prepareOxlintConfigModules(
       return `fileURLToPath(new URL(${JSON.stringify(url)}, import.meta.url))`;
     }
     const config = structuredClone(sourceConfig);
+    sanitize(file, config);
     ensureSvelteRuneGlobals(config);
     const body = printConfig(config, inherited, { pluginExpression });
     if (needsFileUrl) {

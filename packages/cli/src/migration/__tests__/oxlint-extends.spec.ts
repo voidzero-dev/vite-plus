@@ -291,18 +291,91 @@ describe('Oxlint JSON extends migration', () => {
     expect(lint!.extends![0].rules).toHaveProperty('custom/no-foo', 'error');
   });
 
-  it.each(['{"jsPlugins":"./plugin.mjs"}', '{"jsPlugins":[null]}', '{"plugins":[null]}'])(
-    'preserves the invalid config %s',
-    (config) => {
-      write('.oxlintrc.json', config);
+  it.each([
+    '{"jsPlugins":"./plugin.mjs"}',
+    '{"jsPlugins":[null]}',
+    '{"plugins":[null]}',
+    '{"plugins":"react"}',
+    '{"plugins":"react","extends":["./base.json"]}',
+  ])('preserves the invalid config %s', (config) => {
+    write('base.json', {});
+    write('.oxlintrc.json', config);
+    const report = createMigrationReport();
+
+    mergeViteConfigFiles(project, true, report);
+
+    expect(fs.readFileSync(path.join(project, '.oxlintrc.json'), 'utf8')).toBe(config);
+    expect(report.warnings).toEqual([expect.stringContaining('The original config was preserved')]);
+  });
+
+  it('sanitizes a shared config once, before its first consumer uses it', async () => {
+    createWorkspace();
+    write('packages/a/.oxlintrc.json', { extends: ['../b/.oxlintrc.json'] });
+    write('packages/b/.oxlintrc.json', {
+      jsPlugins: ['eslint-plugin-vp-missing'],
+      rules: { camelcase: 'error', 'no-console': 'error', 'vp-missing/custom': 'error' },
+    });
+    const packages = ['a', 'b'].map((name) => ({ name, path: `packages/${name}` }));
+    const [a, b] = packages.map((pkg) => path.join(project, pkg.path));
+    const prepared = prepareOxlintConfigs([a, b]);
+    const reportA = createMigrationReport();
+    const reportB = createMigrationReport();
+
+    mergeViteConfigFiles(a, true, reportA, packages, project, prepared);
+    mergeViteConfigFiles(b, true, reportB, packages, project, prepared);
+
+    expect(reportA.warnings).toEqual([
+      expect.stringContaining(' eslint-plugin-vp-missing.'),
+      expect.stringContaining(' vp-missing/custom.'),
+      expect.stringContaining(' camelcase.'),
+    ]);
+    expect(reportB.warnings).toEqual([]);
+    for (const directory of [a, b]) {
+      const { lint } = await loadConfig(directory);
+      expect(lint!.extends).toEqual([{ jsPlugins: [], rules: { 'no-console': 'error' } }]);
+    }
+  });
+
+  it('does not report removed rules when the original config stays', () => {
+    write('base.json', { rules: { camelcase: 'error' } });
+    write('base.ts', '');
+    write('.oxlintrc.json', { extends: ['./base.json'], rules: { 'id-denylist-x': 'error' } });
+    const report = createMigrationReport();
+
+    mergeViteConfigFiles(project, true, report);
+
+    expect(report.warnings).toEqual([expect.stringContaining('already exists')]);
+  });
+
+  it.each([true, false])(
+    'keeps a linked plugin that no package.json lists only for a workspace package: %s',
+    async (isMember) => {
+      createWorkspace(['a']);
+      write('tools/lint/package.json', { name: 'eslint-plugin-linked' });
+      write('tools/lint/index.js', '');
+      fs.mkdirSync(path.join(project, 'node_modules'));
+      fs.symlinkSync(
+        path.join(project, 'tools/lint'),
+        path.join(project, 'node_modules/eslint-plugin-linked'),
+        'junction',
+      );
+      write('packages/a/.oxlintrc.json', {
+        jsPlugins: ['eslint-plugin-linked'],
+        rules: { 'linked/no-foo': 'error' },
+      });
+      const packages = [{ name: 'a', path: 'packages/a' }];
+      if (isMember) {
+        packages.push({ name: 'eslint-plugin-linked', path: 'tools/lint' });
+      }
+      const packagePath = path.join(project, 'packages/a');
       const report = createMigrationReport();
 
-      mergeViteConfigFiles(project, true, report);
+      mergeViteConfigFiles(packagePath, true, report, packages, project);
 
-      expect(fs.readFileSync(path.join(project, '.oxlintrc.json'), 'utf8')).toBe(config);
-      expect(report.warnings).toEqual([
-        expect.stringContaining('The original config was preserved'),
-      ]);
+      const { lint } = await loadConfig(packagePath);
+      expect(lint!.jsPlugins!.includes('eslint-plugin-linked')).toBe(isMember);
+      expect(Object.hasOwn(lint!.rules!, 'linked/no-foo')).toBe(isMember);
+      expect(report.warnings).toHaveLength(isMember ? 0 : 2);
     },
   );
 

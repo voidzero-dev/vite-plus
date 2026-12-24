@@ -79,9 +79,15 @@ import {
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { createMigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
-import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
+import type {
+  OxlintConfigFile,
+  OxlintConfigMigration,
+  OxlintModulePlan,
+  PreparedOxlintConfigs,
+} from './shared.ts';
 import {
   getCommandStartIndex,
   packageDeclaresRuntimeDependency,
@@ -6083,14 +6089,34 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  try {
+  // A failed merge keeps the original config, so report the removed names only
+  // after a successful merge.
+  const sanitizerReport = createMigrationReport();
+  const workspacePackages = new Set(packages?.map((pkg) => pkg.name));
+  const rootPackage = readPackageJsonIfExists(
+    path.join(workspaceRoot ?? projectPath, 'package.json'),
+  ) as JsonObject | undefined;
+  if (typeof rootPackage?.name === 'string') {
+    workspacePackages.add(rootPackage.name);
+  }
+  function sanitize(
+    { filename, shared, extends: inherited }: OxlintConfigFile,
+    config: OxlintConfig,
+  ) {
     sanitizeMigratedOxlintConfig(
-      sourceConfig,
+      config,
       availablePackages,
-      path.dirname(file.filename),
-      report,
-      !!oxlintJson.extends?.length,
+      path.dirname(filename),
+      sanitizerReport,
+      { usesExtends: shared || inherited.length > 0, workspacePackages },
     );
+  }
+  try {
+    // A shared config moves into a module. Another workspace package can write the
+    // module first, so it is sanitized when it is written.
+    if (!file.shared) {
+      sanitize(file, sourceConfig);
+    }
     for (const layer of layers) {
       ensureSvelteRuneGlobals(layer);
     }
@@ -6109,6 +6135,7 @@ function mergeOxlintConfigFile(
             normalizedOxlintConfig,
             path.join(projectPath, viteConfig),
             workspaceRoot ?? projectPath,
+            sanitize,
           )
         : {
             configContent: JSON.stringify(normalizedOxlintConfig, null, 2),
@@ -6135,6 +6162,10 @@ function mergeOxlintConfigFile(
     );
     if (!migration.migrated) {
       recordPendingMigration();
+      return;
+    }
+    for (const warning of sanitizerReport.warnings) {
+      warnMigration(warning, report);
     }
   } catch (error) {
     warnPreservedConfig(error);
