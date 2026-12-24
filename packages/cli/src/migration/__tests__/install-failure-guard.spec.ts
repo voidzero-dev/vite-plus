@@ -86,7 +86,7 @@ describe('handleInstallResult', () => {
     expect(consoleError).toHaveBeenCalledWith(expect.any(String), failureMessage(7));
   });
 
-  it('names the packages that a release-age policy blocks', () => {
+  it('tells the user what to do before the next install when a release-age policy blocks it', () => {
     const report = createMigrationReport();
 
     handleInstallResult(
@@ -94,13 +94,13 @@ describe('handleInstallResult', () => {
         status: 'failed',
         durationMs: 1234,
         exitCode: 1,
-        releaseAgeBlocks: ['@oxc-project/runtime@0.164.0', '@oxc-project/types@0.164.0'],
+        releaseAgeBlock: 'Your release-age policy blocks yuku@0.30.2. Wait.',
       },
       rootDir,
       report,
     );
     expect(report.warnings).toEqual([
-      `Dependency installation failed (exit code 1). Your release-age policy accepts no release of @oxc-project/runtime@0.164.0, @oxc-project/types@0.164.0. If the release is new, wait until the policy accepts it, or exempt the package. Then run \`vp install\` in ${rootDir}.`,
+      `Dependency installation failed (exit code 1). Your release-age policy blocks yuku@0.30.2. Wait. Then run \`vp install\` in ${rootDir}.`,
     ]);
     expect(process.exitCode).toBe(1);
   });

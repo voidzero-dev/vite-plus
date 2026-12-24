@@ -43,13 +43,10 @@ export function handleInstallResult(
   }
   if (installSummary.status === 'failed') {
     const exitCode = installSummary.exitCode ?? 1;
-    const blocks = installSummary.releaseAgeBlocks ?? [];
-    // Another `vp install` fails too, until the policy accepts a release. npm reports a version
-    // that does not exist in the same way, so the text must be true for that case too.
-    const nextStep =
-      blocks.length > 0
-        ? `Your release-age policy accepts no release of ${blocks.join(', ')}. If the release is new, wait until the policy accepts it, or exempt the package. Then run \`vp install\` in ${rootDir}.`
-        : `Run \`vp install\` manually in ${rootDir} to resync node_modules.`;
+    // Another `vp install` fails too, until the user follows the advice.
+    const nextStep = installSummary.releaseAgeBlock
+      ? `${installSummary.releaseAgeBlock} Then run \`vp install\` in ${rootDir}.`
+      : `Run \`vp install\` manually in ${rootDir} to resync node_modules.`;
     const message = `Dependency installation failed (exit code ${exitCode}). ${nextStep}`;
     warnMsg(message);
     report.warnings.push(message);

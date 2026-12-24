@@ -308,9 +308,13 @@ static NPM_LOG_NAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // npm prints the cutoff of `min-release-age`, which is relative to the current time.
 static NPM_BEFORE_DATE_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"( with a date before )[^\n]+?(\.\s)").unwrap());
-// Vite+ pins these packages, so each Oxc upgrade changes their versions.
-static OXC_PROJECT_VERSION_RE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"(@oxc-project/[a-z]+@=?)\d+\.\d+\.\d+").unwrap());
+// pnpm prints the cutoff of `minimumReleaseAge`.
+static PNPM_CUTOFF_DATE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(within the minimumReleaseAge cutoff \()[^)\n]+").unwrap()
+});
+// Vite+ core pins `yuku`, so an upgrade changes its version.
+static YUKU_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\b(yuku@=?)\d+\.\d+\.\d+").unwrap());
 // A live spinner's captured frame is whichever glyph was on screen when the
 // step ended; normalize all Braille frames to one glyph.
 static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -775,7 +779,8 @@ pub fn redact_output(
     output = VITEST_API_PORT_RE.replace_all(&output, "${1}<port>").into_owned();
     output = NPM_LOG_NAME_RE.replace_all(&output, "<timestamp>${1}").into_owned();
     output = NPM_BEFORE_DATE_RE.replace_all(&output, "${1}<date>${2}").into_owned();
-    output = OXC_PROJECT_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
+    output = PNPM_CUTOFF_DATE_RE.replace_all(&output, "${1}<date>").into_owned();
+    output = YUKU_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
     output = SPINNER_FRAME_RE.replace_all(&output, "\u{283F}").into_owned();
     output = PNPM_PROGRESS_RE.replace_all(&output, "").into_owned();
     output = PNPM_SLOW_REQUEST_RE.replace_all(&output, "").into_owned();
