@@ -1,4 +1,5 @@
 mod native_preview;
+mod workspace;
 use std::{ops::Range, path::Path};
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
@@ -6,6 +7,7 @@ use ast_grep_language::{LanguageExt, SupportLang};
 pub use native_preview::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
+pub(crate) use workspace::inherits_fixed_extension;
 
 use crate::vite_config::{
     is_direct_recognized_config_object, pair_key_matches, rewrite_pack_dts_generators,

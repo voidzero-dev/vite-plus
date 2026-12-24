@@ -2235,6 +2235,7 @@ struct PackageRewriteContext {
     uses_nuxt_test_utils: bool,
     /// The package has its own dependencies, and migration does not edit them.
     installed_separately: bool,
+    inherits_fixed_extension: bool,
 }
 
 /// Options controlling directory-wide import rewriting.
@@ -2384,10 +2385,14 @@ static VITE_CONFIG_FILE_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// `vite` imports are rewritten ONLY in these files; every other file keeps its
 /// `vite` imports, since vite-plus is not a guaranteed superset of vite's exposed
 /// surface. Matched by basename, so it covers configs at any monorepo depth.
-fn is_vite_config_file(path: &Path) -> bool {
+pub(crate) fn is_vite_config_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| VITE_CONFIG_FILE_NAMES.iter().any(|config_name| config_name == name))
+}
+
+pub(crate) fn is_tsdown_config_file(path: &Path) -> bool {
+    path.file_stem().is_some_and(|stem| stem == "tsdown.config")
 }
 
 /// Returns whether the package follows a published-plugin naming convention
@@ -2482,6 +2487,7 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
             && ["dependencies", "devDependencies"]
                 .into_iter()
                 .any(|key| pkg.get(key).and_then(|v| v.as_object()).is_some_and(|d| !d.is_empty())),
+        inherits_fixed_extension: false,
     }
 }
 
@@ -2585,6 +2591,9 @@ pub fn rewrite_imports_in_directory_with_options(
                         if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
                             context.skip_packages.skip_oxlint = true;
                         }
+                        // Read the root config now, because migration edits the files in parallel.
+                        context.inherits_fixed_extension = package_dir
+                            .is_some_and(|dir| pack_config::inherits_fixed_extension(dir, root));
                         context
                     })
                 } else {
@@ -2619,6 +2628,7 @@ pub fn rewrite_imports_in_directory_with_options(
                 root,
                 &skip_packages,
                 options.preserve_vitest_in_nuxt_packages && package_context.uses_nuxt_test_utils,
+                package_context.inherits_fixed_extension,
             ) {
                 Ok(rewrite_result) => {
                     if rewrite_result.updated {
@@ -2693,9 +2703,10 @@ fn rewrite_import(
     root: &Path,
     skip_packages: &SkipPackages,
     preserve_vitest_in_nuxt_package: bool,
+    inherits_fixed_extension: bool,
 ) -> Result<RewriteResult, Error> {
     let content = std::fs::read_to_string(file_path)?;
-    let is_tsdown_config = file_path.file_stem().is_some_and(|stem| stem == "tsdown.config");
+    let is_tsdown_config = is_tsdown_config_file(file_path);
     let is_vite_config = is_vite_config_file(file_path);
     // `vp pack` reads the pack options in a Vite config even when the package keeps
     // its tsdown imports. A kept tsdown still owns its standalone config.
@@ -2723,7 +2734,9 @@ fn rewrite_import(
     if let Some(preserve_defaults) = preserve_defaults {
         let mut rewritten =
             pack_config::rewrite_pack_config(&result.content, is_tsdown_config, preserve_defaults);
-        if pack_config::expects_js_extension(file_path, root, is_tsdown_config, &content) {
+        if !inherits_fixed_extension
+            && pack_config::expects_js_extension(file_path, root, is_tsdown_config, &content)
+        {
             rewritten = pack_config::keep_js_extension(&rewritten, is_tsdown_config);
         }
         result.updated |= rewritten != result.content;
@@ -3276,6 +3289,50 @@ import { defineConfig as pack } from 'tsdown';
     }
 
     #[test]
+    fn packages_keep_the_fixed_extension_of_the_workspace_config() {
+        let import = "import { defineConfig } from 'tsdown';\n";
+        for (options, script, keeps_js) in [
+            ("{ workspace: 'packages/*' }", "tsdown", true),
+            ("{ workspace: 'packages/*', fixedExtension: false }", "tsdown", true),
+            ("{ workspace: true, fixedExtension: true }", "tsdown", false),
+            ("{ workspace: packages, fixedExtension: isLibrary }", "tsdown", false),
+            ("{ workspace: { include: ['packages/*'] }, fixedExtension: true }", "tsdown", false),
+            ("() => [{ ...{ fixedExtension: true }, workspace: ['packages/*'] }]", "tsdown", false),
+            ("{ fixedExtension: true }", "tsdown -W 'packages/*'", false),
+            ("{ fixedExtension: true }", "vp pack --workspace", false),
+            // Without workspace mode, the root config does not build this package.
+            ("{ fixedExtension: true }", "tsdown -w", true),
+        ] {
+            for (root_config, content) in [
+                ("tsdown.config.ts", format!("{import}export default defineConfig({options});")),
+                // Migration moves the options of tsdown.config.json into `pack`.
+                ("vite.config.ts", format!("export default {{ pack: {options} }};")),
+            ] {
+                let temp = tempdir().unwrap();
+                let root = temp.path();
+                write_tsdown_fixture(root, "0.15.12");
+                let manifest = serde_json::json!({ "scripts": { "build": script } });
+                write_pack_fixture(root, "package.json", &manifest.to_string());
+                write_pack_fixture(root, root_config, &content);
+                write_pack_fixture(root, "packages/app/package.json", "{}");
+                let file = "packages/app/tsdown.config.ts";
+                write_pack_fixture(
+                    root,
+                    file,
+                    &format!("{import}export default defineConfig({{}});"),
+                );
+                assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
+                let actual = std::fs::read_to_string(root.join(file)).unwrap();
+                assert_eq!(
+                    actual.contains("fixedExtension: false"),
+                    keeps_js,
+                    "{root_config}, {script}: {options}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pack_defaults_follow_the_original_config_toolchain() {
         for (extension, bundled_import, standalone_import) in [
             (
@@ -3760,9 +3817,14 @@ export default defineConfig({{
         .unwrap();
 
         // Run the rewrite
-        let result =
-            rewrite_import(&vite_config_path, temp_dir.path(), &SkipPackages::default(), false)
-                .unwrap();
+        let result = rewrite_import(
+            &vite_config_path,
+            temp_dir.path(),
+            &SkipPackages::default(),
+            false,
+            false,
+        )
+        .unwrap();
 
         assert!(result.updated);
         assert_eq!(
