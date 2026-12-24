@@ -22,6 +22,7 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
+import { addRunnerEnvsPlugin } from './pack-env.ts';
 import { mergeFlags } from './pack-flags.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
@@ -251,6 +252,8 @@ cli
           if (expanded.dts) {
             expanded.plugins = [expanded.plugins, externalDtsTypeOnlyPlugin()];
           }
+          // Last, so that it sees the changes of the other plugins to the config.
+          addRunnerEnvsPlugin(expanded, flags.filter);
           // --from-vite reads the file again for top-level plugins and aliases.
           // Defer factories so tsdown only initializes the plugins it consumes.
           const resolvedConfig = await rawConfigScope.run('pack', () =>

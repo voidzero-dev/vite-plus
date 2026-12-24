@@ -1,0 +1,8 @@
+{
+  "name": "vp-pack-auto-tracked-env-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp pack --logLevel silent"
+  }
+}
