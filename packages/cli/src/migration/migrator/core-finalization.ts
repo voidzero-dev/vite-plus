@@ -154,14 +154,14 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
-function rewriteCoreScriptsObject(
+export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  skipStagedMigration = true,
 ): Record<string, string> | undefined {
   if (!pkg.scripts) {
     return undefined;
   }
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
-  const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
+  const fullRulesYaml = scriptRulesYamlForPackage(pkg, skipStagedMigration);
   const bulkCandidates: Record<string, string> = {};
   const guardedCandidates: Record<string, string> = {};
   let hasBulk = false;
@@ -171,8 +171,7 @@ function rewriteCoreScriptsObject(
     if (typeof script !== 'string') {
       continue;
     }
-    const parsed = parseLiteralCommands(script, true);
-    if (parsed && parsed.some((segment) => segmentHasTsdownConfigFlag(segment, hasTsdownScript))) {
+    if (fallbackScriptHasTsdownConfigFlag(script)) {
       guardedCandidates[name] = script;
       hasGuarded = true;
     } else {
@@ -213,6 +212,66 @@ function rewriteCoreScriptsObject(
     }
   }
   return changed ? merged : undefined;
+}
+
+/** Whether a script runs tsdown with a config file, which `vp pack` cannot take. */
+export function scriptsNeedTsdown(
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): boolean {
+  return Object.values(pkg.scripts ?? {}).some(
+    (script) => typeof script === 'string' && fallbackScriptHasTsdownConfigFlag(script),
+  );
+}
+
+/** Whether a workspace package has such a script. It can use the tsdown and the config of the root. */
+export function workspacePackagesNeedTsdown(workspace: {
+  rootDir: string;
+  packages: ReadonlyArray<WorkspacePackage>;
+}): boolean {
+  return workspace.packages.some((pkg) =>
+    scriptsNeedTsdown(
+      readPackageJsonIfExists(path.join(workspace.rootDir, pkg.path, 'package.json')) ?? {},
+    ),
+  );
+}
+
+// Only the commands that become `vp pack`. Behind `env` or `pnpm exec`, or in quotes, tsdown keeps running with its flag.
+const DEFAULT_TSDOWN_CONFIG_FLAG =
+  /((?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:cross-env\s+(?:\w+=\S*\s+)+)?(?:bunx\s+)?tsdown(?=\s)[^;&|]*?)\s+(?:-c\s+|--config(?:=|\s+))(["']?)(?:\.\/)?tsdown\.config\.(?:[cm]?[jt]s|json)\2(?=[\s;&|)]|$)/g;
+
+/**
+ * Remove a flag that names the default config file, before scripts and dependencies are migrated.
+ * Migration connects that file to `pack` in vite.config.ts, and `vp pack` has no such flag.
+ */
+export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>): void {
+  for (const projectPath of projectPaths) {
+    const packageJsonPath = path.join(projectPath, 'package.json');
+    if (!fs.existsSync(packageJsonPath)) {
+      continue;
+    }
+    editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
+      if (declaresRuntimeDependency(pkg, 'tsdown')) {
+        return undefined;
+      }
+      const scripts = pkg.scripts ?? {};
+      let changed = false;
+      for (const [name, script] of Object.entries(scripts)) {
+        if (typeof script !== 'string') {
+          continue;
+        }
+        const rewritten = script.replaceAll(
+          DEFAULT_TSDOWN_CONFIG_FLAG,
+          (match: string, command: string, _quote: string, offset: number) =>
+            /^(?:[^"']|"[^"]*"|'[^']*')*$/.test(script.slice(0, offset)) ? command : match,
+        );
+        if (rewritten !== script) {
+          scripts[name] = rewritten;
+          changed = true;
+        }
+      }
+      return changed ? pkg : undefined;
+    });
+  }
 }
 
 function hasCorePackageScriptRewrites(projectPath: string): boolean {

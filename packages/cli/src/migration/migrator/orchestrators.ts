@@ -26,6 +26,8 @@ import {
   ensurePnpmWorkspaceExoticSubdepsSetting,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
+  dropDefaultTsdownConfigFlags,
+  workspacePackagesNeedTsdown,
   getWorkspaceProjectPaths,
   hasDirectVitePlusInstallEntry,
   hasOwnWebdriverioDependency,
@@ -95,6 +97,7 @@ export function rewriteStandaloneProject(
     return;
   }
 
+  dropDefaultTsdownConfigFlags([projectPath]);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -394,6 +397,7 @@ export function rewriteMonorepo(
   report?: MigrationReport,
   importRuleConfig?: string,
 ): void {
+  dropDefaultTsdownConfigFlags(getWorkspaceProjectPaths(workspaceInfo));
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -573,7 +577,9 @@ export function rewriteMonorepo(
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
-  mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
+  mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report, {
+    deferJsonRemoval: workspacePackagesNeedTsdown(workspaceInfo),
+  });
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, {
     oxlintOwnerDirs,
@@ -639,7 +645,9 @@ export function rewriteMonorepoProject(
     workspaceContext?.rootDir,
     workspaceContext?.oxlintConfigs,
   );
-  mergeTsdownConfigFile(projectPath, silent, report);
+  const keepTsdown =
+    projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext);
+  mergeTsdownConfigFile(projectPath, silent, report, { deferJsonRemoval: keepTsdown });
 
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -691,6 +699,7 @@ export function rewriteMonorepoProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
+      keepTsdown,
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });

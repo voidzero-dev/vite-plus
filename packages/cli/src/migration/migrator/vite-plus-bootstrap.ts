@@ -65,6 +65,7 @@ import {
   workspaceUsesWebdriverioProvider,
   yarnrcSatisfiesVitePlus,
   yarnSupportsPreapprovedPackages,
+  scriptsNeedTsdown,
 } from '../migrator.ts';
 import type { DependencyVersionChange, MigrationReport } from '../report.ts';
 import type {
@@ -89,6 +90,7 @@ import {
 } from './shared.ts';
 
 export type BootstrapPackageJson = {
+  scripts?: Record<string, string>;
   workspaces?: NpmWorkspaces;
   overrides?: JsonObject;
   resolutions?: Record<string, string>;
@@ -416,6 +418,7 @@ function reconcileVitePlusBootstrapPackage(
   removeBundledDevDependencies(
     pkg,
     bundledPackagesToRemove(retainedImportDependencies?.browser.get(projectPath)),
+    scriptsNeedTsdown(pkg) || (ensureVitePlus && catalogAdditions.has('tsdown')),
   );
 
   if (usesAnyOptInProvider && packageManager === PackageManager.npm) {
@@ -529,7 +532,7 @@ export function collectCatalogAdditions(
     const pkg = readJsonFile(packageJsonPath) as BootstrapPackageJson;
     // Migration keeps these declarations, and a `catalog:` reference among them still needs its entry.
     for (const name of REMOVE_PACKAGES) {
-      if (declaresRuntimeDependency(pkg, name)) {
+      if (declaresRuntimeDependency(pkg, name) || (name === 'tsdown' && scriptsNeedTsdown(pkg))) {
         names.add(name);
       }
     }
