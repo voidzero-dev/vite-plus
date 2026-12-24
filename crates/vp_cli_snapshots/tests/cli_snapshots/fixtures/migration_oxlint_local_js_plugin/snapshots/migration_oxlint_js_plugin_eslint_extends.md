@@ -6,7 +6,10 @@
 ## `vpt write-file eslint.config.js 'export default [{ rules: { "no-debugger": "error" } }];'`
 
 
-## `vpt write-file base.json '{"jsPlugins":["./lint/template-plugin.mjs"],"rules":{"no-alert":"error"}}'`
+## `vpt write-file lint/index.mjs 'export { default } from "./template-plugin.mjs";'`
+
+
+## `vpt write-file base.json '{"jsPlugins":["./lint/index.mjs"],"rules":{"no-alert":"error"}}'`
 
 
 ## `vpt write-file .oxlintrc.json '{"extends":["./base.json"],"jsPlugins":["@acme/eslint-plugin"],"rules":{"no-alert":"off","template/no-foo":"error"}}'`
@@ -37,7 +40,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file vite.config.ts`
 
-template/no-foo needs a plugin of base.json, so it is removed
+template/no-foo needs the plugin that a file of base.json re-exports, so it is removed
 
 ```
 import { defineConfig } from "vite-plus";
