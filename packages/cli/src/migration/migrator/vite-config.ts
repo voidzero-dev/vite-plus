@@ -5019,7 +5019,7 @@ function unwrapSingleDefineConfigCall(node: Node): Node {
   return unwrapped;
 }
 
-function walkAstNodes(
+export function walkAstNodes(
   node: Node,
   parent: Node | undefined,
   visit: (node: Node, parent: Node | undefined) => void,

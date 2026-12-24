@@ -24,6 +24,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Dependencies installed in <duration>
 • 3 config updates applied
 • ESLint rules migrated to Oxlint
+• Kept eslint as a peer dependency of Oxlint JS plugins: @acme/eslint-plugin
 • Package manager settings configured
 ```
 
