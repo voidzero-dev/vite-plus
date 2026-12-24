@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import type { OutputAsset, OutputChunk } from 'rolldown';
+
 import type { JsonObject, JsonValue } from '../packages/cli/src/utils/json-value.ts';
 import { isObjectValue } from '../packages/cli/src/utils/json-value.ts';
+import { modulePackage } from './bundle-sbom.ts';
 import { readJsonObject } from './json.ts';
 
 interface GenerateLicenseFileOptions {
@@ -10,15 +13,16 @@ interface GenerateLicenseFileOptions {
   packageName: string;
   outputPath: string;
   coreLicensePath: string;
-  bundledPaths: Array<string>;
-  resolveFrom?: Array<string>;
+  // IDs of the modules in the published files, see `bundledModuleIds`.
+  bundledModules: Iterable<string>;
   extraPackages?: Array<PackageReference>;
   excludePackageNames?: Array<string>;
 }
 
 interface PackageReference {
   packageDir: string;
-  licensePath?: string;
+  // License files to use when the package directory does not contain all of them.
+  licensePaths?: Array<string>;
 }
 
 interface DependencyInfo {
@@ -37,58 +41,33 @@ interface FormattedDependencyInfo {
   repository?: string;
 }
 
-const LICENSE_FILE_NAMES = [
-  'LICENSE',
-  'LICENSE.md',
-  'LICENSE.txt',
-  'LICENCE',
-  'LICENCE.md',
-  'LICENCE.txt',
-  'license',
-  'license.md',
-  'license.txt',
-  'COPYING',
-] as const;
+const LICENSE_FILE_RE = /^(?:licen[cs]e|copying)(?:-[\w.-]+)?(?:\.(?:md|txt))?$/i;
 
-const TEXT_FILE_SUFFIXES = [
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.ts',
-  '.mts',
-  '.cts',
-  '.d.ts',
-  '.d.mts',
-  '.d.cts',
-  '.css',
-  '.html',
-] as const;
-
-const NODE_MODULES_REGION_RE = /\/\/#region\s+([^\r\n]*node_modules[^\r\n]*)/g;
-const pnpmStoreResolutionCache = new Map<string, Map<string, string | null>>();
+// The module IDs of the emitted chunks are the source of truth for bundled code.
+// The path comments in the chunks are debug output: Rolldown omits some of them
+// and changed their format in 1.2.15.
+export function bundledModuleIds(outputs: Array<OutputChunk | OutputAsset>): Array<string> {
+  return outputs.flatMap((output) => (output.type === 'chunk' ? output.moduleIds : []));
+}
 
 export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   const packageRefs = new Map<string, PackageReference>();
-  const resolveFrom = options.resolveFrom ?? [process.cwd()];
   const excludedPackageNames = new Set(options.excludePackageNames ?? []);
 
-  for (const packageName of collectBundledPackageNames(options.bundledPaths)) {
-    if (excludedPackageNames.has(packageName)) {
-      continue;
+  for (const id of options.bundledModules) {
+    const bundledPackage = path.isAbsolute(id) ? modulePackage(id) : undefined;
+    if (bundledPackage && !excludedPackageNames.has(bundledPackage.name)) {
+      addPackageReference(packageRefs, { packageDir: bundledPackage.dir });
     }
-
-    const packageDir = resolvePackageDir(packageName, resolveFrom);
-    if (!packageDir) {
-      throw new Error(`Could not resolve bundled package "${packageName}" for license generation`);
-    }
-
-    addPackageReference(packageRefs, { packageDir });
+  }
+  if (packageRefs.size === 0) {
+    throw new Error(`Found no bundled packages for ${options.outputPath}`);
   }
 
   for (const extraPackage of options.extraPackages ?? []) {
     const packageInfo = readPackageJson(extraPackage.packageDir);
     if (!packageInfo) {
-      continue;
+      throw new Error(`Missing bundled package ${extraPackage.packageDir}`);
     }
 
     const packageName = typeof packageInfo.name === 'string' ? packageInfo.name : undefined;
@@ -99,11 +78,16 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
     addPackageReference(packageRefs, extraPackage);
   }
 
-  const dependencies = Array.from(packageRefs.values())
-    .map((packageRef) => readDependencyInfo(packageRef))
-    .filter((dependency): dependency is DependencyInfo => dependency !== null);
+  // Several versions of a package can be bundled. List it once per license text.
+  const dependencies = new Map<string, DependencyInfo>();
+  for (const packageRef of packageRefs.values()) {
+    const dependency = readDependencyInfo(packageRef);
+    if (dependency) {
+      dependencies.set(`${dependency.name}\n${dependency.licenseText ?? ''}`, dependency);
+    }
+  }
 
-  const deps = sortDependencies(dependencies);
+  const deps = sortDependencies([...dependencies.values()]);
   const licenses = sortLicenses(
     new Set(
       deps
@@ -213,152 +197,6 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   }
 }
 
-function collectBundledPackageNames(bundledPaths: Array<string>): Set<string> {
-  const packageNames = new Set<string>();
-
-  for (const bundledPath of bundledPaths) {
-    if (!fs.existsSync(bundledPath)) {
-      continue;
-    }
-
-    for (const filePath of walkTextFiles(bundledPath)) {
-      const content = fs.readFileSync(filePath, 'utf8');
-      for (const match of content.matchAll(NODE_MODULES_REGION_RE)) {
-        const packageName = extractPackageName(match[1]);
-        if (packageName) {
-          packageNames.add(packageName);
-        }
-      }
-    }
-  }
-
-  return packageNames;
-}
-
-function* walkTextFiles(targetPath: string): Generator<string> {
-  const stats = fs.statSync(targetPath);
-
-  if (stats.isFile()) {
-    if (isTextFile(targetPath)) {
-      yield targetPath;
-    }
-    return;
-  }
-
-  if (!stats.isDirectory()) {
-    return;
-  }
-
-  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
-    const entryPath = path.join(targetPath, entry.name);
-    if (entry.isDirectory()) {
-      yield* walkTextFiles(entryPath);
-      continue;
-    }
-
-    if (entry.isFile() && isTextFile(entryPath)) {
-      yield entryPath;
-    }
-  }
-}
-
-function isTextFile(filePath: string): boolean {
-  return TEXT_FILE_SUFFIXES.some((suffix) => filePath.endsWith(suffix));
-}
-
-function extractPackageName(regionPath: string): string | undefined {
-  const normalized = regionPath.replaceAll('\\', '/');
-  const nodeModulesIndex = normalized.lastIndexOf('/node_modules/');
-  if (nodeModulesIndex === -1) {
-    return undefined;
-  }
-
-  const afterNodeModules = normalized.slice(nodeModulesIndex + '/node_modules/'.length);
-  if (afterNodeModules.startsWith('@')) {
-    const parts = afterNodeModules.split('/');
-    if (parts.length < 2) {
-      return undefined;
-    }
-    return `${parts[0]}/${parts[1]}`;
-  }
-
-  const packageName = afterNodeModules.split('/')[0];
-  if (!packageName || packageName.startsWith('.')) {
-    return undefined;
-  }
-  return packageName;
-}
-
-function resolvePackageDir(packageName: string, resolveFrom: Array<string>): string | undefined {
-  const seen = new Set<string>();
-
-  for (const startPath of resolveFrom) {
-    let currentDir = path.resolve(startPath);
-    while (true) {
-      if (seen.has(currentDir)) {
-        break;
-      }
-      seen.add(currentDir);
-
-      const packageDir = path.join(currentDir, 'node_modules', packageName);
-      const packageJsonPath = path.join(packageDir, 'package.json');
-      if (fs.existsSync(packageJsonPath)) {
-        return packageDir;
-      }
-
-      const pnpmStoreDir = path.join(currentDir, 'node_modules', '.pnpm');
-      const pnpmPackageDir = resolvePackageDirInPnpmStore(pnpmStoreDir, packageName);
-      if (pnpmPackageDir) {
-        return pnpmPackageDir;
-      }
-
-      const parentDir = path.dirname(currentDir);
-      if (parentDir === currentDir) {
-        break;
-      }
-      currentDir = parentDir;
-    }
-  }
-
-  return undefined;
-}
-
-function resolvePackageDirInPnpmStore(
-  pnpmStoreDir: string,
-  packageName: string,
-): string | undefined {
-  if (!fs.existsSync(pnpmStoreDir)) {
-    return undefined;
-  }
-
-  let storeCache = pnpmStoreResolutionCache.get(pnpmStoreDir);
-  if (!storeCache) {
-    storeCache = new Map<string, string | null>();
-    pnpmStoreResolutionCache.set(pnpmStoreDir, storeCache);
-  }
-
-  const cachedPackageDir = storeCache.get(packageName);
-  if (cachedPackageDir !== undefined) {
-    return cachedPackageDir ?? undefined;
-  }
-
-  for (const entry of fs.readdirSync(pnpmStoreDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-
-    const packageDir = path.join(pnpmStoreDir, entry.name, 'node_modules', packageName);
-    const packageJsonPath = path.join(packageDir, 'package.json');
-    if (fs.existsSync(packageJsonPath)) {
-      storeCache.set(packageName, packageDir);
-      return packageDir;
-    }
-  }
-
-  storeCache.set(packageName, null);
-  return undefined;
-}
-
 function addPackageReference(
   packageRefs: Map<string, PackageReference>,
   packageRef: PackageReference,
@@ -375,7 +213,7 @@ function addPackageReference(
     return;
   }
 
-  if (!existing.licensePath && packageRef.licensePath) {
+  if (!existing.licensePaths && packageRef.licensePaths) {
     packageRefs.set(normalizedDir, packageRef);
   }
 }
@@ -435,19 +273,15 @@ function readPackageJson(packageDir: string): JsonObject | null {
   }
 }
 
-function readLicenseText(packageRef: PackageReference): string | undefined {
-  if (packageRef.licensePath && fs.existsSync(packageRef.licensePath)) {
-    return fs.readFileSync(packageRef.licensePath, 'utf8');
-  }
-
-  for (const licenseFileName of LICENSE_FILE_NAMES) {
-    const licensePath = path.join(packageRef.packageDir, licenseFileName);
-    if (fs.existsSync(licensePath)) {
-      return fs.readFileSync(licensePath, 'utf8');
-    }
-  }
-
-  return undefined;
+function readLicenseText({ packageDir, licensePaths }: PackageReference): string | undefined {
+  const paths =
+    licensePaths ??
+    fs
+      .readdirSync(packageDir)
+      .filter((name) => LICENSE_FILE_RE.test(name))
+      .toSorted()
+      .map((name) => path.join(packageDir, name));
+  return paths.map((file) => fs.readFileSync(file, 'utf8').trim()).join('\n\n') || undefined;
 }
 
 function sortDependencies(dependencies: Array<DependencyInfo>): Array<DependencyInfo> {

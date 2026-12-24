@@ -358,6 +358,7 @@ RELEASE_BUILD=1 pnpm -C packages/core build
    assertViteConfigPatched()      Validate prepared Vite source before bundling
 1. bundleRolldownPluginutils()    Copy pre-built dist
 2. bundleRolldown()               Copy + rewrite module specifiers
+   traceRolldownModules()         Find the packages in the copied dist for LICENSE
 3. buildVite()                    Full Rolldown build with transforms
    ├── Apply RewriteImportsPlugin     Build-time import rewriting
    ├── Apply rewrite-static-paths     Fix VITE_PACKAGE_DIR constants
@@ -367,6 +368,7 @@ RELEASE_BUILD=1 pnpm -C packages/core build
    ├── Bundle tsdown with Rolldown    Find CJS modules
    ├── buildCjsDeps()                 Bundle detected CJS deps
    └── Bundle types with dts plugin   Generate declarations
+   generateLicenseFile()          List the packages that own the bundled modules
 5. mergePackageJson()             Merge metadata + record versions
 ```
 

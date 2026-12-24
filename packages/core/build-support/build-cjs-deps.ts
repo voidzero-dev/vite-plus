@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { build } from 'rolldown';
 
 import { bundleSbom } from '../../../scripts/bundle-sbom.ts';
+import { bundledModuleIds } from '../../../scripts/generate-license.ts';
 
 export function createModuleEntryFileName(module: string) {
   // remove the .js extension in the require path
@@ -14,9 +15,9 @@ export function createModuleEntryFileName(module: string) {
 export async function buildCjsDeps(
   modules: Map<string, Set<string>>,
   distDir: string,
-): Promise<void> {
+): Promise<Array<string>> {
   if (!modules.size) {
-    return;
+    return [];
   }
   // Attribute each generated require() to its original callers in the ESM build.
   const entryImporters = new Map<string, Set<string>>();
@@ -27,7 +28,7 @@ export async function buildCjsDeps(
     entryImporters.set(distFile, importers);
   }
   const entries = [...entryImporters.keys()];
-  await build({
+  const { output } = await build({
     input: entries,
     plugins: [bundleSbom('core-tsdown-cjs', { entryImporters })],
     platform: 'node',
@@ -47,4 +48,5 @@ export async function buildCjsDeps(
   for (const file of entries) {
     await rm(file);
   }
+  return bundledModuleIds(output);
 }

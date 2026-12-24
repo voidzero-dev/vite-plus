@@ -765,13 +765,6 @@ importers:
       '@clack/core':
         specifier: 'catalog:'
         version: 1.6.0
-      picocolors:
-        specifier: ^1.0.0
-        version: 1.1.1
-      sisteransi:
-        specifier: ^2.0.0
-        version: 2.0.0
-    devDependencies:
       fast-string-width:
         specifier: ^3.0.0
         version: 3.0.2
@@ -781,6 +774,13 @@ importers:
       is-unicode-supported:
         specifier: ^2.0.0
         version: 2.1.0
+      picocolors:
+        specifier: ^1.0.0
+        version: 1.1.1
+      sisteransi:
+        specifier: ^2.0.0
+        version: 2.0.0
+    devDependencies:
       signal-exit:
         specifier: 'catalog:'
         version: 4.1.0

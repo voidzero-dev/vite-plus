@@ -29,7 +29,7 @@ import { createBuildCommand, NapiCli } from '@napi-rs/cli';
 import { format } from 'oxfmt';
 import { z } from 'zod';
 
-import { generateLicenseFile } from '../../scripts/generate-license.js';
+import { bundledModuleIds, generateLicenseFile } from '../../scripts/generate-license.js';
 import corePkg from '../core/package.json' with { type: 'json' };
 import { writeTestCompletionMetadata } from './build/completion-metadata.ts';
 import { VITEST_VERSION } from './src/utils/constants.ts';
@@ -162,14 +162,15 @@ const customFlags = new Set(['--skip-native', '--skip-ts', '--skip-format']);
 const napiArgs = process.argv.slice(2).filter((arg) => !customFlags.has(arg));
 
 if (!skipTs) {
-  buildWithTsdown();
+  const bundledModules = await buildWithTsdown();
   generateLicenseFile({
     title: 'Vite-Plus CLI license',
     packageName: 'Vite-Plus',
     outputPath: join(projectDir, 'LICENSE'),
     coreLicensePath: join(projectDir, '..', '..', 'LICENSE'),
-    bundledPaths: [join(projectDir, 'dist')],
-    resolveFrom: [projectDir],
+    bundledModules,
+    // The CLI bundles only the manifest of core.
+    excludePackageNames: ['vite-plus', CORE_PACKAGE_NAME],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
     throw new Error('LICENSE was not generated during build');
@@ -239,12 +240,12 @@ async function buildNapiBinding() {
   }
 }
 
-function buildWithTsdown() {
-  const tsdown = createRequire(import.meta.url).resolve('tsdown/run');
-  execFileSync(process.execPath, [tsdown], {
-    cwd: projectDir,
-    stdio: 'inherit',
-  });
+async function buildWithTsdown(): Promise<Array<string>> {
+  // tsdown loads the Rolldown binding on import. The jobs that build only the
+  // Windows NAPI binding (`--skip-ts`) do not have it.
+  const { build } = await import('tsdown');
+  const { bundles } = await build({ cwd: projectDir });
+  return bundles.flatMap(({ chunks }) => bundledModuleIds(chunks));
 }
 
 /**

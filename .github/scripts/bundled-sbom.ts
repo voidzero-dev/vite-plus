@@ -235,6 +235,16 @@ function compare(raw: Set<string>, final: Set<string>): InventoryDiff {
   };
 }
 
+// The LICENSE must name every component. Nested headings are the packages in the
+// notice of another package, for example in the `LICENSE.md` of Vite.
+function missingNotices(pkg: string, components: Iterable<string>): Array<string> {
+  const license = readFileSync(join(root, 'packages', pkg, 'LICENSE'), 'utf8');
+  const names = new Set(
+    [...license.matchAll(/^(?:> )?## (.+)$/gm)].flatMap(([, heading]) => heading.split(', ')),
+  );
+  return [...components].filter((id) => !names.has(id.slice(0, id.lastIndexOf('@')))).toSorted();
+}
+
 const results = [];
 for (const pkg of packages) {
   const rootKey = componentId(readJsonObject(join(root, 'packages', pkg, 'package.json')));
@@ -261,6 +271,7 @@ for (const pkg of packages) {
     components: [...final].toSorted(),
     ...compare(raw, final),
     nested: [...nested].toSorted(),
+    missingNotices: missingNotices(pkg, final),
     evidence: Object.fromEntries(
       [...evidence]
         .toSorted(([a], [b]) => a.localeCompare(b))
@@ -296,6 +307,7 @@ for (const result of results) {
   for (const [label, list] of [
     ['Added', result.added],
     ['Removed', result.removed],
+    ['Missing in LICENSE', result.missingNotices],
   ] as const) {
     if (list.length) {
       summary.push(
