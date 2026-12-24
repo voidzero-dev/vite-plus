@@ -6,7 +6,7 @@ import { loadEnv } from 'vite';
 
 import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { loadedEnvironment, loadedText } from './integration.ts';
+import { autoLoadedGraph, loadedEnvironment, loadedText } from './integration.ts';
 import { appliedGraph, currentLoadRequest } from './load-request.ts';
 import { envFileDirectories, loadedSchema, startEnvironment } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
@@ -67,7 +67,7 @@ export interface OverriddenCopy {
  */
 export function removeCopiedVariables(schemaRoot: string, mode: string): Array<OverriddenCopy> {
   const start = startEnvironment();
-  const applied = appliedGraph()?.config ?? {};
+  const applied = (appliedGraph() ?? autoLoadedGraph())?.config ?? {};
   const given = { ...loadedSchema()?.varlock.userEnv(), ...currentLoadRequest()?.variables };
   const overridden: Array<OverriddenCopy> = [];
   for (const directory of envFileDirectories(schemaRoot)) {

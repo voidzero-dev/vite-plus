@@ -19,13 +19,8 @@ import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
-import {
-  keepLoadedEnv,
-  keepOtherVariables,
-  loadSchema,
-  recordInheritedEnv,
-} from './load-schema.ts';
-import { withoutTestValues } from './own-env.ts';
+import { keepLoadedEnv, loadBeforeConfig, loadSchema, recordInheritedEnv } from './load-schema.ts';
+import { inheritedItems } from './own-env.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -70,12 +65,21 @@ export interface DotenvPlugins {
 }
 
 /**
- * A check for a variable that the user set. varlock removes the values of an
- * earlier load from `process.env`, but not those of the tests from a worker.
+ * The checks for a variable that the user set. varlock removes the values of an
+ * earlier load from `process.env`, but not those that a worker of `vp test` has
+ * from the tests, and not the secrets that `varlock run` gave to this process.
+ * Its public values count: they can come from the schema of a workspace root.
  */
-function environmentCheck(): ClientEnvOptions['isInEnvironment'] {
-  const environment = withoutTestValues(process.env);
-  return (key) => (environment[key] ?? hiddenVariable(key)) !== undefined;
+function environmentChecks(): Pick<ClientEnvOptions, 'isInEnvironment' | 'isParentSecret'> {
+  const inherited = inheritedItems(process.env);
+  const isInTests = isTestWorker();
+  const isParentSecret = (key: string) => !isInTests && inherited.get(key)?.isSensitive === true;
+  return {
+    isInEnvironment: (key) =>
+      (process.env[key] ?? hiddenVariable(key)) !== undefined &&
+      !(isInTests ? inherited.has(key) : isParentSecret(key)),
+    isParentSecret,
+  };
 }
 
 /**
@@ -200,7 +204,7 @@ async function applyNow(
     warnAboutCopies(resolved, copies, state.varlockLoadedEnv);
     if (command !== 'preview') {
       removed = filterClientEnv(resolved, state, {
-        isInEnvironment: environmentCheck(),
+        ...environmentChecks(),
         keepsUndeclared:
           isTestProject(resolved) && ownSchemaRoot(resolved, resolved.root) === undefined,
       });
@@ -226,10 +230,7 @@ async function applyNow(
     const restoreEnv = defineClientEnv(plugins.integration, () => {
       ensureOwnEnv();
       return (view) => {
-        filterClientEnv(view, ownState, {
-          isInEnvironment: environmentCheck(),
-          keepsUndeclared: false,
-        });
+        filterClientEnv(view, ownState, { ...environmentChecks(), keepsUndeclared: false });
       };
     });
     plugins.main.configResolved = {
@@ -270,9 +271,7 @@ async function applyNow(
             const keepSchema = allowOtherSchema();
             // A load of a directory without a schema would give an empty env.
             if (hasDotenvSchema(schemaRoot)) {
-              keepOtherVariables(varlock, () => {
-                integration.ensureVarlockEnvFresh(schemaRoot);
-              });
+              loadBeforeConfig(varlock, schemaRoot);
             }
             return () => {
               // Without an env of its own, the server shows the errors of the last load.

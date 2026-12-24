@@ -53,7 +53,11 @@ export interface LoadedEnvGraph {
   absentSourcePaths?: Array<string>;
   /** The items whose value comes from the environment of the process. */
   overrideKeys?: Array<string>;
-  settings?: { encryptInjectedEnv?: boolean; injectUndefinedAsEmpty?: boolean };
+  settings?: {
+    disableProcessEnvInjection?: boolean;
+    encryptInjectedEnv?: boolean;
+    injectUndefinedAsEmpty?: boolean;
+  };
 }
 
 /** The options of `varlockVitePlugin()` that Vite+ sets. */
@@ -101,6 +105,13 @@ export function loadedText({ value, envStr }: LoadedEnvItem): string | undefined
 /** Whether the integration writes the value of `item` into the code that reads `ENV`. */
 export function isInlined({ isDynamic, isSensitive }: LoadedEnvItem): boolean {
   return !(isDynamic ?? isSensitive);
+}
+
+/** The env that vite.config.ts loaded with `varlock/auto-load`, if any. */
+export function autoLoadedGraph(): LoadedEnvGraph | undefined {
+  const holder: typeof globalThis & { __varlockLoadedEnv?: LoadedEnvGraph } = globalThis;
+  const { __varlockLoadedEnv: graph } = holder;
+  return graph;
 }
 
 /** Whether the last load reported errors, or did not run varlock at all. */

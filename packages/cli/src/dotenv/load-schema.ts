@@ -1,11 +1,15 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { hookError } from '../utils/error.ts';
+import { displayRelative } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph, VarlockIntegration } from './integration.ts';
 import {
-  environmentFiles,
+  absentPaths,
   loadedEnvironment,
+  loadedPaths,
+  loadedText,
   loadFailed,
   VARLOCK_VARIABLE,
 } from './integration.ts';
@@ -93,43 +97,68 @@ function variablesSetSince(
   return variables;
 }
 
+function setVariable(environment: NodeJS.ProcessEnv, name: string, value?: string): void {
+  if (value === undefined) {
+    delete environment[name];
+  } else if (environment[name] !== value) {
+    environment[name] = value;
+  }
+}
+
 /**
  * Run `load`, which can request it first, and keep the variables outside the
- * loaded schema. Before varlock writes its values, it sets each variable back to
- * the value that it had before the first load. The config or a script can have
+ * loaded schema. Before varlock writes its values, it sets a variable back to the
+ * value that it had before the first load. The config or a script can have
  * changed it since, such as the `NODE_ENV` of the next build, or the address of
  * a container that only the last schema declares.
  */
-export function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
+function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
   const own = ownEnvironment(varlock);
   try {
     load();
   } finally {
     const items = appliedGraph()?.config ?? {};
     for (const name of Object.keys({ ...own, ...process.env })) {
-      const value = own[name];
-      if (
-        process.env[name] === value ||
-        Object.hasOwn(items, name) ||
-        VARLOCK_VARIABLE.test(name)
-      ) {
-        continue;
-      }
-      if (value === undefined) {
-        delete process.env[name];
-      } else {
-        process.env[name] = value;
+      if (!Object.hasOwn(items, name) && !VARLOCK_VARIABLE.test(name)) {
+        setVariable(process.env, name, own[name]);
       }
     }
   }
 }
 
+/**
+ * Give an item its value again when the config deleted the variable, and the last
+ * load did not get it either. A config that deletes a variable of the shell, so
+ * that a file decides, does that each time it runs.
+ */
+function restoreDeletedItems({ integration, userEnv }: VarlockModules): void {
+  const { config = {}, settings } = appliedGraph() ?? {};
+  if (loadFailed(integration) || settings?.disableProcessEnvInjection === true) {
+    return;
+  }
+  const given = { ...userEnv(), ...currentLoadRequest()?.variables };
+  for (const [name, item] of Object.entries(config)) {
+    if (process.env[name] === undefined && given[name] === undefined) {
+      setVariable(process.env, name, loadedText(item));
+    }
+  }
+}
+
+/**
+ * The env files of `mode` that varlock would look for in the directories of
+ * `graph`: next to each `.env.local`.
+ */
+function filesOfMode(graph: LoadedEnvGraph, mode: string): Array<string> {
+  return [...loadedPaths(graph), ...absentPaths(graph)].flatMap((file) =>
+    path.basename(file) === '.env.local'
+      ? [`.env.${mode}`, `.env.${mode}.local`].map((name) => path.join(path.dirname(file), name))
+      : [],
+  );
+}
+
 /** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
-function loadFirst(
-  { integration, userEnv }: VarlockModules,
-  schemaRoot: string,
-  mode: string,
-): void {
+function loadFirst(varlock: VarlockModules, schemaRoot: string, mode: string): void {
+  const { integration, userEnv } = varlock;
   // The integration adopts the env that `varlock/auto-load` loaded. That load
   // knows neither the Vite mode, nor the variables that a cached task hides,
   // nor those that the config set after it.
@@ -139,12 +168,16 @@ function loadFirst(
     return;
   }
   recordAutoLoad();
-  const files =
-    loadedEnvironment(adopted) === undefined
-      ? environmentFiles(adopted.basePath ?? schemaRoot, mode)
-      : [];
+  const unknown = loadedEnvironment(adopted) === undefined ? filesOfMode(adopted, mode) : [];
+  const { basePath = schemaRoot, absentSourcePaths = [] } = adopted;
+  // `vp dev` loads the env again when the user adds one of the files that the graph names.
+  adopted.absentSourcePaths = [
+    ...absentSourcePaths,
+    ...unknown.map((file) => path.relative(basePath, file)),
+  ];
+  const files = unknown.filter((file) => fs.existsSync(file));
   if (files.length > 0) {
-    const names = files.map((file) => path.basename(file)).join(' and ');
+    const names = files.map((file) => displayRelative(file, schemaRoot)).join(' and ');
     // oxlint-disable-next-line no-console -- no Vite logger exists before the config resolves.
     console.warn(
       `vite.config.ts loads the env with \`varlock/auto-load\`, which does not know the Vite mode "${mode}", so the config did not see the values of ${names}. \`ENV\` and \`import.meta.env\` have them. To load the same files in both places, select the environment with \`@currentEnv\` in ${DOTENV_SCHEMA_FILE}.`,
@@ -160,6 +193,7 @@ function loadFirst(
     integration.refreshVarlockEnv(schemaRoot);
   } else {
     integration.ensureVarlockEnvFresh(schemaRoot);
+    restoreDeletedItems(varlock);
   }
 }
 
@@ -238,6 +272,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
       });
       integration.ensureVarlockEnvFresh(schemaRoot);
     });
+    restoreDeletedItems(varlock);
     return;
   }
   if (!ENVIRONMENT_NAME.test(mode)) {
@@ -259,6 +294,29 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
     } else {
       integration.refreshVarlockEnv(schemaRoot);
     }
+  });
+}
+
+/**
+ * Load the env of a running `vp dev` again if a file changed, before the next
+ * config runs.
+ *
+ * A load that fails does not change `process.env`, but server code that imports
+ * varlock applies the invalid env. Then a variable with an invalid value is gone.
+ * It comes back first: else it counts as one that the config deleted.
+ */
+export function loadBeforeConfig(varlock: VarlockModules, schemaRoot: string): void {
+  const { integration, userEnv } = varlock;
+  if (loadFailed(integration)) {
+    const given = { ...userEnv(), ...currentLoadRequest()?.variables };
+    for (const [name, item] of Object.entries(integration.varlockLoadedEnv?.config ?? {})) {
+      if (process.env[name] === undefined && loadedText(item) === undefined) {
+        setVariable(process.env, name, given[name]);
+      }
+    }
+  }
+  keepOtherVariables(varlock, () => {
+    integration.ensureVarlockEnvFresh(schemaRoot);
   });
 }
 
@@ -391,12 +449,7 @@ export function returnToTests(varlock: VarlockModules, tests: KeptEnv): void {
   const own = ownEnvironment(varlock);
   tests.ensure();
   for (const name of Object.keys(tests.graph.config)) {
-    const value = own[name];
-    if (value === undefined) {
-      delete process.env[name];
-    } else {
-      process.env[name] = value;
-    }
+    setVariable(process.env, name, own[name]);
   }
   // The next command can have another schema.
   forgetSchema();

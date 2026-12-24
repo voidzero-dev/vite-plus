@@ -195,9 +195,9 @@ function createDotenvPlugins(): Array<Plugin> {
             };
           }
           if (env.command === 'build') {
-            main.configEnvironment = {
-              // The last hook before Vite reads the env. Another build can load
-              // its schema until then.
+            // The last hook before Vite reads the env. Another build can load its
+            // schema until then.
+            plugins.integration.configEnvironment = {
               order: 'post',
               async handler() {
                 if (hasOtherValues()) {

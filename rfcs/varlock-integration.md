@@ -214,7 +214,7 @@ varlock reads the env files next to the schema, and Vite reads those in `envDir`
 varlock writes each resolved value to `process.env`, secrets too. `loadEnv` of Vite copies the keys with an env prefix into `config.env`, which becomes `import.meta.env` in the browser. In `configResolved`, before other plugins read that object, Vite+ makes the env of varlock decide:
 
 - A public item sets the key to its validated value.
-- A sensitive item, and a key that only an env file has, goes with a warning. varlock treats an item without a declaration as sensitive.
+- A sensitive item, and a key that only an env file has, goes with a warning. varlock treats an item without a declaration as sensitive. A secret that the process got from `vp dotenv exec` also goes when the schema of the app does not declare it.
 - A key that varlock does not know, and that the shell or the config set, stays.
 - `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` stay as Vite set them.
 
@@ -304,7 +304,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 **One env per process**
 
 - A test run cannot have a schema per project. A solution needs state per root in varlock. It must not put secrets into the config that Vitest sends to its workers, and must keep the error for an unknown key.
-- A variable that the config no longer sets keeps its value after a restart of `vp dev`, until `vp dev` starts again.
+- A variable that the config no longer sets keeps its value after a restart of `vp dev`, until `vp dev` starts again. Below `vp dotenv exec`, so does an item that the user deletes in the schema.
 - Configs with different modes in one process, such as two builds at the same time, share `process.env`. Each build writes its own values into the output, but a plugin that reads `process.env` can get those of the other one. So can `%KEY%` in HTML, for a key without a value in its own build.
 - When a script builds an app with a schema and then a VitePress 1 site without one, Vite+ reads the env files of the site, and not Vite 5. The parser of Vite 8 reads a few lines in another way, such as `KEY: value` and `\"` in quotes.
 - After a build, its values stay in `process.env` for tools that render pages then. The config of the next build in the process gets them when it reads `process.env.KEY` itself, when it takes `defineConfig` or `loadEnv` from `vite`, or when it imports `varlock/auto-load`. One process per app, as in `vp run -r build`, prevents this.

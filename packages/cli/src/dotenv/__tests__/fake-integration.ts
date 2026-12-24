@@ -35,6 +35,8 @@ export interface FakeVarlock {
   integration: VarlockIntegration;
   /** Import the integration, which then loads the env as soon as Vite+ allows it. */
   importIntegration: () => VarlockIntegration;
+  /** Take the env that `varlock/auto-load` loaded, as the integration does at its import. */
+  adopt: (graph: LoadedEnvGraph) => void;
   /** What the next load finds. */
   graph: LoadedEnvGraph;
   /** What a load for one of these environments finds, in place of `graph`. */
@@ -168,6 +170,11 @@ export function createFakeVarlock(): FakeVarlock {
         load();
       }
       return fake.integration;
+    },
+    adopt(graph) {
+      loadedRoot = graph.basePath;
+      fake.integration.varlockLoadedEnv = graph;
+      recordAppliedGraph(graph);
     },
     graph: { config: {} },
     graphs: {},

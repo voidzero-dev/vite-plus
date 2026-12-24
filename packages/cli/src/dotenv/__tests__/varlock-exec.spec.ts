@@ -1,3 +1,4 @@
+import { encryptEnvBlobSync, generateEncryptionKeyHex } from 'varlock/encrypt-env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseEnvGraph } from '../env-graph.ts';
@@ -230,6 +231,20 @@ describe('execSyncVarlock', () => {
     }
   });
 
+  it('says so also when varlock encrypted the inherited env', () => {
+    // `varlock/auto-load` does that for a schema with `@encryptInjectedEnv`.
+    const inherited = { config: { STAGE: { value: 'test' } }, overrideKeys: [] };
+    const key = generateEncryptionKeyHex();
+    const blob = encryptEnvBlobSync(JSON.stringify(inherited), key);
+    request();
+    load({ __VARLOCK_ENV: blob, _VARLOCK_ENV_KEY: key, STAGE: 'test', PORT: '80' });
+    const { __VARLOCK_ENV: text = '' } = cli.runs[0].options.env ?? {};
+    const graph = parseEnvGraph(text);
+    expect(graph?.config).toEqual(inherited.config);
+    expect(graph?.overrideKeys).toContain('PORT');
+    expect(graph?.overrideKeys).not.toContain('STAGE');
+  });
+
   it('leaves out the keys that Vitest writes into a test worker, unless a test sets one', () => {
     const inherited = '{"config":{"STAGE":{"value":"test"}},"overrideKeys":[]}';
     const ofVite = { BASE_URL: '/', MODE: 'test', DEV: '1' };
@@ -245,12 +260,17 @@ describe('execSyncVarlock', () => {
   });
 
   it.each([
-    ['an older varlock', '{"config":{"STAGE":{"value":"test"}}}'],
-    ['a key', 'varlock:encrypted'],
-  ])('leaves an inherited env from %s as it is', (_, inherited) => {
+    ['of an older varlock', '{"config":{"STAGE":{"value":"test"}}}'],
+    ['with another key', encryptEnvBlobSync('{"config":{}}', generateEncryptionKeyHex())],
+  ])('leaves an inherited env %s as it is', (_, inherited) => {
     request();
-    load({ __VARLOCK_ENV: inherited, SHELL: 'zsh' });
-    expect(cli.runs[0].options.env).toMatchObject({ __VARLOCK_ENV: inherited, SHELL: 'zsh' });
+    const env = {
+      __VARLOCK_ENV: inherited,
+      _VARLOCK_ENV_KEY: generateEncryptionKeyHex(),
+      SHELL: 'zsh',
+    };
+    load(env);
+    expect(cli.runs[0].options.env).toMatchObject(env);
   });
 
   it('gives varlock the directory of its keys, which a cached task hides', () => {

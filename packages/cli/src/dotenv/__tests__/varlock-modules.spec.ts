@@ -37,6 +37,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -47,28 +48,35 @@ describe('importVarlock', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('TITLE', 'of the config');
     vi.stubEnv('VERSION', '1.2.3');
+    // The config deleted them.
+    for (const name of ['PROXY', 'DEBUG', '_VARLOCK_THEME']) {
+      vi.stubEnv(name, undefined);
+    }
     // The runtime applies the env of `vp dotenv exec` again.
     vi.doMock('varlock/env', () => {
       delete process.env.NODE_ENV;
-      process.env.TITLE = 'of the schema';
+      Object.assign(process.env, { TITLE: 'of the schema', PROXY: 'on', _VARLOCK_THEME: 'dark' });
       return { getPreInjectionProcessEnv: () => ({ A: '1' }), initVarlockEnv() {} };
     });
-    let seen: string | undefined;
+    const seen: Array<string | undefined> = [];
     // The integration applies the env of `varlock/auto-load` again.
     vi.doMock('@varlock/vite-integration', () => {
-      seen = process.env.TITLE;
+      seen.push(process.env.TITLE, process.env.PROXY);
       delete process.env.VERSION;
+      process.env.DEBUG = 'on';
       return { varlockVitePlugin: () => [], varlockLoadedEnv: undefined };
     });
     const { userEnv, directory } = await importVarlock('/app', '/env');
-    const { NODE_ENV, TITLE, VERSION } = process.env;
-    expect({ NODE_ENV, TITLE, VERSION }).toEqual({
+    const { NODE_ENV, TITLE, VERSION, PROXY, DEBUG, _VARLOCK_THEME: theme } = process.env;
+    expect({ NODE_ENV, TITLE, VERSION, PROXY, DEBUG, theme }).toEqual({
       NODE_ENV: 'production',
       TITLE: 'of the config',
       VERSION: '1.2.3',
+      // varlock sets its own variables at the import.
+      theme: 'dark',
     });
     // The integration keeps a copy for its loads.
-    expect(seen).toBe('of the config');
+    expect(seen).toEqual(['of the config', undefined]);
     expect(userEnv()).toEqual({ A: '1' });
     expect(directory).toBe('/app');
   });
