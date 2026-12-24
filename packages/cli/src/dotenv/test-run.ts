@@ -11,7 +11,7 @@ import { displayRelative, pkgRoot } from '../utils/path.ts';
 import { unresolvedCopies, withoutCopies } from './copied-env.ts';
 import { handlerOf } from './integration-hooks.ts';
 import type { LoadedEnvGraph, VarlockPluginOptions } from './integration.ts';
-import { BUILD_PHASE, isInlined, loadFailed } from './integration.ts';
+import { BUILD_PHASE, isInlined, loadFailed, TEST_ENV_MARK } from './integration.ts';
 import {
   keepInheritedEnv,
   keepLoadedEnv,
@@ -156,6 +156,7 @@ function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest
     return;
   }
   const { environment, variables } = loaded.request;
+  process.env[TEST_ENV_MARK] = environment;
   const start = startEnvironment();
   const given = { ...varlock.userEnv(), ...variables };
   const isOfConfig = (name: string) => given[name] !== start[name];
@@ -172,7 +173,7 @@ function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest
       }
       tests = next;
     }
-    tests.ensure();
+    tests.load();
     delete process.env[BUILD_PHASE];
   };
   recordTestEnv({

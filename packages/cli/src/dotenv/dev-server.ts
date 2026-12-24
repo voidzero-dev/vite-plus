@@ -6,12 +6,12 @@ import type { HtmlTagDescriptor, Logger, ResolvedConfig, ViteDevServer } from 'v
 import { normalizePath } from 'vite';
 
 import type { LoadedEnvGraph } from './integration.ts';
-import { absentPaths, loadedPaths } from './integration.ts';
+import { knownPaths } from './integration.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
-/** The env files of `graph` that a dev server watches: also those that do not exist yet. */
+/** The env files of `graph` that a dev server watches, also those that varlock did not load. */
 function watchedEnvFiles(graph: LoadedEnvGraph): Array<string> {
-  return [...loadedPaths(graph), ...absentPaths(graph)].flatMap((file) => {
+  return knownPaths(graph).flatMap((file) => {
     // A named pipe, such as an environment of 1Password, has no content to watch.
     const isPipe = fs.statSync(file, { throwIfNoEntry: false })?.isFile() === false;
     return isPipe ? [] : [normalizePath(file)];

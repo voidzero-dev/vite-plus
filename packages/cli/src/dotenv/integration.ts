@@ -15,6 +15,13 @@ export const VARLOCK_VARIABLE = /^_{1,2}VARLOCK_/;
  */
 export const BUILD_PHASE = '__VARLOCK_EXECUTION_PHASE';
 
+/**
+ * The variable that `vp test` sets for its workers when `__VARLOCK_ENV` has the
+ * env of the tests: their Vite mode. Without a schema of the tests, a worker can
+ * have the env of `varlock run` there.
+ */
+export const TEST_ENV_MARK = '__VARLOCK_TEST_ENV';
+
 /** An item of the env graph that the integration loaded: the fields that Vite+ reads. */
 export interface LoadedEnvItem {
   value?: JsonValue;
@@ -102,6 +109,22 @@ export function loadedText({ value, envStr }: LoadedEnvItem): string | undefined
   return value === undefined || typeof value === 'object' ? envStr : (envStr ?? String(value));
 }
 
+/**
+ * The text that varlock writes to `process.env` for `item` of a graph with
+ * `settings`, or `undefined` when it takes the variable out.
+ */
+export function injectedText(
+  item: LoadedEnvItem,
+  settings?: LoadedEnvGraph['settings'],
+): string | undefined {
+  return loadedText(item) ?? (settings?.injectUndefinedAsEmpty === true ? '' : undefined);
+}
+
+/** The items of `graph` that varlock writes to `process.env`. */
+export function injectedItems(graph: LoadedEnvGraph | undefined): LoadedEnvGraph['config'] {
+  return graph?.settings?.disableProcessEnvInjection === true ? {} : (graph?.config ?? {});
+}
+
 /** Whether the integration writes the value of `item` into the code that reads `ENV`. */
 export function isInlined({ isDynamic, isSensitive }: LoadedEnvItem): boolean {
   return !(isDynamic ?? isSensitive);
@@ -133,20 +156,22 @@ export function loadedPaths(graph: LoadedEnvGraph): Array<string> {
   );
 }
 
-/** The files that varlock looked for and did not find. */
-export function absentPaths(graph: LoadedEnvGraph): Array<string> {
-  return graphPaths(graph, graph.absentSourcePaths ?? []);
+/**
+ * The files that varlock looked for: the loaded ones, those that the user
+ * switched off with `# @disable`, and those that do not exist.
+ */
+export function knownPaths(graph: LoadedEnvGraph): Array<string> {
+  const { sources = [], absentSourcePaths = [] } = graph;
+  const files = sources.flatMap((source) => source.path ?? []);
+  return graphPaths(graph, [...files, ...absentSourcePaths]);
 }
 
 /**
  * The environment whose files varlock looked for, from `@currentEnv` or from
- * `--env`: the graph then lists `.env.[name]` and `.env.[name].local`, as
- * loaded or as absent.
+ * `--env`: the graph then has `.env.[name]` and `.env.[name].local`.
  */
 export function loadedEnvironment(graph: LoadedEnvGraph): string | undefined {
-  const files = new Set(
-    [...loadedPaths(graph), ...absentPaths(graph)].map((file) => path.basename(file)),
-  );
+  const files = new Set(knownPaths(graph).map((file) => path.basename(file)));
   for (const file of files) {
     const name = /^\.env\.(.+)\.local$/.exec(file)?.[1];
     if (name !== undefined && files.has(`.env.${name}`)) {

@@ -5,7 +5,13 @@ import path from 'node:path';
 import type { InlineConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { recordAppliedGraph, recordFailedGraph, requestLoad } from '../load-request.ts';
+import { TEST_ENV_MARK } from '../integration.ts';
+import {
+  appliedGraph,
+  recordAppliedGraph,
+  recordFailedGraph,
+  requestLoad,
+} from '../load-request.ts';
 import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
 import {
   loadedSchemaRoot,
@@ -113,7 +119,9 @@ describe('in a test file, whose process has the env of the tests', () => {
     for (const [key, value] of Object.entries(values)) {
       vi.stubEnv(key, value);
     }
-    vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ config, overrideKeys: ['VITE_SHELL'] }));
+    const graph = { basePath: root, config, overrideKeys: ['VITE_SHELL'] };
+    vi.stubEnv('__VARLOCK_ENV', JSON.stringify(graph));
+    vi.stubEnv(TEST_ENV_MARK, 'test');
     fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nTOKEN=own\nVITE_SHELL=own\n');
   });
 
@@ -128,6 +136,27 @@ describe('in a test file, whose process has the env of the tests', () => {
     expect(loadEnv('production', root)).toEqual({ ...own, VITE_PIN: 'by the test' });
     // The test reads them.
     expect(process.env).toMatchObject({ VITE_API: 'tests', TOKEN: 'tests' });
+  });
+
+  it('`loadEnv` has the env of the tests for their mode and directory', () => {
+    startEnvironment();
+    const app = path.join(root, 'app');
+    fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, '.env'), 'VITE_API=app\n');
+    // A setup file can copy the result to `process.env`.
+    const resolved = { VITE_API: 'tests', VITE_PIN: 'tests', VITE_SHELL: 'shell' };
+    expect(loadEnv('test', root)).toEqual(resolved);
+    expect(loadEnv('test', root, '')).toMatchObject({ ...resolved, TOKEN: 'tests' });
+    expect(loadEnv('test', app)).toEqual({ VITE_API: 'app', VITE_SHELL: 'shell' });
+    expect(loadEnv('test', false)).toEqual({ VITE_SHELL: 'shell' });
+  });
+
+  it('is the one of `varlock run` when the tests have no schema', async () => {
+    vi.stubEnv(TEST_ENV_MARK, undefined);
+    startEnvironment();
+    const ofParent = { VITE_API: 'tests', VITE_PIN: 'tests', VITE_SHELL: 'shell' };
+    expect(loadEnv('production', root)).toEqual(ofParent);
+    expect(await clientEnv()).toEqual({ before: ofParent, after: ofParent });
   });
 
   it('`loadEnv` has none of them for an app that loaded its own schema', () => {
@@ -155,6 +184,8 @@ describe('unloadUnusedSchema', () => {
     expect(process.env).not.toHaveProperty('SCHEMA_VALUE');
     expect(process.env).not.toHaveProperty('__VARLOCK_ENV');
     expect(loadedSchemaRoot()).toBeUndefined();
+    // A server that runs on gives the process its env again.
+    expect(appliedGraph()).toBeUndefined();
     // Without this, `vp dev` stops each response with one of the values.
     expect(forgetEnv).toHaveBeenCalledOnce();
     vi.stubEnv('SHELL_VALUE', 'new');
@@ -211,6 +242,16 @@ describe('loadEnv', () => {
       variables: { VITE_VERSION: '1.2.3' },
     });
     expect(loadEnv('production', root)).toEqual({ VITE_VERSION: '1.2.3' });
+  });
+
+  it('has a value that the earlier config exports with `@disableProcessEnvInjection`', () => {
+    loadSchemaWith({ VITE_API: 'schema' });
+    recordAppliedGraph({
+      config: { VITE_API: { value: 'schema' } },
+      settings: { disableProcessEnvInjection: true },
+    });
+    // As in `process.env.VITE_API = ENV.VITE_API`.
+    expect(loadEnv('production', root)).toEqual({ VITE_API: 'schema' });
   });
 
   it('sets the variables that Vite reads later', () => {

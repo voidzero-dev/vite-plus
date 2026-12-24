@@ -11,6 +11,8 @@ import { pkgRoot } from '../../utils/path.ts';
 import { LEAK_ERROR } from '../dev-server.ts';
 import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
 import type { VarlockIntegration } from '../integration.ts';
+import { TEST_ENV_MARK } from '../integration.ts';
+import { PARENT_VALUES } from '../parent-env.ts';
 import { configRoot, flattenPlugins, isTestProject, isVitestConfig } from '../process-schema.ts';
 import { importVarlock } from '../varlock-modules.ts';
 import { resolveTestConfig } from './test-config.ts';
@@ -87,13 +89,22 @@ describe('@varlock/vite-integration', () => {
     // The import copied these two from the shell.
     getPreInjectionProcessEnv().VP_TEST_CHANGED = 'of the shell';
     getPreInjectionProcessEnv().VP_TEST_GONE = 'of the shell';
+    // Vite+ sets these two for its child processes, and so did the parent process.
+    const ofVitePlus = [TEST_ENV_MARK, PARENT_VALUES];
+    for (const name of ofVitePlus) {
+      getPreInjectionProcessEnv()[name] = 'of the parent';
+    }
     // Server code calls it when it imports varlock.
     initVarlockEnv();
     for (const text of ['of a plugin', 'of its next change']) {
       vi.stubEnv('VP_TEST_CHANGED', text);
       vi.stubEnv('VP_TEST_GONE', undefined);
       vi.stubEnv('VP_TEST_ADDED', text);
+      for (const name of ofVitePlus) {
+        vi.stubEnv(name, text);
+      }
       initVarlockEnv();
+      expect(ofVitePlus.map((name) => process.env[name])).toEqual([text, text]);
       const names = ['VP_TEST_CHANGED', 'VP_TEST_GONE', 'VP_TEST_ADDED', 'DB_HOST'];
       expect(names.map((name) => process.env[name])).toEqual([
         text,

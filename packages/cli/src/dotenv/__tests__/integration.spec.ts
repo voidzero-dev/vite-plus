@@ -5,9 +5,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
-  absentPaths,
   environmentFiles,
+  injectedText,
   isInlined,
+  knownPaths,
   loadedEnvironment,
   loadedPaths,
   loadedText,
@@ -24,6 +25,15 @@ describe('loadedText', () => {
     expect(loadedText({ value: ['a', 'b'], envStr: 'a,b' })).toBe('a,b');
     expect(loadedText({ value: '' })).toBe('');
     expect(loadedText({})).toBeUndefined();
+  });
+});
+
+describe('injectedText', () => {
+  it('is an empty text without a value only with `@injectUndefinedAsEmpty`', () => {
+    expect(injectedText({})).toBeUndefined();
+    expect(injectedText({}, { injectUndefinedAsEmpty: false })).toBeUndefined();
+    expect(injectedText({}, { injectUndefinedAsEmpty: true })).toBe('');
+    expect(injectedText({ value: 3000 }, { injectUndefinedAsEmpty: true })).toBe('3000');
   });
 });
 
@@ -64,11 +74,19 @@ describe('the files of a graph', () => {
       path.join(basePath, '.env.staging'),
       path.join(basePath, '.env.schema'),
     ]);
-    expect(absentPaths(graph)).toEqual([
-      path.join(basePath, '.env'),
-      path.join(basePath, '.env.staging.local'),
-    ]);
     expect(loadedPaths({ config: {} })).toEqual([]);
+  });
+
+  it('are known also when they are disabled or absent', () => {
+    const files = [
+      '.env.staging',
+      '../shared/.env.schema',
+      '.env.schema',
+      '.env',
+      '.env.staging.local',
+    ];
+    expect(knownPaths(graph)).toEqual(files.map((file) => path.join(basePath, file)));
+    expect(knownPaths({ config: {} })).toEqual([]);
   });
 
   it('tell the environment that varlock looked for', () => {
@@ -78,6 +96,10 @@ describe('the files of a graph', () => {
     // `.env.local` alone names no environment.
     const local = { ...without, absentSourcePaths: ['.env', '.env.local'] };
     expect(loadedEnvironment(local)).toBeUndefined();
+    // The user can switch a file off with `# @disable`.
+    const disabled = { path: '.env.staging.local', enabled: false };
+    const sources = [{ path: '.env.staging' }, disabled, { path: '.env.schema' }];
+    expect(loadedEnvironment({ ...graph, sources, absentSourcePaths: [] })).toBe('staging');
   });
 });
 

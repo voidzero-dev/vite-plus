@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
+import { encryptEnvBlobSync } from 'varlock/encrypt-env';
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
 import {
   build,
@@ -18,9 +19,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
+import { parseEnvGraph } from '../env-graph.ts';
 import { handlerOf } from '../integration-hooks.ts';
 import type { LoadedEnvGraph } from '../integration.ts';
-import { BUILD_PHASE, loadedText } from '../integration.ts';
+import { BUILD_PHASE, loadedText, TEST_ENV_MARK } from '../integration.ts';
 import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
 import type { DotenvPlugins } from '../schema-plugins.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
@@ -46,7 +48,10 @@ const servers: Array<ViteDevServer> = [];
 
 beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-')));
-  vi.stubEnv(CONFIG_METADATA_ENV, undefined);
+  // Vite+ sets the second one for the processes below this one.
+  for (const name of [CONFIG_METADATA_ENV, '__VARLOCK_PARENT_VALUES']) {
+    vi.stubEnv(name, undefined);
+  }
   // A process loads one schema, and each test has its own mocks of varlock.
   resetProcessState();
   vi.resetModules();
@@ -70,6 +75,7 @@ beforeEach(async () => {
 afterEach(async () => {
   initVarlockEnv.mockReset();
   vi.doUnmock('../process-schema.ts');
+  vi.doUnmock('@voidzero-dev/vite-task-client');
   await Promise.all(servers.splice(0).map((server) => server.close()));
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -86,19 +92,38 @@ async function importOtherCopy(): Promise<void> {
   ({ defineConfig } = await import('../../define-config.ts'));
 }
 
-/**
- * Go on as in a worker that starts with `items`, the env of the tests. The shell
- * set those in `overrideKeys`.
- */
+interface ParentEnv {
+  /** The items that the shell set. */
+  overrideKeys?: Array<string>;
+  /** Whether it is the one of `varlock run`, and not the env of the tests. */
+  isOfVarlockRun?: boolean;
+  /** The key with which the parent process encrypted it. */
+  key?: string;
+  /** Whether this process is a cached `vp run` task, which hides the graph. */
+  isHidden?: boolean;
+}
+
+/** Go on as in a process that has `items` from its parent, such as a worker of `vp test`. */
 async function inheritEnv(
   items: LoadedEnvGraph['config'],
-  overrideKeys: Array<string> = [],
+  { overrideKeys = [], isOfVarlockRun = false, key, isHidden = false }: ParentEnv = {},
 ): Promise<void> {
   for (const [name, item] of Object.entries(items)) {
     vi.stubEnv(name, loadedText(item));
   }
-  const graph: LoadedEnvGraph = { config: items, overrideKeys };
-  vi.stubEnv('__VARLOCK_ENV', JSON.stringify(graph));
+  const graph = JSON.stringify({ config: items, overrideKeys });
+  const env: NodeJS.Dict<string> = {
+    __VARLOCK_ENV: key === undefined ? graph : encryptEnvBlobSync(graph, key),
+    _VARLOCK_ENV_KEY: key,
+  };
+  for (const [name, value] of Object.entries(env)) {
+    vi.stubEnv(name, isHidden ? undefined : value);
+  }
+  vi.stubEnv(TEST_ENV_MARK, isOfVarlockRun ? undefined : 'test');
+  vi.doMock('@voidzero-dev/vite-task-client', () => ({
+    getEnv: (name: string) => (isHidden ? env[name] : undefined),
+    getEnvs: () => (isHidden ? env : {}),
+  }));
   resetProcessState();
   await importOtherCopy();
 }
@@ -641,18 +666,22 @@ describe('a config with a schema', () => {
     ]);
   });
 
-  it('removes a secret of `varlock run` that the schema does not have', async () => {
-    // The command runs below `varlock run`, and not in a test.
+  it.each<[string, ParentEnv & { isInTest?: boolean }]>([
+    ['the parent process', {}],
+    ['a parent that encrypts them', { key: 'a'.repeat(64) }],
+    ['a parent whose graph a cached task hides', { isHidden: true }],
+    ['the parent of `vp test`, whose tests have no schema', { isInTest: true }],
+  ])('removes a secret of %s that the schema does not have', async (_name, parent) => {
     vi.doMock(import('../process-schema.ts'), async (importOriginal) => ({
       ...(await importOriginal()),
-      isTestWorker: () => false,
+      isTestWorker: () => parent.isInTest === true,
     }));
     const items = {
       VITE_KEY: { value: 'sk', isSensitive: true },
       VITE_SHELL: { value: 'shell', isSensitive: true },
       VITE_PUBLIC: { value: 'public' },
     };
-    await inheritEnv(items, ['VITE_SHELL']);
+    await inheritEnv(items, { ...parent, overrideKeys: ['VITE_SHELL'], isOfVarlockRun: true });
     write('.env.schema');
     const { resolved, warnings } = await resolve(defineConfig({ root }), 'serve');
     expect(resolved.env).toMatchObject({ VITE_SHELL: 'shell', VITE_PUBLIC: 'public' });
@@ -691,6 +720,25 @@ describe('a config with a schema', () => {
     expect(resolved.clearScreen).toBe(false);
   });
 
+  it('stops a build without a key also when a text turns `@encryptInjectedEnv` on', async () => {
+    write('.env.schema');
+    // As for `@encryptInjectedEnv=$VERCEL`.
+    const graph = parseEnvGraph('{"config":{},"settings":{"encryptInjectedEnv":"1"}}');
+    varlock.graph = graph ?? { config: {} };
+    vi.stubEnv('_VARLOCK_ENV_KEY', undefined);
+    const entry: Plugin = {
+      name: 'entry',
+      resolveId: (id) => (/\bserver$/.test(id) ? SERVER_INIT : undefined),
+    };
+    const config = defineConfig({
+      root,
+      plugins: [entry],
+      dotenv: { ssrInjectMode: 'resolved-env' },
+      build: { ssr: 'server', write: false },
+    });
+    await expect(runBuild(config)).rejects.toThrow('`_VARLOCK_ENV_KEY` is not set');
+  });
+
   it('needs loaded files with `dotenv.schema: true`', async () => {
     write('package.json', JSON.stringify({ varlock: { loadPath: './env/' } }));
     varlock.graph = { basePath: path.join(root, 'env'), sources: [{ enabled: true }], config: {} };
@@ -710,8 +758,10 @@ describe('a config with a schema', () => {
   });
 });
 
-/** Start a server with a schema. Its next config has the returned options. */
-async function startWithSchema(): Promise<{ server: ViteDevServer; dotenv: DotenvOptions }> {
+/** Start a server with a schema and `plugins`. Its next config has the returned options. */
+async function startWithSchema(
+  ...plugins: Array<Plugin>
+): Promise<{ server: ViteDevServer; dotenv: DotenvOptions }> {
   write('.env.schema');
   varlock.injectsEnv = true;
   varlock.graph = { config: { VITE_STAGE: { value: 'schema' } } };
@@ -722,7 +772,7 @@ async function startWithSchema(): Promise<{ server: ViteDevServer; dotenv: Doten
     enforce: 'pre',
     config: { order: 'pre', handler: () => ({ dotenv }) },
   };
-  const server = await startServer(defineConfig({ root, plugins: [switcher] }));
+  const server = await startServer(defineConfig({ root, plugins: [switcher, ...plugins] }));
   return { server, dotenv };
 }
 
@@ -776,6 +826,30 @@ describe('`vp dev`', () => {
     expect(JSON.parse(graph ?? '')).toMatchObject({ config: {} });
     expect(process.env).not.toHaveProperty('__VARLOCK_ENV');
   });
+
+  it.each(['turns the schema off', 'deletes the schema'])(
+    'keeps its env when the user %s, and the restart fails after that',
+    async (name) => {
+      const broken: Plugin = {
+        name: 'broken',
+        configResolved() {
+          if (servers.length > 0) {
+            throw new Error('A mistake in a plugin');
+          }
+        },
+      };
+      const { server, dotenv } = await startWithSchema(broken);
+      if (name === 'turns the schema off') {
+        dotenv.schema = false;
+      } else {
+        fs.rmSync(path.join(root, '.env.schema'));
+      }
+      await server.restart();
+      // Server code reads it.
+      await request(server, '/api');
+      expect(process.env.VITE_STAGE).toBe('schema');
+    },
+  );
 
   it('keeps the env that vite.config.ts loads itself without a schema', async () => {
     const { server, dotenv } = await startWithSchema();
@@ -857,6 +931,18 @@ describe('`vp dev`', () => {
       expect(varlock.restored).toEqual(['development']);
     },
   );
+
+  it('does not show the errors of a build in the same process after a restart fails', async () => {
+    write('.env.schema');
+    const server = await startServer(defineConfig({ root, plugins: [failInRestart('pre')] }));
+    // The developer does not have the secrets of production.
+    varlock.error = 'TOKEN is required';
+    await expect(resolve(defineConfig({ root }))).rejects.toThrow('so nothing was built');
+    await server.restart();
+    await request(server, '/');
+    expect(varlock.integration.varlockLastError).toBeUndefined();
+    expect(varlock.restored).toEqual(['development']);
+  });
 
   it('keeps a variable of the shell that server code takes away with an invalid env', async () => {
     write('.env.schema');
@@ -1334,6 +1420,21 @@ describe('a command that a global setup of `vp test` calls', () => {
     expect(init?.code).toContain("Symbol.for('vite-plus:dotenv-test-env')");
   });
 
+  it('sets no variable when an open server answers after a build fails', async () => {
+    const server = await startServer(defineConfig({ root }));
+    varlock.error = 'STAGE is not valid';
+    await expect(runBuild(defineConfig({ root }))).rejects.toThrow('so nothing was built');
+    varlock.error = undefined;
+    expect((await server.transformRequest('/main.js'))?.code).toContain('log("development")');
+    await runBuild(defineConfig({ root }));
+    // The values of the tests are not those of the setup.
+    expect(varlock.loads.at(-1)).toEqual({
+      root,
+      environment: 'production',
+      allowsMissingBootValues: true,
+    });
+  });
+
   it('does not change what the modules of the tests get', async () => {
     const tests = await startServer(defineConfig({ root, mode: 'test', plugins: testRun }));
     // A build has its config, and its bundle did not start yet.
@@ -1415,7 +1516,7 @@ describe('a command that a test file calls', () => {
           VITE_PIN: { value: '48219377', isSensitive: true },
           VITE_SHELL: { value: 'of the shell' },
         },
-        ['VITE_SHELL'],
+        { overrideKeys: ['VITE_SHELL'] },
       );
       write('app/index.html', '<title>%VITE_NAME%</title><script type="module" src="/main.js">');
       write('app/main.js', 'console.log(import.meta.env.VITE_NAME, import.meta.env);');
@@ -1435,6 +1536,30 @@ describe('a command that a test file calls', () => {
       expect(output).toContain('of the shell');
       expect(output).not.toMatch(/of the tests|48219377/);
       expect(process.env).toMatchObject({ VITE_NAME: 'of the tests', VITE_PIN: '48219377' });
+    },
+  );
+
+  it.each([
+    ['without a schema', false],
+    ['with its own schema', true],
+  ])(
+    'has the values of `varlock run` in an app %s when the tests have no schema',
+    async (_name, hasSchema) => {
+      const items = {
+        VITE_NAME: { value: 'of the workspace' },
+        VITE_PIN: { value: '48219377', isSensitive: true },
+      };
+      await inheritEnv(items, { isOfVarlockRun: true });
+      write('app/main.js', 'console.log(import.meta.env);');
+      const app = write('app/index.html', '<script type="module" src="/main.js"></script>');
+      if (hasSchema) {
+        write('app/.env.schema');
+      }
+      const output = await buildOutput(app, defineConfig({ root: app, mode: 'production' }));
+      expect(output).toContain('of the workspace');
+      // As for each command below `varlock run`, only a schema removes the secret.
+      expect(output.includes('48219377')).toBe(!hasSchema);
+      expect(process.env).toMatchObject({ VITE_NAME: 'of the workspace', VITE_PIN: '48219377' });
     },
   );
 
@@ -1472,7 +1597,8 @@ describe('a command that a test file calls', () => {
     const before = { ...process.env };
     await runBuild(defineConfig({ root, plugins: [reader] }));
     expect(stages).toEqual(['production']);
-    expect({ ...process.env }).toEqual(before);
+    const { __VARLOCK_PARENT_VALUES: _items, ...after } = process.env;
+    expect(after).toEqual(before);
     // With this one, a public item with `@dynamic` would throw in the test.
     expect(process.env[BUILD_PHASE]).toBeUndefined();
   });
@@ -1500,6 +1626,26 @@ describe('a command that a test file calls', () => {
       'production',
       undefined,
     ]);
+  });
+
+  it('leaves a variable that the test sets while several builds run', async () => {
+    const modes = ['production', 'development', 'staging'];
+    varlock.graphs.staging = { config: { STAGE: { value: 'staging' } } };
+    // For example the address of a container that starts in the meantime.
+    const setter: Plugin = {
+      name: 'setter',
+      buildStart: () => void vi.stubEnv('STAGE', 'of the test'),
+    };
+    const outputs = await Promise.all(
+      modes.map((mode, index) =>
+        buildOutput(root, defineConfig({ root, mode, plugins: index === 0 ? [setter] : [] })),
+      ),
+    );
+    recordStage();
+    expect(stages).toEqual(['of the test']);
+    for (const [index, mode] of modes.entries()) {
+      expect(outputs[index]).toContain(`log(\`${mode}\`)`);
+    }
   });
 
   it('leaves a variable that one of its plugins sets, as without a schema', async () => {

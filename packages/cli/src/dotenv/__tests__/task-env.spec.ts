@@ -126,6 +126,21 @@ describe('variablesHiddenFrom', () => {
     expect(task.variablesHiddenFrom(graph, { KNOWN: 'shell' })).toEqual({ TOKEN: 'shell' });
   });
 
+  it('lists no value that a parent process resolved for a schema of its own', async () => {
+    vi.stubEnv('__VARLOCK_PARENT_VALUES', undefined);
+    const { recordParentValues } = await import('../parent-env.ts');
+    const parent = JSON.stringify({
+      config: { API: { value: 'root' }, PORT: { value: '80' } },
+      overrideKeys: ['PORT'],
+    });
+    recordParentValues(
+      (name) => (name === '__VARLOCK_ENV' ? parent : undefined),
+      () => '',
+    );
+    runner.env = { API: 'root', PORT: '80' };
+    expect(task.variablesHiddenFrom({ config: { API: {}, PORT: {} } }, {})).toEqual({ PORT: '80' });
+  });
+
   it('lists an item that the graph leaves out, such as an `@internal` one', () => {
     runner.env = { VAULT_TOKEN: 'shell', KNOWN_TOKEN: 'shell' };
     const graph = graphOf({

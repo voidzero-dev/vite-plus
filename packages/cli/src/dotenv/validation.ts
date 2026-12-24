@@ -9,9 +9,9 @@ import type { ConfigEnv, ResolvedConfig } from 'vite';
 import { hookError } from '../utils/error.ts';
 import type { LoadedEnvGraph, VarlockLoadState } from './integration.ts';
 import {
-  absentPaths,
   environmentFiles,
   isInlined,
+  knownPaths,
   loadedEnvironment,
   loadedPaths,
   loadFailed,
@@ -186,7 +186,7 @@ function checkEnvironment(graph: LoadedEnvGraph, config: ResolvedConfig, command
   const loaded = loadedPaths(graph);
   const selector = environmentSelector(loaded);
   const environment = loadedEnvironment(graph);
-  const directories = new Set([...loaded, ...absentPaths(graph)].map((file) => path.dirname(file)));
+  const directories = new Set(knownPaths(graph).map((file) => path.dirname(file)));
   const filesOf = (name: string) => [
     ...new Set([...directories].flatMap((directory) => environmentFiles(directory, name))),
   ];
@@ -255,7 +255,7 @@ function warnAboutCachedSecrets(
     process.env.VP_RUN_NODE_CLIENT_PATH !== undefined &&
     buildsServer(config, command) &&
     config.dotenv?.ssrInjectMode === 'resolved-env' &&
-    graph.settings?.encryptInjectedEnv !== true &&
+    !graph.settings?.encryptInjectedEnv &&
     Object.values(graph.config).some((item) => item.isSensitive && item.value !== undefined)
   ) {
     warnOnce(

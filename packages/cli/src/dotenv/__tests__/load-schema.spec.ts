@@ -5,7 +5,15 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
-import { keepLoadedEnv, loadSchema, returnToTests } from '../load-schema.ts';
+import {
+  keepLoadedEnv,
+  loadSchema,
+  loadSetupVariables,
+  requestVariables,
+  returnToTests,
+} from '../load-schema.ts';
+import { unloadSchema } from '../own-env.ts';
+import { recordTestEnv } from '../test-env-setup.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
@@ -19,6 +27,8 @@ let load: Load;
 let keepEnv: (directory?: string) => KeptEnv | undefined;
 /** What the end of a command in a test file does. */
 let endCommand: (tests: KeptEnv | undefined) => void;
+/** What the end of a command in a global setup does. */
+let endCommandOfSetup: (tests: KeptEnv | undefined) => void;
 
 beforeEach(() => {
   resetProcessState();
@@ -34,6 +44,13 @@ beforeEach(() => {
     loadSchema(modules, schemaRoot, { mode, ...options });
   keepEnv = (directory = root) => keepLoadedEnv(modules, directory);
   endCommand = (tests) => tests && returnToTests(modules, tests);
+  endCommandOfSetup = (tests) =>
+    tests &&
+    void loadSetupVariables(modules, root, {
+      tests,
+      isOfConfig: () => false,
+      copiesOf: () => new Set(),
+    });
 });
 
 afterEach(() => {
@@ -184,6 +201,61 @@ describe('loadSchema', () => {
     load('development');
     load('development');
     expect(process.env).not.toHaveProperty('TITLE');
+  });
+
+  it('takes the values of the last load away for a schema that has it since', () => {
+    varlock.injectsEnv = true;
+    userEnv = { ...userEnv, OTHER: 'of the shell' };
+    vi.stubEnv('OTHER', 'of the shell');
+    for (const name of ['TITLE', 'GONE', 'ADDED']) {
+      vi.stubEnv(name, undefined);
+    }
+    const config = { TITLE: { value: 'first' }, GONE: { value: 'first' }, OTHER: { value: 'x' } };
+    varlock.graph = { config };
+    load('development');
+    for (const title of ['second', 'third']) {
+      varlock.graph = {
+        config: { ...config, TITLE: { value: title }, GONE: {} },
+        settings: { disableProcessEnvInjection: true },
+      };
+      varlock.hasChangedFile = true;
+      load('development');
+      expect(variables()).toEqual({ OTHER: 'of the shell' });
+    }
+    // None of them counts as a variable that the config set.
+    expect(varlock.loads).toEqual(varlock.loads.map(() => ({ root, environment: 'development' })));
+  });
+
+  it('keeps a value that a script exports itself with `@disableProcessEnvInjection`', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', undefined);
+    const settings = { disableProcessEnvInjection: true };
+    varlock.graph = { config: { TITLE: { value: 'first' } }, settings };
+    load('production');
+    // As in `process.env.TITLE = ENV.TITLE`.
+    vi.stubEnv('TITLE', 'first');
+    varlock.graph = { config: { OTHER: { value: 'x' } } };
+    load('production', { root: path.join(root, 'app') });
+    expect(process.env.TITLE).toBe('first');
+  });
+
+  it('gives varlock the empty text that a script sets, and not its own one', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', undefined);
+    const config = { TITLE: {} };
+    varlock.graph = { config, settings: { injectUndefinedAsEmpty: true } };
+    load('production');
+    load('production');
+    expect(process.env.TITLE).toBe('');
+    varlock.graph = { config };
+    load('staging');
+    vi.stubEnv('TITLE', '');
+    load('staging');
+    expect(varlock.loads).toEqual([
+      { root, environment: 'production' },
+      { root, environment: 'staging' },
+      { root, environment: 'staging', variables: { TITLE: '' } },
+    ]);
   });
 
   it('sees in the final load that the config of a test project deleted a variable', () => {
@@ -369,6 +441,21 @@ describe('loadSchema', () => {
     expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of a script' });
   });
 
+  it('runs an action with the env of a config also when the process has none', () => {
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: { value: 'dev' } } };
+    vi.stubEnv('TITLE', undefined);
+    load('development');
+    const development = keepEnv();
+    // Another server of the process restarts without its schema.
+    unloadSchema();
+    for (let count = 0; count < 2; count++) {
+      expect(process.env).not.toHaveProperty('TITLE');
+      expect(development?.isLoaded()).toBe(false);
+      expect(development?.run(variables)).toMatchObject({ TITLE: 'dev' });
+    }
+  });
+
   it('runs an action, and the env of another schema is still the last load', () => {
     varlock.graphs = { development: { config: {} }, production: { config: {} } };
     const other = path.join(root, 'other');
@@ -455,6 +542,116 @@ describe('a variable that a script sets for another schema', () => {
   });
 });
 
+describe('a variable that changes while several builds run in a test process', () => {
+  const apps = new Set(['web', 'api', 'docs', 'cms']);
+  let tests: KeptEnv | undefined;
+
+  beforeEach(() => {
+    varlock.injectsEnv = true;
+    // No item of `cms` has the name.
+    varlock.graphs = { cms: { config: { OTHER: { value: 'cms' } } } };
+    for (const name of ['test', 'web', 'api', 'docs']) {
+      varlock.graphs[name] = { config: { TITLE: { value: name } } };
+    }
+    for (const name of ['OTHER', 'ADDED', 'GONE']) {
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  /** Start as the main process of `vp test`, or as a worker. */
+  function start(isWorker: boolean): void {
+    const title = isWorker ? 'test' : undefined;
+    userEnv = { ...userEnv, TITLE: title };
+    vi.stubEnv('TITLE', title);
+    load('test');
+    tests = keepEnv();
+    recordTestEnv({ ensure() {}, run: (action) => action() });
+    if (isWorker && tests !== undefined) {
+      requestVariables(tests);
+    }
+  }
+
+  /**
+   * Do `steps`: the name of an app is the load of its build, and then each hook of
+   * it. `test` is a module of the tests that Vitest transforms. Another text is a
+   * new value.
+   */
+  function run(steps: Array<string>): void {
+    const envs = new Map<string, KeptEnv | undefined>();
+    for (const step of steps) {
+      if (step === 'test') {
+        tests?.run(() => {});
+      } else if (!apps.has(step)) {
+        vi.stubEnv('TITLE', step);
+      } else if (envs.has(step)) {
+        envs.get(step)?.ensure();
+      } else {
+        const directory = path.join(root, step);
+        load(step, { root: directory, isBuild: true });
+        envs.set(step, keepEnv(directory));
+      }
+    }
+  }
+
+  const FLOWS: Array<[string, Array<string>, string]> = [
+    ['after both loads', ['web', 'api', 'new', 'web', 'api'], 'new'],
+    ['before the second load, and the first build ends last', ['web', 'new', 'api', 'web'], 'new'],
+    ['before the load of a third build', ['web', 'api', 'new', 'web', 'docs'], 'new'],
+    ['twice', ['web', 'api', 'one', 'web', 'two', 'api', 'web'], 'two'],
+    ['again before the load of a third build', ['web', 'api', 'one', 'web', 'two', 'docs'], 'two'],
+    ['next to a build without the item', ['web', 'cms', 'new', 'web', 'cms', 'web'], 'new'],
+    ['while Vitest transforms a module', ['web', 'api', 'new', 'web', 'test', 'web'], 'new'],
+  ];
+
+  it.each(FLOWS)('counts for a test that sets it %s', (_name, steps, expected) => {
+    start(true);
+    run(steps);
+    endCommand(tests);
+    expect(process.env.TITLE).toBe(expected);
+  });
+
+  it.each(FLOWS)('counts for a global setup that sets it %s', (_name, steps, expected) => {
+    start(false);
+    run(steps);
+    endCommandOfSetup(tests);
+    expect(varlock.loads.at(-1)).toMatchObject({
+      environment: 'test',
+      variables: { TITLE: expected },
+    });
+  });
+
+  it('counts for the next build, also when a hook of another one hides it before', () => {
+    start(false);
+    run(['web', 'api', 'new', 'web', 'docs']);
+    expect(varlock.loads.at(-1)).toMatchObject({
+      environment: 'docs',
+      variables: { TITLE: 'new' },
+    });
+  });
+
+  it('has its old value when a test sets it back', () => {
+    start(true);
+    run(['web', 'cms', 'new', 'web', 'cms']);
+    vi.stubEnv('TITLE', 'test');
+    run(['web']);
+    endCommand(tests);
+    expect(process.env.TITLE).toBe('test');
+  });
+
+  it('stays away when a test deletes it', () => {
+    start(true);
+    const web = path.join(root, 'web');
+    load('web', { root: web });
+    const env = keepEnv(web);
+    load('api', { root: path.join(root, 'api') });
+    vi.stubEnv('TITLE', undefined);
+    env?.ensure();
+    expect(process.env.TITLE).toBe('web');
+    endCommand(tests);
+    expect(process.env).not.toHaveProperty('TITLE');
+  });
+});
+
 describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
   let directory: string;
   let warnings: Array<unknown>;
@@ -463,7 +660,12 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-auto-load-'));
     warnings = [];
     vi.spyOn(console, 'warn').mockImplementation((message: unknown) => void warnings.push(message));
-    varlock.adopt({ basePath: directory, config: {}, absentSourcePaths: ['.env.local'] });
+    varlock.adopt({
+      basePath: directory,
+      config: {},
+      sources: [{ path: '.env.schema' }],
+      absentSourcePaths: ['.env', '.env.local'],
+    });
   });
 
   afterEach(() => {
@@ -485,13 +687,36 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     varlock.adopt({
       basePath: directory,
       config: {},
-      // The schema has `@import(./env/)`.
-      sources: [{ path: '.env.schema' }, { path: 'env/.env.local' }],
-      absentSourcePaths: ['.env.local'],
+      // The schema has `@import(./env/)`, and a file there has `# @disable`.
+      sources: [
+        { path: '.env.schema' },
+        { path: 'env/.env.schema' },
+        { path: 'env/.env.local', enabled: false },
+      ],
+      absentSourcePaths: ['.env', '.env.local', 'env/.env'],
     });
     load('production', { root: directory });
     expect(varlock.loads).toEqual([{ root: directory, environment: 'production' }]);
     expect(warnings).toEqual([expect.stringContaining('of env/.env.production.local.')]);
+  });
+
+  it('gets none from the directory of a file that the schema imports', () => {
+    fs.mkdirSync(path.join(directory, 'shared'));
+    fs.writeFileSync(path.join(directory, 'shared/.env.production'), 'A=1\n');
+    varlock.adopt({
+      basePath: directory,
+      config: {},
+      // The schema has `@import(./shared/.env.schema)` and `@import(./shared/.env.local)`.
+      sources: [
+        { path: '.env.schema' },
+        { path: 'shared/.env.schema' },
+        { path: 'shared/.env.local' },
+      ],
+      absentSourcePaths: ['.env', '.env.local'],
+    });
+    load('production', { root: directory });
+    expect(varlock.loads).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 
   it('stays without these files, and names them, because the user can add one', () => {
@@ -501,6 +726,7 @@ describe('an env that vite.config.ts loaded with `varlock/auto-load`', () => {
     expect(warnings).toEqual([]);
     // `vp dev` watches the files that the graph names.
     expect(varlock.integration.varlockLoadedEnv?.absentSourcePaths).toEqual([
+      '.env',
       '.env.local',
       '.env.development',
       '.env.development.local',

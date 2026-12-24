@@ -2,7 +2,7 @@
 // loads next, and what it loaded last.
 
 import type { LoadedEnvGraph } from './integration.ts';
-import { loadedText } from './integration.ts';
+import { injectedItems, injectedText } from './integration.ts';
 import { processState } from './process-state.ts';
 
 /** What the varlock integration loads next. */
@@ -35,19 +35,28 @@ export interface LoadRequest {
    */
   testEnv?: Readonly<NodeJS.ProcessEnv>;
   /**
+   * In a test process, the variables that a global setup or a test set while
+   * builds run, and that the values of this load replace. The tests get them
+   * back when the build ends.
+   */
+  hiddenVariables?: Readonly<NodeJS.ProcessEnv>;
+  /**
    * The graph of an earlier load, for a config that needs its env again. The
    * next load then takes it, without a run of varlock.
    */
   knownGraph?: LoadedEnvGraph;
 }
 
-function addTexts({ config }: LoadedEnvGraph): void {
+function addTexts(graph: LoadedEnvGraph): void {
   const { loadedTexts } = processState();
-  for (const [name, item] of Object.entries(config)) {
-    const texts = loadedTexts.get(name) ?? new Set();
-    // An item without a value is '' when the schema has `@injectUndefinedAsEmpty`.
-    texts.add(loadedText(item) ?? '');
-    loadedTexts.set(name, texts);
+  for (const name of Object.keys(graph.config)) {
+    loadedTexts.set(name, loadedTexts.get(name) ?? new Set());
+  }
+  for (const [name, item] of Object.entries(injectedItems(graph))) {
+    const text = injectedText(item, graph.settings);
+    if (text !== undefined) {
+      loadedTexts.get(name)?.add(text);
+    }
   }
 }
 
@@ -69,6 +78,13 @@ export function recordAppliedGraph(graph: LoadedEnvGraph): void {
   addTexts(graph);
 }
 
+/** Forget the last graph, whose values are no longer in `process.env`. */
+export function forgetAppliedGraph(): void {
+  const state = processState();
+  state.appliedGraph = undefined;
+  state.loadedTexts.clear();
+}
+
 /**
  * Record the graph of a load that failed. varlock leaves `process.env` as it is
  * then, but the next server module of `vp dev` that sets up `ENV` writes the
@@ -78,7 +94,7 @@ export function recordFailedGraph(graph: LoadedEnvGraph): void {
   addTexts(graph);
 }
 
-/** The names of the items that varlock can have written into `process.env`. */
+/** The names of the items in the last loads. */
 export function loadedNames(): Array<string> {
   return [...processState().loadedTexts.keys()];
 }
@@ -90,8 +106,14 @@ export function hasLoadedText(name: string, text: string): boolean {
 
 /** Whether varlock took the variable `name` out of `process.env`, because its item has no value. */
 export function isTakenAway(name: string): boolean {
-  const applied = appliedGraph()?.config ?? {};
-  return Object.hasOwn(applied, name) && loadedText(applied[name]) === undefined;
+  const graph = appliedGraph();
+  const items = injectedItems(graph);
+  return Object.hasOwn(items, name) && injectedText(items[name], graph?.settings) === undefined;
+}
+
+/** Whether `process.env` can have `value` for the item `name` from varlock. */
+export function isLoadedValue(name: string, value: string | undefined): boolean {
+  return value === undefined ? isTakenAway(name) : hasLoadedText(name, value);
 }
 
 /** The last graph that varlock wrote into `process.env`. A load that fails changes nothing there. */

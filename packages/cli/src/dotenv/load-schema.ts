@@ -6,9 +6,10 @@ import { displayRelative } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph, VarlockIntegration } from './integration.ts';
 import {
-  absentPaths,
+  injectedItems,
+  injectedText,
+  knownPaths,
   loadedEnvironment,
-  loadedPaths,
   loadedText,
   loadFailed,
   VARLOCK_VARIABLE,
@@ -17,7 +18,9 @@ import type { LoadRequest } from './load-request.ts';
 import {
   appliedGraph,
   currentLoadRequest,
+  forgetAppliedGraph,
   hasLoadedText,
+  isLoadedValue,
   isTakenAway,
   loadedNames,
   recordAppliedGraph,
@@ -33,6 +36,7 @@ import {
   restoreSchema,
 } from './process-schema.ts';
 import { trackVariables, variablesHiddenFrom } from './task-env.ts';
+import { hasTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 import { withEnvironment } from './vite-env-files.ts';
@@ -97,6 +101,26 @@ function variablesSetSince(
   return variables;
 }
 
+/**
+ * The hidden variables of the load for `request` that nobody set since: the
+ * process still has the values of the load in their place.
+ */
+function hiddenVariables(request: LoadRequest | undefined): NodeJS.ProcessEnv {
+  const variables = Object.entries(request?.hiddenVariables ?? {});
+  return Object.fromEntries(variables.filter(([name]) => isLoadedValue(name, process.env[name])));
+}
+
+/** All variables that a config, a plugin, or a script set until now, also the hidden ones. */
+function variablesUntilNow(varlock: VarlockModules): NodeJS.ProcessEnv {
+  const last = currentLoadRequest();
+  return {
+    ...last?.variables,
+    ...hiddenVariables(last),
+    // The last command can have loaded another schema.
+    ...variablesSetSince(varlock, last, { isOtherSchema: true }),
+  };
+}
+
 function setVariable(environment: NodeJS.ProcessEnv, name: string, value?: string): void {
   if (value === undefined) {
     delete environment[name];
@@ -117,7 +141,7 @@ function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
   try {
     load();
   } finally {
-    const items = appliedGraph()?.config ?? {};
+    const items = injectedItems(appliedGraph());
     for (const name of Object.keys({ ...own, ...process.env })) {
       if (!Object.hasOwn(items, name) && !VARLOCK_VARIABLE.test(name)) {
         setVariable(process.env, name, own[name]);
@@ -132,28 +156,33 @@ function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
  * that a file decides, does that each time it runs.
  */
 function restoreDeletedItems({ integration, userEnv }: VarlockModules): void {
-  const { config = {}, settings } = appliedGraph() ?? {};
-  if (loadFailed(integration) || settings?.disableProcessEnvInjection === true) {
+  if (loadFailed(integration)) {
     return;
   }
+  const graph = appliedGraph();
   const given = { ...userEnv(), ...currentLoadRequest()?.variables };
-  for (const [name, item] of Object.entries(config)) {
+  for (const [name, item] of Object.entries(injectedItems(graph))) {
     if (process.env[name] === undefined && given[name] === undefined) {
-      setVariable(process.env, name, loadedText(item));
+      setVariable(process.env, name, injectedText(item, graph?.settings));
     }
   }
 }
 
+/** The files that varlock looks for in each directory, without those of an environment. */
+const COMMON_FILES = [DOTENV_SCHEMA_FILE, '.env', '.env.local'];
+
 /**
  * The env files of `mode` that varlock would look for in the directories of
- * `graph`: next to each `.env.local`.
+ * `graph`. An `@import` of a single file does not make a directory one of them.
  */
 function filesOfMode(graph: LoadedEnvGraph, mode: string): Array<string> {
-  return [...loadedPaths(graph), ...absentPaths(graph)].flatMap((file) =>
-    path.basename(file) === '.env.local'
-      ? [`.env.${mode}`, `.env.${mode}.local`].map((name) => path.join(path.dirname(file), name))
-      : [],
-  );
+  const known = new Set(knownPaths(graph));
+  const directories = new Set(Array.from(known, (file) => path.dirname(file)));
+  return [...directories]
+    .filter((directory) => COMMON_FILES.every((name) => known.has(path.join(directory, name))))
+    .flatMap((directory) =>
+      [`.env.${mode}`, `.env.${mode}.local`].map((name) => path.join(directory, name)),
+    );
 }
 
 /** Resolve the env of the first config, unless vite.config.ts did it with `varlock/auto-load`. */
@@ -258,6 +287,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
   const previous = currentLoadRequest();
   const isOtherSchema = previous !== undefined && loadedSchemaRoot() !== schemaRoot;
   const added = variablesSetSince(varlock, previous, { isOtherSchema });
+  const hidden = hiddenVariables(previous);
   if (
     previous !== undefined &&
     isLastLoad(integration, schemaRoot, options) &&
@@ -286,7 +316,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
       varlockDirectory: varlock.directory,
       allowsMissingBootValues: acceptsMissingBootValues(options),
       isProvisional,
-      variables: { ...previous?.variables, ...added },
+      variables: { ...previous?.variables, ...hidden, ...added },
       testEnv,
     });
     if (previous === undefined) {
@@ -348,6 +378,11 @@ export interface KeptEnv {
   /** Whether the process has this env. */
   isLoaded: () => boolean;
   /** Give the process this env, when it has another one. */
+  load: () => void;
+  /**
+   * Do the same for a command that runs. In a test process, a global setup or a
+   * test can set variables in the meantime, and gets them back at the end.
+   */
   ensure: () => void;
   /** Run `action` with this env, and leave the variables of the process as they are. */
   run: <T>(action: () => T) => T;
@@ -367,20 +402,30 @@ export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): Kept
     return undefined;
   }
   const isLoaded = () => appliedGraph() === graph && !loadFailed(integration);
-  const ensure = () => {
+  const loadWith = (next: LoadRequest) => {
+    keepOtherVariables(varlock, () => {
+      requestLoad({ ...next, knownGraph: graph });
+      integration.refreshVarlockEnv(schemaRoot);
+    });
+    recordLoadedSchema(schemaRoot, varlock);
+  };
+  const load = () => {
     if (!isLoaded()) {
-      keepOtherVariables(varlock, () => {
-        requestLoad({ ...request, knownGraph: graph });
-        integration.refreshVarlockEnv(schemaRoot);
-      });
-      recordLoadedSchema(schemaRoot, varlock);
+      loadWith(request);
     }
   };
   return {
     request,
     graph,
     isLoaded,
-    ensure,
+    load,
+    ensure() {
+      if (!isLoaded()) {
+        loadWith(
+          hasTestEnv() ? { ...request, hiddenVariables: variablesUntilNow(varlock) } : request,
+        );
+      }
+    },
     run(action) {
       if (isLoaded()) {
         return action();
@@ -389,11 +434,15 @@ export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): Kept
       const other = keepLoadedEnv(varlock, schema?.root ?? schemaRoot);
       // varlock then changes only a copy of the variables.
       return withEnvironment({ ...process.env }, () => {
-        ensure();
+        load();
         try {
           return action();
         } finally {
-          other?.ensure();
+          if (other === undefined) {
+            forgetAppliedGraph();
+          } else {
+            other.load();
+          }
           restoreSchema(schema);
         }
       });
@@ -447,7 +496,7 @@ export function requestVariables(tests: KeptEnv): void {
 /** Give the process the env of `tests`, and leave the variables that a test set. */
 export function returnToTests(varlock: VarlockModules, tests: KeptEnv): void {
   const own = ownEnvironment(varlock);
-  tests.ensure();
+  tests.load();
   for (const name of Object.keys(tests.graph.config)) {
     setVariable(process.env, name, own[name]);
   }
@@ -478,13 +527,8 @@ export function loadSetupVariables(
   schemaRoot: string,
   { tests, isOfConfig, copiesOf }: TestVariables,
 ): Array<string> {
-  const last = currentLoadRequest();
   const { config } = tests.graph;
-  // The last command of the setup can have loaded another schema.
-  const added = {
-    ...last?.variables,
-    ...variablesSetSince(varlock, last, { isOtherSchema: true }),
-  };
+  const added = variablesUntilNow(varlock);
   const copies = copiesOf(added);
   const known = tests.request.variables;
   const isLoaded = tests.isLoaded();

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { ConfigEnv, InlineConfig, Plugin, UserConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TEST_ENV_MARK } from '../integration.ts';
 import {
   allowOtherSchema,
   claimResolution,
@@ -15,6 +16,7 @@ import {
   isSchemaLoaded,
   ownSchemaRoot,
   recordLoadedSchema,
+  recordRootConfig,
 } from '../process-schema.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
@@ -186,6 +188,15 @@ describe('the loaded schema', () => {
     const copy = await import('../process-schema.ts');
     expect(copy.isSchemaLoaded).not.toBe(isSchemaLoaded);
     expect(copy.loadedSchemaRoot()).toBe(root);
+  });
+});
+
+describe('recordRootConfig', () => {
+  it('forgets the mark of another test run, whose test started this command', () => {
+    vi.stubEnv(TEST_ENV_MARK, 'test');
+    recordRootConfig({ isSchemaOff: false, schemaRoot: undefined, mode: 'test' });
+    expect(process.env).not.toHaveProperty(TEST_ENV_MARK);
+    vi.unstubAllEnvs();
   });
 });
 

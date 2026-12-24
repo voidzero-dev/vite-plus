@@ -131,16 +131,19 @@ it('lets the file decide when a script changes a variable to its text', () => {
 });
 
 it('names the copies that only varlock can resolve', () => {
-  write(FILES);
+  write({ ...FILES, '.env': `${FILES['.env']}VP_NONE=\n` });
   const variables = {
     VP_KEY: 'exec("get-key")',
     VP_URL: 'https://$VP_HOST/v1',
     // No env file has these texts.
     VP_TITLE: 'exec("title")',
+    VP_EMPTY: '',
     VP_HOST: 'api.test',
     VP_GONE: undefined,
   };
   expect([...unresolvedCopies(variables, root, 'production')]).toEqual(['VP_KEY', 'VP_URL']);
+  // varlock reads the empty text of a file as no value.
+  expect([...unresolvedCopies({ VP_NONE: '' }, root, 'production')]).toEqual(['VP_NONE']);
 });
 
 it('gives a copy the value that varlock set before it', () => {
