@@ -8,7 +8,6 @@ steps = [
   { argv = ["vp", "exec", "--filter", "lib-c", "--", "echo", "lib-only"], comment = "exact name filter", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "app-a...", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "filter with dependencies", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "app-a^...", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "dependencies only, exclude self", continue-on-failure = true },
-  { argv = ["vp", "exec", "-r", "--parallel", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "parallel mode", continue-on-failure = true },
   { argv = ["vp", "exec", "-r", "-c", "echo shell-$VP_PACKAGE_NAME"], comment = "recursive + shell mode (vp's own shell expands the variable)", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "./packages/app-a", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "path filter", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "{./packages/app-a}", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "braced path filter", continue-on-failure = true },
@@ -34,5 +33,55 @@ skip-platforms = ["windows"]
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.19.0"], snapshot = false },
   { argv = ["vp", "exec", "--filter", "app-*", "--", "node", "../../assert-injected-pnpm.cjs"], comment = "Sequential workspace execution carries the package-manager PATH and its tool set" },
-  { argv = ["vp", "exec", "--filter", "app-*", "--parallel", "--", "node", "../../assert-injected-pnpm.cjs"], comment = "Parallel workspace execution carries the same environment" },
+  { argv = ["vp", "exec", "--filter", "app-*", "--parallel", "--", "node", "../../assert-injected-pnpm.cjs"], snapshot = false },
+]
+
+[[case]]
+name = "exec_parallel_streams_output"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "stream-parallel.cjs"], comment = "Every package prints before any of them finishes" },
+]
+
+[[case]]
+name = "exec_parallel_isolates_pipes"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "pipe-isolation.cjs"], comment = "A package that makes its stdout pipe non-blocking does not break the writes of another package" },
+]
+
+[[case]]
+name = "exec_parallel_keeps_merged_lines_whole"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "merged-streams.cjs"], comment = "Lines from stdout and stderr stay whole when both go to one pipe" },
+]
+
+[[case]]
+name = "exec_parallel_survives_early_reader_exit"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "early-reader-exit.cjs"], comment = "Commands finish successfully after the reader goes away" },
+]
+
+[[case]]
+name = "exec_parallel_starts_with_paused_reader"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "paused-reader.cjs"], comment = "Every package starts even when nobody reads the output yet" },
+]
+
+[[case]]
+name = "exec_parallel_reports_output_errors"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "--version"], snapshot = false, timeout = 120000, comment = "Prepare Node.js before the file size limit applies" },
+  { argv = ["sh", "-c", "ulimit -f 1; vp exec --filter 'app-*' --parallel --report-summary -- node -p \"'x'.repeat(4096)\" > output.log"], comment = "Output that cannot be written, as on a full disk, fails the run", continue-on-failure = true },
+  { argv = ["node", "-p", "const s = require('./vp-exec-summary.json').executionStatus; Object.keys(s).map((name) => `${name}: ${s[name].status}`).join('\\n')"], comment = "The summary is still written" },
 ]
