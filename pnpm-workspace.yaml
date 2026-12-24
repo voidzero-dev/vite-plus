@@ -41,7 +41,7 @@ catalog:
   bingo: ^0.18.0
   cac: ^7.1.0
   cross-spawn: ^7.1.2
-  detect-indent: ^7.0.2
+  detect-indent: ^8.0.0
   detect-newline: ^4.0.1
   emnapi: 2.0.0-beta.6
   execa: ^9.2.0
