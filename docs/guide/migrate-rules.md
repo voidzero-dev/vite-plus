@@ -236,8 +236,11 @@ Migration also keeps an ESLint or Prettier devDependency that a script or compon
 
 An ESLint plugin also stays if one of these files names it in `jsPlugins`, directly or through `imports` in `package.json`:
 
-- an `.oxlintrc.json` or `.oxlintrc.jsonc` in the root or a workspace package, or a config that it extends;
+- the `.oxlintrc.json` in the root;
+- an `.oxlintrc.json` or `.oxlintrc.jsonc` in a workspace package, or a config that it extends;
 - a source file, such as a `vite.config.ts` with a `lint` block or a shared module with lint settings.
+
+`@oxlint/migrate` removes `extends` from the `.oxlintrc.json` in the root, and migration warns about it. A plugin that only such an extended config names does not stay.
 
 If such a plugin has a required peer dependency on `eslint` or on another ESLint package, that package also stays, and the summary names it. It stays in the package that declares the plugin. If that package does not list it, it stays in the root, or in the other workspace packages if the root does not list it either. Migration reads the peers from the installed plugin. If the plugin is not installed, migration keeps `eslint`.
 
