@@ -170,7 +170,7 @@ export function scriptsNeedTsdown(
   pkg: DependencyBag & { scripts?: Record<string, string> },
 ): boolean {
   return Object.values(pkg.scripts ?? {}).some(
-    (script) => typeof script === 'string' && fallbackScriptHasTsdownConfigFlag(script),
+    (script) => typeof script === 'string' && scriptHasTsdownConfigFlag(script),
   );
 }
 
@@ -1017,7 +1017,7 @@ function containsStandaloneTsdownToken(script: string): boolean {
   return false;
 }
 
-function fallbackScriptHasTsdownConfigFlag(script: string): boolean {
+function scriptHasTsdownConfigFlag(script: string): boolean {
   if (!containsStandaloneTsdownToken(script)) {
     return false;
   }
@@ -5197,7 +5197,7 @@ function packageDirRequiresTsdown(projectPath: string): boolean {
   const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
-  return pkg !== undefined && packageRequiresTsdown(pkg);
+  return pkg !== undefined && (packageRequiresTsdown(pkg) || scriptsNeedTsdown(pkg));
 }
 
 function rewriteTsdownPackageScripts(

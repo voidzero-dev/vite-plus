@@ -1143,6 +1143,7 @@ describe('runtime tsdown scripts in a workspace', () => {
     },
     { config: '.', root: 'tsdown', kept: false },
     { config: '.', root: `tsdown && ${umd}`, kept: true },
+    { config: '.', root: 'node node_modules/.bin/tsdown -c tsdown.config.json', kept: true },
   ])('finishes in one run: $config JSON, root `$root`, library `$library`', (testCase) => {
     const { config, root, library, kept } = testCase;
     const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
