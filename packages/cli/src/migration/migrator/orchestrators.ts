@@ -26,6 +26,8 @@ import {
   ensurePnpmWorkspaceExoticSubdepsSetting,
   ensurePnpmWorkspacePackages,
   findYarnWorkspaceHoisting,
+  dropDefaultTsdownConfigFlags,
+  workspacePackagesNeedTsdown,
   getWorkspaceProjectPaths,
   hasDirectVitePlusInstallEntry,
   hasOwnWebdriverioDependency,
@@ -38,7 +40,7 @@ import {
   mergeManagedPnpmPeerDependencyRules,
   pnpmPeerDependencyRuleKeys,
   mergeStagedConfigToViteConfig,
-  mergeTsdownConfigFile,
+  mergeWorkspaceTsdownConfigs,
   mergeViteConfigFiles,
   migratePnpmOverridesToWorkspaceYaml,
   migratePnpmSettingsToWorkspaceYaml,
@@ -97,6 +99,7 @@ export function rewriteStandaloneProject(
     return;
   }
 
+  dropDefaultTsdownConfigFlags([projectPath]);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -380,7 +383,7 @@ export function rewriteStandaloneProject(
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
-  mergeTsdownConfigFile(projectPath, silent, report);
+  mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, {
     oxlintOwnerDirs,
@@ -407,6 +410,7 @@ export function rewriteMonorepo(
   report?: MigrationReport,
   importRuleConfig?: string,
 ): void {
+  dropDefaultTsdownConfigFlags(getWorkspaceProjectPaths(workspaceInfo));
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -602,7 +606,7 @@ export function rewriteMonorepo(
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
-  mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report);
+  mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, {
     oxlintOwnerDirs,
@@ -668,7 +672,6 @@ export function rewriteMonorepoProject(
     workspaceContext?.rootDir,
     workspaceContext?.oxlintConfigs,
   );
-  mergeTsdownConfigFile(projectPath, silent, report);
 
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -720,6 +723,8 @@ export function rewriteMonorepoProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
+      keepTsdown:
+        projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
@@ -757,6 +762,7 @@ export function rewriteMonorepoProject(
   }
 
   if (!deferLazyPluginWrapping) {
+    mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
     // Leave configs outside this package unchanged, because other packages can extend them.
     replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
