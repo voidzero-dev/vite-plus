@@ -122,6 +122,7 @@ describe('warnRemovedToolUses', () => {
     ],
     ['.lintstagedrc.yml', "'*.ts':\n  - vp lint --fix\n  - npx oxfmt --write\n"],
     ['.lintstagedrc', "'*.ts': oxfmt --write\n"],
+    ['.lintstagedrc.json', '{\n\t"*.ts": ["vp lint --fix", "oxfmt --write"]\n}\n'],
     ['lint-staged.config.mjs', "export default { '*.ts': ['vp lint --fix', 'oxfmt --write'] };"],
     ['package.json', { ...tools, scripts: { fmt: 'node node_modules/oxfmt/bin/oxfmt .' } }],
     ['package.json', { ...tools, scripts: { fmt: 'pnpm --workspace-root exec oxfmt .' } }],

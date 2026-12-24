@@ -36,6 +36,7 @@ const REPLACEMENTS = {
 };
 const SCAN_OPTIONS = {
   extensions: new Set([...SCRIPT_EXTENSIONS, '.yml', '.yaml', '.sh']),
+  fileNamePattern: /^\.lintstagedrc\.json$/,
   includeExtensionless: true,
   skipGitignoredDirs: true,
 };
@@ -503,7 +504,8 @@ class ToolUses {
     if (isLintStaged) {
       place = { ...place, hasBin: true };
     }
-    if (/^\.ya?ml$/.test(extension) || (isLintStaged && extension === '')) {
+    // JSON is also YAML.
+    if (/^\.ya?ml$/.test(extension) || (isLintStaged && /^(?:\.json)?$/.test(extension))) {
       // The check for duplicate keys takes seconds in a large file.
       for (const document of parseAllDocuments(content, { uniqueKeys: false })) {
         this.readYaml(document.contents, place, isLintStaged ? 'run' : '');
