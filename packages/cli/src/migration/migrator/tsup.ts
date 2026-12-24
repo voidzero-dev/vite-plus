@@ -15,6 +15,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { detectConfigs, TSUP_CONFIG_FILES, TSUP_PACKAGE_JSON_CONFIG } from '../detector.ts';
+import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -24,7 +25,6 @@ import {
   removeMigratedConfigFile,
   removeReplacedDevDependency,
 } from './shared.ts';
-import { getWorkspaceProjectPaths } from './source-scan.ts';
 
 function showTsdownMigrationOptions(
   targetLabel = 'the project root',
