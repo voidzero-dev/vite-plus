@@ -1,17 +1,23 @@
 // The env of a config without the values of a schema that another config of this
 // process loaded: another build of a script, a project of the same test run, or
-// the config before a restart. varlock wrote the values into `process.env`.
+// the config before a restart. varlock wrote the values into `process.env`. A
+// worker of `vp test` gets those of the tests from the main process.
 
 import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
-import { currentLoadRequest, hasLoadedText, loadedNames } from './load-request.ts';
+import { parseEnvGraph } from './env-graph.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { loadedText } from './integration.ts';
+import { currentLoadRequest, hasLoadedText, isTakenAway, loadedNames } from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
 import {
   envFileDirectories,
   forgetSchema,
   isAutoLoaded,
+  isTestWorker,
   loadedSchema,
+  startEnvironment,
   usedSchemas,
 } from './process-schema.ts';
 import type { VarlockModules } from './varlock-modules.ts';
@@ -19,7 +25,7 @@ import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 import type { ClientEnvConfig } from './vite5.ts';
 
 /** The environment of this process without the values that `varlock` added. */
-function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
+export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   const environment = { ...process.env };
   // The config that loaded the schema can have set variables too.
   const before = { ...userEnv(), ...currentLoadRequest()?.variables };
@@ -33,13 +39,52 @@ function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   for (const key of loadedNames()) {
     const value = environment[key];
     // The config file can have set another value after the load.
-    if (value !== undefined && hasLoadedText(key, value)) {
+    if (value === undefined ? isTakenAway(key) : hasLoadedText(key, value)) {
       restore(key);
     }
   }
   // The whole graph.
   restore('__VARLOCK_ENV');
   return environment;
+}
+
+/** The env of the tests that this worker got from the main process of `vp test`, if any. */
+function inheritedGraph(): LoadedEnvGraph | undefined {
+  const { __VARLOCK_ENV: inherited = '' } = startEnvironment();
+  return isTestWorker() ? parseEnvGraph(inherited) : undefined;
+}
+
+/**
+ * `environment` without the values that varlock resolved for the tests of this
+ * worker. They stay in `process.env` while a test file builds an app. A value
+ * from the shell, from `test.env`, or from a global setup is not one of them.
+ */
+export function withoutTestValues(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const graph = inheritedGraph();
+  if (graph === undefined) {
+    return environment;
+  }
+  const { config, overrideKeys = [] } = graph;
+  const { __VARLOCK_ENV: _graph, ...own } = environment;
+  for (const [name, item] of Object.entries(config)) {
+    if (!overrideKeys.includes(name) && own[name] === (loadedText(item) ?? '')) {
+      delete own[name];
+    }
+  }
+  return own;
+}
+
+/** Whether `process.env` can have values that varlock resolved for another config. */
+export function hasOtherValues(): boolean {
+  return loadedSchema() !== undefined || inheritedGraph() !== undefined;
+}
+
+/** The environment of a config that did not load a schema yet. */
+function configEnvironment(): NodeJS.ProcessEnv {
+  const schema = loadedSchema();
+  return withoutTestValues(
+    schema === undefined ? { ...process.env } : ownEnvironment(schema.varlock),
+  );
 }
 
 /** The variables that Vite's `loadEnv` copies from the env files into `process.env`. */
@@ -59,10 +104,10 @@ export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
     isAutoLoaded() &&
     schema !== undefined &&
     (envDir === false || envFileDirectories(schema.root).includes(realPath(envDir)));
-  if (schema === undefined || isResolved) {
+  if (isResolved || !hasOtherValues()) {
     return viteLoadEnv(mode, envDir, prefixes);
   }
-  const own = ownEnvironment(schema.varlock);
+  const own = configEnvironment();
   const env = withEnvironment(own, () => viteLoadEnv(mode, envDir, prefixes));
   for (const name of COPIED_BY_VITE) {
     if (own[name] !== undefined) {
@@ -78,11 +123,10 @@ export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
  */
 export function restoreClientEnv(config: ClientEnvConfig): void {
   const { env, envDir, mode } = config;
-  const schema = loadedSchema();
-  if (schema === undefined) {
+  if (!hasOtherValues()) {
     return;
   }
-  const own = withEnvironment(ownEnvironment(schema.varlock), () =>
+  const own = withEnvironment(configEnvironment(), () =>
     viteLoadEnv(mode, envDir, envPrefixes(config)),
   );
   for (const key of Object.keys(env)) {

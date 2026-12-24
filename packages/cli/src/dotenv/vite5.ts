@@ -36,6 +36,22 @@ export function isServer(
     : environment.config.consumer === 'server';
 }
 
+/**
+ * The context of a hook, for a plugin that reads the mode of its environment.
+ * Without an environment, it gets one that has only the mode.
+ */
+export function withEnvironmentMode<T extends { environment?: Environment }>(
+  context: T,
+  isBuild: boolean,
+): T {
+  if (context.environment !== undefined) {
+    return context;
+  }
+  const environment = { value: { mode: isBuild ? 'build' : 'dev' } };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The new object inherits the members of `context`.
+  return Object.create(context, { environment }) as T;
+}
+
 /** Changes the client env of a config. */
 type ClientEnvChange = (config: ClientEnvConfig) => void;
 

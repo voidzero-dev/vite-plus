@@ -168,11 +168,12 @@ VitePress 1 loads `vite.config.ts` with its own Vite 5. That version has no envi
 
 One process can have several copies of Vite+. Vite loads the config of a package without `"type": "module"` with `require()`, which gets the CommonJS build, and other configs with `import`. So the plugins keep on `globalThis` what they loaded, and all copies use one varlock integration. With a state for each copy, a script that builds two apps would put the values of the first one into the output of the second one, secrets too.
 
-The hooks of the integration get four changes:
+The hooks of the integration get five changes:
 
 - An id that the integration leaves out of a bundle goes through `resolveId`. Vite merges its `external` list with a function `external` of the user into an array that Rolldown rejects.
 - With `'resolved-env'`, the setup module for server code has the secrets. So it does not load in the browser.
 - Each hook that writes values into code or a page first checks that the process has the env of this build or dev server, and loads it again if not. Another build can run at the same time, a plugin can start a dev server in a build, and a plugin of `vp dev` can call `build()`, each with the env of its own mode. `vp dev` also checks this before it handles a request, for server code that reads `ENV`.
+- In Vite 5, which has no environments, the integration takes the mode of the last config in the process. For a dev server, it writes the names of all items into client code. So `load` and `transform` get the mode of their own config.
 - `transformIndexHtml` runs before Vite takes the module scripts out of a page. So the integration replaces `%ENV.KEY%` in these scripts too.
 
 The integration sets up `ENV` in the first module that `vp dev` transforms, which is not a part of every page. So Vite+ adds the setup script to each page.
@@ -309,7 +310,8 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 - After a build, its values stay in `process.env` for tools that render pages then. The config of the next build in the process gets them when it reads `process.env.KEY` itself, when it takes `defineConfig` or `loadEnv` from `vite`, or when it imports `varlock/auto-load`. One process per app, as in `vp run -r build`, prevents this.
 - A server in the process of a build, such as one that a framework starts to render pages, does not report a missing value of an item with `@dynamic=boot`. In its pages, `ENV` returns a public `@dynamic` item of the build machine, where another prerender step gets an error. After `build()` in a script, `ENV` throws that error for the rest of the process (request 26).
 - A server that a global setup or a test file starts has the env of the tests in its server code, because both run in one process. The pages that a framework renders there after the last bundle of a build have it too.
-- After `resolveConfig()` in a global setup or a test file, and after a command there that fails before its bundle starts, the other env stays until the next command ends or the next worker starts. When a setup sets a variable before a build, and the config of the tests sets it too, the tests get the value of the config.
+- An app without a schema loses a variable that its config sets to the same text as a schema that the process loaded before. Vite+ cannot tell the two values apart, so `import.meta.env` does not have the key. An env file, `define`, or one process per app keeps the value.
+- After `resolveConfig()` in a global setup or a test file, and after a command there that fails before its bundle starts or in a `closeBundle` hook, the other env stays until the next command ends or the next worker starts. When a setup sets a variable before a build, and the config of the tests sets it too, the tests get the value of the config.
 - When the tests use no schema, the env of a build or a server in a global setup or a test file stays in the process, because the built server can start there. The tests then get these values.
 - In a test that runs in Node.js, `import.meta.env` is `process.env`. So it has the keys that Vite+ removes in client code, and the values of other projects.
 - In a run with `test.projects`, the root config prints the errors of its own schema, also when no project that runs uses it.

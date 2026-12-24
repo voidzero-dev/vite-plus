@@ -359,10 +359,11 @@ describe('the env of a test run', () => {
     write('app/.env.test', 'KEY=exec("get-key")\n');
     const config = { STAGE: { value: 'test' }, KEY: { value: 'k' }, MODE: { value: 'test' } };
     varlock.graphs.test = { config };
+    const vitest = await startVitest([{ root: 'app' }]);
+    // varlock writes the values.
     for (const [key, { value }] of Object.entries(config)) {
       vi.stubEnv(key, value);
     }
-    const vitest = await startVitest([{ root: 'app' }]);
     // For example the address of a container, and the text of an env file.
     vi.stubEnv('STAGE', 'container');
     vi.stubEnv('KEY', 'exec("get-key")');

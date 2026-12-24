@@ -4,7 +4,7 @@ import type { ConfigEnv, ConfigPluginContext, Plugin, UserConfig } from 'vite';
 import { mergeConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
-import { isServer } from './vite5.ts';
+import { isServer, withEnvironmentMode } from './vite5.ts';
 
 /** The config that the integration returns, without the ids that it leaves out of a bundle. */
 interface IntegrationConfig {
@@ -51,6 +51,8 @@ export interface HookOptions {
   serverInitHasSecrets: boolean;
   /** The code in place of the call in the server init module. */
   serverInitCode?: string;
+  /** Whether the config is one of a build. */
+  isBuild?: boolean;
   /** Runs a hook with the env of this config (`KeptEnv`). */
   withOwnEnv?: <T>(action: () => T) => T;
 }
@@ -63,7 +65,7 @@ export function handlerOf<T>(hook: T | { handler: T } | undefined): T | undefine
 const call = <T>(action: () => T): T => action();
 
 /**
- * The hooks of `plugins` besides `config`, with four changes.
+ * The hooks of `plugins` besides `config`, with five changes.
  *
  * - `resolveId` leaves `externals` out of a bundle. The integration sets the
  *   `external` option to an array. Vite merges that with a function `external`
@@ -74,12 +76,21 @@ const call = <T>(action: () => T): T => action();
  * - `withOwnEnv` runs each hook that writes values into the output. These hooks
  *   read the env that is loaded, and they do not wait for anything, so no other
  *   config can replace it while one of them runs.
+ * - `load` and `transform` get the mode of this config also in Vite 5, which has
+ *   no environments. The integration takes the one of the last config in the
+ *   process then, and for a dev server it writes all item names into client code.
  * - `transformIndexHtml` runs before Vite takes the module scripts out of a page,
  *   as the replacement of `%VITE_KEY%` does.
  */
 export function integrationHooks(
   plugins: ReadonlyArray<Plugin>,
-  { externals, serverInitHasSecrets, serverInitCode, withOwnEnv = call }: HookOptions,
+  {
+    externals,
+    serverInitHasSecrets,
+    serverInitCode,
+    isBuild = false,
+    withOwnEnv = call,
+  }: HookOptions,
 ): Partial<Plugin> {
   // Only one plugin of the integration has other hooks than `config`.
   const merged: Partial<Plugin> = {};
@@ -109,13 +120,15 @@ export function integrationHooks(
           'The browser cannot load the server init module of varlock, which has the resolved secrets.',
         );
       }
-      const result = withOwnEnv(() => load?.call(this, id, options));
+      const result = withOwnEnv(() => load?.call(withEnvironmentMode(this, isBuild), id, options));
       return serverInitCode !== undefined && id === SERVER_INIT_MODULE && typeof result === 'string'
         ? result.replace(SERVER_INIT_CALL, serverInitCode)
         : result;
     },
     transform(code, id, options) {
-      return withOwnEnv(() => transform?.call(this, code, id, options));
+      return withOwnEnv(() =>
+        transform?.call(withEnvironmentMode(this, isBuild), code, id, options),
+      );
     },
     renderChunk(code, chunk, options, meta) {
       return withOwnEnv(() => renderChunk?.call(this, code, chunk, options, meta));

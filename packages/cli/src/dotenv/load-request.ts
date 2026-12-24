@@ -22,9 +22,10 @@ export interface LoadRequest {
    */
   isProvisional: boolean;
   /**
-   * The variables of the schema that vite.config.ts, a plugin, or a script set
-   * after the first load. They win over the env files, as the variables of the
-   * shell do. `undefined` takes a variable of the shell away.
+   * The variables that vite.config.ts, a plugin, or a script set after the first
+   * load. They win over the env files, as the variables of the shell do.
+   * `undefined` takes a variable of the shell away. varlock ignores those that
+   * its schema does not have.
    */
   variables: Readonly<NodeJS.ProcessEnv>;
   /**
@@ -85,6 +86,12 @@ export function loadedNames(): Array<string> {
 /** Whether varlock can have written `text` for the item `name`, so that no config or script set it. */
 export function hasLoadedText(name: string, text: string): boolean {
   return processState().loadedTexts.get(name)?.has(text) === true;
+}
+
+/** Whether varlock took the variable `name` out of `process.env`, because its item has no value. */
+export function isTakenAway(name: string): boolean {
+  const applied = appliedGraph()?.config ?? {};
+  return Object.hasOwn(applied, name) && loadedText(applied[name]) === undefined;
 }
 
 /** The last graph that varlock wrote into `process.env`. A load that fails changes nothing there. */

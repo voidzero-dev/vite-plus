@@ -63,16 +63,27 @@ describe('explainLeakErrors', () => {
 });
 
 describe('refreshBeforeRestart', () => {
-  it('runs before the config of each restarted server', async () => {
+  it('runs before the config of each restarted server, and after a restart that fails', async () => {
     const root = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-restart-')),
     );
     const events: Array<string> = [];
+    let isBroken = false;
     // Vite calls the hooks of this one plugin object for each server.
     const plugin: Plugin = {
       name: 'probe',
-      config: () => void events.push('config'),
-      configureServer: (server) => refreshBeforeRestart(server, () => events.push('refresh')),
+      config() {
+        events.push('config');
+        if (isBroken) {
+          throw new Error('A mistake in vite.config.ts');
+        }
+      },
+      configureServer(server) {
+        refreshBeforeRestart(server, () => {
+          events.push('refresh');
+          return () => events.push('keep');
+        });
+      },
     };
     const server = await createServer({
       root,
@@ -84,7 +95,13 @@ describe('refreshBeforeRestart', () => {
     try {
       await server.restart();
       await server.restart();
-      expect(events).toEqual(['config', 'refresh', 'config', 'refresh', 'config']);
+      expect(events.splice(0)).toEqual(['config', 'refresh', 'config', 'refresh', 'config']);
+      isBroken = true;
+      await server.restart();
+      expect(events.splice(0)).toEqual(['refresh', 'config', 'keep']);
+      isBroken = false;
+      await server.restart();
+      expect(events).toEqual(['refresh', 'config']);
     } finally {
       await server.close();
       fs.rmSync(root, { recursive: true, force: true });

@@ -7,7 +7,7 @@ import { build, createServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { errorMessage } from '../../utils/error.ts';
-import { callConfigHooks, integrationHooks } from '../integration-hooks.ts';
+import { callConfigHooks, handlerOf, integrationHooks } from '../integration-hooks.ts';
 import { resolveTestConfig } from './test-config.ts';
 
 const INIT_MODULE = '\0varlock-ssr-init';
@@ -113,6 +113,44 @@ describe('integrationHooks', () => {
       'transformIndexHtml: true',
     ]);
   });
+
+  it.each([true, false])(
+    'names the mode of a config in Vite 5, for a build: %s',
+    async (isBuild) => {
+      const modes: Array<string | undefined> = [];
+      const recordMode = function (this: { environment?: { mode: string } }) {
+        modes.push(this.environment?.mode);
+      };
+      const main: Plugin = { name: 'main', load: recordMode, transform: recordMode };
+      const hooks = integrationHooks([main], {
+        externals: [],
+        serverInitHasSecrets: false,
+        isBuild,
+      });
+      const load = handlerOf(hooks.load);
+      const transform = handlerOf(hooks.transform);
+      fs.writeFileSync(path.join(root, 'entry.js'), '');
+      const vite5: Plugin = {
+        name: 'vite-5',
+        load(id, options) {
+          const context: typeof this = Object.create(this, { environment: { value: undefined } });
+          return load?.call(context, id, options);
+        },
+        transform(code, id, options) {
+          const context: typeof this = Object.create(this, { environment: { value: undefined } });
+          return transform?.call(context, code, id, options);
+        },
+      };
+      await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [vite5],
+        build: { ssr: 'entry.js' },
+      });
+      expect(new Set(modes)).toEqual(new Set([isBuild ? 'build' : 'dev']));
+    },
+  );
 
   it('changes the module scripts of a page, which Vite takes out of it', async () => {
     const page = '<script type="module">window.api = "%ENV.VITE_API%";</script>';

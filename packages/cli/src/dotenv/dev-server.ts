@@ -33,13 +33,18 @@ export function watchEnvFiles(config: ResolvedConfig, graph: LoadedEnvGraph | un
 /**
  * Call `refresh` before each restart of `server`. A restart runs vite.config.ts
  * first, whose code reads `process.env` and `ENV`: there, varlock keeps the
- * values of the last load.
+ * values of the last load. `refresh` returns what to do when the restart fails.
  */
-export function refreshBeforeRestart(server: ViteDevServer, refresh: () => void): void {
+export function refreshBeforeRestart(server: ViteDevServer, refresh: () => () => void): void {
   const restart = server.restart.bind(server);
-  server.restart = (forceOptimize) => {
-    refresh();
-    return restart(forceOptimize);
+  server.restart = async (forceOptimize) => {
+    const { config } = server;
+    const keepServer = refresh();
+    await restart(forceOptimize);
+    // Vite logs the error of a new config, and the server runs on with this one.
+    if (server.config === config) {
+      keepServer();
+    }
   };
 }
 

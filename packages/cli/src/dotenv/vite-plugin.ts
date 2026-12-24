@@ -12,7 +12,7 @@ import type {
 import { CONFIG_METADATA_ENV } from '../utils/constants.ts';
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
-import { restoreClientEnv, unloadSchema, unloadUnusedSchema } from './own-env.ts';
+import { hasOtherValues, restoreClientEnv, unloadSchema, unloadUnusedSchema } from './own-env.ts';
 import {
   checkFinalRoot,
   claimResolution,
@@ -69,7 +69,7 @@ function findSchema(
   const isProject = isTestProject(config);
   const root = configRoot(context, config, env);
   const own = ownSchemaRoot(config, root);
-  if (!isProject) {
+  if (!isProject && isVitestConfig(config)) {
     const isOff = config.dotenv?.schema === false;
     recordRootConfig({ isSchemaOff: isOff, schemaRoot: own, mode: env.mode });
   }
@@ -135,9 +135,15 @@ function createDotenvPlugins(): Array<Plugin> {
       // The last `config` hook, for `defineClientEnv`.
       config: { order: 'post', handler: () => undefined },
     },
-    // Vite resolves the config again for each environment of a build. One
-    // instance knows the client output when the server bundle closes.
-    scan: { name: 'vite-plus:dotenv-scan-build-output', sharedDuringBuild: true },
+    scan: {
+      name: 'vite-plus:dotenv-scan-build-output',
+      // After `integration`, which ends the env of a build that a test calls. The
+      // scan can fail.
+      enforce: 'post',
+      // Vite resolves the config again for each environment of a build. One
+      // instance knows the client output when the server bundle closes.
+      sharedDuringBuild: true,
+    },
   };
   const { main } = plugins;
   main.config = {
@@ -157,7 +163,7 @@ function createDotenvPlugins(): Array<Plugin> {
           const isOff = isSchemaOff(config);
           let ownConfig: ResolvedConfig | undefined;
           const restoreEnv = defineClientEnv(plugins.integration, () =>
-            loadedSchema() === undefined ? undefined : restoreClientEnv,
+            hasOtherValues() ? restoreClientEnv : undefined,
           );
           main.configResolved = {
             // Before a plugin that copies `config.env`.
@@ -194,7 +200,7 @@ function createDotenvPlugins(): Array<Plugin> {
               // its schema until then.
               order: 'post',
               async handler() {
-                if (loadedSchema() !== undefined) {
+                if (hasOtherValues()) {
                   const { replaceHtmlKeys } = await import('./client-env.ts');
                   main.transformIndexHtml = {
                     order: 'pre',

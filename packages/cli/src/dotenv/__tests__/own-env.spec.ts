@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recordAppliedGraph, recordFailedGraph, requestLoad } from '../load-request.ts';
 import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
-import { loadedSchemaRoot, recordAutoLoad, recordLoadedSchema } from '../process-schema.ts';
+import {
+  loadedSchemaRoot,
+  recordAutoLoad,
+  recordLoadedSchema,
+  startEnvironment,
+} from '../process-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 import { resolveTestConfig } from './test-config.ts';
@@ -96,6 +101,48 @@ describe('restoreClientEnv', () => {
       before: { VITE_API: 'shell' },
       after: { VITE_API: 'shell' },
     });
+  });
+});
+
+describe('in a test file, whose process has the env of the tests', () => {
+  beforeEach(() => {
+    const values = { VITE_API: 'tests', VITE_PIN: 'tests', TOKEN: 'tests', VITE_SHELL: 'shell' };
+    const config = Object.fromEntries(
+      Object.entries(values).map(([key, value]) => [key, { value }]),
+    );
+    for (const [key, value] of Object.entries(values)) {
+      vi.stubEnv(key, value);
+    }
+    vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ config, overrideKeys: ['VITE_SHELL'] }));
+    fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nTOKEN=own\nVITE_SHELL=own\n');
+  });
+
+  it('`loadEnv` has the env files of the app, the shell, and what the test set', () => {
+    startEnvironment();
+    vi.stubEnv('VITE_ADDED', 'by the test');
+    const own = { VITE_API: 'own', VITE_SHELL: 'shell', VITE_ADDED: 'by the test' };
+    expect(loadEnv('production', root)).toEqual(own);
+    expect(loadEnv('production', root, '')).toMatchObject({ ...own, TOKEN: 'own' });
+    expect(loadEnv('production', root, '')).not.toHaveProperty('VITE_PIN');
+    vi.stubEnv('VITE_PIN', 'by the test');
+    expect(loadEnv('production', root)).toEqual({ ...own, VITE_PIN: 'by the test' });
+    // The test reads them.
+    expect(process.env).toMatchObject({ VITE_API: 'tests', TOKEN: 'tests' });
+  });
+
+  it('`loadEnv` has none of them for an app that loaded its own schema', () => {
+    startEnvironment();
+    // The worker had them before the import of varlock.
+    loadSchemaWith({ VITE_API: 'schema' }, { ...process.env });
+    expect(loadEnv('production', root, '')).toMatchObject({ VITE_API: 'own', TOKEN: 'own' });
+    expect(loadEnv('production', root)).toEqual({ VITE_API: 'own', VITE_SHELL: 'shell' });
+  });
+
+  it('the client env of an app without a schema has none of them', async () => {
+    startEnvironment();
+    const { before, after } = await clientEnv();
+    expect(before).toMatchObject({ VITE_API: 'tests', VITE_PIN: 'tests' });
+    expect(after).toEqual({ VITE_API: 'own', VITE_SHELL: 'shell' });
   });
 });
 

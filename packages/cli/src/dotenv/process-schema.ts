@@ -57,13 +57,18 @@ export function recordLoadedSchema(root: string, varlock: VarlockModules): void 
 
 /**
  * Let the next config load another schema. `vp dev` restarts with one config,
- * and the user can move the schema or change `envDir` before that.
+ * and the user can move the schema or change `envDir` before that. Returns a
+ * function that takes this back.
  */
-export function allowOtherSchema(): void {
+export function allowOtherSchema(): () => void {
   const { schema } = processState();
-  if (schema !== undefined) {
-    schema.isReplaceable = true;
+  if (schema === undefined) {
+    return () => {};
   }
+  schema.isReplaceable = true;
+  return () => {
+    schema.isReplaceable = false;
+  };
 }
 
 /** Record that vite.config.ts loaded the env itself, with `varlock/auto-load`. */
@@ -186,6 +191,9 @@ function hasPlugin({ plugins }: ConfigWithPlugins, name: string): boolean {
 export function isVitestConfig(config: ConfigWithPlugins): boolean {
   return hasPlugin(config, 'vitest:config');
 }
+
+/** Whether this process runs test files. A process that a test starts has no mark. */
+export const isTestWorker = (): boolean => '__vitest_worker__' in globalThis;
 
 /** Whether `config` belongs to a test project: an entry of `test.projects`. */
 export function isTestProject(config: ConfigWithPlugins): boolean {

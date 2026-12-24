@@ -19,7 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { handlerOf } from '../integration-hooks.ts';
-import { BUILD_PHASE } from '../integration.ts';
+import type { LoadedEnvGraph } from '../integration.ts';
+import { BUILD_PHASE, loadedText } from '../integration.ts';
 import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
 import type { DotenvPlugins } from '../schema-plugins.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
@@ -84,6 +85,23 @@ async function importOtherCopy(): Promise<void> {
   ({ defineConfig } = await import('../../define-config.ts'));
 }
 
+/**
+ * Go on as in a worker that starts with `items`, the env of the tests. The shell
+ * set those in `overrideKeys`.
+ */
+async function inheritEnv(
+  items: LoadedEnvGraph['config'],
+  overrideKeys: Array<string> = [],
+): Promise<void> {
+  for (const [name, item] of Object.entries(items)) {
+    vi.stubEnv(name, loadedText(item));
+  }
+  const graph: LoadedEnvGraph = { config: items, overrideKeys };
+  vi.stubEnv('__VARLOCK_ENV', JSON.stringify(graph));
+  resetProcessState();
+  await importOtherCopy();
+}
+
 /** Write a file below `root`, and return its directory. */
 function write(file: string, text = ''): string {
   const target = path.join(root, file);
@@ -135,6 +153,25 @@ async function startServer(config: InlineConfig): Promise<ViteDevServer> {
   });
   servers.push(server);
   return server;
+}
+
+/**
+ * A plugin that fails in a restart, before Vite+ loads the env, as a mistake in
+ * the config file does, or after it.
+ */
+function failInRestart(order: 'pre' | 'post'): Plugin {
+  return {
+    name: 'broken',
+    enforce: order,
+    config: {
+      order,
+      handler() {
+        if (servers.length > 0) {
+          throw new Error('A mistake in vite.config.ts');
+        }
+      },
+    },
+  };
 }
 
 /** The context of a hook, without its environment. */
@@ -757,6 +794,43 @@ describe('`vp dev`', () => {
     expect(states).toEqual([{ stage: 'production', phase: 'build' }, { stage: 'development' }]);
   });
 
+  it.each(['pre', 'post'] as const)(
+    'keeps its env when a restart fails, and an app without a schema starts (%s)',
+    async (order) => {
+      write('.env.schema');
+      write('main.js', 'log(ENV.STAGE);');
+      varlock.injectsEnv = true;
+      varlock.graph = { config: { STAGE: { value: 'schema' } } };
+      vi.stubEnv('STAGE', undefined);
+      const server = await startServer(defineConfig({ root, plugins: [failInRestart(order)] }));
+      await server.restart();
+      await startServer(defineConfig({ root: write('other/index.html') }));
+      expect((await server.transformRequest('/main.js'))?.code).toContain('log("schema")');
+      expect(process.env.STAGE).toBe('schema');
+      expect(initVarlockEnv).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['pre', 'post'] as const)(
+    'shows the errors of an invalid env after a restart that fails (%s)',
+    async (order) => {
+      write('.env.schema');
+      const server = await startServer(defineConfig({ root, plugins: [failInRestart(order)] }));
+      varlock.error = 'invalid';
+      varlock.hasChangedFile = true;
+      await server.restart();
+      await request(server, '/');
+      expect(varlock.integration.varlockLastError).toBe('invalid');
+      // The next change repairs the env, but not the config.
+      varlock.error = undefined;
+      varlock.graph = { config: { STAGE: { value: 'new' } } };
+      await server.restart();
+      await startServer(defineConfig({ root: write('other/index.html') }));
+      await request(server, '/');
+      expect(varlock.restored).toEqual(['development']);
+    },
+  );
+
   it('does not bring the old env back when it answers in a restart', async () => {
     write('.env.schema');
     varlock.injectsEnv = true;
@@ -1258,7 +1332,7 @@ describe('a command that a test file calls', () => {
   const recordStage = () => void stages.push(process.env.STAGE);
   const reader: Plugin = { name: 'reader', closeBundle: recordStage };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     write('.env.schema');
     write('index.html', '<script type="module" src="/main.js"></script>');
     write('main.js', 'log(ENV.STAGE);');
@@ -1270,8 +1344,74 @@ describe('a command that a test file calls', () => {
     stages = [];
     // The worker of the test has the env of the tests from the main process.
     vi.stubEnv('ONLY_LIVE', undefined);
-    vi.stubEnv('STAGE', 'test');
-    vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ config: { STAGE: { value: 'test' } } }));
+    await inheritEnv({ STAGE: { value: 'test' } });
+  });
+
+  it.each([
+    ['without a schema', { hasSchema: false, isVitePress: false }],
+    ['without a schema, in VitePress 1', { hasSchema: false, isVitePress: true }],
+    ['with its own schema', { hasSchema: true, isVitePress: false }],
+    ['with its own schema, in VitePress 1', { hasSchema: true, isVitePress: true }],
+  ])(
+    'has no value of the tests in the client code of an app %s',
+    async (_name, { hasSchema, isVitePress }) => {
+      await inheritEnv(
+        {
+          VITE_NAME: { value: 'of the tests' },
+          VITE_PIN: { value: '48219377', isSensitive: true },
+          VITE_SHELL: { value: 'of the shell' },
+        },
+        ['VITE_SHELL'],
+      );
+      write('app/index.html', '<title>%VITE_NAME%</title><script type="module" src="/main.js">');
+      write('app/main.js', 'console.log(import.meta.env.VITE_NAME, import.meta.env);');
+      const app = write('app/.env', 'VITE_NAME=of the app\n');
+      if (hasSchema) {
+        write('app/.env.schema');
+        varlock.graphs.production = { config: { VITE_NAME: { value: 'of the app' } } };
+      }
+      const mode = 'production';
+      const config = { root: app, mode };
+      const output = await buildOutput(
+        app,
+        isVitePress ? await vitePressConfig(config) : defineConfig(config),
+      );
+      expect(output).toContain('<title>of the app</title>');
+      expect(output).toContain('console.log(`of the app`');
+      expect(output).toContain('of the shell');
+      expect(output).not.toMatch(/of the tests|48219377/);
+      expect(process.env).toMatchObject({ VITE_NAME: 'of the tests', VITE_PIN: '48219377' });
+    },
+  );
+
+  it('ends its env when the scan finds a secret in a page that a plugin writes last', async () => {
+    const secret = 'a-secret-of-production';
+    Object.assign(varlock.graphs.production.config, {
+      TOKEN: { value: secret, isSensitive: true },
+    });
+    vi.stubEnv('TOKEN', undefined);
+    const renderer: Plugin = {
+      name: 'renderer',
+      closeBundle: () => void write('dist/page.html', secret),
+    };
+    await expect(runBuild(defineConfig({ root, plugins: [renderer] }))).rejects.toThrow(
+      'TOKEN: dist/page.html',
+    );
+    recordStage();
+    expect(stages).toEqual(['test']);
+  });
+
+  it('ends its env with the next command when a plugin fails in `closeBundle`', async () => {
+    const failing: Plugin = {
+      name: 'failing',
+      closeBundle() {
+        throw new Error('The page is not valid');
+      },
+    };
+    await expect(runBuild(defineConfig({ root, plugins: [failing] }))).rejects.toThrow('not valid');
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    expect(stages).toEqual(['production', 'test']);
   });
 
   it('has its env until the build is complete', async () => {
@@ -1369,6 +1509,7 @@ describe('a command that a test file calls', () => {
   it('keeps its env after the build when the tests have no schema', async () => {
     vi.stubEnv('STAGE', undefined);
     vi.stubEnv('__VARLOCK_ENV', undefined);
+    resetProcessState();
     await runBuild(defineConfig({ root, plugins: [reader] }));
     recordStage();
     await runBuild(defineConfig({ root, mode: 'development', plugins: [reader] }));
@@ -1470,6 +1611,34 @@ describe('the configs of a test run', () => {
     // Another config of the process has no schema.
     expect((await resolve(defineConfig({ root: app }))).hooks).toEqual(IDLE_BUILD);
   });
+
+  it.each<['config' | 'configResolved', string]>([
+    ['config', 'has none'],
+    ['config', 'has one'],
+    ['configResolved', 'has none'],
+    ['configResolved', 'has one'],
+  ])(
+    'share the schema of the root config, which builds an app in `%s` that %s',
+    async (hook, name) => {
+      const hasSchema = name === 'has one';
+      const app = write(hasSchema ? 'app/.env.schema' : 'app/index.html');
+      if (!hasSchema) {
+        write('.env.schema');
+      }
+      const builder: Plugin = {
+        name: 'builder',
+        async [hook]() {
+          await resolve(defineConfig({ root: app }));
+        },
+      };
+      await resolve(defineConfig({ root, plugins: [...testRun, builder] }), 'serve');
+      const project = defineProject({ root: path.join(root, 'web'), plugins: testProject });
+      const { hooks } = await resolve(project, 'serve');
+      expect(hooks['vite-plus:dotenv']).toEqual(
+        hasSchema ? IDLE_PROJECT['vite-plus:dotenv'] : TEST_HOOKS,
+      );
+    },
+  );
 
   it('follow `dotenv.schema: false` of the root config, unless a project sets `true`', async () => {
     const app = write('packages/app/.env.schema');
