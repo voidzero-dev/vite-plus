@@ -1,13 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    io::{IsTerminal, Write},
-    process::Stdio,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, io::IsTerminal, process::Stdio, sync::Arc};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use vp_error::Error;
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt::ExitStatus;
@@ -16,10 +11,11 @@ use vt_workspace::{PackageNodeIndex, package_graph::IndexedPackageGraph};
 
 use super::args::ExecArgs;
 
-/// Forward output as it arrives, in whole lines so that lines of different packages do not mix.
+/// Forward output as it arrives. Lines of different packages do not mix, except lines that are
+/// longer than the buffer.
 async fn forward_output(
     from: Option<impl AsyncRead + Unpin>,
-    mut to: impl Write,
+    mut to: impl AsyncWrite + Unpin,
 ) -> std::io::Result<()> {
     const BUFFER_SIZE: usize = 64 * 1024;
 
@@ -31,11 +27,12 @@ async fn forward_output(
             None if buffer.len() >= BUFFER_SIZE => buffer.len(),
             None => continue,
         };
-        to.write_all(&buffer[..end])?;
+        to.write_all(&buffer[..end]).await?;
+        to.flush().await?;
         buffer.drain(..end);
     }
-    to.write_all(&buffer)?;
-    to.flush()
+    to.write_all(&buffer).await?;
+    to.flush().await
 }
 
 /// Execute `vp exec` across workspace packages.
@@ -207,8 +204,8 @@ pub(super) async fn execute_exec_workspace(
                 let wait = async { child.wait().await.map(|status| (status, start.elapsed())) };
                 let (result, _, _) = tokio::join!(
                     wait,
-                    forward_output(stdout, std::io::stdout()),
-                    forward_output(stderr, std::io::stderr()),
+                    forward_output(stdout, tokio::io::stdout()),
+                    forward_output(stderr, tokio::io::stderr()),
                 );
                 result
             });

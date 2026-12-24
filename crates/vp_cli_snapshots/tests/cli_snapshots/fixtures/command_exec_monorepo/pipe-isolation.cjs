@@ -3,13 +3,14 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 
 const LINES = 1024;
 const line = `${'x'.repeat(1023)}\n`;
 const flag = (name) => path.join(__dirname, name);
 const waitFor = async (file) => {
   while (!fs.existsSync(file)) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
   }
 };
 
@@ -39,7 +40,7 @@ async function main() {
     // Let the pipe fill up before reading it.
     child.stdout.pause();
     await waitFor(flag('ready'));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await sleep(300);
     child.stdout.resume();
     const code = await closed;
     const received = output.split('\n').filter((text) => `${text}\n` === line).length;
