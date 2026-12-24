@@ -504,6 +504,8 @@ export function rewriteMonorepo(
     workspaceContext.oxlintConfigs,
     retainedImportDependencies,
     usesWebdriverio,
+    silent,
+    report,
   );
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     rewritePnpmWorkspaceYaml(
