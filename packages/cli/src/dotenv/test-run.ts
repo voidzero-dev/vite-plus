@@ -193,9 +193,6 @@ function keepTestEnv(varlock: VarlockModules, schemaRoot: string, vitest: Vitest
   }
 }
 
-/** Whether this process runs test files. A process that a test starts has no mark. */
-export const isTestWorker = (): boolean => '__vitest_worker__' in globalThis;
-
 /**
  * Keep the env of the tests, `graph`, in a worker, where a test file calls a
  * command. A command starts and ends with the variables that the test set, as in
@@ -232,6 +229,10 @@ type OuterPlugins = Record<'main' | 'integration', Plugin>;
  * End the env of a build in a test process when its output is complete. The
  * global setup or the test goes on then. For example, it fills the database of
  * the tests, and must not find the one of `.env.production` in `process.env`.
+ *
+ * When a plugin fails in `closeBundle`, Vite does not call the last hook. So the
+ * build does not count as one that runs from the first `closeBundle` hook on, and
+ * the next command then gives the env back.
  */
 export function endEnvAfterBuild(
   { main, integration }: OuterPlugins,
@@ -246,14 +247,16 @@ export function endEnvAfterBuild(
       ensureOwnEnv();
     },
   };
+  main.closeBundle = {
+    order: 'pre',
+    sequential: true,
+    handler: () => void runningBuilds.delete(ensureOwnEnv),
+  };
   // After the plugins that render pages in this hook.
   integration.closeBundle = {
     order: 'post',
     sequential: true,
-    handler() {
-      runningBuilds.delete(ensureOwnEnv);
-      endCommandEnv();
-    },
+    handler: endCommandEnv,
   };
 }
 

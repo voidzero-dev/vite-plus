@@ -95,7 +95,7 @@ export function envPrefixes({ envPrefix = 'VITE_' }: Pick<UserConfig, 'envPrefix
 }
 
 /** The keys of `import.meta.env` that Vite sets itself. */
-const VITE_KEYS = new Set(['BASE_URL', 'DEV', 'MODE', 'PROD', 'SSR']);
+export const VITE_KEYS: ReadonlySet<string> = new Set(['BASE_URL', 'DEV', 'MODE', 'PROD', 'SSR']);
 
 /** Whether Vite gives a variable with the name `key` to client code. */
 export function isClientKey(key: string, config: Pick<UserConfig, 'envPrefix'>): boolean {

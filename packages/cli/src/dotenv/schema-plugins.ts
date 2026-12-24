@@ -6,7 +6,7 @@ import type { ConfigEnv, ConfigPluginContext, Plugin, ResolvedConfig, UserConfig
 import { mergeConfig } from 'vite';
 
 import { scanHooks } from './build-scan.ts';
-import type { RemovedKeys } from './client-env.ts';
+import type { ClientEnvOptions, RemovedKeys } from './client-env.ts';
 import { checkHtml, filterClientEnv, replaceHtmlKeys, warnAboutRemovedKeys } from './client-env.ts';
 import { removeCopiedVariables, warnAboutCopies, withoutCopies } from './copied-env.ts';
 import {
@@ -25,6 +25,7 @@ import {
   loadSchema,
   recordInheritedEnv,
 } from './load-schema.ts';
+import { withoutTestValues } from './own-env.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -32,6 +33,7 @@ import {
   directoryToLoad,
   flattenPlugins,
   isTestProject,
+  isTestWorker,
   isVitestConfig,
   ownSchemaRoot,
 } from './process-schema.ts';
@@ -42,7 +44,6 @@ import {
   endCommandEnv,
   endEnvAfterBuild,
   endEnvAfterConfig,
-  isTestWorker,
   keepWorkerEnv,
   schemaForProject,
   testHooks,
@@ -68,8 +69,14 @@ export interface DotenvPlugins {
   scan: Plugin;
 }
 
-// varlock removes the values of an earlier load from `process.env`.
-const isInEnvironment = (key: string) => (process.env[key] ?? hiddenVariable(key)) !== undefined;
+/**
+ * A check for a variable that the user set. varlock removes the values of an
+ * earlier load from `process.env`, but not those of the tests from a worker.
+ */
+function environmentCheck(): ClientEnvOptions['isInEnvironment'] {
+  const environment = withoutTestValues(process.env);
+  return (key) => (environment[key] ?? hiddenVariable(key)) !== undefined;
+}
 
 /**
  * Load the schema in `directory` for `config`, and give `plugins` their hooks.
@@ -175,6 +182,7 @@ async function applyNow(
     serverInitHasSecrets: outputHasSecrets,
     // A server with the resolved secrets has its own env.
     serverInitCode: (isVitest || isInTests) && !outputHasSecrets ? SERVER_INIT_CODE : undefined,
+    isBuild,
     withOwnEnv,
   });
   const { transformIndexHtml } = hooks;
@@ -192,7 +200,7 @@ async function applyNow(
     warnAboutCopies(resolved, copies, state.varlockLoadedEnv);
     if (command !== 'preview') {
       removed = filterClientEnv(resolved, state, {
-        isInEnvironment,
+        isInEnvironment: environmentCheck(),
         keepsUndeclared:
           isTestProject(resolved) && ownSchemaRoot(resolved, resolved.root) === undefined,
       });
@@ -218,7 +226,10 @@ async function applyNow(
     const restoreEnv = defineClientEnv(plugins.integration, () => {
       ensureOwnEnv();
       return (view) => {
-        filterClientEnv(view, ownState, { isInEnvironment, keepsUndeclared: false });
+        filterClientEnv(view, ownState, {
+          isInEnvironment: environmentCheck(),
+          keepsUndeclared: false,
+        });
       };
     });
     plugins.main.configResolved = {
@@ -252,14 +263,22 @@ async function applyNow(
             ensureOwnEnv();
             next();
           });
+          const serverEnv = ownEnv;
           refreshBeforeRestart(server, () => {
             // The hooks of this server run on while the next config loads its env.
             ownEnv = undefined;
-            allowOtherSchema();
+            const keepSchema = allowOtherSchema();
             // A load of a directory without a schema would give an empty env.
             if (hasDotenvSchema(schemaRoot)) {
-              keepOtherVariables(() => void integration.ensureVarlockEnvFresh(schemaRoot));
+              keepOtherVariables(varlock, () => {
+                integration.ensureVarlockEnvFresh(schemaRoot);
+              });
             }
+            return () => {
+              // Without an env of its own, the server shows the errors of the last load.
+              ownEnv = loadFailed(integration) ? undefined : serverEnv;
+              keepSchema();
+            };
           });
         },
       };
@@ -296,6 +315,7 @@ async function applyNow(
     const { resolveId, load, transform, renderChunk } = integrationHooks(createIntegration(), {
       externals,
       serverInitHasSecrets: outputHasSecrets,
+      isBuild,
       withOwnEnv,
     });
     return {

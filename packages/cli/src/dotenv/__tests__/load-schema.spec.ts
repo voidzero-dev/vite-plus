@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recordAppliedGraph } from '../load-request.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
-import { keepLoadedEnv, loadSchema } from '../load-schema.ts';
+import { keepLoadedEnv, loadSchema, returnToTests } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
@@ -17,12 +17,14 @@ type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string
 let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
-let keepEnv: () => KeptEnv | undefined;
+let keepEnv: (directory?: string) => KeptEnv | undefined;
+/** What the end of a command in a test file does. */
+let endCommand: (tests: KeptEnv | undefined) => void;
 
 beforeEach(() => {
   resetProcessState();
   varlock = createFakeVarlock();
-  userEnv = {};
+  userEnv = { ...process.env };
   const modules = {
     integration: varlock.integration,
     userEnv: () => userEnv,
@@ -31,7 +33,8 @@ beforeEach(() => {
   };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
-  keepEnv = () => keepLoadedEnv(modules, root);
+  keepEnv = (directory = root) => keepLoadedEnv(modules, directory);
+  endCommand = (tests) => tests && returnToTests(modules, tests);
 });
 
 afterEach(() => {
@@ -348,6 +351,71 @@ describe('loadSchema', () => {
       load(mode);
     }
     expect(varlock.loads.map(({ environment }) => environment)).toEqual(['prod-eu', 'v1.2', 'été']);
+  });
+});
+
+describe('a variable that a script sets for another schema', () => {
+  const app = path.join(root, 'app');
+
+  beforeEach(() => {
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      test: { config: { TITLE: { value: 'test' } } },
+      production: { config: { OTHER: { value: 'of the script' } } },
+    };
+    userEnv = { ...userEnv, GONE: 'of the shell' };
+    vi.stubEnv('GONE', 'of the shell');
+    for (const name of ['TITLE', 'OTHER', 'ADDED']) {
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it('overrides the env files, and stays after that', () => {
+    load('test');
+    const tests = keepEnv();
+    // For example the address of a container.
+    vi.stubEnv('OTHER', 'of the script');
+    vi.stubEnv('GONE', undefined);
+    load('production', { root: app });
+    const given = { OTHER: 'of the script', GONE: undefined };
+    expect(varlock.loads.at(-1)?.variables).toEqual(given);
+    expect(variables()).toEqual(given);
+    tests?.ensure();
+    expect(variables()).toEqual({ ...given, TITLE: 'test' });
+  });
+
+  it('counts in the first load of a test project, which only guesses the schema', () => {
+    load('test', { isProvisional: true });
+    vi.stubEnv('OTHER', 'of the script');
+    varlock.graphs = { test: varlock.graphs.production };
+    load('test', { root: app, isProvisional: true });
+    load('test', { root: app });
+    expect(varlock.loads.map((last) => last.variables)).toEqual([
+      undefined,
+      { OTHER: 'of the script' },
+    ]);
+  });
+
+  it('stays as a command of a test leaves it', () => {
+    load('test');
+    const tests = keepEnv();
+    vi.stubEnv('ADDED', 'of the test');
+    load('production', { root: app });
+    // Only the schema of the tests has the first one, and no schema has the other one.
+    vi.stubEnv('TITLE', 'of a plugin');
+    vi.stubEnv('ADDED', 'of a plugin');
+    endCommand(tests);
+    expect(variables()).toMatchObject({ TITLE: 'of a plugin', ADDED: 'of a plugin' });
+  });
+
+  it('comes back when varlock took it away, because it is empty', () => {
+    varlock.graphs.test = { config: { GONE: {} } };
+    userEnv = { ...userEnv, GONE: '' };
+    vi.stubEnv('GONE', '');
+    load('test');
+    expect(variables().GONE).toBeUndefined();
+    load('production', { root: app });
+    expect(variables().GONE).toBe('');
   });
 });
 

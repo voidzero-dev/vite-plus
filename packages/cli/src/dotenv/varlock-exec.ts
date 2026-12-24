@@ -12,6 +12,7 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
+import { VARLOCK_VARIABLE } from './integration.ts';
 import {
   currentLoadRequest,
   recordAppliedGraph,
@@ -20,6 +21,7 @@ import {
 } from './load-request.ts';
 import { hiddenVariable, variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
+import { VITE_KEYS } from './vite-env-files.ts';
 
 export { VarlockExecError };
 
@@ -45,6 +47,37 @@ function runVarlock(command: string, options: ExecOptions): ExecVarlockResult {
 }
 
 /**
+ * `env` without the keys that Vite sets itself, such as `BASE_URL`, when it comes
+ * from a test worker with the env of the tests. Vitest writes them there, so they
+ * are no variables for the app that a test builds.
+ */
+function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.VITEST_WORKER_ID === undefined || !('__VARLOCK_ENV' in env)) {
+    return env;
+  }
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !VITE_KEYS.has(name)));
+}
+
+/**
+ * `env`, where the graph in `__VARLOCK_ENV` names the variables that are not its
+ * items as overrides. varlock ignores them otherwise, because it compares `env`
+ * with the items of that graph only. A worker of `vp test` has the graph of the
+ * tests there, and a test file can build an app whose schema has other items.
+ */
+function withOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { __VARLOCK_ENV: inherited = '' } = env;
+  const graph = parseEnvGraph(inherited);
+  if (graph?.overrideKeys === undefined) {
+    return env;
+  }
+  const others = Object.keys(env).filter(
+    (name) => !Object.hasOwn(graph.config, name) && !VARLOCK_VARIABLE.test(name),
+  );
+  const overrideKeys = [...new Set([...graph.overrideKeys, ...others])];
+  return { ...env, __VARLOCK_ENV: JSON.stringify({ ...graph, overrideKeys }) };
+}
+
+/**
  * Run varlock with `env`, and run it again as long as a cached `vp run` task
  * hides variables that the load needs. A graph names them also when its load
  * failed, for example because a required value is missing. With another value,
@@ -58,7 +91,7 @@ function runWithHiddenVariables(
   let result: ExecVarlockResult | undefined;
   let failure: unknown;
   try {
-    result = runVarlock(command, { ...options, env });
+    result = runVarlock(command, { ...options, env: withOverrides(env) });
   } catch (error) {
     failure = error;
   }
@@ -92,7 +125,7 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     return { stdout: JSON.stringify(knownGraph), stderr: '' };
   }
   const env = withVarlockDefaults({
-    ...(options.env ?? process.env),
+    ...withoutViteKeys(options.env ?? process.env),
     ...request.variables,
     ...request.testEnv,
   });

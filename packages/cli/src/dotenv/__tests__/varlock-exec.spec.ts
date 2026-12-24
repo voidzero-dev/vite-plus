@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { parseEnvGraph } from '../env-graph.ts';
 import type {
   appliedGraph as AppliedGraph,
   hasLoadedText as HasLoadedText,
@@ -204,6 +205,52 @@ describe('execSyncVarlock', () => {
     cli.results = [graph, graph, graph];
     expect(load().stdout).toBe(graph);
     expect(cli.runs).toHaveLength(2);
+  });
+
+  it('says that a variable outside the inherited env overrides the env files', () => {
+    // A test worker has the env of the tests, and builds an app with another schema.
+    const inherited = { config: { STAGE: { value: 'test' }, PORT: {} }, overrideKeys: ['PORT'] };
+    request({ variables: { TITLE: 'config', UNSET: undefined } });
+    cli.hidden = { TOKEN: 'shell' };
+    cli.results = ['{"config":{"TOKEN":{}}}', '{"config":{"TOKEN":{}},"overrideKeys":["TOKEN"]}'];
+    load({ __VARLOCK_ENV: JSON.stringify(inherited), STAGE: 'test', PORT: '80', SHELL: 'zsh' });
+    const overrides = cli.runs.map(({ options }) => {
+      const { __VARLOCK_ENV: text = '' } = options.env ?? {};
+      const graph = parseEnvGraph(text);
+      expect(graph?.config).toEqual(inherited.config);
+      return graph?.overrideKeys;
+    });
+    expect(overrides).toEqual([
+      expect.arrayContaining(['PORT', 'TITLE', 'SHELL']),
+      expect.arrayContaining(['PORT', 'TITLE', 'SHELL', 'TOKEN']),
+    ]);
+    for (const names of overrides) {
+      expect(names).not.toContain('STAGE');
+      expect(names).not.toContain('__VARLOCK_ENV');
+    }
+  });
+
+  it('leaves out the keys that Vitest writes into a test worker, unless a test sets one', () => {
+    const inherited = '{"config":{"STAGE":{"value":"test"}},"overrideKeys":[]}';
+    const ofVite = { BASE_URL: '/', MODE: 'test', DEV: '1' };
+    request({ variables: { MODE: 'fast' } });
+    load({ ...ofVite, VITEST_WORKER_ID: '1', __VARLOCK_ENV: inherited });
+    expect(cli.runs[0].options.env).toMatchObject({ MODE: 'fast' });
+    expect(cli.runs[0].options.env).not.toHaveProperty('BASE_URL');
+    expect(cli.runs[0].options.env).not.toHaveProperty('DEV');
+    // Another process with an inherited env, such as one of `vp dotenv exec`.
+    request();
+    load({ ...ofVite, __VARLOCK_ENV: inherited });
+    expect(cli.runs[1].options.env).toMatchObject(ofVite);
+  });
+
+  it.each([
+    ['an older varlock', '{"config":{"STAGE":{"value":"test"}}}'],
+    ['a key', 'varlock:encrypted'],
+  ])('leaves an inherited env from %s as it is', (_, inherited) => {
+    request();
+    load({ __VARLOCK_ENV: inherited, SHELL: 'zsh' });
+    expect(cli.runs[0].options.env).toMatchObject({ __VARLOCK_ENV: inherited, SHELL: 'zsh' });
   });
 
   it('gives varlock the directory of its keys, which a cached task hides', () => {
