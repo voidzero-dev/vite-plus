@@ -13,6 +13,8 @@
 //   a registry for cases with `local-registry = true`. Fixtures may provide a
 //   `./mock-manifest.json` (keyed by URL path, e.g. `"@your-org/create"`) and
 //   `./tarballs/<name>` in their case directory (the `create_org_*` cases).
+//   `./mock-publish-times.json` maps a package, or a scope such as `@org/*`, to
+//   the publish time of all its upstream versions, for release-age gates.
 // - ecosystem e2e: `patch-project.ts` serves the e2e tgz artifacts with
 //   `--packages-dir` so `vp migrate` / `vp install` resolve the local build
 //   through the standard registry code paths.
@@ -272,6 +274,10 @@ const fixtureManifest = existsSync('./mock-manifest.json')
   ? parseJsonObject(readFileSync('./mock-manifest.json', 'utf8'))
   : {};
 
+const publishTimes = existsSync('./mock-publish-times.json')
+  ? parseJsonObject(readFileSync('./mock-publish-times.json', 'utf8'))
+  : {};
+
 const sharedManifest: JsonObject = {};
 if (snapshotFixtures) {
   // Authored packages have no public-registry counterpart. Keep them available
@@ -481,12 +487,6 @@ const localPackuments = new Map<string, Packument>(); // package name -> local-o
 // Far in the past so package-manager minimum-release-age gates never
 // quarantine the locally served versions.
 const LOCAL_PACKAGE_TIME = '2020-01-01T00:00:00.000Z';
-// Vite+ pins these packages to exact versions, and `vp migrate` does not exempt
-// them from release-age gates. Snapshot cases get them with the same old time,
-// so an upstream release cannot fail the cases that set a gate. The exempt
-// packages (`RELEASE_AGE_EXEMPT_PACKAGES` in the migrator) keep their real
-// times, because those cases test the exemptions.
-const AGED_PACKAGE_RE = /^(?:@oxc-project\/.+|yuku|@yuku-toolchain\/.+)$/;
 const VITE_PLUS_PLATFORM_PACKAGE_PREFIX = '@voidzero-dev/vite-plus-cli-';
 const SLSA_PROVENANCE_V1 = 'https://slsa.dev/provenance/v1';
 let localPackagesLoaded = false;
@@ -545,13 +545,15 @@ if (!snapshotRunner) {
   loadLocalPackages();
 }
 
-function agePublishTimes(name: string, response: JsonValue): JsonValue {
-  if (!AGED_PACKAGE_RE.test(name) || !isObjectValue(response) || !isObjectValue(response.time)) {
+/** Give each version the time from the fixture's `mock-publish-times.json`, if it sets one. */
+function mockPublishTimes(name: string, response: JsonValue): JsonValue {
+  const publishTime = publishTimes[name] ?? publishTimes[`${name.split('/')[0]}/*`];
+  if (publishTime === undefined || !isObjectValue(response) || !isObjectValue(response.time)) {
     return response;
   }
   const time: JsonObject = {};
   for (const version of Object.keys(response.time)) {
-    time[version] = LOCAL_PACKAGE_TIME;
+    time[version] = publishTime;
   }
   return { ...response, time };
 }
@@ -839,7 +841,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
       const body =
         response.contentType.includes('json') && response.status === 200
           ? serializeForRegistry(
-              agePublishTimes(key, parseJsonValue(response.body.toString())),
+              mockPublishTimes(key, parseJsonValue(response.body.toString())),
               registry,
             )
           : response.body;

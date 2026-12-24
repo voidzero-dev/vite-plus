@@ -86,6 +86,25 @@ describe('handleInstallResult', () => {
     expect(consoleError).toHaveBeenCalledWith(expect.any(String), failureMessage(7));
   });
 
+  it('names the packages that a release-age policy blocks', () => {
+    const report = createMigrationReport();
+
+    handleInstallResult(
+      {
+        status: 'failed',
+        durationMs: 1234,
+        exitCode: 1,
+        releaseAgeBlocks: ['@oxc-project/runtime@0.164.0', '@oxc-project/types@0.164.0'],
+      },
+      rootDir,
+      report,
+    );
+    expect(report.warnings).toEqual([
+      `Dependency installation failed (exit code 1). Your release-age policy accepts no release of @oxc-project/runtime@0.164.0, @oxc-project/types@0.164.0. If the release is new, wait until the policy accepts it, or exempt the package. Then run \`vp install\` in ${rootDir}.`,
+    ]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it('records each pending build once across installs', () => {
     const report = createMigrationReport();
 

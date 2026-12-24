@@ -2,6 +2,7 @@
 name = "migration_bunfig_inline_array"
 vp = "global"
 local-registry = true
+isolated-registry = true
 unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   ["vp", "migrate", "--no-interactive"],

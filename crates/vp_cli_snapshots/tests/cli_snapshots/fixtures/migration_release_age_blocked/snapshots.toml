@@ -1,0 +1,12 @@
+[[case]]
+name = "migration_release_age_blocked"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+# npm prints the path of its debug log. A cache inside the workspace gives the same path on every platform.
+env = { npm_config_cache = ".npm-cache" }
+comment = "Vite+ pins an exact version of `@oxc-project/types`, which the migration does not exempt from a release-age policy. `mock-publish-times.json` makes every version of it too new."
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "names the blocked package and says when to install again", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".npmrc"], comment = "keeps the policy and exempts the packages of the toolchain" },
+]
