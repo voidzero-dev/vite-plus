@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { Plugin } from 'vite';
-import { createServer } from 'vite';
+import { build, createServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitest } from 'vitest/node';
 
@@ -138,6 +138,43 @@ describe('@varlock/vite-integration', () => {
       await server.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('creates a key for a dev server, which no build uses', async () => {
+    vi.stubEnv('_VARLOCK_ENV_KEY', undefined);
+    const graph = integration.varlockLoadedEnv ?? { config: {} };
+    graph.settings = { encryptInjectedEnv: true };
+    const plugins = flattenPlugins(
+      integration.varlockVitePlugin({ ssrInjectMode: 'resolved-env' }),
+    );
+    const main: Plugin = {
+      name: 'main',
+      async config(config, env) {
+        await callConfigHooks(this, plugins, config, env);
+      },
+    };
+    await resolveTestConfig({ plugins: [main] }, { command: 'serve', mode: 'development' });
+    const { resolveId, load } = integrationHooks(plugins, {
+      externals: [],
+      serverInitHasSecrets: true,
+      serverInitNeedsKey: true,
+      isBuild: true,
+    });
+    const result = build({
+      root: pkgRoot,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'entry',
+          resolveId: (id) => (/\bserver$/.test(id) ? '\0varlock-ssr-init' : undefined),
+        },
+        { name: 'varlock', resolveId, load },
+      ],
+      build: { ssr: 'server', write: false },
+    });
+    await expect(result).rejects.toThrow('`_VARLOCK_ENV_KEY` is not set');
+    delete graph.settings;
   });
 
   it('runs other code to set up `ENV` in server code', async () => {

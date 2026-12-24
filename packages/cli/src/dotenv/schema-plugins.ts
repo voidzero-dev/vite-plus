@@ -181,9 +181,14 @@ async function applyNow(
     config,
     env,
   );
+  const serverInitNeedsKey =
+    isBuild &&
+    outputHasSecrets &&
+    integration.varlockLoadedEnv?.settings?.encryptInjectedEnv === true;
   const hooks = integrationHooks(integrationPlugins, {
     externals: isBuild ? externals : [],
     serverInitHasSecrets: outputHasSecrets,
+    serverInitNeedsKey,
     // A server with the resolved secrets has its own env.
     serverInitCode: (isVitest || isInTests) && !outputHasSecrets ? SERVER_INIT_CODE : undefined,
     isBuild,
@@ -314,6 +319,7 @@ async function applyNow(
     const { resolveId, load, transform, renderChunk } = integrationHooks(createIntegration(), {
       externals,
       serverInitHasSecrets: outputHasSecrets,
+      serverInitNeedsKey,
       isBuild,
       withOwnEnv,
     });

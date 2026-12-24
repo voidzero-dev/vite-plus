@@ -4,6 +4,7 @@ import type { ConfigEnv, ConfigPluginContext, Plugin, UserConfig } from 'vite';
 import { mergeConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
+import { currentKey, recordTemporaryKey, requireOwnKey } from './encryption-key.ts';
 import { isServer, withEnvironmentMode } from './vite5.ts';
 
 /** The config that the integration returns, without the ids that it leaves out of a bundle. */
@@ -25,11 +26,13 @@ export async function callConfigHooks(
   // The integration warns that it does not support `envDir`. Vite+ looks for
   // the schema there (`ownSchemaRoot`).
   const view: UserConfig = { ...config, envDir: undefined };
+  const key = currentKey();
   let result: UserConfig = {};
   for (const { config: hook } of plugins) {
     const handler = typeof hook === 'object' ? hook.handler : hook;
     result = mergeConfig(result, (await handler?.call(context, view, env)) ?? {});
   }
+  recordTemporaryKey(key);
   const { build: { rollupOptions: { external, ...rollupOptions } = {}, ...build } = {}, ...rest } =
     result;
   return {
@@ -49,6 +52,8 @@ export interface HookOptions {
   externals: ReadonlyArray<unknown>;
   /** Whether the server init module has the resolved secrets. */
   serverInitHasSecrets: boolean;
+  /** Whether that module is in the output of a build, and `@encryptInjectedEnv` encrypts them. */
+  serverInitNeedsKey?: boolean;
   /** The code in place of the call in the server init module. */
   serverInitCode?: string;
   /** Whether the config is one of a build. */
@@ -87,6 +92,7 @@ export function integrationHooks(
   {
     externals,
     serverInitHasSecrets,
+    serverInitNeedsKey = false,
     serverInitCode,
     isBuild = false,
     withOwnEnv = call,
@@ -119,6 +125,9 @@ export function integrationHooks(
         throw hookError(
           'The browser cannot load the server init module of varlock, which has the resolved secrets.',
         );
+      }
+      if (serverInitNeedsKey && id === SERVER_INIT_MODULE) {
+        requireOwnKey();
       }
       const result = withOwnEnv(() => load?.call(withEnvironmentMode(this, isBuild), id, options));
       return serverInitCode !== undefined && id === SERVER_INIT_MODULE && typeof result === 'string'

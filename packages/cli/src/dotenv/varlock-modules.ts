@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { errorMessage, hookError } from '../utils/error.ts';
+import { recordAutoLoadKey } from './encryption-key.ts';
 import type { VarlockIntegration } from './integration.ts';
 import { VARLOCK_VARIABLE } from './integration.ts';
 import { recordAppliedGraph } from './load-request.ts';
@@ -120,6 +121,8 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
     // which must be before `loadSchema`.
     const { getPreInjectionProcessEnv, initVarlockEnv } = await import('varlock/env');
     const userEnv = { ...getPreInjectionProcessEnv() };
+    const { decryptEnvBlobSync } = await import('varlock/encrypt-env');
+    recordAutoLoadKey(userEnv, decryptEnvBlobSync);
     keepChangedVariables();
     // The integration copies `process.env` too, for its loads.
     if (environment !== undefined) {
