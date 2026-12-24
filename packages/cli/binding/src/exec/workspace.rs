@@ -160,9 +160,7 @@ pub(super) async fn execute_exec_workspace(
                 .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
                 .env("VP_PACKAGE_NAME", &pkg_name);
 
-            if show_prefix {
-                vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
-            }
+            vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
 
             let start = std::time::Instant::now();
             let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
@@ -174,7 +172,6 @@ pub(super) async fn execute_exec_workspace(
             handles.push((pkg_name, handle));
         }
 
-        // Track the worst exit code
         let mut worst_exit = 0u8;
         for (name, handle) in handles {
             let (status, duration) = handle

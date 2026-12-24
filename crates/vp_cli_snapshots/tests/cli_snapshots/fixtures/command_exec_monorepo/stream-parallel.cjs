@@ -21,16 +21,17 @@ if (name) {
     fs.writeFileSync(release, '');
   }, 10_000);
   let output = '';
-  const started = () => output.match(/^\S+ started$/gm)?.toSorted() ?? [];
+  // The command line and the output of each package.
+  const printed = () => output.match(/^\S+(?:\$ node| started$)/gm)?.toSorted() ?? [];
   child.stdout.on('data', (chunk) => {
     output += chunk;
-    if (started().length === 4) {
+    if (printed().length === 8) {
       clearTimeout(timeout);
       fs.writeFileSync(release, '');
     }
   });
   child.on('close', (code) => {
-    console.log(started().join('\n'));
+    console.log(printed().join('\n'));
     process.exitCode = code;
   });
 }
