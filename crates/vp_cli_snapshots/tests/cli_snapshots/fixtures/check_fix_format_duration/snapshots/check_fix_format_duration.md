@@ -2,8 +2,9 @@
 
 ## `node format-duration.js`
 
-The formatting time excludes a slow lint rule
+The formatting time covers both formatting passes but not lint
 
 ```
-formatting time includes lint: false
+includes both formatting passes: true
+includes lint: false
 ```

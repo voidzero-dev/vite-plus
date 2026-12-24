@@ -114,9 +114,8 @@ pub(crate) async fn execute_check(
             false,
         )
         .await?;
-        let fmt_elapsed = fmt_start.elapsed();
         if fix {
-            fmt_fix_elapsed = Some(fmt_elapsed);
+            fmt_fix_elapsed = Some(fmt_start.elapsed());
         }
         let (fmt_status, combined_output) = combine_output(captured);
         status = fmt_status;
@@ -160,10 +159,7 @@ pub(crate) async fn execute_check(
         }
 
         if fix && !run_lint_phase && status == ExitStatus::SUCCESS {
-            print_pass_line(
-                "Formatting completed for checked files",
-                Some(&format!("({})", format_elapsed(fmt_elapsed))),
-            );
+            flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
         }
         if status != ExitStatus::SUCCESS {
             first_failure.get_or_insert(status);
