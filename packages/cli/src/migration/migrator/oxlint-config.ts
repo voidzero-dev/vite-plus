@@ -125,7 +125,8 @@ export function prepareOxlintConfigs(projectPaths: Array<string>): PreparedOxlin
   return { configs };
 }
 
-function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile>): void {
+/** Add a config and all files that it extends to `target`. */
+export function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile>): void {
   if (target.has(file)) {
     return;
   }

@@ -29,11 +29,14 @@ import {
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  collectConfigFiles,
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   matchSubpathMapTargets,
+  resolveOxlintConfigExtends,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import type { OxlintConfigFile } from './shared.ts';
 import {
   findPackageDir,
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -253,7 +256,7 @@ export async function migrateEslintToOxlint(
     ];
 
     // Step 1: Generate .oxlintrc.json from ESLint config
-    const existingJsPlugins = readJsPlugins(projectPath);
+    const existingConfig = readOxlintConfig(projectPath);
     spinner.start('Migrating ESLint config to Oxlint...');
     const migrateResult = await runOxlintMigrateStep(
       projectPath,
@@ -266,7 +269,8 @@ export async function migrateEslintToOxlint(
     if (!migrateResult.ok) {
       return false;
     }
-    restoreJsPlugins(projectPath, existingJsPlugins);
+    restoreJsPlugins(projectPath, existingConfig, packages, options?.report);
+    reportRemovedExtends(projectPath, existingConfig, options?.report);
     spinner.stop('ESLint config migrated to .oxlintrc.json');
     if (migrateResult.skippedRules) {
       warnMigration(migrateResult.skippedRules, options?.report);
@@ -332,13 +336,56 @@ export async function migrateEslintToOxlint(
   return true;
 }
 
-function readJsPlugins(projectPath: string): NonNullable<OxlintConfig['jsPlugins']> {
+type OxlintJsonConfig = Omit<OxlintConfig, 'extends'> & { extends?: Array<string> };
+type JsPluginEntry = NonNullable<OxlintConfig['jsPlugins']>[number];
+
+function readOxlintConfig(projectPath: string): OxlintJsonConfig {
   try {
-    const config: OxlintConfig = readJsonFile(path.join(projectPath, '.oxlintrc.json'), true);
-    return config.jsPlugins ?? [];
+    return readJsonFile(path.join(projectPath, '.oxlintrc.json'), true);
   } catch {
-    return [];
+    return {};
   }
+}
+
+/** The config itself and its overrides. */
+function configLayers(
+  config: Pick<OxlintConfig, 'jsPlugins' | 'overrides' | 'rules'>,
+): Array<Pick<OxlintConfig, 'jsPlugins' | 'rules'>> {
+  return [config, ...(Array.isArray(config.overrides) ? config.overrides : [])];
+}
+
+function jsPluginEntries(config: Parameters<typeof configLayers>[0]): Array<JsPluginEntry> {
+  return configLayers(config).flatMap(({ jsPlugins }) =>
+    Array.isArray(jsPlugins) ? jsPlugins : [],
+  );
+}
+
+function rulePluginNames(config: Parameters<typeof configLayers>[0]): Array<string> {
+  return configLayers(config)
+    .flatMap(({ rules }) => Object.keys(rules ?? {}).map((key) => parseRuleKey(key).plugin))
+    .filter((plugin) => plugin !== undefined);
+}
+
+function includesEntry(entries: Array<JsPluginEntry>, entry: JsPluginEntry): boolean {
+  return entries.some((other) => isDeepStrictEqual(other, entry));
+}
+
+/** The name of a JS plugin, or the names that its package suggests if the code does not show it. */
+function readJsPluginNames(
+  resolver: ResolverFactory,
+  configDir: string,
+  entry: JsPluginEntry,
+): { names: Array<string>; certain: boolean } {
+  if (typeof entry !== 'string') {
+    return { names: [entry.name], certain: true };
+  }
+  const name = readLocalJsPluginName(resolver, configDir, entry)?.name;
+  return name
+    ? { names: [name], certain: true }
+    : {
+        names: resolveImportMapEntry(resolver, configDir, entry).flatMap(suggestedPluginNames),
+        certain: false,
+      };
 }
 
 /**
@@ -347,36 +394,146 @@ function readJsPlugins(projectPath: string): NonNullable<OxlintConfig['jsPlugins
  */
 export function restoreJsPlugins(
   projectPath: string,
-  existing: NonNullable<OxlintConfig['jsPlugins']>,
+  existing: OxlintJsonConfig,
+  packages?: Array<WorkspacePackage>,
+  report?: MigrationReport,
 ): void {
-  const generated = readJsPlugins(projectPath);
-  const isIn = (entries: typeof existing, entry: (typeof existing)[number]) =>
-    entries.some((other) => isDeepStrictEqual(other, entry));
-  const removed = existing.filter((entry) => !isIn(generated, entry));
-  if (removed.length === 0) {
+  const existingEntries = jsPluginEntries(existing);
+  if (existingEntries.length === 0) {
     return;
   }
   const resolver = createJsPluginResolver();
   const names = new Set(
-    removed.map((entry) =>
-      typeof entry === 'string'
-        ? readLocalJsPluginName(resolver, projectPath, entry)?.name
-        : entry.name,
-    ),
+    existingEntries.map((entry) => readJsPluginNames(resolver, projectPath, entry).names[0]),
   );
-  // Oxlint does not load two plugins with the same name, and the tool guesses a package
-  // name for each plugin of the ESLint config.
-  const jsPlugins = generated.filter(
-    (entry) =>
-      isIn(existing, entry) ||
-      typeof entry !== 'string' ||
-      isLocalJsPluginPath(entry) ||
-      !names.has(suggestedPluginNames(entry)[0]),
+  // Oxlint loads a file under one name only.
+  const aliased = new Set(
+    existingEntries.map((entry) => (typeof entry === 'string' ? undefined : entry.specifier)),
   );
-  editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => ({
-    ...config,
-    jsPlugins: [...jsPlugins, ...removed],
-  }));
+  const listed = collectInstalledPackageCounts(projectPath, packages);
+  const replaced = new Set<string>();
+  editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => {
+    // Oxlint does not load two plugins with the same name, and the tool guesses a package
+    // name for each plugin of the ESLint config.
+    for (const layer of configLayers(config)) {
+      if (!Array.isArray(layer.jsPlugins)) {
+        continue;
+      }
+      layer.jsPlugins = layer.jsPlugins.filter((entry) => {
+        if (
+          includesEntry(existingEntries, entry) ||
+          typeof entry !== 'string' ||
+          isLocalJsPluginPath(entry)
+        ) {
+          return true;
+        }
+        if (aliased.has(entry)) {
+          return false;
+        }
+        const keep = !names.has(suggestedPluginNames(entry)[0]);
+        if (!keep && listed.has(jsPluginPackageName(entry))) {
+          replaced.add(entry);
+        }
+        return keep;
+      });
+    }
+    const kept = config.jsPlugins ?? [];
+    const removed = (existing.jsPlugins ?? []).filter((entry) => !includesEntry(kept, entry));
+    if (removed.length > 0) {
+      config.jsPlugins = [...kept, ...removed];
+    }
+    return config;
+  });
+  if (replaced.size > 0) {
+    warnMigration(
+      `Removed ${[...replaced].join(', ')} from the generated lint config, because another JS plugin in .oxlintrc.json has the same name. ` +
+        'Oxlint does not load two plugins with the same name, and it does not start if a rule is not in the plugin. ' +
+        'Remove the rules that the other plugin does not provide.',
+      report,
+    );
+  }
+}
+
+/**
+ * `@oxlint/migrate --merge` also removes `extends`. It removes the `off` rules of the config
+ * too, so an extended file would turn these rules on again if this function restored only
+ * `extends`. Report the loss instead, and remove the rules that need a JS plugin of an
+ * extended file, because Oxlint does not start without the plugin.
+ */
+export function reportRemovedExtends(
+  projectPath: string,
+  existing: OxlintJsonConfig,
+  report?: MigrationReport,
+): void {
+  const removed = Array.isArray(existing.extends) ? existing.extends : [];
+  if (removed.length === 0 || readOxlintConfig(projectPath).extends) {
+    return;
+  }
+  const resolver = createJsPluginResolver();
+  const removedPlugins = removed.flatMap((entry) => {
+    try {
+      const files = new Set<OxlintConfigFile>();
+      collectConfigFiles(resolveOxlintConfigExtends(path.resolve(projectPath, entry)), files);
+      const plugins = [...files].flatMap(({ filename, config }) =>
+        jsPluginEntries(config).map((plugin) =>
+          readJsPluginNames(resolver, path.dirname(filename), plugin),
+        ),
+      );
+      // The rules of these files show the names that the code of a plugin does not show.
+      return plugins.every(({ certain }) => certain)
+        ? plugins
+        : [
+            ...plugins,
+            { names: [...files].flatMap(({ config }) => rulePluginNames(config)), certain: true },
+          ];
+    } catch {
+      // Oxlint cannot read this file either.
+      return [];
+    }
+  });
+  const rules = new Set<string>();
+  editJsonFile<OxlintConfig>(path.join(projectPath, '.oxlintrc.json'), (config) => {
+    const remainingPlugins = jsPluginEntries(config).map((entry) =>
+      readJsPluginNames(resolver, projectPath, entry),
+    );
+    const rulePlugins = new Set(rulePluginNames(config));
+    // A remaining plugin has one name: the first suggested name that a rule uses.
+    const remainingNames = new Set(
+      remainingPlugins.map(({ names }) => names.find((name) => rulePlugins.has(name))),
+    );
+    // A remaining plugin without a readable name can own the rule if the extended file
+    // does not show the name of its plugin either.
+    const hasUnknownPlugin = remainingPlugins.some(({ names }) => names.length === 0);
+    for (const layer of configLayers(config)) {
+      for (const [key, value] of Object.entries(layer.rules ?? {})) {
+        const { plugin } = parseRuleKey(key);
+        if (
+          plugin === undefined ||
+          OXLINT_NATIVE_PLUGINS.has(plugin) ||
+          remainingNames.has(plugin) ||
+          !removedPlugins.some(
+            ({ names, certain }) => names.includes(plugin) && (certain || !hasUnknownPlugin),
+          )
+        ) {
+          continue;
+        }
+        if (!isDisabledRule(value)) {
+          rules.add(key);
+        }
+        delete layer.rules?.[key];
+      }
+    }
+    return config;
+  });
+  warnMigration(
+    `\`@oxlint/migrate\` removed \`extends\` from .oxlintrc.json: ${removed.join(', ')}. ` +
+      'The config no longer uses the rules of these files. ' +
+      (rules.size > 0
+        ? `The migration also removed the rules that need their JS plugins: ${[...rules].join(', ')}. `
+        : '') +
+      'Merge the rules that you need into `lint` in vite.config.ts.',
+    report,
+  );
 }
 
 /**

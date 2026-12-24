@@ -86,6 +86,7 @@ const {
   migrateEslintToOxlint,
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
+  reportRemovedExtends,
   restoreJsPlugins,
   sanitizeMigratedOxlintConfig,
   detectIncompatibleEslintIntegration,
@@ -1618,69 +1619,274 @@ describe('rewriteEslintPackageJson', () => {
   );
 });
 
-describe('restoreJsPlugins', () => {
+describe('repair of the config that @oxlint/migrate --merge writes', () => {
   let tmpDir: string;
+  const files = ['**/*.js'];
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-restore-js-plugins-'));
-    fs.writeFileSync(
-      path.join(tmpDir, 'template.js'),
-      "export default { meta: { name: 'template' } };\n",
-    );
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-merged-oxlint-config-'));
+    fs.mkdirSync(path.join(tmpDir, 'config'));
+    for (const name of ['template', 'config/inherited']) {
+      fs.writeFileSync(
+        path.join(tmpDir, `${name}.js`),
+        `export default { meta: { name: '${path.basename(name)}' } };\n`,
+      );
+    }
   });
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it.each<{
-    title: string;
-    existing: OxlintConfig['jsPlugins'];
-    generated: OxlintConfig['jsPlugins'];
-    expected: OxlintConfig['jsPlugins'];
-  }>([
+  it.each<{ title: string; existing: JsonObject; generated: JsonObject; expected: JsonObject }>([
     {
       title: 'restores the entries that the tool removed',
-      existing: ['./missing.js', './template.js', { name: 'custom', specifier: '#lint' }],
-      generated: ['eslint-plugin-new', './new.js'],
-      expected: [
-        'eslint-plugin-new',
-        './new.js',
-        './missing.js',
-        './template.js',
-        { name: 'custom', specifier: '#lint' },
-      ],
+      existing: {
+        jsPlugins: ['./missing.js', './template.js', { name: 'custom', specifier: '#lint' }],
+      },
+      generated: { jsPlugins: ['eslint-plugin-new', './new.js'] },
+      expected: {
+        jsPlugins: [
+          'eslint-plugin-new',
+          './new.js',
+          './missing.js',
+          './template.js',
+          { name: 'custom', specifier: '#lint' },
+        ],
+      },
     },
     {
-      title: 'replaces a guessed package that has the name of a restored entry',
-      existing: ['./template.js', { name: 'custom', specifier: '#lint' }],
-      generated: ['eslint-plugin-template', 'eslint-plugin-custom', '@acme/eslint-plugin-custom'],
-      expected: [
-        '@acme/eslint-plugin-custom',
-        './template.js',
-        { name: 'custom', specifier: '#lint' },
-      ],
+      title: 'replaces a guessed package that has the name of an existing entry',
+      existing: { jsPlugins: ['./template.js', { name: 'custom', specifier: '#lint' }] },
+      generated: {
+        jsPlugins: [
+          { name: 'custom', specifier: '#lint' },
+          'eslint-plugin-template',
+          'eslint-plugin-custom',
+          '@acme/eslint-plugin-custom',
+        ],
+      },
+      expected: {
+        jsPlugins: [
+          { name: 'custom', specifier: '#lint' },
+          '@acme/eslint-plugin-custom',
+          './template.js',
+        ],
+      },
+    },
+    {
+      title: 'replaces a guessed package in an override',
+      existing: { jsPlugins: ['./template.js'] },
+      generated: {
+        overrides: [{ files, jsPlugins: ['eslint-plugin-template', 'eslint-plugin-new'] }],
+      },
+      expected: {
+        jsPlugins: ['./template.js'],
+        overrides: [{ files, jsPlugins: ['eslint-plugin-new'] }],
+      },
+    },
+    {
+      title: 'replaces a guessed package that has the name of an entry in an override',
+      existing: { overrides: [{ files, jsPlugins: ['./template.js'] }] },
+      generated: {
+        jsPlugins: ['eslint-plugin-template'],
+        overrides: [{ files, jsPlugins: ['./template.js'] }],
+      },
+      expected: { jsPlugins: [], overrides: [{ files, jsPlugins: ['./template.js'] }] },
     },
     {
       title: 'keeps an existing package, because its code can have another name',
-      existing: ['eslint-plugin-template', './template.js'],
-      generated: ['eslint-plugin-template'],
-      expected: ['eslint-plugin-template', './template.js'],
+      existing: { jsPlugins: ['eslint-plugin-template', './template.js'] },
+      generated: { jsPlugins: ['eslint-plugin-template'] },
+      expected: { jsPlugins: ['eslint-plugin-template', './template.js'] },
     },
     {
-      title: 'keeps the entries if the tool removed none',
-      existing: [{ name: 'template', specifier: './template.js' }],
-      generated: [{ name: 'template', specifier: './template.js' }, 'eslint-plugin-template'],
-      expected: [{ name: 'template', specifier: './template.js' }, 'eslint-plugin-template'],
+      title: 'replaces a package that an existing entry loads with an alias',
+      existing: { jsPlugins: [{ name: 'custom', specifier: 'eslint-plugin-acme' }] },
+      generated: { overrides: [{ files, jsPlugins: ['eslint-plugin-acme'] }] },
+      expected: {
+        jsPlugins: [{ name: 'custom', specifier: 'eslint-plugin-acme' }],
+        overrides: [{ files, jsPlugins: [] }],
+      },
+    },
+    {
+      title: 'replaces a guessed package that has the name of an existing package',
+      existing: { jsPlugins: ['oxlint-plugin-acme'] },
+      generated: { jsPlugins: ['eslint-plugin-acme'] },
+      expected: { jsPlugins: ['oxlint-plugin-acme'] },
+    },
+    {
+      title: 'ignores an override with an invalid shape',
+      existing: { jsPlugins: ['./template.js'] },
+      generated: { overrides: [{ files, jsPlugins: './template.js' }] },
+      expected: {
+        jsPlugins: ['./template.js'],
+        overrides: [{ files, jsPlugins: './template.js' }],
+      },
     },
   ])('$title', ({ existing, generated, expected }) => {
     const filePath = path.join(tmpDir, '.oxlintrc.json');
     const rules = { 'template/no-foo': 'error' };
-    fs.writeFileSync(filePath, JSON.stringify({ jsPlugins: generated, rules }));
+    fs.writeFileSync(filePath, JSON.stringify({ ...generated, rules }));
 
-    restoreJsPlugins(tmpDir, existing ?? []);
+    restoreJsPlugins(tmpDir, existing);
 
-    expect(readJson(filePath)).toEqual({ jsPlugins: expected, rules });
+    expect(readJson(filePath)).toEqual({ ...expected, rules });
+  });
+
+  it('reports a replaced package that the project lists', () => {
+    const filePath = path.join(tmpDir, '.oxlintrc.json');
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ devDependencies: { 'eslint-plugin-template': '^1.0.0' } }),
+    );
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ jsPlugins: ['eslint-plugin-template', 'eslint-plugin-custom'] }),
+    );
+    const report = createMigrationReport();
+
+    restoreJsPlugins(
+      tmpDir,
+      { jsPlugins: ['./template.js', { name: 'custom', specifier: '#lint' }] },
+      undefined,
+      report,
+    );
+
+    expect(readJson(filePath)).toEqual({
+      jsPlugins: ['./template.js', { name: 'custom', specifier: '#lint' }],
+    });
+    expect(report.warnings).toEqual([
+      'Removed eslint-plugin-template from the generated lint config, because another JS plugin in .oxlintrc.json has the same name. ' +
+        'Oxlint does not load two plugins with the same name, and it does not start if a rule is not in the plugin. ' +
+        'Remove the rules that the other plugin does not provide.',
+    ]);
+  });
+
+  it('reports removed extends and removes the rules of their JS plugins', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'config/base.json'),
+      JSON.stringify({
+        extends: ['./nested.json'],
+        jsPlugins: ['./inherited.js', '@acme/eslint-plugin', '@acme/eslint-plugin-react'],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'config/nested.json'),
+      JSON.stringify({
+        overrides: [
+          {
+            files,
+            jsPlugins: ['../template.js', { name: 'nested', specifier: './inherited.js' }],
+          },
+        ],
+      }),
+    );
+    const filePath = path.join(tmpDir, '.oxlintrc.json');
+    const rules = { 'no-alert': 'error', 'react/jsx-key': 'error', 'template/a': 'error' };
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        jsPlugins: ['./template.js'],
+        rules: { ...rules, 'inherited/a': ['error', {}], 'nested/off': 'off' },
+        overrides: [{ files, rules: { 'acme/a': 'warn', 'unknown/a': 'error' } }],
+      }),
+    );
+    const report = createMigrationReport();
+
+    reportRemovedExtends(
+      tmpDir,
+      { extends: ['./config/missing.json', './config/base.json'] },
+      report,
+    );
+
+    expect(readJson(filePath)).toEqual({
+      jsPlugins: ['./template.js'],
+      rules,
+      overrides: [{ files, rules: { 'unknown/a': 'error' } }],
+    });
+    expect(report.warnings).toEqual([
+      '`@oxlint/migrate` removed `extends` from .oxlintrc.json: ./config/missing.json, ./config/base.json. ' +
+        'The config no longer uses the rules of these files. ' +
+        'The migration also removed the rules that need their JS plugins: inherited/a, acme/a. ' +
+        'Merge the rules that you need into `lint` in vite.config.ts.',
+    ]);
+  });
+
+  it.each<{ title: string; base: JsonObject; generated: JsonObject; expected: JsonObject }>([
+    {
+      title: 'keeps a rule if the package of a remaining entry suggests its plugin',
+      base: { jsPlugins: [{ name: 'acme', specifier: './inherited.js' }] },
+      generated: { jsPlugins: ['@acme/eslint-plugin'], rules: { 'acme/a': 'error' } },
+      expected: { 'acme/a': 'error' },
+    },
+    {
+      title: 'removes a rule if the remaining package provides the rules of its scope',
+      base: { jsPlugins: [{ name: 'acme', specifier: '@acme/eslint-plugin' }] },
+      generated: {
+        jsPlugins: ['@acme/eslint-plugin'],
+        rules: { '@acme/a': 'error', 'acme/a': 'error' },
+      },
+      expected: { '@acme/a': 'error' },
+    },
+    {
+      title: 'keeps a rule if only packages suggest the plugin and a remaining name is unknown',
+      base: { jsPlugins: ['@acme/eslint-plugin'] },
+      generated: { jsPlugins: ['./unknown.js'], rules: { 'acme/a': 'error' } },
+      expected: { 'acme/a': 'error' },
+    },
+    {
+      title: 'removes a rule if an extended file names the plugin and a remaining name is unknown',
+      base: { jsPlugins: ['./inherited.js'] },
+      generated: { jsPlugins: ['./unknown.js'], rules: { 'inherited/a': 'error' } },
+      expected: {},
+    },
+    {
+      title: 'removes a rule if an extended file uses its plugin and all names are unknown',
+      base: { jsPlugins: ['./unread.js'], overrides: [{ files, rules: { 'house/a': 'error' } }] },
+      generated: {
+        jsPlugins: ['./unknown.js'],
+        rules: { 'house/a': 'error', 'team/a': 'error' },
+      },
+      expected: { 'team/a': 'error' },
+    },
+    {
+      title: 'ignores an extended file with an invalid entry',
+      base: { jsPlugins: [null] },
+      generated: { rules: { 'no-alert': 'error' } },
+      expected: { 'no-alert': 'error' },
+    },
+  ])('$title', ({ base, generated, expected }) => {
+    const filePath = path.join(tmpDir, '.oxlintrc.json');
+    fs.writeFileSync(path.join(tmpDir, 'config/base.json'), JSON.stringify(base));
+    fs.writeFileSync(filePath, JSON.stringify(generated));
+
+    reportRemovedExtends(tmpDir, { extends: ['./config/base.json'] }, createMigrationReport());
+
+    expect(readJson(filePath)).toEqual({ ...generated, rules: expected });
+  });
+
+  it.each([
+    ['the existing config has no extends', {}, {}],
+    [
+      'the tool keeps extends',
+      { extends: ['./config/base.json'] },
+      { extends: ['./config/base.json'] },
+    ],
+  ])('reports no removed extends if %s', (_when, existing, generated) => {
+    const filePath = path.join(tmpDir, '.oxlintrc.json');
+    const config = { ...generated, rules: { 'inherited/a': 'error' } };
+    fs.writeFileSync(filePath, JSON.stringify(config));
+    fs.writeFileSync(
+      path.join(tmpDir, 'config/base.json'),
+      JSON.stringify({ jsPlugins: ['./inherited.js'] }),
+    );
+    const report = createMigrationReport();
+
+    reportRemovedExtends(tmpDir, existing, report);
+
+    expect(readJson(filePath)).toEqual(config);
+    expect(report.warnings).toEqual([]);
   });
 });
 
