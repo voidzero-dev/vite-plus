@@ -192,11 +192,11 @@ catalogs:
       specifier: ^3.1.0
       version: 3.1.0
     '@oxc-node/cli':
-      specifier: ^1.1.0
-      version: 1.1.0
+      specifier: ^1.2.1
+      version: 1.2.1
     '@oxc-node/core':
-      specifier: ^1.1.0
-      version: 1.1.0
+      specifier: ^1.2.1
+      version: 1.2.1
     '@oxc-project/runtime':
       specifier: '=0.164.0'
       version: 0.164.0
@@ -416,7 +416,7 @@ importers:
         version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@24.10.3)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.3
@@ -688,7 +688,7 @@ importers:
         version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@26.6.12)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@tsdown/css':
         specifier: 'catalog:'
         version: 0.23.12(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.12)(tsx@4.23.16)(yaml@2.9.1)
@@ -804,7 +804,7 @@ importers:
     devDependencies:
       '@oxc-node/core':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       verkit:
         specifier: 'catalog:'
         version: 0.5.0
@@ -819,7 +819,7 @@ importers:
     devDependencies:
       '@oxc-node/core':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@oxc-project/runtime':
         specifier: 'catalog:'
         version: 0.164.0
@@ -871,7 +871,7 @@ importers:
         version: 1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@rolldown/notify':
         specifier: 0.2.0
         version: 0.2.0
@@ -2587,103 +2587,103 @@ packages:
     resolution: {integrity: sha512-3giAOQvZiH5F9bMlMiv8+GSPMeqg0dbaeo58/0SlA9sxSqZhnUtxzX9/2FzyhS9sWQf5S0GJE0AKBrFqjpeYcg==}
     engines: {node: '>=8.0.0'}
 
-  '@oxc-node/cli@1.1.0':
-    resolution: {integrity: sha512-6p3p7bhdaDRMQiGmBSEP/l4eRDPuKs4RnPDOsV6seHyuFVbL2FxKASm4Qlx+05lXfe/+ohof/D7mkTFzQTAHXw==}
+  '@oxc-node/cli@1.2.1':
+    resolution: {integrity: sha512-nin6taW1Mx+wN2GzCk8wjBzqjiRWxCv2UgDnSDEvXSnxgNAA0kZPY2EoFWLcKS7TtzGyewLeZTOPAAr9fwdFnw==}
     hasBin: true
 
-  '@oxc-node/core-android-arm-eabi@1.1.0':
-    resolution: {integrity: sha512-ocZJrmTRVgnBvT5mWe0aHf1ev/dCALxExicATzE620kmbakHddfC1SVeIf9Nk0yFD+MxPS/genN15xc2JoCr0w==}
+  '@oxc-node/core-android-arm-eabi@1.2.1':
+    resolution: {integrity: sha512-2XfO4yx+4rUOAJEudMHGMNazK+XQTK9cFhTdyFDwbgeELe/mlm1ZxvnVn+oxz73JPe1UogF0wrxsiPDUUPvQHA==}
     cpu: [arm]
     os: [android]
 
-  '@oxc-node/core-android-arm64@1.1.0':
-    resolution: {integrity: sha512-VG52rhHxgPjG0N7Tm/1PMoKcH9k0BxeXR0jyGPVXu9KzuKDyC+1oPowpny7otzwYlcdmijBPCy4a/+eqsqkQHQ==}
+  '@oxc-node/core-android-arm64@1.2.1':
+    resolution: {integrity: sha512-MomHJjjLtfzyWjVAnEi2WPo/nsT4ElpYkHVetasy9XUnQNM4fTk36fdosXT5HvBi55F70UFLktAK4698MliciQ==}
     cpu: [arm64]
     os: [android]
 
-  '@oxc-node/core-darwin-arm64@1.1.0':
-    resolution: {integrity: sha512-GsQQgQBUOwL4JygyjQSP0YDxqx55Wto0PWVrC5dOxHxoKeslhny1jbzZtQ1YbJYG+kbRecNb9+STflQOhXvDkA==}
+  '@oxc-node/core-darwin-arm64@1.2.1':
+    resolution: {integrity: sha512-UhuJeUOmrqunglAovVc1z5k9ExCpALUS0BY37aAjYiYKOQzljObd7WFMM/BQl7yxnnW8MSFgGJ2t5ltTbg1LsA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@oxc-node/core-darwin-x64@1.1.0':
-    resolution: {integrity: sha512-vTzDnn59hsefd0gAQBIAY14CYUUGpKKX3vkjp1025WmFH4E3YRaRwX5R+vVwHqy4drO6XsRrkIYtqNOjyTGUrw==}
+  '@oxc-node/core-darwin-x64@1.2.1':
+    resolution: {integrity: sha512-9JJ+++Ptio7XBSez6W8H9pNR36N1PxvRLLNUsVKleGt/4CFiFh7fCuDr/Yf0JBw1UVIheRmhTNNG3NlYK1PeEw==}
     cpu: [x64]
     os: [darwin]
 
-  '@oxc-node/core-freebsd-x64@1.1.0':
-    resolution: {integrity: sha512-RCra8dnbOFtykZuLb4qSp82EyihYkvX2gkF4miCGkV3v9tJcLBx32k4s+uJ0Va//YYbqPm2Oi2V5AJyGOhXTjw==}
+  '@oxc-node/core-freebsd-x64@1.2.1':
+    resolution: {integrity: sha512-nSTiawsKtiUhKWRtSzjQrvW2hgWVSOqBBU9GVlv67Rz/8yxOV3N3et0Jz5nKQugMBU9/CSRasxRqe522dtNkPg==}
     cpu: [x64]
     os: [freebsd]
 
-  '@oxc-node/core-linux-arm-gnueabihf@1.1.0':
-    resolution: {integrity: sha512-+DPrwMQ/KvSDU1oAatxMXh4CbAQGzq16TZO/BK6OFSyfez1LoCHHf713syFv7fdtRqUoV8YFC5mPiCtW7TfA/Q==}
+  '@oxc-node/core-linux-arm-gnueabihf@1.2.1':
+    resolution: {integrity: sha512-rzp+ngcqk1aNGhCA/kNVkW5VHNtTghwj2QJMImg57CO1lNg/stEPNU9T8cGC1jMgVZNb0b0hc94kBandI/7oKg==}
     cpu: [arm]
     os: [linux]
 
-  '@oxc-node/core-linux-arm64-gnu@1.1.0':
-    resolution: {integrity: sha512-HVu7cF7PGBcmQLzJtRbMBigvt+cBo1DxNTptyhIr3MDT1BgTbmmq/UbOjoC8EDW73bq+ChpdOXXKu0kBjD8Z+Q==}
+  '@oxc-node/core-linux-arm64-gnu@1.2.1':
+    resolution: {integrity: sha512-Wtn0ZDdTJ9VBK2gJZtcgq4OLKkKaloidTkv0M5YQsWxdjjQhrnzthbb1Bb6ZS/tO5l5ZARdg1APHFDVDyaXhgw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-arm64-musl@1.1.0':
-    resolution: {integrity: sha512-p1qtnqvN2OEZBvPcYM13447etFa7snrHRJ0ZDc+vQu0wcl7KX3Awgt3PmiCpEWRU0/JtQi0npv+d88RA1kv7MQ==}
+  '@oxc-node/core-linux-arm64-musl@1.2.1':
+    resolution: {integrity: sha512-39GUwqvsucmSmRHmfWmBJ6p3BUp/pY6sidTzps4Ir1cY+ZWrSAWajXj6q7O3NoAUK7CbhLFOJhZzWm4FApVDuw==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@oxc-node/core-linux-ppc64-gnu@1.1.0':
-    resolution: {integrity: sha512-vDh9VYWvV5IztOI73WbJgceUSMF4t70QonEw4C/Xp+hTv5knulFKPV1NVa/M2jSgZzuTZ++zIb7IxNA7FGoOHA==}
+  '@oxc-node/core-linux-ppc64-gnu@1.2.1':
+    resolution: {integrity: sha512-Tg3t+Y6+B1vDweLrZ+pX+I47Mo+nIng9I5eZ/jmN0qtkgRFeZtFPMryKD6OBEM5D2GIY2SkGYHm6NKBjSKTyLQ==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-s390x-gnu@1.1.0':
-    resolution: {integrity: sha512-xP2+6p0r/xKPsmRcTVk75SDEnFhLadHaD4zvcGjOCR9QVahZnSbE9g0qCGe6Zg3i/3mAXRsg/ek/jatAxzzhqA==}
+  '@oxc-node/core-linux-s390x-gnu@1.2.1':
+    resolution: {integrity: sha512-5Got9vOkRBS3tUS7devh8RhQ7UsTfGdWRlGbnmUN+7ZSy8ix9j937kHja5gqR4s1ZcTaLar55luK1wZtWF4k3g==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-x64-gnu@1.1.0':
-    resolution: {integrity: sha512-N9wcC48BtsecFivc6sCVwJxyEi8XRoxPdg9xeUasf51wWcoM+n3fmPrJAd00zEhSZwOmtb9syOJYaeOzx0DfPg==}
+  '@oxc-node/core-linux-x64-gnu@1.2.1':
+    resolution: {integrity: sha512-iVsMyu9nP8kVMai7a5wsBIkHimkOeiasddslYgjl0lrhZuabhFC47V7k5zO4oFqGIWYFKqiqSv+uwfaO6taBAA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-x64-musl@1.1.0':
-    resolution: {integrity: sha512-MVP784qC/wgnoXWiefD9c5uHSZALdYFmn1UWWVdDkOaIHHKhwAgkuZuATfsdqN21/mz/qajAeS24nOxoOI2ing==}
+  '@oxc-node/core-linux-x64-musl@1.2.1':
+    resolution: {integrity: sha512-E3JvIE8cMqBG7W7IHXSxDiQYRGjDW+yzX98RbqsEYSfDxJJrzQddoBrDgSTQWR/4qabDE1bkDFdVho7/nyJ5TA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@oxc-node/core-openharmony-arm64@1.1.0':
-    resolution: {integrity: sha512-NX9akjMJjlYCQqlxdHm7v+ty+AM+vHdPigMSbuxGrxgRgIvMCGHOV6lbfW0HBE0+/dNibiEBehjC9SxKXe4PCA==}
+  '@oxc-node/core-openharmony-arm64@1.2.1':
+    resolution: {integrity: sha512-ejD7ZolCGVy5cXFXsQnpXpyyrpwwxliIIo1oncEXPDgIoA+mri+57QODBYSlbI9eVHUh1sa8cmmz1hg/IZg7PQ==}
     cpu: [arm64]
     os: [openharmony]
 
-  '@oxc-node/core-wasm32-wasi@1.1.0':
-    resolution: {integrity: sha512-V5/llfM8+z1ZGofBhoJqColbkqLGRKo8CuhYSvB4VKyOXGl5mosG7cIDBonZVNKKkkioDyqEfAbPjqIZb8Je1g==}
+  '@oxc-node/core-wasm32-wasi@1.2.1':
+    resolution: {integrity: sha512-zAjBE9CEn2bJlnJNxsH28PZxcsUb7sByhXocLGlkaffTnIBkuQcB52EhoOJTKi/NM15EXmkSx5NyfqKVf2JrSQ==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     cpu: [wasm32]
 
-  '@oxc-node/core-win32-arm64-msvc@1.1.0':
-    resolution: {integrity: sha512-w1G9zlccHuE5fWfdNYFmn0fCJMTwg3GayP0eNl3Dql9vmxVHYJvwoCGSrF/L3DJ66hRdAADLkGOJ467yW1QA2w==}
+  '@oxc-node/core-win32-arm64-msvc@1.2.1':
+    resolution: {integrity: sha512-jhLdQHzqpLRzbIwPjwztk2ozV9JsVpQ7LJspYBhGtTPahC3SNOKU+N/YK/KGhc4g0i0iMfLU6Rt3sVE0mVDhKA==}
     cpu: [arm64]
     os: [win32]
 
-  '@oxc-node/core-win32-ia32-msvc@1.1.0':
-    resolution: {integrity: sha512-qk/1tgaT5Yef2s50iSAUrsaJUrydy/ZId6s0HY/HwnrTswxim5eq+vPSr0Jqtjoo+6TwQ1xa5Co4PY8zYMjLGg==}
+  '@oxc-node/core-win32-ia32-msvc@1.2.1':
+    resolution: {integrity: sha512-xKtfMrH4xhT6jwRurCdWUQVnsdwpTbPl/gHJ25NW4k6BdaSWEeTFTCqXrR40Kl95nm6v/LkYP3mpmcEuwi0xOA==}
     cpu: [ia32]
     os: [win32]
 
-  '@oxc-node/core-win32-x64-msvc@1.1.0':
-    resolution: {integrity: sha512-vBLNqeM6n8vaLeo6VQ6GVAGXm/aOdEfYOVBF6ize12ye46IFSLchQKR0l1sH6jJLxkeYIs+gd3nsBJRr8ZLTrA==}
+  '@oxc-node/core-win32-x64-msvc@1.2.1':
+    resolution: {integrity: sha512-5z/u016yVLn1OrhEFQ6I+mJJD7IV/G6cBDECWHHl1+byMidBXvgMTVVTwKRzG+/qcl2KLvHRMi+7Qa01LgJAKA==}
     cpu: [x64]
     os: [win32]
 
-  '@oxc-node/core@1.1.0':
-    resolution: {integrity: sha512-Ptujy5fJxwu1lFzYXzIrS+2Iamr4ngya3+WSh4qVXScGC2+650mJSeD9xbkkJp+JBcK00NXj4PydT5HNtHAGxw==}
+  '@oxc-node/core@1.2.1':
+    resolution: {integrity: sha512-+1p2nIgASDGUWwyqjcjUOio2A6HH791YPvk4sklEzJVzERHwK07kM5r6zMHfhaYqzj0DQJjbDCBmSP9ogQdgLw==}
 
   '@oxc-parser/binding-android-arm-eabi@0.162.0':
     resolution: {integrity: sha512-zQPzW27l3cG4C35bgQRErvfJnpeeO3A0Aj8raXQMH7619SS+Wjlg+m3hB2QQXGPrGP+ea3ZyAI9YLwXcwP3aBA==}
@@ -8611,13 +8611,6 @@ snapshots:
       '@tybys/wasm-util': 0.10.3
     optional: true
 
-  '@napi-rs/wasm-runtime@1.3.1(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)':
-    dependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      '@tybys/wasm-util': 0.11.3
-    optional: true
-
   '@napi-rs/wasm-runtime@1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)':
     dependencies:
       '@emnapi/core': 2.0.0-rc.1
@@ -8868,86 +8861,86 @@ snapshots:
 
   '@opentelemetry/api@1.9.0': {}
 
-  '@oxc-node/cli@1.1.0':
+  '@oxc-node/cli@1.2.1':
     dependencies:
-      '@oxc-node/core': 1.1.0
+      '@oxc-node/core': 1.2.1
 
-  '@oxc-node/core-android-arm-eabi@1.1.0':
+  '@oxc-node/core-android-arm-eabi@1.2.1':
     optional: true
 
-  '@oxc-node/core-android-arm64@1.1.0':
+  '@oxc-node/core-android-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-darwin-arm64@1.1.0':
+  '@oxc-node/core-darwin-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-darwin-x64@1.1.0':
+  '@oxc-node/core-darwin-x64@1.2.1':
     optional: true
 
-  '@oxc-node/core-freebsd-x64@1.1.0':
+  '@oxc-node/core-freebsd-x64@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm-gnueabihf@1.1.0':
+  '@oxc-node/core-linux-arm-gnueabihf@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm64-gnu@1.1.0':
+  '@oxc-node/core-linux-arm64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm64-musl@1.1.0':
+  '@oxc-node/core-linux-arm64-musl@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-ppc64-gnu@1.1.0':
+  '@oxc-node/core-linux-ppc64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-s390x-gnu@1.1.0':
+  '@oxc-node/core-linux-s390x-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-x64-gnu@1.1.0':
+  '@oxc-node/core-linux-x64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-x64-musl@1.1.0':
+  '@oxc-node/core-linux-x64-musl@1.2.1':
     optional: true
 
-  '@oxc-node/core-openharmony-arm64@1.1.0':
+  '@oxc-node/core-openharmony-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-wasm32-wasi@1.1.0':
+  '@oxc-node/core-wasm32-wasi@1.2.1':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      '@napi-rs/wasm-runtime': 1.3.1(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
+      '@emnapi/core': 2.0.0-rc.1
+      '@emnapi/runtime': 2.0.0-rc.1
+      '@napi-rs/wasm-runtime': 1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)
     optional: true
 
-  '@oxc-node/core-win32-arm64-msvc@1.1.0':
+  '@oxc-node/core-win32-arm64-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core-win32-ia32-msvc@1.1.0':
+  '@oxc-node/core-win32-ia32-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core-win32-x64-msvc@1.1.0':
+  '@oxc-node/core-win32-x64-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core@1.1.0':
+  '@oxc-node/core@1.2.1':
     dependencies:
       pirates: 4.0.7
     optionalDependencies:
-      '@oxc-node/core-android-arm-eabi': 1.1.0
-      '@oxc-node/core-android-arm64': 1.1.0
-      '@oxc-node/core-darwin-arm64': 1.1.0
-      '@oxc-node/core-darwin-x64': 1.1.0
-      '@oxc-node/core-freebsd-x64': 1.1.0
-      '@oxc-node/core-linux-arm-gnueabihf': 1.1.0
-      '@oxc-node/core-linux-arm64-gnu': 1.1.0
-      '@oxc-node/core-linux-arm64-musl': 1.1.0
-      '@oxc-node/core-linux-ppc64-gnu': 1.1.0
-      '@oxc-node/core-linux-s390x-gnu': 1.1.0
-      '@oxc-node/core-linux-x64-gnu': 1.1.0
-      '@oxc-node/core-linux-x64-musl': 1.1.0
-      '@oxc-node/core-openharmony-arm64': 1.1.0
-      '@oxc-node/core-wasm32-wasi': 1.1.0
-      '@oxc-node/core-win32-arm64-msvc': 1.1.0
-      '@oxc-node/core-win32-ia32-msvc': 1.1.0
-      '@oxc-node/core-win32-x64-msvc': 1.1.0
+      '@oxc-node/core-android-arm-eabi': 1.2.1
+      '@oxc-node/core-android-arm64': 1.2.1
+      '@oxc-node/core-darwin-arm64': 1.2.1
+      '@oxc-node/core-darwin-x64': 1.2.1
+      '@oxc-node/core-freebsd-x64': 1.2.1
+      '@oxc-node/core-linux-arm-gnueabihf': 1.2.1
+      '@oxc-node/core-linux-arm64-gnu': 1.2.1
+      '@oxc-node/core-linux-arm64-musl': 1.2.1
+      '@oxc-node/core-linux-ppc64-gnu': 1.2.1
+      '@oxc-node/core-linux-s390x-gnu': 1.2.1
+      '@oxc-node/core-linux-x64-gnu': 1.2.1
+      '@oxc-node/core-linux-x64-musl': 1.2.1
+      '@oxc-node/core-openharmony-arm64': 1.2.1
+      '@oxc-node/core-wasm32-wasi': 1.2.1
+      '@oxc-node/core-win32-arm64-msvc': 1.2.1
+      '@oxc-node/core-win32-ia32-msvc': 1.2.1
+      '@oxc-node/core-win32-x64-msvc': 1.2.1
 
   '@oxc-parser/binding-android-arm-eabi@0.162.0':
     optional: true
