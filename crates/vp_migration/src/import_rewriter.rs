@@ -2722,10 +2722,9 @@ fn rewrite_import(
     // everything else keeps its `vite` imports (they still resolve through the
     // core alias). This includes `declare module 'vite'` augmentations: through
     // the alias they reach the SAME `@voidzero-dev/vite-plus-core` module whose
-    // `UserConfig` types `defineConfig` from `vite-plus`, so they keep working,
-    // whereas `vite-plus` re-exports no `UserConfig` symbol for a rewritten
-    // augmentation to merge with. This is layered ON TOP of the package-level
-    // skip (a skipped package stays skipped).
+    // `UserConfig` types `defineConfig` from `vite-plus`, so they keep working.
+    // This is layered ON TOP of the package-level skip (a skipped package stays
+    // skipped).
     let mut result = rewrite_import_content_full(
         &content,
         skip_packages,
@@ -4400,13 +4399,11 @@ describe('test', () => {});"#,
 
     #[test]
     fn test_declare_module_vite_preserved_outside_config_files() {
-        // A `declare module 'vite'` augmentation must stay on `vite`: through
-        // the core alias it reaches the same `@voidzero-dev/vite-plus-core`
-        // module whose `UserConfig` types `defineConfig` from `vite-plus`.
-        // `vite-plus` re-exports no `UserConfig` symbol, so rewriting the
-        // augmentation to `declare module 'vite-plus'` would orphan it (it
-        // would merge with nothing). Users extending vite-plus itself write
-        // `declare module 'vite-plus'` by hand.
+        // A `declare module 'vite'` augmentation outside config files stays on
+        // `vite`, like every other `vite` specifier there: through the core
+        // alias it reaches the same `@voidzero-dev/vite-plus-core` module whose
+        // `UserConfig` types `defineConfig` from `vite-plus`. Users extending
+        // vite-plus itself write `declare module 'vite-plus'` by hand.
         use std::fs;
 
         let temp = tempdir().unwrap();

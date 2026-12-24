@@ -52,6 +52,8 @@ test: {
 | [Glob threshold `perFile: true`](https://vitest.dev/guide/migration/#glob-coverage-thresholds-no-longer-inherit-perfile)    | Keep for per-file coverage enforcement. Remove to check matching files as a group.                                                      |
 | [`fakeTimers.toNotFake: ['Temporal']`](https://vitest.dev/guide/migration/#fake-timers-and-setsystemtime-now-mock-temporal) | Check tests that use the global Temporal polyfill with fake timers. Remove only `Temporal` to use mocked time; retain other exclusions. |
 
+The migration adds a setting only where it can read your options directly in the config, because an added setting could otherwise override one of yours. It adds none of them with `mergeConfig`, a spread that can set `test` options, or your own wrapper function, and no glob `perFile` when `coverage` or `thresholds` is a variable or contains a spread. Not all of these cases give a review item, so compare your config with this table after the migration.
+
 New projects use v5 defaults. You may be able to remove some generated compatibility settings with no code changes or small, localized fixes. Follow the checks below before removing them. These options remain supported in v5; keep compatibility for now if removal requires extensive test changes.
 
 The migration leaves your existing settings and comments untouched. It does not add comments to settings from an earlier migration, since it cannot distinguish those settings from your own choices. Repeated runs do not duplicate comments or restore comments you removed.
@@ -267,7 +269,7 @@ When a `vite.config.*` has a `lint` block, `vite-plus/vitest-matcher-types` chec
 | Browser automocks     | Factory-free mocks retain mock defaults. Choose `{ spy: true }` if you need real implementations.                                                                                                  |
 | Constructor mocks     | Check prototypes, methods, and `instanceof` for `vi.fn`, `vi.spyOn`, and `mockImplementation`.                                                                                                     |
 | Benchmarks            | Review benchmark calls that the migration could not convert, comparison groups, and removed reporting options. Keep supported options such as `benchmark.enabled` and `benchmark.include`.         |
-| Async assertions      | Await or return `resolves`, `rejects`, file snapshots, polls, and browser assertions. Review `expect.poll` timeouts without increasing them to hide failures.                                      |
+| Async assertions      | Await or return `resolves`, `rejects`, file snapshots, polls, browser assertions, and callbacks that contain them. Review `expect.poll` timeouts without increasing them to hide failures.         |
 | Matcher types         | Update old `Assertion<T>`, `Matchers<T>`, and `jest.Matchers` declarations to `<R, T>` (return `R` first, received `T` second; prefer `Matchers<R, T>` to avoid default-type `TS2428` mismatches). |
 | Browser commands      | Accept `SerializedLocator` objects instead of selector strings.                                                                                                                                    |
 | Browser UI            | Use Vitest's printed URLs, including UI tokens and orchestrator `sessionId`. Check headed/headless screenshots at fixed viewports.                                                                 |
