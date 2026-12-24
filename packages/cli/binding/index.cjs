@@ -1147,6 +1147,7 @@ module.exports.downloadPackageManager = nativeBinding.downloadPackageManager;
 module.exports.effectivePackageManagerVersion = nativeBinding.effectivePackageManagerVersion;
 module.exports.ensureBlockingStdio = nativeBinding.ensureBlockingStdio;
 module.exports.findMonorepoRoot = nativeBinding.findMonorepoRoot;
+module.exports.findRetainedOxcPackages = nativeBinding.findRetainedOxcPackages;
 module.exports.findRetainedVitestPackages = nativeBinding.findRetainedVitestPackages;
 module.exports.getPackageManagerOverride = nativeBinding.getPackageManagerOverride;
 module.exports.getVpDirs = nativeBinding.getVpDirs;

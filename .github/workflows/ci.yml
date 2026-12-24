@@ -102,6 +102,8 @@ jobs:
             android:
               - 'crates/vp_shared/**'
               - 'crates/vp_js_runtime/**'
+              - 'crates/vp_command/**'
+              - 'crates/*/Cargo.toml'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -456,6 +458,9 @@ jobs:
               install -m 755 "$binary" "$test_dir/$name"
             done
           echo "TEST_DIR=$test_dir" >> "$GITHUB_ENV"
+          # A dependency that does not build on Android, such as fspy, must not
+          # reach the global CLI.
+          cargo check -p vp_global_cli --target x86_64-linux-android
 
       - name: Enable KVM
         run: |

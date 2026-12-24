@@ -48,7 +48,7 @@ The [`run.cache`](/config/run#run-cache) option in your root `vite.config.ts` co
 Vite Task uses [automatic data tracking](/guide/automatic-data-tracking) to learn what each task needs for caching so you don't have to configure it manually. Automatic data tracking has two tiers:
 
 - **File system tracking:** Vite Task records file reads, missing-file probes, directory listings, and written output files for every task with cache enabled.
-- **Cooperative tracking:** cache-reporting tools can report metadata that file system tracking cannot infer. For example, `vp build` and `vp test` both support cooperative tracking.
+- **Cooperative tracking:** cache-reporting tools can report metadata that file system tracking cannot infer. For example, `vp build`, `vp pack`, and `vp test` support cooperative tracking.
 
 Use [`cache.input`](/config/run#cache-input) or [`cache.output`](/config/run#cache-output) when a task needs manual tracking rules. `input` controls what invalidates the cache. `output` controls which files Vite Task restores on a cache hit.
 
@@ -83,7 +83,7 @@ tasks: {
 
 To pass a variable to the task **without** affecting cache behavior, use [`cache.untrackedEnv`](/config/run#cache-untrackedenv). This is useful for variables like `CI` or `GITHUB_ACTIONS` that should be available in the task, but do not affect caching behavior.
 
-`package.json` scripts cannot set `cache.env` or `cache.untrackedEnv`. Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking), such as `vp build`, still track the variables that they report, so a cached `vp build` script does not need a task. If the command in a cached script must inherit other variables directly, move the command from `package.json` to a [task](/config/run#run-tasks) with an explicit `command`. Task names and script names cannot overlap.
+`package.json` scripts cannot set `cache.env` or `cache.untrackedEnv`. Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking), such as `vp build` and `vp pack`, still track the variables that they report, so a cached `vp build` or `vp pack` script does not need a task. If the command in a cached script must inherit other variables directly, move the command from `package.json` to a [task](/config/run#run-tasks) with an explicit `command`. Task names and script names cannot overlap.
 
 See [Run Config](/config/run#cache-env) for details on wildcard patterns and the full list of automatically passed-through variables.
 
