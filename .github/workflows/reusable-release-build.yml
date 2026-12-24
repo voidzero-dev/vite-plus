@@ -45,11 +45,13 @@ jobs:
             rust-cache: true
           - target: x86_64-apple-darwin
             os: nscloud-macos-sequoia-arm64-6x14
+          # Fat LTO of the aarch64 binding needs about 6.5 GiB in one rustc process, and the
+          # kernel stops it on an 8 GB machine.
           - target: aarch64-unknown-linux-gnu
-            os: nscloud-ubuntu-24.04-amd64-4x8
+            os: nscloud-ubuntu-24.04-amd64-8x16
             rust-cache: true
           - target: aarch64-unknown-linux-musl
-            os: nscloud-ubuntu-24.04-amd64-4x8
+            os: nscloud-ubuntu-24.04-amd64-8x16
           - target: x86_64-unknown-linux-gnu
             os: nscloud-ubuntu-24.04-amd64-4x8
             upload-dist: true
