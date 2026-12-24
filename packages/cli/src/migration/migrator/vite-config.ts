@@ -76,7 +76,6 @@ import {
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
-  sanitizeInheritedJsPlugins,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -6084,36 +6083,25 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing `extends` tree can declare JS plugins in another layer,
-  // whose namespaces are not resolved across inherited files here. The ESLint
-  // migration sanitizer cannot validate those rules independently.
-  if (!oxlintJson.extends?.length) {
+  try {
     sanitizeMigratedOxlintConfig(
-      oxlintJson,
-      availablePackages,
-      path.dirname(file.filename),
-      report,
-    );
-  } else {
-    sanitizeInheritedJsPlugins(
       sourceConfig,
       availablePackages,
       path.dirname(file.filename),
       report,
+      !!oxlintJson.extends?.length,
     );
-  }
-  for (const layer of layers) {
-    ensureSvelteRuneGlobals(layer);
-  }
-  const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  for (const rule of VITE_PLUS_LINT_RULES) {
-    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
-    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
-      // Keep the shared rule live: copying its value into the root would mask later edits.
-      delete normalizedOxlintConfig.rules?.[rule];
+    for (const layer of layers) {
+      ensureSvelteRuneGlobals(layer);
     }
-  }
-  try {
+    const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
+    for (const rule of VITE_PLUS_LINT_RULES) {
+      const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+      if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+        // Keep the shared rule live: copying its value into the root would mask later edits.
+        delete normalizedOxlintConfig.rules?.[rule];
+      }
+    }
     const plan: OxlintModulePlan =
       file.shared || file.extends.length > 0
         ? prepareOxlintConfigModules(

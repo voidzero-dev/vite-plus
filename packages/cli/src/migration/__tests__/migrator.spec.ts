@@ -87,7 +87,6 @@ const {
   rewriteEslintPackageJson,
   collectInstalledPackageCounts,
   sanitizeMigratedOxlintConfig,
-  sanitizeInheritedJsPlugins,
   detectIncompatibleEslintIntegration,
   checkElectronViteVersion,
   hasExistingViteHooksPolicy,
@@ -1543,6 +1542,20 @@ describe('rewriteEslintPackageJson', () => {
       ),
     ]);
   });
+
+  it('keeps the package of a jsPlugins subpath', async () => {
+    const pkgPath = writePkg({
+      devDependencies: { eslint: '^9.0.0', 'eslint-plugin-acme': '^1.0.0' },
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, '.oxlintrc.json'),
+      JSON.stringify({ jsPlugins: ['eslint-plugin-acme/oxlint'] }),
+    );
+
+    await migrateEslintToOxlint(tmpDir, false, undefined, undefined, { silent: true });
+
+    expect(readJson(pkgPath).devDependencies).toEqual({ 'eslint-plugin-acme': '^1.0.0' });
+  });
 });
 
 describe('collectInstalledPackageCounts', () => {
@@ -1616,14 +1629,20 @@ describe('sanitizeMigratedOxlintConfig', () => {
         },
         {
           files: ['**/*.local.js'],
-          jsPlugins: [{ name: 'missing', specifier: './replacement.mjs' }],
-          rules: { 'missing/custom': 'error' },
+          jsPlugins: [{ name: 'replacement', specifier: './replacement.mjs' }],
+          rules: { 'replacement/custom': 'error' },
         },
       ],
     };
     const report = createMigrationReport();
 
-    sanitizeInheritedJsPlugins(config, new Set(['eslint-plugin-installed']), os.tmpdir(), report);
+    sanitizeMigratedOxlintConfig(
+      config,
+      new Set(['eslint-plugin-installed']),
+      os.tmpdir(),
+      report,
+      true,
+    );
 
     expect(config.extends).toEqual([inherited]);
     expect(config.jsPlugins).toEqual(['./local-plugin.mjs', 'eslint-plugin-installed/subpath']);
@@ -1635,9 +1654,10 @@ describe('sanitizeMigratedOxlintConfig', () => {
     });
     expect(config.overrides![0].jsPlugins).toEqual([]);
     expect(config.overrides![0].rules).toEqual({ 'base/custom': 'off' });
-    expect(config.overrides![1].rules).toEqual({ 'missing/custom': 'error' });
-    expect(report.warnings).toHaveLength(1);
+    expect(config.overrides![1].rules).toEqual({ 'replacement/custom': 'error' });
+    expect(report.warnings).toHaveLength(2);
     expect(report.warnings[0]).toContain('eslint-plugin-missing, eslint-plugin-override-missing');
+    expect(report.warnings[1]).toContain('missing/custom, override-missing/custom.');
   });
 
   it('removes unsupported rules', () => {
@@ -1687,92 +1707,185 @@ describe('sanitizeMigratedOxlintConfig', () => {
     expect(config.rules).toEqual(rules);
   });
 
-  it.each([
-    ['a literal export', "export default { meta: { name: 'custom-ns' }, rules: {} };\n"],
+  // Oxlint takes these plugin names from the plugin code, so the specifier does not show them.
+  it.each<[string, OxlintConfig]>([
+    ['a local file', { jsPlugins: ['./lint/acme.js'], rules: { 'acme/no-foo': 'error' } }],
     [
-      'a plugin that throws if loaded',
-      "throw new Error('plugin evaluated during migration');\n" +
-        "const plugin = { meta: { name: 'custom-ns' }, rules: {} };\nexport default plugin;\n",
+      'an absolute path',
+      { jsPlugins: [path.resolve('lint/acme.js')], rules: { 'acme/no-foo': 'error' } },
     ],
-  ])('keeps statically named local jsPlugin rules for %s', (_description, source) => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-'));
-    try {
-      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'lint', 'custom.mjs'), source);
-      fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'runtime.mjs'),
-        "const meta = { name: 'stale-ns' };\nmeta.name = ['runtime', 'ns'].join('-');\n" +
-          'export default { meta, rules: {} };\n',
-      );
+    [
+      'a package that shares its suffix with a native plugin',
+      {
+        jsPlugins: ['@acme/eslint-plugin-react'],
+        rules: { 'react/jsx-key': 'error', 'acme-react/no-foo': 'error' },
+      },
+    ],
+    [
+      'a scoped package',
+      { jsPlugins: ['@acme/eslint-plugin'], rules: { 'acme/no-foo': 'error', '@acme/x': 'off' } },
+    ],
+    [
+      'a package with another name',
+      { jsPlugins: ['acme-rules'], rules: { 'custom/no-foo': 'error' } },
+    ],
+    [
+      'a package subpath',
+      { jsPlugins: ['@acme/eslint-plugin/oxlint'], rules: { 'custom/no-foo': 'error' } },
+    ],
+    [
+      'a plugin next to a plugin that matches its own rules',
+      {
+        jsPlugins: ['eslint-plugin-boundaries', './lint/acme.js'],
+        rules: { 'boundaries/group/entry': 'error', 'acme/no-foo': 'error' },
+      },
+    ],
+    [
+      'a plugin in another layer',
+      {
+        rules: { 'acme/no-foo': 'error' },
+        overrides: [
+          { files: ['a/**'], jsPlugins: [{ name: 'acme', specifier: './lint/acme.js' }] },
+          { files: ['b/**'], rules: { 'acme/no-foo': 'off' } },
+        ],
+      },
+    ],
+  ])('keeps rules that %s can provide', (_description, config) => {
+    const report = createMigrationReport();
+    const expected = structuredClone(config);
 
+    sanitizeMigratedOxlintConfig(
+      config,
+      new Set([
+        '@acme/eslint-plugin',
+        '@acme/eslint-plugin-react',
+        'acme-rules',
+        'eslint-plugin-boundaries',
+      ]),
+      os.tmpdir(),
+      report,
+    );
+
+    expect(config).toEqual(expected);
+    expect(report.warnings).toEqual([]);
+  });
+
+  // `@oxlint/migrate` can write rules under an ESLint alias that no entry provides.
+  it.each<[string, OxlintConfig['jsPlugins'], number]>([
+    ['no plugin remains', [], 1],
+    ['every plugin matches its own rules', ['eslint-plugin-boundaries'], 1],
+    ['every plugin has an alias', [{ name: 'acme', specifier: './lint/acme.js' }], 1],
+    ['only the Prettier plugin has no rules', ['eslint-plugin-prettier'], 1],
+    ['its package is missing', ['./lint/acme.js', 'eslint-plugin-tw'], 2],
+    ['its scoped package is missing', ['./lint/acme.js', '@acme/eslint-plugin-tw'], 2],
+    ['the package of its subpath is missing', ['./lint/acme.js', 'eslint-plugin-tw/oxlint'], 2],
+  ])('removes and reports rules when %s', (_description, jsPlugins, warnings) => {
+    const config: OxlintConfig = {
+      jsPlugins,
+      rules: { 'tw/no-foo': 'error' },
+      overrides: [
+        { files: ['*.ts'], rules: { 'tw/no-bar': ['warn', { max: 1 }], 'tw/no-baz': 'off' } },
+        { files: ['src/**'], rules: { 'boundaries/entry': 'error' } },
+      ],
+    };
+    const report = createMigrationReport();
+
+    sanitizeMigratedOxlintConfig(
+      config,
+      new Set(['eslint-plugin-boundaries', 'eslint-plugin-prettier']),
+      os.tmpdir(),
+      report,
+    );
+
+    expect(config.rules).not.toHaveProperty('tw/no-foo');
+    expect(config.overrides![0].rules).toEqual({});
+    expect(report.warnings).toHaveLength(warnings);
+    expect(report.warnings.at(-1)).toContain(' tw/no-foo, tw/no-bar');
+    expect(report.warnings.at(-1)).not.toContain('tw/no-baz');
+  });
+
+  it('does not report disabled rules that no plugin provides', () => {
+    const config: OxlintConfig = {
+      rules: { 'tw/a': 'off', 'tw/b': 0, 'tw/c': ['off'], 'tw/d': 'allow' },
+    };
+    const report = createMigrationReport();
+
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
+
+    expect(config.rules).toEqual({});
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('keeps the rules of a missing package when another entry provides them', () => {
+    const config: OxlintConfig = {
+      jsPlugins: ['eslint-plugin-tw', { name: 'tw', specifier: './lint/tw.js' }],
+      rules: { 'tw/no-foo': 'error' },
+    };
+    const report = createMigrationReport();
+
+    sanitizeMigratedOxlintConfig(config, new Set(), os.tmpdir(), report);
+
+    expect(config).toEqual({
+      jsPlugins: [{ name: 'tw', specifier: './lint/tw.js' }],
+      rules: { 'tw/no-foo': 'error' },
+    });
+    expect(report.warnings).toEqual([expect.stringContaining('eslint-plugin-tw.')]);
+  });
+
+  it('keeps a linked workspace plugin that no package.json lists', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-linked-plugin-')));
+    try {
+      for (const [dir, name] of [
+        ['packages/lint', '@acme/lint'],
+        // The next install can remove this package.
+        ['node_modules/eslint-plugin-hoisted', 'eslint-plugin-hoisted'],
+      ]) {
+        fs.mkdirSync(path.join(root, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, dir, 'package.json'), JSON.stringify({ name }));
+        fs.writeFileSync(path.join(root, dir, 'index.js'), '');
+      }
+      fs.mkdirSync(path.join(root, 'node_modules/@acme'));
+      fs.symlinkSync(
+        path.join(root, 'packages/lint'),
+        path.join(root, 'node_modules/@acme/lint'),
+        'junction',
+      );
       const config: OxlintConfig = {
-        jsPlugins: ['./lint/custom.mjs', './lint/runtime.mjs'],
-        rules: {
-          'custom-ns/no-foo': 'error',
-          'runtime-ns/no-bar': 'error',
-          'stale-ns/no-bar': 'error',
-          'orphan/no-rule': 'error',
-          'no-debugger': 'error',
-        },
+        jsPlugins: ['@acme/lint', 'eslint-plugin-hoisted'],
+        rules: { 'acme/no-foo': 'error', 'hoisted/no-foo': 'error' },
       };
 
-      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir);
+      sanitizeMigratedOxlintConfig(config, new Set(), root);
 
-      expect(config.jsPlugins).toEqual(['./lint/custom.mjs', './lint/runtime.mjs']);
-      expect(config.rules).toEqual({
-        'custom-ns/no-foo': 'error',
-        'no-debugger': 'error',
-      });
+      expect(config).toEqual({ jsPlugins: ['@acme/lint'], rules: { 'acme/no-foo': 'error' } });
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('keeps local jsPlugin rules in overrides while stripping unknown plugins entries', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-local-jsplugin-plugins-'));
-    try {
-      fs.mkdirSync(path.join(tmpDir, 'lint'), { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'custom.cjs'),
-        "module.exports = { meta: { name: 'custom-ns' }, rules: {} };\n",
-      );
-      fs.writeFileSync(
-        path.join(tmpDir, 'lint', 'override.mjs'),
-        "const definePlugin = (plugin) => plugin;\nconst meta = { name: 'override-ns' };\n" +
-          'export default definePlugin({ meta, rules: {} });\n',
-      );
+  // The type of `lint.plugins` has only the native names, so an alias fails the type check of
+  // vite.config.ts.
+  it.each([false, true])('writes native plugin names in plugins (extends: %s)', (usesExtends) => {
+    const config: OxlintConfig = JSON.parse(`{
+      "jsPlugins": ["eslint-plugin-acme"],
+      "plugins": ["eslint-plugin-react", "react-hooks", "import-x", "@typescript-eslint", "@next/next", "acme"],
+      "rules": { "acme/no-foo": "error" },
+      "overrides": [{ "files": ["*.ts"], "plugins": ["jsx-a11y-x", "custom"] }]
+    }`);
+    const report = createMigrationReport();
 
-      const config: OxlintConfig = JSON.parse(`{
-        "jsPlugins": ["./lint/custom.cjs"],
-        "plugins": ["eslint", "custom-ns"],
-        "rules": { "custom-ns/no-foo": "error" },
-        "overrides": [
-          {
-            "files": ["**/*.ts"],
-            "jsPlugins": ["./lint/override.mjs"],
-            "plugins": ["eslint", "custom-ns", "override-ns"],
-            "rules": { "custom-ns/no-foo": "off", "override-ns/no-bar": "error" }
-          }
-        ]
-      }`);
-      const report = createMigrationReport();
+    sanitizeMigratedOxlintConfig(
+      config,
+      new Set(['eslint-plugin-acme']),
+      os.tmpdir(),
+      report,
+      usesExtends,
+    );
 
-      sanitizeMigratedOxlintConfig(config, new Set(), tmpDir, report);
-
-      expect(config.plugins).toEqual(['eslint']);
-      expect(config.overrides?.[0]?.plugins).toEqual(['eslint']);
-      expect(config.overrides?.[0]?.rules).toEqual({
-        'custom-ns/no-foo': 'off',
-        'override-ns/no-bar': 'error',
-      });
-      expect(report.warnings).toEqual([
-        expect.stringContaining('Stripped unknown plugin reference(s)'),
-      ]);
-      expect(report.warnings[0]).toContain('custom-ns');
-      expect(report.warnings[0]).toContain('override-ns');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+    expect(config.plugins).toEqual(['react', 'import', 'typescript', 'nextjs']);
+    expect(config.overrides![0].plugins).toEqual(['jsx-a11y']);
+    expect(config.rules).toEqual({ 'acme/no-foo': 'error' });
+    expect(report.warnings).toEqual([expect.stringContaining('acme, custom.')]);
   });
 });
 

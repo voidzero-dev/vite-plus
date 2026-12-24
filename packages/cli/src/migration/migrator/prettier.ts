@@ -39,13 +39,13 @@ import {
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
+  PRETTIER_ESLINT_PLUGIN,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   warnMigration,
 } from './shared.ts';
 
-const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
 const PRETTIER_RULE_DISABLE_RE =
   /\b(?:eslint|oxlint)-disable(?:(?!--|\*\/)[^\n])*?[\s,]prettier\/prettier\b/;
 

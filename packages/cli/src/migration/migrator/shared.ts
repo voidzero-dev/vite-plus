@@ -495,6 +495,9 @@ export function isPlainRecord(value: unknown): value is YamlMapping {
   return isYamlMapping(value);
 }
 
+// `@oxlint/migrate` keeps this plugin, and the Prettier migration removes its rule.
+export const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
+
 export type DependencyBag = {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;

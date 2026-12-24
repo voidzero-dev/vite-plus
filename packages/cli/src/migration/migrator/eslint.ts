@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
-import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
@@ -19,19 +18,13 @@ import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { hasBaseUrlInTsconfig } from '../../utils/tsconfig.ts';
 import { detectWorkspace } from '../../utils/workspace.ts';
-import {
-  isString,
-  lookupProperty,
-  memberName,
-  parseSource,
-  unwrapTypeExpression,
-} from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  PRETTIER_ESLINT_PLUGIN,
   readPackageJsonIfExists,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
@@ -43,9 +36,6 @@ import {
 
 // Plugins Oxlint resolves natively (no JS import). Source:
 // `LintPluginOptionsSchema` in `node_modules/oxlint/dist/index.d.ts`.
-// Anything else in the merged `lint.plugins[]` after migration is a
-// reference left over from `@oxlint/migrate` that won't resolve at lint
-// time.
 const OXLINT_NATIVE_PLUGINS = new Set<string>([
   'eslint',
   'react',
@@ -98,6 +88,7 @@ const TYPESCRIPT_COMPATIBLE_ESLINT_RULES = new Set([
   'no-restricted-imports',
   'no-shadow',
   'no-unused-expressions',
+  'no-unused-private-class-members',
   'no-unused-vars',
   'no-use-before-define',
   'no-useless-constructor',
@@ -348,7 +339,7 @@ function collectJsPluginPackageNames(projectPath: string): Set<string> {
     for (const entry of jsPlugins ?? []) {
       const specifier = typeof entry === 'string' ? entry : entry.specifier;
       if (!isLocalJsPluginPath(specifier)) {
-        out.add(specifier);
+        out.add(jsPluginPackageName(specifier));
       }
     }
   };
@@ -562,27 +553,6 @@ export function collectInstalledPackageCounts(
   return counts;
 }
 
-/**
- * Test whether a rule key (e.g. `@stylistic/ts/indent`) belongs to any
- * namespace in `namespaces`. We can't just split on the first `/` —
- * `@stylistic/eslint-plugin-ts` contributes the multi-segment namespace
- * `@stylistic/ts`, so the lookup has to try progressively longer
- * prefixes until one matches or we run out of slashes.
- */
-function ruleKeyMatchesNamespace(key: string, namespaces: Set<string>): boolean {
-  if (!key.includes('/')) {
-    return false;
-  }
-  let idx = key.indexOf('/');
-  while (idx !== -1) {
-    if (namespaces.has(key.slice(0, idx))) {
-      return true;
-    }
-    idx = key.indexOf('/', idx + 1);
-  }
-  return false;
-}
-
 // Mirror the native aliases accepted by the Oxlint version bundled with Vite+.
 const OXLINT_PLUGIN_ALIASES = new Map([
   ['@typescript-eslint', 'typescript'],
@@ -600,28 +570,29 @@ const OXLINT_PLUGIN_ALIASES = new Map([
   ['@next/next', 'nextjs'],
 ]);
 
-function normalizeOxlintRuleNamespace(key: string): string {
-  const separator = key.startsWith('@') ? key.lastIndexOf('/') : key.indexOf('/');
-  if (separator < 0) {
-    return key;
-  }
-  const plugin = deriveJsPluginNamespace(key.slice(0, separator));
-  const namespace = OXLINT_PLUGIN_ALIASES.get(plugin) ?? plugin;
-  return `${namespace}${key.slice(separator)}`;
+function normalizeOxlintPluginName(name: string): string {
+  const plugin = deriveJsPluginNamespace(name);
+  return OXLINT_PLUGIN_ALIASES.get(plugin) ?? plugin;
 }
 
-function isBuiltinOxlintRule(key: string): boolean {
-  const normalizedKey = normalizeOxlintRuleNamespace(key);
-  const firstSlash = normalizedKey.indexOf('/');
-  if (firstSlash === -1) {
+/** Split a rule key as Oxlint does. Core rules have no plugin. */
+function parseRuleKey(key: string): { plugin?: string; rule: string } {
+  const separator = key.startsWith('@') ? key.lastIndexOf('/') : key.indexOf('/');
+  return separator < 0
+    ? { rule: key }
+    : {
+        plugin: normalizeOxlintPluginName(key.slice(0, separator)),
+        rule: key.slice(separator + 1),
+      };
+}
+
+function isBuiltinOxlintRule(plugin: string | undefined, rule: string): boolean {
+  if (plugin === undefined) {
     return (
-      OXLINT_BUILTIN_RULES.has(normalizedKey) ||
-      [...OXLINT_BUILTIN_RULES].some((rule) => rule.endsWith(`/${normalizedKey}`))
+      OXLINT_BUILTIN_RULES.has(rule) ||
+      [...OXLINT_BUILTIN_RULES].some((builtin) => builtin.endsWith(`/${rule}`))
     );
   }
-  const separator = normalizedKey.startsWith('@') ? normalizedKey.lastIndexOf('/') : firstSlash;
-  const plugin = normalizedKey.slice(0, separator);
-  const rule = normalizedKey.slice(separator + 1);
   if (
     plugin === 'eslint' ||
     (plugin === 'typescript' && TYPESCRIPT_COMPATIBLE_ESLINT_RULES.has(rule))
@@ -631,400 +602,183 @@ function isBuiltinOxlintRule(key: string): boolean {
   return OXLINT_BUILTIN_RULES.has(`${plugin}/${rule}`);
 }
 
-function hasBuiltinOxlintNamespace(key: string): boolean {
-  if (!key.includes('/')) {
-    return true;
-  }
-  return ruleKeyMatchesNamespace(normalizeOxlintRuleNamespace(key), OXLINT_NATIVE_PLUGINS);
+type NativePluginName = NonNullable<OxlintConfig['plugins']>[number];
+
+function isNativePluginName(name: string): name is NativePluginName {
+  return OXLINT_NATIVE_PLUGINS.has(name);
 }
 
-/** Filter a rules object to Oxlint rules or rules under a configured JS plugin namespace. */
-function filterRulesAgainstNamespaces(
-  rules: NonNullable<OxlintConfig['rules']>,
-  jsPluginNamespaces: Set<string>,
-  droppedRules: Set<string>,
-) {
-  const out = { ...rules };
-  for (const key of Object.keys(rules)) {
-    if (
-      isBuiltinOxlintRule(key) ||
-      ruleKeyMatchesNamespace(key, jsPluginNamespaces) ||
-      ruleKeyMatchesNamespace(normalizeOxlintRuleNamespace(key), jsPluginNamespaces)
-    ) {
-      continue;
-    }
-    delete out[key];
-    if (hasBuiltinOxlintNamespace(key)) {
-      droppedRules.add(key);
-    }
-  }
-  return out;
+function isDisabledRule(value: unknown): boolean {
+  const severity: unknown = Array.isArray(value) ? value[0] : value;
+  return severity === 'off' || severity === 'allow' || severity === 0;
 }
 
 function isLocalJsPluginPath(entry: string): boolean {
-  return entry.startsWith('./') || entry.startsWith('../') || entry.startsWith('/');
+  return /^\.{1,2}(?:[/\\]|$)/.test(entry) || path.win32.isAbsolute(entry);
 }
 
-function readLocalJsPluginNamespace(configDir: string, specifier: string): string | undefined {
-  try {
-    const file = path.resolve(configDir, specifier);
-    const { program, bindings } = parseSource(file, fs.readFileSync(file, 'utf8'));
-    const bindingsByStart = new Map(bindings.map((binding) => [binding.start, binding]));
-    const constants = new Map<string, Node>();
-    let defaultExport: Node | undefined;
-    let commonJsExport: Node | undefined;
-    for (const statement of program.body) {
-      const declaration =
-        statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-      if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
-        for (const declarator of declaration.declarations) {
-          if (declarator.id.type === 'Identifier' && declarator.init) {
-            const binding = bindingsByStart.get(declarator.id.start);
-            const initializer = unwrapTypeExpression(declarator.init);
-            // Another reference to an object can modify its metadata.
-            if (binding?.constant && (binding.references.length === 1 || isString(initializer))) {
-              constants.set(declarator.id.name, initializer);
-            }
-          }
-        }
-      } else if (statement.type === 'ExportDefaultDeclaration') {
-        defaultExport = statement.declaration;
-      } else if (statement.type === 'ExpressionStatement') {
-        const expression = statement.expression;
-        if (
-          expression.type === 'AssignmentExpression' &&
-          expression.operator === '=' &&
-          expression.left.type === 'MemberExpression' &&
-          expression.left.object.type === 'Identifier' &&
-          expression.left.object.name === 'module' &&
-          memberName(expression.left) === 'exports'
-        ) {
-          commonJsExport = expression.right;
-        }
-      }
-    }
-
-    function resolve(node: Node | undefined): Node | undefined {
-      const value = node && unwrapTypeExpression(node);
-      return value?.type === 'Identifier' ? constants.get(value.name) : value;
-    }
-
-    let plugin = resolve(defaultExport ?? commonJsExport);
-    if (plugin?.type === 'CallExpression') {
-      plugin = resolve(plugin.arguments[0]);
-    }
-    if (plugin?.type !== 'ObjectExpression') {
-      return undefined;
-    }
-    const meta = resolve(lookupProperty(plugin, 'meta').property?.value);
-    if (meta?.type !== 'ObjectExpression') {
-      return undefined;
-    }
-    const name = resolve(lookupProperty(meta, 'name').property?.value);
-    return isString(name) && name.value ? deriveJsPluginNamespace(name.value) : undefined;
-  } catch {
-    return undefined;
-  }
+function jsPluginPackageName(specifier: string): string {
+  return specifier
+    .split('/')
+    .slice(0, specifier.startsWith('@') ? 2 : 1)
+    .join('/');
 }
 
 /**
- * Sort a jsPlugins array into installed entries (kept) and string
- * entries for packages that aren't present in the workspace. Object-form
- * entries (`{ name, specifier }`) and string entries that look like
- * local paths (`./X`, `/X`, `../X`) are passed through — Oxlint resolves
- * them itself.
+ * The rule prefixes that a specifier suggests, with the scope and without it, as in
+ * `hasRulesForPlugin` of `@oxlint/migrate`: `@e18e/eslint-plugin` provides `e18e/*`.
  */
-function partitionJsPlugins(
-  entries: NonNullable<OxlintConfig['jsPlugins']>,
-  availablePackages: ReadonlySetLike<string>,
-) {
-  const kept: NonNullable<OxlintConfig['jsPlugins']> = [];
-  const dropped: Array<string> = [];
-  for (const entry of entries) {
-    if (typeof entry !== 'string') {
-      kept.push(entry);
-      continue;
-    }
-    // Local-path specifiers don't go through `package.json`; preserve
-    // them so users with hand-authored local plugin imports survive
-    // a `vp migrate` re-run.
-    if (isLocalJsPluginPath(entry)) {
-      kept.push(entry);
-      continue;
-    }
-    if (availablePackages.has(entry)) {
-      kept.push(entry);
-    } else {
-      dropped.push(entry);
-    }
+function suggestedPluginNames(specifier: string): Array<string> {
+  if (isLocalJsPluginPath(specifier)) {
+    return [];
   }
-  return { kept, dropped };
-}
-
-/** Build the set of rule-key namespaces backed by a given jsPlugins set. */
-function jsPluginsToNamespaces(
-  entries: NonNullable<OxlintConfig['jsPlugins']>,
-  configDir?: string,
-): Set<string> {
-  const ns = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry === 'string') {
-      if (configDir && isLocalJsPluginPath(entry)) {
-        const name = readLocalJsPluginNamespace(configDir, entry);
-        if (name) {
-          ns.add(name);
-        }
-      } else {
-        ns.add(deriveJsPluginNamespace(entry));
-      }
-    } else if (entry && typeof entry === 'object' && 'name' in entry && entry.name) {
-      ns.add(entry.name);
-    }
-  }
-  // Empty-string namespace (e.g. from `eslint-plugin-` with no suffix)
-  // would smuggle slash-prefixed rules through; drop it defensively.
-  ns.delete('');
-  return ns;
-}
-
-function warnMissingJsPlugins(plugins: Set<string>, report?: MigrationReport): void {
-  if (plugins.size > 0) {
-    warnMigration(
-      `Stripped JS plugin reference(s) from the generated lint config: ${[...plugins].join(', ')}. ` +
-        'No matching package is present in this workspace, so loading them at lint time would fail. ' +
-        'If you want their Oxlint coverage back, install each package (e.g. `vp install <name>`) and add its name back to `lint.jsPlugins` in vite.config.ts.',
-      report,
-    );
-  }
-}
-
-/** Only remove known missing references: inherited plugins can supply other namespaces at runtime. */
-export function sanitizeInheritedJsPlugins(
-  config: OxlintConfig,
-  availablePackages: ReadonlySetLike<string>,
-  configDir: string,
-  report?: MigrationReport,
-): void {
-  const availableSpecifiers = new Set<string>();
-  let resolver: ResolverFactory | undefined;
-  for (const layer of [config, ...(config.overrides ?? [])]) {
-    for (const entry of layer.jsPlugins ?? []) {
-      if (typeof entry !== 'string' || availableSpecifiers.has(entry)) {
-        continue;
-      }
-      if (
-        availablePackages.has(entry) ||
-        availablePackages.has(
-          entry
-            .split('/')
-            .slice(0, entry.startsWith('@') ? 2 : 1)
-            .join('/'),
-        ) ||
-        /^\.{1,2}[/\\]/.test(entry) ||
-        path.win32.isAbsolute(entry)
-      ) {
-        availableSpecifiers.add(entry);
-        continue;
-      }
-      resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
-      if (resolver.sync(configDir, entry).path) {
-        availableSpecifiers.add(entry);
-      }
-    }
-  }
-  const droppedPlugins = new Set<string>();
-  function sanitizeLayer(layer: OxlintConfig, inheritedDropped = new Set<string>()): Set<string> {
-    const { kept, dropped } = partitionJsPlugins(layer.jsPlugins ?? [], availableSpecifiers);
-    if (dropped.length > 0) {
-      layer.jsPlugins = kept;
-      for (const plugin of dropped) {
-        droppedPlugins.add(plugin);
-      }
-    }
-    const droppedNamespaces = new Set([...inheritedDropped, ...jsPluginsToNamespaces(dropped)]);
-    for (const namespace of jsPluginsToNamespaces(kept)) {
-      droppedNamespaces.delete(namespace);
-    }
-    if (layer.plugins) {
-      layer.plugins = layer.plugins.filter(
-        (plugin) => !droppedNamespaces.has(plugin) || OXLINT_NATIVE_PLUGINS.has(plugin),
-      );
-    }
-    for (const rule of Object.keys(layer.rules ?? {})) {
-      if (ruleKeyMatchesNamespace(rule, droppedNamespaces) && !isBuiltinOxlintRule(rule)) {
-        delete layer.rules?.[rule];
-      }
-    }
-    return droppedNamespaces;
-  }
-  const droppedNamespaces = sanitizeLayer(config);
-  for (const override of config.overrides ?? []) {
-    sanitizeLayer(override, droppedNamespaces);
-  }
-  warnMissingJsPlugins(droppedPlugins, report);
+  const name = deriveJsPluginNamespace(jsPluginPackageName(specifier));
+  return [name, name.replace(/^@(?:[^/]+\/)?/, '')];
 }
 
 /**
- * Sanitize the `.oxlintrc.json` produced by `@oxlint/migrate` (in-place)
- * before it gets merged into `vite.config.ts`. Drop references that
- * won't resolve at lint time and warn the user.
+ * Remove references that stop Oxlint from starting (in-place), before the config
+ * gets merged into `vite.config.ts`: `jsPlugins` specifiers that are not installed,
+ * unknown `plugins[]` names, unsupported rules, and rules that no JS plugin can
+ * provide. Entries with a `name` stay without a check.
  *
- * Why: `@oxlint/migrate` can emit `jsPlugins[]` / `plugins[]` / `rules`
- * entries referring to packages the user never installed (e.g.
- * translating `@unocss/eslint-config` into `eslint-plugin-unocss`),
- * to plugins outside Oxlint's native set, or under namespaces no
- * surviving plugin contributes. Without sanitization, `vp lint` aborts
- * with "Failed to load JS plugin" / "Plugin not found" before running
- * any rule. This produces a degraded-but-functional config instead.
+ * Oxlint takes the name of a JS plugin from its code (`meta.name`), so the
+ * specifier does not always show it. An entry that matches no rule can provide
+ * the rules that match no entry, so keep those rules. A wrong rule that stays
+ * makes Oxlint fail with the name of the plugin, but a removed rule is lost.
+ * `@oxlint/migrate` removes the entries that match no rule, so the wrong rules
+ * that it writes usually have no such entry next to them.
  *
- * Per-override entries (`overrides[].jsPlugins`, `.plugins`, `.rules`)
- * are sanitized independently — an override can introduce its own
- * jsPlugin, so namespace availability is computed per-override (base
- * namespaces ∪ the override's own surviving jsPlugins' namespaces).
+ * `usesExtends`: the config belongs to an `extends` tree, and another file in
+ * the tree can also provide the plugins.
  */
 export function sanitizeMigratedOxlintConfig(
   config: OxlintConfig,
   availablePackages: ReadonlySetLike<string>,
   configDir: string,
   report?: MigrationReport,
+  usesExtends = false,
 ): void {
-  // Track everything we strip so we can warn the user.
-  const allDroppedJsPlugins = new Set<string>();
-  const allDroppedPlugins = new Set<string>();
-  const allDroppedRules = new Set<string>();
+  // Oxlint loads the JS plugins of all layers before it reads the rules, so a
+  // plugin in one override also provides rules in the base config.
+  const layers: Array<OxlintConfig> = [config, ...(config.overrides ?? [])];
+  // Oxlint reserves the native names, so a rule such as `react/jsx-key` does not
+  // belong to `@acme/eslint-plugin-react`.
+  const rulePlugins = new Set(
+    layers
+      .flatMap((layer) => Object.keys(layer.rules ?? {}).map((key) => parseRuleKey(key).plugin))
+      .filter((plugin) => plugin !== undefined && !OXLINT_NATIVE_PLUGINS.has(plugin)),
+  );
+  const pluginNames = new Set<string>();
+  const missingPlugins = new Set<string>();
+  let hasUnmatchedPlugin = usesExtends;
+  let resolver: ResolverFactory | undefined;
 
-  // 1. Sanitize base-level jsPlugins.
-  const baseSplit = partitionJsPlugins(config.jsPlugins ?? [], availablePackages);
-  for (const n of baseSplit.dropped) {
-    allDroppedJsPlugins.add(n);
-  }
-  if (config.jsPlugins && baseSplit.dropped.length > 0) {
-    config.jsPlugins = baseSplit.kept;
-  }
-
-  // 2. Base namespaces = native plugins + surviving jsPlugins' namespaces.
-  const jsPluginNamespaces = jsPluginsToNamespaces(baseSplit.kept);
-  const baseNamespaces = new Set<string>(OXLINT_NATIVE_PLUGINS);
-  for (const ns of jsPluginNamespaces) {
-    baseNamespaces.add(ns);
-  }
-  const baseRuleNamespaces = jsPluginsToNamespaces(baseSplit.kept, configDir);
-
-  // 3. Sanitize base-level plugins[] against base namespaces.
-  if (config.plugins) {
-    type PluginEntry = NonNullable<OxlintConfig['plugins']>[number];
-    const keptPlugins: Array<PluginEntry> = [];
-    for (const p of config.plugins) {
-      if (baseNamespaces.has(p)) {
-        keptPlugins.push(p);
-      } else {
-        allDroppedPlugins.add(p);
-      }
+  function isAvailable(specifier: string): boolean {
+    if (isLocalJsPluginPath(specifier) || availablePackages.has(jsPluginPackageName(specifier))) {
+      return true;
     }
-    if (keptPlugins.length !== config.plugins.length) {
-      config.plugins = keptPlugins;
-    }
+    resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
+    const resolved = resolver.sync(configDir, specifier).path;
+    // node_modules can still hold a package that the ESLint cleanup removed from
+    // package.json, and the next install deletes it. The real path of a workspace
+    // package is outside node_modules.
+    return !!resolved && (usesExtends || !/[/\\]node_modules[/\\]/.test(resolved));
   }
 
-  // 4. Sanitize base rules. Guard the reassignment to avoid adding a
-  // `rules: undefined` property that would shift downstream key
-  // emission in the merged vite.config.ts.
-  if (config.rules) {
-    const filtered = filterRulesAgainstNamespaces(
-      config.rules,
-      baseRuleNamespaces,
-      allDroppedRules,
-    );
-    if (Object.keys(filtered).length !== Object.keys(config.rules).length) {
-      config.rules = filtered;
+  for (const layer of layers) {
+    // The printer of `extends` modules cannot print an undefined property.
+    if (!layer.jsPlugins) {
+      continue;
     }
+    layer.jsPlugins = layer.jsPlugins.filter((entry) => {
+      if (typeof entry !== 'string') {
+        pluginNames.add(entry.name);
+        return true;
+      }
+      if (!isAvailable(entry)) {
+        missingPlugins.add(entry);
+        return false;
+      }
+      const names = suggestedPluginNames(entry);
+      for (const name of names) {
+        pluginNames.add(name);
+      }
+      // The Prettier migration removes the rule of its plugin, but can keep the entry.
+      hasUnmatchedPlugin ||=
+        entry !== PRETTIER_ESLINT_PLUGIN && !names.some((name) => rulePlugins.has(name));
+      return true;
+    });
   }
 
-  // 5. Sanitize each override INDEPENDENTLY. An override can declare
-  // its own `jsPlugins` / `plugins`, so we compute a per-override
-  // namespace set: base namespaces ∪ the override's own surviving
-  // jsPlugins' namespaces. If `override.plugins` is present it
-  // replaces base.plugins per Oxlint's schema, but for namespace
-  // resolution we still include the base set (rules under a base
-  // namespace are still valid inside the override).
-  if (Array.isArray(config.overrides)) {
-    for (const override of config.overrides) {
-      // Override jsPlugins.
-      let overrideSurvivors: NonNullable<OxlintConfig['jsPlugins']> = [];
-      if (override.jsPlugins) {
-        const split = partitionJsPlugins(override.jsPlugins, availablePackages);
-        for (const n of split.dropped) {
-          allDroppedJsPlugins.add(n);
-        }
-        if (split.dropped.length > 0) {
-          override.jsPlugins = split.kept;
-        }
-        overrideSurvivors = split.kept;
-      }
-      const overrideJsPluginNamespaces = new Set<string>(jsPluginNamespaces);
-      for (const ns of jsPluginsToNamespaces(overrideSurvivors)) {
-        overrideJsPluginNamespaces.add(ns);
-      }
-      const overrideNamespaces = new Set<string>([
-        ...OXLINT_NATIVE_PLUGINS,
-        ...overrideJsPluginNamespaces,
-      ]);
-
-      // Override plugins[].
-      if (override.plugins) {
-        type OverridePluginEntry = NonNullable<typeof override.plugins>[number];
-        const keptOverridePlugins: Array<OverridePluginEntry> = [];
-        for (const p of override.plugins) {
-          if (overrideNamespaces.has(p)) {
-            keptOverridePlugins.push(p);
-          } else {
-            allDroppedPlugins.add(p);
-          }
-        }
-        if (keptOverridePlugins.length !== override.plugins.length) {
-          override.plugins = keptOverridePlugins;
+  const missingPluginNames = new Set([...missingPlugins].flatMap(suggestedPluginNames));
+  const unknownPlugins = new Set<string>();
+  const unsupportedRules = new Set<string>();
+  const unprovidedRules = new Set<string>();
+  for (const layer of layers) {
+    if (layer.plugins) {
+      const plugins = new Set<NativePluginName>();
+      for (const name of layer.plugins) {
+        const plugin = normalizeOxlintPluginName(name);
+        if (isNativePluginName(plugin)) {
+          plugins.add(plugin);
+        } else {
+          unknownPlugins.add(name);
         }
       }
-
-      // Override rules.
-      if (override.rules) {
-        const overrideRuleNamespaces = new Set<string>([
-          ...baseRuleNamespaces,
-          ...jsPluginsToNamespaces(overrideSurvivors, configDir),
-        ]);
-        const filtered = filterRulesAgainstNamespaces(
-          override.rules,
-          overrideRuleNamespaces,
-          allDroppedRules,
-        );
-        if (Object.keys(filtered).length !== Object.keys(override.rules).length) {
-          override.rules = filtered;
+      layer.plugins = [...plugins];
+    }
+    const rules = layer.rules ?? {};
+    for (const [key, value] of Object.entries(rules)) {
+      const { plugin, rule } = parseRuleKey(key);
+      if (plugin === undefined || OXLINT_NATIVE_PLUGINS.has(plugin)) {
+        if (!isBuiltinOxlintRule(plugin, rule)) {
+          unsupportedRules.add(key);
+          delete rules[key];
         }
+      } else if (
+        !pluginNames.has(plugin) &&
+        (!hasUnmatchedPlugin || missingPluginNames.has(plugin))
+      ) {
+        // The loss of a disabled rule changes nothing. Presets such as
+        // eslint-config-prettier disable many rules of plugins that are not in use.
+        if (!isDisabledRule(value)) {
+          unprovidedRules.add(key);
+        }
+        delete rules[key];
       }
     }
   }
 
-  // 6. Warn.
-  //
-  // We deliberately don't try to distinguish "we just removed this
-  // package as part of the ESLint-ecosystem cleanup" from "the user
-  // never had it installed" — the only honest signal we have is "not
-  // in any package.json after cleanup", and a name-based heuristic
-  // (matches `eslint-plugin-*`?) misclassifies the @oxlint/migrate
-  // phantom-reference case (e.g. `@unocss/eslint-config` translating
-  // into `eslint-plugin-unocss` even though the user never had it).
-  // A single accurate message covers both paths.
-  warnMissingJsPlugins(allDroppedJsPlugins, report);
-  if (allDroppedPlugins.size > 0) {
+  // The message does not say why the package is missing: the ESLint cleanup can
+  // remove it, and `@oxlint/migrate` can name a package that the user never had
+  // (`@unocss/eslint-config` becomes `eslint-plugin-unocss`).
+  if (missingPlugins.size > 0) {
     warnMigration(
-      `Stripped unknown plugin reference(s) from the generated lint config: ${[...allDroppedPlugins].join(', ')}. ` +
-        "These aren't native Oxlint plugins and no surviving JS plugin contributes them.",
+      `Stripped JS plugin reference(s) from the generated lint config: ${[...missingPlugins].join(', ')}. ` +
+        'No matching package is present in this workspace, so loading them at lint time would fail. ' +
+        'If you want their Oxlint coverage back, install each package (e.g. `vp install <name>`) and add its name back to `lint.jsPlugins` in vite.config.ts.',
       report,
     );
   }
-  if (allDroppedRules.size > 0) {
+  if (unknownPlugins.size > 0) {
     warnMigration(
-      `Stripped unsupported Oxlint rule(s) from the generated lint config: ${[...allDroppedRules].join(', ')}. ` +
+      `Stripped unknown plugin reference(s) from the generated lint config: ${[...unknownPlugins].join(', ')}. ` +
+        "These aren't native Oxlint plugins. JS plugins belong in `lint.jsPlugins`.",
+      report,
+    );
+  }
+  if (unprovidedRules.size > 0) {
+    warnMigration(
+      `Stripped JS plugin rule(s) from the generated lint config: ${[...unprovidedRules].join(', ')}. ` +
+        'No entry in `lint.jsPlugins` provides them, and Oxlint does not start when a rule names a plugin that it cannot find. ' +
+        "To restore them, add the plugin to `lint.jsPlugins` in vite.config.ts, for example `{ name: '<rule prefix>', specifier: '<package or path>' }`, and add the rules back.",
+      report,
+    );
+  }
+  if (unsupportedRules.size > 0) {
+    warnMigration(
+      `Stripped unsupported Oxlint rule(s) from the generated lint config: ${[...unsupportedRules].join(', ')}. ` +
         'These rule(s) are not available in Oxlint.',
       report,
     );

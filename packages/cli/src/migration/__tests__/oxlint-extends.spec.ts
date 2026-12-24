@@ -237,7 +237,7 @@ describe('Oxlint JSON extends migration', () => {
       write('.oxlintrc.json', {
         extends: ['./base.json'],
         jsPlugins: ['eslint-plugin-vp-missing'],
-        rules: { 'vp-missing/custom': 'error', 'base/custom': 'warn' },
+        rules: { 'vp-missing/custom': 'error', 'base/custom': 'warn', camelcase: 'error' },
       });
       const report = createMigrationReport();
       if (shared) {
@@ -252,18 +252,57 @@ describe('Oxlint JSON extends migration', () => {
         mergeViteConfigFiles(project, true, report);
       }
 
-      expect(report.warnings).toHaveLength(1);
-      expect(report.warnings[0]).toContain('eslint-plugin-vp-missing');
+      expect(report.warnings).toEqual([
+        expect.stringContaining('eslint-plugin-vp-missing'),
+        expect.stringContaining('vp-missing/custom.'),
+        expect.stringContaining('camelcase.'),
+      ]);
       const { lint } = await loadConfig();
       const migrated = shared ? lint!.extends![0] : lint!;
       expect(migrated.jsPlugins).not.toContain('eslint-plugin-vp-missing');
       expect(migrated.rules).not.toHaveProperty('vp-missing/custom');
+      expect(migrated.rules).not.toHaveProperty('camelcase');
       expect(migrated.rules).toHaveProperty('base/custom', 'warn');
       expect(migrated.extends![0].rules).toHaveProperty('base/custom', 'error');
       const child = shared
         ? (await loadConfig(path.join(project, 'packages/a'))).lint?.extends?.[0]
         : undefined;
       expect(child).toEqual(shared ? migrated : undefined);
+    },
+  );
+
+  it('keeps shared rules that need the JS plugin of a workspace package', async () => {
+    createWorkspace(['a']);
+    write('.oxlintrc.json', { rules: { 'custom/no-foo': 'error' } });
+    write('packages/a/.oxlintrc.json', {
+      extends: ['../../.oxlintrc.json'],
+      jsPlugins: ['./custom.mjs'],
+    });
+    const report = createMigrationReport();
+    const packagePath = path.join(project, 'packages/a');
+    const packages = [{ name: 'a', path: 'packages/a' }];
+    const prepared = prepareOxlintConfigs([project, packagePath]);
+
+    mergeViteConfigFiles(project, true, report, packages, project, prepared);
+    mergeViteConfigFiles(packagePath, true, report, packages, project, prepared);
+
+    expect(report.warnings).toEqual([]);
+    const { lint } = await loadConfig(packagePath);
+    expect(lint!.extends![0].rules).toHaveProperty('custom/no-foo', 'error');
+  });
+
+  it.each(['{"jsPlugins":"./plugin.mjs"}', '{"jsPlugins":[null]}', '{"plugins":[null]}'])(
+    'preserves the invalid config %s',
+    (config) => {
+      write('.oxlintrc.json', config);
+      const report = createMigrationReport();
+
+      mergeViteConfigFiles(project, true, report);
+
+      expect(fs.readFileSync(path.join(project, '.oxlintrc.json'), 'utf8')).toBe(config);
+      expect(report.warnings).toEqual([
+        expect.stringContaining('The original config was preserved'),
+      ]);
     },
   );
 
@@ -1086,12 +1125,12 @@ describe('Oxlint JSON extends migration', () => {
 
   it('keeps inherited JS plugins and overrides in their modules with portable absolute paths', async () => {
     write('shared/base.json', {
-      jsPlugins: [{ name: 'import', specifier: './plugin.mjs' }],
+      jsPlugins: [{ name: 'custom', specifier: './plugin.mjs' }],
       overrides: [{ files: ['**/*.js'], jsPlugins: ['../override.mjs'] }],
     });
     write('.oxlintrc.json', {
       extends: ['./shared/base.json'],
-      rules: { 'import/custom-rule': 'error' },
+      rules: { 'custom/custom-rule': 'error' },
     });
 
     mergeViteConfigFiles(project, true);
@@ -1101,7 +1140,7 @@ describe('Oxlint JSON extends migration', () => {
     const config = await loadConfig();
     expect(config.lint!.extends![0].jsPlugins).toEqual([
       {
-        name: 'import',
+        name: 'custom',
         specifier: path.join(project, 'shared/plugin.mjs'),
       },
     ]);
@@ -1114,7 +1153,7 @@ describe('Oxlint JSON extends migration', () => {
     const module = fs.readFileSync(path.join(project, 'shared/base.ts'), 'utf8');
     expect(module).toContain('import.meta.url');
     expect(module).not.toContain(project);
-    expect(config.lint!.rules!['import/custom-rule']).toBe('error');
+    expect(config.lint!.rules!['custom/custom-rule']).toBe('error');
   });
 
   it.each([

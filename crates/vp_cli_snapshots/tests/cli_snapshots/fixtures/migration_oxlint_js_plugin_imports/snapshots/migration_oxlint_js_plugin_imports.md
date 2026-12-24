@@ -102,7 +102,7 @@ export default defineConfig({ overrides: [testOverride] });
 
 ## `vpt print-file vite.config.ts`
 
-the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. The merge keeps `local/no-foo`: the migrator reads the namespace from the literal `meta.name` in `lint/plugin.js` without loading the plugin.
+the jsPlugins entry survives the .oxlintrc.json merge. It still points at the plugin file, which is now rewritten. The merge keeps `local/no-foo`, because the plugin file can provide it.
 
 ```
 import { defineConfig } from 'vite-plus';

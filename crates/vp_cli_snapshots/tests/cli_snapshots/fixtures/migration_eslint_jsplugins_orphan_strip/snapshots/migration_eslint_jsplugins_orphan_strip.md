@@ -13,6 +13,7 @@ VITE+ - The Unified Toolchain for the Web
 • ESLint rules migrated to Oxlint
 ! Warnings:
   - Stripped JS plugin reference(s) from the generated lint config: eslint-plugin-fictional, eslint-plugin-override-only. No matching package is present in this workspace, so loading them at lint time would fail. If you want their Oxlint coverage back, install each package (e.g. `vp install <name>`) and add its name back to `lint.jsPlugins` in vite.config.ts.
+  - Stripped JS plugin rule(s) from the generated lint config: fictional/no-fiction, override-only/no-skip. No entry in `lint.jsPlugins` provides them, and Oxlint does not start when a rule names a plugin that it cannot find. To restore them, add the plugin to `lint.jsPlugins` in vite.config.ts, for example `{ name: '<rule prefix>', specifier: '<package or path>' }`, and add the rules back.
 ```
 
 ## `vpt print-file vite.config.ts`

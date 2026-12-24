@@ -17,6 +17,19 @@ unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"local/no-foo":"error","no-debugger":"error"}}'], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
-  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Without a local plugin, the unknown local/no-foo rule is stripped while no-debugger stays" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Without a local plugin, the unknown local/no-foo rule is stripped with a warning while no-debugger stays" },
   { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "No violation is reported when no local plugin is configured" },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_names"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"@acme/eslint-plugin":"file:./tools/acme-plugin","oxlint":"1.88.0"}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"jsPlugins":["@acme/eslint-plugin"],"rules":{"acme/no-bar":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint/template-plugin.mjs"],"rules":{"template/no-foo":"error"}},{"files":["**/*.test.js"],"rules":{"template/no-foo":"off"}}]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The specifiers do not show the plugin names `acme` and `template`, but all their rules are kept" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js", "src/index.test.js"], comment = "Both plugins report, and the second override still disables template/no-foo in the test file", continue-on-failure = true },
 ]
