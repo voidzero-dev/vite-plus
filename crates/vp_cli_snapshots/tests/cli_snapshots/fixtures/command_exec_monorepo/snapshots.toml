@@ -81,6 +81,7 @@ name = "exec_parallel_reports_output_errors"
 vp = "local"
 skip-platforms = ["windows"]
 steps = [
+  { argv = ["node", "--version"], snapshot = false, timeout = 120000, comment = "Prepare Node.js before the file size limit applies" },
   { argv = ["sh", "-c", "ulimit -f 1; vp exec --filter 'app-*' --parallel --report-summary -- node -p \"'x'.repeat(4096)\" > output.log"], comment = "Output that cannot be written, as on a full disk, fails the run", continue-on-failure = true },
   { argv = ["node", "-p", "const s = require('./vp-exec-summary.json').executionStatus; Object.keys(s).map((name) => `${name}: ${s[name].status}`).join('\\n')"], comment = "The summary is still written" },
 ]
