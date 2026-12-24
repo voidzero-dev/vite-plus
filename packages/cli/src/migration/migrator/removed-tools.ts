@@ -41,8 +41,9 @@ const SCAN_OPTIONS = {
 };
 // Shipped code cannot rely on devDependencies, so a tool in it is another project's.
 // In tests a command or path is often data, as in `expect(parse('npx eslint .'))`.
+// Files such as `.cursorrules` are Markdown, and `.dockerignore` lists paths.
 const SKIPPED_FILE =
-  /^(?!\.github\/actions\/).*(?:(?:^|\/)(?:src|__\w+__|tests?|fixtures?)\/|\.(?:test|spec)\.\w+$)|(?:^|\/)pnpm-lock\.yaml$/;
+  /^(?!\.github\/actions\/).*(?:(?:^|\/)(?:src|__\w+__|tests?|fixtures?)\/|\.(?:test|spec)\.\w+$)|(?:^|\/)(?:pnpm-lock\.yaml|\.\w+(?:ignore|rules))$/;
 // A larger file is generated.
 const MAX_FILE_LENGTH = 500_000;
 
@@ -61,32 +62,39 @@ const LAUNCHERS = new Map([
     (name): [string, () => boolean] => [name, () => true],
   ),
 ]);
+// Programs whose arguments are a script and what it gets.
+const RUNTIMES = new Set(['deno', 'node', 'tsx']);
 // Programs that only name a tool or remove its files.
-const INERT = new Set(['echo', 'printf', 'rm']);
+const INERT = new Set(['echo', 'git', 'printf', 'rm']);
 
 /** Where a command runs. */
 interface Place {
   cwd: string;
+  /** Whether a part of `cwd` is unknown, as after `cd "$DIR"`. */
+  isGuess?: boolean;
   /** The directories of the packages that `pnpm --filter` selects, instead of the one of `cwd`. */
   packages?: Array<string>;
   /** Whether a program in `node_modules/.bin` runs by its name alone, as after `npx`. */
   hasBin?: boolean;
 }
 
+const isAssignment = (word: string) => /^\w+=/.test(word);
+
 const isTool = (name: string) => Object.hasOwn(REPLACEMENTS, name);
 
 /** The name in `/usr/bin/env`, `npx.cmd`, or `eslint@9`. */
 const programName = (word: string) =>
-  word.replace(/^(?:\/[\w/]*)?\/bin\//, '').replace(/(?<=.)(?:@[^/]*|\.cmd|\.exe)$/, '');
+  word.replace(/^\/(?:\S*\/)?bin\//, '').replace(/(?<=.)(?:@[^/]*|\.cmd|\.exe)$/, '');
 
-/** The directory that a path leads to, up to the first variable or pattern in it. */
-function resolveDirectory(root: string, cwd: string, dir: string): string {
-  const [known] = dir
-    .replace(/^\$\{?GITHUB_WORKSPACE\b\}?/, () => root)
-    .replace(/^(?:\$\{?RUNNER_TEMP\b\}?|\$\(mktemp\b[^)]*\))/, () => os.tmpdir())
-    .split(/(?:^|[\\/])[^\\/]*[$*]/, 1);
-  return path.resolve(cwd, known);
-}
+/** Variables for the directory that a CI service checks the project out to. */
+const CHECKOUT_VARIABLE =
+  /^\$[{(]?(?:GITHUB_WORKSPACE|CI_PROJECT_DIR|Build\.SourcesDirectory)\b[})]?/;
+// Temporary directories, and where global packages and other programs are.
+const OUTSIDE_DIRECTORY =
+  /^(?:\$\{?RUNNER_TEMP\b|\$\(mktemp\b|\/(?:(?:var\/)?tmp|opt|usr\/(?:local\/)?lib)\b)/;
+
+const isInside = (parent: string, dir: string) =>
+  dir === parent || dir.startsWith(parent + path.sep);
 
 /** Write the GitHub Actions expressions in shell text as variables. */
 const expressionsToVariables = (text: string) =>
@@ -103,6 +111,7 @@ const COMMAND_KEY = /^(?:bash|cmds?|entry(?:point)?|run|.*commands?|.*script)$/;
 const RUNS_COMMAND = /^(?:\$|exec|run|spawn|sh(?:ell)?\b)/;
 // Each line of these files has its own shell.
 const LINE_SHELLS = /^(?:Dockerfile|Containerfile|(?:GNU)?[Mm]akefile|[Jj]ustfile)/;
+const LINT_STAGED_CONFIG = /^(?:\.lintstagedrc|lint-staged\.config)\b/;
 const TOOL_NAME = new RegExp(Object.keys(REPLACEMENTS).join('|'));
 
 /** The text of a string, with `$x` for each part that is not literal. */
@@ -128,15 +137,36 @@ class ToolUses {
     private readonly root: string,
   ) {}
 
-  /** The workspace packages that a command runs in, or none in another project. */
-  private packagesAt({ cwd, packages }: Place): Array<string> {
+  /** Enter a directory. After an unknown part, such as a variable, it is a guess. */
+  private enter({ cwd, isGuess = false, hasBin }: Place, dir: string): Place {
+    if (OUTSIDE_DIRECTORY.test(dir) && !isInside(this.root, dir)) {
+      return { cwd: os.tmpdir(), hasBin };
+    }
+    const target = dir
+      .replace(CHECKOUT_VARIABLE, () => this.root)
+      .replace(/^\$\{?PWD\b\}?/, () => cwd);
+    const [known] = target.split(/(?:^|[\\/])[^\\/]*[$*]/, 1);
+    const next = path.resolve(cwd, known);
+    // `~/repo` and `/app` are where CI and a container have this project.
+    const isCheckout = /^~./.test(known) || (path.isAbsolute(known) && !isInside(this.root, next));
+    // `cd "packages/$NAME"` and then `cd ../..`
+    const isAbove = isGuess && isInside(this.root, cwd) && !isInside(this.root, next);
+    return {
+      cwd: isCheckout || isAbove ? this.root : next,
+      isGuess: isGuess || isCheckout || known !== target,
+      hasBin,
+    };
+  }
+
+  /** The workspace packages that a command can run in, or none in another project. */
+  private packagesAt({ cwd, isGuess, packages }: Place): Array<string> {
     // Nothing in the workspace is in a directory that a CI job creates, such as a second checkout.
-    if (!fs.existsSync(cwd)) {
+    if (!isGuess && !fs.existsSync(cwd)) {
       return [];
     }
     for (let dir = cwd; ; dir = path.dirname(dir)) {
       if (this.manifests.has(dir)) {
-        return packages ?? [dir];
+        return packages ?? (isGuess ? [...this.manifests.keys()] : [dir]);
       }
       if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, 'package.json'))) {
         return [];
@@ -170,10 +200,7 @@ class ToolUses {
         word.replaceAll(/\$\((?:[^()]|\([^()]*\))*\)/g, '$x'),
       ) ?? [];
     if (tool) {
-      // An absolute path in a Dockerfile is a path in the image.
-      const isInImage = path.isAbsolute(parent) && !parent.startsWith(this.root);
-      const cwd = isInImage ? place.cwd : resolveDirectory(this.root, place.cwd, parent);
-      this.use(tool, { cwd });
+      this.use(tool, this.enter(place, parent));
     }
   }
 
@@ -184,8 +211,15 @@ class ToolUses {
     const outer: Array<Place> = [];
     const pushed: Array<Place> = [];
     for (const command of listShellCommands(text)) {
-      // Without a program, the last assignment stays, as in `BIN=node_modules/.bin/eslint`.
-      const words = command.slice(command.findIndex((word) => !/^\w+=/.test(word)));
+      const start = command.findIndex((word) => !isAssignment(word));
+      // `BIN=node_modules/.bin/eslint`
+      for (const assignment of start < 0 ? command : command.slice(0, start)) {
+        this.readPath(assignment, place);
+      }
+      if (start < 0) {
+        continue;
+      }
+      const words = command.slice(start);
       // Make runs `@npx eslint` without printing the command.
       const program = words[0].replace(/^[@-]+/, '');
       if (program === '(') {
@@ -195,16 +229,14 @@ class ToolUses {
       } else if (program === 'popd') {
         place = pushed.pop() ?? place;
       } else if (program === 'cd' || program === 'pushd') {
-        const dir = words.slice(1).find((word) => !/^-./.test(word)) ?? os.homedir();
+        const dir = words.slice(1).find((word) => !/^-./.test(word));
         if (program === 'pushd') {
           pushed.push(place);
         }
-        const next =
-          dir === '-'
-            ? previous
-            : { hasBin: place.hasBin, cwd: resolveDirectory(this.root, place.cwd, dir) };
+        const home = { cwd: os.homedir(), hasBin: place.hasBin };
+        const next = dir === '-' ? previous : dir ? this.enter(place, dir) : home;
         [place, previous] = [next, place];
-      } else if (!words.some((word) => INERT.has(word))) {
+      } else {
         this.readCommand([program, ...words.slice(1)], place);
       }
     }
@@ -212,6 +244,9 @@ class ToolUses {
 
   readCommand([program, ...args]: ReadonlyArray<string>, place: Place): void {
     const name = programName(program);
+    if (INERT.has(name)) {
+      return;
+    }
     if (RUNNERS.has(name)) {
       this.readRunner(name, args, place);
       return;
@@ -228,18 +263,19 @@ class ToolUses {
       }
     }
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
-    const next = args.findIndex((arg, index) =>
-      WRAPPERS.has(name)
-        ? [RUNNERS, WRAPPERS, LAUNCHERS].some((names) => names.has(programName(arg))) ||
-          (place.hasBin && isTool(programName(arg)))
-        : LAUNCHERS.has(programName(arg)) || args[index - 1] === '--',
-    );
-    if (next >= 0) {
-      this.readCommand(args.slice(next), place);
-      return;
-    }
-    for (const word of [program, ...args]) {
+    const next = args.findIndex((arg, index) => {
+      const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
+      const isKnown = names.some((known) => known.has(programName(arg)));
+      return WRAPPERS.has(name)
+        ? isKnown || (place.hasBin && isTool(programName(arg)))
+        : LAUNCHERS.has(programName(arg)) || (args[index - 1] === '--' && !RUNTIMES.has(name));
+    });
+    const isWrapper = next >= 0;
+    for (const word of [program, ...(isWrapper ? args.slice(0, next) : args)]) {
       this.readPath(word, place);
+    }
+    if (isWrapper) {
+      this.readCommand(args.slice(next), place);
     }
   }
 
@@ -249,13 +285,15 @@ class ToolUses {
     let place: Place = { ...start, hasBin: true };
     let isExec = EXECUTORS.has(runner);
     let isRun = false;
+    const installed: Array<string> = [];
+    let isInstall = false;
     const words = args.values();
     // The options of the runner end at the script or program. After that, `-w` can mean `--write`.
     for (const word of words) {
       const [, option = word, inline] = /^(-[^=]*)=(.*)$/s.exec(word) ?? [];
       const value = () => inline ?? words.next().value ?? '';
       if (/^(?:-C|--cwd|--dir|--prefix)$/.test(option)) {
-        place = { hasBin: true, cwd: resolveDirectory(this.root, place.cwd, value()) };
+        place = this.enter(place, value());
       } else if (
         isNpm ? /^(?:-w|--workspace)$/.test(option) : /^(?:-F|--filter|workspace)$/.test(option)
       ) {
@@ -264,17 +302,32 @@ class ToolUses {
         place = { ...place, packages: [...this.manifests.keys()] };
       } else if (/^(?:-w|--workspace-root)$/.test(option)) {
         place = { ...place, packages: [this.root] };
-      } else if (isNpm && /^(?:-c|--call)$/.test(option)) {
+      } else if ((isNpm || isExec) && /^(?:-c|--call|--shell-mode)$/.test(option)) {
         this.readShell(value(), place);
-      } else if (/^(?:-p|--package|--loglevel|--registry|--reporter)$/.test(option)) {
+      } else if (
+        /^(?:-p|--(?:package|loglevel|registry|reporter|workspace-concurrency|include|exclude|from))$/.test(
+          option,
+        )
+      ) {
         value();
-      } else if (!isExec && /^(?:exec|x|dlx)$/.test(option)) {
+      } else if (option.startsWith('-') || /^\$\w+$/.test(option)) {
+        continue;
+      } else if (isInstall) {
+        installed.push(programName(word));
+      } else if (!isExec && !isRun && /^(?:add|install|i)$/.test(option)) {
+        isInstall = true;
+      } else if (!isExec && !isRun && /^(?:exec|x|dlx)$/.test(option)) {
         isExec = true;
-      } else if (!isExec && option === 'run') {
+      } else if (!isExec && !isRun && option === 'run') {
         isRun = true;
-      } else if (!option.startsWith('-')) {
+      } else {
         this.readRunnerCommand([word, ...words], place, { runner, isExec, isRun });
         return;
+      }
+    }
+    if (this.packagesAt(place).length > 0) {
+      for (const tool of installed) {
+        this.installed.add(tool);
       }
     }
   }
@@ -285,12 +338,6 @@ class ToolUses {
     { runner, isExec, isRun }: { runner: string; isExec: boolean; isRun: boolean },
   ): void {
     const packages = this.packagesAt(place);
-    if (!isExec && !isRun && /^(?:add|install|i)$/.test(words[0]) && packages.length > 0) {
-      for (const word of words) {
-        this.installed.add(programName(word));
-      }
-      return;
-    }
     // `pnpm eslint` and `yarn run eslint` run a script of that name first.
     const isShorthand =
       runner !== 'npm' &&
@@ -305,7 +352,7 @@ class ToolUses {
    * Read the strings of a YAML file that are commands. As in GitHub Actions, a step runs in its
    * `working-directory`, or in the default of its job or workflow, and each path starts at the root.
    */
-  readYaml(node: unknown, place: Place, key = ''): void {
+  readYaml(node: unknown, place: Place, key: string): void {
     if (isMap(node)) {
       const dir = [
         ...DIRECTORY_KEYS.map((name) => node.get(name)),
@@ -313,10 +360,11 @@ class ToolUses {
       ].find((value) => typeof value === 'string');
       const inner =
         typeof dir === 'string'
-          ? { cwd: resolveDirectory(this.root, this.root, expressionsToVariables(dir)) }
+          ? this.enter({ cwd: this.root }, expressionsToVariables(dir))
           : place;
       for (const { key: name, value } of node.items) {
-        this.readYaml(value, inner, String(name));
+        // Each value in a lint-staged config is a command.
+        this.readYaml(value, inner, place.hasBin ? key : String(name));
       }
       return;
     }
@@ -325,7 +373,7 @@ class ToolUses {
       const words = items.flatMap((item) =>
         isScalar(item) ? [expressionsToVariables(String(item.value))] : [],
       );
-      if (RUNNERS.has(words[0]) && !words.some((word) => /\s/.test(word))) {
+      if (words.length > 0 && isSeq(node) && /^(?:command|entrypoint)$/.test(key)) {
         // `command: [npx, eslint, .]`
         this.readCommand(words, place);
       } else {
@@ -345,7 +393,15 @@ class ToolUses {
    * `spawn('pnpm', ['exec', 'eslint'])` and `path.join('node_modules', '.bin', 'eslint')`.
    */
   readCode(file: string, code: string, start: Place): void {
-    const nodes: Array<[Node, Place]> = [[parseSource(file, code).program, start]];
+    let program: Node;
+    try {
+      ({ program } = parseSource(file, code));
+    } catch {
+      // A CommonJS script can `return` at its top level.
+      code = `() => {${code.replace(/^#!.*/, '')}\n}`;
+      ({ program } = parseSource(file, code));
+    }
+    const nodes: Array<[Node, Place]> = [[program, start]];
     for (let item = nodes.pop(); item; item = nodes.pop()) {
       const [node, outer] = item;
       let place = outer;
@@ -360,11 +416,12 @@ class ToolUses {
         const options = args.find((arg) => arg.type === 'ObjectExpression');
         const cwd = options && objectProperty(options, 'cwd');
         if (cwd) {
-          place = { cwd: resolveDirectory(this.root, place.cwd, textOf(cwd.value) ?? '$x') };
+          place = this.enter(place, textOf(cwd.value) ?? '$x');
         }
         const [first, list] = args;
-        if (object === 'console') {
-          read = args;
+        if (/^(?:console|process\.std\w+)$/.test(object) || name.endsWith('Error')) {
+          // Text for people, as in `console.log(red('npx eslint . failed'))`.
+          continue;
         } else if (name === 'resolve' && /require|import\.meta/i.test(object)) {
           this.use(textOf(first)?.split('/')[0] ?? '', place);
         } else if (name === 'join' || name === 'resolve') {
@@ -372,6 +429,8 @@ class ToolUses {
           read = args;
         } else if (list?.type === 'ArrayExpression') {
           this.readWords([textOf(first) ?? '$x', ...wordsOf(list.elements)], place);
+        } else if (first?.type === 'ArrayExpression' && RUNS_COMMAND.test(name)) {
+          this.readWords(wordsOf(first.elements), place);
         } else if (RUNS_COMMAND.test(name)) {
           this.readText(textOf(first), place, true);
         }
@@ -379,10 +438,14 @@ class ToolUses {
         this.readText(
           textOf(node.quasi),
           place,
-          RUNS_COMMAND.test(code.slice(node.tag.start, node.tag.end)),
+          RUNS_COMMAND.test(code.slice(node.tag.start, node.tag.end).replace('Bun.', '')),
         );
       } else if (node.type === 'ArrayExpression') {
-        this.readWords(wordsOf(node.elements), place);
+        const words = wordsOf(node.elements);
+        // `['yarn', 'eslint']` is a list of names as often as a command.
+        if (!/^(?:bun|pnpm|yarn)$/.test(words[0]) || !isTool(words[1])) {
+          this.readWords(words, place);
+        }
       } else {
         // In code, a relative path starts at the file as often as at the package.
         const text = textOf(node);
@@ -414,6 +477,8 @@ class ToolUses {
     const [name = ''] = words;
     if (/^(?:exec|dlx)$/.test(name)) {
       this.readCommand(['npm', ...words], place);
+    } else if (/^(?:-C|--dir|-F|--filter|-r|--recursive)$/.test(name)) {
+      this.readCommand(['pnpm', ...words], place);
     } else if ([RUNNERS, WRAPPERS, LAUNCHERS].some((names) => names.has(programName(name)))) {
       this.readCommand(words, place);
     }
@@ -421,15 +486,19 @@ class ToolUses {
 
   readFile(file: string, content: string, place: Place): void {
     const extension = path.extname(file);
-    if (/^\.ya?ml$/.test(extension)) {
+    const isLintStaged = LINT_STAGED_CONFIG.test(path.basename(file));
+    if (isLintStaged) {
+      place = { ...place, hasBin: true };
+    }
+    if (/^\.ya?ml$/.test(extension) || (isLintStaged && extension === '')) {
       // The check for duplicate keys takes seconds in a large file.
       for (const document of parseAllDocuments(content, { uniqueKeys: false })) {
-        this.readYaml(document.contents, place);
+        this.readYaml(document.contents, place, isLintStaged ? 'run' : '');
       }
     } else if (SCRIPT_EXTENSIONS.includes(extension)) {
       this.readCode(file, content, place);
-    } else if (/^#!.*\b(?:node|bun|deno|tsx)\b/.test(content)) {
-      this.readCode(`${file}.js`, content, place);
+    } else if (/^#!.*\b(?:node|bun|deno|tsx|zx)\b/.test(content)) {
+      this.readCode(`${file}.ts`, content, place);
     } else if (LINE_SHELLS.test(path.basename(file))) {
       const lines = content
         .replaceAll(/^[ \t]*#.*\n/gm, '')
@@ -482,7 +551,12 @@ export function warnRemovedToolUses(
 
   function collectUses(file: string, read: (uses: ToolUses) => void) {
     const uses = new ToolUses(manifests, rootDir);
-    read(uses);
+    try {
+      read(uses);
+    } catch {
+      // A file that cannot be read must not stop the migration.
+      return;
+    }
     for (const { tool, files } of removed) {
       // A file that installs the tool, as an end-to-end test does, runs its own copy.
       if (uses.used.has(tool) && !uses.installed.has(tool)) {
@@ -493,10 +567,7 @@ export function warnRemovedToolUses(
 
   for (const [dir, pkg] of manifests) {
     collectUses(path.join(dir, 'package.json'), (uses) => {
-      for (const script of stringsIn(pkg?.scripts)) {
-        uses.readShell(script, { cwd: dir });
-      }
-      for (const command of stringsIn(pkg?.['lint-staged'])) {
+      for (const command of [pkg?.scripts, pkg?.['lint-staged']].flatMap(stringsIn)) {
         uses.readShell(command, { cwd: dir, hasBin: true });
       }
     });

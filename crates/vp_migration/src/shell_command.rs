@@ -83,29 +83,40 @@ pub fn parse_literal_commands(
 /// List the simple commands in shell text at any depth, in source order. This is for scans
 /// that look for a program and never rewrite, so it also reads scripts that
 /// `parse_literal_commands` rejects. An assignment without a program is a command too, and an
-/// expansion in a word keeps its source text. `(` and `)` surround the commands of a subshell,
-/// a substitution, or a function, where a `cd` does not change the directory outside.
+/// expansion in a word keeps its source text. `(` and `)` surround commands whose `cd` does not
+/// change the directory of the commands after them, or only does so sometimes: those in a
+/// subshell, a substitution, a function, a pipeline, the background, a branch, or a loop.
 pub fn list_shell_commands(source: &str) -> Vec<Vec<String>> {
+    enum Step<'a> {
+        Visit { node: BashNode<'a>, in_command: bool },
+        Emit(&'static str),
+    }
     let ast = SupportLang::Bash.ast_grep(source);
     let mut commands = Vec::new();
     // A long `&&` chain is a deep tree, so recursion could overflow the stack.
-    let mut stack = vec![(Some(ast.root()), false)];
-    while let Some((node, in_command)) = stack.pop() {
-        let Some(node) = node else {
-            commands.push(vec![")".to_owned()]);
-            continue;
+    let mut stack = vec![Step::Visit { node: ast.root(), in_command: false }];
+    while let Some(step) = stack.pop() {
+        let (node, mut in_command) = match step {
+            Step::Visit { node, in_command } => (node, in_command),
+            Step::Emit(word) => {
+                commands.push(vec![word.to_owned()]);
+                continue;
+            }
         };
         let kind = node.kind();
-        let mut in_command = in_command;
         match kind.as_ref() {
             "subshell"
             | "command_substitution"
             | "process_substitution"
-            | "function_definition" => {
+            | "function_definition"
+            | "case_item" => {
                 commands.push(vec!["(".to_owned()]);
-                stack.push((None, false));
+                stack.push(Step::Emit(")"));
                 in_command = false;
             }
+            "then" | "do" => commands.push(vec!["(".to_owned()]),
+            "elif" | "fi" | "done" => commands.push(vec![")".to_owned()]),
+            "else" => commands.extend([vec![")".to_owned()], vec!["(".to_owned()]]),
             "command" | "declaration_command" => {
                 let words = node.children().filter(|word| !word.kind().ends_with("_redirect"));
                 commands.push(words.map(|word| scanned_word(&word)).collect());
@@ -115,7 +126,7 @@ pub fn list_shell_commands(source: &str) -> Vec<Vec<String>> {
             "test_command" => commands.push(
                 node.text()
                     .split_whitespace()
-                    .map(|word| word.trim_matches('"').to_owned())
+                    .map(|word| word.trim_matches(['"', '\'']).to_owned())
                     .collect(),
             ),
             // `args=(npx tool)`
@@ -129,7 +140,18 @@ pub fn list_shell_commands(source: &str) -> Vec<Vec<String>> {
             _ => {}
         }
         let children: Vec<_> = node.children().collect();
-        stack.extend(children.into_iter().rev().map(|child| (Some(child), in_command)));
+        let mut is_background = false;
+        for child in children.into_iter().rev() {
+            let is_scoped = is_background || (kind == "pipeline" && child.is_named());
+            is_background = child.kind() == "&";
+            if is_scoped {
+                stack.push(Step::Emit(")"));
+            }
+            stack.push(Step::Visit { node: child, in_command });
+            if is_scoped {
+                stack.push(Step::Emit("("));
+            }
+        }
     }
     // `args=()`
     commands.retain(|words| !words.is_empty());
@@ -302,11 +324,17 @@ mod tests {
                 "true",
                 "(",
                 "cd e",
+                "(",
                 "f",
+                ")",
+                "(",
                 "xargs g",
                 ")",
+                ")",
                 "h",
+                "(",
                 "echo i; npx j",
+                ")",
                 "k=$(l)",
                 "(",
                 "l",
@@ -325,6 +353,22 @@ mod tests {
         assert_eq!(listed("a=(npx 'b c')"), ["a=(npx 'b c')", "npx b c"]);
         assert_eq!(listed("a=()"), ["a=()"]);
         assert_eq!(listed("diff <(cd a) b"), ["diff <(cd a) b", "(", "cd a", ")"]);
+    }
+
+    #[test]
+    fn scopes_commands_that_may_not_change_the_directory() {
+        let listed = |source| listed(source).join(" ");
+        assert_eq!(
+            listed("if a; then cd b; elif c; then d; else e; fi; f"),
+            "a ( cd b ) c ( d ) ( e ) f"
+        );
+        assert_eq!(listed("for a in b; do cd $a; done; c"), "( cd $a ) c");
+        assert_eq!(listed("while a; do cd b; done\nc"), "a ( cd b ) c");
+        assert_eq!(listed("case $a in b) cd c ;; *) d ;; esac\ne"), "( cd c ) ( d ) e");
+        assert_eq!(listed("cd a | b\nc"), "( cd a ) ( b ) c");
+        assert_eq!(listed("cd a && b &\nc"), "( cd a b ) c");
+        assert_eq!(listed("cd a && b | c; d"), "cd a ( b ) ( c ) d");
+        assert_eq!(listed("{ cd a; } && b"), "cd a b");
     }
 
     #[test]
