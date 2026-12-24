@@ -6,8 +6,11 @@ permissions:
 
 on:
   workflow_dispatch:
+  # A label event would cancel the run in progress and rebuild everything, also
+  # for a label that CI does not use. detect-changes reads the labels instead,
+  # and ci-label-rerun.yml re-runs CI when a label that CI uses arrives later.
   pull_request:
-    types: [opened, synchronize, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches:
       - main
@@ -51,6 +54,8 @@ jobs:
       android-changed: ${{ steps.android-filter.outputs.android }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
+      install-e2e-label: ${{ steps.labels.outputs.install-e2e }}
+      sfw-label: ${{ steps.labels.outputs.sfw }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       # Only the two nightly branches pin unreleased upstream commits
@@ -104,6 +109,27 @@ jobs:
               - '.github/actions/clone/**'
               - '.github/actions/setup-rust/**'
 
+      # Read the labels from the API, not from the event payload: a re-run
+      # keeps the payload of the original event, which lacks labels added
+      # later. An API error fails this job and therefore `done`. Keep the
+      # label names in step with ci-label-rerun.yml.
+      - name: Read CI labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.labels[].name')
+          has_label() {
+            if grep -Fxq -- "$1" <<< "$labels"; then echo true; else echo false; fi
+          }
+          {
+            echo "homebrew-release=$(has_label 'ci: homebrew-release')"
+            echo "install-e2e=$(has_label 'test: install-e2e')"
+            echo "sfw=$(has_label 'test: sfw')"
+          } | tee -a "$GITHUB_OUTPUT"
+
       - name: Select Homebrew release checks
         id: homebrew
         if: github.event_name == 'pull_request'
@@ -112,10 +138,10 @@ jobs:
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
           # Explicit installation tests need the CLI build even on release PRs.
           PUBLISHED_ONLY_REQUESTED: >-
-            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+            ${{ steps.labels.outputs.homebrew-release == 'true' &&
                 steps.filter.outputs.non-formula == 'false' &&
-                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
-                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
+                steps.labels.outputs.install-e2e == 'false' &&
+                steps.labels.outputs.sfw == 'false' }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
@@ -1670,13 +1696,14 @@ jobs:
   install-e2e-test:
     name: Local CLI `vp install` E2E test
     needs:
+      - detect-changes
       - build-cli-test-binaries
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     # Run if: not a PR, OR PR has 'test: install-e2e' label
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: install-e2e')
+      needs.detect-changes.outputs.install-e2e-label == 'true'
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1744,12 +1771,13 @@ jobs:
       # Override vp's project pins; sfw's embedded Node runtime is separate.
       VP_NODE_VERSION: '24.22.1'
     needs:
+      - detect-changes
       - build-cli-test-binaries
     # Run if: not a PR (push-to-main / workflow_dispatch), OR PR has 'test: sfw' label.
     # Heavy job (real registry traffic) — gated to avoid running on every PR.
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: sfw')
+      needs.detect-changes.outputs.sfw-label == 'true'
     strategy:
       fail-fast: false
       matrix:
