@@ -10842,27 +10842,29 @@ describe('Vite config migration — merging standalone configs', () => {
     );
   });
 
-  it('keeps the types files that `vp dotenv init` ignores when merging .oxfmtrc.json', () => {
+  it.each([
+    { files: ['env.d.ts', 'src/env.ts'], patterns: ['*', '!*.ts'] },
+    // The negation is for each declaration file, not for `src/env.d.ts` alone.
+    { files: ['src/env.d.ts'], patterns: ['**/*.d.ts', '!src/**/*.d.ts'] },
+  ])('keeps the types files $files of `vp dotenv init` when merging $patterns', (test) => {
+    const { files: ignorePatterns, patterns } = test;
     const configPath = path.join(tmpDir, 'vite.config.ts');
-    const ignorePatterns = ['env.d.ts', 'src/env.ts'];
     fs.writeFileSync(
       configPath,
       `export default { fmt: ${JSON.stringify({ ignorePatterns })} };\n`,
     );
-    fs.writeFileSync(
-      path.join(tmpDir, '.env.schema'),
-      '# @generateTsTypes(path=env.d.ts)\n# @generateTsTypes(path=./src/env.ts, exposeEnv=local)\n# ---\n',
-    );
+    const decorators = ignorePatterns.map((file) => `# @generateTsTypes(path=./${file})\n`);
+    fs.writeFileSync(path.join(tmpDir, '.env.schema'), `${decorators.join('')}# ---\n`);
     fs.writeFileSync(
       path.join(tmpDir, '.oxfmtrc.json'),
-      '{ "semi": false, "ignorePatterns": ["*", "!*.ts"] }',
+      JSON.stringify({ semi: false, ignorePatterns: patterns }),
     );
 
     rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
 
     const config: unknown = JSON.parse(readLiteralConfig(configPath, ['fmt']) ?? 'null');
     expect(config).toEqual({
-      fmt: { semi: false, ignorePatterns: ['*', '!*.ts', ...ignorePatterns] },
+      fmt: { semi: false, ignorePatterns: [...patterns, ...ignorePatterns] },
     });
   });
 

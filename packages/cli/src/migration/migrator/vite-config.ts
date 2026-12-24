@@ -6655,8 +6655,9 @@ function matchesRouteTree(route: string, pattern: string): boolean {
  */
 function needsIgnore(file: string, patterns: ReadonlyArray<string>): boolean {
   const matches = patterns.filter((pattern) => matchesRouteTree(file, pattern));
-  const { dir, ext } = path.posix.parse(file);
-  const neighbor = path.posix.join(dir, `other${ext}`);
+  const { dir, base } = path.posix.parse(file);
+  // `other.d.ts` for `env.d.ts`
+  const neighbor = path.posix.join(dir, base.replace(/^[^.]*/, 'other'));
   const isException = matches.some(
     (pattern) => pattern.startsWith('!') && !matchesRouteTree(neighbor, pattern),
   );
