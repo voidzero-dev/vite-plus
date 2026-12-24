@@ -166,6 +166,29 @@ export function runtimeHelperSpecifier(specifier: string): string | undefined {
     : undefined;
 }
 
+const lostFieldNameMessage = (file: string) =>
+  `Failed to transform ${file}: vpx does not support a standard decorator on an instance field with a quoted name, such as \`@column 'first-name'\`. Write the name in brackets: \`@column ['first-name']\`.`;
+
+// The arguments of a `decorateElement` call: 5 is a public instance field, then comes its name.
+// The callee is not always `_decorateElement`: a module compiled to CommonJS gives it another name.
+const LOST_FIELD_NAME = /\(_init\d*,\s*5,\s*null,/;
+
+/**
+ * Oxc 0.164 loses the name of a decorated instance field when the name is quoted: it compiles
+ * `@column 'first-name' = 1` to `_decorateElement(_init, 5, null, …)`. The decorator would then
+ * read and write a property named "null" without an error, so fail instead. No other element
+ * has `null` there. Remove this check when Oxc has oxc-project/oxc#32205.
+ */
+export function rejectLostFieldName(file: string, source: unknown): void {
+  if (
+    typeof source === 'string' &&
+    source.includes(`${OXC_NODE_HELPERS}decorateElement`) &&
+    LOST_FIELD_NAME.test(source)
+  ) {
+    throw new Error(lostFieldNameMessage(file));
+  }
+}
+
 /** URL that runtime helper imports resolve from: this package. */
 const HELPERS_PARENT_URL = import.meta.url;
 

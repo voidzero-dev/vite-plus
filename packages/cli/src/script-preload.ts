@@ -27,6 +27,7 @@ import {
   isCommonJsRequire,
   isSupportedNodeVersion,
   loadOxcNode,
+  rejectLostFieldName,
   resolveWithOxcNode,
   routeHelperRequires,
   SUPPORTED_NODE_RANGE,
@@ -95,6 +96,7 @@ addHook(
       }
     }
     const source = output.source;
+    rejectLostFieldName(filename, source);
     const sourceMap = output.sourceMap;
     return sourceMap
       ? source + SOURCEMAP_PREFIX + Buffer.from(sourceMap, 'utf8').toString('base64')
@@ -116,6 +118,7 @@ const load: LoadHookSync = (url, context, nextLoad) => {
     return nextLoad(url, context);
   }
   const result = oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
+  rejectLostFieldName(url, result.source);
   // oxc-node returns no source for a CommonJS file it leaves to the CommonJS loader,
   // which compiles it through `pirates` with an accurate source map; source that
   // another hook supplied is transformed and kept. A null source keeps `require()`

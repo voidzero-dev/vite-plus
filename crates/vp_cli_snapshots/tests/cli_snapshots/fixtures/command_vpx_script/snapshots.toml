@@ -112,6 +112,9 @@ steps = [
   { argv = ["vpx", "./main.tsx"], cwd = "jsx-automatic", comment = "\"jsx\": \"react-jsx\" with a jsxImportSource mapped by paths" },
   { argv = ["vpx", "./main.ts"], cwd = "plain", comment = "Native class fields without legacy decorators; verbatimModuleSyntax keeps the side-effect import" },
   { argv = ["vpx", "./decorators.ts"], cwd = "plain", comment = "Decorators without experimentalDecorators are standard ones; accessor fields run too" },
+  { argv = ["vpx", "./field-names.ts"], cwd = "plain", comment = "A decorator reads and writes fields by their names" },
+  { argv = ["vpx", "./quoted-field.ts"], cwd = "plain", comment = "An instance field with a quoted name fails, because Oxc 0.164 loses the name", continue-on-failure = true },
+  { argv = ["vpx", "./quoted-field.ts"], cwd = "plain", envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks give the same error", continue-on-failure = true },
   { argv = ["vpx", "./parameter-decorator.ts"], cwd = "plain", comment = "A parameter decorator without experimentalDecorators fails with an error that names the option", continue-on-failure = true },
 ]
 

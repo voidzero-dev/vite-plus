@@ -33,6 +33,14 @@ decorating method run
 required running
 ```
 
+## `vpx ./require-quoted.cts`
+
+require() of a decorated field with a quoted name fails, because Oxc 0.164 loses the name
+
+```
+Failed to transform <workspace>/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
+```
+
 ## `cd cjs && vpx ./deco.ts`
 
 CommonJS output require()s runtime helpers that the project cannot resolve itself
