@@ -8,13 +8,12 @@ Package b cannot migrate while extra.ts conflicts with its JSON config
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◆ ✔ Merged .oxlintrc.json into vite.config.mjs
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
-• 1 config update applied
+• 2 config updates applied
 ! Warnings:
   - Could not migrate packages/b/.oxlintrc.json: Error: Cannot create shared Oxlint config because <workspace>/packages/b/extra.ts or <workspace>/packages/b/extra.js already exists. The original config was preserved; use vp lint -c packages/b/.oxlintrc.json until it is migrated manually.
 ```

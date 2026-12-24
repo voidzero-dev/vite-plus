@@ -18,7 +18,7 @@
 ## `vpt write-file packages/b/index.js 'console.log("hello");'`
 
 
-## `node create-config-links.mjs --with-base`
+## `node create-config-links.mjs .oxlintrc.json --with-base`
 
 
 ## `vpt write-file packages/b/vite.config.mjs 'export { default } from '\''./another-config.mjs'\'';'`
@@ -68,13 +68,12 @@ Finished in <duration> on 1 file with <n> rules using <n> threads.
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◆ ✔ Merged .oxlintrc.json into vite.config.mjs
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
-• 1 config update applied
+• 2 config updates applied
 ! Warnings:
   - Could not migrate packages/b/.oxlintrc.json: Error: Shared Oxlint configs require a Vite config with an ESM default export. The original config was preserved; use vp lint -c packages/b/.oxlintrc.json until it is migrated manually.
 ```

@@ -52,6 +52,15 @@ jobs:
   staging-deploy:
     needs: build
     runs-on: ubuntu-latest
+    # Every pull request deploys to viteplus-staging, and void.app accepts one
+    # deployment per project at a time. Run this job for one pull request at a
+    # time. `queue: max` keeps all waiting jobs; the default queue keeps only
+    # the newest and cancels the jobs of the other pull requests. The
+    # workflow-level group still cancels superseded runs of the same PR.
+    concurrency:
+      group: deploy-docs-staging
+      cancel-in-progress: false
+      queue: max
     permissions:
       pull-requests: write
     env:
@@ -70,10 +79,25 @@ jobs:
       # `void deploy` executes void.config.ts and reads package.json, Wrangler,
       # and .void files from its working directory. That directory contains only
       # dist, so the pull request cannot configure the deploy.
+      #
+      # The retry is a copy of the one in .github/actions/deploy-docs, because
+      # this job cannot run a local action. The concurrency group does not
+      # prevent every HTTP 409: void.app continues an accepted deployment after
+      # GitHub cancels its run. Any other failure stops on the first attempt.
       - name: Deploy
         run: |
           vpx void@1.3.0 connect "$VOID_API_URL" --no-login
-          vpx void@1.3.0 deploy --platform void --dir dist
+          log="$RUNNER_TEMP/void-deploy.log"
+          for attempt in 1 2 3 4 5 6; do
+            if vpx void@1.3.0 deploy --platform void --dir dist 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [[ "$attempt" == 6 ]] || ! grep -Eq 'deploy_conflict|deploy in progress' "$log"; then
+              exit 1
+            fi
+            echo "::notice::Another deployment to $VOID_PROJECT is in progress (attempt $attempt of 6). Retrying in 30 seconds."
+            sleep 30
+          done
         working-directory: ${{ runner.temp }}/docs-preview
         env:
           VOID_API_URL: https://api.void.cloud

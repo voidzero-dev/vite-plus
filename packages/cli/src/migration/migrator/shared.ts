@@ -6,6 +6,8 @@ import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import type { RunCommandOptions } from '../../utils/command.ts';
+import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import {
   VITEST_VERSION,
   VITE_PLUS_OVERRIDE_PACKAGES,
@@ -51,6 +53,49 @@ export function releaseAgeEnabled(value: unknown): boolean {
   return Number.isNaN(age) || age > 0;
 }
 
+/** The command that runs a migration tool with the package manager of the project. */
+export function getMigrationToolCommand(
+  spec: string,
+  args: ReadonlyArray<string>,
+): Pick<RunCommandOptions, 'command' | 'args' | 'envs'> {
+  return {
+    ...getVpCommand(['dlx', spec, ...args]),
+    // With `lowest-direct` in the user's config, pnpm 12 selects the oldest release for `dlx`.
+    envs: { ...process.env, PNPM_CONFIG_RESOLUTION_MODE: 'highest' },
+  };
+}
+
+/**
+ * Select the package spec that `vp dlx` runs for a migration tool.
+ *
+ * The bundled version does not run while a release-age gate blocks it, or when the tool has no
+ * release for it yet. The range then lets the package manager select the newest release that it
+ * accepts. The spec is an alias of the package to itself, because npm runs an older installed
+ * copy that satisfies a plain range.
+ *
+ * `oldest` is the first release that has the options that the caller passes and writes a config
+ * that the bundled tools accept.
+ */
+export async function resolveMigrationToolSpec(
+  name: string,
+  { bundled, oldest }: { bundled: string; oldest: string },
+  cwd: string,
+): Promise<string> {
+  const bundledSpec = `${name}@${bundled}`;
+  try {
+    const { exitCode } = await runCommandSilently({
+      ...getMigrationToolCommand(bundledSpec, ['--version']),
+      cwd,
+    });
+    if (exitCode === 0) {
+      return bundledSpec;
+    }
+  } catch {
+    // The caller runs the tool with the range and reports the error.
+  }
+  return `${name}@npm:${name}@>=${oldest} <=${bundled}`;
+}
+
 export interface RetainedImportDependencies {
   /** Package directories that need a direct Vitest dependency. */
   vitest: ReadonlySet<string>;
@@ -72,6 +117,18 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'set',
   'unset',
 ];
+
+// Programs that run commands given as quoted arguments, and which arguments those are,
+// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
+// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
+const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
+export const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
+  ['bash', shellCommand],
+  ['concurrently', () => true],
+  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
+  ['sh', shellCommand],
+  ['zsh', shellCommand],
+]);
 
 /** Locate the executable after a supported package-manager wrapper. */
 export function getCommandStartIndex(argv: ReadonlyArray<string>): number {
@@ -136,7 +193,14 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
+/**
+ * The JSON configs to remove after the last merge. The value is the Vite config that received the
+ * settings, or `undefined` when the Vite config already had its own block.
+ */
+export type MergedOxcConfigs = Map<string, string | undefined>;
+
 export interface PreparedOxlintConfigs {
+  merged?: MergedOxcConfigs;
   configs: Map<string, OxlintConfigMigration | Error>;
   installedPackageCounts?: Map<string, number>;
 }
@@ -620,12 +684,13 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   names: ReadonlyArray<string>,
+  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of names) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (!declaresRuntimeDependency(pkg, name)) {
+    if (!declaresRuntimeDependency(pkg, name) && !(keepTsdown && name === 'tsdown')) {
       delete pkg.devDependencies?.[name];
     }
   }

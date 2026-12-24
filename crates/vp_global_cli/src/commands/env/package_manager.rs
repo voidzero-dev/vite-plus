@@ -5,13 +5,36 @@ use vp_pm_cli::{
 };
 use vt_path::AbsolutePath;
 
-use super::{config, spec::parse_package_manager_spec_with_hash};
+use super::{
+    config,
+    spec::{EnvScope, parse_package_manager_spec_with_hash},
+};
 use crate::error::Error;
 
 pub(crate) async fn resolve_current(
     cwd: &AbsolutePath,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    resolve_current_for(cwd, None).await
+    resolve_current_in(cwd, EnvScope::All).await
+}
+
+/// A project that declares an unsupported package manager selects none for the
+/// environment, because Vite+ cannot provide it. Node.js and the shims still work.
+/// The commands that run the package manager read the declaration again and fail.
+///
+/// The `pm` scope asks for the package manager of the project, so it keeps the error.
+fn resolve_spec(
+    cwd: &AbsolutePath,
+    scope: EnvScope,
+    override_spec: Option<&PackageManagerSpec>,
+) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
+    let override_spec =
+        override_spec.map(|(kind, version, hash)| (*kind, version.as_str(), hash.as_deref()));
+    match resolve_environment_package_manager_spec(cwd, override_spec) {
+        Err(vp_error::Error::UnsupportedDeclaration(_)) if scope != EnvScope::PackageManagers => {
+            Ok(None)
+        }
+        resolution => Ok(resolution?),
+    }
 }
 
 /// Select the npm that runs global package operations, or `None` for the npm
@@ -51,12 +74,7 @@ pub(crate) async fn resolve_shim_for(
     let override_spec = version
         .map(|version| parse_package_manager_spec_with_hash(&format!("{expected}@{version}")))
         .transpose()?;
-    let resolution = resolve_environment_package_manager_spec(
-        cwd,
-        override_spec
-            .as_ref()
-            .map(|(kind, version, hash)| (*kind, version.as_str(), hash.as_deref())),
-    )?;
+    let resolution = resolve_spec(cwd, EnvScope::PackageManager(expected), override_spec.as_ref())?;
     let mut resolution = resolve_selection(cwd, resolution, Some(expected)).await?;
     if override_spec.is_some()
         && let Some(resolution) = &mut resolution
@@ -90,12 +108,12 @@ pub(crate) fn environment_version(kind: PackageManagerType) -> Option<String> {
     .map(str::to_string)
 }
 
-pub(crate) async fn resolve_current_for(
+pub(crate) async fn resolve_current_in(
     cwd: &AbsolutePath,
-    expected: Option<PackageManagerType>,
+    scope: EnvScope,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    let resolution = resolve_current_spec(cwd).await?;
-    resolve_selection(cwd, resolution, expected).await
+    let resolution = resolve_current_spec_in(cwd, scope)?;
+    resolve_selection(cwd, resolution, scope.package_manager()).await
 }
 
 pub(crate) async fn resolve_current_or_fallback_for(
@@ -112,17 +130,29 @@ pub(crate) async fn resolve_current_or_fallback_for(
 pub(crate) async fn resolve_current_spec(
     cwd: &AbsolutePath,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
+    resolve_current_spec_in(cwd, EnvScope::All)
+}
+
+pub(crate) fn resolve_current_spec_in(
+    cwd: &AbsolutePath,
+    scope: EnvScope,
+) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
     let selected = vp_pm_cli::package_manager_override()?;
-    let mut resolution = resolve_environment_package_manager_spec(
-        cwd,
-        selected.as_ref().map(|(kind, version, hash)| (*kind, version.as_str(), hash.as_deref())),
-    )?;
+    let mut resolution = resolve_spec(cwd, scope, selected.as_ref())?;
     if selected.is_some()
         && let Some(resolution) = &mut resolution
     {
         resolution.source = config::PACKAGE_MANAGER_ENV_VAR.into();
     }
     Ok(resolution)
+}
+
+/// Like [`resolve_current_spec`], but keep the error for an unsupported package
+/// manager, for commands that show the declaration.
+pub(crate) fn resolve_declared_spec(
+    cwd: &AbsolutePath,
+) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
+    resolve_current_spec_in(cwd, EnvScope::PackageManagers)
 }
 
 /// Both entry points select a family before looking up its default version.
@@ -157,19 +187,20 @@ pub(crate) fn configured_default_for(
         .transpose()
 }
 
-pub(crate) async fn resolve_from_files_for(
+pub(crate) async fn resolve_from_files_in(
     cwd: &AbsolutePath,
-    expected: Option<PackageManagerType>,
+    scope: EnvScope,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    let resolution = resolve_environment_package_manager_spec(cwd, None)?;
-    resolve_selection(cwd, resolution, expected).await
+    let resolution = resolve_spec(cwd, scope, None)?;
+    resolve_selection(cwd, resolution, scope.package_manager()).await
 }
 
 pub(crate) async fn resolve_from_files_or_fallback_for(
     cwd: &AbsolutePath,
     package_manager: PackageManagerType,
 ) -> Result<EnvironmentPackageManagerResolution, Error> {
-    if let Some(resolution) = resolve_from_files_for(cwd, Some(package_manager)).await? {
+    let scope = EnvScope::PackageManager(package_manager);
+    if let Some(resolution) = resolve_from_files_in(cwd, scope).await? {
         return Ok(resolution);
     }
 

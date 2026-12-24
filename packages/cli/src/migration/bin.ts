@@ -92,6 +92,7 @@ import {
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
+  keepVitePress1Vite,
   migrateEsbuildMinifiers,
   migrateEslintToOxlint,
   migrateNativePreviewPack,
@@ -102,6 +103,7 @@ import {
   migrateTsxToVpx,
   migrateOxnodeToVpx,
   migrateTsNodeToVpx,
+  onlyVitePress1UsesOldVite,
   configureYarnNodeModulesMode,
   rewriteAllImports,
   reportEsbuildMinifiers,
@@ -116,6 +118,7 @@ import {
   shouldSkipStagedMigrationForHooks,
   upgradeTypeScriptPrereleasePins,
   warnPackageLevelPrettier,
+  warnRemovedToolUses,
   warnUnresolvedImportRuleConfig,
   vitestV5NeedsMigration,
   wouldPreMigrationInstallPruneRunningCli,
@@ -963,7 +966,13 @@ async function executeMigrationPlan(
 
   // 4. Check that migration supports the installed Vite, Vitest and electron-vite
   updateMigrationProgress('Validating toolchain');
-  const isViteSupported = checkViteVersion(workspaceInfo.rootDir);
+  const isViteSupported =
+    onlyVitePress1UsesOldVite(
+      workspaceInfo.rootDir,
+      workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
+      workspaceInfo.packages,
+    ) || checkViteVersion(workspaceInfo.rootDir);
   const isVitestSupported = checkVitestVersion(workspaceInfo.rootDir);
   const isElectronViteSupported = checkElectronViteVersion(getWorkspaceProjectPaths(workspaceInfo));
   if (!isViteSupported || !isVitestSupported || !isElectronViteSupported) {
@@ -1196,6 +1205,10 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       1,
     );
   }
+  const initialDependencies = collectProjectDependencyNames(
+    workspaceInfoOptional.rootDir,
+    workspaceInfoOptional.packages,
+  );
   const initialChangedPaths = await collectChangedFormatPaths(workspaceInfoOptional.rootDir);
   const preExistingChangedPaths = initialChangedPaths ? new Set(initialChangedPaths) : undefined;
   const resolvedPackageManager = workspaceInfoOptional.packageManager ?? 'unknown';
@@ -1398,6 +1411,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       pendingCoreMigration,
       importRuleConfig,
     );
+    if (packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION) {
+      keepVitePress1Vite(
+        workspaceInfoOptional.rootDir,
+        packageManager,
+        packageManagerVersion,
+        workspaceInfoOptional.packages,
+        { dryRun: true, manualWarnings: coreMigrationResult.manualWarnings },
+      );
+    }
     if (
       nativePreview.changed ||
       nativePreview.deferred ||
@@ -1959,6 +1981,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     if (renovateConfigPath && (await addVitePlusRenovatePreset(renovateConfigPath))) {
       didMigrate = true;
     }
+    warnRemovedToolUses(initialDependencies, report);
     if (didMigrate || hasMigrationWarnings(report)) {
       clearMigrationProgress();
       showMigrationSummary({
@@ -2000,6 +2023,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     vitestV5Plan,
     preExistingChangedPaths,
   );
+  warnRemovedToolUses(initialDependencies, result.report);
   showMigrationSummary({
     projectRoot: workspaceInfoOptional.rootDir,
     packageManager: plan.packageManager,

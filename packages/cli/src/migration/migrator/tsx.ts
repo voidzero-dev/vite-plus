@@ -253,7 +253,7 @@ export function typescriptScriptKeepReason(
 }
 
 /** `source` without comments; a string that only looks like one, as in `'http://x'`, stays. */
-function stripComments(source: string): string {
+export function stripComments(source: string): string {
   return source.replaceAll(
     /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
     (_, string: string | undefined) => string ?? '',

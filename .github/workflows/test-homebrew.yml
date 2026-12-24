@@ -99,11 +99,10 @@ jobs:
 
   published:
     needs: [detect-changes, check-formula]
-    # CI already tests published artifacts on all four platforms for formula PRs,
-    # but its pull_request trigger does not include reopened.
+    # CI already tests published artifacts on all four platforms for formula PRs.
     if: >-
       needs.check-formula.outputs.published == 'true' &&
-      (needs.detect-changes.outputs.formula != 'true' || github.event.action == 'reopened')
+      needs.detect-changes.outputs.formula != 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/test-homebrew-published.yml

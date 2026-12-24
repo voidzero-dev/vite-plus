@@ -83,6 +83,32 @@ export function suggestAvailableTargetDir(defaultTargetDir: string, cwd: string)
   return suggestedTargetDir;
 }
 
+/**
+ * Select the new project from existing packages that the template replaced. Without a prompt,
+ * select none: the template can also replace a sibling package, which must not be migrated.
+ */
+export async function selectReplacedPackage(
+  replacedDirs: Array<string>,
+  interactive?: boolean,
+): Promise<string | undefined> {
+  if (!interactive) {
+    log.warn(
+      `Skipped the Vite+ setup because the template created no new package and replaced ${replacedDirs.map((dir) => accent(dir)).join(', ')}.\n` +
+        `To set up a replaced package, pass its directory as the first template argument or use ${accent('--interactive')}.`,
+    );
+    return undefined;
+  }
+  const selected = await select({
+    message: 'The template replaced existing packages. Which one is the new project?',
+    options: [
+      ...replacedDirs.map((dir) => ({ label: dir, value: dir })),
+      { label: 'None of them', value: '', hint: 'Skip the Vite+ setup' },
+    ],
+    testId: 'replaced-package',
+  });
+  return selected || undefined;
+}
+
 interface CheckProjectDirOptions {
   /**
    * Whether the template can be scaffolded around existing files: Vite+
@@ -93,7 +119,7 @@ interface CheckProjectDirOptions {
   keepExisting?: boolean;
 }
 
-function describeExistingTarget(projectDirFullPath: string, stats: fs.Stats) {
+function describeExistingTarget(projectDirFullPath: string, stats: fs.BigIntStats) {
   if (stats.isSymbolicLink()) {
     let linkedPath: string;
     try {
@@ -142,7 +168,7 @@ export async function checkProjectDirExists(
   options?: CheckProjectDirOptions,
 ): Promise<boolean> {
   const targetPath = stripTrailingPathSeparators(projectDirFullPath);
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  const stats = lstatTargetEntry(targetPath);
   if (!stats || (stats.isDirectory() && isEmpty(targetPath))) {
     return false;
   }
@@ -211,7 +237,15 @@ function isEmpty(path: string) {
   return files.length === 0 || (files.length === 1 && files[0] === '.git');
 }
 
-function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
+/**
+ * Read the stats that identify a target entry. NTFS file IDs are 64-bit, and
+ * two different IDs above 2^53 can become the same `ino` number.
+ */
+function lstatTargetEntry(targetPath: string) {
+  return fs.lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+}
+
+function isSameTargetEntry(expected: fs.BigIntStats, actual: fs.BigIntStats) {
   return (
     expected.dev === actual.dev &&
     expected.ino === actual.ino &&
@@ -220,8 +254,12 @@ function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
   );
 }
 
-function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanupStarted = false) {
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+function getUnchangedTargetStats(
+  targetPath: string,
+  expected: fs.BigIntStats,
+  cleanupStarted = false,
+) {
+  const stats = lstatTargetEntry(targetPath);
   if (!stats) {
     return undefined;
   }
@@ -235,7 +273,7 @@ function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanup
   return stats;
 }
 
-function clearTargetPath(targetPath: string, expectedStats: fs.Stats) {
+function clearTargetPath(targetPath: string, expectedStats: fs.BigIntStats) {
   const strippedTargetPath = stripTrailingPathSeparators(targetPath);
   const stats = getUnchangedTargetStats(strippedTargetPath, expectedStats);
   if (!stats) {

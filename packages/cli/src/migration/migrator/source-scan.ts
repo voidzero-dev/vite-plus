@@ -33,8 +33,9 @@ import {
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
+/** The root and its workspace packages. A workspace can list the root itself (`packages: ['.']`). */
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
-  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+  return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
 /** Find the managed packages that supply imports preserved by the lint rule. */
@@ -436,10 +437,16 @@ function tsconfigListsVitestTypes(
       return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
     }
     // A source scan may have stopped early. Check configs without reading more sources.
-    return scannedSourceFiles(projectPath, {
+    // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
+    for (const file of scannedSourceFiles(projectPath, {
       extensions: new Set(),
       fileNamePattern: TSCONFIG_FILE_RE,
-    }).some((file) => hasVitestTypesInTsconfig(file.path));
+    })) {
+      if (hasVitestTypesInTsconfig(file.path)) {
+        return true;
+      }
+    }
+    return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }

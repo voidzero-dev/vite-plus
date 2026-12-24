@@ -115,9 +115,17 @@ describe('showCreateSummary', () => {
     showCreateSummary({ ...baseOptions, installSummary: failed });
 
     const text = output();
-    expect(text).toContain('✗ Dependencies were not installed');
+    expect(text).toContain('✗ Dependencies were not installed (exit code 1)');
     expect(text).toContain('Next: cd create-failure-demo && vp install && vp fmt');
     expect(text).not.toContain('vp run');
+    expect(process.exitCode).toBe(1);
+  });
+
+  // A package manager that a signal stops prints no error. Its exit code is the only information.
+  it('shows the exit code of the package manager after a failed install', () => {
+    showCreateSummary({ ...baseOptions, installSummary: { ...failed, exitCode: 139 } });
+
+    expect(output()).toContain('✗ Dependencies were not installed (exit code 139)');
     expect(process.exitCode).toBe(1);
   });
 

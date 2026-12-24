@@ -390,8 +390,8 @@ jobs:
             # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
             vp-node-version: 24.22.1
             command: |
-              # OPFS setup can exceed the upstream 1-second hook timeout on CI.
-              vp test run --browser.name=chrome --hookTimeout=5000 --api.port="$ECOSYSTEM_VITEST_PORT"
+              # OPFS I/O can exceed the upstream 1-second hook and test timeouts on CI.
+              vp test run --browser.name=chrome --hookTimeout=5000 --testTimeout=5000 --api.port="$ECOSYSTEM_VITEST_PORT"
           - name: brazilian-utils
             node-version: 24
             # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
