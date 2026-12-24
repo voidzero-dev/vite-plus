@@ -1,0 +1,11 @@
+{
+  "name": "migration-vitepress-1",
+  "scripts": {
+    "docs:build": "vitepress build docs"
+  },
+  "devDependencies": {
+    "vite": "^8.0.0",
+    "vitepress": "^1.6.4"
+  },
+  "packageManager": "npm@11.7.0"
+}
