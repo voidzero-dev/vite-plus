@@ -296,6 +296,9 @@ catalogs:
     lint-staged:
       specifier: ^17.7.1
       version: 17.7.1
+    locate-character:
+      specifier: ^3.0.0
+      version: 3.0.0
     minimatch:
       specifier: ^11.0.0
       version: 11.0.10
@@ -311,6 +314,9 @@ catalogs:
     oxlint:
       specifier: '=1.99.0'
       version: 1.99.0
+    package-manager-detector:
+      specifier: ^1.10.0
+      version: 1.10.0
     pathe:
       specifier: ^2.0.3
       version: 2.0.3
@@ -716,12 +722,18 @@ importers:
       hookable:
         specifier: ^6.0.1
         version: 6.1.2
+      locate-character:
+        specifier: 'catalog:'
+        version: 3.0.0
       oxc-parser:
         specifier: 'catalog:'
         version: 0.164.0
       oxfmt:
         specifier: 'catalog:'
         version: 0.84.0(vite-plus@packages+cli)
+      package-manager-detector:
+        specifier: 'catalog:'
+        version: 1.10.0
       picocolors:
         specifier: 'catalog:'
         version: 1.1.1
@@ -5876,6 +5888,9 @@ packages:
 
   locate-app@2.5.0:
     resolution: {integrity: sha512-xIqbzPMBYArJRmPGUZD9CzV9wOqmVtQnaAn3wrj3s6WYW0bQvPI7x+sPYUGmDTYMHefVK//zc6HEYZ1qnxIK+Q==}
+
+  locate-character@3.0.0:
+    resolution: {integrity: sha512-SW13ws7BjaeJ6p7Q6CO2nchbYEc3X3J6WrmTTDto7yMPqVSZTUyY5Tjbid+Ab8gLnATtygYtiDIJGQRRn2ZOiA==}
 
   locate-path@6.0.0:
     resolution: {integrity: sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw==}
@@ -11743,6 +11758,8 @@ snapshots:
       '@promptbook/utils': 0.69.5
       type-fest: 4.26.0
       userhome: 1.0.1
+
+  locate-character@3.0.0: {}
 
   locate-path@6.0.0:
     dependencies:
