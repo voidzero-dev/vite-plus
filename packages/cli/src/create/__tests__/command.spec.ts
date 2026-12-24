@@ -24,12 +24,17 @@ function makeTempDir() {
   return dir;
 }
 
+function project(dir: string) {
+  return { exitCode: 0, projectDir: path.join('packages', dir) };
+}
+
 describe('runCommandAndDetectProjectDir', () => {
   beforeEach(() => {
     mockRunCommand.mockReset();
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -119,6 +124,149 @@ describe('runCommandAndDetectProjectDir', () => {
       args: ['create.js'],
       envs: {},
       cwd: path.join(cwd, 'apps'),
+    });
+  });
+
+  describe('with existing directories in the parent directory', () => {
+    let packagesDir: string;
+
+    beforeEach(() => {
+      packagesDir = path.join(makeTempDir(), 'packages');
+      fs.mkdirSync(packagesDir);
+    });
+
+    function writePackageJson(dir: string, name = dir) {
+      fs.mkdirSync(path.join(packagesDir, dir), { recursive: true });
+      fs.writeFileSync(path.join(packagesDir, dir, 'package.json'), JSON.stringify({ name }));
+    }
+
+    function replacePackageJson(dir: string, name = dir) {
+      // Keep the old file elsewhere, or the file system can use its inode for the new file.
+      fs.renameSync(
+        path.join(packagesDir, dir, 'package.json'),
+        path.join(packagesDir, `old-${dir}-package.json`),
+      );
+      writePackageJson(dir, name);
+    }
+
+    /** Run `template`, which writes the `package.json` of each directory in `writtenDirs`. */
+    async function detectProject(
+      writtenDirs: Array<string>,
+      template: () => void,
+      requestedDir?: string,
+    ) {
+      mockRunCommand.mockImplementationOnce(async () => {
+        template();
+        return {
+          exitCode: 0,
+          pathAccesses: Object.fromEntries(
+            writtenDirs.map((dir) => [
+              `${dir}/package.json`,
+              { read: false, write: true, readDir: false },
+            ]),
+          ),
+        };
+      });
+      return await runCommandAndDetectProjectDir(
+        { command: 'node', args: ['create.js'], cwd: path.dirname(packagesDir), envs: {} },
+        'packages',
+        requestedDir,
+      );
+    }
+
+    it('detects a project in a directory that had no package.json', async () => {
+      // The state after `Remove existing files and continue`, which keeps the directory.
+      fs.mkdirSync(path.join(packagesDir, 'my-app', '.git'), { recursive: true });
+
+      expect(await detectProject(['my-app'], () => writePackageJson('my-app'))).toEqual(
+        project('my-app'),
+      );
+    });
+
+    it('ignores an existing package that the template edits', async () => {
+      writePackageJson('ui');
+
+      expect(await detectProject(['ui'], () => writePackageJson('ui', 'edited-ui'), 'ui')).toEqual({
+        exitCode: 0,
+      });
+    });
+
+    // The binding returns the paths in a random order.
+    describe.each([
+      ['in order', (dirs: Array<string>) => dirs],
+      ['in reverse order', (dirs: Array<string>) => dirs.toReversed()],
+    ])('with writes %s', (_, order) => {
+      it.each(['my-app', './my-app/'])('detects the replaced package %s', async (requestedDir) => {
+        writePackageJson('my-app', 'old-app');
+        writePackageJson('ui');
+
+        expect(
+          await detectProject(
+            order(['ui', 'my-app', 'my-app/examples/basic', 'my-app-e2e']),
+            () => {
+              replacePackageJson('ui', 'edited-ui');
+              replacePackageJson('my-app');
+              writePackageJson('my-app/examples/basic');
+              writePackageJson('my-app-e2e');
+            },
+            requestedDir,
+          ),
+        ).toEqual(project('my-app'));
+      });
+
+      it.each([
+        ['edits', () => writePackageJson('ui', 'edited-ui')],
+        ['replaces', () => replacePackageJson('ui', 'edited-ui')],
+      ])('prefers a new package when the template also %s a sibling', async (__, changeUi) => {
+        writePackageJson('ui');
+
+        expect(
+          await detectProject(order(['ui', 'feature/web']), () => {
+            changeUi();
+            writePackageJson('feature/web');
+          }),
+        ).toEqual(project('feature/web'));
+      });
+
+      it.each([undefined, '--overwrite', 'other'])(
+        'does not select a replaced package for the target %s',
+        async (requestedDir) => {
+          writePackageJson('my-app');
+          writePackageJson('ui');
+
+          expect(
+            await detectProject(
+              order(['ui', 'my-app', 'my-app/examples/basic']),
+              () => {
+                replacePackageJson('ui', 'edited-ui');
+                replacePackageJson('my-app');
+                writePackageJson('my-app/examples/basic');
+              },
+              requestedDir,
+            ),
+          ).toEqual({
+            exitCode: 0,
+            replacedDirs: [path.join('packages', 'my-app'), path.join('packages', 'ui')],
+          });
+        },
+      );
+
+      it('ignores an existing directory that it cannot read', async () => {
+        const packageJson = path.join(packagesDir, 'private', 'package.json');
+        fs.mkdirSync(path.dirname(packageJson));
+        const { lstatSync } = fs;
+        // A mock also covers Windows and the root user, which can read each directory.
+        vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+          if (file === packageJson) {
+            throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          }
+          return lstatSync(file, options);
+        });
+
+        expect(
+          await detectProject(order(['private', 'my-app']), () => writePackageJson('my-app')),
+        ).toEqual(project('my-app'));
+      });
     });
   });
 });

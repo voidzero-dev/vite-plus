@@ -21,9 +21,10 @@ import { findMinimumForRange, isRangeSubset } from 'verkit';
 
 import type { BundleSources, ExternalImport } from '../../scripts/bundle-sbom.ts';
 import { bundleSbom } from '../../scripts/bundle-sbom.ts';
-import { generateLicenseFile } from '../../scripts/generate-license.js';
+import { bundledModuleIds, generateLicenseFile } from '../../scripts/generate-license.js';
 import viteRolldownConfig from '../../vite/packages/vite/rolldown.config.js';
 import cliPkgJson from '../cli/package.json' with { type: 'json' };
+import { isObjectValue, isStringRecord } from '../cli/src/utils/json-value.ts';
 import type { PackageManifest } from '../tools/src/package-manifest.ts';
 import { readPackageManifest } from '../tools/src/package-manifest.ts';
 import { assertViteConfigPatched } from '../tools/src/patch-vite-config.ts';
@@ -65,6 +66,8 @@ const sbomDir = process.env.BUNDLE_SBOM_DIR;
 const copiedFiles: BundleSources = {};
 const externalImports: Array<ExternalImport> = [];
 
+const bundledModules: Array<string> = [];
+
 function recordCopy(from: string, to: string): boolean {
   if (sbomDir && /\.[cm]?js$/.test(to)) {
     copiedFiles[to] = { [realpathSync(from)]: [to] };
@@ -103,6 +106,7 @@ try {
 await rm(join(projectDir, 'dist'), { recursive: true, force: true });
 await bundleRolldownPluginutils();
 await bundleRolldown();
+await traceRolldownModules();
 await buildVite();
 await bundleTsdown();
 await brandTsdown();
@@ -111,33 +115,47 @@ if (sbomDir) {
   linkCopiedImports();
   await writeFile(join(sbomDir, 'core-copies.chunks.json'), JSON.stringify(copiedFiles));
 }
+const { inlinedDependencies } = readPackageManifest(join(tsdownSourceDir, 'package.json'));
 generateLicenseFile({
   title: 'Vite-Plus core license',
   packageName: 'Vite-Plus',
   outputPath: join(projectDir, 'LICENSE'),
   coreLicensePath: join(projectDir, '..', '..', 'LICENSE'),
-  bundledPaths: [join(projectDir, 'dist')],
-  resolveFrom: [
-    projectDir,
-    join(projectDir, '..', '..'),
-    join(projectDir, '..', '..', 'rolldown'),
-    join(projectDir, '..', '..', 'vite'),
-  ],
+  bundledModules,
+  excludePackageNames: [pkgJson.name],
   extraPackages: [
     {
       packageDir: rolldownSourceDir,
-      licensePath: join(projectDir, '..', '..', 'rolldown', 'LICENSE'),
+      licensePaths: ['LICENSE', 'THIRD-PARTY-LICENSE'].map((name) =>
+        join(projectDir, '..', '..', 'rolldown', name),
+      ),
     },
     {
       packageDir: rolldownPluginUtilsDir,
-      licensePath: join(rolldownPluginUtilsDir, 'LICENSE'),
+    },
+    {
+      // Oxc injects these helpers as virtual modules without a file path.
+      packageDir: join(projectDir, '..', 'cli', 'node_modules', '@oxc-project', 'runtime'),
+    },
+    {
+      // Rolldown contains a copy of the source. The package has no license text.
+      packageDir: join(projectDir, 'node_modules', 'locate-character'),
     },
     {
       packageDir: rolldownViteSourceDir,
     },
     {
+      // Vite emits it as prebuilt chunks without module IDs.
+      packageDir: join(rolldownViteSourceDir, 'node_modules', 'es-module-lexer'),
+    },
+    {
       packageDir: tsdownSourceDir,
     },
+    // tsdown inlines these packages in its published files, so the module IDs
+    // belong to tsdown. The `devDependencies` supply their license texts.
+    ...Object.entries(isStringRecord(inlinedDependencies) ? inlinedDependencies : {}).map(
+      ([name, version]) => ({ packageDir: join(projectDir, 'node_modules', name), version }),
+    ),
   ],
 });
 if (!existsSync(join(projectDir, 'LICENSE'))) {
@@ -297,7 +315,9 @@ async function buildVite() {
     return config;
   });
 
-  await build(newViteRolldownConfig);
+  for (const { output } of await build(newViteRolldownConfig)) {
+    bundledModules.push(...bundledModuleIds(output));
+  }
 
   // Copy additional vite files
 
@@ -505,6 +525,29 @@ async function bundleRolldown() {
   }
 }
 
+// Core copies Rolldown's dist, so no build above reports the packages in it.
+// Trace the entries from source, without output files.
+async function traceRolldownModules() {
+  const { dependencies, exports } = readPackageManifest(join(rolldownSourceDir, 'package.json'));
+  const input = ['./src/cli/index.ts'];
+  for (const entry of isObjectValue(exports) ? Object.values(exports) : []) {
+    if (isObjectValue(entry) && typeof entry.dev === 'string') {
+      input.push(entry.dev);
+    }
+  }
+  if (input.length === 1) {
+    throw new Error('Update the license trace: Rolldown exports have no `dev` entries');
+  }
+  const { output } = await build({
+    cwd: rolldownSourceDir,
+    input,
+    platform: 'node',
+    external: [/@rolldown\/binding-/, /rolldown-binding\./, ...Object.keys(dependencies ?? {})],
+    write: false,
+  });
+  bundledModules.push(...bundledModuleIds(output));
+}
+
 async function bundleTsdown() {
   await mkdir(join(projectDir, 'dist/tsdown/dist'), { recursive: true });
 
@@ -545,7 +588,7 @@ async function bundleTsdown() {
   // extensions as stable named entries (`tsdown-exe.js`, `tsdown-css.js`).
   // `internal` is `tsdown/internal`, exported as `vite/pack/internal` for
   // `vp pack`, which expands `pack.workspace` with its `resolveWorkspace`.
-  await build({
+  const { output } = await build({
     input: {
       run: join(tsdownSourceDir, 'dist/run.mjs'),
       index: join(tsdownSourceDir, 'dist/index.mjs'),
@@ -584,9 +627,9 @@ async function bundleTsdown() {
     ],
   });
 
-  await buildCjsDeps(thirdPartyCjsModules, join(projectDir, 'dist/tsdown'));
+  const cjsModules = await buildCjsDeps(thirdPartyCjsModules, join(projectDir, 'dist/tsdown'));
 
-  await build({
+  const { output: dtsOutput } = await build({
     input: {
       'index-types': join(tsdownSourceDir, 'dist/index.d.mts'),
       'internal-types': join(tsdownSourceDir, 'dist/internal.d.mts'),
@@ -604,6 +647,8 @@ async function bundleTsdown() {
       }),
     ],
   });
+
+  bundledModules.push(...bundledModuleIds([...output, ...dtsOutput]), ...cjsModules);
 
   // Copy esm-shims.js to dist/ so tsdown's shims option can resolve it.
   // tsdown resolves this file via path.resolve(import.meta.dirname, '..', 'esm-shims.js'),

@@ -14,11 +14,13 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
 • 2 config updates applied
+! Warnings:
+  - Stripped JS plugin rule(s) from the generated lint config: local/no-foo. No entry in `lint.jsPlugins` provides them, and Oxlint does not start when a rule names a plugin that it cannot find. To restore them, add the plugin to `lint.jsPlugins` in vite.config.ts, for example `{ name: '<rule prefix>', specifier: '<package or path>' }`, and add the rules back.
 ```
 
 ## `vpt print-file vite.config.ts`
 
-Without a local plugin, the unknown local/no-foo rule is stripped while no-debugger stays
+Without a local plugin, the unknown local/no-foo rule is stripped with a warning while no-debugger stays
 
 ```
 import { defineConfig } from "vite-plus";

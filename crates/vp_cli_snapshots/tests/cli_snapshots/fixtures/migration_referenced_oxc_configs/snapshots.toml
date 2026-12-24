@@ -1,0 +1,44 @@
+[[case]]
+name = "migration_referenced_oxc_configs"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "Both configs merge, and the CI workflow keeps .oxlintrc.json" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "Only the script of the removed config changes" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
+  { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"] },
+  { argv = ["vp", "run", "lint"], comment = "The script still uses the kept config", continue-on-failure = true },
+  { argv = ["vp", "run", "fmt"], comment = "The script uses the migrated format options" },
+  { argv = ["vp", "lint", "-c", ".oxlintrc.json", "src"], comment = "The command in the CI workflow still works", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_referenced_oxc_configs_task_cwd"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"off"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "examples/.oxlintrc.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "examples/index.js", "console.log(1);"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { run: { tasks: { 'lint-example': { cwd: 'examples', command: 'vp lint -c .oxlintrc.json index.js', cache: false } } } };"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A task can run in another directory, so its command stays unchanged" },
+  { argv = ["vp", "run", "lint-example"], comment = "The task still uses the config in its own directory", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_referenced_oxc_configs_generated"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "rm", ".github/workflows/ci.yml"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"private":true,"type":"module","scripts":{"prelint":"node prepare-lint.mjs","lint":"oxlint -c .oxlintrc.json src"},"devDependencies":{"oxlint":"^1.99.0","vite":"^8.0.0"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"off"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "ci.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "prepare-lint.mjs", "import { copyFileSync } from 'node:fs';\ncopyFileSync('ci.json', '.oxlintrc.json');\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A helper can write the config later, so the script keeps its flag" },
+  { argv = ["vp", "run", "lint"], comment = "The script reports the rule that the helper wrote", continue-on-failure = true },
+]

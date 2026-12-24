@@ -51,11 +51,13 @@ catalog:
   # Kept in lockstep with the bundled @tsdown/css by .github/scripts/upgrade-deps.ts
   lightningcss: ^1.33.0
   lint-staged: ^17.7.1
+  locate-character: ^3.0.0
   minimatch: ^11.0.0
   nanotar: ^0.3.0
   oxc-parser: =0.164.0
   oxfmt: =0.84.0
   oxlint: =1.99.0
+  package-manager-detector: ^1.10.0
   pathe: ^2.0.3
   picocolors: ^1.1.1
   picomatch: ^4.0.2

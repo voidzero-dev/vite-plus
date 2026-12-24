@@ -22,6 +22,7 @@ import {
 } from '../../utils/tsconfig.ts';
 import type { MigrationReport } from '../report.ts';
 import {
+  findPackageDir,
   packageDeclaresRuntimeDependency,
   readPackageJsonIfExists,
   warnMigration,
@@ -92,14 +93,6 @@ function hasEsModule(tsconfigPath: string): boolean {
   return matches(option?.value, ES_RE);
 }
 
-function findPackageDir(filePath: string): string {
-  let dir = path.dirname(filePath);
-  while (!fs.existsSync(path.join(dir, 'package.json')) && dir !== path.dirname(dir)) {
-    dir = path.dirname(dir);
-  }
-  return dir;
-}
-
 function usesTypeScript4(packageDir: string): boolean {
   const version = detectPackageMetadata(packageDir, 'typescript')?.version;
   return version !== undefined && satisfies(version, '<5.0.0');
@@ -167,7 +160,7 @@ export function replaceNode10ModuleResolution(
 
   for (const [filePath, replace] of replaceable) {
     // The file can belong to a dependency or to a project outside the workspace.
-    if (!packageDirs.includes(findPackageDir(filePath))) {
+    if (!packageDirs.includes(findPackageDir(path.dirname(filePath)))) {
       continue;
     }
     if (!replace) {

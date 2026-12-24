@@ -211,6 +211,7 @@ jobs:
               dir_name=$(basename "$artifact_dir")
               target_name=${dir_name#vp-setup-}
               cp "$artifact_dir/vp-setup.exe" "installer-release/vp-setup-${target_name}.exe"
+              cp "$artifact_dir/LICENSE" "installer-release/vp-setup-${target_name}.LICENSE.txt"
             fi
           done
           echo "Installer binaries:"
@@ -390,6 +391,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             installer-release/vp-setup-*.exe
+            installer-release/vp-setup-*.LICENSE.txt
             binary-release/vp-*.tar.gz
             binary-release/vp-*.zip
             binary-release/vp-checksums.txt

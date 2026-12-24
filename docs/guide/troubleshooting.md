@@ -8,12 +8,13 @@ Vite+ 1.0 is available. We continue to improve it and welcome community feedback
 
 ## Supported Tool Versions
 
-Automatic migration requires these minimum versions for existing Vite and Vitest dependencies:
+Automatic migration requires these minimum versions of the tools that a project uses:
 
 - Vite 7 or newer
 - Vitest 4 or newer
+- electron-vite 6 or newer
 
-If you are migrating an existing project and it still depends on older Vite or Vitest versions, upgrade those first before adopting Vite+.
+If an existing project depends on older versions, upgrade those first before adopting Vite+.
 
 Run `vp toolchain` to show the versions from the local Vite+ package. Run `vp toolchain --global` to show the versions from the global Vite+ release.
 
