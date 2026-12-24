@@ -83,6 +83,32 @@ export function suggestAvailableTargetDir(defaultTargetDir: string, cwd: string)
   return suggestedTargetDir;
 }
 
+/**
+ * Select the new project from existing packages that the template replaced. Without a prompt,
+ * select none: the template can also replace a sibling package, which must not be migrated.
+ */
+export async function selectReplacedPackage(
+  replacedDirs: Array<string>,
+  interactive?: boolean,
+): Promise<string | undefined> {
+  if (!interactive) {
+    log.warn(
+      `Skipped the Vite+ setup because the template created no new package and replaced ${replacedDirs.map((dir) => accent(dir)).join(', ')}.\n` +
+        `To set up a replaced package, pass its directory as the first template argument or use ${accent('--interactive')}.`,
+    );
+    return undefined;
+  }
+  const selected = await select({
+    message: 'The template replaced existing packages. Which one is the new project?',
+    options: [
+      ...replacedDirs.map((dir) => ({ label: dir, value: dir })),
+      { label: 'None of them', value: '', hint: 'Skip the Vite+ setup' },
+    ],
+    testId: 'replaced-package',
+  });
+  return selected || undefined;
+}
+
 interface CheckProjectDirOptions {
   /**
    * Whether the template can be scaffolded around existing files: Vite+

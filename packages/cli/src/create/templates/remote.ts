@@ -158,6 +158,7 @@ export async function executeRemoteTemplate(
     result = await runCommandAndDetectProjectDir(
       { command, args, cwd: workspaceInfo.rootDir, envs },
       templateInfo.parentDir,
+      templateInfo.requestedDir,
     );
   } else {
     // TODO: prompt for project name if not provided for degit
@@ -344,7 +345,11 @@ export async function runRemoteTemplateCommand(
     log.info(`Running: ${gray(`vp ${dlxArgs.join(' ')}`)}`);
   }
   if (detectCreatedProjectDir) {
-    return await runCommandAndDetectProjectDir(options, templateInfo.parentDir);
+    return await runCommandAndDetectProjectDir(
+      options,
+      templateInfo.parentDir,
+      templateInfo.requestedDir,
+    );
   }
   if (silent) {
     return await runCommandSilently(options);

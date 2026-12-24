@@ -6,14 +6,15 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { cancelAndExit, select, text } from '../../utils/cli-prompts.ts';
 
-const { mockLogInfo, mockSelect, mockText } = vi.hoisted(() => ({
+const { mockLogInfo, mockLogWarn, mockSelect, mockText } = vi.hoisted(() => ({
   mockLogInfo: vi.fn<(message: string) => void>(),
+  mockLogWarn: vi.fn<(message: string) => void>(),
   mockSelect: vi.fn<typeof select<string>>(),
   mockText: vi.fn<typeof text>(),
 }));
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
-  log: { info: mockLogInfo },
+  log: { info: mockLogInfo, warn: mockLogWarn },
 }));
 
 vi.mock('../../utils/cli-prompts.ts', () => ({
@@ -33,6 +34,7 @@ const {
   isTargetDirAvailable,
   promptPackageNameAndTargetDir,
   promptTargetDir,
+  selectReplacedPackage,
   suggestAvailableTargetDir,
 } = await import('../prompts.ts');
 
@@ -40,6 +42,7 @@ const tempDirs: Array<string> = [];
 
 beforeEach(() => {
   mockLogInfo.mockReset();
+  mockLogWarn.mockReset();
   mockSelect.mockReset();
   mockText.mockReset();
 });
@@ -492,5 +495,31 @@ describe('keeping existing files', () => {
       checkProjectDirExists(targetDir, false, { canKeepExisting: true, keepExisting: true }),
     ).rejects.toThrow('Operation cancelled');
     expect(fs.existsSync(path.join(targetDir, 'yarn.lock'))).toBe(true);
+  });
+});
+
+describe('selectReplacedPackage', () => {
+  const dirs = ['packages/ui', 'packages/web'];
+
+  it('asks which replaced package is the new project', async () => {
+    mockSelect.mockResolvedValueOnce('packages/web');
+
+    expect(await selectReplacedPackage(dirs, true)).toBe('packages/web');
+    expect(mockSelect.mock.calls[0][0].options.map((option) => option.value)).toEqual([
+      ...dirs,
+      '',
+    ]);
+  });
+
+  it('selects no package when the user skips the setup', async () => {
+    mockSelect.mockResolvedValueOnce('');
+
+    expect(await selectReplacedPackage(dirs, true)).toBeUndefined();
+  });
+
+  it('explains why it selects no package without a prompt', async () => {
+    expect(await selectReplacedPackage(dirs, false)).toBeUndefined();
+    expect(mockSelect).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledWith(expect.stringContaining('packages/ui, packages/web'));
   });
 });

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -13,8 +14,9 @@ describe('getConfiguredDefaultTemplate', () => {
     repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-org-resolve-'));
   });
 
-  afterEach(() => {
-    fs.rmSync(repoRoot, { recursive: true, force: true });
+  afterEach(async () => {
+    // Vite removes its bundled config asynchronously, so Windows can still lock the file here.
+    await rm(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   function writeMonorepoConfig(defaultTemplate: string): void {
