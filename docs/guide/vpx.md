@@ -26,7 +26,7 @@ vpx [options] <pkg[@version]> [args...]
 
 ### Options
 
-- `-p, --package <name>` installs one or more additional packages before running the command
+- `-p, --package <name>` installs the named package before running the command. Repeat it for each package, including the one that provides the command
 - `-c, --shell-mode` executes the command inside a shell
 - `-s, --silent` suppresses Vite+ output and only shows the command output
 

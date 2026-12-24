@@ -56,7 +56,8 @@ impl Resolve<DlxArgs> for Npm {
         for package in &args.package {
             cmd.arg(vt_str::format!("--package={package}"));
         }
-        if !args.shell_mode && !args.package.is_empty() {
+        // With `--package`, a bare name is a command. Only a spec such as `yo@5` names a package.
+        if !args.shell_mode && !args.package.is_empty() && package_spec.contains('@') {
             cmd.arg(vt_str::format!("--package={package_spec}"));
         }
         // npm 6 `npx` never prompts, and takes the word after an unknown `--yes` as its value.
@@ -291,8 +292,9 @@ mod tests {
 
     #[test]
     fn test_npm_exec_with_packages() {
-        let mut options = dlx_args("yo", &["webapp"]);
-        options.package = vec!["yo".to_string(), "generator-webapp".to_string()];
+        // `tsc` is also an unrelated npm package.
+        let mut options = dlx_args("tsc", &["--version"]);
+        options.package = vec!["typescript".to_string(), "@types/node".to_string()];
         let command = expect_run(resolve(&npm("11.0.0"), options).outcome);
 
         assert_eq!(command.program, "npm");
@@ -300,13 +302,12 @@ mod tests {
             command.args,
             vec![
                 "exec",
-                "--package=yo",
-                "--package=generator-webapp",
-                "--package=yo",
+                "--package=typescript",
+                "--package=@types/node",
                 "--yes",
                 "--",
-                "yo",
-                "webapp"
+                "tsc",
+                "--version"
             ]
         );
     }
