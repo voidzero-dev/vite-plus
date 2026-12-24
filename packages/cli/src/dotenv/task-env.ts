@@ -125,7 +125,7 @@ export function variablesHiddenFrom(
  * of an environment is no secret.
  */
 function selectingVariables(graph: LoadedEnvGraph): Set<string> {
-  const files = [...readSchemas(loadedPaths(graph))];
+  const files = readSchemas(loadedPaths(graph));
   const names = new Set(files.flatMap(({ schema }) => currentEnvReferences(schema)));
   const values = files.map(({ schema }) => itemValues(schema));
   // The loop also visits the names that it adds.
