@@ -81,6 +81,10 @@ A missing path, or a missing name with a TypeScript extension, is an error: `vpx
 - TypeScript published in `node_modules`
 - tsconfig `jsx`, `jsxImportSource`, `jsxFactory`, `jsxFragmentFactory`, `useDefineForClassFields`, and `verbatimModuleSyntax`; see [JSX](#jsx) and [tsconfig](#tsconfig) for the defaults
 
+::: warning
+Do not put a standard decorator on an instance field with a quoted name, such as `@column 'first-name' = 'Ada'`. The decorator gets `null` as `context.name`, and `context.access` reads and writes a property named `"null"` instead of the field. Use a computed name, `@column ['first-name'] = 'Ada'`. `vp build`, `vp pack`, and `vp test` have the same limitation.
+:::
+
 `vpx` does not type-check. Run [`vp check`](/guide/check) for that.
 
 ### Options

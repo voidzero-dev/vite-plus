@@ -43,7 +43,8 @@ export const initialize: InitializeHook<{
     const sink = (message: unknown) => port.postMessage(message);
     watchHooks = {
       resolve: withFlush(resolveHook, sink, oxcNode.takeWatchDependencies),
-      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies),
+      // Only a load expands globs.
+      load: withFlush(loadHook, sink, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
     };
     oxcNode.enableWatchReport();
   }

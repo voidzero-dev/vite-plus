@@ -54,9 +54,9 @@ if (isMainThread) {
 // unsupported Node.js.
 const oxcNode = loadOxcNode();
 
-// Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read
-// and the paths a failed resolve looked for. Turned on before the first transform or
-// resolve, which is when tsconfig files are read.
+// Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read,
+// the paths a failed resolve looked for, and the globs a transform expanded. Turned on
+// before the first transform or resolve, which is when tsconfig files are read.
 const watch = threadWatchSink();
 if (watch) {
   oxcNode.enableWatchReport();
@@ -89,9 +89,9 @@ addHook(
     } catch (error) {
       throw withRequireAsyncModuleCode(error);
     } finally {
-      // A transform reads the tsconfig of the file it compiles.
+      // A transform reads the tsconfig of the file it compiles and expands its globs.
       if (watch) {
-        flush(watch, oxcNode.takeWatchDependencies);
+        flush(watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs);
       }
     }
     const source = output.source;
@@ -134,12 +134,13 @@ const load: LoadHookSync = (url, context, nextLoad) => {
 };
 
 if (canRegisterSyncHooks(process.versions.node)) {
-  // Each hook reports what it read or looked for, even when it throws.
+  // Each hook reports what it read or looked for, even when it throws. Only a load
+  // expands globs.
   registerHooks(
     watch
       ? {
           resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
-          load: withFlush(load, watch, oxcNode.takeWatchDependencies),
+          load: withFlush(load, watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
         }
       : { resolve, load },
   );

@@ -225,6 +225,24 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_watch_glob"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+env = { VP_NODE_VERSION = "22.18.0", OXC_IMPORT_GLOB = "1" }
+comment = "With oxc-node's OXC_IMPORT_GLOB, vpx --watch reruns the script when a file that matches an import.meta.glob call is added, removed, or renamed. Node.js 22.18.0 runs the ESM hooks off-thread, and 24.22.1 runs them in-thread."
+steps = [
+  ["node", "verify-watch.mjs", "glob-added", "--watch"],
+  ["node", "verify-watch.mjs", "glob-removed", "--watch"],
+  ["node", "verify-watch.mjs", "glob-renamed", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "glob-unrelated", "--watch"], comment = "A new file that does not match and an edit of a matched file that the script did not load" },
+  ["node", "verify-watch.mjs", "glob-required", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "glob-added", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["node", "verify-watch.mjs", "glob-removed", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["node", "verify-watch.mjs", "glob-required", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+]
+
+[[case]]
 name = "vpx_script_watch_node24"
 vp = ["local", "global"]
 skip-platforms = ["windows"]
