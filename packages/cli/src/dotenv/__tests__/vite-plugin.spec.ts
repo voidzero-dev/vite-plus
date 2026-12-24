@@ -720,6 +720,30 @@ describe('a config with a schema', () => {
     expect(resolved.clearScreen).toBe(false);
   });
 
+  it('has the env in `vp dev` that the integration loads again after an invalid one', async () => {
+    write('.env.schema');
+    varlock.error = 'The vault is locked';
+    varlock.duringConfigHook = () => {
+      varlock.error = undefined;
+      varlock.graph = { config: { VITE_ID: { value: 'of the vault' } } };
+    };
+    const { resolved } = await resolve(defineConfig({ root }), 'serve');
+    expect(resolved.env).toMatchObject({ VITE_ID: 'of the vault' });
+  });
+
+  it('does not have the env of another dev server when its own one is invalid', async () => {
+    write('.env.schema');
+    varlock.graphs.staging = { config: { VITE_STAGE: { value: 'staging' } } };
+    const other = await startServer(defineConfig({ root, mode: 'staging' }));
+    varlock.error = 'TOKEN is required';
+    varlock.duringConfigHook = async () => {
+      await request(other, '/');
+    };
+    const { resolved } = await resolve(defineConfig({ root }), 'serve');
+    expect(varlock.restored).toEqual(['staging']);
+    expect(resolved.env).not.toHaveProperty('VITE_STAGE');
+  });
+
   it('stops a build without a key also when a text turns `@encryptInjectedEnv` on', async () => {
     write('.env.schema');
     // As for `@encryptInjectedEnv=$VERCEL`.

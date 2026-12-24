@@ -18,6 +18,7 @@ import {
 import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, loadFailed } from './integration.ts';
+import { currentLoadRequest } from './load-request.ts';
 import type { LoadOptions } from './load-schema.ts';
 import {
   keepLoadedEnv,
@@ -155,8 +156,12 @@ async function applyNow(
     testEnv: isVitest ? withoutCopies(testEnv, schemaRoot, env.mode, varlock.userEnv()) : undefined,
   };
   loadSchema(varlock, schemaRoot, loadOptions);
-  const { varlockLoadedEnv, varlockLastError } = integration;
-  const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
+  const request = currentLoadRequest();
+  const lastState = (): VarlockLoadState => {
+    const { varlockLoadedEnv, varlockLastError } = integration;
+    return { varlockLoadedEnv, varlockLastError };
+  };
+  let ownState = lastState();
   options.rootDir = schemaRoot;
   if (isBuild) {
     const envFiles = { root, envDir: config.envDir, mode: env.mode };
@@ -227,6 +232,10 @@ async function applyNow(
   // Another config can replace the env of the process, such as the one of a dev
   // server that a plugin starts in a build.
   ensureOwnEnv();
+  if (currentLoadRequest() === request) {
+    // For a dev server, the integration loaded an invalid env again.
+    ownState = lastState();
+  }
 
   let removed: ReadonlyArray<RemovedKeys> = [];
   let ownConfig: ResolvedConfig | undefined;
@@ -274,7 +283,7 @@ async function applyNow(
         restoreEnv(resolved);
         applyEnv(resolved, ownState);
         if (vpCommand(resolved, env) === 'dev') {
-          watchEnvFiles(resolved, varlockLoadedEnv);
+          watchEnvFiles(resolved, ownState.varlockLoadedEnv);
           explainLeakErrors(resolved.logger);
         }
       },
@@ -344,7 +353,7 @@ async function applyNow(
     });
   }
   if (isBuild && config.dotenv?.scanBuildOutput !== false) {
-    Object.assign(plugins.scan, scanHooks(varlockLoadedEnv));
+    Object.assign(plugins.scan, scanHooks(ownState.varlockLoadedEnv));
   }
 
   /** A build bundles a web worker with the plugins in `worker.plugins` only. */
