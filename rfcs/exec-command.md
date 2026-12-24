@@ -316,7 +316,7 @@ The following existing code is reused:
 
 - **Topological ordering by default**: Commands like `tsc --noEmit` or `build` need dependencies to complete before dependents. Running in dependency order ensures correctness without requiring users to specify `--topological` explicitly.
 - **No alphabetical tie-breaking**: Packages with no ordering constraint between them (e.g., two unrelated leaf packages) are ordered by petgraph's internal traversal order. This matches pnpm's behavior.
-- **`--parallel` skips ordering**: In parallel mode, all packages are spawned concurrently — topological order only affects the order of output collection.
+- **`--parallel` skips ordering**: In parallel mode, all packages are spawned concurrently, and their output appears as they write it. Use `vp run --log=grouped` to group output by package.
 - **`--reverse`**: Reverses the topological order (dependents first, then dependencies). Useful for cleanup operations.
 - **Circular dependency handling**: When cycles exist, `toposort()` returns an error. The fallback uses `petgraph::algo::tarjan_scc`, which returns strongly connected components (SCCs) in reverse topological order of the condensed DAG. This preserves correct ordering for non-cyclic dependencies even when cycles are present — nodes outside a cycle are correctly placed before or after the cycle based on their dependency relationship.
 

@@ -29,9 +29,25 @@ runs:
       with:
         site-origin: ${{ inputs.site-origin }}
 
+    # void.app runs one deployment per project at a time and answers HTTP 409
+    # ("deploy in progress") to a second one. A concurrency group in the
+    # caller does not prevent all of them: void.app continues an accepted
+    # deployment after GitHub cancels its run, and the next job then gets the
+    # 409. `void deploy` does not wait outside a terminal, so wait here and
+    # deploy again. Any other failure stops the job on the first attempt.
     - run: |
         vpx void@1.3.0 connect "$VOID_API_URL" --no-login
-        vpx void@1.3.0 deploy --platform void --dir .vitepress/dist
+        log="$RUNNER_TEMP/void-deploy.log"
+        for attempt in 1 2 3 4 5 6; do
+          if vpx void@1.3.0 deploy --platform void --dir .vitepress/dist 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          if [[ "$attempt" == 6 ]] || ! grep -Eq 'deploy_conflict|deploy in progress' "$log"; then
+            exit 1
+          fi
+          echo "::notice::Another deployment to $VOID_PROJECT is in progress (attempt $attempt of 6). Retrying in 30 seconds."
+          sleep 30
+        done
       shell: bash
       working-directory: docs
       env:

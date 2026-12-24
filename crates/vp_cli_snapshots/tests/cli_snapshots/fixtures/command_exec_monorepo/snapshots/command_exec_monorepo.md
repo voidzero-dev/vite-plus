@@ -53,21 +53,6 @@ dependencies only, exclude self
 lib-c
 ```
 
-## `vp exec -r --parallel -- node -e console.log(process.env.VP_PACKAGE_NAME)`
-
-parallel mode
-
-```
-lib-c$ node -e console.log(process.env.VP_PACKAGE_NAME)
-lib-c
-app-a$ node -e console.log(process.env.VP_PACKAGE_NAME)
-app-a
-app-b$ node -e console.log(process.env.VP_PACKAGE_NAME)
-app-b
-exec-monorepo$ node -e console.log(process.env.VP_PACKAGE_NAME)
-exec-monorepo
-```
-
 ## `vp exec -r -c 'echo shell-$VP_PACKAGE_NAME'`
 
 recursive + shell mode (vp's own shell expands the variable)
