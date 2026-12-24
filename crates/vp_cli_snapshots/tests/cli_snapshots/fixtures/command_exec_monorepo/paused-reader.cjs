@@ -16,7 +16,8 @@ async function main() {
     return;
   }
   const args = ['exec', '--filter', 'app-*', '--parallel', '--', 'node', __filename];
-  const child = spawn('vp', [...args, 'x'.repeat(100_000)], {
+  // Linux rejects a single argument over 128 KB, and its socket buffer holds about 208 KB.
+  const child = spawn('vp', [...args, ...Array(3).fill('x'.repeat(100_000))], {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const closed = new Promise((resolve) => child.on('close', resolve));

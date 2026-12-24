@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::IsTerminal, process::Stdio, sync::Arc};
+use std::{collections::BTreeMap, process::Stdio, sync::Arc};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
@@ -26,23 +26,27 @@ async fn forward_output(
 
     let Some(mut from) = from else { return Ok(()) };
     let mut buffer = Vec::with_capacity(BUFFER_SIZE);
-    let mut reader_open = write_batch(&mut to, header.as_bytes(), &turn).await.is_ok();
+    let mut written = write_batch(&mut to, header.as_bytes(), &turn).await;
     while from.read_buf(&mut buffer).await? > 0 {
         let end = match buffer.iter().rposition(|byte| *byte == b'\n') {
             Some(newline) => newline + 1,
             None if buffer.len() >= BUFFER_SIZE => buffer.len(),
             None => continue,
         };
-        // After the reader goes away, keep draining the pipe so that the command can finish.
-        if reader_open {
-            reader_open = write_batch(&mut to, &buffer[..end], &turn).await.is_ok();
+        // After a failed write, keep draining the pipe so that the command can finish.
+        if written.is_ok() {
+            written = write_batch(&mut to, &buffer[..end], &turn).await;
         }
         buffer.drain(..end);
     }
-    if reader_open {
-        write_batch(&mut to, &buffer, &turn).await?;
+    if written.is_ok() {
+        written = write_batch(&mut to, &buffer, &turn).await;
     }
-    Ok(())
+    match written {
+        // The reader went away, like `head` does.
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
+    }
 }
 
 async fn write_batch(
@@ -183,7 +187,11 @@ pub(super) async fn execute_exec_workspace(
         let mut handles: Vec<(
             String,
             tokio::task::JoinHandle<
-                Result<(std::process::ExitStatus, std::time::Duration), std::io::Error>,
+                std::io::Result<(
+                    std::process::ExitStatus,
+                    std::time::Duration,
+                    std::io::Result<()>,
+                )>,
             >,
         )> = Vec::new();
         // Large writes to a pipe are not atomic. With `2>&1`, both streams must take turns.
@@ -214,14 +222,14 @@ pub(super) async fn execute_exec_workspace(
             // Node.js makes a pipe non-blocking for every process that shares it, and then other
             // commands can fail to write. Give each command its own pipes, except on a terminal.
             let mut header = String::new();
-            if std::io::stdout().is_terminal() {
+            if vp_shared::is_stdout_terminal() {
                 vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
             } else {
                 // A full pipe would block this loop, so the forwarder writes the line.
                 header = format!("{pkg_name}$ {cmd_display}\n");
                 cmd.stdout(Stdio::piped());
             }
-            if !std::io::stderr().is_terminal() {
+            if !vp_shared::is_stderr_terminal() {
                 cmd.stderr(Stdio::piped());
             }
 
@@ -231,25 +239,27 @@ pub(super) async fn execute_exec_workspace(
             let stderr = child.stderr.take();
             let (stdout_turn, stderr_turn) = (Arc::clone(&stdout_turn), Arc::clone(&stderr_turn));
             let handle = tokio::spawn(async move {
-                let wait = async { child.wait().await.map(|status| (status, start.elapsed())) };
+                let wait = async { (child.wait().await, start.elapsed()) };
                 // `biased` lets the header take the first turn when both streams share it.
-                let (result, _, _) = tokio::join!(
+                let ((status, duration), stdout, stderr) = tokio::join!(
                     biased;
                     wait,
                     forward_output(header, stdout, tokio::io::stdout(), stdout_turn),
                     forward_output(String::new(), stderr, tokio::io::stderr(), stderr_turn),
                 );
-                result
+                Ok((status?, duration, stdout.and(stderr)))
             });
             handles.push((pkg_name, handle));
         }
 
         let mut worst_exit = 0u8;
+        let mut forwarded = Ok(());
         for (name, handle) in handles {
-            let (status, duration) = handle
+            let (status, duration, output) = handle
                 .await
                 .map_err(|e| Error::Anyhow(e.into()))?
                 .map_err(|e| Error::Anyhow(e.into()))?;
+            forwarded = forwarded.and(output);
             let code = vp_shared::exit_code_from_status(status) as u8;
             if code > worst_exit {
                 worst_exit = code;
@@ -265,6 +275,9 @@ pub(super) async fn execute_exec_workspace(
                 );
             }
         }
+
+        // Report lost output only after every command finished.
+        forwarded.map_err(|e| Error::Anyhow(e.into()))?;
 
         ExitStatus(worst_exit)
     } else {
