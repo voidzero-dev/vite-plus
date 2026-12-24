@@ -352,6 +352,8 @@ Native bindings are published as separate platform packages for optimal install 
 
 These are automatically installed via `optionalDependencies` based on the user's platform. `publish-native-addons.ts` injects the exact-pinned entries into both `vite-plus` (via napi-rs prePublish) and `@voidzero-dev/vite-plus-core` during publish; the committed package.json files carry none of them.
 
+The release build runs `generate-rust-license.ts` for each target. It writes the `LICENSE` file of the platform packages and the release archives, with the license texts of the Rust crates that Cargo links for that target. The release publishes the same file next to `vp-setup.exe`.
+
 See `publish-native-addons.ts` for the publishing pipeline.
 
 ### Global installation lockfile
