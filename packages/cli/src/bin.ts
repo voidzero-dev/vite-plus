@@ -64,7 +64,6 @@ async function loadCliConfig(
   const config = JSON.stringify({ configFile: result?.path, ...result?.config });
   if (command === 'check' && result) {
     const { writeCheckSnapshot } = await import('./config-snapshot.ts');
-    // The tools run in this directory, but `cwd` is the workspace root.
     checkSnapshotFile = writeCheckSnapshot(result, process.cwd(), noFmt);
   }
   // Rust can spawn tasks as soon as this promise settles.
