@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe('prepareNpmReinstall', () => {
-  it('prunes stale real-Vite lock entries and installations while preserving the core alias', () => {
+  it('prunes every Vite lock entry and stale installations while preserving installed core', () => {
     const rootDir = createTempDir();
     const staleRootVite = path.join(rootDir, 'node_modules', 'vite');
     const staleNestedVite = path.join(rootDir, 'node_modules', 'consumer', 'node_modules', 'vite');
@@ -66,7 +66,7 @@ describe('prepareNpmReinstall', () => {
     const packages = fixtureObject(lock, 'packages');
     expect(packages['node_modules/vite']).toBeUndefined();
     expect(packages['node_modules/consumer/node_modules/vite']).toBeUndefined();
-    expect(packages['packages/app/node_modules/vite']).toBeDefined();
+    expect(packages['packages/app/node_modules/vite']).toBeUndefined();
     expect(fs.existsSync(staleRootVite)).toBe(false);
     expect(fs.existsSync(staleNestedVite)).toBe(false);
     expect(fs.existsSync(coreVite)).toBe(true);

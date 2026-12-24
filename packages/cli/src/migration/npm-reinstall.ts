@@ -5,24 +5,12 @@ import { readJsonFile, writeJsonFile } from '../utils/json.ts';
 
 const VITE_PLUS_CORE_PACKAGE = '@voidzero-dev/vite-plus-core';
 
-interface NpmLockPackage {
-  name?: string;
-  resolved?: string;
-}
-
 interface NpmPackageLock {
-  packages?: Record<string, NpmLockPackage>;
+  packages?: Record<string, { version?: string }>;
 }
 
 function isViteInstallPath(packagePath: string): boolean {
   return packagePath === 'node_modules/vite' || packagePath.endsWith('/node_modules/vite');
-}
-
-function isVitePlusCorePackage(pkg: NpmLockPackage | undefined): boolean {
-  return (
-    pkg?.name === VITE_PLUS_CORE_PACKAGE ||
-    pkg?.resolved?.includes('/@voidzero-dev/vite-plus-core/') === true
-  );
 }
 
 interface MovedInstall {
@@ -120,7 +108,7 @@ export function prepareNpmReinstall(
         }
       }
 
-      for (const [packagePath, pkg] of Object.entries(packageLock.packages ?? {})) {
+      for (const packagePath of Object.keys(packageLock.packages ?? {})) {
         if (!isViteInstallPath(packagePath)) {
           continue;
         }
@@ -131,13 +119,10 @@ export function prepareNpmReinstall(
           continue;
         }
 
-        if (!isVitePlusCorePackage(pkg)) {
-          delete packageLock.packages?.[packagePath];
-          lockChanged = true;
-          removeStaleInstalledVite(installPath, moved);
-        } else {
-          changed = removeStaleInstalledVite(installPath, moved) || changed;
-        }
+        // Core entries go too: npm keeps one where a new nested override asks for another Vite.
+        delete packageLock.packages?.[packagePath];
+        lockChanged = true;
+        removeStaleInstalledVite(installPath, moved);
       }
 
       if (lockChanged) {
