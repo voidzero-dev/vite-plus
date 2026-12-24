@@ -154,64 +154,15 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
-export function rewriteCoreScriptsObject(
+function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
-  skipStagedMigration = true,
 ): Record<string, string> | undefined {
-  if (!pkg.scripts) {
-    return undefined;
-  }
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, skipStagedMigration);
-  const bulkCandidates: Record<string, string> = {};
-  const guardedCandidates: Record<string, string> = {};
-  let hasBulk = false;
-  let hasGuarded = false;
-
-  for (const [name, script] of Object.entries(pkg.scripts)) {
-    if (typeof script !== 'string') {
-      continue;
-    }
-    if (fallbackScriptHasTsdownConfigFlag(script)) {
-      guardedCandidates[name] = script;
-      hasGuarded = true;
-    } else {
-      bulkCandidates[name] = script;
-      hasBulk = true;
-    }
-  }
-
-  let changed = false;
-  const merged = { ...pkg.scripts };
-  if (hasBulk) {
-    const rewrittenBulk = rewriteScriptMap(bulkCandidates, (serialized) =>
-      rewriteScripts(serialized, fullRulesYaml),
-    );
-    if (rewrittenBulk) {
-      for (const [name, value] of Object.entries(rewrittenBulk)) {
-        if (typeof value === 'string' && value !== merged[name]) {
-          merged[name] = value;
-          changed = true;
-        }
-      }
-    }
-  }
-  if (hasGuarded) {
-    const noTsdownRulesYaml = splitRuleDocuments(fullRulesYaml)
-      .filter((document) => !document.includes('id: replace-tsdown'))
-      .join('\n');
-    const rewrittenGuarded = rewriteScriptMap(guardedCandidates, (serialized) =>
-      rewriteScripts(serialized, noTsdownRulesYaml),
-    );
-    if (rewrittenGuarded) {
-      for (const [name, value] of Object.entries(rewrittenGuarded)) {
-        if (typeof value === 'string' && value !== merged[name]) {
-          merged[name] = value;
-          changed = true;
-        }
-      }
-    }
-  }
-  return changed ? merged : undefined;
+  return (
+    pkg.scripts &&
+    rewriteScriptMap(pkg.scripts, (serialized) =>
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+    )
+  );
 }
 
 /** Whether a script runs tsdown with a config file, which `vp pack` cannot take. */
@@ -223,7 +174,7 @@ export function scriptsNeedTsdown(
   );
 }
 
-/** Whether a workspace package has such a script. It can use the tsdown and the config of the root. */
+/** Whether a workspace package has such a script. It can use the tsdown of the root. */
 export function workspacePackagesNeedTsdown(workspace: {
   rootDir: string;
   packages: ReadonlyArray<WorkspacePackage>;
@@ -362,6 +313,28 @@ export function finalizeCoreMigrationForExistingVitePlus(
   // tsdown.config.* undiscoverable by vp pack. Finalize those configs on the
   // existing-Vite+ path just as the fresh migration path does, without unlinking
   // JSON configs still used by surviving standalone tsdown commands.
+  result.tsdownConfig = mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
+
+  for (const projectPath of projectPaths) {
+    result.taskCacheConfig =
+      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.manualWarnings) ||
+      result.taskCacheConfig;
+  }
+
+  return result;
+}
+
+/**
+ * Connect the tsdown config of each package to `pack`. The scripts must be migrated first,
+ * because a JSON config that a remaining tsdown command reads is kept.
+ */
+export function mergeWorkspaceTsdownConfigs(
+  workspaceInfo: CoreMigrationWorkspace,
+  silent = false,
+  report?: MigrationReport,
+): boolean {
+  const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  let changed = false;
   const hasJsonTsdownConfig = projectPaths.some(
     (projectPath) => detectConfigs(projectPath).tsdownConfig?.endsWith('.json') === true,
   );
@@ -391,22 +364,15 @@ export function finalizeCoreMigrationForExistingVitePlus(
     ) {
       continue;
     }
-    result.tsdownConfig =
+    changed =
       mergeTsdownConfigFile(
         projectPath,
         silent,
         report,
         keepJsonTsdown ? { deferJsonRemoval: true } : undefined,
-      ) || result.tsdownConfig;
+      ) || changed;
   }
-
-  for (const projectPath of projectPaths) {
-    result.taskCacheConfig =
-      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.manualWarnings) ||
-      result.taskCacheConfig;
-  }
-
-  return result;
+  return changed;
 }
 
 function safeRealpath(targetPath: string): string {
@@ -771,96 +737,6 @@ function findSupportedWrappedTsdownMatch(
   return { wrapperStart, tsdownIndex };
 }
 
-function segmentHasTsdownConfigFlag(
-  tokens: ReadonlyArray<LiteralCommandToken>,
-  hasTsdownScript: boolean,
-): boolean {
-  const values = tokens.map((token) => token.value);
-  let start = 0;
-  const skipAssignments = () => {
-    while (start < values.length && isEnvAssignment(values[start])) {
-      start++;
-    }
-  };
-  skipAssignments();
-  if (values[start] === 'cross-env') {
-    start++;
-    skipAssignments();
-  }
-  while (start < values.length && values[start] === 'env') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-    if (values[start]?.startsWith('-')) {
-      return false;
-    }
-    skipAssignments();
-  }
-  if (start >= values.length) {
-    return false;
-  }
-
-  const cmd = values[start];
-  let tsdownIndex: number | undefined;
-  if (cmd === 'tsdown') {
-    tsdownIndex = start;
-  } else if (cmd === 'bunx') {
-    let next = start + 1;
-    while (values[next] === '--bun') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  } else if (cmd === 'pnpm' || cmd === 'yarn') {
-    if (values[start + 1] === 'exec') {
-      let next = start + 2;
-      if (values[next] === '--') {
-        next++;
-      }
-      if (values[next] === 'tsdown') {
-        tsdownIndex = next;
-      }
-    } else if (values[start + 1] === 'tsdown' && !hasTsdownScript) {
-      tsdownIndex = start + 1;
-    }
-  } else if (cmd === 'npm' && values[start + 1] === 'exec') {
-    let next = start + 2;
-    if (values[next] === '--') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  } else if (cmd === 'bun') {
-    if (values[start + 1] === 'x') {
-      let next = start + 2;
-      if (values[next] === '--') {
-        next++;
-      }
-      if (values[next] === 'tsdown') {
-        tsdownIndex = next;
-      }
-    } else if (values[start + 1] === 'tsdown' && !hasTsdownScript) {
-      tsdownIndex = start + 1;
-    }
-  } else if (cmd === 'npx' || cmd === 'pnpx') {
-    let next = start + 1;
-    if (values[next] === '-y' || values[next] === '--yes') {
-      next++;
-    }
-    if (values[next] === '--') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  }
-
-  return tsdownIndex !== undefined && hasUnsupportedTsdownConfigFlag(values.slice(tsdownIndex + 1));
-}
-
 function applyTextEdits(
   source: string,
   edits: ReadonlyArray<{ start: number; end: number; text: string }>,
@@ -1028,13 +904,11 @@ function rewriteSegmentsWithTsdownGuards(
     const inConnectedTarget = cwd !== undefined && connectedTargetRealPaths.has(safeRealpath(cwd));
     const effectiveHasTsdownScript =
       cwd !== undefined ? manifestHasTsdownScript(cwd, projectPath, hasTsdownScript) : true;
-    const allowTsdownRewrite =
-      inConnectedTarget && !segmentHasTsdownConfigFlag(tokens, effectiveHasTsdownScript);
     const segStart = tokens[0].start;
     const segEnd = lastToken.end;
     const originalSegment = script.slice(segStart, segEnd);
     const values = tokens.map((token) => token.value);
-    const match = allowTsdownRewrite
+    const match = inConnectedTarget
       ? findSupportedWrappedTsdownMatch(values, effectiveHasTsdownScript)
       : undefined;
     const afterWrapped = match
@@ -1042,7 +916,7 @@ function rewriteSegmentsWithTsdownGuards(
         'vp pack' +
         originalSegment.slice(tokens[match.tsdownIndex].end - segStart)
       : originalSegment;
-    const segmentRules = allowTsdownRewrite ? rulesYaml : rulesWithoutTsdown;
+    const segmentRules = inConnectedTarget ? rulesYaml : rulesWithoutTsdown;
     const rewrittenMap = rewriteScriptMap({ s: afterWrapped }, (serialized) =>
       rewriteScripts(serialized, segmentRules),
     );
@@ -5356,10 +5230,7 @@ function rewriteTsdownPackageScripts(
     const segments = parseLiteralCommands(original, true);
     if (segments) {
       const { cwds, hasDirectoryChange } = computeSegmentCwds(original, segments, projectPath);
-      const hasConfigFlagSegment = segments.some((tokens) =>
-        segmentHasTsdownConfigFlag(tokens, hasTsdownScript),
-      );
-      if (hasConfigFlagSegment || hasDirectoryChange) {
+      if (hasDirectoryChange) {
         const rewritten = rewriteSegmentsWithTsdownGuards(
           original,
           projectPath,
@@ -5383,10 +5254,7 @@ function rewriteTsdownPackageScripts(
         bulkCandidates[name] = rewritten;
         hasBulkCandidates = true;
       }
-    } else if (
-      fallbackScriptHasTsdownConfigFlag(original) ||
-      fallbackScriptMayChangeDirectory(original)
-    ) {
+    } else if (fallbackScriptMayChangeDirectory(original)) {
       const rewrittenMap = rewriteScriptMap({ [name]: original }, (serialized) =>
         rewriteScripts(serialized, getRulesWithoutTsdown()),
       );

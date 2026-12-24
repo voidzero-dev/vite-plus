@@ -1224,8 +1224,8 @@ export function ensureVitePlusBootstrap(
     workspaceInfo.packageManager === PackageManager.yarn
       ? findYarnWorkspaceHoisting(projectPath)
       : undefined;
-  for (const workspacePackage of workspaceInfo.packages) {
-    const packagePath = path.join(projectPath, workspacePackage.path);
+  // The root comes first, also when the workspace lists it.
+  for (const packagePath of bootstrapProjectPaths(projectPath, workspaceInfo.packages).slice(1)) {
     const childPackageJsonPath = path.join(packagePath, 'package.json');
     if (!fs.existsSync(childPackageJsonPath)) {
       continue;

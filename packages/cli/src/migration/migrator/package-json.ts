@@ -19,7 +19,6 @@ import {
   normalizeVitestPeerCatalogSpec,
   pruneLegacyWrapperAliases,
   removeManagedVitestEntry,
-  rewriteCoreScriptsObject,
   scriptRulesYamlForPackage,
   scriptsNeedTsdown,
   setDirectViteEdge,
@@ -80,7 +79,9 @@ export function rewritePackageJson(
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
-    const updated = rewriteCoreScriptsObject(pkg, skipStagedMigration ?? false);
+    const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration)),
+    );
     if (updated) {
       pkg.scripts = updated;
     }

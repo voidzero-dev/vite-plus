@@ -39,7 +39,7 @@ import {
   mergeManagedPnpmPeerDependencyRules,
   pnpmPeerDependencyRuleKeys,
   mergeStagedConfigToViteConfig,
-  mergeTsdownConfigFile,
+  mergeWorkspaceTsdownConfigs,
   mergeViteConfigFiles,
   migratePnpmOverridesToWorkspaceYaml,
   migratePnpmSettingsToWorkspaceYaml,
@@ -370,7 +370,7 @@ export function rewriteStandaloneProject(
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
-  mergeTsdownConfigFile(projectPath, silent, report);
+  mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(projectPath, silent, report, {
     oxlintOwnerDirs,
@@ -577,9 +577,7 @@ export function rewriteMonorepo(
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
-  mergeTsdownConfigFile(workspaceInfo.rootDir, silent, report, {
-    deferJsonRemoval: workspacePackagesNeedTsdown(workspaceInfo),
-  });
+  mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
   // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
   rewriteAllImports(workspaceInfo.rootDir, silent, report, {
     oxlintOwnerDirs,
@@ -645,9 +643,6 @@ export function rewriteMonorepoProject(
     workspaceContext?.rootDir,
     workspaceContext?.oxlintConfigs,
   );
-  const keepTsdown =
-    projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext);
-  mergeTsdownConfigFile(projectPath, silent, report, { deferJsonRemoval: keepTsdown });
 
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -699,7 +694,8 @@ export function rewriteMonorepoProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
-      keepTsdown,
+      keepTsdown:
+        projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
       retainedBrowserPackages:
         workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
@@ -737,6 +733,7 @@ export function rewriteMonorepoProject(
   }
 
   if (!deferLazyPluginWrapping) {
+    mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
     rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);

@@ -78,7 +78,6 @@ import {
   sanitizeMigratedOxlintConfig,
   sanitizeInheritedJsPlugins,
   scriptRulesYamlForPackage,
-  scriptsNeedTsdown,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
@@ -5763,9 +5762,7 @@ export function mergeTsdownConfigFile(
     return false;
   }
   const preserveExisting = options?.preserveExisting === true;
-  const deferJsonRemoval =
-    options?.deferJsonRemoval === true ||
-    scriptsNeedTsdown(readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {});
+  const deferJsonRemoval = options?.deferJsonRemoval === true;
   const createdViteConfig = !configs.viteConfig;
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
 
