@@ -94,6 +94,9 @@ describe('warnRemovedToolUses', () => {
     ['scripts/a.mjs', "Bun.spawn(['bun', 'x', 'oxfmt', `--stdin-filepath=${file}`]);"],
     ['scripts/a.mjs', "Bun.spawn(['npx', 'oxfmt']);"],
     ['scripts/a.mjs', "Bun.spawn(['pnpm', 'oxfmt']);"],
+    ['scripts/a.mjs', "console.log(execSync('npx oxfmt --check .').toString());"],
+    ['scripts/a.mjs', "console.log(spawnSync('node_modules/.bin/oxfmt', ['.']).stdout);"],
+    ['scripts/a.mjs', "withError(() => { const command = 'npx oxfmt .'; run(command); });"],
     ['scripts/a.mjs', 'await Bun.$`\n  npx oxfmt .\n`;'],
     ['scripts/a.mjs', "f(['pnpm', '--dir', '.', 'exec', ...flags, 'oxfmt']);"],
     ['scripts/a.mjs', "run({ args: ['--filter', 'app', 'exec', 'oxfmt'] });"],
@@ -168,6 +171,7 @@ describe('warnRemovedToolUses', () => {
     'OXFMT_BIN=node_modules/.bin/oxfmt node a.mjs',
     '/root/.nvm/versions/node/v22.0.0/bin/npx oxfmt .',
     'npm install --prefix "$RUNNER_TEMP" oxfmt && npx oxfmt .',
+    'node scripts/env.mjs .env -- npx oxfmt .',
     'BIN="$PWD/node_modules/.bin/oxfmt"',
     'if [ -x node_modules/.bin/oxfmt ]; then true; fi',
     '"$(cd "$(dirname "$0")/.." && pwd)/node_modules/.bin/oxfmt" .',
@@ -201,7 +205,9 @@ describe('warnRemovedToolUses', () => {
     ['a.ts', "const names = ['npm', 'pnpm', 'yarn', 'eslint', 'prettier'];"],
     ['a.ts', "const names = ['yarn', 'eslint', 'prettier'];"],
     ['a.ts', "throw new Error('npx eslint failed');"],
+    ['a.ts', "throw new Error(path.join(root, 'node_modules/.bin/eslint'));"],
     ['a.ts', "console.log(red('npx eslint .')); process.stderr.write('npx eslint failed');"],
+    ['a.ts', 'console.log(files.map((file) => `npx eslint --fix ${file}`).join("\\n"));'],
     ['.eslintignore', 'node_modules/.bin/eslint\n'],
     ['docker-compose.yml', 'services:\n  a:\n    command: ["echo", "npx eslint ."]\n'],
     ['.cursorrules', 'npx eslint .\n'],
@@ -500,6 +506,17 @@ describe('warnRemovedToolUses', () => {
   ])('reads the lint-staged command %s', (command, expected) => {
     const pkg = { 'lint-staged': { '*.ts': command } };
     expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toHaveLength(expected);
+  });
+
+  it.each([
+    [1, "find . -name '*.js' -exec oxfmt {} +"],
+    [1, 'git ls-files | xargs -t oxfmt'],
+    [0, 'find . -name oxfmt'],
+    [0, 'command -v oxfmt'],
+    [0, 'docker build -t oxfmt . && docker compose up oxfmt'],
+  ])('gives %i warnings for the script %s', (count, command) => {
+    const pkg = { scripts: { command } };
+    expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toHaveLength(count);
   });
 
   it('reads a lint-staged task that runs a package.json script as that script', () => {

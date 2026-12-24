@@ -76,6 +76,8 @@ interface Place {
   packages?: Array<string>;
   /** Whether a program in `node_modules/.bin` runs by its name alone, as after `npx`. */
   hasBin?: boolean;
+  /** Whether strings are text for people, as in `console.log('npx eslint . failed')`. */
+  isText?: boolean;
 }
 
 const isAssignment = (word: string) => /^\w+=/.test(word);
@@ -262,13 +264,17 @@ class ToolUses {
         this.readShell(arg, place);
       }
     }
+    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs nothing.
+    const canRunTool = (index: number) =>
+      name === 'find' ? /^-(?:exec|ok)/.test(args[index - 1]) : !/^(?:command|docker)/.test(name);
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
     const next = args.findIndex((arg, index) => {
       const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
       const isKnown = names.some((known) => known.has(programName(arg)));
       return WRAPPERS.has(name)
-        ? isKnown || (place.hasBin && isTool(programName(arg)))
-        : LAUNCHERS.has(programName(arg)) || (args[index - 1] === '--' && !RUNTIMES.has(name));
+        ? isKnown || (place.hasBin && isTool(programName(arg)) && canRunTool(index))
+        : LAUNCHERS.has(programName(arg)) ||
+            (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
     });
     const isWrapper = next >= 0;
     for (const word of [program, ...(isWrapper ? args.slice(0, next) : args)]) {
@@ -419,13 +425,17 @@ class ToolUses {
           place = this.enter(place, textOf(cwd.value) ?? '$x');
         }
         const [first, list] = args;
+        if (RUNS_COMMAND.test(name)) {
+          place = { ...place, isText: false };
+        }
         if (/^(?:console|process\.std\w+)$/.test(object) || name.endsWith('Error')) {
-          // Text for people, as in `console.log(red('npx eslint . failed'))`.
-          continue;
+          place = { ...place, isText: true };
         } else if (name === 'resolve' && /require|import\.meta/i.test(object)) {
           this.use(textOf(first)?.split('/')[0] ?? '', place);
         } else if (name === 'join' || name === 'resolve') {
-          this.readPath(wordsOf(args).join('/'), place);
+          if (!place.isText) {
+            this.readPath(wordsOf(args).join('/'), place);
+          }
           read = args;
         } else if (list?.type === 'ArrayExpression') {
           this.readWords([textOf(first) ?? '$x', ...wordsOf(list.elements)], place);
@@ -443,14 +453,16 @@ class ToolUses {
       } else if (node.type === 'ArrayExpression') {
         const words = wordsOf(node.elements);
         // `['yarn', 'eslint']` is a list of names as often as a command.
-        if (!/^(?:bun|pnpm|yarn)$/.test(words[0]) || !isTool(words[1])) {
+        if (!place.isText && (!/^(?:bun|pnpm|yarn)$/.test(words[0]) || !isTool(words[1]))) {
           this.readWords(words, place);
         }
+      } else if (node.type === 'BlockStatement') {
+        place = { ...place, isText: false };
       } else {
         // In code, a relative path starts at the file as often as at the package.
         const text = textOf(node);
         this.readText(text, place, false);
-        if (text?.startsWith('..')) {
+        if (text?.startsWith('..') && !place.isText) {
           this.readPath(text, { cwd: path.dirname(file) });
         }
       }
@@ -466,7 +478,8 @@ class ToolUses {
 
   /** Read a string in code. A text with several lines is only a command where it is executed. */
   private readText(text: string | undefined, place: Place, isExecuted: boolean): void {
-    if (text && TOOL_NAME.test(text) && (isExecuted || !text.trim().includes('\n'))) {
+    const isRead = isExecuted || !(place.isText || text?.trim().includes('\n'));
+    if (text && isRead && TOOL_NAME.test(text)) {
       // A backtick is Markdown, as in "Error: `npx eslint .` failed".
       this.readShell(text.replaceAll('`', "'"), place);
     }
@@ -477,7 +490,7 @@ class ToolUses {
     const [name = ''] = words;
     if (/^(?:exec|dlx)$/.test(name)) {
       this.readCommand(['npm', ...words], place);
-    } else if (/^(?:-C|--dir|-F|--filter|-r|--recursive)$/.test(name)) {
+    } else if (/^(?:-F|--filter)$/.test(name)) {
       this.readCommand(['pnpm', ...words], place);
     } else if ([RUNNERS, WRAPPERS, LAUNCHERS].some((names) => names.has(programName(name)))) {
       this.readCommand(words, place);
