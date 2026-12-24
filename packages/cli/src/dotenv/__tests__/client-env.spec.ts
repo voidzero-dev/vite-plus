@@ -114,7 +114,7 @@ describe('filterClientEnv', () => {
     const { env, warnings } = await filter(
       { VITE_TOKEN: 'v', APP_TOKEN: 'a' },
       { MODE: SENSITIVE, PROD: SENSITIVE, APP_TOKEN: SENSITIVE },
-      { config: { envPrefix: ['APP_'] } },
+      { config: { envPrefix: ['APP_', 'BASE_', 'MODE'] } },
     );
     expect(env).toEqual({ VITE_TOKEN: 'v' });
     expect(warnings).toEqual([expect.stringContaining("inferFromPrefix('APP_')")]);

@@ -94,7 +94,10 @@ export function envPrefixes({ envPrefix = 'VITE_' }: Pick<UserConfig, 'envPrefix
   return [envPrefix].flat();
 }
 
-/** Whether Vite can give `key` to client code. */
+/** The keys of `import.meta.env` that Vite sets itself. */
+const VITE_KEYS = new Set(['BASE_URL', 'DEV', 'MODE', 'PROD', 'SSR']);
+
+/** Whether Vite gives a variable with the name `key` to client code. */
 export function isClientKey(key: string, config: Pick<UserConfig, 'envPrefix'>): boolean {
-  return envPrefixes(config).some((prefix) => key.startsWith(prefix));
+  return !VITE_KEYS.has(key) && envPrefixes(config).some((prefix) => key.startsWith(prefix));
 }

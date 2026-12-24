@@ -79,6 +79,17 @@ describe('restoreClientEnv', () => {
     expect(after).toEqual({ OWN_SHELL: 'shell', OWN_CONFIG: 'config' });
   });
 
+  it('keeps the keys that Vite sets, also when `envPrefix` matches them', async () => {
+    fs.writeFileSync(path.join(root, '.env'), 'BASE_API=own\nBASE_URL=own\n');
+    loadSchemaWith({ BASE_API: 'schema' });
+    const { resolved } = await resolveTestConfig(
+      { root, envPrefix: ['BASE_', 'MODE'] },
+      { command: 'build', mode: 'production' },
+    );
+    restoreClientEnv(resolved);
+    expect(resolved.env).toMatchObject({ BASE_API: 'own', BASE_URL: '/', MODE: 'production' });
+  });
+
   it('changes nothing without a loaded schema', async () => {
     vi.stubEnv('VITE_API', 'shell');
     expect(await clientEnv()).toEqual({
