@@ -63,3 +63,5 @@ pub use process::{exit_code_from_status, is_running_script};
 pub use stdio::ensure_blocking_stdio;
 pub use tls::ensure_tls_provider;
 pub use tracing::init_tracing;
+
+// Temporary: change a native input to measure a build with a warm Rust cache.
