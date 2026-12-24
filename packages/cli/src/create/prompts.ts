@@ -93,7 +93,7 @@ interface CheckProjectDirOptions {
   keepExisting?: boolean;
 }
 
-function describeExistingTarget(projectDirFullPath: string, stats: fs.Stats) {
+function describeExistingTarget(projectDirFullPath: string, stats: fs.BigIntStats) {
   if (stats.isSymbolicLink()) {
     let linkedPath: string;
     try {
@@ -142,7 +142,7 @@ export async function checkProjectDirExists(
   options?: CheckProjectDirOptions,
 ): Promise<boolean> {
   const targetPath = stripTrailingPathSeparators(projectDirFullPath);
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  const stats = lstatTargetEntry(targetPath);
   if (!stats || (stats.isDirectory() && isEmpty(targetPath))) {
     return false;
   }
@@ -211,7 +211,15 @@ function isEmpty(path: string) {
   return files.length === 0 || (files.length === 1 && files[0] === '.git');
 }
 
-function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
+/**
+ * Read the stats that identify a target entry. NTFS file IDs are 64-bit, and
+ * two different IDs above 2^53 can become the same `ino` number.
+ */
+function lstatTargetEntry(targetPath: string) {
+  return fs.lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+}
+
+function isSameTargetEntry(expected: fs.BigIntStats, actual: fs.BigIntStats) {
   return (
     expected.dev === actual.dev &&
     expected.ino === actual.ino &&
@@ -220,8 +228,12 @@ function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
   );
 }
 
-function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanupStarted = false) {
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+function getUnchangedTargetStats(
+  targetPath: string,
+  expected: fs.BigIntStats,
+  cleanupStarted = false,
+) {
+  const stats = lstatTargetEntry(targetPath);
   if (!stats) {
     return undefined;
   }
@@ -235,7 +247,7 @@ function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanup
   return stats;
 }
 
-function clearTargetPath(targetPath: string, expectedStats: fs.Stats) {
+function clearTargetPath(targetPath: string, expectedStats: fs.BigIntStats) {
   const strippedTargetPath = stripTrailingPathSeparators(targetPath);
   const stats = getUnchangedTargetStats(strippedTargetPath, expectedStats);
   if (!stats) {

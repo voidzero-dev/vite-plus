@@ -76,7 +76,7 @@ pub(crate) async fn install(
                 resolution.hash.map(|hash| hash.to_string()),
             ))
         } else {
-            package_manager::resolve_current(&cwd).await?.map(|current| {
+            package_manager::resolve_current_in(&cwd, scope).await?.map(|current| {
                 (
                     current.package_manager_type,
                     current.version,

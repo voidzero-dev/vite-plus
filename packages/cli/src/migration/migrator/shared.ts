@@ -620,12 +620,13 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
   names: ReadonlyArray<string>,
+  keepTsdown: boolean,
 ): boolean {
   let declared = false;
   for (const name of names) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (!declaresRuntimeDependency(pkg, name)) {
+    if (!declaresRuntimeDependency(pkg, name) && !(keepTsdown && name === 'tsdown')) {
       delete pkg.devDependencies?.[name];
     }
   }

@@ -15,6 +15,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { detectConfigs, TSUP_CONFIG_FILES, TSUP_PACKAGE_JSON_CONFIG } from '../detector.ts';
+import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -421,7 +422,7 @@ export async function migrateTsupToTsdown(
   // gets its own `tsdown.config.*`, which `mergeTsdownConfigFile` then picks
   // up per-project — mirroring how `tsdown.config.*` itself is merged.
   const rootPath = path.resolve(projectPath);
-  const targets = [rootPath, ...(packages ?? []).map((p) => path.resolve(rootPath, p.path))];
+  const targets = getWorkspaceProjectPaths({ rootDir: rootPath, packages });
   const tsupTargets = targets.filter((target) =>
     target === rootPath ? !!tsupConfigFile && !keepsTsup(target) : hasMigratableTsupConfig(target),
   );
