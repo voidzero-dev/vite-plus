@@ -6,6 +6,7 @@ import { parseDocument } from 'yaml';
 
 import type { PackageManagerOverride } from '../../binding/index.js';
 import { effectivePackageManagerVersion } from '../../binding/index.js';
+import { loadUserConfig } from '../load-user-config.ts';
 import { declaresPackageManager } from '../migration/migrator/setup.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
 import { PackageManager } from '../types/index.ts';
@@ -24,6 +25,7 @@ import {
   VITE_PLUS_VERSION,
 } from '../utils/constants.ts';
 import { editJsonFile, readJsonFile } from '../utils/json.ts';
+import { hasVitePlusDependency } from '../utils/package.ts';
 import { downloadPackageManager } from '../utils/prompts.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../utils/vitest-ecosystem.ts';
 import type { NpmWorkspaces } from '../utils/workspace.ts';
@@ -31,6 +33,37 @@ import { detectWorkspace } from '../utils/workspace.ts';
 import { getRandomProjectName } from './random-name.ts';
 
 export type CreateEditorOption = string | false | undefined;
+
+const WORKSPACE_FILES = ['package.json', 'pnpm-workspace.yaml', '.yarnrc.yml'];
+
+/**
+ * Return a function that lists the workspace files that changed since this call, for the
+ * format step. It compares the content because the package manager writes these files too.
+ *
+ * The list is empty when the root does not depend on Vite+ or sets `check.fmt: false`. That
+ * workspace can have another formatter, and `vp fmt` would rewrite lines that `vp create`
+ * did not add.
+ */
+export function trackWorkspaceFiles(rootDir: string): () => Promise<Array<string>> {
+  const packageJsonPath = path.join(rootDir, 'package.json');
+  if (!fs.existsSync(packageJsonPath) || !hasVitePlusDependency(readJsonFile(packageJsonPath))) {
+    return async () => [];
+  }
+  const read = (name: string) => {
+    const file = path.join(rootDir, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+  };
+  const before = new Map(WORKSPACE_FILES.map((name) => [name, read(name)]));
+  return async () => {
+    const changed = WORKSPACE_FILES.filter((name) => read(name) !== before.get(name));
+    if (changed.length === 0) {
+      return changed;
+    }
+    // Ignore a load error here, because `vp fmt` loads the same config and reports it.
+    const loaded = await loadUserConfig({ cwd: rootDir, fields: ['check'] }).catch(() => undefined);
+    return loaded?.config.check?.fmt === false ? [] : changed;
+  };
+}
 
 /** Complete only the managed catalog references of a newly created workspace member.
  * Running the full root migrator here would also change unrelated packages and overrides.
