@@ -70,10 +70,11 @@ export function getMigrationToolCommand(
  *
  * The bundled version does not run while a release-age gate blocks it, or when the tool has no
  * release for it yet. The range then lets the package manager select the newest release that it
- * accepts. The range is not the first choice, because npm runs an older installed copy that
- * satisfies it, and npm prefers an older release when `engines` excludes the current Node.js.
+ * accepts. The spec is an alias of the package to itself, because npm runs an older installed
+ * copy that satisfies a plain range.
  *
- * `oldest` is the first release that has the options that the caller passes.
+ * `oldest` is the first release that has the options that the caller passes and writes a config
+ * that the bundled tools accept.
  */
 export async function resolveMigrationToolSpec(
   name: string,
@@ -92,7 +93,7 @@ export async function resolveMigrationToolSpec(
   } catch {
     // The caller runs the tool with the range and reports the error.
   }
-  return `${name}@>=${oldest} <=${bundled}`;
+  return `${name}@npm:${name}@>=${oldest} <=${bundled}`;
 }
 
 export interface RetainedImportDependencies {

@@ -2,49 +2,49 @@
   "@oxlint/migrate": {
     "name": "@oxlint/migrate",
     "dist-tags": {
-      "latest": "1.45.0"
+      "latest": "1.97.2"
     },
     "versions": {
-      "1.43.0": {
+      "1.97.0": {
         "name": "@oxlint/migrate",
-        "version": "1.43.0",
+        "version": "1.97.0",
         "bin": {
           "oxlint-migrate": "index.cjs"
         },
         "dist": {
-          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.43.0.tgz",
-          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.97.0.tgz",
+          "integrity": "sha512-b8//OuCJuF190jIud1Fz2I6ceyyrmulUs5J28Ra63S62e4mAjk1pofYxJPy/S8FL6IcT0QB9iwAO7rG4lfBhqw=="
         }
       },
-      "1.44.0": {
+      "1.97.1": {
         "name": "@oxlint/migrate",
-        "version": "1.44.0",
+        "version": "1.97.1",
         "bin": {
           "oxlint-migrate": "index.cjs"
         },
         "dist": {
-          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.44.0.tgz",
-          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.97.1.tgz",
+          "integrity": "sha512-XfC+6QbRZkdLP/gyEywjq049KJh/sL7lzwL0d+TfSTkh9X+bF8RW7snzD+gjubiY9UAVQatxG1GMO8rPMDulnw=="
         }
       },
-      "1.45.0": {
+      "1.97.2": {
         "name": "@oxlint/migrate",
-        "version": "1.45.0",
+        "version": "1.97.2",
         "bin": {
           "oxlint-migrate": "index.cjs"
         },
         "dist": {
-          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.45.0.tgz",
-          "integrity": "sha512-U7gxDhsnJFba+TSBzZ+rjY/ZX3FTv/HBKWZflpvocwYAzBsZ3ff6PqxmCg53Ke42r192SgXTPBf9E5zK6ClB/Q=="
+          "tarball": "{REGISTRY}/@oxlint/migrate/-/migrate-1.97.2.tgz",
+          "integrity": "sha512-XfC+6QbRZkdLP/gyEywjq049KJh/sL7lzwL0d+TfSTkh9X+bF8RW7snzD+gjubiY9UAVQatxG1GMO8rPMDulnw=="
         }
       }
     },
     "time": {
       "created": "2020-01-01T00:00:00.000Z",
       "modified": "2020-01-02T00:00:00.000Z",
-      "1.43.0": "2020-01-01T00:00:00.000Z",
-      "1.44.0": "2020-01-02T00:00:00.000Z",
-      "1.45.0": "2099-01-01T00:00:00.000Z"
+      "1.97.0": "2020-01-01T00:00:00.000Z",
+      "1.97.1": "2020-01-02T00:00:00.000Z",
+      "1.97.2": "2099-01-01T00:00:00.000Z"
     }
   }
 }

@@ -1,5 +1,6 @@
-# The mock registry has three releases of `@oxlint/migrate`. Only `1.44.0` runs.
-# `1.43.0` has no tarball, and the publication date of `1.45.0` is in the future.
+# The mock registry has three releases of `@oxlint/migrate`. Each case must use `1.97.1`, which
+# enables `eqeqeq`. `1.97.0` enables `no-debugger`, and the publication date of `1.97.2` is in
+# the future.
 [[case]]
 name = "migration_release_age_eslint_pnpm"
 vp = "local"
@@ -15,8 +16,9 @@ name = "migration_release_age_eslint_npm"
 vp = "local"
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "npm@11.17.0"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/@oxlint/migrate/package.json", '{"name":"@oxlint/migrate","version":"1.97.0"}'], snapshot = false },
   { argv = ["vpt", "write-file", ".npmrc", "min-release-age=1"], snapshot = false },
-  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "uses the newest converter that npm accepts" },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "uses the newest converter that npm accepts, not the older installed one" },
   { argv = ["vpt", "print-file", "vite.config.ts"] },
 ]
 

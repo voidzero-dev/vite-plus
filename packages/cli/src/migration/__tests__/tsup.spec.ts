@@ -151,7 +151,11 @@ describe('tsup migration', () => {
     );
     expect(mockRunCommandSilently).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        args: expect.arrayContaining(['dlx', 'tsdown-migrate@>=0.23.0 <=0.99.0', '--no-install']),
+        args: expect.arrayContaining([
+          'dlx',
+          'tsdown-migrate@npm:tsdown-migrate@>=0.23.0 <=0.99.0',
+          '--no-install',
+        ]),
         envs: expect.objectContaining({ PNPM_CONFIG_RESOLUTION_MODE: 'highest' }),
       }),
     );

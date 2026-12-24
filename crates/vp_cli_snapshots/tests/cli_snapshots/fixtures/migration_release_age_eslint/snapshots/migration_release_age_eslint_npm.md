@@ -3,12 +3,15 @@
 ## `vpt json-edit package.json packageManager npm@11.17.0`
 
 
+## `vpt write-file node_modules/@oxlint/migrate/package.json '{"name":"@oxlint/migrate","version":"1.97.0"}'`
+
+
 ## `vpt write-file .npmrc min-release-age=1`
 
 
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
-uses the newest converter that npm accepts
+uses the newest converter that npm accepts, not the older installed one
 
 ```
 VITE+ - The Unified Toolchain for the Web

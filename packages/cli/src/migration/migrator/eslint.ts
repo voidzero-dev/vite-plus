@@ -207,7 +207,9 @@ export async function migrateEslintToOxlint(
     const { versions } = await import('../versions.js');
     const migratePackage = await resolveMigrationToolSpec(
       '@oxlint/migrate',
-      { bundled: versions.oxlint, oldest: '1.43.0' },
+      // Oxlint rejects some configs that older releases write: `null` in `files` before 1.96.0,
+      // and `import/consistent-type-specifier-style` options before 1.97.0.
+      { bundled: versions.oxlint, oldest: '1.97.0' },
       projectPath,
     );
     const migrateArgs = [
