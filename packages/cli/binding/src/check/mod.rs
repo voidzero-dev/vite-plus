@@ -1,6 +1,9 @@
 mod analysis;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use vp_error::Error;
 use vp_shared::output;
@@ -44,7 +47,7 @@ pub(crate) async fn execute_check(
     // "no matching files" errors. This is also available as an explicit flag for
     // non-fix use cases.
     let suppress_unmatched = no_error_on_unmatched_pattern || (fix && has_paths);
-    let mut fmt_fix_started: Option<Instant> = None;
+    let mut fmt_fix_elapsed: Option<Duration> = None;
     let mut deferred_lint_pass: Option<(String, String)> = None;
     let resolved_vite_config = resolver.resolve_check_config(no_fmt_flag).await?;
 
@@ -103,9 +106,6 @@ pub(crate) async fn execute_check(
             args.extend(paths.iter().cloned());
         }
         let fmt_start = Instant::now();
-        if fix {
-            fmt_fix_started = Some(fmt_start);
-        }
         let captured = resolve_and_capture_output(
             resolver,
             SynthesizableSubcommand::Fmt { args },
@@ -114,6 +114,9 @@ pub(crate) async fn execute_check(
             false,
         )
         .await?;
+        if fix {
+            fmt_fix_elapsed = Some(fmt_start.elapsed());
+        }
         let (fmt_status, combined_output) = combine_output(captured);
         status = fmt_status;
 
@@ -156,10 +159,7 @@ pub(crate) async fn execute_check(
         }
 
         if fix && !run_lint_phase && status == ExitStatus::SUCCESS {
-            print_pass_line(
-                "Formatting completed for checked files",
-                Some(&format!("({})", format_elapsed(fmt_start.elapsed()))),
-            );
+            flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
         }
         if status != ExitStatus::SUCCESS {
             first_failure.get_or_insert(status);
@@ -170,7 +170,7 @@ pub(crate) async fn execute_check(
                     "Formatting failed during fix",
                 );
                 // A failed formatting pass must not later be reported as successful.
-                fmt_fix_started = None;
+                fmt_fix_elapsed = None;
             }
             if !continue_on_error {
                 return Ok(status);
@@ -277,7 +277,7 @@ pub(crate) async fn execute_check(
             // the working tree was mutated before the lint/type-check error.
             if !continue_on_error {
                 if fix && !no_fmt {
-                    flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+                    flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
                 }
                 return Ok(status);
             }
@@ -294,6 +294,7 @@ pub(crate) async fn execute_check(
         if has_paths {
             args.extend(paths.into_iter());
         }
+        let refmt_start = Instant::now();
         let captured = resolve_and_capture_output(
             resolver,
             SynthesizableSubcommand::Fmt { args },
@@ -302,6 +303,9 @@ pub(crate) async fn execute_check(
             false,
         )
         .await?;
+        if let Some(elapsed) = &mut fmt_fix_elapsed {
+            *elapsed += refmt_start.elapsed();
+        }
         let (refmt_status, combined_output) = combine_output(captured);
         status = refmt_status;
         if status != ExitStatus::SUCCESS {
@@ -312,26 +316,26 @@ pub(crate) async fn execute_check(
             );
             return Ok(first_failure.unwrap_or(status));
         }
-        flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+        flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
     }
 
     // Type-check-only mode skips the re-fmt block above, so flush deferred
     // pass lines here.
     if fix && !no_fmt && run_lint_phase && !lint_enabled {
-        flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+        flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
     }
 
     Ok(first_failure.unwrap_or(status))
 }
 
 fn flush_deferred_pass_lines(
-    fmt_fix_started: &mut Option<Instant>,
+    fmt_fix_elapsed: &mut Option<Duration>,
     deferred_lint_pass: &mut Option<(String, String)>,
 ) {
-    if let Some(started) = fmt_fix_started.take() {
+    if let Some(elapsed) = fmt_fix_elapsed.take() {
         print_pass_line(
             "Formatting completed for checked files",
-            Some(&format!("({})", format_elapsed(started.elapsed()))),
+            Some(&format!("({})", format_elapsed(elapsed))),
         );
     }
     if let Some((message, detail)) = deferred_lint_pass.take() {
