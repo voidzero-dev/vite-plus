@@ -2016,6 +2016,40 @@ describe('rewriteEslintPackageJson', () => {
       });
     });
 
+    it.each([
+      ['an ES module', "export { default } from 'eslint-plugin-kumo';", true],
+      ['a CommonJS file', "module.exports = require('eslint-plugin-kumo');", true],
+      ['a plugin that is not installed', "export { default } from 'eslint-plugin-kumo';", false],
+    ])('keeps a plugin that a local file re-exports: %s', async (_, source, isInstalled) => {
+      const kumo = { eslint: '^9.0.0', 'eslint-plugin-kumo': '^1.0.0' };
+      const devDependencies = { ...kumo, 'eslint-plugin-unused': '^1.0.0' };
+      writePackages({ '.': {}, 'packages/a': devDependencies, 'packages/b': devDependencies });
+      writeWorkspaceFile(
+        'packages/a/.oxlintrc.json',
+        JSON.stringify({ jsPlugins: ['./lint/plugin.js'] }),
+      );
+      writeWorkspaceFile(
+        'packages/b/vite.config.ts',
+        "export default { lint: { jsPlugins: ['./lint/plugin.js'] } };",
+      );
+      for (const dir of ['packages/a', 'packages/b']) {
+        writeWorkspaceFile(`${dir}/lint/plugin.js`, source);
+        if (isInstalled) {
+          installPackage('eslint-plugin-kumo', { peerDependencies: { eslint: '^9.0.0' } }, dir);
+          writeWorkspaceFile(`${dir}/node_modules/eslint-plugin-kumo/index.js`, '');
+        }
+      }
+
+      await expect(migrate('packages/a', 'packages/b')).resolves.toEqual({
+        devDependencies: [kumo, kumo],
+        eslintPeers: ['packages/a', 'packages/b'].map((dir) => ({
+          dir: path.join(tmpDir, dir),
+          name: 'eslint',
+          plugins: ['eslint-plugin-kumo'],
+        })),
+      });
+    });
+
     it('does not report a peer that is also a JS plugin', async () => {
       const devDependencies = { '@acme/eslint-plugin': '^1.0.0', 'eslint-plugin-kumo': '^1.0.0' };
       writePackages({ '.': devDependencies });
