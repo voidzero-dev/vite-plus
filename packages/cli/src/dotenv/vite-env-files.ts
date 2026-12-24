@@ -8,7 +8,7 @@ import type { UserConfig } from 'vite';
 
 import { displayRelative, realPath } from '../utils/path.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { absentPaths, loadedPaths } from './integration.ts';
+import { knownPaths, loadedPaths } from './integration.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
 
 /** The options that select the env files. A resolved config has them too. */
@@ -76,7 +76,7 @@ export function unloadedEnvDir(
   graph: LoadedEnvGraph | undefined,
 ): string | undefined {
   const { root, envDir } = options;
-  const known = graph === undefined ? [] : [...loadedPaths(graph), ...absentPaths(graph)];
+  const known = graph === undefined ? [] : knownPaths(graph);
   if (envDir === false || known.length === 0) {
     return undefined;
   }

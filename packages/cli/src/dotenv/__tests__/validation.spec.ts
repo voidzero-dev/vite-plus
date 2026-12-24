@@ -6,6 +6,7 @@ import type { InlineConfig } from 'vite';
 import { normalizePath } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { parseEnvGraph } from '../env-graph.ts';
 import type { LoadedEnvGraph, VarlockLoadState } from '../integration.ts';
 import {
   checkLoadedEnv,
@@ -239,8 +240,12 @@ describe('a server build', () => {
     expect(await buildWarnings('production', graph, config)).toEqual([]);
     vi.stubEnv('VP_RUN_NODE_CLIENT_PATH', '/client');
     expect(await buildWarnings('production', graphFor(undefined), config)).toEqual([]);
-    const encrypted = graphFor(undefined, { ...secret, settings: { encryptInjectedEnv: true } });
-    expect(await buildWarnings('production', encrypted, config)).toEqual([]);
+    // The value of an item such as `$VERCEL` is a text, and varlock tests it for truth.
+    for (const value of ['true', '"1"']) {
+      const graph = parseEnvGraph(`{"config":{},"settings":{"encryptInjectedEnv":${value}}}`);
+      const encrypted = graphFor(undefined, { ...graph, ...secret });
+      expect(await buildWarnings('production', encrypted, config)).toEqual([]);
+    }
     expect(await buildWarnings('production', graph, config)).toEqual([
       expect.stringContaining('the cache of `vp run` stores that output'),
     ]);

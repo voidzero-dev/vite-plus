@@ -7,9 +7,14 @@ import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
-import type { LoadedEnvGraph, LoadedEnvItem } from './integration.ts';
-import { loadedText } from './integration.ts';
-import { currentLoadRequest, hasLoadedText, isTakenAway, loadedNames } from './load-request.ts';
+import type { LoadedEnvGraph } from './integration.ts';
+import { injectedItems, injectedText, TEST_ENV_MARK } from './integration.ts';
+import {
+  currentLoadRequest,
+  forgetAppliedGraph,
+  isLoadedValue,
+  loadedNames,
+} from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
 import {
   envFileDirectories,
@@ -27,8 +32,9 @@ import type { ClientEnvConfig } from './vite5.ts';
 /** The environment of this process without the values that `varlock` added. */
 export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   const environment = { ...process.env };
+  const { variables, hiddenVariables } = currentLoadRequest() ?? {};
   // The config that loaded the schema can have set variables too.
-  const before = { ...userEnv(), ...currentLoadRequest()?.variables };
+  const before = { ...userEnv(), ...variables, ...hiddenVariables };
   const restore = (key: string) => {
     if (before[key] === undefined) {
       delete environment[key];
@@ -37,9 +43,8 @@ export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
     }
   };
   for (const key of loadedNames()) {
-    const value = environment[key];
     // The config file can have set another value after the load.
-    if (value === undefined ? isTakenAway(key) : hasLoadedText(key, value)) {
+    if (isLoadedValue(key, environment[key])) {
       restore(key);
     }
   }
@@ -48,32 +53,29 @@ export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   return environment;
 }
 
-/**
- * The env that this process got from its parent, if any: from `varlock run`, or
- * in a worker, the env of the tests from the main process of `vp test`.
- */
-function inheritedGraph(): LoadedEnvGraph | undefined {
-  const { __VARLOCK_ENV: inherited = '' } = startEnvironment();
-  return parseEnvGraph(inherited);
+/** The env of the tests in a worker of `vp test`, when they have a schema. */
+function testGraph(): LoadedEnvGraph | undefined {
+  const { __VARLOCK_ENV: graph = '', [TEST_ENV_MARK]: mark } = startEnvironment();
+  return mark !== undefined && isTestWorker() ? parseEnvGraph(graph) : undefined;
 }
 
 /**
- * The items whose values `environment` has from the parent process. A value from
- * the shell, from `test.env`, or from a global setup is not one of them.
+ * The names of the variables whose values `environment` has from the schema of the
+ * tests, in a worker. A value from the shell, from `test.env`, or from a global
+ * setup is not one of them.
  */
-export function inheritedItems(environment: NodeJS.ProcessEnv): Map<string, LoadedEnvItem> {
-  const { config = {}, overrideKeys = [] } = inheritedGraph() ?? {};
-  return new Map(
-    Object.entries(config).filter(
-      ([name, item]) =>
-        !overrideKeys.includes(name) && environment[name] === (loadedText(item) ?? ''),
-    ),
-  );
+export function testItems(environment: NodeJS.ProcessEnv): Set<string> {
+  const graph = testGraph();
+  const items = Object.entries(injectedItems(graph)).filter(([name, item]) => {
+    const text = injectedText(item, graph?.settings);
+    return text !== undefined && text === environment[name] && !graph?.overrideKeys?.includes(name);
+  });
+  return new Set(items.map(([name]) => name));
 }
 
 /** Whether `process.env` can have values that varlock resolved for another config. */
 export function hasOtherValues(): boolean {
-  return loadedSchema() !== undefined || (isTestWorker() && inheritedGraph() !== undefined);
+  return loadedSchema() !== undefined || testGraph() !== undefined;
 }
 
 /**
@@ -84,12 +86,24 @@ export function hasOtherValues(): boolean {
 function configEnvironment(): NodeJS.ProcessEnv {
   const schema = loadedSchema();
   const environment = schema === undefined ? { ...process.env } : ownEnvironment(schema.varlock);
-  if (isTestWorker()) {
-    for (const name of ['__VARLOCK_ENV', ...inheritedItems(environment).keys()]) {
+  if (testGraph() !== undefined) {
+    for (const name of ['__VARLOCK_ENV', ...testItems(environment)]) {
       delete environment[name];
     }
   }
   return environment;
+}
+
+/** Whether a worker has the env for `mode` and the files of `envDir` as the env of the tests. */
+function isEnvOfTests(mode: string, envDir: string | false): boolean {
+  const { [TEST_ENV_MARK]: testMode } = startEnvironment();
+  const directory = testGraph()?.basePath;
+  return (
+    directory !== undefined &&
+    mode === testMode &&
+    envDir !== false &&
+    envFileDirectories(directory).includes(realPath(envDir))
+  );
 }
 
 /** The variables that Vite's `loadEnv` copies from the env files into `process.env`. */
@@ -101,14 +115,16 @@ const COPIED_BY_VITE = ['VITE_USER_NODE_ENV', 'BROWSER', 'BROWSER_ARGS'];
  * process. So a config gets the same result in the first build of a script and
  * in the next ones, and after a restart of `vp dev`.
  *
- * A config that imports `varlock/auto-load` asks for the resolved values.
+ * A config that imports `varlock/auto-load` asks for the resolved values, and so
+ * does a test file or a setup file that reads the env files of the tests.
  */
 export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
   const schema = loadedSchema();
   const isResolved =
-    isAutoLoaded() &&
-    schema !== undefined &&
-    (envDir === false || envFileDirectories(schema.root).includes(realPath(envDir)));
+    schema === undefined
+      ? isEnvOfTests(mode, envDir)
+      : isAutoLoaded() &&
+        (envDir === false || envFileDirectories(schema.root).includes(realPath(envDir)));
   if (isResolved || !hasOtherValues()) {
     return viteLoadEnv(mode, envDir, prefixes);
   }
@@ -162,6 +178,7 @@ export function unloadSchema(): void {
     }
   }
   Object.assign(process.env, own);
+  forgetAppliedGraph();
   forgetSchema();
 }
 

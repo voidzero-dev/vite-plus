@@ -12,6 +12,7 @@ import type { TestProject } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
+import { TEST_ENV_MARK } from './integration.ts';
 import type { ProcessSchema, RootConfig } from './process-state.ts';
 import { processState } from './process-state.ts';
 import { wholeImports } from './schema-header.ts';
@@ -202,6 +203,8 @@ export function isTestProject(config: ConfigWithPlugins): boolean {
 
 /** Record the config that the test projects after it belong to. */
 export function recordRootConfig(config: RootConfig): void {
+  // A test of another run can have started this command.
+  delete process.env[TEST_ENV_MARK];
   processState().rootConfig = config;
 }
 

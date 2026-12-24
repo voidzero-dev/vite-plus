@@ -11,7 +11,7 @@ import { createVitest } from 'vitest/node';
 
 import { displayRelative } from '../../utils/path.ts';
 import type { VarlockPluginOptions } from '../integration.ts';
-import { BUILD_PHASE } from '../integration.ts';
+import { BUILD_PHASE, TEST_ENV_MARK } from '../integration.ts';
 import type { VarlockModules } from '../varlock-modules.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
@@ -49,6 +49,8 @@ let stages: Array<unknown>;
 
 beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-test-run-')));
+  // A run with a schema sets it.
+  vi.stubEnv(TEST_ENV_MARK, undefined);
   resetProcessState();
   modules = await importModules();
   // vite.config.ts imports vite-plus first.
@@ -333,6 +335,15 @@ describe('the env of a test run', () => {
     };
     vi.stubEnv('STAGE', undefined);
     vi.stubEnv(BUILD_PHASE, undefined);
+  });
+
+  it('has a mark for the workers, which can have the one of `varlock run` without it', async () => {
+    const lib = await startVitest([{ root: 'lib', plugins: [] }]);
+    await lib.close();
+    expect(process.env).not.toHaveProperty(TEST_ENV_MARK);
+    const app = await startVitest([{ root: 'app', mode: 'staging' }]);
+    await app.close();
+    expect(process.env[TEST_ENV_MARK]).toBe('staging');
   });
 
   const ofProject = { globalSetup: [path.join('..', 'setup.ts')] };

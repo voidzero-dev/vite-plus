@@ -208,13 +208,14 @@ varlock reads the env files next to the schema, and Vite reads those in `envDir`
 - **A variable that the config sets**, or a plugin when the config creates it, counts as one of the shell. It overrides the env files, and varlock validates it. It also stays after `varlock/auto-load` and after a restart of `vp dev`, which load the env before the config sets it. A plugin that sets one in its `config` hook needs `enforce: 'pre'` and `order: 'pre'`, so that the hook runs before the load. In `mergeConfig(defineConfig(shared), app)`, the entry of the first config comes before the plugins of the second one, so it loads the schema before their hooks run. `defineConfig(mergeConfig(shared, app))` moves the entry behind all plugins.
 - **A copy of an env file** does not count. When the value of a variable is the text of an env file, Vite+ removes the variable before varlock reads the files. This covers `loadEnv()`, `process.loadEnvFile()`, and `dotenv` in the config. When a file with a higher precedence sets the variable too, that file decides, and a warning names both files. An import before the one of `vite-plus` can copy a file too early for that: its plain texts count as variables of the shell.
 - **`loadEnv` from `vite-plus`** reads the env files and the shell, as Vite documents it. The function of Vite prefers `process.env`. In a script that runs several builds, the config of the second build would then get the values that varlock wrote for the first one. A config with `varlock/auto-load` asks for the resolved values, and gets them.
+- **A value that a parent process resolved**, such as `vp dotenv exec` or `varlock run` in the workspace root, does not count as one of the shell. When the schema of the app has the item too, that schema decides. varlock knows only the values of the nearest parent. So each Vite+ process that loads a schema passes on what it knows, with a digest in place of each value.
 
 #### Client code
 
 varlock writes each resolved value to `process.env`, secrets too. `loadEnv` of Vite copies the keys with an env prefix into `config.env`, which becomes `import.meta.env` in the browser. In `configResolved`, before other plugins read that object, Vite+ makes the env of varlock decide:
 
 - A public item sets the key to its validated value.
-- A sensitive item, and a key that only an env file has, goes with a warning. varlock treats an item without a declaration as sensitive. A secret that the process got from `vp dotenv exec` also goes when the schema of the app does not declare it.
+- A sensitive item, and a key that only an env file has, goes with a warning. varlock treats an item without a declaration as sensitive. A secret that the process got from `vp dotenv exec` also goes when the schema of the app does not declare it, unless its value comes from the shell.
 - A key that varlock does not know, and that the shell or the config set, stays.
 - `MODE`, `DEV`, `PROD`, `SSR`, and `BASE_URL` stay as Vite set them.
 
@@ -232,7 +233,7 @@ The scan runs after each client bundle, before a plugin can upload it, and again
 - The run has one mode: the one of the root config when a project has it, or else the one of the first project. A warning names the env files of a project with another mode.
 - The variables of `test.env` count as variables of the shell, because Vitest gives them to its workers in that way. So varlock validates them, and `ENV` has them. They win over the real shell, also when an env file has the same text, so a test never gets the database of the shell in place of the one in `test.env`. When the projects of a run set an item to different values, the first project wins, with a warning.
 - A global setup can set variables, such as the URL of a test container. Vitest gives them to its workers, and there varlock would replace them with the values of its last load. So Vite+ adds one more global setup after those of the user. It loads the env of the tests again before the workers start, with the variables that the setups set. These count as variables of the shell, so varlock validates them. In the main process, the module that sets up `ENV` does the same in place of the runtime of varlock, because that also resets the variables.
-- A global setup or a test file can call `build()` or `createServer()`, which loads the env of another mode into its process. Then it goes on, for example with a migration of the test database, and must not find the one of `.env.production` in `process.env`. So the env of the tests comes back when the output of the build is complete, or when the dev server has its config. The hooks of that server still get its own env. `preview()` loads no env there. The worker of a test file gets the env of the tests from the main process, so Vite+ takes it from `__VARLOCK_ENV` there. Because the env comes back, such a command can also use another schema than the tests.
+- A global setup or a test file can call `build()` or `createServer()`, which loads the env of another mode into its process. Then it goes on, for example with a migration of the test database, and must not find the one of `.env.production` in `process.env`. So the env of the tests comes back when the output of the build is complete, or when the dev server has its config. The hooks of that server still get its own env. `preview()` loads no env there. The worker of a test file gets the env of the tests from the main process, in `__VARLOCK_ENV`. A second variable tells it from the env of `varlock run`, which a worker has there when the tests use no schema. Because the env comes back, such a command can also use another schema than the tests.
 - The test server can transform a module while a setup runs. Its hooks get the env of the tests in a copy of `process.env`, so a variable that the setup set stays.
 - A project without a schema uses the one of the root config. `schema: false` in the root config counts for each project that does not set `true`. A project that uses no schema gets the values of its own env files in `import.meta.env`.
 
@@ -313,6 +314,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 - An app without a schema loses a variable that its config sets to the same text as a schema that the process loaded before. Vite+ cannot tell the two values apart, so `import.meta.env` does not have the key. An env file, `define`, or one process per app keeps the value.
 - After `resolveConfig()` in a global setup or a test file, and after a command there that fails before its bundle starts or in a `closeBundle` hook, the other env stays until the next command ends or the next worker starts. When a setup sets a variable before a build, and the config of the tests sets it too, the tests get the value of the config.
 - When the tests use no schema, the env of a build or a server in a global setup or a test file stays in the process, because the built server can start there. The tests then get these values.
+- A variable that a global setup or a test file sets to the text of an env file of the app, for example with `process.loadEnvFile('app/.env')`, counts as a copy of that file. A build of the app there takes it out of the process.
 - In a test that runs in Node.js, `import.meta.env` is `process.env`. So it has the keys that Vite+ removes in client code, and the values of other projects.
 - In a run with `test.projects`, the root config prints the errors of its own schema, also when no project that runs uses it.
 - With `NODE_ENV=development` in an env file, such as `.env.staging`, `vp build` makes a development build, as Vite does. `ENV.NODE_ENV` is `production` there: Vite sets the variable before the config runs, and takes the text of the file after the `config` hooks.
@@ -323,6 +325,11 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 
 - Fail `vp build` when client code reads a key that Vite+ removed from `import.meta.env`. Now it warns, and the code gets `undefined`.
 - Code that another tool bundles, such as a service worker, does not get `ENV`.
+- Vite+ knows only the values of the command that started it. When the script of a package has a `varlock run` or `vp dotenv exec` below the one of the workspace root, a secret of the root stays in `import.meta.env`, unless the schema of the package declares it. Without the inner command, or with an import of the root schema, the key goes.
+
+**Server code**
+
+- The check for the key of `@encryptInjectedEnv` does not see a key that `varlock/auto-load` creates after the first config of the process loaded a schema, such as in the second build of a script. The server reports the missing key when it starts.
 
 **Activation**
 

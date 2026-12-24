@@ -12,6 +12,7 @@
 
 import type { ConfigEnv } from 'vite';
 
+import type { JsonObject } from '../utils/json-value.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import type { LoadRequest } from './load-request.ts';
 import type { VarlockModules } from './varlock-modules.ts';
@@ -57,6 +58,8 @@ interface ProcessState {
   runningBuilds: Set<() => void>;
   /** The keys for `@encryptInjectedEnv` that varlock created for this process only. */
   temporaryKeys?: Set<string>;
+  /** A digest of each value that the parent processes resolved, and whether it is a secret. */
+  parentValues?: Readonly<JsonObject>;
 }
 
 const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');

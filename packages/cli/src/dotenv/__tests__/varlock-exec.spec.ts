@@ -1,5 +1,9 @@
-import { encryptEnvBlobSync, generateEncryptionKeyHex } from 'varlock/encrypt-env';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  decryptEnvBlobSync,
+  encryptEnvBlobSync,
+  generateEncryptionKeyHex,
+} from 'varlock/encrypt-env';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseEnvGraph } from '../env-graph.ts';
 import type {
@@ -61,6 +65,10 @@ beforeEach(async () => {
   }));
   ({ appliedGraph, hasLoadedText, requestLoad } = await import('../load-request.ts'));
   ({ execSyncVarlock } = await import('../varlock-exec.ts'));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 const request = (changes: Partial<LoadRequest> = {}) =>
@@ -231,6 +239,44 @@ describe('execSyncVarlock', () => {
     }
   });
 
+  it('does not say so for a value that an outer `varlock run` resolved', async () => {
+    // Below it, the tests have a schema of their own, without these items.
+    vi.stubEnv('__VARLOCK_PARENT_VALUES', undefined);
+    const { recordParentValues } = await import('../parent-env.ts');
+    const outer = { API: { value: 'root' }, HOST: { value: 'root' }, PORT: { value: 80 } };
+    const blob = JSON.stringify({ config: outer, overrideKeys: ['PORT'] });
+    recordParentValues((name) => (name === '__VARLOCK_ENV' ? blob : undefined), decryptEnvBlobSync);
+    request();
+    const inherited = '{"config":{"STAGE":{"value":"test"}},"overrideKeys":[]}';
+    // The test changes one of them, and the shell has another one.
+    load({ __VARLOCK_ENV: inherited, STAGE: 'test', API: 'root', HOST: 'of the test', PORT: '80' });
+    const { __VARLOCK_ENV: text = '' } = cli.runs[0].options.env ?? {};
+    const { overrideKeys } = parseEnvGraph(text) ?? {};
+    expect(overrideKeys).toEqual(expect.arrayContaining(['HOST', 'PORT']));
+    expect(overrideKeys).not.toContain('API');
+  });
+
+  it('leaves out an inherited item when the variable has the value of an outer process', async () => {
+    // Below `varlock run`, a global setup builds an app with `NAME` and `STAGE`.
+    // Vitest gives its workers the `NAME` that the process had before.
+    const { PARENT_VALUES, recordParentValues } = await import('../parent-env.ts');
+    vi.stubEnv(PARENT_VALUES, undefined);
+    const start = (env: NodeJS.ProcessEnv) =>
+      recordParentValues((name) => env[name], decryptEnvBlobSync);
+    start({ __VARLOCK_ENV: '{"config":{"NAME":{"value":"root"}},"overrideKeys":[]}' });
+    const items = { NAME: { value: 'app' }, STAGE: { value: 'app' }, TITLE: { value: 'app' } };
+    const inherited = JSON.stringify({ config: items, overrideKeys: [] });
+    start({ __VARLOCK_ENV: inherited, [PARENT_VALUES]: process.env[PARENT_VALUES] });
+    request();
+    load({ __VARLOCK_ENV: inherited, NAME: 'root', STAGE: 'of the test', TITLE: 'app' });
+    const { __VARLOCK_ENV: text = '' } = cli.runs[0].options.env ?? {};
+    const graph = parseEnvGraph(text);
+    // varlock takes a variable whose text is not the one of its item as an override.
+    expect(graph?.config).toHaveProperty('STAGE', items.STAGE);
+    expect(graph?.config).not.toHaveProperty('NAME');
+    expect(graph?.overrideKeys).not.toContain('NAME');
+  });
+
   it('says so also when varlock encrypted the inherited env', () => {
     // `varlock/auto-load` does that for a schema with `@encryptInjectedEnv`.
     const inherited = { config: { STAGE: { value: 'test' } }, overrideKeys: [] };
@@ -245,18 +291,24 @@ describe('execSyncVarlock', () => {
     expect(graph?.overrideKeys).not.toContain('STAGE');
   });
 
-  it('leaves out the keys that Vitest writes into a test worker, unless a test sets one', () => {
-    const inherited = '{"config":{"STAGE":{"value":"test"}},"overrideKeys":[]}';
-    const ofVite = { BASE_URL: '/', MODE: 'test', DEV: '1' };
+  it.each([
+    ['with a schema', { __VARLOCK_ENV: '{"config":{"A":{"value":"test"}},"overrideKeys":[]}' }],
+    ['without a schema', {}],
+  ])('leaves out the keys that Vitest writes into a worker of tests %s', (_, inherited) => {
+    const ofVite = { ...inherited, BASE_URL: '/docs/', MODE: 'test', DEV: '1' };
     request({ variables: { MODE: 'fast' } });
-    load({ ...ofVite, VITEST_WORKER_ID: '1', __VARLOCK_ENV: inherited });
+    load({ ...ofVite, VITEST_WORKER_ID: '1' });
     expect(cli.runs[0].options.env).toMatchObject({ MODE: 'fast' });
     expect(cli.runs[0].options.env).not.toHaveProperty('BASE_URL');
     expect(cli.runs[0].options.env).not.toHaveProperty('DEV');
-    // Another process with an inherited env, such as one of `vp dotenv exec`.
+    // A test starts `vp build` with the address of its server.
     request();
-    load({ ...ofVite, __VARLOCK_ENV: inherited });
-    expect(cli.runs[1].options.env).toMatchObject(ofVite);
+    load({ ...ofVite, VITEST_WORKER_ID: '1', BASE_URL: 'http://localhost:4000' });
+    expect(cli.runs[1].options.env).toMatchObject({ BASE_URL: 'http://localhost:4000' });
+    expect(cli.runs[1].options.env).not.toHaveProperty('MODE');
+    // Another process, such as one of `vp dotenv exec`.
+    load(ofVite);
+    expect(cli.runs[2].options.env).toMatchObject({ BASE_URL: '/docs/', MODE: 'test', DEV: '1' });
   });
 
   it.each([

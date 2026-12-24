@@ -20,7 +20,7 @@ describe('watchEnvFiles', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('watches the files that varlock loaded and those that do not exist yet', async () => {
+  it('watches each file that varlock looked for', async () => {
     fs.writeFileSync(path.join(root, '.env.schema'), '');
     // Like a named pipe, a directory is no regular file.
     fs.mkdirSync(path.join(root, '.env'));
@@ -31,15 +31,20 @@ describe('watchEnvFiles', () => {
     watchEnvFiles(resolved, {
       basePath: root,
       config: {},
-      sources: [{ path: '.env' }, { path: '.env.schema' }],
+      sources: [
+        { path: '.env' },
+        // The user can take its line with `# @disable` out again.
+        { path: 'shared/.env.local', enabled: false },
+        { path: '.env.schema' },
+      ],
       absentSourcePaths: ['.env.local', '.env.development'],
     });
-    const files = ['.env.local', '.env.development'].map((name) =>
+    const files = ['shared/.env.local', '.env.local', '.env.development'].map((name) =>
       normalizePath(path.join(root, name)),
     );
     expect(resolved.configFileDependencies).toEqual([known, ...files]);
     watchEnvFiles(resolved, undefined);
-    expect(resolved.configFileDependencies).toHaveLength(3);
+    expect(resolved.configFileDependencies).toHaveLength(4);
   });
 });
 

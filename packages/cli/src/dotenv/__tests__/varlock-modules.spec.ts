@@ -19,10 +19,20 @@ const KEY = 'a'.repeat(64);
 
 let importVarlock: typeof ImportVarlock;
 let version: string;
+/** The variables of the shell that a cached task hides. */
+let hidden: Record<string, string>;
+/** The schema files that Vite+ read. */
+let schemas: Array<string>;
 
 beforeEach(async () => {
   vi.resetModules();
   resetProcessState();
+  hidden = {};
+  schemas = [];
+  vi.doMock('@voidzero-dev/vite-task-client', () => ({
+    getEnv: (name: string) => hidden[name],
+    getEnvs: () => hidden,
+  }));
   version = supportedVarlockRange().replace('^', '');
   vi.doMock(import('../varlock.ts'), async (importOriginal) => ({
     ...(await importOriginal()),
@@ -32,6 +42,10 @@ beforeEach(async () => {
       version,
       directory,
     }),
+    readSchemas(files) {
+      schemas.push(...files);
+      return [];
+    },
   }));
   vi.doMock('@varlock/vite-integration', () => ({
     varlockVitePlugin: () => [],
@@ -106,6 +120,40 @@ describe('importVarlock', () => {
       failure = errorMessage(error);
     }
     expect(failure?.split(/, but |\. /)[1]).toBe(reason);
+  });
+
+  it.each([
+    ['has them itself', false, false],
+    ['is a cached task, which hides them', true, false],
+    ['is a cached task with `varlock/auto-load`', true, true],
+  ])('knows the values of `vp dotenv exec` when the command %s', async (_, isCached, isLoaded) => {
+    const parent = {
+      basePath: '/',
+      sources: [{ path: '.env.schema' }],
+      config: { TOKEN: { value: 'secret', isSensitive: true } },
+    };
+    const ofParent = {
+      __VARLOCK_ENV: encryptEnvBlobSync(JSON.stringify(parent), KEY),
+      _VARLOCK_ENV_KEY: KEY,
+    };
+    const own = { ...ofParent, __VARLOCK_ENV: isLoaded ? '{"config":{}}' : undefined };
+    for (const [name, value] of Object.entries(isCached ? own : ofParent)) {
+      vi.stubEnv(name, value);
+    }
+    vi.stubEnv('__VARLOCK_PARENT_VALUES', undefined);
+    hidden = isCached ? ofParent : {};
+    vi.doMock('varlock/env', () => {
+      // varlock copies the variables before it applies the env of the app.
+      const { __VARLOCK_ENV: blob, ...env } = process.env;
+      const userEnv = isLoaded ? env : { ...env, __VARLOCK_ENV: blob };
+      return { getPreInjectionProcessEnv: () => userEnv, initVarlockEnv() {} };
+    });
+    await importVarlock('/app', '/env');
+    const { isParentSecret } = await import('../parent-env.ts');
+    expect(isParentSecret('TOKEN', 'secret')).toBe(true);
+    // With these files as inputs, the task runs again when one of them changes.
+    const files = isCached ? [path.resolve('/.env.schema')] : [];
+    expect(schemas.filter((file) => !file.startsWith(path.normalize('/env')))).toEqual(files);
   });
 
   it('names the version when varlock does not load, and tries again', async () => {

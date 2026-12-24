@@ -44,7 +44,8 @@ export interface FakeVarlock {
   /**
    * Whether a load writes its values into `process.env`. As varlock does, it
    * first sets each variable back to its value before the first load. A load that
-   * fails writes only the graph, from which the test workers get their env.
+   * fails writes only the graph, from which the test workers get their env, and so
+   * does one with `@disableProcessEnvInjection`.
    */
   injectsEnv: boolean;
   error: string | undefined;
@@ -80,16 +81,22 @@ export function createFakeVarlock(): FakeVarlock {
       return;
     }
     firstEnv ??= { ...process.env };
+    setVariable('__VARLOCK_ENV', JSON.stringify(graph));
+    if (graph.settings?.disableProcessEnvInjection) {
+      return;
+    }
     for (const key of injected) {
       setVariable(key, undefined);
     }
     for (const [key, value] of Object.entries(firstEnv)) {
-      setVariable(key, value);
+      if (key !== '__VARLOCK_ENV') {
+        setVariable(key, value);
+      }
     }
+    const empty = graph.settings?.injectUndefinedAsEmpty ? '' : undefined;
     for (const [key, item] of Object.entries(graph.config)) {
-      setVariable(key, loadedText(item));
+      setVariable(key, loadedText(item) ?? empty);
     }
-    setVariable('__VARLOCK_ENV', JSON.stringify(graph));
     injected = Object.keys(graph.config);
   };
   const load = (root?: string) => {

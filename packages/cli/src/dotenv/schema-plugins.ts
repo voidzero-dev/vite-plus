@@ -20,7 +20,8 @@ import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
 import { keepLoadedEnv, loadBeforeConfig, loadSchema, recordInheritedEnv } from './load-schema.ts';
-import { inheritedItems } from './own-env.ts';
+import { testItems } from './own-env.ts';
+import { isParentSecret } from './parent-env.ts';
 import {
   allowOtherSchema,
   checkFinalRoot,
@@ -64,6 +65,9 @@ export interface DotenvPlugins {
   scan: Plugin;
 }
 
+/** The variable `key`, also when a cached `vp run` task hides it. */
+const readVariable = (key: string) => process.env[key] ?? hiddenVariable(key);
+
 /**
  * The checks for a variable that the user set. varlock removes the values of an
  * earlier load from `process.env`, but not those that a worker of `vp test` has
@@ -71,14 +75,12 @@ export interface DotenvPlugins {
  * Its public values count: they can come from the schema of a workspace root.
  */
 function environmentChecks(): Pick<ClientEnvOptions, 'isInEnvironment' | 'isParentSecret'> {
-  const inherited = inheritedItems(process.env);
-  const isInTests = isTestWorker();
-  const isParentSecret = (key: string) => !isInTests && inherited.get(key)?.isSensitive === true;
+  const ofTests = testItems(process.env);
+  const isSecret = (key: string) => !ofTests.has(key) && isParentSecret(key, readVariable(key));
   return {
     isInEnvironment: (key) =>
-      (process.env[key] ?? hiddenVariable(key)) !== undefined &&
-      !(isInTests ? inherited.has(key) : isParentSecret(key)),
-    isParentSecret,
+      readVariable(key) !== undefined && !ofTests.has(key) && !isSecret(key),
+    isParentSecret: isSecret,
   };
 }
 
@@ -170,7 +172,14 @@ async function applyNow(
       return runWithTestEnv(action);
     }
     ensureOwnEnv();
-    return isGuest && ownEnv !== undefined ? ownEnv.run(action) : action();
+    if (!isGuest || ownEnv === undefined) {
+      return action();
+    }
+    if (loadFailed(integration)) {
+      // `run` cannot give a failed load back, and no command uses its env.
+      endCommandEnv();
+    }
+    return ownEnv.run(action);
   };
 
   const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
@@ -184,7 +193,8 @@ async function applyNow(
   const serverInitNeedsKey =
     isBuild &&
     outputHasSecrets &&
-    integration.varlockLoadedEnv?.settings?.encryptInjectedEnv === true;
+    // An item without a type gives a text, as in `@encryptInjectedEnv=$VERCEL`.
+    Boolean(integration.varlockLoadedEnv?.settings?.encryptInjectedEnv);
   const hooks = integrationHooks(integrationPlugins, {
     externals: isBuild ? externals : [],
     serverInitHasSecrets: outputHasSecrets,
@@ -271,6 +281,8 @@ async function applyNow(
           });
           const serverEnv = ownEnv;
           refreshBeforeRestart(server, () => {
+            // A build in this process can have left another env, or an invalid one.
+            ensureOwnEnv();
             // The hooks of this server run on while the next config loads its env.
             ownEnv = undefined;
             const keepSchema = allowOtherSchema();

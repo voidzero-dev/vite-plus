@@ -6,14 +6,16 @@ import { pathToFileURL } from 'node:url';
 import { errorMessage, hookError } from '../utils/error.ts';
 import { recordAutoLoadKey } from './encryption-key.ts';
 import type { VarlockIntegration } from './integration.ts';
-import { VARLOCK_VARIABLE } from './integration.ts';
+import { loadedPaths, TEST_ENV_MARK, VARLOCK_VARIABLE } from './integration.ts';
 import { recordAppliedGraph } from './load-request.ts';
+import { PARENT_VALUES, recordParentValues } from './parent-env.ts';
 import { processState } from './process-state.ts';
-import { addHiddenVariables } from './task-env.ts';
+import { addHiddenVariables, hiddenVariable } from './task-env.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
   findVarlockPackage,
   missingVarlockMessage,
+  readSchemas,
   supportedVarlockRange,
   varlockVersionWarning,
 } from './varlock.ts';
@@ -68,6 +70,9 @@ interface VarlockEnvState {
   injectedProcessEnvKeys?: ReadonlyArray<string>;
 }
 
+/** The variables that Vite+ sets for the processes below this one. */
+const FOR_CHILDREN = new Set([TEST_ENV_MARK, PARENT_VALUES]);
+
 /**
  * Let varlock set back only the variables that it wrote. Before it writes the
  * values of a graph, also when server code imports varlock, it sets each variable
@@ -85,7 +90,7 @@ function keepChangedVariables(): void {
     ownKeys(copy) {
       const written = new Set(state.injectedProcessEnvKeys);
       for (const name of Object.keys({ ...copy, ...process.env })) {
-        if (written.has(name) || VARLOCK_VARIABLE.test(name)) {
+        if (written.has(name) || (VARLOCK_VARIABLE.test(name) && !FOR_CHILDREN.has(name))) {
           continue;
         }
         if (process.env[name] === undefined) {
@@ -134,6 +139,15 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
     }
     if (integration.varlockLoadedEnv !== undefined) {
       recordAppliedGraph(integration.varlockLoadedEnv);
+    }
+    const parent = recordParentValues(
+      (name) => userEnv[name] ?? hiddenVariable(name),
+      decryptEnvBlobSync,
+    );
+    if (parent !== undefined && hiddenVariable('__VARLOCK_ENV') !== undefined) {
+      // A cached task then runs again when one of these files changes. They say
+      // which values are secrets.
+      readSchemas(loadedPaths(parent));
     }
     return {
       integration,

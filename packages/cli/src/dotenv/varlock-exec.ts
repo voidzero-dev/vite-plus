@@ -21,6 +21,7 @@ import {
   recordFailedGraph,
   requestLoad,
 } from './load-request.ts';
+import { isParentValue } from './parent-env.ts';
 import { hiddenVariable, variablesHiddenFrom } from './task-env.ts';
 import { withVarlockDefaults } from './varlock.ts';
 import { VITE_KEYS } from './vite-env-files.ts';
@@ -49,15 +50,21 @@ function runVarlock(command: string, options: ExecOptions): ExecVarlockResult {
 }
 
 /**
- * `env` without the keys that Vite sets itself, such as `BASE_URL`, when it comes
- * from a test worker with the env of the tests. Vitest writes them there, so they
- * are no variables for the app that a test builds.
+ * `env` without the keys that Vite sets itself, such as `MODE`, when it comes from
+ * a test worker. Vitest writes them there, so they are no variables for the app
+ * that a test builds. But a test can set `BASE_URL` to the address of a server.
+ * The one of Vite is a path.
  */
 function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (env.VITEST_WORKER_ID === undefined || !('__VARLOCK_ENV' in env)) {
+  if (env.VITEST_WORKER_ID === undefined) {
     return env;
   }
-  return Object.fromEntries(Object.entries(env).filter(([name]) => !VITE_KEYS.has(name)));
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      ([name, value]) =>
+        !VITE_KEYS.has(name) || (name === 'BASE_URL' && value?.startsWith('/') === false),
+    ),
+  );
 }
 
 /**
@@ -79,17 +86,25 @@ function inheritedGraph(env: NodeJS.ProcessEnv): LoadedEnvGraph | undefined {
  * items as overrides. varlock ignores them otherwise, because it compares `env`
  * with the items of that graph only. A worker of `vp test` has the graph of the
  * tests there, and a test file can build an app whose schema has other items.
+ *
+ * A value from another process above this one is not an override. varlock would
+ * take it as one when the graph has another value for the item, so the graph goes
+ * on without the item.
  */
 function withOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const graph = inheritedGraph(env);
   if (graph?.overrideKeys === undefined) {
     return env;
   }
+  const isOfUser = (name: string) => !isParentValue(name, env[name]);
+  const config = Object.fromEntries(
+    Object.entries(graph.config).filter(([name]) => isOfUser(name)),
+  );
   const others = Object.keys(env).filter(
-    (name) => !Object.hasOwn(graph.config, name) && !VARLOCK_VARIABLE.test(name),
+    (name) => !Object.hasOwn(graph.config, name) && !VARLOCK_VARIABLE.test(name) && isOfUser(name),
   );
   const overrideKeys = [...new Set([...graph.overrideKeys, ...others])];
-  return { ...env, __VARLOCK_ENV: JSON.stringify({ ...graph, overrideKeys }) };
+  return { ...env, __VARLOCK_ENV: JSON.stringify({ ...graph, config, overrideKeys }) };
 }
 
 /**
