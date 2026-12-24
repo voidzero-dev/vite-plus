@@ -166,6 +166,41 @@ pub async fn effective_package_manager_version(
     Ok(version.to_string())
 }
 
+/// Whether `yarnPath` can select another Yarn release than the launcher in `cwd`.
+///
+/// This check needs no download. If it returns `true`, `effectivePackageManagerVersion`
+/// gives the version that runs.
+#[napi]
+pub fn yarn_may_delegate(cwd: String) -> Result<bool> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    Ok(vp_pm_cli::project_may_delegate(&cwd))
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct SystemPackageManager {
+    /// Missing if the version is unknown without a download, as for a Corepack shim
+    /// with an empty cache, or if the package manager fails to run.
+    pub version: Option<String>,
+}
+
+/// Return the system package manager that `downloadPackageManager` uses in `cwd`,
+/// or `null` if it downloads one or finds none.
+///
+/// This check needs no download.
+#[napi]
+pub async fn system_package_manager(
+    name: String,
+    cwd: String,
+) -> Result<Option<SystemPackageManager>> {
+    let cwd = AbsolutePathBuf::new(cwd.into()).ok_or(Error::from_reason("invalid cwd"))?;
+    let Some(kind) = PackageManagerType::from_name(&name) else { return Ok(None) };
+    let system = vp_pm_cli::system_for_local_cli(&cwd, kind).await.map_err(anyhow::Error::from)?;
+    Ok(system.map(|system| SystemPackageManager {
+        version: system.version.map(|version| version.to_string()),
+    }))
+}
+
 /// List the package managers `downloadPackageManager` can provide.
 ///
 /// Without a global install, only the package managers on PATH are available.

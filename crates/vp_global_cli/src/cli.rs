@@ -837,6 +837,9 @@ async fn managed_update(
     let concurrency = concurrency.unwrap_or(DEFAULT_GLOBAL_INSTALL_CONCURRENCY);
     let mut to_update: Vec<InstallTarget> = Vec::new();
     let mut node_mismatches: Vec<NodeMismatchPackage> = Vec::new();
+    // Named packages with install scripts that npm blocked. A package that also
+    // has another Node.js version goes to `node_mismatches` instead.
+    let mut blocked: Vec<InstallTarget> = Vec::new();
     // Recorded version-spec changes this update implies: `--latest` clears
     // specs, an explicit `pkg@spec` argument replaces the stored one.
     // Reinstalls record the new spec on their own, but packages already at
@@ -924,7 +927,9 @@ async fn managed_update(
                         metadata.latest_spec(),
                     ));
                 }
-                if !is_same_node_version(&metadata.platform.node, &current_node_version) {
+                let is_same_node =
+                    is_same_node_version(&metadata.platform.node, &current_node_version);
+                if metadata.blocked_scripts || !is_same_node {
                     // Match the spec `get_outdated_packages` resolves for this
                     // package, so the dedup against outdated results holds.
                     let spec = if version_spec.is_some() {
@@ -934,12 +939,17 @@ async fn managed_update(
                     } else {
                         metadata.update_spec()
                     };
-                    node_mismatches.push(NodeMismatchPackage {
-                        name: package_name,
-                        spec,
-                        version: metadata.version,
-                        installed_node: metadata.platform.node,
-                    });
+                    if is_same_node {
+                        let version = Some(metadata.version);
+                        blocked.push(InstallTarget { spec, version, deprecated: None });
+                    } else {
+                        node_mismatches.push(NodeMismatchPackage {
+                            name: package_name,
+                            spec,
+                            version: metadata.version,
+                            installed_node: metadata.platform.node,
+                        });
+                    }
                 }
                 managed_specs.push(package.clone());
             } else {
@@ -1035,6 +1045,11 @@ async fn managed_update(
     let failed_specs =
         report.failures.iter().map(|(spec, _)| spec.as_str()).collect::<HashSet<_>>();
 
+    blocked.retain(|target| {
+        !outdated_specs.contains(target.spec.as_str())
+            && !failed_specs.contains(target.spec.as_str())
+    });
+
     if should_reinstall_node_mismatches(
         &node_mismatches,
         &current_node_version,
@@ -1050,6 +1065,8 @@ async fn managed_update(
             InstallTarget { spec: package.spec, version, deprecated: None }
         }));
     }
+    // If two arguments name the same package, the last target wins. An update must win over a retry.
+    to_update.splice(0..0, blocked);
 
     // Installs save the new spec only after they succeed.
     let to_update_set = to_update.iter().map(|target| target.spec.as_str()).collect::<HashSet<_>>();
