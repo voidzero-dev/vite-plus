@@ -607,7 +607,7 @@ jobs:
       - uses: ./.github/actions/build-windows-cli
         with:
           profile: ci
-          save-cache: ${{ github.ref_name == 'main' }}
+          save-cache: true
 
   cli-e2e-test:
     name: CLI E2E test
@@ -1183,7 +1183,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          save-cache: ${{ github.ref_name == 'main' }}
+          save-cache: true
           cache-key: cli-snapshot-test-${{ matrix.target }}-ci
           # The Linux GNU build generates the binding types.
           reuse-rolldown-crates: ${{ matrix.target == 'aarch64-apple-darwin' }}
