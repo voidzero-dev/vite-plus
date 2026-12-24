@@ -24,6 +24,7 @@ import {
   removeMigratedConfigFile,
   removeReplacedDevDependency,
 } from './shared.ts';
+import { getWorkspaceProjectPaths } from './source-scan.ts';
 
 function showTsdownMigrationOptions(
   targetLabel = 'the project root',
@@ -421,7 +422,7 @@ export async function migrateTsupToTsdown(
   // gets its own `tsdown.config.*`, which `mergeTsdownConfigFile` then picks
   // up per-project — mirroring how `tsdown.config.*` itself is merged.
   const rootPath = path.resolve(projectPath);
-  const targets = [rootPath, ...(packages ?? []).map((p) => path.resolve(rootPath, p.path))];
+  const targets = getWorkspaceProjectPaths({ rootDir: rootPath, packages });
   const tsupTargets = targets.filter((target) =>
     target === rootPath ? !!tsupConfigFile && !keepsTsup(target) : hasMigratableTsupConfig(target),
   );
