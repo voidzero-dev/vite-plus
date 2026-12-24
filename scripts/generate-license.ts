@@ -191,9 +191,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   if (existingContent !== licenseFileContent) {
     fs.writeFileSync(options.outputPath, licenseFileContent);
     const outputFileName = path.basename(options.outputPath);
-    console.error(
-      `\u001b[33m\n${outputFileName} updated. You should commit the updated file.\n\u001b[0m`,
-    );
+    console.error(`\u001b[33m\n${outputFileName} updated.\n\u001b[0m`);
   }
 }
 

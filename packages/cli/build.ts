@@ -163,6 +163,7 @@ const napiArgs = process.argv.slice(2).filter((arg) => !customFlags.has(arg));
 
 if (!skipTs) {
   const bundledModules = await buildWithTsdown();
+  const promptsDir = join(projectDir, '..', 'prompts');
   generateLicenseFile({
     title: 'Vite-Plus CLI license',
     packageName: 'Vite-Plus',
@@ -171,6 +172,13 @@ if (!skipTs) {
     bundledModules,
     // The CLI bundles only the manifest of core.
     excludePackageNames: ['vite-plus', CORE_PACKAGE_NAME],
+    extraPackages: [
+      {
+        // Its dist contains inlined packages. The build of prompts writes their notices.
+        packageDir: promptsDir,
+        licensePaths: [join(promptsDir, 'dist', 'LICENSE')],
+      },
+    ],
   });
   if (!existsSync(join(projectDir, 'LICENSE'))) {
     throw new Error('LICENSE was not generated during build');

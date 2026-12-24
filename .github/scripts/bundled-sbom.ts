@@ -238,7 +238,8 @@ function compare(raw: Set<string>, final: Set<string>): InventoryDiff {
 // The LICENSE must name every component. Nested headings are the packages in the
 // notice of another package, for example in the `LICENSE.md` of Vite.
 function missingNotices(pkg: string, components: Iterable<string>): Array<string> {
-  const license = readFileSync(join(root, 'packages', pkg, 'LICENSE'), 'utf8');
+  const file = pkg === 'prompts' ? 'dist/LICENSE' : 'LICENSE';
+  const license = readFileSync(join(root, 'packages', pkg, file), 'utf8');
   const names = new Set(
     [...license.matchAll(/^(?:> )?## (.+)$/gm)].flatMap(([, heading]) => heading.split(', ')),
   );

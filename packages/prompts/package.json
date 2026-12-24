@@ -28,13 +28,13 @@
   },
   "dependencies": {
     "@clack/core": "catalog:",
-    "fast-string-width": "^3.0.0",
-    "fast-wrap-ansi": "^0.2.0",
-    "is-unicode-supported": "^2.0.0",
     "picocolors": "^1.0.0",
     "sisteransi": "^2.0.0"
   },
   "devDependencies": {
+    "fast-string-width": "^3.0.0",
+    "fast-wrap-ansi": "^0.2.0",
+    "is-unicode-supported": "^2.0.0",
     "signal-exit": "catalog:",
     "tsdown": "catalog:"
   }
