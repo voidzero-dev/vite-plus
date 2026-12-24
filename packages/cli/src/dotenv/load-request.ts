@@ -37,7 +37,8 @@ export interface LoadRequest {
   /**
    * In a test process, the variables that a global setup or a test set while
    * builds run, and that the values of this load replace. The tests get them
-   * back when the build ends.
+   * back when the build ends. For a load that failed, the variables that the
+   * values of an earlier load replace.
    */
   hiddenVariables?: Readonly<NodeJS.ProcessEnv>;
   /**

@@ -964,6 +964,31 @@ describe('`vp dev`', () => {
     expect(process.env.TITLE).toBe('of the shell');
   });
 
+  it('has the variables that a script sets after a build, when it restarts', async () => {
+    write('.env.schema');
+    varlock.injectsEnv = true;
+    for (const value of ['development', 'production']) {
+      varlock.graphs[value] = { config: { STAGE: { value }, TITLE: { value } } };
+    }
+    vi.stubEnv('STAGE', undefined);
+    vi.stubEnv('TITLE', 'of the shell');
+    const server = await startServer(defineConfig({ root }));
+    await resolve(defineConfig({ root }), 'build');
+    vi.stubEnv('STAGE', 'of the script');
+    vi.stubEnv('TITLE', undefined);
+    await server.restart();
+    expect(varlock.loads.at(-1)).toEqual({
+      root,
+      environment: 'development',
+      variables: { STAGE: 'of the script', TITLE: undefined },
+    });
+    // Without a new value, the server keeps its own env.
+    await resolve(defineConfig({ root }), 'build');
+    const { length } = varlock.loads;
+    await server.restart();
+    expect(varlock.loads).toHaveLength(length);
+  });
+
   it('does not bring the old env back when it answers in a restart', async () => {
     write('.env.schema');
     varlock.injectsEnv = true;

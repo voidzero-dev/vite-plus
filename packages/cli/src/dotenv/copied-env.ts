@@ -105,26 +105,30 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
 
 /**
  * The names of `variables` that have a text of an env file that only varlock can
- * resolve. An empty text is one: varlock can read it as no value.
+ * resolve. An empty text is one, because varlock can read it as no value. But when
+ * a file that decides has another text, the empty one turns that value off.
  */
 export function unresolvedCopies(
   variables: Readonly<NodeJS.ProcessEnv>,
   schemaRoot: string,
   mode: string,
 ): Set<string> {
-  const copies = new Set<string>();
-  const isUnresolved = (name: string) =>
-    variables[name] === '' || UNRESOLVED_TEXT.test(variables[name] ?? '');
-  if (Object.keys(variables).some(isUnresolved)) {
-    for (const directory of envFileDirectories(schemaRoot)) {
-      for (const [name, { files }] of textsInFiles(directory, mode)) {
-        if (isUnresolved(name) && files.some(({ text }) => text === variables[name])) {
-          copies.add(name);
-        }
-      }
-    }
+  const names = Object.keys(variables).filter(
+    (name) => variables[name] === '' || UNRESOLVED_TEXT.test(variables[name] ?? ''),
+  );
+  if (names.length === 0) {
+    return new Set();
   }
-  return copies;
+  const directories = envFileDirectories(schemaRoot).map((directory) =>
+    textsInFiles(directory, mode),
+  );
+  const copies = names.filter((name) => {
+    const sources = directories.flatMap((texts) => texts.get(name) ?? []);
+    return variables[name] === ''
+      ? sources.length > 0 && sources.every(({ files }) => files.at(-1)?.text === '')
+      : sources.some(({ files }) => files.some(({ text }) => text === variables[name]));
+  });
+  return new Set(copies);
 }
 
 /**

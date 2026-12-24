@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import type { InlineConfig } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { defineConfig } from '../../define-config.ts';
+import type { LoadedEnvGraph } from '../integration.ts';
 import { TEST_ENV_MARK } from '../integration.ts';
 import {
   appliedGraph,
@@ -111,6 +114,8 @@ describe('restoreClientEnv', () => {
 });
 
 describe('in a test file, whose process has the env of the tests', () => {
+  let graph: LoadedEnvGraph;
+
   beforeEach(() => {
     const values = { VITE_API: 'tests', VITE_PIN: 'tests', TOKEN: 'tests', VITE_SHELL: 'shell' };
     const config = Object.fromEntries(
@@ -119,7 +124,7 @@ describe('in a test file, whose process has the env of the tests', () => {
     for (const [key, value] of Object.entries(values)) {
       vi.stubEnv(key, value);
     }
-    const graph = { basePath: root, config, overrideKeys: ['VITE_SHELL'] };
+    graph = { basePath: root, config, overrideKeys: ['VITE_SHELL'] };
     vi.stubEnv('__VARLOCK_ENV', JSON.stringify(graph));
     vi.stubEnv(TEST_ENV_MARK, 'test');
     fs.writeFileSync(path.join(root, '.env'), 'VITE_API=own\nTOKEN=own\nVITE_SHELL=own\n');
@@ -149,6 +154,35 @@ describe('in a test file, whose process has the env of the tests', () => {
     expect(loadEnv('test', root, '')).toMatchObject({ ...resolved, TOKEN: 'tests' });
     expect(loadEnv('test', app)).toEqual({ VITE_API: 'app', VITE_SHELL: 'shell' });
     expect(loadEnv('test', false)).toEqual({ VITE_SHELL: 'shell' });
+  });
+
+  it('`loadEnv` has none of them in the vite.config.ts of an app', async () => {
+    startEnvironment();
+    // `define` can write them into the client code.
+    const env = { command: 'build', mode: 'test' } as const;
+    const own = { VITE_API: 'own', VITE_SHELL: 'shell' };
+    const config = defineConfig(({ mode }) => ({ define: loadEnv(mode, root) }));
+    expect(config(env)).toMatchObject({ define: own });
+    vi.resetModules();
+    const copy = await import('../own-env.ts');
+    const asyncConfig = defineConfig(async ({ mode }) => {
+      await setImmediate();
+      return { define: { ...loadEnv(mode, root), COPY: copy.loadEnv(mode, root) } };
+    });
+    const result = asyncConfig(env);
+    // The test file goes on.
+    expect(loadEnv('test', root)).toMatchObject({ VITE_API: 'tests' });
+    expect((await result).define).toEqual({ ...own, COPY: own });
+  });
+
+  it('an app has none of them also with `@disableProcessEnvInjection`', async () => {
+    // Vitest gives the client keys to its workers.
+    const settings = { disableProcessEnvInjection: true };
+    vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ ...graph, settings }));
+    startEnvironment();
+    const own = { VITE_API: 'own', VITE_SHELL: 'shell' };
+    expect(loadEnv('production', root)).toEqual(own);
+    expect((await clientEnv()).after).toEqual(own);
   });
 
   it('is the one of `varlock run` when the tests have no schema', async () => {

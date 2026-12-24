@@ -19,7 +19,13 @@ import { callConfigHooks, integrationHooks } from './integration-hooks.ts';
 import type { VarlockLoadState, VarlockPluginOptions } from './integration.ts';
 import { BUILD_PHASE, loadFailed } from './integration.ts';
 import type { LoadOptions } from './load-schema.ts';
-import { keepLoadedEnv, loadBeforeConfig, loadSchema, recordInheritedEnv } from './load-schema.ts';
+import {
+  keepLoadedEnv,
+  keepSetVariables,
+  loadBeforeConfig,
+  loadSchema,
+  recordInheritedEnv,
+} from './load-schema.ts';
 import { testItems } from './own-env.ts';
 import { isParentSecret } from './parent-env.ts';
 import {
@@ -282,7 +288,7 @@ async function applyNow(
           const serverEnv = ownEnv;
           refreshBeforeRestart(server, () => {
             // A build in this process can have left another env, or an invalid one.
-            ensureOwnEnv();
+            keepSetVariables(varlock, ensureOwnEnv);
             // The hooks of this server run on while the next config loads its env.
             ownEnv = undefined;
             const keepSchema = allowOtherSchema();
