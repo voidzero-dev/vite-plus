@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use napi::{Error, anyhow, bindgen_prelude::*};
 use napi_derive::napi;
-use vp_error::Error::{UnrecognizedPackageManager, UnsupportedPackageManagerField};
+use vp_error::Error::{UnrecognizedPackageManager, UnsupportedDeclaration};
 use vp_pm_cli::{
     PackageManager, PackageManagerSource, PackageManagerType, get_package_manager_type_and_version,
 };
@@ -306,9 +306,13 @@ pub async fn detect_workspace(cwd: String) -> Result<DetectWorkspaceResult> {
                 root: Some(workspace_root_path),
             })
         }
-        // A version that is not exact makes the field invalid, so it stays an error.
+        // Other unsupported declarations stay errors: a `packageManager` version that is
+        // not exact, and `devEngines.packageManager`.
         Err(
-            UnsupportedPackageManagerField { exact_version: true, .. } | UnrecognizedPackageManager,
+            UnsupportedDeclaration(vp_error::UnsupportedDeclaration {
+                exact_version: true, ..
+            })
+            | UnrecognizedPackageManager,
         ) => Ok(DetectWorkspaceResult {
             package_manager_name: None,
             package_manager_version: None,

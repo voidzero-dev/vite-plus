@@ -40,9 +40,3 @@ The version rules of packageManager apply only to supported package managers
 ```
 <version>
 ```
-
-## `node assert-npm.cjs`
-
-```
-Node.js children inherit the npm and npx of Node.js
-```

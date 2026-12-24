@@ -103,8 +103,8 @@ pub async fn execute(
     let mut unsupported = None;
     let package_manager = if scope.includes_package_managers() {
         match resolve_package_manager_info(&cwd, scope, &config).await {
-            Err(error) if error.unsupported_declaration().is_some() => {
-                unsupported = Some(error);
+            Err(Error::Install(vp_error::Error::UnsupportedDeclaration(declaration))) => {
+                unsupported = Some(declaration);
                 None
             }
             info => info?,
@@ -152,14 +152,14 @@ pub async fn execute(
         ]);
         print_rows("Package Manager", &rows);
     }
-    if let Some(declaration) = unsupported.as_ref().and_then(Error::unsupported_declaration) {
+    if let Some(declaration) = unsupported {
         if scope.includes_node() {
             vp_shared::output::print_stdout_line(format_args!(""));
         }
         print_rows(
             "Package Manager",
             &[
-                ("Declared".into(), declaration.declared.into()),
+                ("Declared".into(), declaration.declared.to_string()),
                 ("Source".into(), declaration.field.into()),
                 ("Status".into(), "not managed by Vite+".into()),
             ],

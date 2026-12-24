@@ -38,24 +38,9 @@ pub enum Error {
     #[error("Unsupported package manager: {0}")]
     UnsupportedPackageManager(Str),
 
-    /// `declared` is `name@version`, without the integrity hash. `exact_version` says
-    /// whether the version has the format that the field requires.
-    #[error(
-        "packageManager {declared:?} in {} is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.",
-        .package_json_path.as_path().display()
-    )]
-    UnsupportedPackageManagerField {
-        declared: Str,
-        exact_version: bool,
-        package_json_path: AbsolutePathBuf,
-    },
-
-    /// `declared` lists the name of each entry.
-    #[error(
-        "devEngines.packageManager {declared:?} in {} is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.",
-        .package_json_path.as_path().display()
-    )]
-    UnsupportedDevEnginesPackageManager { declared: Str, package_json_path: AbsolutePathBuf },
+    /// A command that does not need the package manager can continue after this error.
+    #[error(transparent)]
+    UnsupportedDeclaration(#[from] UnsupportedDeclaration),
 
     #[error("Unrecognized any package manager, please specify the package manager")]
     UnrecognizedPackageManager,
@@ -145,33 +130,7 @@ pub enum Error {
     Anyhow(#[from] anyhow::Error),
 }
 
-/// A `package.json` declaration of a package manager that Vite+ does not support.
-#[derive(Debug, Clone, Copy)]
-pub struct UnsupportedDeclaration<'a> {
-    pub declared: &'a str,
-    pub field: &'static str,
-    pub package_json_path: &'a AbsolutePath,
-}
-
 impl Error {
-    /// The declaration, if the error says that the project declares a package
-    /// manager that Vite+ does not support.
-    ///
-    /// Only a command that runs the package manager must stop for this error.
-    #[must_use]
-    pub fn unsupported_declaration(&self) -> Option<UnsupportedDeclaration<'_>> {
-        let (field, declared, package_json_path) = match self {
-            Self::UnsupportedPackageManagerField { declared, package_json_path, .. } => {
-                ("packageManager", declared, package_json_path)
-            }
-            Self::UnsupportedDevEnginesPackageManager { declared, package_json_path } => {
-                ("devEngines.packageManager", declared, package_json_path)
-            }
-            _ => return None,
-        };
-        Some(UnsupportedDeclaration { declared, field, package_json_path })
-    }
-
     /// Whether the error says that an artifact failed its integrity check, or
     /// that vp cannot check it.
     ///
@@ -189,6 +148,23 @@ impl Error {
                 | Self::UnsupportedHashAlgorithm(_)
         )
     }
+}
+
+/// A `package.json` declaration of a package manager that Vite+ does not support.
+#[derive(Error, Debug)]
+#[error(
+    "{field} {declared:?} in {} is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.",
+    .package_json_path.as_path().display()
+)]
+pub struct UnsupportedDeclaration {
+    pub field: &'static str,
+    /// `name@version` without the integrity hash for `packageManager`, or the name
+    /// of each entry for `devEngines.packageManager`.
+    pub declared: Str,
+    /// Whether `packageManager` has the exact version that the field requires.
+    /// Always false for `devEngines.packageManager`.
+    pub exact_version: bool,
+    pub package_json_path: AbsolutePathBuf,
 }
 
 /// Details of a package-manager download that vp cannot check, because the

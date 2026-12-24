@@ -14,17 +14,7 @@ use crate::error::Error;
 pub(crate) async fn resolve_current(
     cwd: &AbsolutePath,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    resolve_current_for(cwd, None).await
-}
-
-fn resolve_spec(
-    cwd: &AbsolutePath,
-    override_spec: Option<&PackageManagerSpec>,
-) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    Ok(resolve_environment_package_manager_spec(
-        cwd,
-        override_spec.map(|(kind, version, hash)| (*kind, version.as_str(), hash.as_deref())),
-    )?)
+    resolve_current_in(cwd, EnvScope::All).await
 }
 
 /// A project that declares an unsupported package manager selects none for the
@@ -32,17 +22,18 @@ fn resolve_spec(
 /// The commands that run the package manager read the declaration again and fail.
 ///
 /// The `pm` scope asks for the package manager of the project, so it keeps the error.
-fn none_if_unsupported(
+fn resolve_spec(
+    cwd: &AbsolutePath,
     scope: EnvScope,
-    resolution: Result<Option<EnvironmentPackageManagerResolution>, Error>,
+    override_spec: Option<&PackageManagerSpec>,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    match resolution {
-        Err(error)
-            if scope != EnvScope::PackageManagers && error.unsupported_declaration().is_some() =>
-        {
+    let override_spec =
+        override_spec.map(|(kind, version, hash)| (*kind, version.as_str(), hash.as_deref()));
+    match resolve_environment_package_manager_spec(cwd, override_spec) {
+        Err(vp_error::Error::UnsupportedDeclaration(_)) if scope != EnvScope::PackageManagers => {
             Ok(None)
         }
-        resolution => resolution,
+        resolution => Ok(resolution?),
     }
 }
 
@@ -83,10 +74,7 @@ pub(crate) async fn resolve_shim_for(
     let override_spec = version
         .map(|version| parse_package_manager_spec_with_hash(&format!("{expected}@{version}")))
         .transpose()?;
-    let resolution = none_if_unsupported(
-        EnvScope::PackageManager(expected),
-        resolve_spec(cwd, override_spec.as_ref()),
-    )?;
+    let resolution = resolve_spec(cwd, EnvScope::PackageManager(expected), override_spec.as_ref())?;
     let mut resolution = resolve_selection(cwd, resolution, Some(expected)).await?;
     if override_spec.is_some()
         && let Some(resolution) = &mut resolution
@@ -120,12 +108,12 @@ pub(crate) fn environment_version(kind: PackageManagerType) -> Option<String> {
     .map(str::to_string)
 }
 
-pub(crate) async fn resolve_current_for(
+pub(crate) async fn resolve_current_in(
     cwd: &AbsolutePath,
-    expected: Option<PackageManagerType>,
+    scope: EnvScope,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    let resolution = resolve_current_spec(cwd).await?;
-    resolve_selection(cwd, resolution, expected).await
+    let resolution = resolve_current_spec_in(cwd, scope)?;
+    resolve_selection(cwd, resolution, scope.package_manager()).await
 }
 
 pub(crate) async fn resolve_current_or_fallback_for(
@@ -149,7 +137,14 @@ pub(crate) fn resolve_current_spec_in(
     cwd: &AbsolutePath,
     scope: EnvScope,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    none_if_unsupported(scope, resolve_declared_spec(cwd))
+    let selected = vp_pm_cli::package_manager_override()?;
+    let mut resolution = resolve_spec(cwd, scope, selected.as_ref())?;
+    if selected.is_some()
+        && let Some(resolution) = &mut resolution
+    {
+        resolution.source = config::PACKAGE_MANAGER_ENV_VAR.into();
+    }
+    Ok(resolution)
 }
 
 /// Like [`resolve_current_spec`], but keep the error for an unsupported package
@@ -157,14 +152,7 @@ pub(crate) fn resolve_current_spec_in(
 pub(crate) fn resolve_declared_spec(
     cwd: &AbsolutePath,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    let selected = vp_pm_cli::package_manager_override()?;
-    let mut resolution = resolve_spec(cwd, selected.as_ref())?;
-    if selected.is_some()
-        && let Some(resolution) = &mut resolution
-    {
-        resolution.source = config::PACKAGE_MANAGER_ENV_VAR.into();
-    }
-    Ok(resolution)
+    resolve_current_spec_in(cwd, EnvScope::PackageManagers)
 }
 
 /// Both entry points select a family before looking up its default version.
@@ -203,7 +191,7 @@ pub(crate) async fn resolve_from_files_in(
     cwd: &AbsolutePath,
     scope: EnvScope,
 ) -> Result<Option<EnvironmentPackageManagerResolution>, Error> {
-    let resolution = none_if_unsupported(scope, resolve_spec(cwd, None))?;
+    let resolution = resolve_spec(cwd, scope, None)?;
     resolve_selection(cwd, resolution, scope.package_manager()).await
 }
 

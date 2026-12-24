@@ -26,7 +26,7 @@ The highest-priority signal. If the root `package.json` contains a `packageManag
 
 **Errors**:
 
-- Unknown name → `UnsupportedPackageManagerField` error, for any version. Commands that run the package manager fail. The shims and `vp env` select no package manager.
+- Unknown name → `UnsupportedDeclaration` error, for any version. Commands that run the package manager fail, and so do `vp env install pm`, `vp env use pm`, and `vp env print pm`. The shims and the other `vp env` commands select no package manager.
 - Invalid semver → `PackageManagerVersionInvalid` error
 
 **Reference**: [Node.js Corepack packageManager field](https://nodejs.org/api/packages.html#packagemanager)

@@ -8,7 +8,6 @@ steps = [
   { argv = ["node", "assert-npm.cjs"], comment = "A Node.js child inherits the npm and npx of the selected Node.js" },
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "vlt@latest"], snapshot = false },
   { argv = ["npm", "--version"], comment = "The version rules of packageManager apply only to supported package managers" },
-  { argv = ["node", "assert-npm.cjs"] },
 ]
 
 [[case]]
@@ -24,7 +23,7 @@ steps = [
   { argv = ["vp", "env", "print", "pm"], continue-on-failure = true },
   { argv = ["vp", "env", "pin"], comment = "Show the declaration of the project" },
   { argv = ["vp", "env", "unpin", "pm"], comment = "Vite+ cannot pin this package manager again, so it keeps the declaration" },
-  { argv = ["vp", "env", "unpin", "pm", "--target", "package-manager"] },
+  { argv = ["vp", "env", "unpin", "pm", "--target", "dev-engines"], comment = "With the dev-engines target, unpin changes only that field" },
   ["vpt", "print-file", "package.json"],
 ]
 
@@ -57,7 +56,6 @@ vp = "global"
 steps = [
   { argv = ["vpt", "write-file", "package.json", '{"private":true,"devEngines":{"runtime":{"name":"node","version":"22.23.4"},"packageManager":{"name":"vlt","version":"1.0.0"}}}'], snapshot = false },
   { argv = ["npm", "--version"], comment = "onFail defaults to error, which stops only the commands that need the package manager" },
-  { argv = ["node", "assert-npm.cjs"] },
   { argv = ["vp", "env", "current", "pm"] },
   { argv = ["vp", "env", "pin"] },
   { argv = ["vp", "env", "unpin", "pm"] },

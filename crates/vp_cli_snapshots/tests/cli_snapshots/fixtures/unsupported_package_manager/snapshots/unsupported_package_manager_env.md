@@ -85,16 +85,20 @@ Vite+ cannot pin this package manager again, so it keeps the declaration
 VITE+ - The Unified Toolchain for the Web
 
 Vite+ does not manage vlt@1.0.0. No changes made.
-  Source: package.json (packageManager)
+  File: package.json
+  Field: packageManager
 ```
 
-## `vp env unpin pm --target package-manager`
+## `vp env unpin pm --target dev-engines`
+
+With the dev-engines target, unpin changes only that field
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
-Vite+ does not manage vlt@1.0.0. No changes made.
-  Source: package.json (packageManager)
+No matching package-manager pin found. No changes made.
+  File: package.json
+  Checked fields: devEngines.packageManager
 ```
 
 ## `vpt print-file package.json`

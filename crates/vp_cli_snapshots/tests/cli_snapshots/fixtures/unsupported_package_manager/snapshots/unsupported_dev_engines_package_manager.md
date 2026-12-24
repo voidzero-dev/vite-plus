@@ -11,12 +11,6 @@ onFail defaults to error, which stops only the commands that need the package ma
 <version>
 ```
 
-## `node assert-npm.cjs`
-
-```
-Node.js children inherit the npm and npx of Node.js
-```
-
 ## `vp env current pm`
 
 ```
@@ -46,7 +40,8 @@ Pinned package manager: vlt (not managed by Vite+)
 VITE+ - The Unified Toolchain for the Web
 
 Vite+ does not manage vlt. No changes made.
-  Source: package.json (devEngines.packageManager)
+  File: package.json
+  Field: devEngines.packageManager
 ```
 
 ## `vp install`

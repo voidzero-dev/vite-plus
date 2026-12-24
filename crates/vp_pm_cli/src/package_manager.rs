@@ -15,7 +15,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::fs::remove_dir_all;
-use vp_error::Error;
+use vp_error::{Error, UnsupportedDeclaration};
 use vp_shared::OnFail;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
@@ -1215,10 +1215,13 @@ fn get_package_manager_from_dev_engines(
             ));
             Ok(None)
         }
-        OnFail::Error | OnFail::Download => Err(Error::UnsupportedDevEnginesPackageManager {
+        OnFail::Error | OnFail::Download => Err(UnsupportedDeclaration {
+            field: "devEngines.packageManager",
             declared: names,
+            exact_version: false,
             package_json_path: workspace_root.path.join("package.json"),
-        }),
+        }
+        .into()),
     }
 }
 
@@ -1301,13 +1304,13 @@ fn parse_package_manager_field(
     };
 
     // Check the name first. The version rules apply only to a supported package manager.
-    let package_manager_type = PackageManagerType::from_name(name).ok_or_else(|| {
-        Error::UnsupportedPackageManagerField {
+    let package_manager_type =
+        PackageManagerType::from_name(name).ok_or_else(|| UnsupportedDeclaration {
+            field: "packageManager",
             declared: vt_str::format!("{name}@{version}"),
             exact_version: semver::Version::parse(version).is_ok(),
             package_json_path: package_json_path.to_absolute_path_buf(),
-        }
-    })?;
+        })?;
     // check if the version is a valid semver
     semver::Version::parse(version).map_err(|_| Error::PackageManagerVersionInvalid {
         name: name.into(),
@@ -4973,7 +4976,11 @@ mod tests {
 
         let (workspace_root, _) = find_workspace_root(&temp_dir_path).unwrap();
         let result = get_package_manager_type_and_version(&workspace_root, None);
-        assert!(matches!(result, Err(Error::UnsupportedDevEnginesPackageManager { .. })));
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedDeclaration(declaration))
+                if declaration.field == "devEngines.packageManager"
+        ));
     }
 
     #[tokio::test]
@@ -5041,7 +5048,11 @@ mod tests {
 
         let (workspace_root, _) = find_workspace_root(&temp_dir_path).unwrap();
         let result = get_package_manager_type_and_version(&workspace_root, None);
-        assert!(matches!(result, Err(Error::UnsupportedDevEnginesPackageManager { .. })));
+        assert!(matches!(
+            result,
+            Err(Error::UnsupportedDeclaration(declaration))
+                if declaration.field == "devEngines.packageManager"
+        ));
     }
 
     #[tokio::test]
@@ -5392,8 +5403,10 @@ mod tests {
         ] {
             create_package_json(&temp_dir_path, &format!(r#"{{"packageManager": "{field}"}}"#));
 
-            let error = PackageManager::builder(&temp_dir_path).build().await.unwrap_err();
-            let declaration = error.unsupported_declaration().unwrap();
+            let result = PackageManager::builder(&temp_dir_path).build().await;
+            let Err(Error::UnsupportedDeclaration(declaration)) = result else {
+                panic!("Expected UnsupportedDeclaration error");
+            };
             assert_eq!(declaration.declared, declared);
             assert_eq!(declaration.field, "packageManager");
         }
