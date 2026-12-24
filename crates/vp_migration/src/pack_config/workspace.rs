@@ -1,9 +1,10 @@
 use std::{path::Path, sync::LazyLock};
 
+use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
 use regex::Regex;
 
-use super::{pack_options, property_value};
+use super::{pack_options, property_value, with_constants};
 use crate::import_rewriter::{is_tsdown_config_file, is_vite_config_file};
 
 /// Whether a config above the package passes it a `fixedExtension` other than `false`.
@@ -29,15 +30,23 @@ fn passes_fixed_extension(config: &Path) -> bool {
     }
     let grep = SupportLang::TypeScript.ast_grep(&content);
     let options = if standalone { vec![grep.root()] } else { pack_options(&grep.root()) };
-    let values = |name: &'static str| {
-        options
-            .iter()
-            .flat_map(|node| node.dfs())
-            .filter(|node| node.kind() == "object")
-            .filter_map(move |object| property_value(&object, name))
-    };
-    values("fixedExtension").any(|value| value.kind() != "false")
-        && (values("workspace").next().is_some() || config.parent().is_some_and(has_workspace_flag))
+    // Each config in an array is a build of its own, so read it with the constants it uses.
+    let flag = config.parent().is_some_and(has_workspace_flag);
+    options.iter().flat_map(|node| node.dfs()).filter(|node| node.kind() == "object").any(
+        |object| {
+            let object = with_constants(vec![object]);
+            sets(&object, "fixedExtension") && (flag || sets(&object, "workspace"))
+        },
+    )
+}
+
+fn sets<D: Doc>(options: &[Node<'_, D>], name: &str) -> bool {
+    options
+        .iter()
+        .flat_map(|node| node.dfs())
+        .filter(|node| node.kind() == "object")
+        .filter_map(|object| property_value(&object, name))
+        .any(|value| value.kind() != "false")
 }
 
 /// `tsdown -W` turns on workspace mode without the `workspace` option.

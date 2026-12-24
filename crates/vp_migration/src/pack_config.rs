@@ -458,11 +458,16 @@ pub(crate) fn removed_skip_warning(
 
 /// Every `pack` property, and the local constants it references.
 fn pack_options<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>> {
-    let mut options: Vec<_> = root
+    let options = root
         .dfs()
         .filter(|node| node.kind() == "object")
         .filter_map(|object| find_property(&object, "pack"))
         .collect();
+    with_constants(options)
+}
+
+/// Adds the local constants that the options reference.
+fn with_constants<D: Doc>(mut options: Vec<Node<'_, D>>) -> Vec<Node<'_, D>> {
     let mut index = 0;
     while let Some(option) = options.get(index).cloned() {
         for reference in option.dfs().filter(|node| {

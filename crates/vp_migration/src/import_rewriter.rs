@@ -3298,6 +3298,18 @@ import { defineConfig as pack } from 'tsdown';
             ("{ workspace: packages, fixedExtension: isLibrary }", "tsdown", false),
             ("{ workspace: { include: ['packages/*'] }, fixedExtension: true }", "tsdown", false),
             ("() => [{ ...{ fixedExtension: true }, workspace: ['packages/*'] }]", "tsdown", false),
+            (
+                "() => { const shared = { fixedExtension: true }; return [{ ...shared, workspace: true }]; }",
+                "tsdown",
+                false,
+            ),
+            // The packages inherit from the first config only.
+            (
+                "[{ workspace: ['packages/*'] }, { entry: 'cli.ts', fixedExtension: true }]",
+                "tsdown",
+                true,
+            ),
+            ("{ workspace: false, fixedExtension: true }", "tsdown", true),
             ("{ fixedExtension: true }", "tsdown -W 'packages/*'", false),
             ("{ fixedExtension: true }", "vp pack --workspace", false),
             // Without workspace mode, the root config does not build this package.
