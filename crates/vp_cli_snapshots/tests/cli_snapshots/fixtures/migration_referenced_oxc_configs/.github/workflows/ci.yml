@@ -1,0 +1,8 @@
+name: CI
+on: push
+permissions: {}
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npx vp lint -c .oxlintrc.json src

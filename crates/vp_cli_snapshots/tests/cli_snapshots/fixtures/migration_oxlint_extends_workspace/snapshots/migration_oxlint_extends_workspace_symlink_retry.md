@@ -18,7 +18,7 @@
 ## `vpt write-file packages/b/index.js 'console.log("hello");'`
 
 
-## `node create-config-links.mjs --with-base`
+## `node create-config-links.mjs .oxlintrc.json --with-base`
 
 
 ## `vpt write-file packages/b/vite.config.mjs 'export { default } from '\''./another-config.mjs'\'';'`

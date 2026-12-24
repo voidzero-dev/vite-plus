@@ -148,7 +148,14 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
+/**
+ * The JSON configs to remove after the last merge. The value is the Vite config that received the
+ * settings, or `undefined` when the Vite config already had its own block.
+ */
+export type MergedOxcConfigs = Map<string, string | undefined>;
+
 export interface PreparedOxlintConfigs {
+  merged?: MergedOxcConfigs;
   configs: Map<string, OxlintConfigMigration | Error>;
   installedPackageCounts?: Map<string, number>;
 }
