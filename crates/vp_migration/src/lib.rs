@@ -33,7 +33,7 @@ pub use pack_config::{
     classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
 };
 pub use package::{rewrite_eslint, rewrite_prettier, rewrite_scripts};
-pub use shell_command::{LiteralCommandToken, parse_literal_commands};
+pub use shell_command::{LiteralCommandToken, list_shell_commands, parse_literal_commands};
 pub use source_analysis::analyze_migration_source;
 pub use task_cache::{TaskCacheMigrationResult, migrate_task_cache_config};
 pub use vite_config::{

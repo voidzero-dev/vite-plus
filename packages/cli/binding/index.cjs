@@ -1152,6 +1152,7 @@ module.exports.getPackageManagerOverride = nativeBinding.getPackageManagerOverri
 module.exports.getVpDirs = nativeBinding.getVpDirs;
 module.exports.hasConfigKey = nativeBinding.hasConfigKey;
 module.exports.isDirectoryGitignored = nativeBinding.isDirectoryGitignored;
+module.exports.listShellCommands = nativeBinding.listShellCommands;
 module.exports.mergeJsonConfig = nativeBinding.mergeJsonConfig;
 module.exports.mergeTsdownConfig = nativeBinding.mergeTsdownConfig;
 module.exports.migrateTaskCacheConfig = nativeBinding.migrateTaskCacheConfig;

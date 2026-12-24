@@ -9,6 +9,10 @@ import { warnRemovedToolUses } from '../migrator/removed-tools.ts';
 import { collectProjectDependencyNames } from '../migrator/source-scan.ts';
 import { createMigrationReport } from '../report.ts';
 
+/** The default working directory of a workflow or job. */
+const defaults = (indent: string, dir: string) =>
+  `${indent}defaults:\n${indent}  run:\n${indent}    working-directory: ${dir}\n`;
+
 describe('warnRemovedToolUses', () => {
   let rootDir: string;
 
@@ -67,9 +71,49 @@ describe('warnRemovedToolUses', () => {
     ['.github/workflows/ci.yml', 'steps:\n  - run: |\n      pnpm build\n      yarn oxfmt src\n'],
     ['Dockerfile', 'RUN pnpm install \\\n  && npm exec oxfmt .\n'],
     ['Dockerfile', 'RUN npx oxfmt .\n'],
+    ['scripts/a.sh', 'cross-env NODE_ENV=test npx oxfmt .\n'],
+    ['scripts/a.sh', 'NODE_ENV=test pnpm exec oxfmt . > out.txt 2>&1 || true\n'],
+    ['scripts/a.sh', 'if ! dotenv -e .env -- npx oxfmt --check "$DIR"; then exit 1; fi\n'],
+    ['scripts/a.sh', 'bash -c "pnpm build && npx oxfmt ."\n'],
+    ['scripts/a.sh', 'cd scripts && npm ci\ncd - && yarn run oxfmt .\n'],
+    ['scripts/a.mjs', "execSync('pnpm build && env -u CI pnpm exec oxfmt .');"],
+    ['.gitlab-ci.yml', 'lint:\n  script:\n    - npm ci\n    - npm ci && npx oxfmt --check .\n'],
+    ['lefthook.yml', 'pre-commit:\n  commands:\n    fmt:\n      run: npx oxfmt {staged_files}\n'],
+    ['scripts/a.sh', 'pnpm -w exec cross-env CI=1 oxfmt .\n'],
+    ['scripts/a.sh', 'node run.mjs sh -c "npx oxfmt ."\nBIN=$(npm root)/.bin\n'],
+    ['scripts/a.sh', 'npx concurrently "pnpm oxfmt ." "vp lint"\n'],
+    ['scripts/a.sh', 'cross-env-shell CI=1 "npx oxfmt ."\n'],
+    ['scripts/a.sh', 'pnpm --filter app oxfmt .\nyarn workspace app oxfmt .\n'],
+    ['scripts/a.sh', 'sh -c "npx oxfmt $FILES" && eval "npx oxfmt $FILES"\n'],
+    ['scripts/a.sh', 'npm exec -w app -- oxfmt .\n'],
+    ['scripts/a.sh', 'find . -exec npx oxfmt {} \\;\n'],
+    ['scripts/a.sh', 'export BIN=./node_modules/.bin/oxfmt\n'],
+    ['scripts/a.sh', 'cd scripts && ../node_modules/.bin/oxfmt .\n'],
+    ['Dockerfile', 'RUN /app/node_modules/.bin/oxfmt .\n'],
+    ['scripts/a.mjs', "spawnSync('pnpm', ['oxfmt', '--write', file]);"],
+    ['scripts/a.mjs', "Bun.spawn(['bun', 'x', 'oxfmt', `--stdin-filepath=${file}`]);"],
+    ['scripts/a.mjs', "Bun.spawn(['npx', 'oxfmt']);"],
+    ['scripts/a.mjs', "spawn(npm, ['exec', 'oxfmt'], { cwd: root });"],
+    ['scripts/a.mjs', "spawn('npx.cmd', ['oxfmt']); f([]);"],
+    ['scripts/a.mjs', "new URL('../node_modules/.bin/oxfmt', import.meta.url);"],
+    ['scripts/a.mjs', "path.join(__dirname, '../node_modules/.bin/oxfmt');"],
+    ['scripts/a.mjs', "createRequire(import.meta.url).resolve('oxfmt');"],
+    ['scripts/a.mjs', 'execSync(`\n  pnpm build\n  npx oxfmt .\n`);'],
+    ['scripts/a.mjs', 'await $`\n  pnpm build\n  npx oxfmt ${file}\n`;'],
+    ['bin/cli', "#!/usr/bin/env node\nexecSync('npx oxfmt .');\n"],
     ['Makefile', 'fmt:\n\t@pnpm exec oxfmt .\n'],
+    ['Makefile', 'fmt:\n\tcd docs && npm ci\n\tnpx oxfmt .\n'],
+    ['Dockerfile', 'CMD ["npx", "oxfmt", "."]\n'],
+    ['docker-compose.yml', 'services:\n  fmt:\n    command: [npx, oxfmt, .]\n'],
+    ['docker-compose.yml', 'services:\n  fmt:\n    entrypoint: ["sh", "-c", "npx oxfmt ."]\n'],
+    ['.gitlab-ci.yml', 'fmt:\n  script:\n    - yarn\n    - yarn oxfmt .\n'],
+    ['.github/actions/test/action.yml', 'runs:\n  steps:\n    - run: npx oxfmt .\n'],
     ['package.json', { ...tools, scripts: { fmt: 'node node_modules/oxfmt/bin/oxfmt .' } }],
     ['package.json', { ...tools, scripts: { fmt: 'pnpm --workspace-root exec oxfmt .' } }],
+    ['package.json', { ...tools, scripts: { fmt: 'cross-env NODE_ENV=test npx oxfmt .' } }],
+    ['package.json', { ...tools, scripts: { fmt: 'pnpm build && pnpm exec oxfmt .' } }],
+    ['package.json', { ...tools, scripts: { fmt: 'concurrently "npx oxfmt ." "vp lint"' } }],
+    ['package.json', { ...tools, scripts: { fmt: 'NODE_ENV=test npm exec -- oxfmt .' } }],
   ])('reports a use in %s: %s', (file, content) => {
     const { scripts = {} } = typeof content === 'string' ? {} : content;
     expect(
@@ -77,6 +121,47 @@ describe('warnRemovedToolUses', () => {
     ).toEqual([
       `Migration removed oxfmt, but these files still use it: ${file}. Use \`vp fmt\` in them instead, or install oxfmt again.`,
     ]);
+  });
+
+  it.each([
+    'NODE_ENV=test npm exec -- oxfmt .',
+    'cross-env NODE_ENV=test pnpm exec oxfmt -- --check',
+    'env -u CI pnpm exec oxfmt .',
+    'timeout 60 npx oxfmt -- --check',
+    'pnpm exec timeout 30 oxfmt .',
+    'npx --package=foo oxfmt .',
+    'npx -p foo oxfmt .',
+    'npx -c "oxfmt ."',
+    'npm exec -w app -- oxfmt .',
+    'npx lerna exec -- oxfmt .',
+    'yarn workspaces foreach -A run oxfmt',
+    'docker-compose run --rm web npx oxfmt .',
+    'xargs -n 1 npx oxfmt',
+    'bash -c "npx oxfmt $DIR"',
+    String.raw`/bin/sh -c "npx oxfmt \"$DIR\""`,
+    'npx concurrently "npx oxfmt $DIR" "vp lint"',
+    'npx oxfmt add install',
+    'cmd=(npx oxfmt .)',
+    'BIN="$PWD/node_modules/.bin/oxfmt"',
+    'if [ -x node_modules/.bin/oxfmt ]; then true; fi',
+    '"$(cd "$(dirname "$0")/.." && pwd)/node_modules/.bin/oxfmt" .',
+    '$(npm root)/.bin/oxfmt.cmd .',
+  ])('reports the shell command %s', (command) => {
+    expect(warnings({ 'package.json': tools, 'a.sh': `${command}\n` })).toHaveLength(1);
+  });
+
+  it.each([
+    'npx run-p eslint prettier',
+    'npm run eslint && pnpm run eslint && pnpm test eslint',
+    'git commit -m "npx eslint ."',
+    'echo sh -c "npx eslint ."',
+    'time echo npx eslint .',
+    'vp lint # before: node_modules/.bin/eslint',
+    'cat <<EOF\nnode_modules/.bin/eslint\nEOF',
+    'rm -rf node_modules/.bin/eslint node_modules/eslint/bin/eslint.js',
+    'cp node_modules/eslint/LICENSE licenses',
+  ])('ignores the shell command %s', (command) => {
+    expect(warnings({ 'package.json': tools, 'a.sh': `${command}\n` })).toEqual([]);
   });
 
   it.each([
@@ -91,6 +176,25 @@ describe('warnRemovedToolUses', () => {
     ['.github/workflows/ci.yml', 'steps:\n  - name: npx eslint\n'],
     ['.github/workflows/ci.yml', 'steps:\n  # npx eslint .\n  - run: npm i -D eslint prettier\n'],
     ['.github/workflows/ci.yml', 'steps:\n  - run: echo "Lint; npx prettier --write ."\n'],
+    ['a.ts', 'const prompt = `Run \\`npx eslint\\``;'],
+    ['a.ts', "log('Run npx eslint --fix to fix this'); log('`npx eslint` failed');"],
+    ['a.ts', "const globs = ['**/node_modules/eslint/**', 'node_modules/prettier'];"],
+    [
+      'a.ts',
+      "const globs = ['**/node_modules/eslint/lib/**']; f('node_modules/eslint/index.d.ts');",
+    ],
+    ['a.ts', `log("Run 'npx eslint .' to fix"); log('Run "npx eslint ." to fix');`],
+    ['a.ts', 'log("Error: `npx eslint .` failed"); console.log("npx eslint .");'],
+    ['a.ts', 'const help = `\n  Usage:\n  npx eslint .\n`;'],
+    ['a.ts', "import x from 'eslint'; f('eslint', [], ['git', 'eslint']);"],
+    ['broken.ts', "const = 'npx eslint .'"],
+    ['bin/cli', '#!/usr/bin/env python\nnpx eslint\n'],
+    ['bin/cli', 'npx eslint .\n\0'],
+    ['Dockerfile', 'RUN echo npx eslint .\nCMD ["echo", "npx", "eslint"]\n'],
+    ['.github/workflows/ci.yml', 'steps:\n  - with:\n      path: node_modules/.bin/eslint\n'],
+    ['.github/workflows/ci.yml', 'steps:\n  - run: |\n      # npx eslint .\n      vp lint\n'],
+    ['.dockerignore', 'node_modules/eslint/\nnode_modules/prettier/\ndist\n'],
+    ['pnpm-lock.yaml', 'packages:\n  eslint@9:\n    run: npx eslint\n'],
     ['.github/workflows/ci.yml', 'paths:\n  - eslint.config.js\n  - tsdown.config.ts\n'],
     ['src/a.ts', "existsSync(path.join(process.cwd(), 'node_modules/.bin/eslint'));"],
     ['a.test.ts', "mock({ 'node_modules/.bin/eslint': '' });"],
@@ -100,6 +204,7 @@ describe('warnRemovedToolUses', () => {
     ],
     ['a.ts', "run('npm', ['install', 'eslint@9']); run('node', ['node_modules/eslint/bin/a.js']);"],
     ['.github/workflows/ci.yml', 'steps:\n  - run: yarn prettier:check\n'],
+    ['broken.yml', 'eslint: [*unknown\na: &a\n  b: *a\n{{ if .x }}\n'],
     ['scripts/a.sh', 'pnpm -w add eslint\nnpx oxlint-tsgolint\nturbo run eslint\n'],
     ['.oxlintrc.json', { $schema: './node_modules/oxlint/configuration_schema.json' }],
     ['samples/stats.json', { name: './node_modules/eslint/bin/eslint.js' }],
@@ -117,29 +222,136 @@ describe('warnRemovedToolUses', () => {
     ]);
   });
 
-  it('ignores a CI step that runs in a project outside the workspace', () => {
+  it('reports a script that runs the Vitest entry file', () => {
+    const pkg = { devDependencies: { vitest: '*' } };
+    const files = {
+      'a.sh': 'node node_modules/vitest/vitest.mjs run\n',
+      'b.mjs': "spawn('node', [path.join(root, 'node_modules', 'vitest', 'vitest.mjs')]);",
+    };
+    expect(warnings({ 'package.json': pkg, ...files })).toEqual([
+      'Migration removed vitest, but these files still use it: a.sh, b.mjs. Use `vp test` in them instead, or install vitest again.',
+    ]);
+  });
+
+  describe('with a project outside the workspace', () => {
     const files = {
       'package.json': { devDependencies: { vitest: '*' } },
       'app/package.json': { devDependencies: { vitest: '*' } },
+      'app/web/index.ts': '',
       'packages/a/package.json': {},
+      'scripts/check.mjs': '',
     };
-    const warn = (dir: string) => {
-      const ci = `steps:\n  - run: npm ci\n  - run: npx vitest run\n    working-directory: ${dir}\n  - run: npm run build\n`;
-      return warnings({ ...files, '.github/workflows/ci.yml': ci }, undefined, ['packages/a']);
-    };
-    expect(warn('app')).toEqual([]);
-    expect(warn('./app/')).toEqual([]);
-    expect(warn('packages/a')).toHaveLength(1);
-    expect(warn('scripts')).toHaveLength(1);
+    const count = (ci: string) =>
+      warnings({ ...files, '.github/workflows/ci.yml': ci }, undefined, ['packages/a']).length;
+
+    it.each([
+      ['app', 0],
+      ['./app/', 0],
+      ['app/web', 0],
+      ['/tmp/app', 0],
+      ['packages/a', 1],
+      ['scripts', 1],
+      ['${{ matrix.dir }}', 1],
+      ['${{ github.workspace }}/app', 0],
+      ['${{ github.workspace }}/packages/a', 1],
+      ['${{ runner.temp }}/project', 0],
+      ['second-checkout', 0],
+    ])('reads the working directory %s of a step', (dir, expected) => {
+      expect(
+        count(
+          `steps:\n  - run: npm ci\n  - run: npx vitest run\n    working-directory: ${dir}\n  - run: npm run build\n`,
+        ),
+      ).toBe(expected);
+    });
+
+    const step = '      - run: npx vitest run\n';
+
+    it.each([
+      ['the job', `jobs:\n  test:\n${defaults('    ', 'app')}    steps:\n${step}`, 0],
+      [
+        'the job, after its steps',
+        `jobs:\n  test:\n    steps:\n${step}${defaults('    ', 'app')}`,
+        0,
+      ],
+      ['the workflow', `${defaults('', 'app')}jobs:\n  test:\n    steps:\n${step}`, 0],
+      [
+        'a job over the workflow',
+        `${defaults('', 'app')}jobs:\n  test:\n${defaults('    ', '.')}    steps:\n${step}`,
+        1,
+      ],
+      [
+        'a step over the job',
+        `jobs:\n  test:\n${defaults('    ', 'app')}    steps:\n${step}        working-directory: packages/a\n`,
+        1,
+      ],
+      ['another job', `jobs:\n  test:\n    steps:\n${step}  app:\n${defaults('    ', 'app')}`, 1],
+    ])('reads the default directory of %s', (_, ci, expected) => {
+      expect(count(ci)).toBe(expected);
+    });
+
+    it.each([
+      ['working_directory: app', 0],
+      ['workingDirectory: app', 0],
+      ['name: app', 1],
+    ])('reads the directory in `%s` of other CI services', (line, expected) => {
+      expect(count(`steps:\n  - script: npx vitest run\n    ${line}\n`)).toBe(expected);
+    });
+
+    it.each([
+      ["execSync('cd app && node_modules/.bin/vitest run');", 0],
+      ["execSync('npx vitest run', { cwd: 'app' });", 0],
+      ["spawn('npx', ['vitest'], { cwd: 'packages/a' });", 1],
+      ["spawn('pnpm', ['-C', 'app', 'exec', 'vitest']);", 0],
+      ["path.join('app', 'node_modules/.bin/vitest');", 0],
+    ])('reads the directory in the code %s', (code, expected) => {
+      expect(warnings({ ...files, 'a.mjs': code }, undefined, ['packages/a'])).toHaveLength(
+        expected,
+      );
+    });
+
+    it.each([
+      ['cd app && npx vitest run', 0],
+      ['npm ci\ncd app\nnpx vitest run', 0],
+      ['cd app\nnpm ci\ncd ..\nnpx vitest run', 1],
+      ['(cd app && npm ci)\nnpx vitest run', 1],
+      ['cd packages/a && npx vitest run', 1],
+      ['npx vitest run\ncd app && npm ci', 1],
+      ['cd app && node_modules/.bin/vitest run', 0],
+      ['cd app && ../node_modules/.bin/vitest run', 1],
+      ['app/node_modules/.bin/vitest run', 0],
+      ['cd "$GITHUB_WORKSPACE/app" && npx vitest run', 0],
+      ['cd -- app && npx vitest run', 0],
+      ['cd "$(mktemp -d)" && npx vitest run', 0],
+      ['cd "$DIR" && npx vitest run', 1],
+      ['pnpm -C app vitest run', 0],
+      ['pnpm --dir=app exec vitest run', 0],
+      ['npm --prefix packages/a exec vitest run', 1],
+      ['cd app && yarn --cwd ../packages/a vitest run', 1],
+      ['npx vitest run --dir app', 1],
+      ['pnpm --dir app exec sh -c "npx vitest run"', 0],
+      ['sh -c "cd app && npx vitest run"', 0],
+      ['sh -c "cd app && npm ci"\nnpx vitest run', 1],
+      ['cd app && BIN=./node_modules/.bin/vitest', 0],
+      ['run_app() {\n  cd app\n  npm test\n}\nnpx vitest run', 1],
+      ['diff <(cd app; ls) <(ls)\nnpx vitest run', 1],
+      ['pushd app\npushd web\npopd\nnpx vitest run', 0],
+      ['pushd app\npushd web\npopd\npopd\nnpx vitest run', 1],
+      ['cd app\ncd -\nnpx vitest run', 1],
+      ['cd\nnpx vitest run', 0],
+    ])('follows `cd` in %j', (script, expected) => {
+      const run = JSON.stringify(script);
+      expect(count(`steps:\n  - run: ${run}\n`)).toBe(expected);
+      expect(count(`test:\n  script: [${run}]\n`)).toBe(expected);
+      expect(warnings({ ...files, 'a.sh': `${script}\n` }, undefined, ['packages/a'])).toHaveLength(
+        expected,
+      );
+    });
   });
 
-  it('reports the last CI step of a job before a job in another project', () => {
-    const ci =
-      'jobs:\n  test:\n    steps:\n      - run: npx vitest run\n  app:\n    defaults:\n      run:\n        working-directory: app\n';
-    const pkg = { devDependencies: { vitest: '*' } };
-    expect(
-      warnings({ 'package.json': pkg, 'app/package.json': {}, '.github/workflows/ci.yml': ci }),
-    ).toHaveLength(1);
+  it('reads a file with thousands of chained commands', () => {
+    const chain = 'a && '.repeat(20_000);
+    const files = { 'a.sh': `${chain}npx oxfmt .\n`, 'b.js': `${chain}execSync('npx eslint');` };
+    expect(warnings({ 'package.json': tools, ...files })).toHaveLength(2);
   });
 
   it('ignores git-ignored directories', () => {
@@ -172,11 +384,67 @@ describe('warnRemovedToolUses', () => {
     ]);
   });
 
+  it.each([
+    ['pnpm oxfmt .', 1],
+    ['yarn --silent run oxfmt .', 1],
+    ['cd packages/lib && pnpm oxfmt .', 0],
+    ['cd packages/lib && pnpm -w oxfmt .', 1],
+    ['pnpm -C packages/lib oxfmt .', 0],
+    ['pnpm --filter ui oxfmt', 1],
+    ['pnpm --filter=./packages/ui oxfmt', 1],
+    ['pnpm --filter lib oxfmt', 0],
+    ['pnpm --filter "@scope/lib" oxfmt', 0],
+    ['pnpm --filter "./packages/**" oxfmt', 0],
+    ['pnpm -r oxfmt', 0],
+    ['cd packages/lib && pnpm oxfmt -w .', 0],
+    ['yarn workspace ui oxfmt', 1],
+    ['yarn workspace @scope/lib oxfmt', 0],
+  ])('looks up a script in the package where the command runs: %s', (command, expected) => {
+    const files = {
+      'package.json': tools,
+      'packages/lib/package.json': {},
+      'packages/ui/package.json': {},
+      'a.sh': `${command}\n`,
+    };
+    const migrated = {
+      'package.json': {},
+      'packages/lib/package.json': { name: '@scope/lib', scripts: { oxfmt: 'vp fmt' } },
+      'packages/ui/package.json': { name: 'ui' },
+    };
+    expect(warnings(files, migrated, ['packages/lib', 'packages/ui'])).toHaveLength(expected);
+  });
+
+  it('looks up a script in the package of a file or a CI step', () => {
+    const files = {
+      'package.json': tools,
+      'packages/lib/package.json': {},
+      'packages/lib/a.sh': 'pnpm oxfmt .\n',
+      '.github/workflows/ci.yml':
+        'steps:\n  - run: pnpm oxfmt .\n    working-directory: packages/lib\n',
+    };
+    const migrated = {
+      'package.json': {},
+      'packages/lib/package.json': { scripts: { oxfmt: 'vp fmt' } },
+    };
+    expect(warnings(files, migrated, ['packages/lib'])).toEqual([]);
+  });
+
   it('reports a lint-staged command that the migration left in package.json', () => {
     const pkg = { scripts: {}, 'lint-staged': { '*.ts': ['oxfmt --write', 'vp lint --fix'] } };
     expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toEqual([
       'Migration removed oxfmt, but these files still use it: package.json. Use `vp fmt` in them instead, or install oxfmt again.',
     ]);
+  });
+
+  it.each([
+    ['cross-env CI=1 oxfmt --write', 1],
+    ['node_modules/.bin/oxfmt --write', 1],
+    ['echo oxfmt', 0],
+    ["echo 'npx oxfmt .'", 0],
+    ['cd docs && npx oxfmt', 0],
+  ])('reads the lint-staged command %s', (command, expected) => {
+    const pkg = { 'lint-staged': { '*.ts': command } };
+    expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toHaveLength(expected);
   });
 
   it('reads a lint-staged task that runs a package.json script as that script', () => {

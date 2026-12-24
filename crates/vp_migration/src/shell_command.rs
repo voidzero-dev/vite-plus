@@ -80,6 +80,78 @@ pub fn parse_literal_commands(
     is_spacing(&source[end..]).then_some(commands)
 }
 
+/// List the simple commands in shell text at any depth, in source order. This is for scans
+/// that look for a program and never rewrite, so it also reads scripts that
+/// `parse_literal_commands` rejects. An assignment without a program is a command too, and an
+/// expansion in a word keeps its source text. `(` and `)` surround the commands of a subshell,
+/// a substitution, or a function, where a `cd` does not change the directory outside.
+pub fn list_shell_commands(source: &str) -> Vec<Vec<String>> {
+    let ast = SupportLang::Bash.ast_grep(source);
+    let mut commands = Vec::new();
+    // A long `&&` chain is a deep tree, so recursion could overflow the stack.
+    let mut stack = vec![(Some(ast.root()), false)];
+    while let Some((node, in_command)) = stack.pop() {
+        let Some(node) = node else {
+            commands.push(vec![")".to_owned()]);
+            continue;
+        };
+        let kind = node.kind();
+        let mut in_command = in_command;
+        match kind.as_ref() {
+            "subshell"
+            | "command_substitution"
+            | "process_substitution"
+            | "function_definition" => {
+                commands.push(vec!["(".to_owned()]);
+                stack.push((None, false));
+                in_command = false;
+            }
+            "command" | "declaration_command" => {
+                let words = node.children().filter(|word| !word.kind().ends_with("_redirect"));
+                commands.push(words.map(|word| scanned_word(&word)).collect());
+                in_command = true;
+            }
+            // `[ -x node_modules/.bin/tool ]`
+            "test_command" => commands.push(
+                node.text()
+                    .split_whitespace()
+                    .map(|word| word.trim_matches('"').to_owned())
+                    .collect(),
+            ),
+            // `args=(npx tool)`
+            "array" => commands.push(
+                node.children()
+                    .filter(|child| child.is_named())
+                    .map(|word| scanned_word(&word))
+                    .collect(),
+            ),
+            "variable_assignment" if !in_command => commands.push(vec![scanned_word(&node)]),
+            _ => {}
+        }
+        let children: Vec<_> = node.children().collect();
+        stack.extend(children.into_iter().rev().map(|child| (Some(child), in_command)));
+    }
+    // `args=()`
+    commands.retain(|words| !words.is_empty());
+    commands
+}
+
+/// A word without its quotes.
+fn scanned_word(node: &BashNode<'_>) -> String {
+    let text = node.text();
+    match node.kind().as_ref() {
+        "string" => {
+            let text = text.strip_prefix('"').unwrap_or(&text);
+            text.strip_suffix('"').unwrap_or(text).replace("\\\"", "\"")
+        }
+        "raw_string" => text.trim_matches('\'').to_owned(),
+        "command_name" | "concatenation" | "variable_assignment" => {
+            node.children().map(|child| scanned_word(&child)).collect()
+        }
+        _ => text.into_owned(),
+    }
+}
+
 fn is_spacing(source: &str) -> bool {
     source.chars().all(|c| matches!(c, ' ' | '\t'))
 }
@@ -135,7 +207,7 @@ fn literal_value(node: &BashNode<'_>, reject_hash: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_literal_commands;
+    use super::{list_shell_commands, parse_literal_commands};
 
     #[test]
     fn reads_literals_assignments_and_lists_with_original_ranges() {
@@ -213,5 +285,52 @@ mod tests {
             assert!(parse_literal_commands(source, true).is_some(), "{source}");
             assert_eq!(parse_literal_commands(source, false), None, "{source}");
         }
+    }
+
+    fn listed(source: &str) -> Vec<String> {
+        list_shell_commands(source).iter().map(|words| words.join(" ")).collect()
+    }
+
+    #[test]
+    fn lists_commands_of_whole_scripts() {
+        let source = "#!/bin/sh\n# npx a\ncd app \\\n  && NODE_ENV=x npx b \"$dir\" 'c d' > out 2>&1 || true\n(cd e; f | xargs g)\nif ! h; then echo \"i; npx j\"; fi\nk=$(l)\ncat <<EOF\nnpx m\nEOF\n";
+        assert_eq!(
+            listed(source),
+            [
+                "cd app",
+                "NODE_ENV=x npx b $dir c d",
+                "true",
+                "(",
+                "cd e",
+                "f",
+                "xargs g",
+                ")",
+                "h",
+                "echo i; npx j",
+                "k=$(l)",
+                "(",
+                "l",
+                ")",
+                "cat",
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_assignments_and_scoped_commands() {
+        assert_eq!(listed("A=b/c\nexport D=\"$E/f\""), ["A=b/c", "export D=$E/f"]);
+        assert_eq!(listed("sh -c \"a \\\"$b\\\"\""), ["sh -c a \"$b\""]);
+        assert_eq!(listed("f() { cd a; }\nb"), ["(", "cd a", ")", "b"]);
+        assert_eq!(listed("[ -x \"$a/b\" ]"), ["[ -x $a/b ]"]);
+        assert_eq!(listed("a=(npx 'b c')"), ["a=(npx 'b c')", "npx b c"]);
+        assert_eq!(listed("a=()"), ["a=()"]);
+        assert_eq!(listed("diff <(cd a) b"), ["diff <(cd a) b", "(", "cd a", ")"]);
+    }
+
+    #[test]
+    fn lists_commands_of_a_deep_tree() {
+        assert_eq!(listed(&("a && ".repeat(50_000) + "b")).len(), 50_001);
+        let nested = "$(".repeat(5_000) + "b" + &")".repeat(5_000);
+        assert!(listed(&nested).contains(&"b".to_owned()));
     }
 }
