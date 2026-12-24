@@ -57,15 +57,24 @@ function npmLockKey(rootDir: string, dir: string, name: string): string {
 
 /**
  * Whether VitePress 1 and its Vue plugin are the only packages in the npm lockfile that use a
- * Vite below 7. npm often installs that copy at the root, although no package.json lists it.
- * A package.json must list VitePress and not the plugin, so that `keepVitePress1Vite` can keep
- * Vite 5 for it.
+ * Vite below 7, and `keepVitePress1Vite` can keep Vite 5 for them. npm often installs that copy
+ * at the root, although no package.json lists it.
  */
 export function onlyVitePress1UsesOldVite(
   rootDir: string,
   packageManager: PackageManager | undefined,
+  packageManagerVersion: string | undefined,
+  packages: Array<WorkspacePackage> | undefined,
 ): boolean {
-  const locked = packageManager === PackageManager.npm ? readNpmLock(rootDir) : {};
+  if (packageManager !== PackageManager.npm) {
+    return false;
+  }
+  const vitePress1 = findVitePress1(rootDir, packageManager, packageManagerVersion, packages);
+  const locked = readNpmLock(rootDir);
+  const entries = Object.entries(locked);
+  if (!vitePress1 || vitePress1.problem || entries.length === 0) {
+    return false;
+  }
   const viteMajor = (dir: string) => {
     let from = dir;
     // Look in the parent folders, as Node.js does.
@@ -74,32 +83,23 @@ export function onlyVitePress1UsesOldVite(
     }
     return coerce(locked[path.posix.join(from, 'node_modules/vite')]?.version ?? '')?.major;
   };
-  const packages = Object.entries(locked);
-  const isListed = (name: string) =>
-    packages.some(
-      ([dir, { dependencies, devDependencies }]) =>
-        !dir.includes('node_modules/') && (dependencies?.[name] || devDependencies?.[name]),
+  return entries.every(([dir, pkg]) => {
+    const needsVite =
+      [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+        (deps) => deps?.vite,
+      ) ||
+      // npm rejects an override for any dependency of the root package.json, also an optional peer.
+      (pkg.peerDependencies?.vite && (dir === '' || !pkg.peerDependenciesMeta?.vite?.optional));
+    const major = needsVite ? viteMajor(dir) : undefined;
+    return (
+      major === undefined ||
+      major >= 7 ||
+      // Many prereleases of VitePress 1 need an older Vite.
+      (major >= 5 &&
+        ((dir.endsWith(`node_modules/${VUE_PLUGIN}`) && pkg.version?.startsWith('5.')) ||
+          (dir.endsWith('node_modules/vitepress') && pkg.version?.startsWith('1.'))))
     );
-  return (
-    isListed('vitepress') &&
-    !isListed(VUE_PLUGIN) &&
-    packages.every(([dir, pkg]) => {
-      const needsVite =
-        [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
-          (deps) => deps?.vite,
-        ) ||
-        (pkg.peerDependencies?.vite && !pkg.peerDependenciesMeta?.vite?.optional);
-      const major = needsVite ? viteMajor(dir) : undefined;
-      return (
-        major === undefined ||
-        major >= 7 ||
-        // Many prereleases of VitePress 1 need an older Vite.
-        (major >= 5 &&
-          (dir.endsWith(`node_modules/${VUE_PLUGIN}`) ||
-            (dir.endsWith('node_modules/vitepress') && pkg.version?.startsWith('1.'))))
-      );
-    })
-  );
+  });
 }
 
 /** The major version that a range in a package.json selects. */
@@ -144,6 +144,73 @@ export function findMisplacedVuePlugins(
 }
 
 /**
+ * Whether a package.json lists VitePress 1, and what stops the package manager from keeping
+ * Vite 5 for it.
+ */
+function findVitePress1(
+  rootDir: string,
+  packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
+  packages: Array<WorkspacePackage> | undefined,
+): { problem?: string } | undefined {
+  const version = packageManagerVersion ?? '';
+  const resolveCatalog = createCatalogDependencyResolver(rootDir, packageManager, version);
+  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
+  const locked = packageManager === PackageManager.npm ? readNpmLock(rootDir) : {};
+  // A package that lists a dependency in several fields uses the first of `fields`.
+  const collectMajors = (name: string, fields: ReadonlyArray<keyof DependencyBag>) =>
+    new Set(
+      projectPaths.flatMap((dir) => {
+        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+        const version =
+          locked[npmLockKey(rootDir, dir, name)]?.version ??
+          locked[npmLockKey(rootDir, rootDir, name)]?.version ??
+          detectPackageMetadata(dir, name)?.version;
+        const declared = fields.map((field) => pkg?.[field]?.[name]).find(Boolean);
+        const spec = declared?.startsWith('catalog:') ? resolveCatalog?.(declared, name) : declared;
+        return (declared && selectedMajor(spec, version)) || [];
+      }),
+    );
+  const majors = collectMajors('vitepress', [
+    'dependencies',
+    'devDependencies',
+    'optionalDependencies',
+  ]);
+  if (!majors.has(1)) {
+    return undefined;
+  }
+
+  const upgrade = 'Its build can fail until you upgrade to VitePress 2 (`vitepress@next`).';
+  let problem: string | undefined;
+  if (packageManager === PackageManager.yarn) {
+    // Yarn uses the first resolution that matches, and `vp fmt` sorts `vite` before `vitepress/vite`.
+    problem = `Yarn cannot keep Vite 5 for it. ${upgrade}`;
+  } else if (
+    packageManager === PackageManager.bun &&
+    !versionAtLeast(version, '1.4.0', ['default', 'latest', 'canary'])
+  ) {
+    problem =
+      'Bun before 1.4.0 cannot keep Vite 5 for it. Upgrade Bun, then run `vp migrate` again.';
+  } else if (packageManager !== PackageManager.pnpm && majors.size > 1) {
+    problem = `${packageManager} cannot keep Vite 5 for only one of the VitePress versions in this workspace. ${upgrade}`;
+  } else if (
+    packageManager === PackageManager.npm &&
+    // The order in which npm prefers them.
+    collectMajors(VUE_PLUGIN, [
+      'devDependencies',
+      'optionalDependencies',
+      'dependencies',
+      'peerDependencies',
+    ]).has(5)
+  ) {
+    // npm can share that copy with VitePress, and then every later install fails with ERESOLVE.
+    problem =
+      'npm cannot keep Vite 5 for it next to `@vitejs/plugin-vue` 5. Upgrade `@vitejs/plugin-vue` to 6, then run `vp migrate` again.';
+  }
+  return { problem };
+}
+
+/**
  * Let VitePress 1 keep Vite 5 next to the managed `vite` override. It supports no
  * later Vite: on Vite 8 its build fails, unless another package installs esbuild.
  * Where the package manager cannot do that, warn. `manualWarnings` receives the
@@ -165,25 +232,8 @@ export function keepVitePress1Vite(
     return false;
   }
   const version = packageManagerVersion ?? '';
-  const resolveCatalog = createCatalogDependencyResolver(rootDir, packageManager, version);
-  const projectPaths = getWorkspaceProjectPaths({ rootDir, packages });
-  const locked = packageManager === PackageManager.npm ? readNpmLock(rootDir) : {};
-  // A package that lists a dependency in several fields uses the first of `fields`.
-  const collectMajors = (name: string, fields: ReadonlyArray<keyof DependencyBag>) =>
-    new Set(
-      projectPaths.flatMap((dir) => {
-        const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-        const version =
-          locked[npmLockKey(rootDir, dir, name)]?.version ??
-          locked[npmLockKey(rootDir, rootDir, name)]?.version ??
-          detectPackageMetadata(dir, name)?.version;
-        const declared = fields.map((field) => pkg?.[field]?.[name]).find(Boolean);
-        const spec = declared?.startsWith('catalog:') ? resolveCatalog?.(declared, name) : declared;
-        return (declared && selectedMajor(spec, version)) || [];
-      }),
-    );
-  const majors = collectMajors('vitepress', ['dependencies', 'devDependencies']);
-  if (!majors.has(1)) {
+  const vitePress1 = findVitePress1(rootDir, packageManager, version, packages);
+  if (!vitePress1) {
     return false;
   }
 
@@ -209,35 +259,8 @@ export function keepVitePress1Vite(
     return false;
   }
 
-  const upgrade = 'Its build can fail until you upgrade to VitePress 2 (`vitepress@next`).';
-  let problem: string | undefined;
-  if (packageManager === PackageManager.yarn) {
-    // Yarn uses the first resolution that matches, and `vp fmt` sorts `vite` before `vitepress/vite`.
-    problem = `Yarn cannot keep Vite 5 for it. ${upgrade}`;
-  } else if (
-    packageManager === PackageManager.bun &&
-    !versionAtLeast(version, '1.4.0', ['default', 'latest', 'canary'])
-  ) {
-    problem =
-      'Bun before 1.4.0 cannot keep Vite 5 for it. Upgrade Bun, then run `vp migrate` again.';
-  } else if (!isPnpm && majors.size > 1) {
-    problem = `${packageManager} cannot keep Vite 5 for only one of the VitePress versions in this workspace. ${upgrade}`;
-  } else if (
-    packageManager === PackageManager.npm &&
-    // The order in which npm prefers them.
-    collectMajors(VUE_PLUGIN, [
-      'devDependencies',
-      'optionalDependencies',
-      'dependencies',
-      'peerDependencies',
-    ]).has(5)
-  ) {
-    // npm can share that copy with VitePress, and then every later install fails with ERESOLVE.
-    problem =
-      'npm cannot keep Vite 5 for it next to `@vitejs/plugin-vue` 5. Upgrade `@vitejs/plugin-vue` to 6, then run `vp migrate` again.';
-  }
-  if (problem) {
-    const warning = `VitePress 1 does not support Vite 8, and ${problem}`;
+  if (vitePress1.problem) {
+    const warning = `VitePress 1 does not support Vite 8, and ${vitePress1.problem}`;
     manualWarnings?.push(warning);
     if (!dryRun) {
       warnMigration(warning, report);
