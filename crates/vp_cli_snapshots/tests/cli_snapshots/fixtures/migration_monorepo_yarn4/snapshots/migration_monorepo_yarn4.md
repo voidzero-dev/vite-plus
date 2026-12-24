@@ -14,10 +14,9 @@ VITE+ - The Unified Toolchain for the Web
 
 ▲ ⚠ Vite+ does not currently support Yarn Plug'n'Play (PnP).
 ◆ ✔ Switched Yarn to node-modules mode
-◆ ✔ Merged .oxlintrc.json into vite.config.ts
 ◇ Migrated . to Vite+ <version>
 • Node <version>  yarn <version>
-• 2 config updates applied, 1 file had imports rewritten
+• 3 config updates applied, 1 file had imports rewritten
 • Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
 • Package manager settings configured
 ```
@@ -39,7 +38,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -118,6 +118,14 @@ check .yarnrc.yml
 ```
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
   - vitest
   - '@vitest/*'
 catalog:

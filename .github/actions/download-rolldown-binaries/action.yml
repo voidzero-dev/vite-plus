@@ -27,17 +27,26 @@ runs:
 
         # Pin to the version from checked-out rolldown source to avoid mismatch
         # between JS code (built from source) and native binary (downloaded from npm).
+        # A nightly build pins an unreleased commit (rfcs/rolldown-nightly-builds.md).
+        # Its source still has the last released version, so take the binding that
+        # Rolldown CI built from the same commit.
         # Falls back to npm latest only when rolldown source isn't cloned yet
         # (e.g., the standalone download-previous-rolldown-binaries job).
-        if [ -f "./rolldown/packages/rolldown/package.json" ]; then
+        rolldown_preview=$(node -p "const { hash, preview } = require('./packages/tools/.upstream-versions.json').rolldown; preview ? hash : ''")
+        if [ -n "$rolldown_preview" ]; then
+          binding="https://pkg.pr.new/rolldown/rolldown/@rolldown/binding-${rolldown_host}@${rolldown_preview}"
+          echo "Using the rolldown preview build: ${rolldown_preview}"
+        elif [ -f "./rolldown/packages/rolldown/package.json" ]; then
           rolldown_version=$(node -p "require('./rolldown/packages/rolldown/package.json').version")
+          binding="@rolldown/binding-${rolldown_host}@${rolldown_version}"
           echo "Using rolldown version from source: ${rolldown_version}"
         else
           rolldown_version=$(npm view --json rolldown | jq -r '.version')
+          binding="@rolldown/binding-${rolldown_host}@${rolldown_version}"
           echo "Warning: rolldown source not found, using npm latest: ${rolldown_version}"
         fi
-        npm pack "@rolldown/binding-${rolldown_host}@${rolldown_version}"
-        tar -xzf "rolldown-binding-${rolldown_host}-${rolldown_version}.tgz"
+        tarball=$(npm pack "$binding")
+        tar -xzf "$tarball"
         if [ -d "./rolldown/packages/rolldown/src" ]; then
           cp "./package/rolldown-binding.${rolldown_host}.node" ./rolldown/packages/rolldown/src
           ls ./rolldown/packages/rolldown/src

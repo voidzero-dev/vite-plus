@@ -4,8 +4,8 @@ vp = "global"
 comment = "A component selector must not resolve excluded components or turn an unrelated local listing into network work."
 seed-runtime = false
 steps = [
-  { argv = ["vp", "env", "list", "node", "--json"], comment = "the node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
-  { argv = ["vp", "env", "list-remote", "20.18.0", "--lts", "--json"], comment = "the implicit node selector does not resolve an excluded package manager", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "list", "node", "--json"], comment = "the node selector does not resolve an excluded package manager", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "list-remote", "20.18.0", "--lts", "--json"], comment = "the implicit node selector does not resolve an excluded package manager", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]
@@ -14,7 +14,7 @@ vp = "global"
 comment = "A concrete family selector must not resolve the project-selected manager from another family."
 seed-runtime = false
 steps = [
-  { argv = ["vp", "env", "list", "yarn", "--json"], comment = "a package-manager selector does not resolve an excluded package-manager family", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "list", "yarn", "--json"], comment = "a package-manager selector does not resolve an excluded package-manager family", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]
 
 [[case]]
@@ -23,5 +23,5 @@ vp = "global"
 comment = "Local inventory must remain available offline even when marking the selected package-manager range requires best-effort resolution."
 seed-runtime = false
 steps = [
-  { argv = ["vp", "env", "list", "pm", "--json"], comment = "local listing remains available when the selected range cannot reach the registry", envs = [["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]] },
+  { argv = ["vp", "env", "list", "pm", "--json"], comment = "local listing remains available when the selected range cannot reach the registry", envs = [["VP_PM_REGISTRY", "http://127.0.0.1:9"]] },
 ]

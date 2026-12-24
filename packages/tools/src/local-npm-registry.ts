@@ -36,6 +36,8 @@
 //   --serve               keep the server running and print the registry URL
 //                         and env exports instead of wrapping a command
 //   --snapshot-cache <dir> share successful upstream GETs for one snapshot run
+//   --isolated-cache      serve sandboxed evals with a temporary cache and
+//                         restrict downloads to the configured registry origin
 //   --prewarm <url>      download an archive into --snapshot-cache, then exit
 //   --prewarm-manifest <file> prepare the runner's JSON array of archive URLs
 //   --snapshot-fixtures <dir> serve recorded manifest.json and tarballs/ data
@@ -79,6 +81,7 @@ let packTo: string | undefined;
 let serve = false;
 let snapshotRunner = false;
 let snapshotCacheDir: string | undefined;
+let isolatedCache = false;
 let prewarmUrl: string | undefined;
 let prewarmManifest: string | undefined;
 let snapshotFixtures: string | undefined;
@@ -95,6 +98,8 @@ for (let i = 0; i < flags.length; i++) {
     packTo = flags[++i];
   } else if (flags[i] === '--snapshot-cache' && flags[i + 1]) {
     snapshotCacheDir = flags[++i];
+  } else if (flags[i] === '--isolated-cache') {
+    isolatedCache = true;
   } else if (flags[i] === '--prewarm' && flags[i + 1]) {
     prewarmUrl = flags[++i];
   } else if (flags[i] === '--prewarm-manifest' && flags[i + 1]) {
@@ -119,6 +124,10 @@ for (let i = 0; i < flags.length; i++) {
   }
 }
 
+if (isolatedCache && (!serve || snapshotCacheDir)) {
+  console.error('local-npm-registry: --isolated-cache requires --serve without --snapshot-cache');
+  process.exit(2);
+}
 if (snapshotRunner) {
   if (serve || packTo || command.length === 0) {
     console.error('local-npm-registry: --snapshot-runner requires a command after --');
@@ -155,7 +164,7 @@ if (prewarmUrl || prewarmManifest) {
   if (!Array.isArray(urls) || urls.some((url) => typeof url !== 'string')) {
     throw new Error('local-npm-registry: prewarm manifest must be a JSON array of archive URLs');
   }
-  const cache = new RegistryCache(snapshotCacheDir, true, requestLog, 180_000);
+  const cache = new RegistryCache(snapshotCacheDir, { logFile: requestLog, timeoutMs: 180_000 });
   for (const url of new Set<string>(urls)) {
     await cache.prewarm(url);
   }
@@ -272,9 +281,6 @@ if (snapshotFixtures) {
   }
 }
 const manifest = { ...sharedManifest, ...fixtureManifest };
-const snapshotCache = snapshotCacheDir
-  ? new RegistryCache(snapshotCacheDir, !live, requestLog)
-  : undefined;
 
 // Proxy through the configured registry (the project's `.npmrc` in cwd, then
 // the user's `~/.npmrc`, e.g. a local mirror) when there is one, so runs stay
@@ -305,6 +311,17 @@ function resolveUpstreamRegistry(): string {
 }
 
 const UPSTREAM_REGISTRY = resolveUpstreamRegistry();
+const allowedOrigin = isolatedCache ? new URL(UPSTREAM_REGISTRY).origin : undefined;
+if (isolatedCache) {
+  // Only the registry writes this cache. Remove it on shutdown, including
+  // SIGTERM from the eval runner, without touching shared snapshot caches.
+  const directory = mkdtempSync(path.join(tmpdir(), 'vp-local-registry-eval-'));
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  snapshotCacheDir = directory;
+}
+const snapshotCache = snapshotCacheDir
+  ? new RegistryCache(snapshotCacheDir, { enabled: !live, logFile: requestLog, allowedOrigin })
+  : undefined;
 
 // Reuse upstream connections: an install fetches hundreds of packuments, and
 // a fresh TLS handshake per request multiplies into minutes of overhead.
@@ -658,6 +675,10 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
   snapshotCache?.record('request', `${UPSTREAM_REGISTRY}${req.url ?? '/'}`);
   const bodyless = method === 'GET' || method === 'HEAD';
   const fetchUrl = (url: string, redirectsLeft: number) => {
+    if (allowedOrigin && new URL(url).origin !== allowedOrigin) {
+      fail(new Error('Request outside the configured registry origin'));
+      return;
+    }
     // Tarballs: `accept-encoding: identity` keeps mirrors/CDNs from wrapping
     // them in an extra content-encoding layer, which some package managers
     // cannot unwrap when verifying/extracting. Metadata: honor the client's
@@ -678,19 +699,22 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
       { method, headers, agent: upstreamAgent },
       (upstream) => {
         const status = upstream.statusCode ?? 502;
-        if (
-          status >= 300 &&
-          status < 400 &&
-          upstream.headers.location &&
-          redirectsLeft > 0 &&
-          bodyless
-        ) {
-          // Draining can still emit 'error' (e.g. the socket resets mid-redirect),
-          // so guard it here too — otherwise it's uncaught and crashes the server.
-          upstream.on('error', fail);
-          upstream.resume();
-          fetchUrl(new URL(upstream.headers.location, url).toString(), redirectsLeft - 1);
-          return;
+        // Both draining a redirect and piping a response can emit stream errors.
+        upstream.on('error', fail);
+        const location = upstream.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          // Isolated GETs and HEADs use RegistryCache. Never forward redirects
+          // for other methods (such as npm audit's POST) to a sandboxed client.
+          if (allowedOrigin) {
+            upstream.resume();
+            fail(new Error('Registry redirect refused'));
+            return;
+          }
+          if (bodyless && redirectsLeft > 0) {
+            upstream.resume();
+            fetchUrl(new URL(location, url).href, redirectsLeft - 1);
+            return;
+          }
         }
         const responseHeaders: OutgoingHttpHeaders = {};
         // Forward `location` too, so a 3xx we stop following (or one with no
@@ -705,10 +729,6 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
         // so clients that key off it still recognize a proxied tarball.
         responseHeaders['content-type'] ??= 'application/octet-stream';
         res.writeHead(status, responseHeaders);
-        // `pipe` does not forward source errors, so listen on the response stream
-        // directly; otherwise a mid-stream upstream error is uncaught and crashes
-        // the mock server.
-        upstream.on('error', fail);
         upstream.pipe(res);
       },
     );
@@ -816,12 +836,11 @@ const server = createServer((req, res) => {
   });
 });
 
-// Registry env for every package manager, each of which reads its own
-// spelling: npm and bun honor NPM_CONFIG_REGISTRY, pnpm >= 10.6 only reads
-// PNPM_CONFIG_* (pnpm 11.0 requires lowercase pnpm_config_*; older pnpm
-// read the lowercase npm_config_* form), and Yarn
-// Berry only reads YARN_-prefixed settings and refuses plain-http registries
-// unless the host is whitelisted.
+// Vite+ uses VP_PM_REGISTRY to download package managers. Each manager
+// reads its own settings for dependencies. npm and Bun use NPM_CONFIG_REGISTRY.
+// pnpm >= 10.6 reads PNPM_CONFIG_* (11.0 requires lowercase pnpm_config_*).
+// Older pnpm reads npm_config_*. Yarn Berry only reads YARN_* and requires
+// an explicit host allowlist for HTTP registries.
 //
 // Yarn Berry persists packuments (with our ephemeral-port tarball URLs) in
 // its global folder, and bun's install cache trusts name@version without
@@ -844,6 +863,7 @@ function buildRegistryEnv(registry: string) {
   const bunTempDir = path.join(bunCacheDir, '.tmp');
   mkdirSync(bunTempDir);
   return {
+    VP_PM_REGISTRY: registry,
     NPM_CONFIG_REGISTRY: registry,
     npm_config_registry: registry,
     PNPM_CONFIG_REGISTRY: registry,

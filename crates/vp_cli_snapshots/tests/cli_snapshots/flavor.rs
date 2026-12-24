@@ -367,8 +367,14 @@ pub fn provision(flavor: Flavor, run_root: &Path) -> Result<FlavorRuntime, Strin
         .map_err(|e| format!("failed to create bin dir: {e}"))?;
 
     let vpt = install_runner_tool(&runner_bin_dir, "vpt", &vpt_path()?)?;
-    let sh =
-        sh_path()?.map(|path| install_runner_tool(&runner_bin_dir, "sh", &path)).transpose()?;
+    // npm finds `sh` on `PATH`. On macOS, the file tracer of `vp create` supports
+    // `/bin/sh` but not a link to it, and then misses the files that a template
+    // writes. The system directories are on `PATH`, so macOS needs no link.
+    let sh = if cfg!(target_os = "macos") {
+        sh_path()?
+    } else {
+        sh_path()?.map(|path| install_runner_tool(&runner_bin_dir, "sh", &path)).transpose()?
+    };
     let bash =
         bash_path()?.map(|path| install_runner_tool(&runner_bin_dir, "bash", &path)).transpose()?;
     let zsh =

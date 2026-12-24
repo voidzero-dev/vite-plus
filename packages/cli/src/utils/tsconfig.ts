@@ -38,7 +38,7 @@ export function hasBaseUrlInTsconfigFile(filePath: string): boolean {
   }
 }
 
-const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
+export const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
 
 export function findTsconfigFiles(projectPath: string): Array<string> {
   try {
@@ -451,21 +451,56 @@ export function readTsconfigBooleanOption(
   tsconfigPath: string,
   option: string,
 ): boolean | undefined {
-  const value = readOption(tsconfigPath, option, new Set());
-  return value === UNREADABLE ? undefined : value === true;
+  const result = readOption(tsconfigPath, option, compilerOptionsOf, new Set());
+  return result === UNREADABLE ? undefined : result?.value === true;
+}
+
+/**
+ * Finds the effective value of a `compilerOptions` entry and the file that sets
+ * it. Returns `undefined` when no readable file in the `extends` chain sets it.
+ */
+export function readTsconfigOption(
+  tsconfigPath: string,
+  option: string,
+  optionsOf: OptionsReader = compilerOptionsOf,
+): OptionSource | undefined {
+  const result = readOption(tsconfigPath, option, optionsOf, new Set());
+  return result === UNREADABLE ? undefined : result;
+}
+
+type OptionsReader = (tsconfig: JsonObject) => JsonValue | undefined;
+
+function compilerOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
+  return tsconfig.compilerOptions;
+}
+
+/** ts-node overrides `compilerOptions` with its own section. */
+export function tsNodeOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
+  const tsNode = tsconfig['ts-node'];
+  return isObjectValue(tsNode) ? tsNode.compilerOptions : undefined;
 }
 
 const UNREADABLE = Symbol('unreadable');
 
-type OptionValue = boolean | undefined | typeof UNREADABLE;
+interface OptionSource {
+  value: JsonValue;
+  file: string;
+}
+
+type OptionValue = OptionSource | undefined | typeof UNREADABLE;
 
 /** `ancestors` holds the files on the current `extends` path, so a shared base is not a cycle. */
-function readOption(file: string, option: string, ancestors: Set<string>): OptionValue {
+function readOption(
+  file: string,
+  option: string,
+  optionsOf: OptionsReader,
+  ancestors: Set<string>,
+): OptionValue {
   if (ancestors.has(file)) {
     return UNREADABLE;
   }
   ancestors.add(file);
-  const value = readOwnOrInheritedOption(file, option, ancestors);
+  const value = readOwnOrInheritedOption(file, option, optionsOf, ancestors);
   ancestors.delete(file);
   return value;
 }
@@ -485,6 +520,7 @@ function readTsconfig(file: string): JsonObject | undefined {
 function readOwnOrInheritedOption(
   file: string,
   option: string,
+  optionsOf: OptionsReader,
   ancestors: Set<string>,
 ): OptionValue {
   const tsconfig = readTsconfig(file);
@@ -492,12 +528,12 @@ function readOwnOrInheritedOption(
     return UNREADABLE;
   }
 
-  const { compilerOptions } = tsconfig;
-  if (isObjectValue(compilerOptions)) {
-    const value = compilerOptions[option];
-    // `null` resets an inherited value to the default, which is `false`.
-    if (typeof value === 'boolean' || value === null) {
-      return value === true;
+  const options = optionsOf(tsconfig);
+  if (isObjectValue(options)) {
+    const value = options[option];
+    // `null` resets an inherited value to the default.
+    if (value !== undefined) {
+      return { value, file };
     }
   }
 
@@ -514,7 +550,7 @@ function readOwnOrInheritedOption(
     if (parent === undefined) {
       return UNREADABLE;
     }
-    const value = readOption(parent, option, ancestors);
+    const value = readOption(parent, option, optionsOf, ancestors);
     if (value !== undefined) {
       return value;
     }

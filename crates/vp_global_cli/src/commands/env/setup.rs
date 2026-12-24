@@ -1092,10 +1092,12 @@ def "nu-complete vp current-command" [buffer: string, place: any] {
 # Fish gets the command as an argument, so quotes in it cannot end a fish string.
 # Without fish, return null so Nushell falls back to file completion. Nushell 0.116+ shows no
 # suggestions when a parameter completer fails (#3272).
+# Do not use `from tsv`: Nushell before 0.118 changes `22.10` to `22.1`, and Nushell 0.118
+# deprecates the flag that prevents this (#4020). `split column` always keeps strings.
 def "nu-complete vp fish" [command: string] {
     if (%which fish | %is-empty) { return null }
     let fish_script = 'VP_COMPLETE=fish command vp | source; complete --do-complete=$argv[1]'
-    ^fish --command $fish_script $command | %from tsv --flexible --noheaders --no-infer | %rename value description | %update value {|row|
+    ^fish --command $fish_script $command | %lines | %split column "\t" value description | %update value {|row|
         let value = $row.value
         let need_quote = ['\' ',' '[' ']' '(' ')' ' ' '\t' "'" '"' "`"] | %any {$in in $value}
         if ($need_quote and ($value | %path exists)) {
@@ -2057,12 +2059,17 @@ mod tests {
                 assert!(sigil.contains(r#"def "nu-complete vp" [buffer: string, place: any]"#));
                 assert!(sigil.contains(r#"def "nu-complete vpr" [buffer: string, place: any]"#));
                 assert!(!sigil.contains("[context"), "got: {sigil}");
+                // `--no-infer` causes a deprecation warning in Nushell 0.118 (#4020).
+                assert!(!sigil.contains("--no-infer"), "got: {sigil}");
+                assert!(sigil.contains(r#"| %lines | %split column "\t" value"#), "got: {sigil}");
 
                 let legacy = render_env_content(EnvShell::Nu, &config, NuSyntax::Legacy);
                 assert!(legacy.contains("| update value {|row|"), "got: {legacy}");
                 assert!(legacy.contains("^fish --command"), "got: {legacy}");
                 // CI runs only a newer Nushell, so check the legacy fish guard here (#3272).
                 assert!(legacy.contains("if (which fish | is-empty) { return null }"));
+                // `split column --number` needs Nushell 0.98+, so do not use it here (#4020).
+                assert!(legacy.contains(r#"| lines | split column "\t" value"#), "got: {legacy}");
                 assert_eq!(
                     legacy.replace("/tmp/vp%home", "").matches('%').count(),
                     0,

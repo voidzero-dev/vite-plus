@@ -19,7 +19,7 @@
 use std::{collections::HashMap, io::BufReader};
 
 use vp_pm_cli::{PackageManager, PackageManagerType};
-use vp_shared::{PrependOptions, output, prepend_tools_to_path_env};
+use vp_shared::{PrependOptions, ToolPathEnv, output, prepend_tools_to_path_env};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{error::Error, js_executor::JsExecutor, shim::dispatch};
@@ -116,6 +116,8 @@ pub(crate) fn warn_missing_local_cli_if_project(cwd: &AbsolutePath) {
 pub(crate) struct SystemFirstPackageManager {
     kind: PackageManagerType,
     outside_vite_plus: Option<AbsolutePathBuf>,
+    /// Runs the system npm on the selected Node.js.
+    npm_launcher_dir: Option<AbsolutePathBuf>,
 }
 
 impl SystemFirstPackageManager {
@@ -124,7 +126,7 @@ impl SystemFirstPackageManager {
             return None;
         }
         let outside_vite_plus = dispatch::find_tool_outside_vite_plus(&kind.to_string());
-        Some(Self { kind, outside_vite_plus })
+        Some(Self { kind, outside_vite_plus, npm_launcher_dir: None })
     }
 
     fn executable_on_process_path(&self) -> Option<AbsolutePathBuf> {
@@ -136,7 +138,11 @@ impl SystemFirstPackageManager {
     /// Probe JavaScript launchers only after the selected Node.js is on PATH.
     pub(crate) async fn resolve(&self, cwd: &AbsolutePath) -> Option<PackageManager> {
         let executable = self.executable_on_process_path()?;
-        PackageManager::from_system_executable(self.kind, &executable, cwd).await
+        let manager = PackageManager::from_system_executable(self.kind, &executable, cwd).await?;
+        Some(match &self.npm_launcher_dir {
+            Some(dir) => manager.with_bin_prefix(dir.clone()),
+            None => manager,
+        })
     }
 }
 
@@ -154,19 +160,21 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
     let config = env::config::load_config().await?;
     // Defer spec errors so runtime selection can report the position of invalid JSON.
     let spec = env::package_manager::resolve_current_spec(project_path).await;
-    let system_first = match &spec {
+    let mut system_first = match &spec {
         Ok(Some(package_manager)) => {
             SystemFirstPackageManager::new(package_manager.package_manager_type, &config)
         }
         _ => None,
     };
 
-    let (node_bin_prefix, system_runtime) = if config.node_shim_mode
-        == env::config::ShimMode::SystemFirst
+    let mut path_env = ToolPathEnv::from_env();
+    if config.node_shim_mode == env::config::ShimMode::SystemFirst
         && let Some(system_node) = dispatch::find_system_tool("node")
         && let Some(bin_dir) = system_node.parent()
     {
-        (bin_dir.to_absolute_path_buf(), true)
+        // A system directory keeps its position because it can also contain
+        // unrelated tools.
+        path_env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
     } else {
         let mut executor = JsExecutor::new(None);
         let runtime = if uses_project_runtime(project_path) {
@@ -174,17 +182,26 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
         } else {
             executor.ensure_cli_runtime().await?
         };
-        (runtime.get_bin_prefix(), false)
-    };
-
-    // A later PATH entry for the selected runtime does not make it win the
-    // `node` lookup, so move it to the front. A system directory keeps its
-    // position because it can also contain unrelated tools.
-    prepend_tools_to_path_env(
-        &node_bin_prefix,
-        &["node"],
-        PrependOptions { dedupe_anywhere: system_runtime },
-    )?;
+        let system_npm = dispatch::find_system_first_npm(&config, path_env.path(), project_path);
+        if system_npm.is_some() {
+            let npm_launcher_dir = dispatch::keep_selected_node_first(
+                &mut path_env,
+                runtime,
+                system_npm.as_deref(),
+                project_path,
+            )?;
+            if let Some(manager) = &mut system_first
+                && manager.kind == PackageManagerType::Npm
+            {
+                manager.npm_launcher_dir = npm_launcher_dir;
+            }
+        } else {
+            // A later PATH entry for the selected runtime does not make it win
+            // the `node` lookup, so move it to the front.
+            path_env.prepend(runtime.get_bin_prefix(), &["node"], PrependOptions::default())?;
+        }
+    }
+    path_env.apply_to_process();
     let spec = spec?;
     if let Some(manager) = &system_first
         && let Some(system_path) = manager.executable_on_process_path()

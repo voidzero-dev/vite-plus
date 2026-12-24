@@ -3,11 +3,14 @@ import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
 import type { ExecutionResult, RunCommandOptions } from '../utils/command.ts';
+import type { ProjectNode } from './template-node.ts';
 
 /** Set by `runCommandAndDetectProjectDir` and the template executors
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
+  /** Set by `executeRemoteTemplate` when the new project does not use the current Node.js. */
+  node?: ProjectNode;
 }
 
 export async function runCommandAndDetectProjectDir(
@@ -41,42 +44,27 @@ export async function runCommandAndDetectProjectDir(
   // Detect project directory from path accesses
   // Find the closest directory containing package.json relative to cwd
   let projectDir: string | undefined;
-  let currentDirPackageJsonWritten = false;
   let minDepth = Infinity;
 
   for (const [filePath, pathAccess] of Object.entries(result.pathAccesses)) {
-    // Look for package.json writes
-    if (
-      pathAccess.write &&
-      filePath.endsWith('package.json') &&
-      !filePath.includes('node_modules')
-    ) {
-      // Extract directory from package.json path
-      const dir = path.dirname(filePath);
+    // The binding returns slash-separated relative paths even on Windows.
+    if (pathAccess.write && path.posix.basename(filePath) === 'package.json') {
+      const dir = path.posix.dirname(filePath);
 
-      // Defer current directory until after checking for a generated child directory.
       if (dir === '.' || dir === '') {
-        currentDirPackageJsonWritten = true;
+        projectDir ??= '.';
         continue;
       }
-      // Skip if this is an existing directory (created before the command ran)
-      if (existingDirs.has(dir)) {
+      const segments = dir.split('/');
+      if (segments.includes('node_modules') || existingDirs.has(dir)) {
         continue;
       }
 
-      // Calculate depth (number of path segments)
-      const depth = dir.split(path.sep).length;
-
-      // Keep the closest (shallowest) directory
-      if (depth < minDepth) {
-        minDepth = depth;
+      if (segments.length < minDepth) {
+        minDepth = segments.length;
         projectDir = dir;
       }
     }
-  }
-
-  if (!projectDir && currentDirPackageJsonWritten) {
-    projectDir = '.';
   }
 
   // If parentDir is provided, join it with the project directory
@@ -90,9 +78,19 @@ export async function runCommandAndDetectProjectDir(
   };
 }
 
+/** The name of `PATH` in a copy of `process.env`, for example `Path` on Windows. */
+export function getPathKey(envs: NodeJS.ProcessEnv): string {
+  return Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+}
+
+/**
+ * Add a directory to the front of PATH. A listed directory keeps its position,
+ * because the directory of a system package manager can also contain a Node.js,
+ * which must not replace the selected one.
+ */
 export function prependToPathToEnvs(extraPath: string, envs: NodeJS.ProcessEnv) {
   const delimiter = path.delimiter;
-  const pathKey = Object.keys(envs).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const pathKey = getPathKey(envs);
 
   const current = envs[pathKey] ?? '';
 

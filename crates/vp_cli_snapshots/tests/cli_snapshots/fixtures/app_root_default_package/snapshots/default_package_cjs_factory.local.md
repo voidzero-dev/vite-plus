@@ -6,7 +6,7 @@ Both directories have an index.html, so building the wrong one would also succee
 ## `vp build`
 
 ```
-note: vp build: using ./web (defaultPackage in vite.config.ts)
+note: vp build: using ./web (defaultPackage in vite.config.cjs)
 ✓ 2 modules transformed.
 computing gzip size...
 dist/index.html  <size> kB │ gzip: <size> kB

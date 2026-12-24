@@ -176,10 +176,11 @@ where
         [
             (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
             (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some(OsStr::new("1"))),
-            ("npm_config_userconfig", Some(user_config.as_os_str())),
+            ("npm_config_userconfig", None),
             ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
             ("npm_config_globalconfig", None),
             ("NPM_CONFIG_GLOBALCONFIG", None),
+            (env_vars::VP_PM_REGISTRY, None),
             (env_vars::NPM_CONFIG_REGISTRY, None::<&OsStr>),
             (env_vars::NPM_CONFIG_REGISTRY_UPPER, None::<&OsStr>),
             ("registry", None::<&OsStr>),
@@ -399,21 +400,17 @@ async fn unpinned_cache_follows_the_user_registry() {
         second_tarball.assert_hits(0);
 
         // An explicit registry override applies even in the original project.
-        EnvConfig::with_vars_async(
-            [(env_vars::NPM_CONFIG_REGISTRY, second.base_url())],
-            |_| async {
-                let bin =
-                    ensure_package_manager_bin(&cwd, kind, version, None, "pnpm").await.unwrap();
-                let second_dir = resolve_package_manager_install_dir(kind, version, None).unwrap();
-                assert_ne!(first_dir, second_dir);
-                assert_eq!(bin, package_manager_bin_path(&second_dir, "pnpm"));
-                assert!(
-                    std::fs::read_to_string(second_dir.join("bin/pnpm.cjs"))
-                        .unwrap()
-                        .contains("second registry")
-                );
-            },
-        )
+        EnvConfig::with_vars_async([(env_vars::VP_PM_REGISTRY, second.base_url())], |_| async {
+            let bin = ensure_package_manager_bin(&cwd, kind, version, None, "pnpm").await.unwrap();
+            let second_dir = resolve_package_manager_install_dir(kind, version, None).unwrap();
+            assert_ne!(first_dir, second_dir);
+            assert_eq!(bin, package_manager_bin_path(&second_dir, "pnpm"));
+            assert!(
+                std::fs::read_to_string(second_dir.join("bin/pnpm.cjs"))
+                    .unwrap()
+                    .contains("second registry")
+            );
+        })
         .await;
         second_tarball.assert_hits(1);
 
@@ -499,15 +496,12 @@ async fn project_pins_require_the_selected_registry() {
         first_tarball.assert_hits(2);
 
         // Both existing installs match the pin, but neither came from this mirror.
-        EnvConfig::with_vars_async(
-            [(env_vars::NPM_CONFIG_REGISTRY, second.base_url())],
-            |_| async {
-                let result = ensure_package_manager_bin(&cwd, kind, version, hash, "pnpm").await;
-                assert!(matches!(result, Err(Error::PackageManagerHashMismatch(_))));
-                let rejected = resolve_package_manager_install_dir(kind, version, hash).unwrap();
-                assert!(!rejected.as_path().exists());
-            },
-        )
+        EnvConfig::with_vars_async([(env_vars::VP_PM_REGISTRY, second.base_url())], |_| async {
+            let result = ensure_package_manager_bin(&cwd, kind, version, hash, "pnpm").await;
+            assert!(matches!(result, Err(Error::PackageManagerHashMismatch(_))));
+            let rejected = resolve_package_manager_install_dir(kind, version, hash).unwrap();
+            assert!(!rejected.as_path().exists());
+        })
         .await;
         // On a hash mismatch the downloader retries three times on the same registry.
         second_tarball.assert_hits(4);

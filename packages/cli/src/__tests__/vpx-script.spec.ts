@@ -14,6 +14,7 @@ import {
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
+  unsupportedNodeHint,
 } from '../script-hooks.ts';
 import {
   canExecDirectly,
@@ -303,6 +304,21 @@ describe('script hooks', () => {
         expect(isSupportedNodeVersion(version), version).toBe(satisfies(version, pkg.engines.node));
       }
     }
+  });
+
+  it('suggests `vp env install` only for a Node.js that `vp env` manages', () => {
+    for (const [version, install] of [
+      ['22.15.1', '22'],
+      ['24.3.0', '24'],
+      ['20.20.2', '22'],
+      ['25.9.0', '26'],
+    ] as const) {
+      const execPath = `/home/me/.vite-plus/js_runtime/node/${version}/bin/node`;
+      expect(unsupportedNodeHint(version, execPath)).toContain(`\`vp env install ${install}\``);
+    }
+    const windows = String.raw`C:\vp\js_runtime\node\22.15.1\node.exe`;
+    expect(unsupportedNodeHint('22.15.1', windows)).toContain('`vp env install 22`');
+    expect(unsupportedNodeHint('22.15.1', '/usr/bin/node')).toBe('');
   });
 
   it('uses in-thread hooks where registerHooks() has the fixes the hooks need', () => {

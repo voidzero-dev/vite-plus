@@ -137,6 +137,20 @@ describe('selectEditors', () => {
     );
   });
 
+  it('warns about an unknown --editor value and lists the supported ones', async () => {
+    const warnSpy = vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+
+    await expect(
+      selectEditors({
+        interactive: false,
+        editor: 'vscod',
+      }),
+    ).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+      'Unknown editor "vscod". Use vscode, zed, or jetbrains.',
+    );
+  });
+
   it('does not show intellij/webstorm aliases as interactive TUI options', async () => {
     const multiselectSpy = vi.spyOn(prompts, 'multiselect').mockResolvedValue(['vscode']);
 

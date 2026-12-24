@@ -18,6 +18,12 @@ use crate::{
     providers::NodeProvider,
 };
 
+/// Directory in a managed install that contains only the runtime binary.
+const BINARY_ONLY_DIR: &str = "binary-only";
+
+/// Version of a [`JsRuntime`] that was found on the system, not downloaded.
+const SYSTEM_VERSION: &str = "system";
+
 /// Supported JavaScript runtime types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsRuntimeType {
@@ -59,6 +65,35 @@ impl JsRuntime {
             self.install_dir.clone()
         } else {
             self.install_dir.join(&self.bin_dir_relative_path)
+        }
+    }
+
+    /// Create a directory that contains only the binary of this managed install.
+    ///
+    /// The bin directory also contains tools such as npm. With this directory on
+    /// PATH, the runtime is selected and the lookup of those tools stays the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the link to the binary cannot be created, for example
+    /// in a read-only install.
+    pub fn create_binary_only_dir(&self) -> std::io::Result<AbsolutePathBuf> {
+        let dir = self.install_dir.join(BINARY_ONLY_DIR);
+        let binary = self.get_binary_path();
+        let link = dir.join(binary.as_path().file_name().unwrap_or_default());
+        std::fs::create_dir_all(&dir)?;
+        // A relative target stays valid when the Vite+ home moves.
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(
+            std::path::Path::new("..").join(self.binary_relative_path.as_str()),
+            &link,
+        );
+        // Windows restricts symbolic links to privileged users, but not hard links.
+        #[cfg(windows)]
+        let linked = std::fs::hard_link(&binary, &link);
+        match linked {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(dir),
         }
     }
 
@@ -111,6 +146,12 @@ impl JsRuntime {
         &self.version
     }
 
+    /// Whether [`Self::from_system`] created this runtime.
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.version == SYSTEM_VERSION
+    }
+
     /// Create a `JsRuntime` from a system-installed binary path.
     ///
     /// `get_bin_prefix()` returns the parent directory of `binary_path`.
@@ -125,12 +166,34 @@ impl JsRuntime {
         debug_assert!(!binary_filename.is_empty(), "binary_path has no filename: {binary_path:?}");
         Self {
             runtime_type,
-            version: "system".into(),
+            version: SYSTEM_VERSION.into(),
             install_dir,
             binary_relative_path: binary_filename,
             bin_dir_relative_path: Str::default(),
         }
     }
+}
+
+/// Return the binary in the bin directory for a link that
+/// [`JsRuntime::create_binary_only_dir`] created, or `binary` for another path.
+///
+/// Only the bin directory contains tools such as npm. On Windows, the link is a
+/// hard link, so canonicalization does not find that directory.
+#[must_use]
+pub fn resolve_binary_only_link(
+    runtime_type: JsRuntimeType,
+    binary: AbsolutePathBuf,
+) -> AbsolutePathBuf {
+    let relative_path = match runtime_type {
+        JsRuntimeType::Node => NodeProvider::new().binary_relative_path(Platform::current()),
+    };
+    binary
+        .parent()
+        .filter(|dir| dir.as_path().file_name().is_some_and(|name| name == BINARY_ONLY_DIR))
+        .and_then(AbsolutePath::parent)
+        .map(|install_dir| install_dir.join(relative_path))
+        .filter(|target| target.as_path().is_file())
+        .unwrap_or(binary)
 }
 
 /// Download and cache a JavaScript runtime
@@ -412,7 +475,10 @@ pub async fn download_runtime_with_provider<P: JsRuntimeProvider>(
     .retry(
         ExponentialBuilder::default()
             .with_jitter()
-            .with_min_delay(Duration::from_millis(200))
+            .with_min_delay(vp_shared::retry_min_delay(
+                &download_info.archive_url,
+                Duration::from_millis(200),
+            ))
             .with_max_times(3),
     )
     .when(is_retryable_runtime_error)
@@ -798,7 +864,6 @@ pub async fn select_project_node_version(
 /// Currently only supports Node.js runtime.
 pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result<JsRuntime, Error> {
     let provider = NodeProvider::new();
-    let cache_dir = crate::cache::get_cache_dir()?;
 
     // A parse error in the project's own package.json fails. The walk skips a
     // manifest that does not parse, so check this one explicitly.
@@ -814,7 +879,7 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
     );
 
     // Resolve version (if range/partial → exact)
-    let version = resolve_version_for_project(version_req, &provider, &cache_dir).await?;
+    let version = resolve_version_for_project(version_req, &provider).await?;
 
     // Check compatibility with lower priority sources
     if let Some(selected) = &selected {
@@ -833,7 +898,6 @@ pub async fn download_runtime_for_project(project_path: &AbsolutePath) -> Result
 async fn resolve_version_for_project(
     version_req: &str,
     provider: &NodeProvider,
-    cache_dir: &AbsolutePath,
 ) -> Result<Str, Error> {
     if version_req.is_empty() {
         // No source specified - fetch latest LTS from network
@@ -860,15 +924,7 @@ async fn resolve_version_for_project(
         return Ok(normalized.into());
     }
 
-    // Check local cache first
-    if let Some(cached) = provider.find_cached_version(version_req, cache_dir).await? {
-        tracing::debug!("Found cached version {cached} satisfying {version_req}");
-        return Ok(cached);
-    }
-
-    // Resolve from network
-    tracing::debug!("Resolving version requirement from network: {version_req}");
-    provider.resolve_version(version_req).await
+    Ok(provider.resolve_project_range(version_req).await?.0)
 }
 
 /// Check if the resolved version satisfies the lower-priority constraints of
@@ -1135,11 +1191,48 @@ mod tests {
 
         assert_eq!(runtime.runtime_type(), JsRuntimeType::Node);
         assert_eq!(runtime.version(), "system");
+        assert!(runtime.is_system());
         assert_eq!(runtime.get_binary_path(), binary_path);
 
         // bin prefix should be the directory containing the binary
         let expected_bin_prefix = binary_path.parent().unwrap().to_absolute_path_buf();
         assert_eq!(runtime.get_bin_prefix(), expected_bin_prefix);
+    }
+
+    #[test]
+    fn test_binary_only_dir_links_the_binary_without_bundled_tools() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            assert!(!runtime.is_system());
+            let binary = runtime.get_binary_path();
+            std::fs::create_dir_all(runtime.get_bin_prefix()).unwrap();
+            std::fs::write(&binary, "node").unwrap();
+            std::fs::write(runtime.get_bin_prefix().join("npm"), "npm").unwrap();
+
+            let dir = runtime.create_binary_only_dir().unwrap();
+            // A second command reuses the link.
+            assert_eq!(runtime.create_binary_only_dir().unwrap(), dir);
+            let entries: Vec<_> =
+                std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(entries, [binary.as_path().file_name().unwrap()]);
+            let link = dir.join(entries[0].to_str().unwrap());
+            assert_eq!(std::fs::read_to_string(&link).unwrap(), "node");
+
+            assert_eq!(resolve_binary_only_link(JsRuntimeType::Node, link), binary);
+            assert_eq!(resolve_binary_only_link(JsRuntimeType::Node, binary.clone()), binary);
+        });
+    }
+
+    #[test]
+    fn test_binary_only_dir_fails_when_it_cannot_be_created() {
+        let vp_home = TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, vp_home.path().as_os_str())], |_| {
+            let runtime = JsRuntime::managed(JsRuntimeType::Node, "24.22.1");
+            std::fs::create_dir_all(&runtime.install_dir).unwrap();
+            std::fs::write(runtime.install_dir.join(BINARY_ONLY_DIR), "").unwrap();
+            assert!(runtime.create_binary_only_dir().is_err());
+        });
     }
 
     #[tokio::test]
@@ -1717,8 +1810,11 @@ mod tests {
                 let abandoned = node_dir.join(".20.0.0.staging");
                 let in_progress = node_dir.join(".22.0.0.staging");
                 let installed = node_dir.join("20.0.0");
+                // `legacy` and `abandoned` need different versions. A child process that a
+                // parallel test started can keep a version lock after the first removal,
+                // and the cleanup skips a locked version.
                 for (dir, file) in [
-                    (&legacy, "node-v20.0.0-linux-x64.tar.gz"),
+                    (&legacy, "node-v18.0.0-linux-x64.tar.gz"),
                     (&legacy_in_progress, "node-v22.0.0-linux-x64.tar.gz"),
                     (&legacy_unknown, "partial"),
                     (&legacy_prerelease, "node-v27.0.0-alpha.0-linux-x64.tar.gz"),

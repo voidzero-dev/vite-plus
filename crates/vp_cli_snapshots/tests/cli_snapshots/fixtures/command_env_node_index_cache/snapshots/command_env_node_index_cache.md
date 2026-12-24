@@ -5,7 +5,9 @@ Node.js range resolution uses a single installed match offline and reads the ver
 ## `node verify.cjs`
 
 ```
-A single installed match resolves without the release index.
+vp lint, node -v and vp env current reuse the only installed match offline.
 After a mirror switch, the new mirror's index selects the LTS install.
 A 304 with max-age=0 revalidates the index on the next lookup.
+A warm shim reuses its range selection while the preferred install stays the same.
+The Node.js shim follows installs and removals in the same project.
 ```

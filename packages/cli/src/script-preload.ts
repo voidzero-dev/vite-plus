@@ -32,13 +32,14 @@ import {
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
   threadWatchSink,
+  unsupportedNodeHint,
   withFlush,
   withRequireAsyncModuleCode,
 } from './script-hooks.ts';
 
 if (!isSupportedNodeVersion(process.versions.node)) {
   process.stderr.write(
-    `error: Running scripts with vpx requires Node.js ${SUPPORTED_NODE_RANGE} (current: ${process.version})\n`,
+    `error: Running scripts with vpx requires Node.js ${SUPPORTED_NODE_RANGE} (current: ${process.version})\n${unsupportedNodeHint(process.versions.node, process.execPath)}`,
   );
   process.exit(1);
 }

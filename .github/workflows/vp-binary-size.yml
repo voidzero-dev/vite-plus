@@ -5,10 +5,17 @@ permissions: {}
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Measure macOS and Windows once per native change on main. Pull requests
+  # reuse the numbers, so their base needs no build on these platforms.
+  push:
+    branches: [main]
 
 concurrency:
-  group: native-binary-size-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: native-binary-size-${{ github.event.pull_request.number || github.ref }}
+  # Let main finish, so that the next run finds its measurement. GitHub keeps one
+  # queued run per group; a pull request on a commit without a measurement builds
+  # its base.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -17,6 +24,8 @@ defaults:
 jobs:
   inputs:
     name: Detect native input changes
+    # rolldown-nightly.yml replaces these two branches, and nobody merges them.
+    if: ${{ !contains(fromJSON('["nightly/rolldown", "nightly/rolldown-manual"]'), github.head_ref) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -24,11 +33,13 @@ jobs:
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
       merge_base_sha: ${{ steps.merge_base.outputs.sha }}
+      base_hash: ${{ steps.base.outputs.hash }}-${{ steps.merge_base.outputs.workflow_hash }}
+      builds: ${{ steps.plan.outputs.builds }}
     steps:
-      - name: Check out PR
+      - name: Check out head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # Full commit graph for merge-base resolution, but no historical
           # blobs: the job only materializes the head and merge-base trees.
           fetch-depth: 0
@@ -39,22 +50,26 @@ jobs:
       # tip of the base branch: a branch that forked before a native-input
       # change landed on the base branch would otherwise rebuild and report
       # deltas from commits already on the base branch (e.g. a docs-only PR
-      # forked before a deps upgrade).
+      # forked before a deps upgrade). On main, the pushed commit is the base.
       - name: Resolve merge base
         id: merge_base
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           MERGE_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
           echo "sha=$MERGE_BASE" >> "$GITHUB_OUTPUT"
+          # Pull requests run the workflow of their merge commit, not of their head.
+          git fetch --quiet origin "$GITHUB_WORKFLOW_SHA"
+          WORKFLOW_HASH=$(git rev-parse "$GITHUB_WORKFLOW_SHA:.github/workflows/vp-binary-size.yml")
+          echo "workflow_hash=$WORKFLOW_HASH" >> "$GITHUB_OUTPUT"
           if git diff --quiet "$MERGE_BASE" "$HEAD_SHA" -- .github/workflows/vp-binary-size.yml; then
             echo "workflow_changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "workflow_changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compute PR native input hash
+      - name: Compute head native input hash
         id: head
         uses: ./.github/actions/compute-native-cache-input-hash
 
@@ -81,30 +96,97 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The key holds the hash of this workflow, so a change to the measurement
+      # below does not compare against old numbers. Linux has no stored base: its
+      # report includes the dist packages, which the native hash does not cover.
+      - name: Restore macOS base measurement
+        id: macos
+        if: github.event_name == 'push' || steps.compare.outputs.changed == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-macos.json
+          key: native-size-v1-macos-${{ steps.base.outputs.hash }}-${{ steps.merge_base.outputs.workflow_hash }}
+
+      - name: Restore Windows base measurement
+        id: windows
+        if: github.event_name == 'push' || steps.compare.outputs.changed == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-windows.json
+          key: native-size-v1-windows-${{ steps.base.outputs.hash }}-${{ steps.merge_base.outputs.workflow_hash }}
+
+      - name: Plan builds
+        id: plan
+        env:
+          CHANGED: ${{ steps.compare.outputs.changed }}
+          MACOS_HIT: ${{ steps.macos.outputs.cache-hit }}
+          WINDOWS_HIT: ${{ steps.windows.outputs.cache-hit }}
+          PLATFORMS: >-
+            {
+              "linux": {
+                "label": "Linux x64",
+                "builder": "upstream",
+                "os": "namespace-profile-linux-x64-default",
+                "target": "x86_64-unknown-linux-gnu"
+              },
+              "macos": {
+                "label": "macOS ARM64",
+                "builder": "upstream",
+                "os": "namespace-profile-mac-default",
+                "target": "aarch64-apple-darwin"
+              },
+              "windows": {
+                "label": "Windows x64",
+                "builder": "windows-cross",
+                "os": "namespace-profile-linux-x64-default",
+                "target": "x86_64-pc-windows-msvc"
+              }
+            }
+        run: |
+          builds=()
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' && "$CHANGED" == 'true' ]]; then
+            builds+=(head-linux head-macos head-windows base-linux)
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == 'push' || "$CHANGED" == 'true' ]]; then
+            [[ "$MACOS_HIT" == 'true' ]] || builds+=(base-macos)
+            [[ "$WINDOWS_HIT" == 'true' ]] || builds+=(base-windows)
+          fi
+          builds_json=$(jq --compact-output --null-input --argjson platforms "$PLATFORMS" '
+            [
+              $ARGS.positional[]
+              | split("-") as [$source, $platform]
+              | { source: $source, settings: ($platforms[$platform] + { platform: $platform }) }
+            ]
+          ' --args "${builds[@]}")
+          echo "builds=$builds_json" >> "$GITHUB_OUTPUT"
+          echo "$builds_json"
+
+      - name: Reuse macOS base measurement
+        if: github.event_name == 'pull_request' && steps.macos.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-size-base-macos
+          path: native-size-base-macos.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Reuse Windows base measurement
+        if: github.event_name == 'pull_request' && steps.windows.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-size-base-windows
+          path: native-size-base-windows.json
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build ${{ matrix.source }} ${{ matrix.settings.label }}
     needs: inputs
-    if: needs.inputs.outputs.changed == 'true'
+    if: needs.inputs.outputs.builds != '[]'
     strategy:
       fail-fast: false
       matrix:
-        source: [base, head]
-        settings:
-          - label: Linux x64
-            builder: upstream
-            os: namespace-profile-linux-x64-default
-            platform: linux
-            target: x86_64-unknown-linux-gnu
-          - label: macOS ARM64
-            builder: upstream
-            os: namespace-profile-mac-default
-            platform: macos
-            target: aarch64-apple-darwin
-          - label: Windows x64
-            builder: windows-cross
-            os: namespace-profile-linux-x64-default
-            platform: windows
-            target: x86_64-pc-windows-msvc
+        include: ${{ fromJSON(needs.inputs.outputs.builds) }}
     runs-on: ${{ matrix.settings.os }}
     timeout-minutes: 30
     permissions:
@@ -244,6 +326,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Save from the runner type that restores: the cache version depends on the
+  # compression tools of the runner.
+  save-base:
+    name: Save base measurements
+    needs: [inputs, build]
+    # Keep the platform that passed when the other build fails.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Download size measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-size-base-*
+          merge-multiple: true
+
+      - name: Save macOS base measurement
+        if: hashFiles('native-size-base-macos.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-macos.json
+          key: native-size-v1-macos-${{ needs.inputs.outputs.base_hash }}
+
+      - name: Save Windows base measurement
+        if: hashFiles('native-size-base-windows.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-size-base-windows.json
+          key: native-size-v1-windows-${{ needs.inputs.outputs.base_hash }}
+
   cleanup:
     name: Clear stale binary size report
     needs: inputs
@@ -276,6 +390,7 @@ jobs:
   comment:
     name: Report binary size
     needs: build
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Fork runs get a read-only token regardless of this block; the script

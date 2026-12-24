@@ -94,7 +94,6 @@ pnpm bootstrap-cli
 # Pack fresh tgz files into tmp/tgz/
 rm -rf tmp/tgz && mkdir -p tmp/tgz
 cd packages/core && pnpm pack --pack-destination ../../tmp/tgz && cd ../..
-cd packages/test && pnpm pack --pack-destination ../../tmp/tgz && cd ../..
 cd packages/cli && pnpm pack --pack-destination ../../tmp/tgz && cd ../..
 ls -la tmp/tgz
 ```

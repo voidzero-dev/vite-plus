@@ -56,6 +56,8 @@ steps = [
   { argv = ["vpt", "write-file", "example.test.ts", "import { test } from 'vitest';\ntest('ui', () => { const url = 'http://localhost:51204/__vitest__/'; void url; });\n"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor", "--strict"], comment = "Strict mode reports the same review and exits with code 1, keeping the rewritten import.", continue-on-failure = true },
+  ["vpt", "print-file", "example.test.ts"],
 ]
 
 [[case]]

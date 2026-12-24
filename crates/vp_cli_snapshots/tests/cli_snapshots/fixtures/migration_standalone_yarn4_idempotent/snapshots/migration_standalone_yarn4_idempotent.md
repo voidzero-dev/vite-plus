@@ -44,6 +44,14 @@ managed catalog entries are available to those specs
 ```
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
   - vitest
   - '@vitest/*'
 catalog:

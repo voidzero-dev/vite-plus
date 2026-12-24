@@ -9,3 +9,16 @@ steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@7.20.0"], snapshot = false },
   { argv = ["vp", "dlx", "--shell-mode", "echo hello"], comment = "Reject shell mode before pnpm 7.21.0 without executing the package manager.", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_dlx_pnpm9_options"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+comment = "pnpm before 10.14 does not read options after `dlx`, so vp puts them before it."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@9.15.9"], snapshot = false },
+  { argv = ["vp", "dlx", "-s", "vp-test-echo", "hello", "--flag"], comment = "should run vp-test-echo and pass its flags through", continue-on-failure = true },
+  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-p", "vp-test-upper", "vp-test-echo", "hello"], comment = "should run with multiple packages", continue-on-failure = true },
+  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-p", "vp-test-upper", "-c", "echo hello-from-shell | vp-test-echo | vp-test-upper"], comment = "should run shell mode command", continue-on-failure = true },
+]

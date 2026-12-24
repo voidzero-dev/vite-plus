@@ -254,6 +254,14 @@ pub struct EnvConfig {
 }
 
 impl EnvConfig {
+    /// Read the npm registry override without substituting the public registry.
+    /// Callers that also read npm configuration files need to distinguish an unset override.
+    #[must_use]
+    pub fn npm_registry_from_env() -> Option<String> {
+        non_empty_var(env_vars::NPM_CONFIG_REGISTRY)
+            .or_else(|| non_empty_var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
+    }
+
     /// Read configuration from the real process environment.
     ///
     /// Non-test builds call this function on the first [`EnvConfig::get`] and
@@ -273,8 +281,7 @@ impl EnvConfig {
         Arc::new(Self {
             dir_envs: persisted_dir_envs(),
             dirs,
-            npm_registry: non_empty_var(env_vars::NPM_CONFIG_REGISTRY)
-                .or_else(|| non_empty_var(env_vars::NPM_CONFIG_REGISTRY_UPPER))
+            npm_registry: Self::npm_registry_from_env()
                 .unwrap_or_else(|| "https://registry.npmjs.org".into())
                 .trim_end_matches('/')
                 .to_string(),
@@ -570,17 +577,23 @@ mod tests {
 
     #[test]
     fn empty_npm_registry_vars_are_unset() {
-        for (lower, upper, expected) in [
-            (None, None, "https://registry.npmjs.org"),
-            (Some(""), None, "https://registry.npmjs.org"),
-            (Some(""), Some(""), "https://registry.npmjs.org"),
-            (Some(""), Some("https://upper.test/"), "https://upper.test"),
+        for (lower, upper, selected, expected) in [
+            (None, None, None, "https://registry.npmjs.org"),
+            (Some(""), None, None, "https://registry.npmjs.org"),
+            (Some(""), Some(""), None, "https://registry.npmjs.org"),
+            (
+                Some(""),
+                Some("https://upper.test/"),
+                Some("https://upper.test/"),
+                "https://upper.test",
+            ),
         ] {
             let vars = [
                 (env_vars::NPM_CONFIG_REGISTRY, lower),
                 (env_vars::NPM_CONFIG_REGISTRY_UPPER, upper),
             ];
             EnvConfig::with_vars(vars, |config| {
+                assert_eq!(EnvConfig::npm_registry_from_env().as_deref(), selected);
                 assert_eq!(config.npm_registry, expected, "{lower:?} {upper:?}");
             });
         }

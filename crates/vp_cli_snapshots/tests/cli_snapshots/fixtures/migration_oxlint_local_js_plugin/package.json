@@ -1,0 +1,8 @@
+{
+  "name": "migration-oxlint-local-js-plugin",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "oxlint": "1.88.0"
+  }
+}

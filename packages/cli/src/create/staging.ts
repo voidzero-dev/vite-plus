@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { displayRelative } from '../utils/path.ts';
-import { appendMissingGitignorePatterns } from './utils.ts';
+import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
+
+const DEFAULT_EXCEPTION_PATHS = new Set(['.env.example', '.vscode/', ...VSCODE_CONFIG_PATHS]);
 
 /** Operating system metadata files that do not make a directory a project. */
 const IGNORABLE_TARGET_ENTRIES = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
@@ -93,23 +95,27 @@ export interface MergeResult {
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
   const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
-  // Merged after the copy, when `written` tells which entries the copy created.
-  const gitignores: Array<{ displayPath: string; sourcePath: string; targetPath: string }> = [];
+  const pendingGitignores: Array<{ displayPath: string; isNew: boolean }> = [];
+  const createdExamples: Array<string> = [];
   const mergeDir = (relativeDir: string) => {
     const entries = fs.readdirSync(path.join(sourceDir, relativeDir), { withFileTypes: true });
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
       const relativePath = path.join(relativeDir, entry.name);
-      const displayPath = relativePath.split(path.sep).join('/');
+      const displayPath = relativePath.replaceAll(path.sep, '/');
       const sourcePath = path.join(sourceDir, relativePath);
       const targetPath = path.join(targetDir, relativePath);
       const targetStats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
-      if (!targetStats) {
-        copyNewEntry(sourcePath, targetPath);
+      if (entry.name === '.gitignore' && entry.isFile() && (!targetStats || targetStats.isFile())) {
+        // A new .gitignore can also override rules inherited from a parent.
+        pendingGitignores.push({ displayPath, isNew: !targetStats });
+        if (!targetStats) {
+          result.written.push(displayPath);
+        }
+      } else if (!targetStats) {
+        copyNewEntry(sourcePath, targetPath, createdExamples);
         result.written.push(displayPath);
       } else if (entry.isDirectory() && targetStats.isDirectory()) {
         mergeDir(relativePath);
-      } else if (entry.name === '.gitignore' && entry.isFile() && targetStats.isFile()) {
-        gitignores.push({ displayPath, sourcePath, targetPath });
       } else {
         result.skipped.push(displayPath);
       }
@@ -122,27 +128,77 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     result.written.some(
       (written) => relativePath === written || relativePath.startsWith(`${written}/`),
     );
-  for (const { displayPath, sourcePath, targetPath } of gitignores) {
+  for (const { displayPath, isNew } of pendingGitignores) {
+    const sourcePath = path.join(sourceDir, displayPath);
+    const targetPath = path.join(targetDir, displayPath);
     const gitignoreDir = path.posix.dirname(displayPath);
-    const patterns = appendMissingGitignorePatterns(
-      targetPath,
-      fs.readFileSync(sourcePath, 'utf8'),
-      (pattern) => {
-        if (!pattern.startsWith('!')) {
-          return true;
+    let nestedExamples: Array<string> = [];
+    const template = fs.readFileSync(sourcePath, 'utf8');
+    const content = template
+      .split('\n')
+      .flatMap((line) => {
+        const pattern = isNew ? /^(!\S+) *\r?$/.exec(line)?.[1] : line.trim();
+        if (!pattern?.startsWith('!')) {
+          return line;
         }
-        const negatedPath = path.posix.join(gitignoreDir, negatedPathPrefix(pattern));
-        return (
-          isCreated(negatedPath) ||
-          fs.lstatSync(path.join(targetDir, negatedPath), { throwIfNoEntry: false }) === undefined
-        );
-      },
-    );
+        const name = pattern.slice(pattern.startsWith('!/') ? 2 : 1);
+        if (isNew && !DEFAULT_EXCEPTION_PATHS.has(name)) {
+          return line;
+        }
+        if (name.startsWith('.vscode/')) {
+          const parent = fs.lstatSync(path.join(targetDir, gitignoreDir, '.vscode'), {
+            throwIfNoEntry: false,
+          });
+          if (parent && !parent.isDirectory()) {
+            return [];
+          }
+        }
+        const relative = path.posix.join(gitignoreDir, negatedPathPrefix(pattern));
+        const available =
+          isCreated(relative) ||
+          fs.lstatSync(path.join(targetDir, relative), { throwIfNoEntry: false }) === undefined;
+        // Git matches a bare name at every depth, even with a trailing slash.
+        if (pattern === '!.env.example') {
+          nestedExamples = nestedExampleExceptions(path.dirname(targetPath), createdExamples);
+          const examples = available ? ['!/.env.example'].concat(nestedExamples) : nestedExamples;
+          return line.endsWith('\r') ? examples.map((example) => `${example}\r`) : examples;
+        }
+        if (!available) {
+          return [];
+        }
+        return pattern === '!.vscode/' ? line.replace('!.vscode/', '!/.vscode/') : line;
+      })
+      .join('\n');
+    if (isNew) {
+      if (content === template) {
+        fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+      } else {
+        fs.writeFileSync(targetPath, content, { flag: 'wx', mode: fs.statSync(sourcePath).mode });
+      }
+      continue;
+    }
+    const patterns = appendMissingGitignorePatterns(targetPath, content, nestedExamples);
     if (patterns.length > 0) {
       result.gitignorePatterns.push({ path: displayPath, patterns });
     }
   }
   return result;
+}
+
+function nestedExampleExceptions(
+  dir: string,
+  createdExamples: ReadonlyArray<string>,
+): Array<string> {
+  const exceptions: Array<string> = [];
+  for (const file of createdExamples) {
+    const relative = path.relative(dir, file).replaceAll(path.sep, '/');
+    if (relative === '.env.example' || relative.startsWith('../') || /[\r\n]/.test(relative)) {
+      continue;
+    }
+    // A generated directory name like `[app]` must not become a Git pattern.
+    exceptions.push(`!/${relative.replaceAll(/[*?[\\]/g, String.raw`\$&`)}`);
+  }
+  return exceptions;
 }
 
 /**
@@ -166,16 +222,19 @@ function negatedPathPrefix(pattern: string): string {
 
 // Each call fails when the destination exists, so a path that appears during
 // the merge is never overwritten.
-function copyNewEntry(sourcePath: string, targetPath: string) {
+function copyNewEntry(sourcePath: string, targetPath: string, createdExamples: Array<string>) {
   const stats = fs.lstatSync(sourcePath);
   if (stats.isDirectory()) {
     fs.mkdirSync(targetPath);
     for (const name of fs.readdirSync(sourcePath)) {
-      copyNewEntry(path.join(sourcePath, name), path.join(targetPath, name));
+      copyNewEntry(path.join(sourcePath, name), path.join(targetPath, name), createdExamples);
     }
   } else if (stats.isSymbolicLink()) {
     fs.symlinkSync(fs.readlinkSync(sourcePath), targetPath);
   } else {
     fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+    if (path.basename(targetPath) === '.env.example') {
+      createdExamples.push(targetPath);
+    }
   }
 }

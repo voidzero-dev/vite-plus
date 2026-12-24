@@ -24,7 +24,27 @@ Options:
   --interactive     Enable interactive prompts
   --no-interactive  Run in non-interactive mode (skip prompts and use defaults)
   --full            Also run full setup (ESLint, Prettier, tsup, tsx, hooks, agent) when vite-plus is already in package.json; without --full, existing Vite+ projects run upgrade-only
+  --strict          Exit nonzero if the migration report contains warnings (changes are kept)
   -h, --help        Show this help message
+
+Before You Start:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Without global vp, run `npx --package=vite-plus vp migrate --no-interactive`.
+
+Complete Migration:
+  Replace standalone Vite, Vitest, Oxlint, and Oxfmt dependencies with vite-plus.
+  Move .oxlintrc* and .oxfmtrc* into vite.config.ts, then delete them.
+  Route dev, build, test, lint, and fmt scripts through vp.
+  Read the local migration checklist and Vitest 5 guide before editing.
+  Manual migration guide: https://viteplus.dev/guide/migrate
+  Resolve Vitest 5 REVIEW items before finishing.
+
+Jest:
+  vp migrate does not convert Jest tests, config, or dependencies.
+  Guide: https://viteplus.dev/guide/migrate-jest
+  Declare custom matchers on Matchers<R, T>. Return R for sync matchers and Promise<void> for async matchers.
 
 Examples:
   vp migrate                                                     # Migrate package (before adding vite-plus)

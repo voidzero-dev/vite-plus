@@ -22,3 +22,20 @@ steps = [
   { argv = ["vp", "env", "use", "pm", "--silent-if-unchanged"], envs = [["VP_PNPM_VERSION", "10.18.0"]], snapshot = false },
   { argv = ["vpt", "stat-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "--assert", "missing"], comment = "silent unchanged mode preserves the legacy no-op behavior" },
 ]
+
+[[case]]
+name = "command_env_use_unset_rejects_unknown_scope"
+vp = "global"
+skip-platforms = ["windows"]
+seed-runtime = false
+prewarm-package-managers = false
+steps = [
+  { argv = ["vp", "env", "use", "22.19.0", "pnpm@10.19.0", "--no-install"], snapshot = false },
+  { argv = ["vp", "env", "use", "--unset", "pnmp"], comment = "a misspelled package manager must not unset the Node.js version", continue-on-failure = true },
+  { argv = ["vp", "env", "use", "--unset", "node", "pnpm"], comment = "only one scope is accepted", continue-on-failure = true },
+  ["vpt", "print-file", "$VP_HOME/.session-node-version"],
+  ["vpt", "print-file", "$VP_HOME/.session-pnpm-version"],
+  { argv = ["vp", "env", "use", "--unset", "pnpm"], comment = "a valid scope unsets only that version" },
+  ["vpt", "print-file", "$VP_HOME/.session-node-version"],
+  ["vpt", "stat-file", "$VP_HOME/.session-pnpm-version", "--assert", "missing"],
+]

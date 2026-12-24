@@ -22,7 +22,7 @@ Options:
                      - nvmrc:           .nvmrc
                      - dev-engines:     package.json#devEngines (runtime or packageManager)
                      - package-manager: package.json#packageManager
-  -h, --help         Print help (see a summary with '-h')
+  -h, --help         Print help
 
 Examples:
   vp env pin lts                       # Pin Node.js to latest LTS
@@ -54,7 +54,7 @@ Usage: vp env unpin [OPTIONS] [SCOPE]
 Remove Node.js pins locally and package-manager pins at the workspace root
 
 Arguments:
-  [SCOPE]  Limit removal to node, pm, or a package-manager family
+  [SCOPE]  Limit removal to node, pm, npm, pnpm, yarn, or bun
 
 Options:
   --target <TARGET>  Explicitly choose which pin source to remove
@@ -63,7 +63,7 @@ Options:
                      - nvmrc:           .nvmrc
                      - dev-engines:     package.json#devEngines (runtime or packageManager)
                      - package-manager: package.json#packageManager
-  -h, --help         Print help (see a summary with '-h')
+  -h, --help         Print help
 
 Notes:
   Alias for pin --unpin. Node.js pins use the current directory.

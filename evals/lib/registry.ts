@@ -45,9 +45,12 @@ export async function startLocalRegistry(
   workDir: string,
 ): Promise<LocalRegistry> {
   const script = path.join(repoRoot, 'packages', 'tools', 'src', 'local-npm-registry.ts');
+  // Keep tarball URLs on loopback. The registry process owns the temporary
+  // cache and restricts upstream requests to the configured registry origin.
   const args = [
     script,
     '--serve',
+    '--isolated-cache',
     ...(packagesDir === undefined ? [] : ['--packages-dir', packagesDir]),
   ];
   // The registry also reads ./tarballs, ./mock-manifest.json, and

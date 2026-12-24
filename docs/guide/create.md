@@ -48,7 +48,9 @@ bun create vite-plus
 
 :::
 
-The new project uses the package manager that ran the command, unless you pass `--package-manager` or create it inside an existing workspace. Arguments are forwarded to `vp create` unchanged, so the first argument is the template, not the target directory:
+The package manager that ran the command also runs the template and installs the new project. `--package-manager`, an existing workspace, or the template can select another one. See [Package manager selection](#package-manager-selection).
+
+Arguments are forwarded to `vp create` unchanged, so the first argument is the template, not the target directory:
 
 ```bash
 pnpm create vite-plus vite:application --directory my-app
@@ -82,6 +84,12 @@ Run `vp create --list` to see the built-in templates and the common shorthand te
 
 After a third-party template runs, `vp create` migrates the generated project to Vite+. When a standalone project already depends on `vite-plus`, `vp create` skips this migration and keeps the template's tooling choices.
 
+Templates and generators can check [`VP_USER_AGENT`](/guide/global-cli#vp-user-agent) to avoid duplicate setup prompts. This check returns `false` for a direct `vp dlx` call and for older versions without the command field.
+
+```js
+const fromCreate = process.env.VP_USER_AGENT?.split(' ').includes('command/create') ?? false;
+```
+
 ::: tip Svelte without SvelteKit
 The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For Svelte without SvelteKit, run `vp create vite -- --template svelte-ts`.
 :::
@@ -90,17 +98,47 @@ The `svelte` shorthand runs `sv create`, which creates a SvelteKit project. For 
 If no suitable template is available through `vp create`, use your framework or tool's own initializer to create the project. Then follow the [`vp migrate` guide](/guide/migrate) to move the generated project onto Vite+.
 :::
 
+### Node.js version for npm templates
+
+A template from npm can declare the Node.js versions that it supports in `engines.node` of its `package.json`. If your global default from `vp env default` is outside that range, `vp create` runs the template on a version inside it. It prefers an installed version, then the newest LTS, and downloads a missing version. Your global default stays the same. If you set no default, the same applies to the latest LTS. If no such version is available, the template runs on your default. For a template without a version, npm can then select an older release that supports it. `vp create` reads the range for a template without a version, with a tag, or with an exact version, but not for a version range such as `void@1`. If your package manager runs an older release, for example because of a minimum release age, `vp create` uses the range of that release.
+
+After the template finishes, the version comes from the new project. If its files declare none, the summary suggests a [`vp env pin`](/guide/env#manage) command, because `vp` commands in the project would use your global default. After `vp env off npm`, and without a system npm, a template can declare an npm version that only the npm of your global default matches. `vp create` then uses your global default to install and format the project, and suggests no pin.
+
+`vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. In an existing monorepo, it runs the template on the version of that monorepo.
+
+## Package Manager Selection
+
+`vp create` selects a package manager to run the template, and then one to install the new project.
+
+To run the template, it uses the first of:
+
+1. The `VP_PACKAGE_MANAGER` environment variable
+2. The package manager of the existing monorepo
+3. `--package-manager`
+4. The package manager that the project in the current directory uses
+5. The package manager that ran the command, such as npm for `npm create vite-plus@latest`
+6. Your answer to the prompt. A run without prompts uses pnpm, or npm if pnpm is not available.
+
+To set up and install a project outside an existing monorepo, it uses the first of:
+
+1. The `VP_PACKAGE_MANAGER` environment variable
+2. The `packageManager` or `devEngines.packageManager` field in the `package.json` of the template. This field also takes priority over `--package-manager` and over the package manager that ran the command.
+3. The lockfile of the template, if the run has no prompts and only the default selected a package manager. A settings file such as `pnpm-workspace.yaml` does not select one.
+4. The package manager that ran the template
+
+Without the global `vp`, Vite+ does not download package managers. The package manager that the template selects must then be on your `PATH`, or `vp create` stops with an error.
+
 ## Options
 
 - `--directory <dir>` writes the generated project into a specific target directory. Only built-in templates and bundled `@org` templates support this option. With `--transition`, it names the existing package to update, relative to the current directory.
 - `--keep-existing` scaffolds into a directory that already has files without replacing any of them. See [Existing directories](#existing-directories).
-- `--agent <name>` creates agent instructions files during scaffolding
+- `--agent <name>` creates agent instructions files during scaffolding. Use `agents` for `AGENTS.md`, or `claude`, `gemini`, `copilot`, `cursor`, or `jetbrains`. Separate multiple names with commas.
 - `--no-agent` skips agent instruction setup
-- `--editor <name>` writes editor config files
+- `--editor <name>` writes editor config files for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
 - `--git` initializes a git repository
 - `--no-git` skips git repository initialization
-- `--package-manager <name>` uses a specified package manager (`pnpm`, `npm`, `yarn`, or `bun`)
+- `--package-manager <name>` uses a specified package manager (`pnpm`, `npm`, `yarn`, or `bun`). Outside an existing monorepo, a package manager that the template declares installs the project. See [Package manager selection](#package-manager-selection).
 - `--approve-builds` approves and runs gated dependency build scripts without prompting
 - `--no-interactive` runs without prompts
 - `--verbose` shows detailed scaffolding output
@@ -140,7 +178,7 @@ vp create vite:application --directory . --keep-existing
 
 - Existing files stay unchanged. When the template has a file at the same path, `vp create` keeps your file and lists the template file that it skipped.
 - Editor configs follow the same rule: an existing `.vscode/settings.json` keeps its content and its ignore rules, and `vp create` adds only the missing editor files. Git can track the VS Code files that `vp create` added, even when `.gitignore` excludes `.vscode/`.
-- `.gitignore` is the exception: `vp create` appends the template patterns that your `.gitignore` does not have yet. It leaves out a negation such as `!.vscode/settings.json` when that path already exists, so ignored files stay ignored.
+- `vp create` appends missing template patterns to an existing `.gitignore` or copies the template’s `.gitignore` if there is none. With `--keep-existing`, the default exceptions for `.env.example` and VS Code settings do not expose previously ignored files in subdirectories. For example, Git can track a new `.env.example` at the project root while continuing to ignore an existing `api/.env.example`.
 - `vp fmt` runs only on the files that `vp create` added.
 - Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`. Without hook setup, lifecycle scripts such as `"prepare": "vp config"` do not change the hooks during the dependency install.
 
@@ -364,7 +402,9 @@ An installed generator runs at the version in the lockfile. To roll out a new te
 
 When the generator exits with an error or stops on Ctrl-C, `vp create` restores the previous files. In interactive mode, it asks first, so you can keep the partial result to inspect it. A generator that moves HEAD, for example with `git update-ref`, gets the same restore, and `vp create` prints the `git reset --soft` command that moves HEAD back.
 
-The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, the diff, and the restore leave out the files that `.gitignore` excludes before the run, also when the generator changes `.gitignore`. `vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. `vp create` prints the command that undoes the transition: `git stash --include-untracked` when the repository had no uncommitted changes, or a `git restore` from the files before the run under `--allow-dirty`. When the generator changes nothing, `vp create` reports that the package has no changes.
+The generator overwrites each file that `produce()` returns and leaves the files that only `setup()` returns. The summary, diff, and restore exclude ignored files that existed before the run, and new files that the ignore rules match both before and after it. If the generator creates a file and adds a rule to ignore it, `vp create` lists its path in the summary and removes it on restore. It does not store the file's contents in Git or show them in the diff.
+
+`vp create` puts the git index back after the generator runs, so a file that the generator stages stays an unstaged change. Review the result with `git status` and `git diff`. To undo a transition you kept, `vp create` suggests `git stash --include-untracked` when the repository had no uncommitted changes, or `git restore` from the files before the run under `--allow-dirty`. Neither command removes newly ignored files. Delete those files separately. When the generator changes nothing, `vp create` reports that the package has no changes.
 
 Without a template name, interactive mode shows a picker over the Bingo generators in `create.templates` and the generators that the target package or the root `package.json` depends on. At the root of a monorepo, it asks for the package first, so an installed generator resolves from that package. Pass options that `prepare()` cannot infer after `--`. Pass `--allow-dirty` to run with uncommitted changes. `vp create` records them before the run, so the restore option puts them back.
 

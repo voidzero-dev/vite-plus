@@ -87,7 +87,11 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
         ? undefined
         : setTimeout(() => {
             timedOut = true;
+            reject(new Error(`Command timed out after ${options.timeoutMs}ms: ${options.command}`));
             child.kill('SIGKILL');
+            // Descendants can keep the pipes open and delay 'close' indefinitely.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
           }, options.timeoutMs);
     timer?.unref();
     child.stdout?.on('data', (data: Buffer) => {
@@ -99,7 +103,6 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       if (timedOut) {
-        reject(new Error(`Command timed out after ${options.timeoutMs}ms: ${options.command}`));
         return;
       }
       resolve({

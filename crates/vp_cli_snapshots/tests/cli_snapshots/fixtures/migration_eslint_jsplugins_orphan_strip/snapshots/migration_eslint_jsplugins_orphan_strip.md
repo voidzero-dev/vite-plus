@@ -46,7 +46,8 @@ export default defineConfig({
       "builtin": true
     },
     "rules": {
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "overrides": [
       {

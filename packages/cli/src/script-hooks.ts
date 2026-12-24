@@ -92,6 +92,19 @@ export function isSupportedNodeVersion(version: string): boolean {
 }
 
 /**
+ * How to get a supported Node.js, or an empty string when `vp env` does not manage the
+ * one at `execPath`. A project range such as `22` keeps using an installed 22.15.
+ */
+export function unsupportedNodeHint(version: string, execPath: string): string {
+  if (!/[\\/]js_runtime[\\/]node[\\/]/.test(execPath)) {
+    return '';
+  }
+  const major = Number(version.split('.')[0]);
+  const supported = [22, 24].find((line) => major <= line) ?? 26;
+  return `hint: Run \`vp env install ${supported}\` to install a newer release. If that changes nothing, \`vp env current node\` shows where the version is set.\n`;
+}
+
+/**
  * Whether to use the in-thread `module.registerHooks()` instead of the off-thread
  * `module.register()`, which needs a hooks thread (about twice the startup time) and
  * which Node.js deprecates from 25.9 (DEP0205).

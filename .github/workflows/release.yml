@@ -42,6 +42,16 @@ jobs:
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
 
+      # A nightly branch pins unreleased upstream commits (rfcs/rolldown-nightly-builds.md).
+      # A release must not contain them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::A release cannot pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
+
       - name: Check version changes
         uses: EndBug/version-check@095362f3cd50f690c8fa0e6afeea81834bd8d320 # v3.0.0
         id: version
@@ -366,7 +376,7 @@ jobs:
 
       - name: Create GitHub Release
         if: steps.github-release.outputs.published != 'true'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         id: release
         with:
           body_path: ./RELEASE_BODY.md
@@ -453,7 +463,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/update-homebrew-formula.mjs "$VERSION"
 
-      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         if: steps.existing-pr.outputs.exists != 'true'
         with:
           token: ${{ steps.app-token.outputs.token }}

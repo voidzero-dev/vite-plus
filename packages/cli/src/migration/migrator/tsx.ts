@@ -22,7 +22,7 @@ import {
   rewriteScriptRunnerCommand,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import { lookupSetting } from './shared.ts';
+import { lookupSetting, MODULE_REFERENCE_START } from './shared.ts';
 
 // tsx in command position: `tsx a.ts`, `npx tsx`, `--import tsx`, `--import=tsx`,
 // `-r tsx/cjs`, `node_modules\.bin\tsx.cmd`, or inside a quoted command, in any case, as
@@ -69,8 +69,7 @@ const TSX_LOADER_FLAG =
 // loader flag, as in `nodeArguments: ['--import=tsx']` or `['--import', 'tsx']`.
 const TSX_CODE_REFERENCE = new RegExp(
   [
-    /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]tsx(?:\/[^'"`]*)?['"`]/
-      .source,
+    MODULE_REFERENCE_START + /tsx(?:\/[^'"`]*)?['"`]/.source,
     /['"`](?:npx |pnpm (?:exec )?|yarn |bunx )?tsx\s/.source,
     /\(\s*\[?\s*['"`]tsx['"`]\s*[,)\]]/.source,
     TSX_LOADER_FLAG.source,
@@ -254,7 +253,7 @@ export function typescriptScriptKeepReason(
 }
 
 /** `source` without comments; a string that only looks like one, as in `'http://x'`, stays. */
-function stripComments(source: string): string {
+export function stripComments(source: string): string {
   return source.replaceAll(
     /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
     (_, string: string | undefined) => string ?? '',

@@ -25,3 +25,19 @@ steps = [
   ["vpt", "grep-file", "my-app/package.json", '"name": "my-app"'],
   ["vpt", "stat-file", "my-app/my-app", "--assert", "missing"],
 ]
+
+[[case]]
+name = "create_org_system_npm"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+skip-platforms = ["windows"]
+comment = "The project runs on Node.js 22.23.4, which bundles npm 10.9.9. The system npm is 11.19.1."
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:demo", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", "my-app"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "The system npm installs the new project." },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "11.19.1"], comment = "The project declares the version of that npm." },
+  { argv = ["vp", "install", "--silent"], cwd = "my-app", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "A later install uses the same npm, which accepts the declared version." },
+]

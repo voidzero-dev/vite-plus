@@ -8,16 +8,26 @@ on:
 permissions: {}
 
 jobs:
+  # Runs upstream code and an AI agent, so this job gets no app secret and no write permission.
+  # The publish job turns its artifact into the pull request.
   upgrade:
     if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      id-token: write
+    # Release builds restore caches from the scope of main, and code in a job can save a
+    # cache under a key of its choice. The cache token of this job can only restore.
+    cache-mode: read
     env:
+      CARGO_INCREMENTAL: 0 # setup-rust sets this only when it restores a cache.
       CHECK_UPGRADE_TIMEOUT_MINUTES: 180
     outputs:
+      # Empty when this job stops before it has changes to publish.
+      artifact-id: ${{ steps.upload-changes.outputs.artifact-id }}
       command-timeouts: ${{ steps.check-upgrade-result.outputs.report }}
+      # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
+      # syncs, so a timed-out fixup run stays a draft even when validation passes.
+      draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -27,8 +37,8 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          save-cache: ${{ github.ref_name == 'main' }}
-          cache-key: upgrade-deps
+          # No job saves a cache for these release builds.
+          restore-cache: false
           tools: just,cargo-shear
 
       - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
@@ -94,7 +104,7 @@ jobs:
         # After a timeout, keep the partial fixes for a draft PR; the report-timeouts
         # job opens an issue. The next step stops the job after any other failure.
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
           BASH_MAX_TIMEOUT_MS: '1800000'
@@ -373,7 +383,7 @@ jobs:
         # Keep the job within its own time limit so the PR is still created.
         timeout-minutes: 30
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           ANTHROPIC_BASE_URL: https://api.kimi.com/coding/
         with:
@@ -467,38 +477,70 @@ jobs:
           additional_permissions: |
             actions: read
 
-      - name: Read generated PR content
-        id: pr-content
+      - name: Record the changes
         run: |
-          set -euo pipefail
-          COMMIT_FILE="${UPGRADE_DEPS_META_DIR}/commit-message.txt"
-          BODY_FILE="${UPGRADE_DEPS_META_DIR}/pr-body.md"
+          for file in commit-message.txt pr-body.md; do
+            echo "--- ${file} ---"
+            cat "${UPGRADE_DEPS_META_DIR}/${file}"
+            echo
+          done
+          git add -A
+          git diff --cached --stat "${GITHUB_SHA}"
+          git diff --cached --binary "${GITHUB_SHA}" > "${UPGRADE_DEPS_META_DIR}/upgrade.patch"
 
-          # GitHub Actions heredoc outputs require the terminator on its own line,
-          # so guarantee a trailing newline regardless of what the generator wrote.
-          ensure_trailing_newline() {
-            local f="$1"
-            if [ -n "$(tail -c1 "$f")" ]; then
-              printf '\n' >> "$f"
-            fi
-          }
-          ensure_trailing_newline "${COMMIT_FILE}"
-          ensure_trailing_newline "${BODY_FILE}"
+      - name: Upload the changes
+        id: upload-changes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-deps
+          path: |
+            ${{ env.UPGRADE_DEPS_META_DIR }}/upgrade.patch
+            ${{ env.UPGRADE_DEPS_META_DIR }}/commit-message.txt
+            ${{ env.UPGRADE_DEPS_META_DIR }}/pr-body.md
+            ${{ env.UPGRADE_DEPS_META_DIR }}/cli-help-report.md
+          if-no-files-found: error
+          overwrite: true # for a rerun of this job
+          retention-days: 7
 
-          echo '--- commit-message.txt ---'
-          cat "${COMMIT_FILE}"
-          echo '--- pr-body.md ---'
-          cat "${BODY_FILE}"
-          echo '---'
+      - name: Report validation failure
+        if: always() && steps.final-validation.outcome == 'failure'
+        shell: bash
+        run: |
+          echo '::error::The upgraded dependencies did not pass final validation.'
+          exit 1
 
-          {
-            echo 'commit-message<<UPGRADE_DEPS_COMMIT_EOF'
-            cat "${COMMIT_FILE}"
-            echo 'UPGRADE_DEPS_COMMIT_EOF'
-            echo 'body<<UPGRADE_DEPS_BODY_EOF'
-            cat "${BODY_FILE}"
-            echo 'UPGRADE_DEPS_BODY_EOF'
-          } >> "${GITHUB_OUTPUT}"
+  # Holds the app token, so this job must not install or run anything from the patch.
+  publish:
+    name: Update pull request
+    needs: upgrade
+    # The upgrade job also fails after a validation failure, and its changes still get a draft PR.
+    if: ${{ !cancelled() && needs.upgrade.outputs.artifact-id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The same commit that the upgrade job started from, so the patch always applies.
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upgrade-deps
+          path: ${{ runner.temp }}/upgrade-deps
+
+      - name: Apply the changes
+        run: |
+          patch="${RUNNER_TEMP}/upgrade-deps/upgrade.patch"
+          # The patch is empty when all dependencies are current.
+          if [ -s "${patch}" ]; then
+            git apply --index "${patch}"
+          fi
+
+      - name: Read the commit message
+        id: commit-message
+        run: |
+          message=$(cat "${RUNNER_TEMP}/upgrade-deps/commit-message.txt")
+          # The random delimiter keeps the text from setting other outputs.
+          delimiter=$(openssl rand -hex 16)
+          printf 'text<<%s\n%s\n%s\n' "${delimiter}" "${message}" "${delimiter}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app-token
@@ -525,36 +567,27 @@ jobs:
 
       - name: Create/Update PR
         id: create-pr
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           base: main
           branch: deps/upstream-update
           title: 'feat(deps): upgrade upstream dependencies'
-          # Final validation does not cover all Kimi K3.1 Pro fixups, such as documentation
-          # syncs, so a timed-out fixup run stays a draft even when validation passes.
-          draft: ${{ steps.final-validation.outcome != 'success' || steps.check-upgrade-dependencies.outcome != 'success' }}
+          draft: ${{ needs.upgrade.outputs.draft }}
           # `preview-build` makes publish-preview.yml publish an installable build of every
           # upstream bump. The label must come from the app token: label events from
           # GITHUB_TOKEN do not start workflows.
           labels: preview-build
           sign-commits: true
           token: ${{ steps.app-token.outputs.token }}
-          body: ${{ steps.pr-content.outputs.body }}
-          commit-message: ${{ steps.pr-content.outputs.commit-message }}
+          body-path: ${{ runner.temp }}/upgrade-deps/pr-body.md
+          commit-message: ${{ steps.commit-message.outputs.text }}
 
       - name: Comment upstream CLI help diff
         if: steps.create-pr.outputs.pull-request-number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
-        run: gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body-file "${UPGRADE_DEPS_META_DIR}/cli-help-report.md"
-
-      - name: Report validation failure
-        if: always() && steps.final-validation.outcome == 'failure'
-        shell: bash
-        run: |
-          echo '::error::The upgraded dependencies did not pass final validation.'
-          exit 1
+        run: gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body-file "${RUNNER_TEMP}/upgrade-deps/cli-help-report.md"
 
   report-timeouts:
     name: Report timeouts

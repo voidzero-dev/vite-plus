@@ -12,23 +12,30 @@ import { findGitRoot } from '../../utils/git.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
-import { hasVitestTypesInTsconfig } from '../../utils/tsconfig.ts';
+import { displayRelative } from '../../utils/path.ts';
+import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
 import { projectUsesVitestDirectly } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
+  CODE_EXTENSIONS,
   DISABLED_IMPORT_RULE_CONFIG,
+  MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
   OXLINT_PLUGINS_PACKAGE,
+  packageDeclaresRuntimeDependency,
   packageOwnsOxlintApi,
   PLAYWRIGHT_PROVIDER,
   readPackageJsonIfExists,
   RETENTION_SCAN_SKIP_DIRS,
+  warnMigration,
 } from './shared.ts';
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
+/** The root and its workspace packages. A workspace can list the root itself (`packages: ['.']`). */
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
-  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+  return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
 /** Find the managed packages that supply imports preserved by the lint rule. */
@@ -402,33 +409,6 @@ const SOURCE_SIGNAL_PREDICATES = {
 } satisfies Record<string, ContentPredicate>;
 type SourceSignal = keyof typeof SOURCE_SIGNAL_PREDICATES;
 
-function findPackageTsconfigFiles(projectPath: string): Array<string> {
-  const files: Array<string> = [];
-  const scanDir = (dir: string, isRoot: boolean): void => {
-    let entries: Array<fs.Dirent>;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    if (!isRoot && entries.some((entry) => entry.isFile() && entry.name === 'package.json')) {
-      return;
-    }
-    for (const entry of entries) {
-      const entryPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!VITEST_SCAN_SKIP_DIRS.has(entry.name)) {
-          scanDir(entryPath, false);
-        }
-      } else if (entry.isFile() && /^tsconfig(?:\.[\w-]+)?\.json$/i.test(entry.name)) {
-        files.push(entryPath);
-      }
-    }
-  };
-  scanDir(projectPath, true);
-  return files;
-}
-
 export function hasNuxtTestUtilsDependency(pkg: DependencyBag): boolean {
   return [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
     (dependencies) => dependencies?.['@nuxt/test-utils'] !== undefined,
@@ -451,11 +431,18 @@ function tsconfigListsVitestTypes(
   projectPath: string,
   sourceScans?: PackageSourceScanCache,
 ): boolean {
-  const listsVitestTypes = () =>
-    findPackageTsconfigFiles(projectPath).some(hasVitestTypesInTsconfig);
-  return sourceScans
-    ? (packageSourceScan(projectPath, sourceScans).tsconfigListsVitestTypes ??= listsVitestTypes())
-    : listsVitestTypes();
+  const scan = sourceScans && packageSourceScan(projectPath, sourceScans);
+  const listsVitestTypes = () => {
+    if (scan && !scan.files) {
+      return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
+    }
+    // A source scan may have stopped early. Check configs without reading more sources.
+    return scannedSourceFiles(projectPath, {
+      extensions: new Set(),
+      fileNamePattern: TSCONFIG_FILE_RE,
+    }).some((file) => hasVitestTypesInTsconfig(file.path));
+  };
+  return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }
 
 export function usesVitestBrowserMode(
@@ -503,7 +490,9 @@ export function collectProviderSourceModes(
  */
 interface PackageSourceScan {
   /** The files that the traversal has not read. */
-  readonly files: Iterator<ScannedSourceFile>;
+  files: Iterator<ScannedSourceFile> | undefined;
+  /** Complete only once the source scan finishes. */
+  readonly tsconfigFiles: Array<string>;
   /** The signals that have no match, each with its predicate. */
   readonly unmatched: Map<string, ContentPredicate>;
   /** The result of `tsconfigListsVitestTypes`, when a reader has asked for it. */
@@ -527,7 +516,8 @@ function packageSourceScan(
   let scan = sourceScans.get(projectPath);
   if (!scan) {
     scan = {
-      files: scannedSourceFiles(projectPath),
+      files: scannedSourceFiles(projectPath, { fileNamePattern: TSCONFIG_FILE_RE }),
+      tsconfigFiles: [],
       unmatched: new Map(Object.entries(SOURCE_SIGNAL_PREDICATES)),
     };
     sourceScans.set(projectPath, scan);
@@ -550,9 +540,14 @@ function matchesSourceSignal(
   }
   const scan = packageSourceScan(projectPath, sourceScans);
   while (scan.unmatched.has(signal)) {
-    const next = scan.files.next();
-    if (next.done) {
+    const next = scan.files?.next();
+    if (!next || next.done) {
+      scan.files = undefined;
       return false;
+    }
+    if (TSCONFIG_FILE_RE.test(next.value.name)) {
+      scan.tsconfigFiles.push(next.value.path);
+      continue;
     }
     let content: string;
     try {
@@ -710,4 +705,85 @@ export function dropDeadOxlintPluginsDependency(
     });
   }
   return changed;
+}
+
+const IMPORTED_PACKAGE = new RegExp(
+  MODULE_REFERENCE_START + /((?:@[^/'"`]+\/)?[^/'"`]+)/.source,
+  'g',
+);
+
+/**
+ * Find the devDependencies of a replaced tool that project files still import, and report
+ * them. Maps each package directory to the names to keep, each with a file that imports it.
+ * Call this after the tool's config files are deleted, because their imports do not count.
+ */
+export function keepImportedDevDependencies(
+  workspace: WorkspaceProjects,
+  tool: string,
+  isReplaced: (name: string) => boolean,
+  report?: MigrationReport,
+): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
+  const installed = new Map<string, ReadonlySet<string>>();
+
+  function installs(dir: string, name: string): boolean {
+    let names = installed.get(dir);
+    if (!names) {
+      names = collectInstallDependencyNames(
+        readPackageJsonIfExists(path.join(dir, 'package.json')),
+      );
+      installed.set(dir, names);
+    }
+    return names.has(name);
+  }
+
+  function keepSuppliers(name: string, file: string): void {
+    let nearest = path.dirname(file);
+    while (nearest.length > workspace.rootDir.length && !installs(nearest, name)) {
+      nearest = path.dirname(nearest);
+    }
+    // Hoisting can supply a package that only another workspace package declares.
+    const suppliers = installs(nearest, name)
+      ? [nearest]
+      : projectPaths.filter((dir) => installs(dir, name));
+    for (const dir of suppliers) {
+      // A package outside the workspace has no entry: migration does not change its manifest.
+      const names = kept.get(dir);
+      if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
+        names.set(name, file);
+      }
+    }
+  }
+
+  // The callback never reports a match, so the walk visits every file.
+  sourceTreeMatches(
+    workspace.rootDir,
+    (content, file) => {
+      for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
+        for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
+          keepSuppliers(name, file);
+        }
+      }
+      return false;
+    },
+    {
+      crossPackageBoundaries: true,
+      extensions: CODE_EXTENSIONS,
+      includeExtensionless: true,
+      skipDirs: RETENTION_SCAN_SKIP_DIRS,
+      skipGitignoredDirs: true,
+    },
+  );
+
+  for (const [dir, names] of kept) {
+    if (names.size > 0) {
+      const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
+      warnMigration(
+        `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still import: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
+        report,
+      );
+    }
+  }
+  return kept;
 }

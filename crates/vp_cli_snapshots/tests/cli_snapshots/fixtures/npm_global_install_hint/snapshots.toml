@@ -10,3 +10,16 @@ steps = [
   { argv = ["vpt", "rm", "-f", "$VP_HOME/bin/npm-global-hint-cli"], comment = "Cleanup link", continue-on-failure = true },
   { argv = ["npm", "uninstall", "-g", "npm-global-hint-pkg"], tty = false, comment = "Cleanup npm install", continue-on-failure = true },
 ]
+
+[[case]]
+name = "npm_global_install_prompt_shows_bin_dir"
+vp = "global"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["npm", "install", "-g", "./npm-global-hint-pkg"], interactions = [
+    { expect-milestone = "confirm:npm-link:ready" },
+    { write-line = "n" },
+  ] },
+  ["vpt", "stat-file", "$VP_HOME/bin/npm-global-hint-cli", "--assert", "missing"],
+  { argv = ["npm", "uninstall", "-g", "npm-global-hint-pkg"], tty = false },
+]

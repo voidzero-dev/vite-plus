@@ -151,7 +151,6 @@
         "@rolldown/pluginutils",
         "@types/node",
         "cac",
-        "consola",
         "emnapi",
         "execa",
         "fresh-import",

@@ -55,7 +55,7 @@ catalogs:
     "preview": "vp preview"
   },
   "devDependencies": {
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vite": "catalog:default",
     "vite-plus": "catalog:default"
   }

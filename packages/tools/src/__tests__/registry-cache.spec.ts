@@ -103,7 +103,7 @@ it('does not retain failed responses or partial downloads', async () => {
 it('can bypass response storage for a live-network benchmark', async () => {
   let requests = 0;
   const url = await upstream((_req, res) => res.end(String(++requests)));
-  const cache = new RegistryCache(await directory(), false);
+  const cache = new RegistryCache(await directory(), { enabled: false });
   expect((await cache.get(url, 'application/json')).body.toString()).toBe('1');
   expect((await cache.get(url, 'application/json')).body.toString()).toBe('2');
 });
@@ -119,7 +119,7 @@ it('prepares an archive once for eight workers with shorter request budgets', as
   await new RegistryCache(dir).prewarm(url);
   const responses = await Promise.all(
     Array.from({ length: 8 }, () =>
-      new RegistryCache(dir, true, undefined, 50).get(url, 'application/json'),
+      new RegistryCache(dir, { timeoutMs: 50 }).get(url, 'application/json'),
     ),
   );
   expect(requests).toBe(1);
@@ -155,7 +155,7 @@ it('bounds an unfinished download and releases its lock for another registry', a
     res.on('close', () => clearInterval(timer));
   });
   const dir = await directory();
-  const cache = new RegistryCache(dir, true, undefined, 100);
+  const cache = new RegistryCache(dir, { timeoutMs: 100 });
   await expect(cache.get(url, 'application/octet-stream')).rejects.toMatchObject({
     name: 'AbortError',
   });
@@ -177,7 +177,7 @@ it.each(['headers', 'body'])(
       }
     });
     const dir = await directory();
-    const cache = new RegistryCache(dir, true, undefined, 60_000, 100);
+    const cache = new RegistryCache(dir, { idleTimeoutMs: 100 });
     await expect(cache.get(url, 'application/octet-stream')).rejects.toMatchObject({
       name: 'AbortError',
       cause: { message: 'Registry request stalled' },

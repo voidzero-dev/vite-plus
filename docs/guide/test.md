@@ -40,6 +40,19 @@ Unlike Vitest on its own, `vp test` does not stay in watch mode by default. Use 
 
 Put test configuration directly in the `test` block in `vite.config.ts` so all your configuration stays in one place. We do not recommend using `vitest.config.ts` with Vite+.
 
+::: warning
+`vitest.config.*` takes precedence over `vite.config.ts`
+Vitest searches `vitest.config.*` before `vite.config.*` and ignores the `test` block in `vite.config.ts` whenever a `vitest.config.ts`, `vitest.config.mts`, or `vitest.config.js` file exists. `vp migrate` does not merge or remove `vitest.config.ts`. When you consolidate into `vite.config.ts`, delete `vitest.config.*` too.
+:::
+
+### Matcher augmentations and globals types
+
+- Declare custom matchers for `expect.extend` on `Matchers<R, T>` or `Assertion<R, T>`. Without a direct `vitest` dependency, use both `import 'vite-plus/test'` and `declare module 'vite-plus/test'`. Keeping `declare module 'vitest'` requires a direct `vitest` dependency pinned to Vite+'s exact bundled version. Import test APIs from `vite-plus/test` in either case.
+- To register jest-dom matchers at runtime, add `import '@testing-library/jest-dom/vitest'` to a file listed in `test.setupFiles` or to each test file that uses the matchers. The root entry targets Jest. For type checking, include the TypeScript setup file in `tsconfig.json` or add `@testing-library/jest-dom/vitest` to `compilerOptions.types`. The `types` entry loads declarations only. Upgrading to `@testing-library/jest-dom` 8 aligns its `vitest` peer with Vitest 5.
+- If tests use global `test`, `expect`, or `vi` with `test.globals: true` and `vitest` is not a direct dependency, add `"vite-plus/test/globals"` to `tsconfig.json` `compilerOptions.types` instead of `"vitest/globals"`.
+
+Migrating from Jest? See [Migrate from Jest to `vp test`](./migrate-jest.md).
+
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
 
@@ -51,3 +64,21 @@ export default defineConfig({
 ```
 
 For the full Vitest configuration reference, see the [Vitest config docs](https://vitest.dev/config/).
+
+## Browser mode
+
+`vp install` does not download the browsers that Vitest [browser mode](https://vitest.dev/guide/browser/) uses with Playwright. To download them after each install, add `playwright install` to the `prepare` script. For example, for headless Chromium:
+
+```json [package.json]
+{
+  "scripts": {
+    "prepare": "vp config && playwright install --only-shell chromium"
+  }
+}
+```
+
+This runs the project's own Playwright, so it installs the browser revision your tests expect. If the download fails, `vp install` fails too.
+
+Yarn 2+ does not run `prepare` on install. In private Yarn 2+ projects, use `postinstall` instead.
+
+For other browsers and options, see the [Playwright browsers docs](https://playwright.dev/docs/browsers). For CI and containers, see [Browser mode tests](/guide/docker#browser-mode-tests-vitest-playwright).

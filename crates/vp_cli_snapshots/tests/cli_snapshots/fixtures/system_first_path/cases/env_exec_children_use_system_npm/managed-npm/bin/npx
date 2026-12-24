@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "npx selected with --npm"
