@@ -407,6 +407,12 @@ jobs:
               (cd ../.. && vp exec rollup -c)
               vp run build
               vp run test --api.port="$ECOSYSTEM_VITEST_PORT"
+          - name: pkg-pr-registry-bridge
+            node-version: 24
+            command: |
+              vp check --fix
+              vp run build
+              vp test run
         exclude:
           # frm-stack uses Docker (testcontainers) which doesn't work the same way on Windows
           - os: namespace-profile-windows-4c-8g
@@ -450,6 +456,10 @@ jobs:
           - os: namespace-profile-windows-4c-8g
             project:
               name: brazilian-utils
+          # pkg-pr-registry-bridge upstream CI is ubuntu-only
+          - os: namespace-profile-windows-4c-8g
+            project:
+              name: pkg-pr-registry-bridge
 
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
