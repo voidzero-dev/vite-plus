@@ -708,6 +708,14 @@ function showMigrationSummary(options: {
   if (report.eslintMigrated) {
     log(`${styleText('gray', '•')} ESLint rules migrated to Oxlint`);
   }
+  for (const name of new Set(report.eslintPeers.map((peer) => peer.name))) {
+    const plugins = new Set(
+      report.eslintPeers.flatMap((peer) => (peer.name === name ? peer.plugins : [])),
+    );
+    log(
+      `${styleText('gray', '•')} Kept ${name} as a peer dependency of Oxlint JS plugins: ${[...plugins].join(', ')}`,
+    );
+  }
   if (report.prettierMigrated) {
     log(`${styleText('gray', '•')} Prettier migrated to Oxfmt`);
   }

@@ -76,14 +76,15 @@ import {
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
-  sanitizeInheritedJsPlugins,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { createMigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
 import type {
   MergedOxcConfigs,
+  OxlintConfigFile,
   OxlintConfigMigration,
   OxlintModulePlan,
   PreparedOxlintConfigs,
@@ -1617,7 +1618,8 @@ function collectConditionTargets(
   }
 }
 
-function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
+/** The targets of all conditions for a key of `imports` or `exports` in package.json. */
+export function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
   if (Object.hasOwn(map, request)) {
     const exact = map[request];
     if (exact === null) {
@@ -5017,7 +5019,7 @@ function unwrapSingleDefineConfigCall(node: Node): Node {
   return unwrapped;
 }
 
-function walkAstNodes(
+export function walkAstNodes(
   node: Node,
   parent: Node | undefined,
   visit: (node: Node, parent: Node | undefined) => void,
@@ -6023,6 +6025,20 @@ export function retryPreservedOxlintConfigs(
   return removed || updated;
 }
 
+/**
+ * npm, Yarn and Bun link all workspace packages into the root node_modules. pnpm and the
+ * isolated installs of Bun link only the packages that a package.json lists.
+ */
+function linksAllWorkspacePackages(rootDir: string): boolean {
+  const exists = (file: string) => fs.existsSync(path.join(rootDir, file));
+  // Isolated installs are the default for new Bun workspaces. Only node_modules shows
+  // which layout the project uses.
+  if (exists('node_modules/.bun') || (exists('bun.lock') && !exists('node_modules'))) {
+    return false;
+  }
+  return !exists('pnpm-workspace.yaml');
+}
+
 function mergeOxlintConfigFile(
   projectPath: string,
   viteConfig: string,
@@ -6120,36 +6136,47 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing `extends` tree can declare JS plugins in another layer,
-  // whose namespaces are not resolved across inherited files here. The ESLint
-  // migration sanitizer cannot validate those rules independently.
-  if (!oxlintJson.extends?.length) {
+  // A failed merge keeps the original config, so report the removed names only
+  // after a successful merge.
+  const sanitizerReport = createMigrationReport();
+  const workspacePackages = new Set(packages?.map((pkg) => pkg.name));
+  const linksWorkspacePackages = linksAllWorkspacePackages(workspaceRoot ?? projectPath);
+  // `@oxlint/migrate` writes only this config, always as a regular file.
+  const rootConfig = path.join(fs.realpathSync(workspaceRoot ?? projectPath), '.oxlintrc.json');
+  function sanitize(
+    { filename, shared, extends: inherited }: OxlintConfigFile,
+    config: OxlintConfig,
+  ) {
     sanitizeMigratedOxlintConfig(
-      oxlintJson,
+      config,
       availablePackages,
-      path.dirname(file.filename),
-      report,
+      path.dirname(filename),
+      sanitizerReport,
+      {
+        usesExtends: shared || inherited.length > 0,
+        isBaseConfig: shared && fs.realpathSync(filename) !== rootConfig,
+        workspacePackages,
+        linksWorkspacePackages,
+      },
     );
-  } else {
-    sanitizeInheritedJsPlugins(
-      sourceConfig,
-      availablePackages,
-      path.dirname(file.filename),
-      report,
-    );
-  }
-  for (const layer of layers) {
-    ensureSvelteRuneGlobals(layer);
-  }
-  const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  for (const rule of VITE_PLUS_LINT_RULES) {
-    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
-    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
-      // Keep the shared rule live: copying its value into the root would mask later edits.
-      delete normalizedOxlintConfig.rules?.[rule];
-    }
   }
   try {
+    // A shared config moves into a module. Another workspace package can write the
+    // module first, so it is sanitized when it is written.
+    if (!file.shared) {
+      sanitize(file, sourceConfig);
+    }
+    for (const layer of layers) {
+      ensureSvelteRuneGlobals(layer);
+    }
+    const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
+    for (const rule of VITE_PLUS_LINT_RULES) {
+      const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+      if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+        // Keep the shared rule live: copying its value into the root would mask later edits.
+        delete normalizedOxlintConfig.rules?.[rule];
+      }
+    }
     const plan: OxlintModulePlan =
       file.shared || file.extends.length > 0
         ? prepareOxlintConfigModules(
@@ -6157,6 +6184,7 @@ function mergeOxlintConfigFile(
             normalizedOxlintConfig,
             path.join(projectPath, viteConfig),
             workspaceRoot ?? projectPath,
+            sanitize,
           )
         : {
             configContent: JSON.stringify(normalizedOxlintConfig, null, 2),
@@ -6184,6 +6212,10 @@ function mergeOxlintConfigFile(
     );
     if (!migration.migrated) {
       recordPendingMigration();
+      return;
+    }
+    for (const warning of sanitizerReport.warnings) {
+      warnMigration(warning, report);
     }
   } catch (error) {
     warnPreservedConfig(error);
