@@ -1,6 +1,6 @@
 # jest_dom_v7_browser_type_order
 
-Check whether the current jest-dom release resolves the upstream declaration-order conflict.
+Check whether jest-dom 7 resolves the upstream declaration-order conflict.
 
 ## `vpt json-edit package.json devDependencies.@testing-library/jest-dom 7.0.1`
 

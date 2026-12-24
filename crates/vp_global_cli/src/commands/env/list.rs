@@ -70,7 +70,7 @@ pub async fn execute(
             Some(package_manager) => {
                 package_manager::resolve_current_or_fallback_for(&cwd, package_manager).await.ok()
             }
-            None => package_manager::resolve_current_for(&cwd, None).await.ok().flatten(),
+            None => package_manager::resolve_current(&cwd).await.ok().flatten(),
         }
     } else {
         None

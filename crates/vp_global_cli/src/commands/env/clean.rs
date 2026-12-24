@@ -74,7 +74,9 @@ async fn protected_package_manager(
     let current = package_manager::resolve_current_or_fallback_for(cwd, kind).await?;
     let mut protected = vec![current.version.to_string()];
     // vp commands can select a different version from the family's direct shims.
-    if let Some(selected) = package_manager::resolve_current_for(cwd, Some(kind)).await? {
+    if let Some(selected) =
+        package_manager::resolve_current_in(cwd, EnvScope::PackageManager(kind)).await?
+    {
         push_unique_version(&mut protected, selected.version.to_string());
     }
     let config = config::load_config().await?;
