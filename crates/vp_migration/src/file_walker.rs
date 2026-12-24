@@ -5,7 +5,7 @@ use std::{
 };
 
 use ignore::{
-    WalkBuilder,
+    DirEntry, IncrementalIgnore, WalkBuilder,
     gitignore::{Gitignore, GitignoreBuilder},
 };
 use vp_error::Error;
@@ -171,73 +171,131 @@ fn is_ignored(matchers: &[Arc<Gitignore>], directory: &Path) -> bool {
 /// }
 /// ```
 pub fn find_ts_files(root: &Path) -> Result<WalkResult, Error> {
-    walk_files(root, false)
+    let scope = RewriteScope::new(root);
+    let mut builder = walk_builder(root);
+    builder.filter_entry(move |entry| is_project_entry(entry) && scope.covers(entry));
+
+    let mut files = Vec::new();
+    for entry in builder.build() {
+        let entry = entry?;
+        if has_extension(entry.path(), TS_JS_EXTENSIONS) && !is_directory(&entry) {
+            files.push(entry.into_path());
+        }
+    }
+    Ok(WalkResult { files })
+}
+
+/// A file whose code can import a package.
+#[derive(Debug)]
+pub struct ImportingFile {
+    pub path: PathBuf,
+    /// Whether [`find_ts_files`] also finds this file, so the import rewrite can cover it.
+    pub rewritable: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ImportingFiles {
+    pub files: Vec<ImportingFile>,
+    /// Paths in hidden directories that the walk could not read.
+    pub unreadable: Vec<PathBuf>,
 }
 
 /// Find the files whose code can import a package: the result of [`find_ts_files`], plus
 /// hidden files, files in every hidden directory such as `.oxlint/`, and framework components.
-pub fn find_importing_files(root: &Path) -> Result<WalkResult, Error> {
-    walk_files(root, true)
+pub fn find_importing_files(root: &Path) -> Result<ImportingFiles, Error> {
+    let scope = RewriteScope::new(root);
+    let mut builder = walk_builder(root);
+    builder.filter_entry(is_project_entry);
+
+    let mut result = ImportingFiles::default();
+    // The walk reaches a directory before its content, so the last path that the rewrite
+    // skips identifies everything below it.
+    let mut skipped: Option<PathBuf> = None;
+    for entry in builder.build() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // The rewrite never reads this path, so its error must not stop the migration.
+            Err(ignore::Error::WithPath { path, .. })
+                if skipped.as_ref().is_some_and(|skipped| path.starts_with(skipped)) =>
+            {
+                result.unreadable.push(path);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !skipped.as_ref().is_some_and(|skipped| entry.path().starts_with(skipped)) {
+            skipped = (!scope.covers(&entry)).then(|| entry.path().to_path_buf());
+        }
+        let is_module = has_extension(entry.path(), TS_JS_EXTENSIONS);
+        if (is_module || has_extension(entry.path(), COMPONENT_EXTENSIONS)) && !is_directory(&entry)
+        {
+            let rewritable = is_module && skipped.is_none();
+            result.files.push(ImportingFile { path: entry.into_path(), rewritable });
+        }
+    }
+    Ok(result)
 }
 
-fn walk_files(root: &Path, include_unrewritten: bool) -> Result<WalkResult, Error> {
-    let mut files = Vec::new();
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| extensions.contains(&ext))
+}
 
+/// The walk already knows the type of an entry, except for the target of a symbolic link.
+fn is_directory(entry: &DirEntry) -> bool {
+    entry
+        .file_type()
+        .is_none_or(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+}
+
+fn walk_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
-        .hidden(false) // The filter below skips hidden files/dirs, with exceptions
+        .hidden(false) // `RewriteScope` skips hidden files/dirs, with exceptions
         .git_ignore(true) // Respect .gitignore
         .git_global(true) // Respect global gitignore
         .git_exclude(true) // Respect .git/info/exclude
         .require_git(false); // Work even if not a git repo
-    let rules = Mutex::new(builder.build_matchers().remove(0));
-    let walk_root = root.to_path_buf();
-    let walker = builder
-        .filter_entry(move |entry| {
-            // The root itself may be named node_modules, for example a package being tested in place.
-            if entry.depth() == 0 {
-                return true;
-            }
-            let path = entry.path();
-            match entry.file_name().to_string_lossy().as_ref() {
-                "node_modules" => false,
-                "cache" | "dist" => !path.parent().is_some_and(|dir| dir.ends_with(".vitepress")),
-                name if VCS_DIRS.contains(&name) => false,
-                name if !include_unrewritten
-                    && name.starts_with('.')
-                    && !SOURCE_DOT_DIRS.contains(&name) =>
-                {
-                    let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                    path.strip_prefix(&walk_root).is_ok_and(|path| {
-                        rules
-                            .lock()
-                            .is_ok_and(|mut rules| rules.matched(path, is_dir).is_whitelist())
-                    })
-                }
-                _ => true,
-            }
-        })
-        .build();
+    builder
+}
 
-    for entry in walker {
-        let entry = entry?;
-        let path = entry.path();
+/// Whether an entry can hold project source: not an installed package, version control
+/// metadata, or VitePress output.
+fn is_project_entry(entry: &DirEntry) -> bool {
+    // The root itself may be named node_modules, for example a package being tested in place.
+    if entry.depth() == 0 {
+        return true;
+    }
+    match entry.file_name().to_string_lossy().as_ref() {
+        "node_modules" => false,
+        "cache" | "dist" => !entry.path().parent().is_some_and(|dir| dir.ends_with(".vitepress")),
+        name => !VCS_DIRS.contains(&name),
+    }
+}
 
-        // Skip directories
-        if path.is_dir() {
-            continue;
-        }
+/// Decides whether the import rewrite reads an entry of a directory that it reads.
+struct RewriteScope {
+    root: PathBuf,
+    rules: Mutex<IncrementalIgnore>,
+}
 
-        // Check extension
-        if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && (TS_JS_EXTENSIONS.contains(&ext)
-                || (include_unrewritten && COMPONENT_EXTENSIONS.contains(&ext)))
-        {
-            files.push(path.to_path_buf());
-        }
+impl RewriteScope {
+    fn new(root: &Path) -> Self {
+        let rules = Mutex::new(walk_builder(root).build_matchers().remove(0));
+        Self { root: root.to_path_buf(), rules }
     }
 
-    Ok(WalkResult { files })
+    /// Hidden entries need an exception: [`SOURCE_DOT_DIRS`] or an ignore file.
+    fn covers(&self, entry: &DirEntry) -> bool {
+        let name = entry.file_name().to_string_lossy();
+        if entry.depth() == 0 || !name.starts_with('.') || SOURCE_DOT_DIRS.contains(&name.as_ref())
+        {
+            return true;
+        }
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        entry.path().strip_prefix(&self.root).is_ok_and(|path| {
+            self.rules.lock().is_ok_and(|mut rules| rules.matched(path, is_dir).is_whitelist())
+        })
+    }
 }
 
 #[cfg(test)]

@@ -123,6 +123,7 @@ export function rewriteStandaloneProject(
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
+    report,
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -444,6 +445,7 @@ export function rewriteMonorepo(
   const retainedImportDependencies = collectRetainedImportDependencies(
     workspaceInfo,
     importRuleConfig,
+    report,
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -674,7 +676,7 @@ export function rewriteMonorepoProject(
   // `vp create` calls this for one package, without the scan of the whole workspace.
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
-    collectRetainedImportDependencies({ rootDir: projectPath }, undefined);
+    collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report);
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
     devDependencies?: Record<string, string>;

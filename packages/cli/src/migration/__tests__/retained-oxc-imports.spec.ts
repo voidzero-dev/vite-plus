@@ -16,6 +16,7 @@ import {
   rewriteMonorepoProject,
   rewriteStandaloneProject,
 } from '../migrator.ts';
+import { createMigrationReport } from '../report.ts';
 
 describe('oxlint and oxfmt imports that migration keeps', () => {
   let root: string;
@@ -141,6 +142,30 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     const { bundled } = collectRetainedImportDependencies({ rootDir: root }, ruleConfig);
 
     expect(bundled).toEqual(new Map(action === 'keeps' ? [[root, new Set(['oxlint'])]] : []));
+  });
+
+  // Windows has no such mode, and root can read every directory.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+    ['keeps the tool and warns', '', { oxlint: '^1.0.0' }, 1],
+    ['removes the tool when .gitignore excludes the directory', '.cache/\n', {}, 0],
+  ])('with an unreadable hidden directory, %s', (_name, ignored, kept, warnings) => {
+    write('package.json', { devDependencies: { oxlint: '^1.0.0' } });
+    write('.gitignore', ignored);
+    write('plugin.ts', "import { defineRule } from 'oxlint';");
+    write('.cache/data.json', '{}');
+    const cache = path.join(root, '.cache');
+    const report = createMigrationReport();
+    fs.chmodSync(cache, 0o000);
+    try {
+      rewriteStandaloneProject(root, workspace(), true, true, report);
+    } finally {
+      fs.chmodSync(cache, 0o755);
+    }
+
+    expect(read('plugin.ts')).toContain("from 'vite-plus/lint/plugins'");
+    expect(devDependencies()).toEqual({ ...kept, 'vite-plus': expect.any(String) });
+    expect(report.warnings).toHaveLength(warnings);
+    expect(report.warnings.every((warning) => warning.includes('.cache'))).toBe(true);
   });
 
   it('keeps the tool in a package that joins an existing workspace', () => {

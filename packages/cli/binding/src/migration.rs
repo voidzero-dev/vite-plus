@@ -76,6 +76,14 @@ pub fn find_retained_vitest_packages(
     Ok(to_retained_import_packages(owners))
 }
 
+#[napi(object)]
+pub struct RetainedOxcImports {
+    pub packages: Vec<RetainedImportPackage>,
+    /// Paths outside the import rewrite that could not be read. `packages` counts both tools
+    /// for them.
+    pub unreadable_paths: Vec<String>,
+}
+
 /// `oxlint` and `oxfmt` imports that `rewriteImportsInDirectory` leaves alone when it gets the
 /// same options, in files under each manifest.
 #[napi]
@@ -84,12 +92,12 @@ pub fn find_retained_oxc_packages(
     oxlint_owner_dirs: Vec<String>,
     import_rule_config: Option<String>,
     project_dirs: Vec<String>,
-) -> Result<Vec<RetainedImportPackage>> {
+) -> Result<RetainedOxcImports> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
         None => ImportRuleConfig::default(),
     };
-    let owners = vp_migration::find_retained_oxc_packages(
+    let retained = vp_migration::find_retained_oxc_packages(
         Path::new(&root),
         &vp_migration::RewriteImportsOptions {
             import_rule,
@@ -99,7 +107,14 @@ pub fn find_retained_oxc_packages(
         },
     )
     .map_err(anyhow::Error::from)?;
-    Ok(to_retained_import_packages(owners))
+    Ok(RetainedOxcImports {
+        packages: to_retained_import_packages(retained.owners),
+        unreadable_paths: retained
+            .unreadable
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    })
 }
 
 /// A literal argument with its original JavaScript UTF-16 source range.

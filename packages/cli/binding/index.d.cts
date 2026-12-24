@@ -4431,7 +4431,7 @@ export declare function findRetainedOxcPackages(
   oxlintOwnerDirs: Array<string>,
   importRuleConfig: string | undefined | null,
   projectDirs: Array<string>,
-): Array<RetainedImportPackage>;
+): RetainedOxcImports;
 
 /** Upstream Vitest and browser imports preserved in files under each manifest. */
 export declare function findRetainedVitestPackages(
@@ -4664,6 +4664,15 @@ export declare function resolveNpmRegistry(cwd: string, scope?: string | undefin
 export interface RetainedImportPackage {
   packageDir: string;
   dependencies: Array<string>;
+}
+
+export interface RetainedOxcImports {
+  packages: Array<RetainedImportPackage>;
+  /**
+   * Paths outside the import rewrite that could not be read. `packages` counts both tools
+   * for them.
+   */
+  unreadablePaths: Array<string>;
 }
 
 /**

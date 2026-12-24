@@ -25,7 +25,7 @@ mod vite_config;
 pub use create_template::append_create_template;
 pub use file_walker::{GitignoreMatcher, WalkResult, find_ts_files, is_directory_gitignored};
 pub use import_rewriter::{
-    BatchRewriteResult, RewriteImportsOptions, find_retained_oxc_packages,
+    BatchRewriteResult, RetainedOxcPackages, RewriteImportsOptions, find_retained_oxc_packages,
     find_retained_vitest_packages, rewrite_imports_in_directory,
     rewrite_imports_in_directory_with_options,
 };

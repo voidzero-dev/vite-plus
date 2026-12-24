@@ -47,6 +47,7 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
+  report?: MigrationReport,
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
@@ -88,15 +89,23 @@ export function collectRetainedImportDependencies(
   const declaresOxcTool = [...declarations.values()].some(
     ({ installed }) => installed.has('oxlint') || installed.has('oxfmt'),
   );
-  const oxcImports = declaresOxcTool
-    ? findRetainedOxcPackages(
-        workspace.rootDir,
-        collectOxlintOwnerDirs(workspace.rootDir, workspace.packages),
-        ruleConfig,
-        projectPaths,
-      )
-    : [];
-  for (const { packageDir, dependencies } of oxcImports) {
+  if (!declaresOxcTool) {
+    return retained;
+  }
+  const { packages, unreadablePaths } = findRetainedOxcPackages(
+    workspace.rootDir,
+    collectOxlintOwnerDirs(workspace.rootDir, workspace.packages),
+    ruleConfig,
+    projectPaths,
+  );
+  if (unreadablePaths.length > 0) {
+    const paths = unreadablePaths.map((file) => displayRelative(file, workspace.rootDir));
+    warnMigration(
+      `Could not read ${paths.join(', ')}. Files there can import oxlint or oxfmt, so migration keeps these dependencies.`,
+      report,
+    );
+  }
+  for (const { packageDir, dependencies } of packages) {
     // Migration does not edit a manifest outside the workspace, so its own tools stay.
     const unmanaged = declarations.has(packageDir) ? undefined : readDeclarations(packageDir);
     for (const name of dependencies) {

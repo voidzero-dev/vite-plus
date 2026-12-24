@@ -1,16 +1,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
 use ast_grep_config::RuleConfig;
 use ast_grep_language::{LanguageExt, SupportLang};
-use rayon::prelude::*;
+use rayon::{iter::Either, prelude::*};
 use regex::Regex;
 use vp_error::Error;
 
-use crate::{ImportRuleConfig, ast_grep, file_walker, import_merge, pack_config};
+use crate::{
+    ImportRuleConfig, ast_grep,
+    file_walker::{self, ImportingFile, ImportingFiles},
+    import_merge, pack_config,
+};
 
 /// ast-grep rules for rewriting vite imports and declare module statements
 ///
@@ -2396,6 +2401,16 @@ pub fn find_retained_vitest_packages(
     Ok(owners)
 }
 
+/// The `oxlint` and `oxfmt` references that the import rewrite leaves alone.
+#[derive(Debug)]
+pub struct RetainedOxcPackages {
+    /// The packages that files under each manifest directory still need.
+    pub owners: BTreeMap<PathBuf, BTreeSet<&'static str>>,
+    /// Paths outside the rewrite that could not be read. Their owners keep both packages,
+    /// because a file there can import them.
+    pub unreadable: Vec<PathBuf>,
+}
+
 /// Group the `oxlint` and `oxfmt` references that the import rewrite leaves alone by their
 /// nearest manifest. Vite+ does not export every name of these packages, such as
 /// `defineConfig`, so these files still need the package. Call this before migration edits
@@ -2403,32 +2418,42 @@ pub fn find_retained_vitest_packages(
 pub fn find_retained_oxc_packages(
     root: &Path,
     options: &RewriteImportsOptions,
-) -> Result<BTreeMap<PathBuf, BTreeSet<&'static str>>, Error> {
-    let rewritten: HashMap<PathBuf, PackageRewriteContext> =
-        collect_files_with_context(root, options)?.into_iter().collect();
-    let found: Vec<(PathBuf, BTreeSet<&'static str>)> = file_walker::find_importing_files(root)?
-        .files
+) -> Result<RetainedOxcPackages, Error> {
+    let ImportingFiles { files, mut unreadable } = file_walker::find_importing_files(root)?;
+    let (referencing, denied): (Vec<_>, Vec<_>) = files
         .into_par_iter()
-        .filter_map(|path| {
-            let content = std::fs::read_to_string(&path).ok()?;
-            // Every reference stays in a file that the rewrite does not cover.
-            let skip_packages = rewritten
-                .get(&path)
-                .map(|context| context.skip_packages_for_file(&options.import_rule, root, &path));
-            let packages = retained_oxc_packages(&content, skip_packages.as_ref());
-            if packages.is_empty() {
-                return None;
+        .filter_map(|file| match std::fs::read_to_string(&file.path) {
+            Ok(content) => {
+                RE_OXC_REFERENCE.is_match(&content).then_some(Either::Left((file, content)))
             }
-            let manifest = find_nearest_package_json(&path, root)?;
-            Some((manifest.parent()?.to_path_buf(), packages))
+            Err(error) => (!file.rewritable && error.kind() == ErrorKind::PermissionDenied)
+                .then_some(Either::Right(file.path)),
         })
-        .collect();
+        .partition_map(|result| result);
+    unreadable.extend(denied);
 
     let mut owners: BTreeMap<PathBuf, BTreeSet<&'static str>> = BTreeMap::new();
-    for (owner, packages) in found {
-        owners.entry(owner).or_default().extend(packages);
+    let mut retain = |path: &Path, packages: BTreeSet<&'static str>| {
+        if !packages.is_empty()
+            && let Some(manifest) = find_nearest_package_json(path, root)
+            && let Some(owner) = manifest.parent()
+        {
+            owners.entry(owner.to_path_buf()).or_default().extend(packages);
+        }
+    };
+    for path in &unreadable {
+        retain(path, BTreeSet::from(["oxlint", "oxfmt"]));
     }
-    Ok(owners)
+    let mut contexts = PackageContexts::new(root, options);
+    for (ImportingFile { path, rewritable }, content) in referencing {
+        // Every reference stays in a file that the rewrite does not cover.
+        let skip_packages = rewritable
+            .then(|| contexts.for_file(&path))
+            .flatten()
+            .map(|context| context.skip_packages_for_file(&options.import_rule, root, &path));
+        retain(&path, retained_oxc_packages(&content, skip_packages.as_ref()));
+    }
+    Ok(RetainedOxcPackages { owners, unreadable })
 }
 
 /// The packages that `content` still names after a rewrite with `skip_packages`, or without
@@ -2437,9 +2462,6 @@ fn retained_oxc_packages(
     content: &str,
     skip_packages: Option<&SkipPackages>,
 ) -> BTreeSet<&'static str> {
-    if !RE_OXC_REFERENCE.is_match(content) {
-        return BTreeSet::new();
-    }
     let rewritten = skip_packages.map(|skip| rewrite_oxc_imports(content, skip));
     RE_OXC_REFERENCE
         .captures_iter(rewritten.as_deref().unwrap_or(content))
@@ -2637,47 +2659,52 @@ pub fn rewrite_imports_in_directory(root: &Path) -> Result<BatchRewriteResult, E
     rewrite_imports_in_directory_with_options(root, RewriteImportsOptions::default())
 }
 
-/// Find the files that the import rewrite covers, each with the context of its package.
-fn collect_files_with_context(
-    root: &Path,
-    options: &RewriteImportsOptions,
-) -> Result<Vec<(PathBuf, PackageRewriteContext)>, Error> {
-    let walk_result = file_walker::find_ts_files(root)?;
+/// Reads the context of each package once.
+struct PackageContexts<'a> {
+    root: &'a Path,
+    oxlint_owner_dirs: HashSet<&'a Path>,
+    project_dirs: Option<HashSet<&'a Path>>,
+    cache: HashMap<PathBuf, PackageRewriteContext>,
+}
 
-    // Pre-compute package context for each file (requires mutable cache, done sequentially).
-    let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
-    let oxlint_owner_dirs: HashSet<&Path> =
-        options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect();
-    let project_dirs: Option<HashSet<&Path>> =
-        options.project_dirs.as_ref().map(|dirs| dirs.iter().map(PathBuf::as_path).collect());
+impl<'a> PackageContexts<'a> {
+    fn new(root: &'a Path, options: &'a RewriteImportsOptions) -> Self {
+        Self {
+            root,
+            oxlint_owner_dirs: options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect(),
+            project_dirs: options
+                .project_dirs
+                .as_ref()
+                .map(|dirs| dirs.iter().map(PathBuf::as_path).collect()),
+            cache: HashMap::new(),
+        }
+    }
 
-    Ok(walk_result
-        .files
-        .into_iter()
-        .filter_map(|file_path| {
-            let package_context =
-                if let Some(package_json_path) = find_nearest_package_json(&file_path, root) {
-                    *package_context_cache.entry(package_json_path.clone()).or_insert_with(|| {
-                        let package_dir = package_json_path.parent();
-                        let covered = project_dirs.as_ref().is_none_or(|dirs| {
-                            package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
-                        });
-                        let mut context = get_package_rewrite_context(&package_json_path, covered);
-                        if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
-                            context.skip_packages.skip_oxlint = true;
-                        }
-                        context
-                    })
-                } else {
-                    PackageRewriteContext::default()
-                };
-            // Scripts such as `.github/scripts/release/` can bring their own lockfile. They
-            // do not get the `vite-plus` that the rewritten imports would need.
-            let skipped = package_context.installed_separately
-                && file_walker::is_in_source_dot_dir(root, &file_path);
-            (!skipped).then_some((file_path, package_context))
-        })
-        .collect())
+    /// The context for the package of `file_path`, or `None` if the rewrite skips the file.
+    fn for_file(&mut self, file_path: &Path) -> Option<PackageRewriteContext> {
+        let Self { root, oxlint_owner_dirs, project_dirs, cache } = self;
+        let context = find_nearest_package_json(file_path, root).map_or_else(
+            PackageRewriteContext::default,
+            |package_json_path| {
+                *cache.entry(package_json_path.clone()).or_insert_with(|| {
+                    let package_dir = package_json_path.parent();
+                    let covered = project_dirs.as_ref().is_none_or(|dirs| {
+                        package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
+                    });
+                    let mut context = get_package_rewrite_context(&package_json_path, covered);
+                    if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
+                        context.skip_packages.skip_oxlint = true;
+                    }
+                    context
+                })
+            },
+        );
+        // Scripts such as `.github/scripts/release/` can bring their own lockfile. They
+        // do not get the `vite-plus` that the rewritten imports would need.
+        let skipped =
+            context.installed_separately && file_walker::is_in_source_dot_dir(root, file_path);
+        (!skipped).then_some(context)
+    }
 }
 
 /// Rewrite imports with package-scoped compatibility options.
@@ -2685,8 +2712,16 @@ pub fn rewrite_imports_in_directory_with_options(
     root: &Path,
     options: RewriteImportsOptions,
 ) -> Result<BatchRewriteResult, Error> {
+    // Pre-compute package context for each file (requires mutable cache, done sequentially).
+    let mut contexts = PackageContexts::new(root, &options);
+    let files: Vec<(PathBuf, PackageRewriteContext)> = file_walker::find_ts_files(root)?
+        .files
+        .into_iter()
+        .filter_map(|file_path| contexts.for_file(&file_path).map(|context| (file_path, context)))
+        .collect();
+
     // Process files in parallel using rayon
-    let results: Vec<(PathBuf, FileResult, bool)> = collect_files_with_context(root, &options)?
+    let results: Vec<(PathBuf, FileResult, bool)> = files
         .into_par_iter()
         .map(|(file_path, package_context)| {
             let skip_packages =
@@ -3085,6 +3120,44 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn keeps_oxc_packages_for_paths_that_the_scan_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["", "app", "ignored", "lib"] {
+            write_pack_fixture(&root.join(dir), "package.json", "{}");
+        }
+        write_pack_fixture(root, "app/.cache/index.js", "");
+        write_pack_fixture(root, "lib/App.vue", "");
+        write_pack_fixture(root, "ignored/.gitignore", ".cache/\n");
+        write_pack_fixture(root, "ignored/.cache/index.js", "");
+        let paths = ["app/.cache", "lib/App.vue", "ignored/.cache"].map(|path| root.join(path));
+        for path in &paths {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        // The superuser can read every path.
+        let applies = std::fs::read_dir(&paths[0]).is_err();
+        let result = find_retained_oxc_packages(root, &RewriteImportsOptions::default());
+        for path in &paths {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if !applies {
+            return;
+        }
+
+        let RetainedOxcPackages { owners, mut unreadable } = result.unwrap();
+        unreadable.sort();
+        assert_eq!(unreadable, paths[..2]);
+        let both = BTreeSet::from(["oxlint", "oxfmt"]);
+        assert_eq!(
+            owners,
+            BTreeMap::from([(root.join("app"), both.clone()), (root.join("lib"), both)])
+        );
+    }
+
     #[test]
     fn groups_retained_oxc_references_by_manifest_with_the_skips_of_the_rewrite() {
         let temp = tempdir().unwrap();
@@ -3096,6 +3169,8 @@ mod tests {
             ("owner", "plugin.ts"),
             ("unmanaged", "format.ts"),
             ("node_modules/lib", "index.ts"),
+            // An ignore file adds this hidden directory to the rewrite.
+            ("included", ".tools/plugin.ts"),
             // The rewrite does not cover the files below, so both references stay.
             ("hidden", ".oxlint/plugin.ts"),
             ("hidden", ".git/hooks/index.js"),
@@ -3120,6 +3195,7 @@ mod tests {
             "config/oxlint.config.ts",
             "import { defineConfig } from 'oxlint';",
         );
+        write_pack_fixture(root, "included/.gitignore", "!.tools\n");
         let options = RewriteImportsOptions {
             import_rule: ImportRuleConfig::from_json(
                 r#"{
@@ -3130,17 +3206,23 @@ mod tests {
             .unwrap(),
             oxlint_owner_dirs: vec![root.join("owner")],
             project_dirs: Some(
-                ["", "off", "owner", "hidden", "component"].map(|dir| root.join(dir)).to_vec(),
+                ["", "off", "owner", "included", "hidden", "component"]
+                    .map(|dir| root.join(dir))
+                    .to_vec(),
             ),
             ..Default::default()
         };
 
-        let retained = find_retained_oxc_packages(root, &options).unwrap();
+        let RetainedOxcPackages { owners: retained, unreadable } =
+            find_retained_oxc_packages(root, &options).unwrap();
+        assert!(unreadable.is_empty());
 
         // The scan reports exactly the files that still name a package after the rewrite.
         rewrite_imports_in_directory_with_options(root, options).unwrap();
         let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(!RE_OXC_REFERENCE.is_match(&read("app.ts")));
+        for file in ["app.ts", "included/.tools/plugin.ts"] {
+            assert!(!RE_OXC_REFERENCE.is_match(&read(file)), "{file}");
+        }
         let mut expected = BTreeMap::from([(root.to_path_buf(), BTreeSet::from(["oxlint"]))]);
         for (dir, file) in [
             ("off", "off.ts"),
