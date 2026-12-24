@@ -9,6 +9,11 @@ import type { ProjectNode } from './template-node.ts';
  * that call it; plain `runCommand` / `runCommandSilently` don't. */
 export interface ExecutionWithProjectDir extends ExecutionResult {
   projectDir?: string;
+  /**
+   * Existing packages that the template replaced, set when none of them is known to be the
+   * project. A template can also replace a sibling package.
+   */
+  replacedDirs?: Array<string>;
   /** Set by `executeRemoteTemplate` when the new project does not use the current Node.js. */
   node?: ProjectNode;
 }
@@ -22,9 +27,11 @@ function lstatPackageJson(dir: string) {
   }
 }
 
+/** `requestedDir` is the first template argument, which can be the target relative to `parentDir`. */
 export async function runCommandAndDetectProjectDir(
   options: RunCommandOptions,
   parentDir?: string,
+  requestedDir?: string,
 ): Promise<ExecutionWithProjectDir> {
   const cwd = parentDir ? path.join(options.cwd, parentDir) : options.cwd;
   const existingPackages = new Map<string, fs.BigIntStats | null>();
@@ -86,20 +93,28 @@ export async function runCommandAndDetectProjectDir(
     }
   }
 
-  // Prefer a new package over a replaced one, except when the replaced one contains it.
+  const requestedPath = requestedDir && path.resolve(cwd, requestedDir);
+  // A new package inside a replaced one, such as an example, is not the project.
   const [newDir] = newDirs
     .filter((dir) => !replacedDirs.some((replaced) => dir.startsWith(`${replaced}/`)))
     .toSorted((a, b) => a.split('/').length - b.split('/').length);
-  let projectDir: string | undefined = newDir ?? replacedDirs[0] ?? (writesToCwd ? '.' : undefined);
+  const projectDir =
+    [...newDirs, ...replacedDirs].find((dir) => path.resolve(cwd, dir) === requestedPath) ??
+    newDir ??
+    (writesToCwd ? '.' : undefined);
 
   // If parentDir is provided, join it with the project directory
-  if (parentDir && projectDir) {
-    projectDir = path.join(parentDir, projectDir);
+  const joinParentDir = (dir: string) => (parentDir ? path.join(parentDir, dir) : dir);
+  if (!projectDir && replacedDirs.length > 0) {
+    // The binding returns the paths in a random order.
+    return {
+      exitCode: result.exitCode,
+      replacedDirs: replacedDirs.map(joinParentDir).toSorted(),
+    };
   }
-
   return {
     exitCode: result.exitCode,
-    projectDir,
+    projectDir: projectDir && joinParentDir(projectDir),
   };
 }
 
