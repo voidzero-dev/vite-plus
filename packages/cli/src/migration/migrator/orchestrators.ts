@@ -34,6 +34,7 @@ import {
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
   ignoreTanStackRouteTrees,
+  keepVitePress1Vite,
   managedOverridePackages,
   mergeManagedPnpmOverrides,
   mergeManagedPnpmPeerDependencyRules,
@@ -352,6 +353,13 @@ export function rewriteStandaloneProject(
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
   });
+  keepVitePress1Vite(
+    projectPath,
+    packageManager,
+    workspaceInfo.downloadPackageManager.version,
+    workspaceInfo.packages,
+    { report },
+  );
 
   // Merge extracted staged config into vite.config.ts, then remove lint-staged from package.json
   if (extractedStagedConfig) {
@@ -530,6 +538,13 @@ export function rewriteMonorepo(
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
   });
+  keepVitePress1Vite(
+    workspaceInfo.rootDir,
+    workspaceInfo.packageManager,
+    workspaceInfo.downloadPackageManager.version,
+    workspaceInfo.packages,
+    { report },
+  );
   // (mergeViteConfigFiles below will sanitize the merged lint config
   // against this workspace's full package set.)
 
@@ -734,6 +749,8 @@ export function rewriteMonorepoProject(
 
   if (!deferLazyPluginWrapping) {
     mergeWorkspaceTsdownConfigs({ rootDir: projectPath }, silent, report);
+    // Leave configs outside this package unchanged, because other packages can extend them.
+    replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
     // rewrite imports in all TypeScript/JavaScript files before lazy plugin import merging
     rewriteAllImports(projectPath, silent, report, { projectPaths: [projectPath] });
     wrapLazyPluginsInViteConfig(projectPath, silent, report);

@@ -10070,11 +10070,13 @@ export default defineConfig({
     expect(report.rewrittenImportFileCount).toBe(1);
   });
 
-  it('defers import rewriting and plugin wrapping during full workspace migration', () => {
+  it('defers workspace-wide rewrites and plugin wrapping during full workspace migration', () => {
     const source = `import { defineConfig } from 'vite';
 export default defineConfig({ plugins: [react()] });
 `;
+    const tsconfig = '{ "compilerOptions": { "module": "ESNext", "moduleResolution": "node" } }';
     fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), source);
+    fs.writeFileSync(path.join(tmpDir, 'tsconfig.json'), tsconfig);
     const report = createMigrationReport();
 
     rewriteMonorepoProject(tmpDir, PackageManager.pnpm, {
@@ -10084,6 +10086,7 @@ export default defineConfig({ plugins: [react()] });
     });
 
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(source);
+    expect(fs.readFileSync(path.join(tmpDir, 'tsconfig.json'), 'utf8')).toBe(tsconfig);
     expect(report.rewrittenImportFileCount).toBe(0);
     expect(report.wrappedPluginConfigCount).toBe(0);
   });
@@ -10139,7 +10142,17 @@ describe('rewriteStandaloneProject — tsconfig rewriting', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('rewrites module resolution only in the generated project', () => {
+  it.each([
+    [
+      'a standalone project',
+      (dir: string) =>
+        rewriteStandaloneProject(dir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true),
+    ],
+    [
+      'a package added to a workspace',
+      (dir: string) => rewriteMonorepoProject(dir, PackageManager.pnpm, PROJECT_REWRITE_OPTIONS),
+    ],
+  ])('rewrites module resolution only in %s', (_name, rewrite) => {
     const app = path.join(tmpDir, 'app');
     fs.mkdirSync(app);
     writePkgAt(app, { name: 'app', devDependencies: { vite: '^7.0.0' } });
@@ -10150,7 +10163,7 @@ describe('rewriteStandaloneProject — tsconfig rewriting', () => {
     fs.writeFileSync(appConfig, config);
     fs.writeFileSync(path.join(app, 'tsconfig.node.json'), '{ "extends": "../tsconfig.json" }');
 
-    rewriteStandaloneProject(app, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+    rewrite(app);
 
     expect(fs.readFileSync(parentConfig, 'utf8')).toBe(config);
     expect(fs.readFileSync(appConfig, 'utf8')).toBe(config.replace('"node"', '"bundler"'));

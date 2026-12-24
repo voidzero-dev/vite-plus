@@ -45,6 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -363,6 +364,32 @@ describe('target directory helpers', () => {
     );
 
     expect(fs.readFileSync(originalPath, 'utf8')).toBe('original');
+    expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
+  });
+
+  it('does not remove a replacement whose file ID differs only beyond number precision', async () => {
+    const targetPath = path.join(makeTempDir(), 'new-project');
+    fs.writeFileSync(targetPath, 'original');
+    // NTFS file IDs are 64-bit. From 2^53, a number cannot represent each ID.
+    let fileId = 2n ** 53n;
+    const { lstatSync } = fs;
+    vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+      const stats = lstatSync(file, options);
+      if (stats && file === targetPath) {
+        stats.ino = typeof stats.ino === 'bigint' ? fileId : Number(fileId);
+      }
+      return stats;
+    });
+    mockSelect.mockImplementation(() => {
+      fs.writeFileSync(targetPath, 'replacement');
+      fileId += 1n;
+      return Promise.resolve('yes');
+    });
+
+    await expect(checkProjectDirExists(targetPath, true)).rejects.toThrow(
+      `Target path "${targetPath}" changed while waiting for confirmation. No files were removed. Please retry the command.`,
+    );
+
     expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
   });
 });

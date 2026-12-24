@@ -38,6 +38,7 @@ import {
   managedOverridePackages,
   mergeManagedPnpmPeerDependencyRules,
   peerDependencyRulesHaveStaleEntry,
+  keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
   pnpmPackageJsonSettingsPending,
@@ -774,7 +775,12 @@ function bootstrapPendingForVersion(
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
-  if (rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true })) {
+  if (
+    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
+      dryRun: true,
+    })
+  ) {
     return true;
   }
   if (packageManager === PackageManager.yarn) {
@@ -1346,6 +1352,17 @@ export function ensureVitePlusBootstrap(
       report,
       npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
     })
+  ) {
+    result.packageManagerConfig = true;
+  }
+  if (
+    keepVitePress1Vite(
+      projectPath,
+      workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
+      workspaceInfo.packages,
+      { report },
+    )
   ) {
     result.packageManagerConfig = true;
   }
