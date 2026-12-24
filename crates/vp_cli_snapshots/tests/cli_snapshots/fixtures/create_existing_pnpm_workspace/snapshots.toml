@@ -13,6 +13,19 @@ steps = [
 ]
 
 [[case]]
+name = "create_formats_changed_pnpm_workspace_file"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL", "CI"]
+comment = "The catalog entry that creation adds to a Vite+ workspace follows the format configuration of the root."
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vp", "create", "vitest-app", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], snapshot = false },
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+  ["vp", "fmt", "--check", "pnpm-workspace.yaml"],
+]
+
+[[case]]
 name = "create_tanstack_plain_pnpm_workspace"
 vp = "local"
 local-registry = true

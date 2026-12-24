@@ -12,7 +12,7 @@
     "fmt:check": "oxfmt --check"
   },
   "devDependencies": {
-    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/jest-dom": "8.0.0",
     "@types/jest": "30.0.0",
     "@types/node": "22.15.0",
     "@typescript/native": "npm:typescript@7.1.2",
