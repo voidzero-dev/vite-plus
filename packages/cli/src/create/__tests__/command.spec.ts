@@ -121,6 +121,92 @@ describe('runCommandAndDetectProjectDir', () => {
       cwd: path.join(cwd, 'apps'),
     });
   });
+
+  describe('with existing directories in the parent directory', () => {
+    let packagesDir: string;
+
+    beforeEach(() => {
+      packagesDir = path.join(makeTempDir(), 'packages');
+      fs.mkdirSync(packagesDir);
+    });
+
+    function writePackageJson(dir: string, name = dir) {
+      fs.mkdirSync(path.join(packagesDir, dir), { recursive: true });
+      fs.writeFileSync(path.join(packagesDir, dir, 'package.json'), JSON.stringify({ name }));
+    }
+
+    function replacePackageJson(dir: string, name = dir) {
+      // Keep the old file elsewhere, or the file system can use its inode for the new file.
+      fs.renameSync(
+        path.join(packagesDir, dir, 'package.json'),
+        path.join(packagesDir, 'old-package.json'),
+      );
+      writePackageJson(dir, name);
+    }
+
+    /** Run `template`, which writes the `package.json` of each directory in `writtenDirs`. */
+    async function detectProjectDir(writtenDirs: Array<string>, template: () => void) {
+      mockRunCommand.mockImplementationOnce(async () => {
+        template();
+        return {
+          exitCode: 0,
+          pathAccesses: Object.fromEntries(
+            writtenDirs.map((dir) => [
+              `${dir}/package.json`,
+              { read: false, write: true, readDir: false },
+            ]),
+          ),
+        };
+      });
+      const { projectDir } = await runCommandAndDetectProjectDir(
+        { command: 'node', args: ['create.js'], cwd: path.dirname(packagesDir), envs: {} },
+        'packages',
+      );
+      return projectDir;
+    }
+
+    it('detects a project in a directory that had no package.json', async () => {
+      // The state after `Remove existing files and continue`, which keeps the directory.
+      fs.mkdirSync(path.join(packagesDir, 'my-app', '.git'), { recursive: true });
+
+      expect(await detectProjectDir(['my-app'], () => writePackageJson('my-app'))).toBe(
+        path.join('packages', 'my-app'),
+      );
+    });
+
+    it('detects a project that replaces an existing package', async () => {
+      writePackageJson('my-app', 'old-app');
+
+      expect(
+        await detectProjectDir(['my-app/examples/basic', 'my-app'], () => {
+          replacePackageJson('my-app');
+          writePackageJson('my-app/examples/basic');
+        }),
+      ).toBe(path.join('packages', 'my-app'));
+    });
+
+    it('ignores an existing package that the template edits', async () => {
+      writePackageJson('ui');
+
+      expect(
+        await detectProjectDir(['ui'], () => writePackageJson('ui', 'edited-ui')),
+      ).toBeUndefined();
+    });
+
+    it.each([
+      ['edits', () => writePackageJson('ui', 'edited-ui')],
+      ['replaces', () => replacePackageJson('ui', 'edited-ui')],
+    ])('prefers a new package when the template also %s an existing one', async (_, changeUi) => {
+      writePackageJson('ui');
+
+      expect(
+        await detectProjectDir(['ui', 'my-app'], () => {
+          changeUi();
+          writePackageJson('my-app');
+        }),
+      ).toBe(path.join('packages', 'my-app'));
+    });
+  });
 });
 
 function joinDirs(...dirs: Array<string>) {

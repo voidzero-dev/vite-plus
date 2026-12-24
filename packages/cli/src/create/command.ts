@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { runCommand as runCommandWithFspy } from '../../binding/index.js';
@@ -13,19 +13,23 @@ export interface ExecutionWithProjectDir extends ExecutionResult {
   node?: ProjectNode;
 }
 
+function lstatPackageJson(dir: string) {
+  return fs.lstatSync(path.join(dir, 'package.json'), { bigint: true, throwIfNoEntry: false });
+}
+
 export async function runCommandAndDetectProjectDir(
   options: RunCommandOptions,
   parentDir?: string,
 ): Promise<ExecutionWithProjectDir> {
   const cwd = parentDir ? path.join(options.cwd, parentDir) : options.cwd;
-  const existingDirs = new Set<string>();
+  const existingPackages = new Map<string, fs.BigIntStats>();
   if (parentDir) {
-    await fs.mkdir(cwd, { recursive: true });
-    // Get existing subdirectories before running the command
-    const entries = await fs.readdir(cwd, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        existingDirs.add(entry.name);
+    fs.mkdirSync(cwd, { recursive: true });
+    // Get existing packages before running the command
+    for (const entry of fs.readdirSync(cwd, { withFileTypes: true })) {
+      const stats = entry.isDirectory() && lstatPackageJson(path.join(cwd, entry.name));
+      if (stats) {
+        existingPackages.set(entry.name, stats);
       }
     }
   }
@@ -56,12 +60,24 @@ export async function runCommandAndDetectProjectDir(
         continue;
       }
       const segments = dir.split('/');
-      if (segments.includes('node_modules') || existingDirs.has(dir)) {
+      if (segments.includes('node_modules')) {
         continue;
       }
+      let depth = segments.length;
+      const before = existingPackages.get(dir);
+      if (before) {
+        // A template can edit an existing sibling package, which is not the project.
+        // A template that replaces an existing project creates a new package.json file.
+        const after = lstatPackageJson(path.join(cwd, dir));
+        if (!after || (after.ino === before.ino && after.birthtimeNs === before.birthtimeNs)) {
+          continue;
+        }
+        // Rank it after a sibling that did not exist, but before its own nested packages.
+        depth += 0.5;
+      }
 
-      if (segments.length < minDepth) {
-        minDepth = segments.length;
+      if (depth < minDepth) {
+        minDepth = depth;
         projectDir = dir;
       }
     }
