@@ -68,14 +68,11 @@ import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
+  cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
-  findOxcConfigReferences,
   hasDirectVitePlusInstallEntry,
-  oxlintGraphPaths,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
-  retainReferencedOxcConfigs,
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
@@ -5978,7 +5975,7 @@ export function retryPreservedOxlintConfigs(
     workspaceRoot,
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
-  const mergedBefore: MergedOxcConfigs = new Map();
+  const mergedBefore: Array<string> = [];
   const merged: MergedOxcConfigs = new Map();
   let updated = false;
   for (const [filename, migration] of prepared.configs) {
@@ -5992,7 +5989,7 @@ export function retryPreservedOxlintConfigs(
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
         if (migration.migrated) {
-          mergedBefore.set(filename, existingViteConfig);
+          mergedBefore.push(filename);
         }
       }
       continue;
@@ -6015,13 +6012,15 @@ export function retryPreservedOxlintConfigs(
     );
     updated ||= !(migration instanceof Error) && migration.migrated === true;
   }
-  const graph = oxlintGraphPaths(prepared);
-  const referenced = new Set([
-    // This updates commands first, so it runs before the search for the earlier configs.
-    ...retainReferencedOxcConfigs(workspaceRoot, packages, merged, report, graph),
-    ...findOxcConfigReferences(workspaceRoot, mergedBefore, graph).keys(),
-  ]);
-  return removeMigratedOxlintConfigs(prepared, referenced) || updated;
+  const removed = cleanUpMergedOxcConfigs(
+    workspaceRoot,
+    packages,
+    merged,
+    report,
+    prepared,
+    mergedBefore,
+  );
+  return removed || updated;
 }
 
 function mergeOxlintConfigFile(
@@ -6721,6 +6720,10 @@ function mergeAndRemoveJsonConfig(
 ): boolean {
   const fullViteConfigPath = path.join(projectPath, viteConfigPath);
   const fullJsonConfigPath = path.join(projectPath, jsonConfigPath);
+  // The workspace root merges twice. Keep the result of the first merge.
+  if (merged?.has(fullJsonConfigPath)) {
+    return true;
+  }
   // Skip merge when the key is already present in vite.config.ts — the Rust
   // merge step always prepends, so without this guard a template that ships
   // both an inline `${configKey}:` block and a standalone JSON file (e.g.
@@ -6769,10 +6772,6 @@ function mergeAndRemoveJsonConfig(
     }
     if (!deferRemoval) {
       fs.unlinkSync(fullJsonConfigPath);
-    }
-    // The workspace root merges twice. Keep the result of the first merge.
-    if (merged?.has(fullJsonConfigPath)) {
-      return true;
     }
     merged?.set(fullJsonConfigPath, undefined);
     if (!silent) {

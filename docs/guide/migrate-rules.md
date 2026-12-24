@@ -56,7 +56,7 @@ Missing files, invalid JSON, inheritance cycles, conflicting output files, and p
 
 ## References to Oxlint and Oxfmt Configs
 
-The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks, then updates the commands that select a merged file:
+The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks, then updates the `package.json` scripts that select a merged file:
 
 | Before                                          | After                                   |
 | ----------------------------------------------- | --------------------------------------- |
@@ -64,9 +64,9 @@ The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into th
 | `oxlint -c ../../.oxlintrc.json` (in a package) | `vp lint -c ../../vite.config.ts`       |
 | `oxfmt -c packages/app/.oxfmtrc.json` (root)    | `vp fmt -c packages/app/vite.config.ts` |
 
-This covers `package.json` scripts and `staged` commands. If another file still names a merged config, such as a CI workflow, a Node.js script, or a custom Oxlint config, the migration keeps the JSON file and lists the files that use it. The migration searches the project directory for the file name, so a match in a code comment also keeps the file, and a workflow outside the project directory does not. Gitignored directories, Markdown files, and lockfiles do not count.
+Commands in the Vite config, such as `staged` and `run.tasks`, stay unchanged because they can run in another directory. If a file still names a merged config, such as a CI workflow, a Node.js script, the Vite config, or a custom Oxlint config, the migration keeps the JSON file and lists the files that use it. The migration searches the project directory for the file name, so a match in a code comment also keeps the file, and a workflow outside the project directory does not. Gitignored directories, Markdown files, and lockfiles do not count.
 
-Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files, then delete the JSON file. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first.
+Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first.
 
 ## Pack Configuration
 

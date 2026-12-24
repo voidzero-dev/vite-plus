@@ -13,3 +13,17 @@ steps = [
   { argv = ["vp", "run", "fmt"], comment = "The script uses the migrated format options" },
   { argv = ["vp", "lint", "-c", ".oxlintrc.json", "src"], comment = "The command in the CI workflow still works", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_referenced_oxc_configs_task_cwd"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"off"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "examples/.oxlintrc.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "examples/index.js", "console.log(1);"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "export default { run: { tasks: { 'lint-example': { cwd: 'examples', command: 'vp lint -c .oxlintrc.json index.js', cache: false } } } };"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A task can run in another directory, so its command stays unchanged" },
+  { argv = ["vp", "run", "lint-example"], comment = "The task still uses the config in its own directory", continue-on-failure = true },
+]

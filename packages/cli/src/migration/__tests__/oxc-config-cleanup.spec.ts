@@ -18,6 +18,7 @@ import {
 import { createMigrationReport } from '../report.ts';
 
 describe('cleanup of merged Oxc configs', () => {
+  let directory: string;
   let project: string;
 
   function write(filename: string, content: string | JsonObject) {
@@ -60,7 +61,8 @@ describe('cleanup of merged Oxc configs', () => {
   }
 
   beforeEach(() => {
-    project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-oxc-cleanup-')));
+    directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-oxc-cleanup-')));
+    project = path.join(directory, 'project');
     write('package.json', { name: 'cleanup-test', type: 'module' });
     write('vite.config.ts', 'export default {};\n');
     write('.oxlintrc.json', { rules: { 'no-debugger': 'error' } });
@@ -68,7 +70,7 @@ describe('cleanup of merged Oxc configs', () => {
   });
 
   afterEach(async () => {
-    await rm(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('drops config flags in scripts and removes the merged configs', () => {
@@ -128,6 +130,75 @@ describe('cleanup of merged Oxc configs', () => {
       fmt: 'vp fmt -c .oxfmtrc.json',
     });
     expect(exists('.oxfmtrc.json')).toBe(true);
+  });
+
+  it('does not update commands in the Vite config, which can run in another directory', () => {
+    write(
+      'vite.config.ts',
+      `export default {
+  staged: { '*.js': 'vp lint -c .oxlintrc.json' },
+  run: { tasks: { example: { cwd: 'examples', command: 'vp lint -c .oxlintrc.json' } } },
+};
+`,
+    );
+
+    const { warnings } = migrate();
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('still in use by vite.config.ts');
+    expect(
+      fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8').match(/-c \.oxlintrc\.json/g),
+    ).toHaveLength(2);
+    expect(exists('.oxlintrc.json')).toBe(true);
+  });
+
+  it('does not count a path that leads to another config', () => {
+    write('examples/.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    write('Makefile', 'lint:\n\tnpx oxlint -c examples/.oxlintrc.json examples\n');
+
+    expect(migrate().warnings).toEqual([]);
+
+    expect(exists('.oxlintrc.json')).toBe(false);
+    expect(exists('examples/.oxlintrc.json')).toBe(true);
+  });
+
+  it('prefers a merged config over one outside the project', () => {
+    write('../.oxlintrc.json', {});
+    write('examples/.oxlintrc.json', { extends: ['../.oxlintrc.json'] });
+
+    expect(migrate().warnings).toHaveLength(1);
+
+    expect(exists('.oxlintrc.json')).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a config behind a referenced symlink', () => {
+    fs.mkdirSync(path.join(project, 'examples'));
+    fs.symlinkSync('../.oxlintrc.json', path.join(project, 'examples/.oxlintrc.json'));
+    write('Makefile', 'lint:\n\tnpx oxlint -c examples/.oxlintrc.json examples\n');
+
+    expect(migrate().warnings).toHaveLength(1);
+
+    expect(exists('.oxlintrc.json')).toBe(true);
+  });
+
+  it('keeps the flags of a config that another script writes', () => {
+    write('package.json', {
+      name: 'cleanup-test',
+      scripts: {
+        prelint: 'cp ci.json .oxlintrc.json',
+        lint: 'oxlint -c .oxlintrc.json',
+        fmt: 'oxfmt -c .oxfmtrc.json',
+      },
+    });
+
+    expect(migrate().warnings).toHaveLength(1);
+
+    expect(readJsonFile(path.join(project, 'package.json')).scripts).toMatchObject({
+      lint: 'vp lint -c .oxlintrc.json',
+      fmt: 'vp fmt',
+    });
+    expect(exists('.oxlintrc.json')).toBe(true);
+    expect(exists('.oxfmtrc.json')).toBe(false);
   });
 
   it('ignores files that list or describe a config', () => {
@@ -191,32 +262,57 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
   });
 
-  it('updates root scripts and staged commands of a workspace', () => {
+  it.each([
+    ['a shared config', ['../../shared.json'], 'shared.json'],
+    [
+      'an unreadable config',
+      ['./missing.json', '../../.oxlintrc.json'],
+      'packages/a/.oxlintrc.jsonc',
+    ],
+  ])('names %s that still extends a kept config', (_, inherited, user) => {
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    write('packages/a/package.json', { name: 'a' });
+    write('packages/a/.oxlintrc.jsonc', { extends: inherited });
+    write('shared.json', { extends: ['./.oxlintrc.json'] });
+    write('.github/workflows/ci.yml', 'run: npx oxlint -c .oxlintrc.json\n');
+
+    const warning = migrate(['a']).warnings.find((message) => message.startsWith('Kept'));
+
+    expect(warning).toContain('.github/workflows/ci.yml');
+    expect(warning).toContain(user);
+    // The warning does not name a config that the migration removed.
+    expect(warning?.includes('packages/a')).toBe(exists('packages/a/.oxlintrc.jsonc'));
+  });
+
+  it('updates the scripts of a workspace root', () => {
     write('package.json', {
       name: 'root',
       private: true,
       workspaces: ['packages/*'],
       scripts: { fmt: 'oxfmt -c .oxfmtrc.json' },
     });
-    write('vite.config.ts', "export default { staged: { '*': 'vp fmt -c .oxfmtrc.json' } };\n");
+    write('.oxfmtrc.json', {});
     write('packages/a/package.json', { name: 'a' });
 
-    expect(migrate(['a']).warnings).toEqual([]);
+    const report = migrate(['a']);
 
+    expect(report.warnings).toEqual([]);
+    expect(report.mergedConfigCount).toBe(2);
     expect(readJsonFile(path.join(project, 'package.json')).scripts).toMatchObject({
       fmt: 'vp fmt',
     });
-    expect(fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8')).toContain("'vp fmt'");
     expect(exists('.oxfmtrc.json')).toBe(false);
   });
 
   it.skipIf(process.platform === 'win32')('keeps the target of a referenced symlink', () => {
     write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
     write('packages/a/package.json', { name: 'a' });
-    fs.symlinkSync('../../.oxfmtrc.json', path.join(project, 'packages/a/.oxfmtrc.json'));
+    write('packages/b/package.json', { name: 'b' });
+    fs.symlinkSync('../b/.oxfmtrc.json', path.join(project, 'packages/a/.oxfmtrc.json'));
+    fs.symlinkSync('../../.oxfmtrc.json', path.join(project, 'packages/b/.oxfmtrc.json'));
     write('Makefile', 'fmt:\n\tnpx oxfmt -c packages/a/.oxfmtrc.json\n');
 
-    expect(migrate(['a']).warnings).toHaveLength(1);
+    expect(migrate(['a', 'b']).warnings).toHaveLength(1);
 
     expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
   });
@@ -250,6 +346,7 @@ describe('cleanup of merged Oxc configs', () => {
 
   it.each([
     ['cd src && vp lint -c .oxlintrc.json', 'cd src && vp lint -c .oxlintrc.json'],
+    ['A=1 cd src && vp lint -c .oxlintrc.json', 'A=1 cd src && vp lint -c .oxlintrc.json'],
     ['vp lint -c other.json', 'vp lint -c other.json'],
     ['npx oxlint -c .oxlintrc.json', 'npx oxlint -c .oxlintrc.json'],
     ['vp lint -c=.oxlintrc.json src', 'vp lint src'],

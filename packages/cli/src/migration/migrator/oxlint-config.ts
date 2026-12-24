@@ -181,12 +181,12 @@ export function oxlintMigrationMarker(
   return `// vp migrate: merged ${encodeURIComponent(relative(filename))} (${digest}).`;
 }
 
-function configPathInRealDirectory(filename: string): string {
+export function configPathInRealDirectory(filename: string): string {
   return path.join(fs.realpathSync(path.dirname(filename)), path.basename(filename));
 }
 
 /** Retain each link in a chain, without conflating independent aliases of its target. */
-function retainConfigPath(filename: string, retained: Set<string>): void {
+export function retainConfigPath(filename: string, retained: Set<string>): void {
   filename = configPathInRealDirectory(filename);
   while (!retained.has(filename)) {
     retained.add(filename);

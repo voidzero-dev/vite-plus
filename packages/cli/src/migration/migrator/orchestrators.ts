@@ -51,10 +51,7 @@ import {
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   removeLintStagedFromPackageJson,
-  oxlintGraphPaths,
-  removeMergedOxcConfigs,
-  removeMigratedOxlintConfigs,
-  retainReferencedOxcConfigs,
+  cleanUpMergedOxcConfigs,
   removeManagedVitestEntry,
   rewriteAllImports,
   rewriteBunCatalog,
@@ -379,13 +376,7 @@ export function rewriteStandaloneProject(
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages, undefined, undefined, {
     merged,
   });
-  const referenced = retainReferencedOxcConfigs(
-    projectPath,
-    workspaceInfo.packages,
-    merged,
-    report,
-  );
-  removeMergedOxcConfigs(merged.keys(), referenced);
+  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report);
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
@@ -601,17 +592,12 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceContext.oxlintConfigs,
   );
-  const referenced = retainReferencedOxcConfigs(
+  cleanUpMergedOxcConfigs(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
     merged,
     report,
-    oxlintGraphPaths(workspaceContext.oxlintConfigs),
-  );
-  removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs, referenced);
-  removeMergedOxcConfigs(
-    [...merged.keys()].filter((file) => !workspaceContext.oxlintConfigs.configs.has(file)),
-    referenced,
+    workspaceContext.oxlintConfigs,
   );
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);

@@ -6,9 +6,14 @@ import type { WorkspacePackage } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
-import type { MergedOxcConfigs } from './shared.ts';
+import {
+  configPathInRealDirectory,
+  oxlintGraphPaths,
+  removeMigratedOxlintConfigs,
+  retainConfigPath,
+} from './oxlint-config.ts';
+import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 
@@ -26,14 +31,20 @@ export function rewriteMergedConfigFlags(
   merged: MergedOxcConfigs,
 ): string {
   const commands = parseLiteralCommands(script, true) ?? [];
-  if (commands.some((tokens) => SHELL_STATE_COMMANDS.includes(tokens[0]?.value))) {
+  const startOf = (tokens: (typeof commands)[number]) =>
+    tokens.findIndex(({ value }) => value !== 'cross-env' && !/^[A-Za-z_]\w*=/.test(value));
+  if (
+    commands.some(
+      (tokens) =>
+        SHELL_STATE_COMMANDS.includes(tokens[startOf(tokens)]?.value) ||
+        tokens.some(({ value }) => value === 'cd'),
+    )
+  ) {
     return script;
   }
   let result = script;
   for (const tokens of commands.toReversed()) {
-    const start = tokens.findIndex(
-      ({ value }) => value !== 'cross-env' && !/^[A-Za-z_]\w*=/.test(value),
-    );
+    const start = startOf(tokens);
     if (tokens[start]?.value !== 'vp' || !['lint', 'fmt'].includes(tokens[start + 1]?.value)) {
       continue;
     }
@@ -61,75 +72,106 @@ export function rewriteMergedConfigFlags(
   return result;
 }
 
-function rewriteProjectCommands(directory: string, merged: MergedOxcConfigs): void {
+function rewriteProjectCommands(
+  directory: string,
+  rootDir: string,
+  merged: MergedOxcConfigs,
+): void {
   const packageJsonPath = path.join(directory, 'package.json');
-  const rewrite = (script: string) => rewriteMergedConfigFlags(script, directory, merged);
-  if (fs.existsSync(packageJsonPath)) {
-    editJsonFile<{ scripts?: JsonObject }>(packageJsonPath, (pkg) => {
-      let updated = false;
-      for (const [name, script] of Object.entries(pkg.scripts ?? {})) {
-        const command = typeof script === 'string' ? rewrite(script) : script;
-        if (pkg.scripts && command !== script) {
-          pkg.scripts[name] = command;
-          updated = true;
-        }
-      }
-      return updated ? pkg : undefined;
-    });
+  if (!fs.existsSync(packageJsonPath)) {
+    return;
   }
-  // `staged` commands move into the Vite config before the Oxc configs do.
-  const { viteConfig } = detectConfigs(directory);
-  if (viteConfig) {
-    const filename = path.join(directory, viteConfig);
-    const source = fs.readFileSync(filename, 'utf8');
-    const updated = source.replaceAll(
-      /(["'])(vp (?:lint|fmt) [^"'\\\n]*)\1/g,
-      (_, quote: string, command: string) => quote + rewrite(command) + quote,
+  editJsonFile<{ scripts?: JsonObject }>(packageJsonPath, (pkg) => {
+    const rewrite = (configs: MergedOxcConfigs) =>
+      Object.fromEntries(
+        Object.entries(pkg.scripts ?? {}).map(([name, script]) => [
+          name,
+          typeof script === 'string'
+            ? rewriteMergedConfigFlags(script, directory, configs)
+            : script,
+        ]),
+      );
+    // Another script can write the JSON file before a tool reads it.
+    const named = namedOxcConfigs(
+      JSON.stringify(rewrite(merged)),
+      [...merged.keys()],
+      [rootDir, directory],
     );
-    if (updated !== source) {
-      fs.writeFileSync(filename, updated);
+    const scripts = rewrite(new Map([...merged].filter(([config]) => !named.has(config))));
+    if (JSON.stringify(scripts) === JSON.stringify(pkg.scripts ?? {})) {
+      return undefined;
     }
-  }
+    pkg.scripts = scripts;
+    return pkg;
+  });
 }
 
 /**
- * Find the project files that name a merged config. The settings are already in the Vite config,
- * so a wrong match costs only a leftover file, but a missed one breaks a command. That is why a
- * name counts for each config with that file name, unless its path leads to one of them.
- * `removeMigratedOxlintConfigs` handles the `extends` entries of the files in `graph`.
+ * Get the configs that a file names. The settings are already in the Vite config, so a wrong match
+ * costs only a leftover file, but a missed one breaks a command. That is why a name counts for each
+ * config with that file name, unless its path leads from one of `directories` to an existing config.
  */
-export function findOxcConfigReferences(
-  rootDir: string,
-  merged: MergedOxcConfigs,
-  graph: ReadonlySet<string> = new Set(),
-): Map<string, Set<string>> {
-  const references = new Map<string, Set<string>>();
-  if (merged.size === 0) {
-    return references;
+function namedOxcConfigs(
+  content: string,
+  configs: Array<string>,
+  directories: Array<string>,
+  isExtends = false,
+): Set<string> {
+  const named = new Set<string>();
+  for (const [match] of content.replaceAll(MIGRATION_COMMENT, '').matchAll(OXC_CONFIG_PATH)) {
+    const reference = match.replaceAll(/[\\/]+/g, '/');
+    const hasParent = reference.includes('../');
+    // A command can change the directory first, so `.oxlintrc.json` alone does not select one.
+    const paths =
+      isExtends || hasParent || /\w\//.test(reference)
+        ? directories.map((directory) => path.resolve(directory, reference))
+        : [];
+    const target = paths.find((file) => configs.includes(file));
+    const other =
+      target || (hasParent && !isExtends) ? undefined : paths.find((file) => fs.existsSync(file));
+    const name = path.posix.basename(reference).replace(/^-c/, '');
+    for (const config of configs) {
+      if (
+        target
+          ? config === target
+          : other
+            ? fs.realpathSync(config) === fs.realpathSync(other)
+            : path.basename(config) === name
+      ) {
+        named.add(config);
+      }
+    }
   }
-  const configs = [...merged.keys()];
+  return named;
+}
+
+/**
+ * Find the project files that name a merged config. `inherited` holds the matches in `graph`, whose
+ * files the migration can still remove.
+ */
+function findOxcConfigReferences(
+  rootDir: string,
+  configs: Array<string>,
+  graph: ReadonlySet<string>,
+): Record<'references' | 'inherited', Map<string, Set<string>>> {
+  const references = new Map<string, Set<string>>();
+  const inherited = new Map<string, Set<string>>();
+  if (configs.length === 0) {
+    return { references, inherited };
+  }
   const names = [...new Set(configs.map((config) => path.basename(config)))];
   function collect(content: string, file: string): boolean {
-    if (
-      !names.some((name) => content.includes(name)) ||
-      merged.has(file) ||
-      graph.has(fs.realpathSync(file))
-    ) {
-      return false;
-    }
-    for (const [match] of content.replaceAll(MIGRATION_COMMENT, '').matchAll(OXC_CONFIG_PATH)) {
-      const reference = match.replaceAll(/[\\/]+/g, '/');
-      // A command can change the directory first, so `.oxlintrc.json` alone does not select one.
-      const target = /\w\/|\.\.\//.test(reference)
-        ? [rootDir, path.dirname(file)]
-            .map((directory) => path.resolve(directory, reference))
-            .find((config) => merged.has(config))
-        : undefined;
-      const name = path.posix.basename(reference).replace(/^-c/, '');
-      for (const config of configs) {
-        if (target ? config === target : name === path.basename(config)) {
-          references.set(config, (references.get(config) ?? new Set()).add(file));
-        }
+    if (names.some((name) => content.includes(name))) {
+      const directory = path.dirname(file);
+      const isInherited = configs.includes(file) || graph.has(fs.realpathSync(file));
+      const matches = isInherited ? inherited : references;
+      for (const config of namedOxcConfigs(
+        content,
+        configs,
+        isInherited ? [directory] : [rootDir, directory],
+        isInherited,
+      )) {
+        matches.set(config, (matches.get(config) ?? new Set()).add(file));
       }
     }
     return false;
@@ -143,58 +185,67 @@ export function findOxcConfigReferences(
     skipDirs: RETENTION_SCAN_SKIP_DIRS,
     skipGitignoredDirs: true,
   });
-  return references;
+  return { references, inherited };
 }
 
-/** Update the commands that select a merged config, then return the merged configs to keep. */
-export function retainReferencedOxcConfigs(
+/**
+ * Update the commands that select a merged config, then remove the configs that no file uses.
+ * `mergedBefore` holds the configs from earlier runs, which already printed a warning.
+ */
+export function cleanUpMergedOxcConfigs(
   rootDir: string,
   packages: Array<WorkspacePackage> | undefined,
   merged: MergedOxcConfigs,
   report?: MigrationReport,
-  graph?: ReadonlySet<string>,
-): ReadonlySet<string> {
-  if (merged.size === 0) {
-    return new Set();
-  }
-  for (const directory of getWorkspaceProjectPaths({ rootDir, packages })) {
-    rewriteProjectCommands(directory, merged);
-  }
-  const references = findOxcConfigReferences(rootDir, merged, graph);
-  function warnKept(isMerged: boolean, advice: string): void {
-    const kept = [...references].filter(([config]) => !!merged.get(config) === isMerged);
-    if (kept.length > 0) {
-      const display = (files: Iterable<string>) =>
-        Array.from(files, (file) => displayRelative(file, rootDir)).join(', ');
-      const users = new Set(kept.flatMap(([, files]) => [...files]));
-      warnMigration(
-        `Kept ${display(kept.map(([config]) => config))}, still in use by ${display(users)}. ${advice}`,
-        report,
-      );
+  prepared: PreparedOxlintConfigs = { configs: new Map() },
+  mergedBefore: Iterable<string> = [],
+): boolean {
+  if (merged.size > 0) {
+    for (const directory of getWorkspaceProjectPaths({ rootDir, packages })) {
+      rewriteProjectCommands(directory, rootDir, merged);
     }
   }
-  warnKept(
-    true,
-    'Vite+ commands without -c read the merged settings in the Vite config. Update these references, then delete the kept files.',
+  const { references, inherited } = findOxcConfigReferences(
+    rootDir,
+    [...merged.keys(), ...mergedBefore],
+    oxlintGraphPaths(prepared),
   );
-  warnKept(
-    false,
-    'The Vite config already has its own settings, so these were not merged. Merge them manually before you delete the kept files.',
-  );
-  return new Set(references.keys());
-}
-
-/** Remove the merged configs that no project file uses. */
-export function removeMergedOxcConfigs(
-  merged: Iterable<string>,
-  referenced: ReadonlySet<string>,
-): void {
-  // A kept symlink still needs its target.
-  const kept = new Set([...referenced].flatMap((file) => [file, fs.realpathSync(file)]));
-  for (const file of merged) {
-    if (!kept.has(file)) {
+  const kept = new Set<string>();
+  for (const file of references.keys()) {
+    retainConfigPath(file, kept);
+  }
+  const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
+  for (const file of merged.keys()) {
+    if (!prepared.configs.has(file) && !kept.has(configPathInRealDirectory(file))) {
       // Two workspace paths can lead to the same file.
       fs.rmSync(file, { force: true });
     }
   }
+
+  const display = (files: Iterable<string>) =>
+    Array.from(files, (file) => displayRelative(file, rootDir)).join(', ');
+  function warnKept(isMerged: boolean, advice: string): void {
+    const configs = [...merged.keys()].filter(
+      (config) => references.has(config) && !!merged.get(config) === isMerged,
+    );
+    if (configs.length === 0) {
+      return;
+    }
+    const users = new Set(configs.flatMap((config) => [...(references.get(config) ?? [])]));
+    for (const file of configs.flatMap((config) => [...(inherited.get(config) ?? [])])) {
+      if (!configs.includes(file) && fs.existsSync(file)) {
+        users.add(file);
+      }
+    }
+    warnMigration(`Kept ${display(configs)}, still in use by ${display(users)}. ${advice}`, report);
+  }
+  warnKept(
+    true,
+    'Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.',
+  );
+  warnKept(
+    false,
+    'The Vite config already has its own settings, so these were not merged. Merge them manually and update these references before you delete the kept files.',
+  );
+  return removed;
 }
