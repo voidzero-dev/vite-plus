@@ -3,25 +3,19 @@ name: CI label re-run
 # ci.yml does not run on label events, so most labels leave it alone. Its
 # detect-changes job reads the labels that select CI jobs. When one of them is
 # added after that, this workflow re-runs CI on the current head. Keep the label
-# names in step with the `Read CI labels` step in ci.yml.
+# names and the step name in step with `Read CI labels` in ci.yml.
 #
 # zizmor's dangerous-triggers audit warns about pull_request_target. This
 # workflow needs it because fork PRs get a read-only token on `pull_request`,
 # and cancelling or re-running a run needs `actions: write`. Only users with
 # triage access can add labels, and the job never checks out or runs PR code:
-# it reads the PR head SHA and calls the Actions API.
+# it reads the PR head SHA and calls the Actions and commit status APIs.
 # This file must be on main before label events trigger it.
 on: # zizmor: ignore[dangerous-triggers]
   pull_request_target:
     types: [labeled]
 
 permissions: {}
-
-concurrency:
-  # Queue the jobs for one PR, so that two labels added together do not cancel
-  # each other's re-run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
 
 defaults:
   run:
@@ -34,12 +28,20 @@ jobs:
       github.event.label.name == 'test: install-e2e' ||
       github.event.label.name == 'test: sfw'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    # Set on the job, not on the workflow: a group keeps one pending entry, and an
+    # unrelated label must not replace a pending re-run. Only jobs that pass the
+    # `if` above join the group. The last of them covers the labels before it.
+    concurrency:
+      group: ci-label-rerun-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     permissions:
       actions: write
       pull-requests: read
+      statuses: write
     steps:
       - name: Re-run CI for the PR head
+        id: rerun
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -47,25 +49,62 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The head can move after the label event. A run for an older head
-          # does not matter: the run for the new head reads the labels itself.
-          head_sha=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" --jq .head.sha)
-          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head_sha&per_page=1" \
-            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.status)"')
+          read_pr() {
+            gh api "repos/$GH_REPO/pulls/$PR_NUMBER" \
+              --jq '"\(.state) \(.head.sha) \(.head.repo.full_name) \(.head.ref)"'
+          }
+
+          pr=$(read_pr)
+          read -r state head_sha HEAD_REPO HEAD_REF <<< "$pr"
+          export HEAD_REPO HEAD_REF
+          echo "head-sha=$head_sha" >> "$GITHUB_OUTPUT"
+          if [[ "$state" != open ]]; then
+            echo "The pull request is $state."
+            exit 0
+          fi
+
+          # Another PR, for example from a fork, can have the same head commit.
+          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head_sha&per_page=100" \
+            --jq '[.workflow_runs[] | select((.head_repository.full_name | tostring) == env.HEAD_REPO and
+                .head_branch == env.HEAD_REF)] | max_by(.run_number) | select(. != null) |
+              "\(.id) \(.run_attempt) \(.status) \(.conclusion)"')
           if [[ -z "$run" ]]; then
             echo "No CI run exists for $head_sha. The run reads the labels when it starts."
             exit 0
           fi
-          read -r run_id status <<< "$run"
+          read -r run_id attempt status conclusion <<< "$run"
 
-          if [[ "$status" != completed ]]; then
-            detect_status=$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name == "detect-changes") | .status] | first // ""')
-            if [[ "$detect_status" != in_progress && "$detect_status" != completed ]]; then
-              echo "detect-changes in CI run $run_id has not started. It reads the new label itself."
+          # GitHub reports a held run of a fork PR as completed. A re-run would
+          # start it without the approval.
+          if [[ "$conclusion" == action_required ]]; then
+            echo "CI run $run_id waits for approval. It reads the labels when it starts."
+            exit 0
+          fi
+
+          # GitHub creates this run after it adds the label, so detect-changes has
+          # the label if it started later than this run was created. "Re-run failed
+          # jobs" keeps detect-changes from the earlier attempt, with its old start
+          # time, and lists it with a delay.
+          event_time=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          detect=$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "detect-changes") |
+              "\(.status) \(.started_at) \(.conclusion != "success" or any(.steps[]?; .name == "Read CI labels"))"')
+          read -r detect_status detect_started reads_labels <<< "$detect"
+          if [[ -z "$detect" ]]; then
+            if [[ "$status" != completed && "$attempt" == 1 ]]; then
+              echo "CI run $run_id has no jobs yet. It reads the labels when it starts."
               exit 0
             fi
+          elif [[ "$detect_status" != in_progress && "$detect_status" != completed ]] ||
+            [[ "$detect_started" > "$event_time" ]]; then
+            echo "detect-changes in CI run $run_id reads the labels after this event."
+            exit 0
+          elif [[ "$reads_labels" == false ]]; then
+            echo "::error::CI run $run_id uses a ci.yml that cannot read a new label in a re-run. Update the branch."
+            exit 1
+          fi
 
+          if [[ "$status" != completed ]]; then
             # GitHub re-runs only a completed run, so cancel this one first.
             # If the cancel fails because the run completed in the meantime,
             # continue to the re-run.
@@ -76,7 +115,9 @@ jobs:
                 exit 1
               fi
             fi
-            for _ in {1..60}; do
+            # Most runs stop within 2 minutes. A job that ignores the cancel stops
+            # after 5 minutes, and `done` runs after it.
+            for _ in {1..120}; do
               status=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .status)
               if [[ "$status" == completed ]]; then
                 break
@@ -84,10 +125,42 @@ jobs:
               sleep 5
             done
             if [[ "$status" != completed ]]; then
-              echo "::error::CI run $run_id did not stop within 5 minutes. Re-run it by hand."
+              echo "::error::CI run $run_id did not stop within 10 minutes."
               exit 1
             fi
           fi
 
+          # A re-run keeps its original commit, and CI has one concurrency group
+          # per PR. After a push, a re-run of the old commit would cancel the CI
+          # run of the new one, which reads the labels itself.
+          pr_now=$(read_pr)
+          if [[ "$pr_now" != "$pr" ]]; then
+            echo "The pull request changed from '$pr' to '$pr_now'. Not re-running CI run $run_id."
+            exit 0
+          fi
           gh run rerun "$run_id"
           echo "Started a new attempt of CI run $run_id for $head_sha."
+
+      # This job is not a required check, so an earlier `done` can stay green. The
+      # check list of a PR shows only the newest run of a workflow, so the skipped
+      # run of a later label hides a failure here. A commit status stays until the
+      # next run of this job replaces it.
+      - name: Report the result on the PR head
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.rerun.outputs.head-sha || github.event.pull_request.head.sha }}
+          OUTCOME: ${{ steps.rerun.outcome }}
+        run: |
+          if [[ "$OUTCOME" == success ]]; then
+            state=success
+            description='CI uses the current labels.'
+          else
+            state=failure
+            description='CI did not run with the new label. Update the branch or re-run this job before you merge.'
+            echo "::error::$description"
+          fi
+          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" --silent \
+            -f state="$state" -f context='CI label re-run' -f description="$description" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
