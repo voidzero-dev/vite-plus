@@ -6,7 +6,7 @@
 ## `vpt write-file packages/a/.oxlintrc.json '{"extends":["./alias.json"]}'`
 
 
-## `node create-config-links.mjs --owner-alias`
+## `node create-config-links.mjs .oxlintrc.json --owner-alias`
 
 
 ## `cd packages/a && vp lint --threads=1 -c alias.json index.js`
