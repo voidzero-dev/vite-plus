@@ -67,6 +67,38 @@ describe('@varlock/vite-integration', () => {
     ]);
   });
 
+  it('reads `rootDir` after the last `await` before it checks the loaded env', async () => {
+    let steps: Array<string> = [];
+    const plugins = flattenPlugins(
+      integration.varlockVitePlugin({
+        get rootDir() {
+          steps.push('rootDir');
+          return process.cwd();
+        },
+      }),
+    );
+    const last: Plugin = {
+      get name() {
+        steps.push('plugin');
+        return 'last';
+      },
+    };
+    let stepsOfHooks: Array<string> = [];
+    const main: Plugin = {
+      name: 'main',
+      async config(config, env) {
+        steps = [];
+        await callConfigHooks(this, plugins, config, env);
+        stepsOfHooks = steps;
+        steps = [];
+      },
+    };
+    await resolveTestConfig({ plugins: [main, last] }, { command: 'build', mode: 'production' });
+    // It waits for the plugins of the config. The getter in `schema-plugins.ts` then
+    // gives the config its env back.
+    expect(stepsOfHooks.slice(0, 2)).toEqual(['plugin', 'rootDir']);
+  });
+
   it('adds only external ids to the config', async () => {
     const plugins = flattenPlugins(integration.varlockVitePlugin({ rootDir: os.tmpdir() }));
     let added: Awaited<ReturnType<typeof callConfigHooks>> | undefined;

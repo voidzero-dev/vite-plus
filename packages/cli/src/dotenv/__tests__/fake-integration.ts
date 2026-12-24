@@ -54,6 +54,8 @@ export interface FakeVarlock {
   restored: Array<string>;
   /** The number of loads before each call of the `config` hook. */
   configured: Array<number>;
+  /** What another command does while the `config` hook waits for the plugins of the user. */
+  duringConfigHook: (() => void) | undefined;
   /** The options object of each `varlockVitePlugin()` call. */
   options: Array<VarlockPluginOptions | undefined>;
   /** Whether the integration keeps its HTML hook, which it removes for SvelteKit. */
@@ -138,8 +140,13 @@ export function createFakeVarlock(): FakeVarlock {
     const main: Plugin = {
       name: 'inject-varlock-config',
       enforce: 'post',
-      config(_, { command }) {
+      async config(_, { command }) {
         fake.configured.push(fake.loads.length);
+        await Promise.resolve();
+        fake.duringConfigHook?.();
+        if (options?.rootDir !== loadedRoot) {
+          load(options?.rootDir);
+        }
         vi.stubEnv(BUILD_PHASE, command === 'build' ? 'build' : undefined);
         if (!fake.keepsHtmlHook) {
           delete main.transformIndexHtml;
@@ -190,6 +197,7 @@ export function createFakeVarlock(): FakeVarlock {
     loads: [],
     restored: [],
     configured: [],
+    duringConfigHook: undefined,
     options: [],
     keepsHtmlHook: true,
     hasChangedFile: false,

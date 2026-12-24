@@ -471,6 +471,21 @@ describe('the env of a test run', () => {
     await vitest.close();
   });
 
+  it.each([
+    ['turns the value of an item off', { value: 'of the shell' }, [{ STAGE: '' }]],
+    ['is a copy of an env file for an item without a value', {}, []],
+  ])('gets the empty text of a global setup, which %s', async (_, item, expected) => {
+    // A placeholder in Git, for the names that a developer has to set.
+    write('app/.env', 'STAGE=\n');
+    varlock.graphs.test = { config: { STAGE: item } };
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    vi.stubEnv('STAGE', '');
+    varlock.graphs.test = { config: { STAGE: {} } };
+    await endSetups();
+    expect(varlock.loads.slice(1).map(({ variables }) => variables)).toEqual(expected);
+    await vitest.close();
+  });
+
   it('stops for an invalid variable of a global setup', async () => {
     const vitest = await startVitest([{ root: 'app' }]);
     vi.stubEnv('STAGE', 'invalid');

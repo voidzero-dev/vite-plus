@@ -566,12 +566,14 @@ export function loadSetupVariables(
   const { config } = tests.graph;
   const added = variablesUntilNow(varlock);
   const copies = copiesOf(added);
+  // Also when an env file has the name without a value, as a placeholder.
+  const turnsValueOff = (name: string) => added[name] === '' && Boolean(loadedText(config[name]));
   const known = tests.request.variables;
   const isLoaded = tests.isLoaded();
   const names = Object.keys(added).filter(
     (name) =>
       Object.hasOwn(config, name) &&
-      !copies.has(name) &&
+      (!copies.has(name) || turnsValueOff(name)) &&
       (isLoaded || !isOfConfig(name)) &&
       !(name in known && added[name] === known[name]),
   );
