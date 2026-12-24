@@ -234,7 +234,7 @@ The same rule applies to the tools that migration replaces: ESLint and its plugi
 
 Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`.
 
-An ESLint plugin also stays if one of these files names it in `jsPlugins`:
+An ESLint plugin also stays if one of these files names it in `jsPlugins`, directly or through `imports` in `package.json`:
 
 - an `.oxlintrc.json` or `.oxlintrc.jsonc` in the root or a workspace package, or a config that it extends;
 - a source file, such as a `vite.config.ts` with a `lint` block or a shared module with lint settings.

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, styleText } from 'node:util';
 
-import type { Node } from '@oxc-project/types';
+import type { Node, Program } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { OxlintConfig } from 'oxlint';
 import { compareReversed, isLessThanOrEqual, normalize } from 'verkit';
@@ -25,6 +25,7 @@ import {
   lookupProperty,
   memberName,
   parseSource,
+  propertyName,
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
@@ -33,9 +34,9 @@ import {
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   matchSubpathMapTargets,
-  oxlintConfigLayers,
   prepareOxlintConfigs,
   resolveOxlintConfigExtends,
+  walkAstNodes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { OxlintConfigFile } from './shared.ts';
@@ -313,7 +314,8 @@ export async function migrateEslintToOxlint(
   // Oxlint imports the packages in `jsPlugins` at lint time, so the cleanup must
   // not remove them. Every target keeps them, because hoisting can supply a
   // plugin that only another workspace package declares.
-  const preserveJsPlugins = collectJsPluginPackageNames(cleanupTargets);
+  const resolver = createJsPluginResolver();
+  const preserveJsPlugins = collectJsPluginPackageNames(resolver, cleanupTargets);
   for (const target of cleanupTargets) {
     deleteEslintConfigFiles(target, options?.report, options?.silent);
   }
@@ -323,7 +325,8 @@ export async function migrateEslintToOxlint(
     'ESLint',
     (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
     options?.report,
-    (source) => addSourceJsPluginNames(source, sourceJsPlugins),
+    (source, file) =>
+      addSourceJsPluginNames(resolver, cleanupTargets, file, source, sourceJsPlugins),
   );
   for (const target of cleanupTargets) {
     rewriteEslintPackageJson(
@@ -538,28 +541,33 @@ export function reportRemovedExtends(
 
 /**
  * Collect the package names in the `jsPlugins` of the Oxlint config of each project,
- * and of the files that it extends, also through an import map or a path into
- * `node_modules`. Files of the project have no `package.json` entry.
+ * and of the files that it extends. Files of the project have no `package.json` entry.
  */
-function collectJsPluginPackageNames(projectPaths: Array<string>): Set<string> {
+function collectJsPluginPackageNames(
+  resolver: ResolverFactory,
+  projectPaths: Array<string>,
+): Set<string> {
   const names = new Set<string>();
-  const resolver = createJsPluginResolver();
+  function collect(filename: string, config: OxlintConfig): void {
+    // Oxlint resolves a specifier from the file that declares it.
+    const configDir = path.dirname(filename);
+    for (const entry of jsPluginEntries(config)) {
+      const specifier = typeof entry === 'string' ? entry : entry.specifier;
+      for (const dependency of jsPluginDependencies(resolver, configDir, specifier)) {
+        names.add(dependency);
+      }
+    }
+  }
   for (const [configPath, prepared] of prepareOxlintConfigs(projectPaths).configs) {
     try {
-      const layers: Array<OxlintConfig> =
-        prepared instanceof Error
-          ? [readJsonFile(configPath, true)]
-          : oxlintConfigLayers(prepared.file.config);
-      for (const layer of layers) {
-        for (const { jsPlugins } of [layer, ...(layer.overrides ?? [])]) {
-          for (const entry of jsPlugins ?? []) {
-            const specifier = typeof entry === 'string' ? entry : entry.specifier;
-            const configDir = path.dirname(configPath);
-            for (const dependency of jsPluginDependencies(resolver, configDir, specifier)) {
-              names.add(dependency);
-            }
-          }
-        }
+      if (prepared instanceof Error) {
+        collect(configPath, readJsonFile(configPath, true));
+        continue;
+      }
+      const files = new Set<OxlintConfigFile>();
+      collectConfigFiles(prepared.file, files);
+      for (const file of files) {
+        collect(file.filename, file.config);
       }
     } catch {
       // The config merge reports and preserves an invalid config.
@@ -568,24 +576,63 @@ function collectJsPluginPackageNames(projectPaths: Array<string>): Set<string> {
   return names;
 }
 
-// A string literal, up to the end of the package name that it can start with.
-const QUOTED_PACKAGE = /['"`]((?:@[^/'"`]+\/)?[^/'"`]+)/g;
-
 /**
- * Collect the strings of a source file that sets `jsPlugins`, such as the `lint` block
- * of `vite.config.ts` or a module that it imports. Values can be dynamic, so the strings
- * need not be in the `jsPlugins` array: a package that stays by mistake does no harm.
+ * Collect the packages that a source file with `jsPlugins` can name, such as the `lint`
+ * block of `vite.config.ts` or a module that it imports. Values can be dynamic, so each
+ * string counts, except where Oxlint reads the npm name of a native plugin: in `plugins`
+ * and in the keys of rules.
  */
-function addSourceJsPluginNames(source: string, names: Set<string>): void {
+function addSourceJsPluginNames(
+  resolver: ResolverFactory,
+  projectPaths: Array<string>,
+  file: string,
+  source: string,
+  names: Set<string>,
+): void {
   if (!source.includes('jsPlugins')) {
     return;
   }
-  for (const [, name] of source.matchAll(QUOTED_PACKAGE)) {
-    // `eslint` and `typescript-eslint` name native plugins in `plugins`.
-    if (!isNativePluginName(name) && !OXLINT_PLUGIN_ALIASES.has(name)) {
-      names.add(name);
-    }
+  let program: Program;
+  try {
+    ({ program } = parseSource(file, source));
+  } catch {
+    // Vite cannot load this file as a config either.
+    return;
   }
+  const pluginEntries = new Set<Node | null>();
+  walkAstNodes(program, undefined, (node, parent) => {
+    if (node.type === 'Property' && propertyName(node.key) === 'plugins') {
+      const value = unwrapTypeExpression(node.value);
+      for (const element of value.type === 'ArrayExpression' ? value.elements : []) {
+        pluginEntries.add(element);
+      }
+    }
+    let specifier: string | null | undefined;
+    if (isString(node)) {
+      specifier = node.value;
+    } else if (node.type === 'TemplateLiteral') {
+      specifier = node.quasis[0].value.cooked;
+    }
+    if (!specifier) {
+      return;
+    }
+    const name = jsPluginPackageName(specifier);
+    const isRuleKey = parent?.type === 'Property' && parent.key === node && name !== specifier;
+    if (
+      isNativePluginName(name) ||
+      OXLINT_PLUGIN_ALIASES.has(name) ||
+      ((isRuleKey || pluginEntries.has(node)) &&
+        isNativePluginName(normalizeOxlintPluginName(name)))
+    ) {
+      return;
+    }
+    // Oxlint resolves the entry from the package that uses the module, not from this file.
+    for (const projectPath of projectPaths) {
+      for (const dependency of jsPluginDependencies(resolver, projectPath, specifier)) {
+        names.add(dependency);
+      }
+    }
+  });
 }
 
 function deleteEslintConfigFiles(basePath: string, report?: MigrationReport, silent = false): void {
