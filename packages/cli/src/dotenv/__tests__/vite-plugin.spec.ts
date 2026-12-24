@@ -21,6 +21,7 @@ import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
 import { handlerOf } from '../integration-hooks.ts';
 import { BUILD_PHASE } from '../integration.ts';
 import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
+import type { DotenvPlugins } from '../schema-plugins.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
 import { isClientKey } from '../vite-env-files.ts';
 import type { DotenvOptions } from '../vite-plugin.ts';
@@ -45,9 +46,9 @@ const servers: Array<ViteDevServer> = [];
 beforeEach(async () => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-plugin-')));
   vi.stubEnv(CONFIG_METADATA_ENV, undefined);
-  // The modules keep what a process loaded, and a process loads one schema.
-  vi.resetModules();
+  // A process loads one schema, and each test has its own mocks of varlock.
   resetProcessState();
+  vi.resetModules();
   const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
   imports = [];
@@ -73,6 +74,15 @@ afterEach(async () => {
   resetProcessState();
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+/**
+ * Go on with another copy of Vite+, as its CommonJS build is one next to the ES
+ * module. A hook of an earlier config that imports a module then gets the new one.
+ */
+async function importOtherCopy(): Promise<void> {
+  vi.resetModules();
+  ({ defineConfig } = await import('../../define-config.ts'));
+}
 
 /** Write a file below `root`, and return its directory. */
 function write(file: string, text = ''): string {
@@ -253,7 +263,7 @@ async function vitePressConfig(
 }
 
 const IDLE = {
-  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId'],
+  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId', 'configEnvironment'],
   'vite-plus:dotenv-integration': ['config'],
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild'],
 };
@@ -265,7 +275,7 @@ const IDLE_PROJECT = {
 /** A build without a schema, in a process that has the values of another config. */
 const IDLE_BUILD = {
   ...IDLE,
-  'vite-plus:dotenv': ['config', 'configResolved', 'resolveId', 'transformIndexHtml'],
+  'vite-plus:dotenv': [...IDLE['vite-plus:dotenv'], 'transformIndexHtml'],
 };
 const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
 const INTEGRATION_HOOKS = [
@@ -979,12 +989,13 @@ describe('several builds in one process', () => {
   });
 
   it.each([
-    ['no other plugin', { isSlow: false, isVitePress: false }],
-    ['a plugin with an async `config` hook', { isSlow: true, isVitePress: false }],
-    ['such a plugin in VitePress 1', { isSlow: true, isVitePress: true }],
+    ['no other plugin', { isSlow: false, isVitePress: false, hasCopy: false }],
+    ['a plugin with an async `config` hook', { isSlow: true, isVitePress: false, hasCopy: false }],
+    ['such a plugin in VitePress 1', { isSlow: true, isVitePress: true, hasCopy: false }],
+    ['two copies of Vite+', { isSlow: true, isVitePress: false, hasCopy: true }],
   ])(
     'have the values of their own modes when they run in parallel, with %s',
-    async (_name, { isSlow, isVitePress }) => {
+    async (_name, { isSlow, isVitePress, hasCopy }) => {
       write('.env.schema');
       write('index.html', PAGE);
       write('main.js', `${SCRIPT}\nconsole.log(import.meta.env.VITE_INTERNAL);`);
@@ -1002,6 +1013,9 @@ describe('several builds in one process', () => {
       for (const mode of modes) {
         const config = { root, mode, plugins: isSlow ? [slow] : [] };
         configs.push(isVitePress ? await vitePressConfig(config) : defineConfig(config));
+        if (hasCopy) {
+          await importOtherCopy();
+        }
       }
       const outputs = await Promise.all(
         configs.map((config, index) => buildOutput(path.join(root, `out-${index}`), config)),
@@ -1015,11 +1029,32 @@ describe('several builds in one process', () => {
     },
   );
 
-  it('load their schemas one after the other', async () => {
+  it('load their schemas one after the other, also with two copies of Vite+', async () => {
     write('.env.schema');
     const modes = ['staging', 'production'];
+    const configs: Array<InlineConfig> = [];
+    while (configs.length < modes.length) {
+      // Both copies are ready before the first load.
+      const { applySchema } = await import('../schema-plugins.ts');
+      const plugins: DotenvPlugins = {
+        main: { name: 'main' },
+        integration: { name: 'integration' },
+        scan: { name: 'scan' },
+      };
+      configs.push({
+        plugins: [
+          {
+            name: 'apply-schema',
+            config(config, env) {
+              return applySchema(this, plugins, root, config, env);
+            },
+          },
+        ],
+      });
+      vi.resetModules();
+    }
     await Promise.all(
-      modes.map((mode) => resolveTestConfig(defineConfig({ root }), { command: 'build', mode })),
+      modes.map((mode, index) => resolveTestConfig(configs[index], { command: 'build', mode })),
     );
     // The integration ends the process when it finds an invalid env in its
     // `config` hook, also the env of another build.
@@ -1027,45 +1062,69 @@ describe('several builds in one process', () => {
     expect(varlock.configured).toEqual([1, 2]);
   });
 
-  it('keep their own values in VitePress 1 without a schema', async () => {
-    write('web/.env.schema');
-    write('web/index.html', PAGE);
-    write('web/main.js', SCRIPT);
-    write('index.html', PAGE);
-    write('main.js', `${SCRIPT}\nconsole.log(import.meta.env);`);
-    write(
-      '.env',
-      'VITE_STAGE=docs\nVITE_LIST[0]=a\nVITE_A-B=a\nVITE_1.2=a\nVITE_APP.TITLE=dot\nVITE_$X=dollar\nVITE_GRÖSSE=letter\n',
-    );
-    const web = path.join(root, 'web');
-    const mode = 'production';
-    expect(await buildOutput(web, defineConfig({ root: web, mode }))).toContain('`live`');
-    const output = await buildOutput(root, await vitePressConfig({ mode }));
-    expect(output).toContain('console.log(`docs`,void 0)');
-    expect(output).not.toContain('live');
-    // The names that a `define` entry can have.
-    for (const value of ['dot', 'dollar', 'letter']) {
-      expect(output).toContain(`\`${value}\``);
-    }
-  });
+  const COPIES: Array<[string, () => Promise<void>]> = [
+    ['one copy', async () => {}],
+    ['two copies', importOtherCopy],
+  ];
 
-  it('keep their own page without a schema', async () => {
-    write('web/.env.schema');
-    for (const app of ['web', 'docs']) {
-      write(`${app}/index.html`, PAGE);
-      write(`${app}/main.js`, SCRIPT);
-    }
-    const docs = write('docs/.env', 'VITE_STAGE=docs\n');
-    const web = path.join(root, 'web');
-    const mode = 'production';
-    expect(await buildOutput(web, defineConfig({ root: web, mode }))).toContain(
-      '<title>production|live</title>',
-    );
-    const define = { 'import.meta.env.VITE_ONLY': '"defined"' };
-    const output = await buildOutput(docs, defineConfig({ root: docs, mode, define }));
-    expect(output).toContain('<title>docs|defined</title>');
-    expect(output).toContain('console.log(`docs`,`defined`)');
-  });
+  it.each(COPIES)(
+    'keep their own values in VitePress 1 without a schema, with %s of Vite+',
+    async (_name, prepare) => {
+      write('web/.env.schema');
+      write('web/index.html', PAGE);
+      write('web/main.js', SCRIPT);
+      write('index.html', PAGE);
+      write('main.js', `${SCRIPT}\nconsole.log(import.meta.env);`);
+      write(
+        '.env',
+        'VITE_STAGE=docs\nVITE_LIST[0]=a\nVITE_A-B=a\nVITE_1.2=a\nVITE_APP.TITLE=dot\nVITE_$X=dollar\nVITE_GRÖSSE=letter\n',
+      );
+      const web = path.join(root, 'web');
+      const mode = 'production';
+      expect(await buildOutput(web, defineConfig({ root: web, mode }))).toContain('`live`');
+      await prepare();
+      const output = await buildOutput(root, await vitePressConfig({ mode }));
+      expect(output).toContain('console.log(`docs`,void 0)');
+      expect(output).not.toContain('live');
+      // The names that a `define` entry can have.
+      for (const value of ['dot', 'dollar', 'letter']) {
+        expect(output).toContain(`\`${value}\``);
+      }
+    },
+  );
+
+  it.each([
+    ['before it', { hasCopy: false, isParallel: false }],
+    ['before it, with another copy of Vite+', { hasCopy: true, isParallel: false }],
+    ['while its config resolves', { hasCopy: false, isParallel: true }],
+  ])(
+    'keep their own page without a schema when an app with one builds %s',
+    async (_name, { hasCopy, isParallel }) => {
+      write('web/.env.schema');
+      for (const app of ['web', 'docs']) {
+        write(`${app}/index.html`, PAGE);
+        write(`${app}/main.js`, SCRIPT);
+      }
+      const docs = write('docs/.env', 'VITE_STAGE=docs\n');
+      const web = path.join(root, 'web');
+      const mode = 'production';
+      const webConfig = defineConfig({ root: web, mode });
+      const buildWeb = async () => {
+        expect(await buildOutput(web, webConfig)).toContain('<title>production|live</title>');
+      };
+      if (!isParallel) {
+        await buildWeb();
+      }
+      if (hasCopy) {
+        await importOtherCopy();
+      }
+      const plugins = isParallel ? [{ name: 'slow', config: buildWeb }] : [];
+      const define = { 'import.meta.env.VITE_ONLY': '"defined"' };
+      const output = await buildOutput(docs, defineConfig({ root: docs, mode, define, plugins }));
+      expect(output).toContain('<title>docs|defined</title>');
+      expect(output).toContain('console.log(`docs`,`defined`)');
+    },
+  );
 });
 
 /** Write an app with a schema of its own, and return its directory. */
@@ -1163,6 +1222,7 @@ describe('a command that a global setup of `vp test` calls', () => {
     const starter: Plugin = {
       name: 'starter',
       async renderStart() {
+        await importOtherCopy();
         await startServer(defineConfig({ root }));
         recordStage();
       },

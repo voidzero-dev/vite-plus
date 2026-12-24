@@ -3,6 +3,7 @@
 
 import type { LoadedEnvGraph } from './integration.ts';
 import { loadedText } from './integration.ts';
+import { processState } from './process-state.ts';
 
 /** What the varlock integration loads next. */
 export interface LoadRequest {
@@ -39,12 +40,8 @@ export interface LoadRequest {
   knownGraph?: LoadedEnvGraph;
 }
 
-let request: LoadRequest | undefined;
-let applied: LoadedEnvGraph | undefined;
-/** The texts of each item in the last load that passed, and in the loads that failed after it. */
-const loadedTexts = new Map<string, Set<string>>();
-
 function addTexts({ config }: LoadedEnvGraph): void {
+  const { loadedTexts } = processState();
   for (const [name, item] of Object.entries(config)) {
     const texts = loadedTexts.get(name) ?? new Set();
     // An item without a value is '' when the schema has `@injectUndefinedAsEmpty`.
@@ -55,18 +52,19 @@ function addTexts({ config }: LoadedEnvGraph): void {
 
 /** Allow the varlock integration to load the schema, as `next` says. */
 export function requestLoad(next: LoadRequest): void {
-  request = next;
+  processState().request = next;
 }
 
 /** The last request, or `undefined` before the first load. */
 export function currentLoadRequest(): LoadRequest | undefined {
-  return request;
+  return processState().request;
 }
 
 /** Record the graph whose values varlock writes into `process.env`. */
 export function recordAppliedGraph(graph: LoadedEnvGraph): void {
-  applied = graph;
-  loadedTexts.clear();
+  const state = processState();
+  state.appliedGraph = graph;
+  state.loadedTexts.clear();
   addTexts(graph);
 }
 
@@ -81,15 +79,15 @@ export function recordFailedGraph(graph: LoadedEnvGraph): void {
 
 /** The names of the items that varlock can have written into `process.env`. */
 export function loadedNames(): Array<string> {
-  return [...loadedTexts.keys()];
+  return [...processState().loadedTexts.keys()];
 }
 
 /** Whether varlock can have written `text` for the item `name`, so that no config or script set it. */
 export function hasLoadedText(name: string, text: string): boolean {
-  return loadedTexts.get(name)?.has(text) === true;
+  return processState().loadedTexts.get(name)?.has(text) === true;
 }
 
 /** The last graph that varlock wrote into `process.env`. A load that fails changes nothing there. */
 export function appliedGraph(): LoadedEnvGraph | undefined {
-  return applied;
+  return processState().appliedGraph;
 }

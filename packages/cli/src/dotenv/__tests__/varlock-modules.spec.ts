@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { importVarlock as ImportVarlock } from '../varlock-modules.ts';
 import { varlockResolver } from '../varlock-modules.ts';
 import { supportedVarlockRange } from '../varlock.ts';
+import { resetProcessState } from './fake-integration.ts';
 
 const VARLOCK = '/app/node_modules/varlock';
 
@@ -16,6 +17,7 @@ let version: string;
 
 beforeEach(async () => {
   vi.resetModules();
+  resetProcessState();
   version = supportedVarlockRange().replace('^', '');
   vi.doMock(import('../varlock.ts'), async (importOriginal) => ({
     ...(await importOriginal()),
@@ -83,6 +85,18 @@ describe('importVarlock', () => {
       initVarlockEnv() {},
     }));
     expect((await importVarlock('/app', '/env')).userEnv()).toEqual({});
+  });
+
+  it('imports varlock once in a process, also for another copy of Vite+', async () => {
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => ({}),
+      initVarlockEnv() {},
+    }));
+    const modules = await importVarlock('/app', '/env');
+    vi.resetModules();
+    const copy = await import('../varlock-modules.ts');
+    expect(copy.importVarlock).not.toBe(importVarlock);
+    expect(await copy.importVarlock('/app', '/env')).toBe(modules);
   });
 
   it('warns once about a version that Vite+ does not support', async () => {

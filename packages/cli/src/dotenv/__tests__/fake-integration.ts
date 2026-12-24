@@ -183,7 +183,7 @@ export function createFakeVarlock(): FakeVarlock {
   return fake;
 }
 
-/** Forget the schema of the process. It is on `globalThis`, for several copies of vite-plus. */
+/** Forget what the dotenv modules keep for the process, on `globalThis`. */
 export function resetProcessState(): void {
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-process-state'));
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-test-env'));

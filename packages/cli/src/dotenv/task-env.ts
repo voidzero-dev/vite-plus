@@ -12,12 +12,10 @@ import { getEnv, getEnvs } from '@voidzero-dev/vite-task-client';
 
 import type { LoadedEnvGraph } from './integration.ts';
 import { isInlined, loadedPaths } from './integration.ts';
+import { processState } from './process-state.ts';
 import { currentEnvReferences } from './schema-header.ts';
 import { itemNames, itemValues, references } from './schema-items.ts';
 import { readSchemas, schemaEntryFiles } from './varlock.ts';
-
-/** The variables that Vite+ added to this process. */
-const added = new Set<string>();
 
 /** The result of `ask`, or `undefined` when the shell has a value that is not UTF-8. */
 function fromRunner<T>(ask: () => T): T | undefined {
@@ -52,7 +50,7 @@ export function addHiddenVariables(schemaRoot: string): void {
     const value = process.env[name] === undefined ? hiddenVariable(name) : undefined;
     if (value !== undefined) {
       process.env[name] = value;
-      added.add(name);
+      processState().addedVariables.add(name);
     }
   }
 }
@@ -204,9 +202,10 @@ export function trackVariables(
     ...selectingVariables(graph),
     ...platformVariables(graph, userEnv),
   ]);
+  const { addedVariables } = processState();
   for (const name of names) {
     // The runner gives `CI` to every task and does not track it.
-    if (userEnv[name] === undefined || added.has(name) || name === 'CI') {
+    if (userEnv[name] === undefined || addedVariables.has(name) || name === 'CI') {
       track(name);
     }
   }

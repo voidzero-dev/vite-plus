@@ -166,6 +166,8 @@ The first plugin gives the others their hooks when it finds a schema. A project 
 
 VitePress 1 loads `vite.config.ts` with its own Vite 5. That version has no environments and no hook filters, so the plugins work without them. For a build, it also copies the values of `import.meta.env` before `configResolved`, where Vite+ filters them. There, the `config` hook of `vite-plus:dotenv-integration` applies the filter first and adds a `define` entry for each key that stays. Until `configResolved`, it also sets an `envPrefix` that no variable has, so Vite 5 itself copies none.
 
+One process can have several copies of Vite+. Vite loads the config of a package without `"type": "module"` with `require()`, which gets the CommonJS build, and other configs with `import`. So the plugins keep on `globalThis` what they loaded, and all copies use one varlock integration. With a state for each copy, a script that builds two apps would put the values of the first one into the output of the second one, secrets too.
+
 The hooks of the integration get four changes:
 
 - An id that the integration leaves out of a bundle goes through `resolveId`. Vite merges its `external` list with a function `external` of the user into an array that Rolldown rejects.

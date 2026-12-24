@@ -7,6 +7,7 @@ import type {
   requestLoad as RequestLoad,
 } from '../load-request.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
+import { resetProcessState } from './fake-integration.ts';
 
 interface ExecOptions {
   callerDir?: string;
@@ -40,6 +41,7 @@ let hasLoadedText: typeof HasLoadedText;
 beforeEach(async () => {
   Object.assign(cli, { runs: [], results: [], hidden: {} });
   vi.resetModules();
+  resetProcessState();
   vi.doMock('varlock/exec-sync-varlock', () => ({
     VarlockExecError,
     execSyncVarlock(command: string, options: ExecOptions) {

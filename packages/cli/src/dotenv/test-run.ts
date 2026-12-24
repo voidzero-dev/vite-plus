@@ -28,6 +28,7 @@ import {
   startEnvironment,
   usedSchemas,
 } from './process-schema.ts';
+import { processState } from './process-state.ts';
 import { ensureTestEnv, recordTestEnv, runWithTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
@@ -218,12 +219,9 @@ export function keepWorkerEnv(
   }
 }
 
-/** The builds in this test process that run now: what gives each one its env. */
-const runningBuilds = new Set<() => void>();
-
 /** End the env of a command in a test process: a build that runs gets its own, or else the tests. */
 export function endCommandEnv(): void {
-  const ensure = [...runningBuilds].at(-1) ?? ensureTestEnv;
+  const ensure = [...processState().runningBuilds].at(-1) ?? ensureTestEnv;
   ensure();
 }
 
@@ -239,6 +237,7 @@ export function endEnvAfterBuild(
   { main, integration }: OuterPlugins,
   ensureOwnEnv: () => void,
 ): void {
+  const { runningBuilds } = processState();
   main.buildStart = {
     order: 'post',
     sequential: true,

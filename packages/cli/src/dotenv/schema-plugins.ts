@@ -35,6 +35,7 @@ import {
   isVitestConfig,
   ownSchemaRoot,
 } from './process-schema.ts';
+import { processState } from './process-state.ts';
 import { hiddenVariable } from './task-env.ts';
 import { hasTestEnv, runWithTestEnv, SERVER_INIT_CODE, startCommandEnv } from './test-env-setup.ts';
 import {
@@ -67,8 +68,6 @@ export interface DotenvPlugins {
   scan: Plugin;
 }
 
-let lastCall: Promise<unknown> = Promise.resolve();
-
 // varlock removes the values of an earlier load from `process.env`.
 const isInEnvironment = (key: string) => (process.env[key] ?? hiddenVariable(key)) !== undefined;
 
@@ -81,8 +80,9 @@ const isInEnvironment = (key: string) => (process.env[key] ?? hiddenVariable(key
  * an invalid env in its `config` hook. So one call follows the other.
  */
 export async function applySchema(...args: Parameters<typeof applyNow>): Promise<UserConfig> {
-  const call = lastCall.then(() => applyNow(...args));
-  lastCall = call.catch(() => {});
+  const state = processState();
+  const call = state.lastCall.then(() => applyNow(...args));
+  state.lastCall = call.catch(() => {});
   return await call;
 }
 

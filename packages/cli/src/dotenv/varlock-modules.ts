@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { errorMessage, hookError } from '../utils/error.ts';
 import type { VarlockIntegration } from './integration.ts';
 import { recordAppliedGraph } from './load-request.ts';
+import { processState } from './process-state.ts';
 import { addHiddenVariables } from './task-env.ts';
 import type { VarlockPackage } from './varlock.ts';
 import {
@@ -93,8 +94,6 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
   }
 }
 
-let imported: Promise<VarlockModules> | undefined;
-
 /**
  * The modules of varlock, from the package that the app in `root` has, or else
  * the one that `schemaRoot` reaches. They can be in different directories.
@@ -104,20 +103,21 @@ export async function importVarlock(root: string, schemaRoot: string): Promise<V
   if (varlock === undefined) {
     throw hookError(`${missingVarlockMessage(schemaRoot)} Then start the command again.`);
   }
-  if (imported === undefined) {
+  const state = processState();
+  if (state.varlock === undefined) {
     const versionWarning = await varlockVersionWarning(varlock.version);
     if (versionWarning !== undefined) {
       // oxlint-disable-next-line no-console -- no Vite logger exists before the config resolves.
       console.warn(versionWarning);
     }
     addHiddenVariables(schemaRoot);
-    imported ??= importFrom(varlock);
+    state.varlock ??= importFrom(varlock);
   }
   try {
-    return await imported;
+    return await state.varlock;
   } catch (error) {
     // A dev server that runs can load the schema after an install.
-    imported = undefined;
+    state.varlock = undefined;
     throw hookError(
       `Could not load varlock ${varlock.version} from ${varlock.root}: ${errorMessage(error)}. This version of Vite+ supports varlock ${supportedVarlockRange()}.`,
     );

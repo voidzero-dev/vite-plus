@@ -231,7 +231,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
       isProvisional,
       testEnv: isProvisional ? previous.testEnv : testEnv,
     });
-    integration.ensureVarlockEnvFresh(schemaRoot);
+    keepOtherVariables(() => void integration.ensureVarlockEnvFresh(schemaRoot));
     return;
   }
   if (!ENVIRONMENT_NAME.test(mode)) {

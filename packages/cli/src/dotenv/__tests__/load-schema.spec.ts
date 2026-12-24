@@ -4,10 +4,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { recordAppliedGraph as RecordAppliedGraph } from '../load-request.ts';
+import { recordAppliedGraph } from '../load-request.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
+import { keepLoadedEnv, loadSchema } from '../load-schema.ts';
 import type { FakeVarlock } from './fake-integration.ts';
-import { resetProcessState } from './fake-integration.ts';
+import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
 
 const root = path.join(os.tmpdir(), 'vp-dotenv-load');
 
@@ -17,16 +18,10 @@ let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
 let keepEnv: () => KeptEnv | undefined;
-let recordAppliedGraph: typeof RecordAppliedGraph;
 
-beforeEach(async () => {
-  // The modules keep the last load of the process.
-  vi.resetModules();
+beforeEach(() => {
   resetProcessState();
-  const { createFakeVarlock } = await import('./fake-integration.ts');
   varlock = createFakeVarlock();
-  const { keepLoadedEnv, loadSchema } = await import('../load-schema.ts');
-  ({ recordAppliedGraph } = await import('../load-request.ts'));
   userEnv = {};
   const modules = {
     integration: varlock.integration,
@@ -289,6 +284,20 @@ describe('loadSchema', () => {
     vi.stubEnv('OTHER', undefined);
     load('production', { isBuild: true });
     expect(variables()).toEqual({ TITLE: 'prod', ADDED: 'added' });
+  });
+
+  it('keeps them when it loads a changed env file for a config with the same mode', () => {
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: { value: 'first' } } };
+    vi.stubEnv('OTHER', 'first');
+    vi.stubEnv('TITLE', undefined);
+    load('production');
+    vi.stubEnv('OTHER', 'second');
+    varlock.graph = { config: { TITLE: { value: 'second' } } };
+    varlock.hasChangedFile = true;
+    load('production');
+    expect(varlock.loads).toHaveLength(2);
+    expect(variables()).toMatchObject({ TITLE: 'second', OTHER: 'second' });
   });
 
   it('runs an action with the env of another config, which leaves nothing behind', () => {

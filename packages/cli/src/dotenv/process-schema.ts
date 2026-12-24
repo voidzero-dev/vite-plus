@@ -12,49 +12,13 @@ import type { TestProject } from 'vitest/node';
 
 import { hookError } from '../utils/error.ts';
 import { realPath } from '../utils/path.ts';
+import type { ProcessSchema, RootConfig } from './process-state.ts';
+import { processState } from './process-state.ts';
 import { wholeImports } from './schema-header.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import type { SchemaEntry } from './varlock.ts';
 import { DOTENV_SCHEMA_FILE, hasDotenvSchema, schemaEntries, schemaEntry } from './varlock.ts';
 import { warnOnce } from './warn-once.ts';
-
-/** The schema that this process has. */
-interface ProcessSchema {
-  /** The directory that varlock loads from. */
-  root: string;
-  /** The modules that loaded it. */
-  varlock: VarlockModules;
-  /** Whether the next config can load another one (`allowOtherSchema`). */
-  isReplaceable?: boolean;
-}
-
-/** What the test projects of a run take from its root config. */
-interface RootConfig {
-  isSchemaOff: boolean;
-  schemaRoot: string | undefined;
-  mode: string;
-}
-
-interface ProcessState {
-  /** The environment before vite.config.ts changed it. */
-  startEnvironment: Readonly<NodeJS.ProcessEnv>;
-  schema?: ProcessSchema;
-  rootConfig?: RootConfig;
-  /** The config resolutions that have their dotenv plugins. */
-  resolutions: WeakSet<ConfigEnv>;
-  isAutoLoaded?: boolean;
-}
-
-const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');
-
-/** Kept on `globalThis`, so every vite-plus copy in the process sees the same state. */
-function processState(): ProcessState {
-  const holder: typeof globalThis & { [PROCESS_STATE]?: ProcessState } = globalThis;
-  return (holder[PROCESS_STATE] ??= {
-    startEnvironment: { ...process.env },
-    resolutions: new WeakSet(),
-  });
-}
 
 /**
  * The environment of this process before vite.config.ts changed it. The first
