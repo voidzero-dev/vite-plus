@@ -512,6 +512,18 @@ describe('the modules of a test run', () => {
     expect(serverCode).toEqual(expected);
   });
 
+  it('cause no warning about an option of Vite that Vite+ uses', async () => {
+    write('app/.env.schema');
+    write('app/a.test.ts');
+    const vitest = await startVitest([{ root: 'app', future: 'warn' }]);
+    const { config, environments } = vitest.projects[0].vite;
+    const warn = vi.spyOn(config.logger, 'warnOnce').mockReturnValue();
+    await environments.ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    await vitest.close();
+    expect(serverCode).toEqual(['app/a.test.ts']);
+    expect(warn.mock.calls.filter(([message]) => message.includes('"integration"'))).toEqual([]);
+  });
+
   it('have the public values of `ENV` in their cache key', async () => {
     write('app/.env.schema');
     const vitest = await startVitest([{ root: 'app' }]);

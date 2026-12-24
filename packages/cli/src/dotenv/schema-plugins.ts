@@ -55,6 +55,7 @@ import {
 import { importVarlock } from './varlock-modules.ts';
 import { hasDotenvSchema } from './varlock.ts';
 import { unloadedEnvDir } from './vite-env-files.ts';
+import { defineClientEnv } from './vite5.ts';
 
 /** The dotenv plugins of one config resolution. */
 export interface DotenvPlugins {
@@ -67,6 +68,9 @@ export interface DotenvPlugins {
 }
 
 let lastCall: Promise<unknown> = Promise.resolve();
+
+// varlock removes the values of an earlier load from `process.env`.
+const isInEnvironment = (key: string) => (process.env[key] ?? hiddenVariable(key)) !== undefined;
 
 /**
  * Load the schema in `directory` for `config`, and give `plugins` their hooks.
@@ -188,8 +192,7 @@ async function applyNow(
     warnAboutCopies(resolved, copies, state.varlockLoadedEnv);
     if (command !== 'preview') {
       removed = filterClientEnv(resolved, state, {
-        // varlock removed the values of an earlier load from `process.env`.
-        isInEnvironment: (key) => (process.env[key] ?? hiddenVariable(key)) !== undefined,
+        isInEnvironment,
         keepsUndeclared:
           isTestProject(resolved) && ownSchemaRoot(resolved, resolved.root) === undefined,
       });
@@ -212,12 +215,19 @@ async function applyNow(
     hooks.transform = adaptTransform(hooks.transform);
     Object.assign(plugins.main, main);
   } else {
+    const restoreEnv = defineClientEnv(plugins.integration, () => {
+      ensureOwnEnv();
+      return (view) => {
+        filterClientEnv(view, ownState, { isInEnvironment, keepsUndeclared: false });
+      };
+    });
     plugins.main.configResolved = {
       // Before a plugin that copies `config.env`.
       order: 'pre',
       handler(resolved) {
         ensureOwnEnv();
         checkFinalRoot(resolved);
+        restoreEnv(resolved);
         applyEnv(resolved, ownState);
         if (vpCommand(resolved, env) === 'dev') {
           watchEnvFiles(resolved, varlockLoadedEnv);

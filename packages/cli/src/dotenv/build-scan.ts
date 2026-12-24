@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { Plugin } from 'vite';
+import type { Plugin, ResolvedConfig } from 'vite';
 
 import { hookError } from '../utils/error.ts';
 import { displayRelative, isInside } from '../utils/path.ts';
@@ -9,6 +9,7 @@ import type { LoadedEnvGraph } from './integration.ts';
 import type { Leak, SensitiveItem } from './leak-scan.ts';
 import { findLeaks, leakLines, readText, sensitiveItems } from './leak-scan.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { isServer, viteEnvironments } from './vite5.ts';
 
 /** The files under `directory`, without the directories in `skipped`. */
 function filesIn(directory: string, skipped: ReadonlySet<string>): Array<string> {
@@ -75,24 +76,26 @@ function reportLeaks(leaks: ReadonlyArray<Leak>, root: string): void {
  */
 export function scanHooks(
   graph: LoadedEnvGraph | undefined,
-): Pick<Plugin, 'writeBundle' | 'closeBundle'> {
+): Pick<Plugin, 'configResolved' | 'writeBundle' | 'closeBundle'> {
   const items = sensitiveItems(graph?.config ?? {});
-  let root = '';
+  let config: ResolvedConfig;
   const outputs = new Map<string, ClientOutput>();
   return {
+    configResolved(resolved) {
+      config = resolved;
+    },
     writeBundle: {
       order: 'post',
       sequential: true,
       handler({ dir }, bundle) {
         // A server bundle may have resolved values: `ssrInjectMode: 'resolved-env'`.
-        if (dir === undefined || this.environment.config.consumer !== 'client') {
+        if (dir === undefined || isServer(this.environment, config.build)) {
           return;
         }
-        const config = this.environment.getTopLevelConfig();
-        root = config.root;
+        const { root } = config;
         const directory = path.resolve(root, dir);
         const servers = new Set(
-          Object.values(config.environments)
+          viteEnvironments(config)
             .filter(({ consumer }) => consumer === 'server')
             .map(({ build }) => path.resolve(root, build.outDir)),
         );
@@ -115,7 +118,7 @@ export function scanHooks(
         // changed since the last scan, or there is no output yet.
         reportLeaks(
           [...outputs.values()].flatMap((output) => scanOutput(output, items)),
-          root,
+          config.root,
         );
       },
     },

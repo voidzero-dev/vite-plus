@@ -2,7 +2,6 @@
 // process loaded: another build of a script, a project of the same test run, or
 // the config before a restart. varlock wrote the values into `process.env`.
 
-import type { ResolvedConfig } from 'vite';
 import { loadEnv as viteLoadEnv } from 'vite';
 
 import { realPath } from '../utils/path.ts';
@@ -17,6 +16,7 @@ import {
 } from './process-schema.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
+import type { ClientEnvConfig } from './vite5.ts';
 
 /** The environment of this process without the values that `varlock` added. */
 function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
@@ -76,7 +76,7 @@ export const loadEnv: typeof viteLoadEnv = (mode, envDir, prefixes) => {
  * Give the client env of `config` its own values. Vite's `loadEnv` prefers a
  * key in `process.env` to the env files of the config.
  */
-export function restoreClientEnv(config: ResolvedConfig): void {
+export function restoreClientEnv(config: ClientEnvConfig): void {
   const { env, envDir, mode } = config;
   const schema = loadedSchema();
   if (schema === undefined) {

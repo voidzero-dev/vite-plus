@@ -31,6 +31,7 @@ import {
 import { ensureTestEnv, recordTestEnv, runWithTestEnv } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
 import { DOTENV_SCHEMA_FILE } from './varlock.ts';
+import { isServer } from './vite5.ts';
 import { warnOnce } from './warn-once.ts';
 
 /**
@@ -349,8 +350,10 @@ export function testHooks(
       return (
         transform &&
         function (code, id, context) {
-          const isServerCode = context?.ssr === true || entries.get(id) === true;
-          return transform.call(this, code, id, context && { ...context, ssr: isServerCode });
+          const isServerCode = isServer(this.environment, context) || entries.get(id) === true;
+          // A copy of all options would read `ssr`, and Vite 8 can warn about that.
+          const ssr = { value: isServerCode };
+          return transform.call(this, code, id, context && Object.create(context, { ssr }));
         }
       );
     },

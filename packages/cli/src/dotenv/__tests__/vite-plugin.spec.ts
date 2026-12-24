@@ -6,13 +6,23 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { InlineConfig, Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
-import { build, createLogger, createServer, loadEnv, mergeConfig, preview } from 'vite';
+import {
+  build,
+  createLogger,
+  createServer,
+  loadEnv,
+  mergeConfig,
+  normalizePath,
+  preview,
+} from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CONFIG_METADATA_ENV } from '../../utils/constants.ts';
+import { handlerOf } from '../integration-hooks.ts';
 import { BUILD_PHASE } from '../integration.ts';
 import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
+import { isClientKey } from '../vite-env-files.ts';
 import type { DotenvOptions } from '../vite-plugin.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { resetProcessState } from './fake-integration.ts';
@@ -117,9 +127,134 @@ async function startServer(config: InlineConfig): Promise<ViteDevServer> {
   return server;
 }
 
+/** The context of a hook, without its environment. */
+function withoutEnvironment<T extends object>(context: T): T {
+  return Object.create(context, { environment: { value: undefined } }) as T;
+}
+
+/** `config` without its environments. A hook can change it. */
+function withoutEnvironments(config: ResolvedConfig): ResolvedConfig {
+  return new Proxy(config, {
+    get: (target, key) =>
+      key === 'environments' ? undefined : (target[key as keyof ResolvedConfig] as unknown),
+  });
+}
+
+/**
+ * The `this` of a hook that Vite 5 calls without a context: nothing in an ES
+ * module, and the global object in a CommonJS module that is not strict.
+ */
+type NoContext = undefined | typeof globalThis;
+
+/** `plugin` as Vite 5 runs it: without hook filters, environments, and a context for `config`. */
+function inVite5(plugin: Plugin, noContext: NoContext): Plugin {
+  const adapted: Plugin = {
+    ...plugin,
+    config: {
+      order: typeof plugin.config === 'object' ? plugin.config.order : undefined,
+      async handler(config, env) {
+        const added = await handlerOf(plugin.config)?.call(noContext as never, config, env);
+        // The plugins of Vite+ get their other hooks in this one.
+        const { config: _config, ...rest } = plugin;
+        Object.assign(adapted, rest, hooks);
+        return added;
+      },
+    },
+  };
+  const hooks: Partial<Plugin> = {
+    configEnvironment: undefined,
+    configResolved(resolved) {
+      const config = withoutEnvironments(resolved);
+      return handlerOf(plugin.configResolved)?.call(noContext as never, config);
+    },
+    resolveId(id, importer, options) {
+      const context = withoutEnvironment(this);
+      return handlerOf(plugin.resolveId)?.call(context, id, importer, options);
+    },
+    load(id, options) {
+      return handlerOf(plugin.load)?.call(withoutEnvironment(this), id, options);
+    },
+    writeBundle(options, bundle) {
+      return handlerOf(plugin.writeBundle)?.call(withoutEnvironment(this), options, bundle);
+    },
+  };
+  return adapted;
+}
+
+/** The client keys that the parser of Vite 5 finds in `.env`, and the one of Vite 8 does not. */
+function readByVite5(config: ResolvedConfig): Record<string, string> {
+  const file = path.join(config.envDir || config.root, '.env');
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const env: Record<string, string> = {};
+  for (const [, key, value] of text.matchAll(/^(\w+): (.*)$/gm)) {
+    if (isClientKey(key, config)) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
+/** Give `target` the entries of `source`, and no other. */
+function replaceEntries(target: ResolvedConfig['env'], source: ResolvedConfig['env']): void {
+  for (const key of Object.keys(target)) {
+    delete target[key];
+  }
+  Object.assign(target, source);
+}
+
+/**
+ * The first and the last plugin of a build. Its client code gets the client env
+ * and the `define` options from before `configResolved`, because Vite 5 copies
+ * them when it creates its plugins.
+ */
+function copyDefines(): [Plugin, Plugin] {
+  let copy: Required<Pick<ResolvedConfig, 'define' | 'env'>>;
+  const first: Plugin = {
+    name: 'copy-defines',
+    apply: 'build',
+    enforce: 'pre',
+    configResolved: {
+      order: 'pre',
+      handler(config) {
+        const { define, env } = config;
+        copy = { define: { ...define }, env: { ...env, ...readByVite5(config) } };
+      },
+    },
+  };
+  const last: Plugin = {
+    name: 'use-copied-defines',
+    apply: 'build',
+    enforce: 'post',
+    configResolved: {
+      order: 'post',
+      handler({ env, environments }) {
+        replaceEntries(env, copy.env);
+        for (const { define = {} } of Object.values(environments)) {
+          replaceEntries(define, copy.define);
+        }
+      },
+    },
+  };
+  return [first, last];
+}
+
+/** The config of a site that VitePress 1 loads with its own Vite 5. */
+async function vitePressConfig(
+  config: UserConfig = {},
+  noContext?: NoContext,
+): Promise<InlineConfig> {
+  const { plugins = [], ...options } = defineConfig({ root, ...config });
+  const list = (await Promise.all(plugins)).flat() as Array<Plugin>;
+  const [first, last] = copyDefines();
+  return {
+    ...options,
+    plugins: [first, ...list.map((plugin) => inVite5(plugin, noContext)), last],
+  };
+}
+
 const IDLE = {
   'vite-plus:dotenv': ['config', 'configResolved', 'resolveId'],
-  'vite-plus:dotenv-integration': [],
+  'vite-plus:dotenv-integration': ['config'],
   'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild'],
 };
 /** A test project without a schema can run next to one that has a schema. */
@@ -134,6 +269,7 @@ const IDLE_BUILD = {
 };
 const METADATA = { ...IDLE, 'vite-plus:dotenv': ['config'] };
 const INTEGRATION_HOOKS = [
+  'config',
   'configureServer',
   'resolveId',
   'load',
@@ -150,7 +286,12 @@ const LOADED = {
     'transformIndexHtml',
   ],
   'vite-plus:dotenv-integration': INTEGRATION_HOOKS,
-  'vite-plus:dotenv-scan-build-output': ['sharedDuringBuild', 'writeBundle', 'closeBundle'],
+  'vite-plus:dotenv-scan-build-output': [
+    'sharedDuringBuild',
+    'configResolved',
+    'writeBundle',
+    'closeBundle',
+  ],
 };
 
 // The plugins that mark the configs of Vitest.
@@ -233,15 +374,18 @@ describe('a config without a schema', () => {
 /** The options that collect the warnings of a command in `warnings`. */
 function collect(warnings: Array<string>): InlineConfig {
   const customLogger = createLogger('silent');
-  customLogger.warn = (message) => void warnings.push(message);
+  const warn = (message: string) => void warnings.push(message);
+  Object.assign(customLogger, { warn, warnOnce: warn });
   return { configFile: false, customLogger };
 }
 
-async function buildWarnings(config: UserConfig = {}): Promise<Array<string>> {
+async function warningsOf(config: InlineConfig): Promise<Array<string>> {
   const warnings: Array<string> = [];
-  await build({ ...collect(warnings), ...defineConfig({ root, ...config }) });
+  await build({ ...collect(warnings), ...config });
   return warnings;
 }
+
+const buildWarnings = (config: UserConfig = {}) => warningsOf(defineConfig({ root, ...config }));
 
 describe('client code that imports `varlock/env` without a schema', () => {
   beforeEach(() => {
@@ -277,6 +421,20 @@ describe('client code that imports `varlock/env` without a schema', () => {
     const server = await startServer({ ...collect(warnings), ...defineConfig({ root }) });
     await server.transformRequest('/main.js');
     expect(warnings).toEqual([expect.stringContaining(`${root} has no .env.schema, ${result}`)]);
+  });
+
+  it('gets a warning from VitePress 1', async () => {
+    const server = await vitePressConfig({ build: { ssr: 'main.js' } });
+    expect(await warningsOf(server)).toEqual([]);
+    expect(await warningsOf(await vitePressConfig())).toEqual([
+      expect.stringContaining(`${root} has no .env.schema, ${result}`),
+    ]);
+  });
+
+  it('gets no warning about an option of Vite that Vite+ uses', async () => {
+    const future = 'warn';
+    expect(await buildWarnings({ future })).toEqual([expect.stringContaining(result)]);
+    expect(await buildWarnings({ future, build: { ssr: 'main.js' } })).toEqual([]);
   });
 
   it('gets no warning when the config adds another integration', async () => {
@@ -646,6 +804,117 @@ async function serve(): Promise<void> {
   await resolve(defineConfig({ root }), 'serve');
 }
 
+describe('a config that VitePress 1 loads', () => {
+  const SECRET = 'a-secret-of-the-server';
+
+  beforeEach(() => {
+    write('index.html', '<script type="module" src="/main.js"></script>');
+    write('main.js', "import './title.js';\n");
+    write('title.js', 'console.log(import.meta.env.VITE_TITLE);\n');
+    varlock.graph = {
+      config: {
+        VITE_TITLE: { value: 'of the schema' },
+        TOKEN: { value: SECRET, isSensitive: true },
+      },
+    };
+  });
+
+  it('needs no schema', async () => {
+    write('.env', 'VITE_TITLE: of the env file\n');
+    const warnings: Array<string> = [];
+    const server = await startServer({ ...collect(warnings), ...(await vitePressConfig()) });
+    await expect(server.transformRequest('/main.js')).resolves.toHaveProperty('code');
+    const read = vi.spyOn(fs, 'readFileSync');
+    const output = await buildOutput(root, { ...(await vitePressConfig()), ...collect(warnings) });
+    expect(output).toContain('of the env file');
+    // Vite and `readByVite5` read it. If the file is a named pipe, one more read
+    // can wait for ever.
+    const file = normalizePath(path.join(root, '.env'));
+    const reads = read.mock.calls.filter(([name]) => normalizePath(String(name)) === file);
+    expect(reads).toHaveLength(2);
+    expect(warnings).toEqual([]);
+  });
+
+  it('gives client code the values of the schema', async () => {
+    write('.env.schema');
+    const server = await startServer(await vitePressConfig());
+    const { code } = (await server.transformRequest('/title.js')) ?? {};
+    expect(code).toContain('of the schema');
+    expect(await buildOutput(root, await vitePressConfig())).toContain('of the schema');
+  });
+
+  it.each([
+    ['an ES module', undefined],
+    ['a CommonJS module', globalThis],
+  ])('gives client code no key that Vite+ removes, as %s', async (_name, noContext) => {
+    write('.env.schema');
+    // varlock does not load this file.
+    write(
+      'env/.env',
+      'VITE_COLON: only-in-vite-5\nVITE_OTHER=not-in-the-schema\nVITE_NAME=of the env file\nVITE_LIST[0]=\nMODE=of the env file\n',
+    );
+    write(
+      'title.js',
+      'console.log(import.meta.env.VITE_PIN, import.meta.env.VITE_NAME, import.meta.env);\n',
+    );
+    varlock.injectsEnv = true;
+    varlock.graph = {
+      config: {
+        VITE_PIN: { value: '48219377', isSensitive: true },
+        VITE_NAME: { value: 'removed', isSensitive: true },
+      },
+    };
+    // Vitest sets it.
+    vi.stubEnv('MODE', undefined);
+    // VitePress adds the `vite` options of its own config in this hook.
+    const vitePress: Plugin = {
+      name: 'vitepress',
+      config: () => ({
+        envDir: 'env',
+        envPrefix: ['VITE_', 'MODE'],
+        define: { 'import.meta.env.VITE_NAME': '"defined"' },
+      }),
+      configResolved({ env, mode }) {
+        expect(env.MODE).toBe(mode);
+      },
+    };
+    const warnings: Array<string> = [];
+    const config = await vitePressConfig({ plugins: [vitePress] }, noContext);
+    const output = await buildOutput(root, { ...config, ...collect(warnings) });
+    expect(output).not.toMatch(/48219377|only-in-vite-5|not-in-the-schema|of the env file|removed/);
+    expect(output).not.toMatch(/VITE_(?:PIN|COLON|OTHER)/);
+    expect(output).toContain('defined');
+    expect(warnings).toEqual([
+      expect.stringContaining('Removed VITE_PIN from import.meta.env'),
+      expect.stringContaining('Removed VITE_OTHER from import.meta.env'),
+    ]);
+  });
+
+  it('fails for a prefix that each variable has, as Vite does', async () => {
+    write('.env.schema');
+    const config = await vitePressConfig({ envPrefix: ['VITE_', ''] });
+    await expect(runBuild(config)).rejects.toThrow("envPrefix option contains value ''");
+  });
+
+  it('looks for secrets in the client output only', async () => {
+    write('.env.schema');
+    write('title.js', `console.log('${SECRET}');\n`);
+    await runBuild(await vitePressConfig({ build: { ssr: 'title.js' } }));
+    await expect(runBuild(await vitePressConfig())).rejects.toThrow('TOKEN: dist/assets/index-');
+  });
+
+  it('keeps the server init module with the secrets from the browser', async () => {
+    write('.env.schema');
+    const server = await startServer(
+      await vitePressConfig({ dotenv: { ssrInjectMode: 'resolved-env' } }),
+    );
+    await expect(server.transformRequest(SERVER_INIT)).rejects.toThrow('The browser cannot load');
+    await expect(server.transformRequest(SERVER_INIT, { ssr: true })).resolves.toHaveProperty(
+      'code',
+    );
+  });
+});
+
 describe('a build that resolves another config', () => {
   it.each(['configResolved', 'buildStart', 'transform'] as const)(
     'in `%s` keeps its own env',
@@ -709,30 +978,39 @@ describe('several builds in one process', () => {
     vi.stubEnv('VITE_ONLY', undefined);
   });
 
-  it.each(['no other plugin', 'a plugin with an async `config` hook'])(
+  it.each([
+    ['no other plugin', { isSlow: false, isVitePress: false }],
+    ['a plugin with an async `config` hook', { isSlow: true, isVitePress: false }],
+    ['such a plugin in VitePress 1', { isSlow: true, isVitePress: true }],
+  ])(
     'have the values of their own modes when they run in parallel, with %s',
-    async (name) => {
+    async (_name, { isSlow, isVitePress }) => {
       write('.env.schema');
       write('index.html', PAGE);
-      write('main.js', SCRIPT);
+      write('main.js', `${SCRIPT}\nconsole.log(import.meta.env.VITE_INTERNAL);`);
+      Object.assign(varlock.graphs.staging.config, { VITE_INTERNAL: { value: 'only-staging' } });
+      Object.assign(varlock.graphs.production.config, { VITE_INTERNAL: {} });
+      vi.stubEnv('VITE_INTERNAL', undefined);
       const slow: Plugin = {
         name: 'slow',
         async config() {
           await setImmediate();
         },
       };
-      const plugins = name.startsWith('no') ? [] : [slow];
       const modes = ['staging', 'production', 'staging', 'production'];
+      const configs: Array<InlineConfig> = [];
+      for (const mode of modes) {
+        const config = { root, mode, plugins: isSlow ? [slow] : [] };
+        configs.push(isVitePress ? await vitePressConfig(config) : defineConfig(config));
+      }
       const outputs = await Promise.all(
-        modes.map((mode, index) => {
-          const config = defineConfig({ root, mode, plugins });
-          return buildOutput(path.join(root, `out-${index}`), config);
-        }),
+        configs.map((config, index) => buildOutput(path.join(root, `out-${index}`), config)),
       );
       for (const [index, mode] of modes.entries()) {
         const only = mode === 'staging' ? '' : 'live';
         expect(outputs[index]).toContain(`<title>${mode}|${only}</title>`);
         expect(outputs[index]).toContain(`console.log(\`${mode}\`,\`${only}\`)`);
+        expect(outputs[index].includes('only-staging')).toBe(mode === 'staging');
       }
     },
   );
@@ -747,6 +1025,28 @@ describe('several builds in one process', () => {
     // `config` hook, also the env of another build.
     expect(varlock.loads.map(({ environment }) => environment)).toEqual(modes);
     expect(varlock.configured).toEqual([1, 2]);
+  });
+
+  it('keep their own values in VitePress 1 without a schema', async () => {
+    write('web/.env.schema');
+    write('web/index.html', PAGE);
+    write('web/main.js', SCRIPT);
+    write('index.html', PAGE);
+    write('main.js', `${SCRIPT}\nconsole.log(import.meta.env);`);
+    write(
+      '.env',
+      'VITE_STAGE=docs\nVITE_LIST[0]=a\nVITE_A-B=a\nVITE_1.2=a\nVITE_APP.TITLE=dot\nVITE_$X=dollar\nVITE_GRÖSSE=letter\n',
+    );
+    const web = path.join(root, 'web');
+    const mode = 'production';
+    expect(await buildOutput(web, defineConfig({ root: web, mode }))).toContain('`live`');
+    const output = await buildOutput(root, await vitePressConfig({ mode }));
+    expect(output).toContain('console.log(`docs`,void 0)');
+    expect(output).not.toContain('live');
+    // The names that a `define` entry can have.
+    for (const value of ['dot', 'dollar', 'letter']) {
+      expect(output).toContain(`\`${value}\``);
+    }
   });
 
   it('keep their own page without a schema', async () => {

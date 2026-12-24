@@ -186,7 +186,7 @@ The client output has the values of sensitive env items:
   STRIPE_SECRET_KEY: dist/assets/index-BcbmNX7m.js:1:4021
 ```
 
-The scan skips binary files. It also skips values that other text can have by accident: booleans, text with fewer than 5 characters, and numbers and entries of a list with fewer than 12. It does not find a value that your code encodes in another way, and it does not see files that a later step writes. Run [`vp dotenv scan dist`](#vp-dotenv-scan) after such a step. To turn the scan off, set [`dotenv.scanBuildOutput: false`](/config/dotenv#scanbuildoutput).
+The scan skips binary files. It also skips values that other text can have by accident: booleans, text with fewer than 5 characters, and numbers and entries of a list with fewer than 12. It does not find a value that your code encodes in another way, and it does not see files that a later step writes, such as the pages of VitePress. Run [`vp dotenv scan dist`](#vp-dotenv-scan) after such a step. To turn the scan off, set [`dotenv.scanBuildOutput: false`](/config/dotenv#scanbuildoutput).
 
 ## `ENV` and `import.meta.env`
 
