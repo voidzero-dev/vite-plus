@@ -155,6 +155,8 @@ async function applyNow(
     testEnv: isVitest ? withoutCopies(testEnv, schemaRoot, env.mode, varlock.userEnv()) : undefined,
   };
   loadSchema(varlock, schemaRoot, loadOptions);
+  const { varlockLoadedEnv, varlockLastError } = integration;
+  const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
   options.rootDir = schemaRoot;
   if (isBuild) {
     const envFiles = { root, envDir: config.envDir, mode: env.mode };
@@ -188,7 +190,18 @@ async function applyNow(
     return ownEnv.run(action);
   };
 
-  const createIntegration = () => flattenPlugins(integration.varlockVitePlugin(options));
+  const ownOptions: VarlockPluginOptions = {
+    ...options,
+    // The integration reads it in its `config` hook, after it waited for the plugins
+    // of the config. A command that runs next to this one can have replaced the env
+    // then, and an invalid env ends the process there.
+    get rootDir() {
+      ensureOwnEnv();
+      return schemaRoot;
+    },
+  };
+  const createIntegration = () =>
+    flattenPlugins(integration.varlockVitePlugin(isVitest ? options : ownOptions));
   const integrationPlugins = createIntegration();
   const { config: added, externals } = await callConfigHooks(
     context,
@@ -214,8 +227,6 @@ async function applyNow(
   // Another config can replace the env of the process, such as the one of a dev
   // server that a plugin starts in a build.
   ensureOwnEnv();
-  const { varlockLoadedEnv, varlockLastError } = integration;
-  const ownState: VarlockLoadState = { varlockLoadedEnv, varlockLastError };
 
   let removed: ReadonlyArray<RemovedKeys> = [];
   let ownConfig: ResolvedConfig | undefined;
@@ -287,6 +298,10 @@ async function applyNow(
           });
           const serverEnv = ownEnv;
           refreshBeforeRestart(server, () => {
+            if (isGuest) {
+              // The next config starts with the env of the tests, as this one did.
+              return () => {};
+            }
             // A build in this process can have left another env, or an invalid one.
             keepSetVariables(varlock, ensureOwnEnv);
             // The hooks of this server run on while the next config loads its env.

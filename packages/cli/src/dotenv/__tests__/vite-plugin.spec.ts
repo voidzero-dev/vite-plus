@@ -25,7 +25,7 @@ import type { LoadedEnvGraph } from '../integration.ts';
 import { BUILD_PHASE, loadedText, TEST_ENV_MARK } from '../integration.ts';
 import { loadedSchema, recordAutoLoad } from '../process-schema.ts';
 import type { DotenvPlugins } from '../schema-plugins.ts';
-import { recordTestEnv } from '../test-env-setup.ts';
+import { ensureTestEnv, recordTestEnv } from '../test-env-setup.ts';
 import { isClientKey } from '../vite-env-files.ts';
 import type { DotenvOptions } from '../vite-plugin.ts';
 import type { FakeVarlock } from './fake-integration.ts';
@@ -1729,6 +1729,73 @@ describe('a command that a test file calls', () => {
     expect(stages).toEqual(['development', 'test', 'test']);
     const init = await server.environments.ssr.transformRequest(SERVER_INIT);
     expect(init?.code).toContain("Symbol.for('vite-plus:dotenv-test-env')");
+  });
+
+  it('starts again with the variables that the test sets when a dev server restarts', async () => {
+    await runBuild(defineConfig({ root: writeOtherApp() }));
+    // What the app of the server has in the mode of the tests.
+    varlock.graph = { config: { STAGE: { value: 'test of the app' } } };
+    const configReader: Plugin = {
+      name: 'config-reader',
+      enforce: 'pre',
+      config: { order: 'pre', handler: recordStage },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [configReader] }));
+    vi.stubEnv('STAGE', 'of the test');
+    await server.restart();
+    recordStage();
+    expect(stages).toEqual(['test', 'of the test', 'of the test']);
+    expect(varlock.loads.at(-1)).toMatchObject({
+      environment: 'development',
+      variables: { STAGE: 'of the test' },
+    });
+  });
+
+  it.each(['buildStart', 'renderStart'] as const)(
+    'ends when a dev server restarts with an invalid env in the `%s` hook of a build',
+    async (hook) => {
+      const server = await startServer(defineConfig({ root }));
+      const restarter: Plugin = {
+        name: 'restarter',
+        async [hook]() {
+          varlock.error = 'STAGE is not valid';
+          await server.restart();
+          varlock.error = undefined;
+        },
+      };
+      await runBuild(defineConfig({ root: writeOtherApp(), plugins: [restarter, reader] }));
+      recordStage();
+      expect(stages).toEqual(['production', 'test']);
+    },
+  );
+
+  it('has its env until its `config` hooks end, also when another one ends then', async () => {
+    const other = writeOtherApp();
+    await runBuild(defineConfig({ root: other }));
+    varlock.duringConfigHook = ensureTestEnv;
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    expect(varlock.loads.map((load) => load.root)).toEqual([other, root]);
+    expect(stages).toEqual(['production', 'test']);
+  });
+
+  it('has its values in a request to a dev server while that restarts', async () => {
+    const codes: Array<string | undefined> = [];
+    const requester: Plugin = {
+      name: 'requester',
+      enforce: 'pre',
+      config: {
+        order: 'pre',
+        async handler() {
+          for (const server of servers) {
+            codes.push((await server.transformRequest('/main.js?early'))?.code);
+          }
+        },
+      },
+    };
+    const server = await startServer(defineConfig({ root, plugins: [requester] }));
+    await server.restart();
+    expect(codes).toEqual([expect.stringContaining('log("development")')]);
   });
 
   it('keeps its env after the build when the tests have no schema', async () => {
