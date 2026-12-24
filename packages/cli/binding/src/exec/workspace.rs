@@ -2,6 +2,10 @@ use std::{collections::BTreeMap, process::Stdio, sync::Arc};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::Mutex,
+};
 use vp_error::Error;
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt::ExitStatus;
@@ -9,6 +13,51 @@ use vt_path::AbsolutePathBuf;
 use vt_workspace::{PackageNodeIndex, package_graph::IndexedPackageGraph};
 
 use super::args::ExecArgs;
+
+/// Forward output as it arrives. Lines of different packages do not mix, except lines that are
+/// longer than the buffer.
+async fn forward_output(
+    header: String,
+    from: Option<impl AsyncRead + Unpin>,
+    mut to: impl AsyncWrite + Unpin,
+    turn: Arc<Mutex<()>>,
+) -> std::io::Result<()> {
+    const BUFFER_SIZE: usize = 64 * 1024;
+
+    let Some(mut from) = from else { return Ok(()) };
+    let mut buffer = Vec::with_capacity(BUFFER_SIZE);
+    let mut written = write_batch(&mut to, header.as_bytes(), &turn).await;
+    while from.read_buf(&mut buffer).await? > 0 {
+        let end = match buffer.iter().rposition(|byte| *byte == b'\n') {
+            Some(newline) => newline + 1,
+            None if buffer.len() >= BUFFER_SIZE => buffer.len(),
+            None => continue,
+        };
+        // After a failed write, keep draining the pipe so that the command can finish.
+        if written.is_ok() {
+            written = write_batch(&mut to, &buffer[..end], &turn).await;
+        }
+        buffer.drain(..end);
+    }
+    if written.is_ok() {
+        written = write_batch(&mut to, &buffer, &turn).await;
+    }
+    match written {
+        // The reader went away, like `head` does.
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
+    }
+}
+
+async fn write_batch(
+    to: &mut (impl AsyncWrite + Unpin),
+    batch: &[u8],
+    turn: &Mutex<()>,
+) -> std::io::Result<()> {
+    let _turn = turn.lock().await;
+    to.write_all(batch).await?;
+    to.flush().await
+}
 
 /// Execute `vp exec` across workspace packages.
 ///
@@ -133,14 +182,16 @@ pub(super) async fn execute_exec_workspace(
     // Track per-package results for --report-summary
     let mut summary: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
+    let mut forwarded = Ok(());
     let exit_status = if args.parallel && !single_package {
         // Parallel: spawn all processes with independent timing via tokio::spawn
-        let mut handles: Vec<(
-            String,
-            tokio::task::JoinHandle<
-                Result<(std::process::Output, std::time::Duration), std::io::Error>,
-            >,
-        )> = Vec::new();
+        let mut handles = Vec::with_capacity(selected.len());
+        // Large writes to a pipe are not atomic. With `2>&1`, both streams must take turns.
+        let stdout_turn = Arc::new(Mutex::new(()));
+        let one_destination = same_file::Handle::stdout()
+            .and_then(|stdout| Ok(stdout == same_file::Handle::stderr()?))
+            .unwrap_or(false);
+        let stderr_turn = if one_destination { Arc::clone(&stdout_turn) } else { Arc::default() };
         for &idx in &selected {
             let pkg = &package_graph[idx];
             let pkg_name = pkg.package_json.name.to_string();
@@ -158,47 +209,56 @@ pub(super) async fn execute_exec_workspace(
             )?;
             cmd.env("PATH", &path_env)
                 .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
-                .env("VP_PACKAGE_NAME", &pkg_name)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .env("VP_PACKAGE_NAME", &pkg_name);
+
+            // Node.js makes a pipe non-blocking for every process that shares it, and then other
+            // commands can fail to write. Give each command its own pipes, except on a terminal.
+            let mut header = String::new();
+            if vp_shared::is_stdout_terminal() {
+                vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
+            } else {
+                // A full pipe would block this loop, so the forwarder writes the line.
+                header = format!("{pkg_name}$ {cmd_display}\n");
+                cmd.stdout(Stdio::piped());
+            }
+            if !vp_shared::is_stderr_terminal() {
+                cmd.stderr(Stdio::piped());
+            }
 
             let start = std::time::Instant::now();
-            let child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+            let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let (stdout_turn, stderr_turn) = (Arc::clone(&stdout_turn), Arc::clone(&stderr_turn));
             let handle = tokio::spawn(async move {
-                let output = child.wait_with_output().await?;
-                let duration = start.elapsed();
-                Ok((output, duration))
+                let wait = async { (child.wait().await, start.elapsed()) };
+                // `biased` lets the header take the first turn when both streams share it.
+                let ((status, duration), stdout, stderr) = tokio::join!(
+                    biased;
+                    wait,
+                    forward_output(header, stdout, tokio::io::stdout(), stdout_turn),
+                    forward_output(String::new(), stderr, tokio::io::stderr(), stderr_turn),
+                );
+                status.map(|status| (status, duration, stdout.and(stderr)))
             });
             handles.push((pkg_name, handle));
         }
 
-        // Collect results in order for deterministic output
-        let mut results = Vec::new();
+        let mut worst_exit = 0u8;
         for (name, handle) in handles {
-            let (output, duration) = handle
+            let (status, duration, output) = handle
                 .await
                 .map_err(|e| Error::Anyhow(e.into()))?
                 .map_err(|e| Error::Anyhow(e.into()))?;
-            results.push((name, output, duration));
-        }
-
-        // Print outputs in order and track worst exit code
-        let mut worst_exit = 0u8;
-        for (name, output, duration) in &results {
-            if show_prefix {
-                vp_shared::output::raw(&vt_str::format!("{name}$ {cmd_display}"));
-            }
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(&output.stdout);
-            let _ = std::io::stderr().write_all(&output.stderr);
-            let code = vp_shared::exit_code_from_status(output.status) as u8;
+            forwarded = forwarded.and(output);
+            let code = vp_shared::exit_code_from_status(status) as u8;
             if code > worst_exit {
                 worst_exit = code;
             }
             if args.report_summary {
                 let status = if code == 0 { "passed" } else { "failed" };
                 summary.insert(
-                    name.clone(),
+                    name,
                     serde_json::json!({
                         "status": status,
                         "duration": duration.as_secs_f64() * 1000.0,
@@ -291,6 +351,9 @@ pub(super) async fn execute_exec_workspace(
             ));
         }
     }
+
+    // Report lost output only after every command finished and the summary is written.
+    forwarded.map_err(|e| Error::Anyhow(e.into()))?;
 
     Ok(exit_status)
 }
@@ -392,17 +455,17 @@ mod tests {
         });
         let app_a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "app-a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/app-a").unwrap(),
+            path: "packages/app-a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/app-a"),
         });
         let app_b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "app-b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/app-b").unwrap(),
+            path: "packages/app-b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/app-b"),
         });
         let lib_c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "lib-c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/lib-c").unwrap(),
+            path: "packages/lib-c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/lib-c"),
         });
 
@@ -462,17 +525,17 @@ mod tests {
         });
         let pkg_a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-a").unwrap(),
+            path: "packages/pkg-a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-a"),
         });
         let pkg_b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-b").unwrap(),
+            path: "packages/pkg-b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-b"),
         });
         let pkg_c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "pkg-c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/pkg-c").unwrap(),
+            path: "packages/pkg-c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/pkg-c"),
         });
 
@@ -506,17 +569,17 @@ mod tests {
         });
         let a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/a").unwrap(),
+            path: "packages/a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/a"),
         });
         let b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/b").unwrap(),
+            path: "packages/b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/b"),
         });
         let aa = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "aa".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/aa").unwrap(),
+            path: "packages/aa".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/aa"),
         });
 
@@ -554,17 +617,17 @@ mod tests {
         // (not insertion order) determines the final position.
         let c = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "c".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/c").unwrap(),
+            path: "packages/c".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/c"),
         });
         let a = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "a".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/a").unwrap(),
+            path: "packages/a".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/a"),
         });
         let b = graph.add_node(PackageInfo {
             package_json: PackageJson { name: "b".into(), ..Default::default() },
-            path: RelativePathBuf::try_from("packages/b").unwrap(),
+            path: "packages/b".parse::<RelativePathBuf>().unwrap(),
             absolute_path: test_absolute_path("/packages/b"),
         });
 

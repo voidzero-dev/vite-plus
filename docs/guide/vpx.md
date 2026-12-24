@@ -26,7 +26,7 @@ vpx [options] <pkg[@version]> [args...]
 
 ### Options
 
-- `-p, --package <name>` installs one or more additional packages before running the command
+- `-p, --package <name>` installs the named package before running the command. Repeat it for each package, including the one that provides the command
 - `-c, --shell-mode` executes the command inside a shell
 - `-s, --silent` suppresses Vite+ output and only shows the command output
 
@@ -99,6 +99,8 @@ Scripts can use `vpx` as their interpreter. Make the file executable and keep it
 // scripts/release.ts
 ```
 
+In projects without a global `vp` install, `#!/usr/bin/env vpx` resolves the local `node_modules/.bin/vpx` when invoked through `npm run` / `vp run` or with `PATH="$PWD/node_modules/.bin:$PATH" ./scripts/release.ts`. Keep `#!/usr/bin/env vpx` rather than switching to `node --import`.
+
 ### In `package.json` Scripts
 
 The `vpx` bin of the `vite-plus` package runs scripts on its own, so `"seed": "vpx ./scripts/seed.ts"` works in `package.json` scripts without the global CLI. It runs them on the Node.js that started it, which inside `vp run` and package manager scripts is the project's version.
@@ -164,7 +166,7 @@ It watches every file the script imports or requires (in worker threads too, on 
 
 `vpx` reads compiler options from a tsconfig but does not type-check with it. Each file uses the nearest `tsconfig.json` above it that includes it through `files`, `include`, `exclude`, or project `references`, as `tsc` does, and `extends` is followed. Files in `node_modules` use no tsconfig, and neither does a file that no tsconfig includes, so it gets the defaults below. Such a file still resolves `paths` aliases through the nearest `tsconfig.json` above it, as tsx does: with a root tsconfig whose `include` is `["src"]`, a script in `scripts/` can import the same aliases as `src/`. Because the config depends on the file's location, not on the working directory, `vpx` compiles a file the same way wherever it runs from.
 
-`--tsconfig <path>` applies one config to every file instead, including files that config does not include. Without `--tsconfig`, `TSX_TSCONFIG_PATH`, `TS_NODE_PROJECT`, or `OXC_TSCONFIG_PATH` can select a config, in that order. If it names a file that does not exist, or a tsconfig fails to parse, `vpx` prints a warning and runs without that config.
+`--tsconfig <path>` applies one config to every file instead, including files that config does not include. Without `--tsconfig`, `TSX_TSCONFIG_PATH`, `TS_NODE_PROJECT`, or `OXC_TSCONFIG_PATH` can select a config, in that order. If `--tsconfig` names a file that does not exist, `vpx` exits with an error. If one of these variables does, or a tsconfig fails to parse, `vpx` prints a warning and runs without that config.
 
 A file that no tsconfig applies to runs as if its `compilerOptions` were empty:
 
@@ -221,11 +223,12 @@ JSX that depends on a compiler plugin is not supported. `vpx` compiles JSX only 
 - **`.cts` files with `import` or `export`**: tsx compiles them to CommonJS, and `vpx` reports an error. Rename the file to `.mts`, or write it with `import x = require()` and `export =`.
 - **`import` in a CommonJS package**: in a package without `"type": "module"`, tsx compiles a `.ts` or `.js` file that uses `import`, `export`, or `import.meta` to CommonJS, so `__filename`, `__dirname`, and `require` still work. `vpx` runs such a file as an ES module, as Node.js does, so they are not defined, and a default import of it from an ES module gets its default export rather than the whole module. Use `import.meta.filename`, `import.meta.dirname`, and `createRequire(import.meta.url)` instead.
 - **`require()` resolution**: tsx maps `require('./a.js')` to `a.ts` and applies tsconfig `paths` to `require()`. `vpx` resolves `require()` as Node.js does, so write the `.ts` extension, and use `paths` aliases only with `import`.
+- **Paths without an extension**: `tsx scripts/seed` runs `scripts/seed.ts`, while `vpx` takes `scripts/seed` for a package name (see [Files and Package Names](#files-and-package-names)) and does not find `./scripts/seed`. Write `vpx scripts/seed.ts`.
 - **Signals**: tsx turns `SIGINT` and `SIGTERM` into exit codes 130 and 143 and runs `process.on('exit')` handlers first. Under `vpx` the signal ends the script, as it does under Node.js, so clean up in a `process.on('SIGINT')` or `process.on('SIGTERM')` handler.
 - **Node.js version**: `vpx` needs Node.js `^22.18.0 || ^24.11.0 || >=26.0.0`, while tsx also runs on older releases.
 - **Watch mode**: `tsx watch` becomes `vpx --watch`, which takes tsx watch's options (see [Watch Mode](#watch-mode)). It also reruns the script on tsconfig edits and when a file a failed import looked for is created, which tsx watch misses.
 - **Eval, REPL, and `--check`**: `vpx --eval`, the REPL, and `vpx --check` do not transform TypeScript.
-- **`node --import tsx`**: replace it with [`node --import vite-plus/register`](#using-nodejs-directly), including in tool settings and `NODE_OPTIONS`.
+- **`node --import tsx`**: replace it with [`node --import vite-plus/register`](#using-node-js-directly), including in tool settings and `NODE_OPTIONS`.
 - **Other loaders**: replace `--import tsx` with `--import vite-plus/register`. Registering both TypeScript loaders makes them compete for the same files.
 
 ### Coming from oxnode

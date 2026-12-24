@@ -77,10 +77,9 @@ pub(crate) fn apply_chdir(
     cwd: &vt_path::AbsolutePath,
     dir: &str,
 ) -> Result<vt_path::AbsolutePathBuf, String> {
-    let target = cwd.join(dir).clean();
-    if !target.as_path().is_dir() {
+    let Some(target) = cwd.join(dir).clean().filter(|p| p.as_path().is_dir()) else {
         return Err(format!("directory not found: {dir}"));
-    }
+    };
     if let Err(e) = std::env::set_current_dir(target.as_path()) {
         return Err(format!("Failed to change directory to {dir}: {e}"));
     }
@@ -599,13 +598,14 @@ async fn run() -> ExitCode {
     let raw_args = args[1..].to_vec();
     // The subcommand as written, taken before `normalize_args` can rewrite it.
     let raw_subcommand = raw_subcommand(&args).map(str::to_owned);
+    let explicit_help = raw_subcommand.as_deref() == Some("help");
 
     // Normalize arguments (list/ls aliases, help rewriting)
     let normalized_args = normalize_args(args);
     let normalized_raw_args = normalized_args.get(1..).map_or_else(Vec::new, |args| args.to_vec());
 
     // Print unified subcommand help for clap-managed commands before clap handles help output.
-    if help::maybe_print_unified_clap_subcommand_help(&normalized_args) {
+    if help::maybe_print_unified_clap_subcommand_help(&normalized_args, explicit_help) {
         return ExitCode::SUCCESS;
     }
 

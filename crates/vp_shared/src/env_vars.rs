@@ -89,6 +89,9 @@ pub const NPM_CONFIG_REGISTRY: &str = "npm_config_registry";
 /// NPM registry URL (uppercase fallback).
 pub const NPM_CONFIG_REGISTRY_UPPER: &str = "NPM_CONFIG_REGISTRY";
 
+/// Default registry for package managers that Vite+ resolves and installs.
+pub const VP_PM_REGISTRY: &str = "VP_PM_REGISTRY";
+
 /// Node.js distribution mirror URL for downloads.
 pub const VP_NODE_DIST_MIRROR: &str = "VP_NODE_DIST_MIRROR";
 
@@ -110,6 +113,9 @@ pub const VP_SETUP_SKIP_INSTALL_LOCKFILE: &str = "VP_SETUP_SKIP_INSTALL_LOCKFILE
 
 /// Load the Vite config through Vite instead of reading it statically when set to `1`.
 pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
+
+/// Runtime settings passed from vp check to its formatter and linter.
+pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 
 /// Override package manager and version for vp commands (for example, `pnpm@10.18.0`).
 /// Direct package-manager shims use their own version overrides instead.
@@ -187,7 +193,8 @@ pub const VP_SCRIPT_TSCONFIG: &str = "VP_SCRIPT_TSCONFIG";
 /// Set by shim dispatch to record the active Node.js version.
 pub const VP_ACTIVE_NODE: &str = "VP_ACTIVE_NODE";
 
-/// Set by shim dispatch to record how the Node.js version was resolved.
+/// Set by shim dispatch to record how the Node.js version was resolved. The global
+/// CLI also sets it for `vp create`, which can then run a template on another version.
 pub const VP_RESOLVE_SOURCE: &str = "VP_RESOLVE_SOURCE";
 
 /// Set by shell wrapper scripts to indicate which tool is being shimmed.
@@ -241,12 +248,12 @@ pub const VP_CLI_LAUNCHER: &str = "VP_CLI_LAUNCHER";
 /// Global CLI version, passed from Rust binary to JS for --version display.
 pub const VP_GLOBAL_VERSION: &str = "VP_GLOBAL_VERSION";
 
-/// Advertises that the process tree is running under Vite+ (value: `vp/<version>`).
+/// Identifies Vite+ to child processes even when a package manager replaces
+/// `npm_config_user_agent`.
 ///
-/// Each global or local `vp`, `vpr`, or `vpx` invocation sets its own version.
+/// Each global or local `vp`, `vpr`, or `vpx` invocation sets `vp/<version>`.
+/// Only `vp create` appends `command/create` for its templates and generators.
 /// Ordinary tool shims preserve an inherited value without creating one.
-/// Tools we invoke (e.g. `vp dlx create-vite`) use this instead of
-/// `npm_config_user_agent`, which the underlying package manager overwrites.
 pub const VP_USER_AGENT: &str = "VP_USER_AGENT";
 
 // ── HTTP client configuration ───────────────────────────────────────────

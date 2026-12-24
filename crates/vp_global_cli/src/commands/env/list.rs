@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::ExitStatus,
 };
@@ -7,8 +7,8 @@ use std::{
 use console::style;
 use serde::Serialize;
 use vp_pm_cli::{
-    PackageManagerType, VERIFIED_NAMESPACE, cached_dist_tag_version, installed_package_manager_dir,
-    is_package_manager_dist_tag, package_manager_bin_path,
+    CACHE_NAMESPACE, LEGACY_VERIFIED_NAMESPACE, PackageManagerType, cached_dist_tag_version,
+    is_package_manager_dist_tag, is_package_manager_version_installed,
 };
 use vt_path::AbsolutePathBuf;
 
@@ -70,7 +70,7 @@ pub async fn execute(
             Some(package_manager) => {
                 package_manager::resolve_current_or_fallback_for(&cwd, package_manager).await.ok()
             }
-            None => package_manager::resolve_current_for(&cwd, None).await.ok().flatten(),
+            None => package_manager::resolve_current(&cwd).await.ok().flatten(),
         }
     } else {
         None
@@ -99,7 +99,7 @@ pub async fn execute(
                 continue;
             };
             let version = if is_package_manager_dist_tag(&selector) {
-                cached_dist_tag_version(&cwd, kind, &selector).map(|version| version.to_string())
+                cached_dist_tag_version(kind, &selector).map(|version| version.to_string())
             } else {
                 Some(selector)
             };
@@ -182,37 +182,34 @@ pub(super) fn list_complete_package_manager_versions(
     let family = home.join("package_manager").join(package_manager.to_string());
     merged_package_manager_versions(family.as_path())
         .into_iter()
-        .filter(|version| {
-            installed_package_manager_dir(package_manager, version).is_some_and(|directory| {
-                package_manager
-                    .bin_names()
-                    .iter()
-                    .all(|name| package_manager_bin_path(&directory, name).as_path().exists())
-            })
-        })
+        .filter(|version| is_package_manager_version_installed(package_manager, version))
         .collect()
 }
 
-/// Version directory names with any cached install for one package manager,
-/// merging the unpinned version-directory root with the verified namespace.
-/// `family_dir` is `<data>/package_manager/<name>`. Shared by `list` and `clean`.
+/// Include both legacy layouts for `clean` and `uninstall`. Inventory uses
+/// `is_package_manager_version_installed` to exclude unconfirmed legacy copies.
+fn package_manager_roots(family_dir: &Path) -> [PathBuf; 3] {
+    [
+        family_dir.to_owned(),
+        family_dir.join(CACHE_NAMESPACE),
+        family_dir.join(LEGACY_VERIFIED_NAMESPACE),
+    ]
+}
+
+/// Count each version once even when several registries or pins have supplied it.
 pub(super) fn merged_package_manager_versions(family_dir: &Path) -> Vec<String> {
-    let mut versions = list_installed_versions(family_dir);
-    for version in list_installed_versions(&family_dir.join(VERIFIED_NAMESPACE)) {
-        if !versions.contains(&version) {
-            versions.push(version);
-        }
+    let mut versions = BTreeSet::new();
+    for root in package_manager_roots(family_dir) {
+        versions.extend(list_installed_versions(&root));
     }
+    let mut versions = versions.into_iter().collect::<Vec<_>>();
     versions.sort_by_cached_key(|version| js_semver::Version::parse(version).ok());
     versions
 }
 
-/// The directories that back one package-manager version: the unpinned install at
-/// the version-directory root and the pinned installs under the verified
-/// namespace. `family_dir` is `<data>/package_manager/<name>`. Shared by `clean`
-/// and `uninstall` so the layout lives in one place.
+/// All directories removed together by `clean` and `uninstall` for a version.
 pub(super) fn package_manager_version_dirs(family_dir: &Path, version: &str) -> Vec<PathBuf> {
-    vec![family_dir.join(version), family_dir.join(VERIFIED_NAMESPACE).join(version)]
+    package_manager_roots(family_dir).into_iter().map(|root| root.join(version)).collect()
 }
 
 fn print_section(title: &str, versions: &[InstalledVersionJson], node: bool) {
@@ -252,4 +249,46 @@ fn print_section(title: &str, versions: &[InstalledVersionJson], node: bool) {
 
 pub(super) fn use_color() -> bool {
     console::colors_enabled()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_merges_registries_and_pins_and_skips_unconfirmed_legacy_installs() {
+        vp_shared::EnvConfig::scoped(|config| {
+            let home = &config.dirs.data;
+            let family = home.join("package_manager/pnpm");
+            let cache = family.join(CACHE_NAMESPACE);
+            for dir in [
+                family.join("8.0.0"),
+                family
+                    .join(LEGACY_VERIFIED_NAMESPACE)
+                    .join("8.1.0/55555555555555555555555555555555"),
+                cache.join("8.2.0/x-00000000000000000000000000000000"),
+                cache.join("8.3.0/00000000000000000000000000000000"),
+                cache.join("9.0.0/r-00000000000000000000000000000000"),
+                cache.join("9.0.0/r-11111111111111111111111111111111"),
+                cache.join("9.0.0/p-22222222222222222222222222222222"),
+                cache.join("10.0.0/p-33333333333333333333333333333333"),
+                cache.join("11.0.0/r-44444444444444444444444444444444"),
+            ] {
+                let bin = dir.join("pnpm/bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                for name in PackageManagerType::Pnpm.bin_names() {
+                    let path = bin.join(name);
+                    std::fs::write(&path, "").unwrap();
+                    #[cfg(windows)]
+                    for ext in ["cmd", "ps1"] {
+                        std::fs::write(path.with_extension(ext), "").unwrap();
+                    }
+                }
+            }
+            assert_eq!(
+                list_complete_package_manager_versions(home, PackageManagerType::Pnpm),
+                ["9.0.0", "10.0.0", "11.0.0"]
+            );
+        });
+    }
 }

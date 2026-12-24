@@ -22,8 +22,10 @@ on:
 
 jobs:
   build-rust:
-    name: Build (${{ matrix.settings.target }})
-    runs-on: ${{ matrix.settings.os }}
+    name: Build ${{ matrix.part || 'all' }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    # These jobs take 5 to 15 minutes, also without a Rust cache. The default limit is 6 hours.
+    timeout-minutes: 25
     permissions:
       contents: read
     env:
@@ -34,35 +36,54 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        settings:
+        include:
+          # Pull request jobs mount the cache volume of a Namespace runner profile, so a release
+          # build must not run tools from it. These labels select the machine directly and mount
+          # no volume. Do not add `-with-cache` or use a profile that has a volume.
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: nscloud-macos-sequoia-arm64-6x14
+            rust-cache: true
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: nscloud-macos-sequoia-arm64-6x14
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: nscloud-ubuntu-24.04-amd64-4x8
+            rust-cache: true
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
+            os: nscloud-ubuntu-24.04-amd64-4x8
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: nscloud-ubuntu-24.04-amd64-4x8
+            upload-dist: true
           - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
+            os: nscloud-ubuntu-24.04-amd64-4x8
+          # Windows builds the binding in parallel with the CLI, installer and shim.
+          # Its runner profile has no cache volume.
           - target: x86_64-pc-windows-msvc
             os: namespace-profile-windows-4c-8g
+            part: cli
           - target: aarch64-pc-windows-msvc
             os: namespace-profile-windows-4c-8g
+            part: cli
+          - target: x86_64-pc-windows-msvc
+            os: namespace-profile-windows-4c-8g
+            part: binding
+            rust-cache: true
+          - target: aarch64-pc-windows-msvc
+            os: namespace-profile-windows-4c-8g
+            part: binding
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
       - uses: ./.github/actions/setup-rust
         with:
+          # Cache Rust dependencies for one build per host OS.
+          restore-cache: ${{ matrix.rust-cache == true }}
           save-cache: ${{ github.ref_name == 'main' }}
-          cache-key: ${{ inputs.cache-key }}
+          cache-key: ${{ inputs.cache-key }}-${{ matrix.target }}
 
-      - name: Rustup Adds Target
-        run: rustup target add ${{ matrix.settings.target }}
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
 
-      - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+      - uses: ./.github/actions/setup-ci-node
 
       - name: Set build version
         shell: bash
@@ -91,11 +112,13 @@ jobs:
           #   carries the core version, which encodes the bundled Vite
           #   version (rfcs/core-version-alignment.md). Release builds bake
           #   the CLI version into bundled Rolldown's binding version guards.
+          # - packages/prompts: use the registry bridge version in the preview
+          #   SBOM. Release builds already have the published version.
           # The list feeds the verify step below, so a stamped file cannot
           # silently drop out of verification.
           PKG_JSON_STAMP_FILES="packages/cli/package.json"
           if [[ "$VERSION" == 0.0.0-* ]]; then
-            PKG_JSON_STAMP_FILES="$PKG_JSON_STAMP_FILES packages/core/package.json"
+            PKG_JSON_STAMP_FILES="$PKG_JSON_STAMP_FILES packages/core/package.json packages/prompts/package.json"
           fi
           for f in $PKG_JSON_STAMP_FILES; do
             pnpm exec json-edit "$f" '_.version = process.env.VERSION'
@@ -118,47 +141,75 @@ jobs:
           done
           echo "Version stamp verified: ${VERSION}"
 
+      # The Windows binding job bypasses the native cache in build-upstream.
+      - name: Cache Windows NAPI binding
+        if: matrix.part == 'binding'
+        id: windows-binding
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/cli/binding/*.node
+          key: windows-binding-${{ matrix.target }}-${{ github.sha }}-${{ inputs.version }}-${{ inputs.docs-origin }}
+
+      - name: Build Windows NAPI binding
+        if: matrix.part == 'binding' && steps.windows-binding.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: pnpm --filter=vite-plus build-native --profile release --target "$TARGET" --skip-format
+
       - name: Build
+        if: matrix.part != 'binding'
         uses: ./.github/actions/build-upstream
         with:
-          target: ${{ matrix.settings.target }}
+          target: ${{ matrix.target }}
+          skip-binding: ${{ matrix.part == 'cli' }}
+
+      - name: Check Linux binary compatibility
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/check-linux-binaries.sh "$TARGET" "target/$TARGET/release/vp" packages/cli/binding/*.node
 
       - name: Upload Vite+ native artifact
+        if: matrix.part != 'cli'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vite-plus-native-${{ matrix.settings.target }}
+          name: vite-plus-native-${{ matrix.target }}
           overwrite: true
           path: ./packages/cli/binding/*.node
           if-no-files-found: error
 
       - name: Upload Rust CLI binary artifact
+        if: matrix.part != 'binding'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vp-global-cli-${{ matrix.settings.target }}
+          name: vp-global-cli-${{ matrix.target }}
           overwrite: true
           path: |
-            ./target/${{ matrix.settings.target }}/release/vp
-            ./target/${{ matrix.settings.target }}/release/vp.exe
-            ./target/${{ matrix.settings.target }}/release/vp-shim.exe
+            ./target/${{ matrix.target }}/release/vp
+            ./target/${{ matrix.target }}/release/vp.exe
+            ./target/${{ matrix.target }}/release/vp-shim.exe
           if-no-files-found: error
 
       - name: Package release archive
+        if: matrix.part != 'binding'
         shell: bash
-        working-directory: ./target/${{ matrix.settings.target }}/release
+        working-directory: ./target/${{ matrix.target }}/release
         run: |
           mkdir -p sync-versions
           cp ../../../packages/cli/dist/sync-versions/bin.mjs sync-versions/bin.mjs
           cp ../../../packages/cli/dist/toolchain.json toolchain.json
           if [ -f vp.exe ]; then
-            7z a "vp-${{ matrix.settings.target }}.zip" vp.exe vp-shim.exe sync-versions/bin.mjs toolchain.json
+            7z a "vp-${{ matrix.target }}.zip" vp.exe vp-shim.exe sync-versions/bin.mjs toolchain.json
           else
-            tar -czf "vp-${{ matrix.settings.target }}.tar.gz" vp sync-versions/bin.mjs toolchain.json
+            tar -czf "vp-${{ matrix.target }}.tar.gz" vp sync-versions/bin.mjs toolchain.json
           fi
 
       - name: Verify packaged sync-versions planner
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
-        working-directory: ./target/${{ matrix.settings.target }}/release
+        working-directory: ./target/${{ matrix.target }}/release
         run: |
           set -euo pipefail
           archive_dir="$(mktemp -d)"
@@ -166,7 +217,7 @@ jobs:
             rm -rf "${archive_dir}"
           }
           trap cleanup EXIT
-          tar -xzf "vp-${{ matrix.settings.target }}.tar.gz" -C "${archive_dir}"
+          tar -xzf "vp-${{ matrix.target }}.tar.gz" -C "${archive_dir}"
           # Skip first-start setup because this build's preview packages are not published yet.
           touch "${archive_dir}/.vp-setup-complete"
 
@@ -197,32 +248,33 @@ jobs:
           ' "${archive_dir}/plan.json" "${VERSION}"
 
       - name: Upload release archive
+        if: matrix.part != 'binding'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vp-release-archive-${{ matrix.settings.target }}
+          name: vp-release-archive-${{ matrix.target }}
           overwrite: true
           path: |
-            ./target/${{ matrix.settings.target }}/release/vp-*.tar.gz
-            ./target/${{ matrix.settings.target }}/release/vp-*.zip
+            ./target/${{ matrix.target }}/release/vp-*.tar.gz
+            ./target/${{ matrix.target }}/release/vp-*.zip
           if-no-files-found: error
 
       - name: Upload installer binary artifact (Windows only)
-        if: contains(matrix.settings.target, 'windows')
+        if: matrix.part == 'cli'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vp-setup-${{ matrix.settings.target }}
+          name: vp-setup-${{ matrix.target }}
           overwrite: true
-          path: ./target/${{ matrix.settings.target }}/release/vp-setup.exe
+          path: ./target/${{ matrix.target }}/release/vp-setup.exe
           if-no-files-found: error
 
       - name: Remove .node files before upload dist
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         run: |
           rm ./packages/core/dist/**/*.node
 
       - name: Upload core dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         with:
           name: core
           overwrite: true
@@ -231,7 +283,7 @@ jobs:
 
       - name: Upload prompts dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         with:
           name: prompts
           overwrite: true
@@ -240,7 +292,7 @@ jobs:
 
       - name: Upload cli dist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         with:
           name: cli
           overwrite: true
@@ -249,7 +301,7 @@ jobs:
 
       - name: Upload cli docs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         with:
           name: cli-docs
           overwrite: true
@@ -258,7 +310,7 @@ jobs:
 
       - name: Upload LICENSE files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ matrix.settings.target == 'x86_64-unknown-linux-gnu' }}
+        if: matrix.upload-dist
         with:
           name: licenses
           overwrite: true
@@ -266,3 +318,40 @@ jobs:
             ./packages/core/LICENSE
             ./packages/cli/LICENSE
           if-no-files-found: error
+
+      # Run only after uploading everything used for publication. The report
+      # rebuilds JS with instrumentation and verifies it against those files.
+      - name: Compare bundled JS dependencies with CycloneDX SBOMs
+        id: sbom
+        if: matrix.upload-dist
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node .github/scripts/bundled-sbom.ts
+
+      - name: Check bundled npm versions against the GitHub Advisory Database
+        if: steps.sbom.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { reportBundledUpdates } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/query.ts`
+            );
+            const report = await reportBundledUpdates(github, 'tmp/bundled-sbom');
+            await core.summary.addRaw(report).write();
+
+      - name: Upload bundled dependency report
+        if: steps.sbom.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundled-sbom
+          overwrite: true
+          path: |
+            tmp/bundled-sbom/*.cdx.json
+            tmp/bundled-sbom/report.json
+            tmp/bundled-sbom/report.md
+            tmp/bundled-sbom/updates.json
+          if-no-files-found: warn

@@ -1,12 +1,13 @@
 use std::{
     env,
     ffi::OsStr,
+    future::Future,
     iter,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use vp_static_config::FieldValue;
+use vp_static_config::FieldMap;
 use vt::{
     ScriptCommand,
     config::user::{
@@ -22,7 +23,7 @@ use super::{
     help::should_prepend_vitest_run,
     types::{
         CliOptions, EnvMap, ResolvedSubcommand, ResolvedUniversalViteConfig,
-        SynthesizableSubcommand, ViteConfigResolverFn,
+        SynthesizableSubcommand,
     },
 };
 
@@ -63,10 +64,24 @@ impl SubcommandResolver {
     }
 
     /// Read the workspace root's check settings without applying Vite plugins.
-    pub(crate) async fn resolve_check_config(&self) -> anyhow::Result<ResolvedUniversalViteConfig> {
+    pub(crate) async fn resolve_check_config(
+        &self,
+        no_fmt: bool,
+    ) -> anyhow::Result<ResolvedUniversalViteConfig> {
         let resolve_fn = &self.cli_options()?.resolve_check_config;
-        resolve_vite_config_fields(&self.workspace_path, &["check", "lint", "fmt"], resolve_fn)
-            .await
+        resolve_vite_config_fields(
+            &self.workspace_path,
+            |config| {
+                // Even with --no-lint, lint options and extends can enable type checking.
+                let mut fields = config.select(&["check", "lint"])?;
+                if !no_fmt && crate::check::fmt_enabled(fields.get("check")) {
+                    fields.extend(config.select(&["fmt"])?);
+                }
+                Some(fields)
+            },
+            |cwd| resolve_fn(crate::JsCheckConfigContext { cwd, no_fmt }),
+        )
+        .await
     }
 
     /// The `vp` of the `vite-plus` that `dir` resolves. `None` when `dir` resolves
@@ -336,25 +351,19 @@ impl PackageCli {
     }
 }
 
-/// Resolve `fields` of the Vite config in `dir`. Static extraction answers when
-/// it accounts for every field, and `resolve_fn` loads the config in JavaScript
-/// otherwise or when `VP_SKIP_STATIC_CONFIG=1`. Fields not listed may be absent
-/// from the result.
-pub(super) async fn resolve_vite_config_fields(
+/// Fall back to JavaScript when a required field is dynamic or static reads are disabled.
+pub(super) async fn resolve_vite_config_fields<F: Future<Output = anyhow::Result<String>>>(
     dir: &AbsolutePath,
-    fields: &[&str],
-    resolve_fn: &ViteConfigResolverFn,
+    select: impl FnOnce(&FieldMap) -> Option<serde_json::Map<String, serde_json::Value>>,
+    resolve_fn: impl FnOnce(String) -> F,
 ) -> anyhow::Result<ResolvedUniversalViteConfig> {
     if !vp_shared::EnvConfig::get().skip_static_config
-        && let Some(config) = static_vite_config_fields(dir, fields)
+        && let Some(config) = static_vite_config_fields(dir, select)
     {
-        tracing::debug!("Using statically extracted {fields:?} for {}", dir.as_path().display());
+        tracing::debug!("Using statically extracted config for {}", dir.as_path().display());
         return Ok(config);
     }
-    tracing::debug!(
-        "{fields:?} not statically read for {}, falling back to NAPI",
-        dir.as_path().display()
-    );
+    tracing::debug!("Falling back to NAPI for {}", dir.as_path().display());
     let dir = dir
         .as_path()
         .to_str()
@@ -369,19 +378,10 @@ pub(super) async fn resolve_vite_config_fields(
 /// of them needs JavaScript.
 fn static_vite_config_fields(
     dir: &AbsolutePath,
-    fields: &[&str],
+    select: impl FnOnce(&FieldMap) -> Option<serde_json::Map<String, serde_json::Value>>,
 ) -> Option<ResolvedUniversalViteConfig> {
     let config = vp_static_config::resolve_static_config(dir);
-    let mut object = serde_json::Map::new();
-    for &field in fields {
-        match config.get(field) {
-            Some(FieldValue::Json(value)) => {
-                object.insert(field.to_owned(), value);
-            }
-            Some(FieldValue::NonStatic) => return None,
-            None => {}
-        }
-    }
+    let mut object = select(&config)?;
     if let Some(path) = config.config_path() {
         object.insert("configFile".to_owned(), path.as_path().display().to_string().into());
     }
@@ -582,7 +582,7 @@ pub(super) mod tests {
         };
 
         // No config file: every block is absent, and JavaScript is not needed.
-        let config = resolver.resolve_check_config().await.unwrap();
+        let config = resolver.resolve_check_config(false).await.unwrap();
         assert!(config.config_file.is_none() && config.lint.is_none() && config.fmt.is_none());
 
         let config_path = temp.path().join("vite.config.ts");
@@ -591,7 +591,7 @@ pub(super) mod tests {
             "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ lint: { options: { typeAware: true } }, fmt: null, check: { fmt: false } });",
         )
         .unwrap();
-        let config = resolver.resolve_check_config().await.unwrap();
+        let config = resolver.resolve_check_config(false).await.unwrap();
         assert_eq!(config.config_file.as_deref(), config_path.to_str());
         assert_eq!(config.lint, Some(serde_json::json!({ "options": { "typeAware": true } })));
         assert_eq!(config.fmt, None);
@@ -600,7 +600,7 @@ pub(super) mod tests {
         // `VP_SKIP_STATIC_CONFIG=1` sends even a static config to the check callback.
         let config = vp_shared::EnvConfig::with_vars_async(
             [(vp_shared::env_vars::VP_SKIP_STATIC_CONFIG, "1")],
-            |_| resolver.resolve_check_config(),
+            |_| resolver.resolve_check_config(false),
         )
         .await
         .unwrap();
@@ -608,7 +608,7 @@ pub(super) mod tests {
 
         // A spread may hide any block, so the JavaScript resolver must run.
         std::fs::write(&config_path, "const base = {}; export default { ...base };").unwrap();
-        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
+        assert!(from_js(resolver.resolve_check_config(false).await.unwrap()));
 
         // Plugins cannot change check settings, so an unrelated plugin factory
         // does not force JavaScript evaluation.
@@ -617,13 +617,13 @@ pub(super) mod tests {
             "import { defineConfig } from 'vite-plus';\nexport default defineConfig({ plugins: [typeCheck()], fmt: {} });",
         )
         .unwrap();
-        let config = resolver.resolve_check_config().await.unwrap();
+        let config = resolver.resolve_check_config(false).await.unwrap();
         assert_eq!(config.fmt, Some(serde_json::json!({})));
         assert!(config.check.is_none() && config.lint.is_none());
 
         std::fs::write(&config_path, "export default { lint: getLint(), plugins: [plugin()] };")
             .unwrap();
-        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
+        assert!(from_js(resolver.resolve_check_config(false).await.unwrap()));
 
         // Code after `module.exports = ...` may change `check`, so the JavaScript resolver must run.
         std::fs::remove_file(&config_path).unwrap();
@@ -632,7 +632,7 @@ pub(super) mod tests {
             "module.exports = { check: { lint: false } };\nif (process.env.CI) module.exports.check.lint = true;",
         )
         .unwrap();
-        assert!(from_js(resolver.resolve_check_config().await.unwrap()));
+        assert!(from_js(resolver.resolve_check_config(false).await.unwrap()));
     }
 
     #[tokio::test]

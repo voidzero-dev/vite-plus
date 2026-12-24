@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Version};
 use vt_path::AbsolutePathBuf;
 
-use super::config::get_packages_dir;
+use super::{
+    bin_config::BinConfig,
+    config::{get_node_modules_dir, get_packages_dir},
+};
 use crate::{commands::global, error::Error};
 
 // This is legacy, for old Vite+ version's compatibility
@@ -24,7 +27,7 @@ pub(crate) fn is_legacy_install_id(value: &str) -> bool {
 }
 
 /// Reject names that would resolve outside the packages directory.
-fn validate_package_name(name: &str) -> Result<(), Error> {
+pub(crate) fn validate_package_name(name: &str) -> Result<(), Error> {
     // npm's URL-safe name segments, without a leading `.` so `.` and `..` cannot appear.
     let is_valid_segment = |segment: &str| {
         !segment.is_empty()
@@ -71,10 +74,28 @@ pub struct PackageMetadata {
     /// `None` means the implicit `latest` tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_spec: Option<String>,
+    /// Spec that reinstalls a package that did not come from the registry.
+    /// Absent for registry packages and for installs older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_spec: Option<String>,
+    /// Absent for local sources and older installs whose script policy is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_install: Option<RegistryInstall>,
+    /// Whether npm blocked install scripts, so `vp update -g <package>` installs
+    /// the package again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked_scripts: bool,
     /// Package manager used for installation (npm, yarn, pnpm)
     pub manager: String,
     /// Installation timestamp
     pub installed_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryInstall {
+    pub ignore_scripts: bool,
+    pub config_hash: String,
 }
 
 /// Platform versions pinned to this package.
@@ -106,6 +127,9 @@ impl PackageMetadata {
             bins,
             js_bins,
             version_spec: None,
+            source_spec: None,
+            registry_install: None,
+            blocked_scripts: false,
             manager,
             installed_at: Timestamp::now(),
         }
@@ -119,6 +143,32 @@ impl PackageMetadata {
             Some(spec) => format!("{}@{spec}", self.name),
             None => self.name.clone(),
         }
+    }
+
+    /// Spec that reinstalls this package from its folder, tarball, Git
+    /// repository, or URL. `None` for a registry package, and for a tarball,
+    /// Git, or URL install whose metadata has no `source_spec`.
+    pub fn non_registry_spec(&self) -> Option<String> {
+        self.source_spec.clone().or_else(|| {
+            if self.registry_install.is_some() {
+                return None;
+            }
+            // Older installs have no recorded source, but npm links a folder.
+            let folder = self.linked_folder()?;
+            Some(format!("{}@{}", self.name, folder.as_path().display()))
+        })
+    }
+
+    /// Real path of the folder that npm linked for this package, if any.
+    pub(crate) fn linked_folder(&self) -> Option<AbsolutePathBuf> {
+        // npm computes relative links from the real path.
+        let installation_dir = dunce::canonicalize(self.installation_dir().ok()?).ok()?;
+        let installation_dir = AbsolutePathBuf::new(installation_dir)?;
+        let link = get_node_modules_dir(&installation_dir, &self.name);
+        let target = link.parent()?.join(std::fs::read_link(&link).ok()?).clean()?;
+        // The `linked` install strategy of npm links registry packages too, to a
+        // store inside the installation.
+        (!target.as_path().starts_with(&installation_dir)).then_some(target)
     }
 
     /// Registry package installed under this name, when it is an npm alias.
@@ -143,6 +193,11 @@ impl PackageMetadata {
     /// Check if a binary requires Node.js to run.
     pub fn is_js_binary(&self, bin_name: &str) -> bool {
         self.js_bins.contains(bin_name)
+    }
+
+    /// Ownership record written at activation and checked before reuse.
+    pub(crate) fn bin_config(&self, name: String) -> BinConfig {
+        BinConfig::new(name, self.name.clone(), self.version.clone(), self.platform.node.clone())
     }
 
     /// Get the package installation prefix.
@@ -224,13 +279,19 @@ impl PackageMetadata {
 
     /// List all installed packages.
     pub async fn list_all() -> Result<Vec<Self>, Error> {
+        Self::list_matching(None).await
+    }
+
+    /// List installed packages whose names contain the pattern, ignoring case.
+    pub async fn list_matching(pattern: Option<&str>) -> Result<Vec<Self>, Error> {
         let packages_dir = get_packages_dir()?;
         if !tokio::fs::try_exists(&packages_dir).await.unwrap_or(false) {
             return Ok(Vec::new());
         }
 
+        let pattern = pattern.map(str::to_lowercase);
         let mut packages = Vec::new();
-        list_packages_recursive(&packages_dir, &mut packages).await?;
+        list_packages_recursive(&packages_dir, None, pattern.as_deref(), &mut packages).await?;
         packages.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
         Ok(packages)
     }
@@ -239,6 +300,8 @@ impl PackageMetadata {
 /// Recursively list packages in a directory (handles scoped packages in subdirs).
 async fn list_packages_recursive(
     dir: &vt_path::AbsolutePath,
+    scope: Option<&str>,
+    pattern: Option<&str>,
     packages: &mut Vec<PackageMetadata>,
 ) -> Result<(), Error> {
     let mut entries = tokio::fs::read_dir(dir).await?;
@@ -253,12 +316,25 @@ async fn list_packages_recursive(
             if let Some(name) = entry.file_name().to_str() {
                 if name.starts_with('@') {
                     if let Some(abs_path) = AbsolutePathBuf::new(path) {
-                        Box::pin(list_packages_recursive(&abs_path, packages)).await?;
+                        Box::pin(list_packages_recursive(&abs_path, Some(name), pattern, packages))
+                            .await?;
                     }
                 }
             }
         } else if path.extension().is_some_and(|e| e == "json") {
-            // Read JSON metadata files
+            if let Some(pattern) = pattern {
+                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                let mut name = match scope {
+                    Some(scope) => format!("{scope}/{stem}"),
+                    None => stem.to_owned(),
+                };
+                name.make_ascii_lowercase();
+                if !name.contains(pattern) {
+                    continue;
+                }
+            }
             if let Ok(content) = tokio::fs::read_to_string(&path).await
                 && let Ok(metadata) = serde_json::from_str::<PackageMetadata>(&content)
                 && PackageMetadata::metadata_path(&metadata.name)
@@ -313,6 +389,7 @@ mod tests {
 
         assert!(metadata.install_id.is_empty());
         assert_eq!(metadata.version_spec, None);
+        assert_eq!(metadata.registry_install, None);
         assert_eq!(
             serde_json::to_value(&metadata).unwrap()["installedAt"],
             "2026-01-01T00:00:00.123456789Z"
@@ -376,6 +453,43 @@ mod tests {
         assert_eq!(metadata.update_spec(), "typescript@npm:cowsay@^1.5");
         assert_eq!(metadata.latest_version_spec().as_deref(), Some("npm:cowsay"));
         assert_eq!(metadata.latest_spec(), "typescript@npm:cowsay");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unrecorded_link_is_local_only_outside_the_installation() {
+        use std::os::unix::fs::symlink;
+
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let root = dunce::canonicalize(temp_dir.path()).unwrap();
+        // A symlinked home at another depth: npm's relative links start at the real path.
+        let home = root.join("home");
+        std::fs::create_dir_all(root.join("real/home")).unwrap();
+        symlink("real/home", &home).unwrap();
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, &home)], |_| {
+            let metadata = PackageMetadata::new(
+                "some-pkg".to_string(),
+                "1.0.0".to_string(),
+                "22.0.0".to_string(),
+                None,
+                vec![],
+                HashSet::new(),
+                "npm".to_string(),
+            );
+            let node_modules = metadata.installation_dir().unwrap().join("lib/node_modules");
+            let link = node_modules.join("some-pkg");
+            let store = ".store/some-pkg@1.0.0/node_modules/some-pkg";
+            std::fs::create_dir_all(node_modules.join(store)).unwrap();
+            symlink(store, &link).unwrap();
+            assert_eq!(metadata.non_registry_spec(), None);
+
+            let folder = root.join("folder");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::remove_file(&link).unwrap();
+            symlink("../../../../../../folder", &link).unwrap();
+            let expected = format!("some-pkg@{}", folder.display());
+            assert_eq!(metadata.non_registry_spec(), Some(expected));
+        });
     }
 
     #[test]
@@ -535,6 +649,11 @@ mod tests {
             let names: Vec<_> = all.iter().map(|p| p.name.as_str()).collect();
             assert!(names.contains(&"typescript"), "Missing typescript package");
             assert!(names.contains(&"@types/node"), "Missing @types/node package");
+
+            let scoped = PackageMetadata::list_matching(Some("TYPES/no")).await.unwrap();
+            assert_eq!(scoped.len(), 1);
+            assert_eq!(scoped[0].name, "@types/node");
+            assert!(PackageMetadata::list_matching(Some(".json")).await.unwrap().is_empty());
         })
         .await;
     }

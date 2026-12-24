@@ -76,8 +76,12 @@ pub fn ensure_blocking_stdio() {
 #[napi]
 pub fn read_literal_config(config_file: String, fields: Vec<String>) -> Option<String> {
     let path = vt_path::AbsolutePathBuf::new(config_file.into())?;
+    if fields.is_empty() {
+        return path.as_path().is_file().then(|| "{}".to_owned());
+    }
     let fields: Vec<_> = fields.iter().map(String::as_str).collect();
-    vp_static_config::read_literal_config(&path, &fields).map(|config| config.to_string())
+    let config = vp_static_config::read_static_config(&path);
+    Some(serde_json::Value::Object(config.select(&fields)?).to_string())
 }
 
 /// Configuration options passed from JavaScript to Rust.
@@ -109,7 +113,7 @@ pub struct CliOptions {
     /// Root directory of this vite-plus package.
     pub vite_plus_package_path: String,
     /// Read dynamic check settings without running Vite plugin hooks.
-    pub resolve_check_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
+    pub resolve_check_config: Arc<ThreadsafeFunction<JsCheckConfigContext, Promise<String>>>,
     /// Resolve dynamic task settings through Vite.
     pub resolve_universal_vite_config: Arc<ThreadsafeFunction<String, Promise<String>>>,
 }
@@ -161,6 +165,12 @@ pub struct JsCommandContext {
     pub args: Vec<String>,
 }
 
+#[napi(object, object_from_js = false)]
+pub struct JsCheckConfigContext {
+    pub cwd: String,
+    pub no_fmt: bool,
+}
+
 /// Result returned by JavaScript resolver functions.
 #[napi(object, object_to_js = false)]
 pub struct JsCommandResolvedResult {
@@ -207,14 +217,14 @@ fn create_resolver(
 }
 
 /// Create an Arc-wrapped vite config resolver function from a ThreadsafeFunction
-fn create_vite_config_resolver(
-    tsf: Arc<ThreadsafeFunction<String, Promise<String>>>,
-) -> ViteConfigResolverFn {
-    Arc::new(move |package_path: String| {
+fn create_vite_config_resolver<T: ToNapiValue + Send + 'static>(
+    tsf: Arc<ThreadsafeFunction<T, Promise<String>>>,
+) -> ViteConfigResolverFn<T> {
+    Arc::new(move |context| {
         let tsf = tsf.clone();
         Box::pin(async move {
             let promise: Promise<String> = tsf
-                .call_async(Ok(package_path))
+                .call_async(Ok(context))
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to resolve vite config: {}", e))?;
 

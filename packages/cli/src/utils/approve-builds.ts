@@ -1,13 +1,15 @@
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
-import { isCancel, log, multiselect } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
 import { PackageManager } from '../types/index.ts';
+import { multiselect } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import type { JsonObject } from './json-value.ts';
 import { isObjectValue } from './json-value.ts';
 import { readJsonFile, writeJsonFile } from './json.ts';
+import type { CommandRunSummary } from './prompts.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
 
@@ -607,7 +609,7 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
   if (autoApprove) {
     selected = targets;
   } else if (interactive) {
-    const answer = await multiselect<string>({
+    selected = await multiselect<string>({
       message:
         'These dependencies have build scripts (e.g. native builds) that were not run. ' +
         'Select which to approve and build:',
@@ -615,8 +617,6 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
       initialValues: [],
       required: false,
     });
-    // Cancelling or selecting nothing both mean "approve nothing" -> guidance.
-    selected = isCancel(answer) ? [] : answer;
   } else {
     selected = [];
   }
@@ -647,4 +647,59 @@ export async function approveBuilds(options: ApproveBuildsOptions): Promise<bool
     interactive,
     silent,
   );
+}
+
+export interface InstallBuildsOptions extends Omit<ApproveBuildsOptions, 'targets'> {
+  /** The result of the install. Only a finished install has builds to approve. */
+  summary: CommandRunSummary | undefined;
+  /** Gated builds that an earlier install reported, such as a migration pre-install. */
+  extraBuilds?: Array<string>;
+  templateBuildPolicy?: TemplateBuildPolicy;
+  /** Wraps the approval, for example to pause a progress display while it prompts. */
+  wrapPrompt?: (approve: () => Promise<boolean>) => Promise<boolean>;
+}
+
+/**
+ * After a `vp create` install, find the gated build scripts of direct
+ * dependencies and approve them as {@link approveBuilds} does. A failed build
+ * under non-interactive `--approve-builds` sets exit code 1 so CI notices,
+ * although the project files stay.
+ */
+export async function approveInstallBuilds(options: InstallBuildsOptions): Promise<void> {
+  const { summary, extraBuilds = [], templateBuildPolicy, wrapPrompt, ...approveOptions } = options;
+  if (summary?.status !== 'installed') {
+    return;
+  }
+  const reportedBuilds = [...new Set([...(summary.pendingBuilds ?? []), ...extraBuilds])];
+  const pendingBuilds = await detectGatedBuilds(
+    options.cwd,
+    options.packageManager,
+    reportedBuilds,
+  );
+  const targets = resolveApproveBuildTargets(
+    options.projectDir,
+    pendingBuilds,
+    options.packageManager,
+    templateBuildPolicy,
+  );
+  if (targets.length === 0) {
+    const installPendingBuilds = summary.pendingBuilds;
+    if (
+      options.packageManager === PackageManager.pnpm &&
+      options.cwd === options.projectDir &&
+      installPendingBuilds?.length
+    ) {
+      const showHint = async () => {
+        printApproveBuildsGuidance(installPendingBuilds, PackageManager.pnpm, true);
+        return true;
+      };
+      await (wrapPrompt ? wrapPrompt(showHint) : showHint());
+    }
+    return;
+  }
+  const approve = () => approveBuilds({ ...approveOptions, targets });
+  const approved = await (wrapPrompt ? wrapPrompt(approve) : approve());
+  if (!approved && !options.interactive && options.autoApprove) {
+    process.exitCode = 1;
+  }
 }

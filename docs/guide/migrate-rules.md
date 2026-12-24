@@ -7,7 +7,7 @@ Except for [Before You Migrate](#before-you-migrate), which lists steps you take
 ## Before You Migrate
 
 1. Run `vp upgrade` so the global CLI has the latest migration rules. A stale local `vite-plus` is not a blocker: when the project's local copy is older, migration delegates to the global CLI.
-2. Upgrade the project to Vite 7+ and Vitest 4+ when necessary.
+2. Upgrade the project to Vite 7+ and Vitest 4+ when necessary. If a package lists electron-vite in `dependencies` or `devDependencies`, upgrade it to 6+, the first stable release that supports Vite 8. Migration stops when an older version is installed in a project that doesn't use Vite+ yet.
 3. Run `vp migrate` from the workspace root. Use `--no-interactive` in automated environments.
 4. Review every changed manifest, package-manager config, source rewrite, and generated lockfile.
 5. Validate with `vp install`, `vp check`, `vp test`, and `vp build`.
@@ -81,11 +81,38 @@ The inserted settings include comments with documentation links and instructions
 
 When `external` accompanies either `skipNodeModulesBundle` form, static matchers and references to local constants move to `inputOptions.external` before `deps.neverBundle` is set. Constant declarations and references stay intact. This preserves the original matching rules, including external file paths. Unsupported matchers, conflicting `inputOptions`, and declaration-specific dependency rules leave the pack object unchanged and produce a manual-migration warning.
 
-The transform does not evaluate configuration code. Objects with spreads, computed keys, or duplicate keys, and conflicting old and new options require manual review. Dynamic boolean selectors remain unchanged. Unrelated Vite and plugin options remain unchanged. Run `vp pack` after migration to check the result. Node.js requirements, TypeScript module resolution, and programmatic `build()` return values require separate review.
+The transform does not evaluate configuration code. Objects with spreads, computed keys, or duplicate keys, and conflicting old and new options require manual review. Dynamic boolean selectors remain unchanged. Unrelated Vite and plugin options remain unchanged. Options that a script passes to `build()` remain unchanged too, and migration warns when they include [`skipNodeModulesBundle`](#replace-skipnodemodulesbundle-by-hand). Run `vp pack` after migration to check the result. Node.js requirements, TypeScript module resolution, and programmatic `build()` return values require separate review.
+
+### Replace `skipNodeModulesBundle` by hand
+
+Migration warns about `skipNodeModulesBundle` in scripts that call `build()` and in pack configs that it cannot upgrade. Vite+ ignores this option, so packages from `node_modules` can end up in the output. These options keep the output of `skipNodeModulesBundle: true`:
+
+```ts
+await build({
+  deps: {
+    neverBundle: true,
+    resolveDepSubpath: true,
+    alwaysBundle: [/^@my-org\/ui(\/|$)/, /^@app\//],
+  },
+  inputOptions: {
+    external: ['cloudflare:workers'],
+  },
+});
+```
+
+- `neverBundle: true` keeps every import that looks like a package name out of the output. List workspace packages and tsconfig `paths` aliases to bundle in `alwaysBundle`. A string matches only that exact import, so use a regular expression to include subpaths.
+- If `skipNodeModulesBundle` depends on a condition, keep the condition: `neverBundle: isNode ? (true as const) : []`. Names that you add to `alwaysBundle` need the same condition. Leave out `as const` in JavaScript files.
+- If `skipNodeModulesBundle` is `false`, remove it. If the script loads a tsdown config with `neverBundle: true`, use `neverBundle: []` instead, because `undefined` does not override that value.
+- `resolveDepSubpath: true` keeps the file extension in subpath imports of packages without `exports`. Node.js cannot load them without it. If the script or the tsdown config it loads already sets `resolveDepSubpath`, keep that value.
+- Move names, regular expressions and functions from `external` or an existing `neverBundle` to `inputOptions.external`. Do the same in a tsdown config that the script loads, because `neverBundle` in the script, even `[]`, replaces the one in the config. `inputOptions.external` applies to declaration files too.
+
+Then run the script and compare the output with the previous build.
 
 ### TypeScript Go declaration builds
 
 If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command. Projects already building declarations with `typescript@7.0` can keep using it.
+
+`vp migrate` in Vite+ 1.10 installed `typescript@7.1.0-beta`, and in Vite+ 1.11 it installed `typescript@7.1.1-rc`. Vite+ core no longer accepts these prereleases as peers, so npm rejects the install of a project that aliases `vite` to core. Migration upgrades these two exact versions to the stable release in each workspace package, also when a project adopts Vite+ with one of them. A root `overrides.typescript` entry with one of these versions gets the same upgrade, because npm rejects an override that differs from the direct dependency.
 
 Migration keeps TypeScript 6 or older when something needs the classic TypeScript API. This applies to a package that imports that API, a package or direct dependency whose `typescript` peer range excludes the new version, and a config that selects `generator: 'tsc'` with the same compiler. Migration then changes `generator: 'tsgo'` to `generator: 'tsc'`, which builds declarations with the existing compiler, and reports the change. When another package already builds the same config with TypeScript 7, which cannot run `tsc`, migration keeps the config and `@typescript/native-preview` unchanged and reports the conflict. To use `tsgo` later, upgrade `typescript` to 7.1 or later and select `generator: 'tsgo'` again.
 
@@ -96,7 +123,7 @@ Migration reports these configs for review: a config with a dynamic compiler sel
 If you upgrade Vite+ without `vp migrate`, `vp pack` stops with an error such as this one for a package that still uses `@typescript/native-preview`:
 
 ```
-The selected TypeScript version does not support tsgo. Install `typescript@7.1.0-beta` or newer, or set `tsgo.moduleUrl` to a compatible version.
+The selected TypeScript version does not support tsgo. Install TypeScript 7.1, or set `tsgo.moduleUrl` to a compatible version.
 ```
 
 Make the same changes as the migration:
@@ -191,6 +218,8 @@ Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-pre
 
 The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier and `prettier-plugin-*`, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
 
+Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`.
+
 ### Version Selection
 
 - `vite-plus` is pinned to the concrete version of the CLI running the migration, never the `latest` dist-tag.
@@ -213,6 +242,7 @@ Related rules:
 
 - A direct `vite` declaration is never removed merely because a root override exists.
 - Plain or stale aliases are normalized; named catalog references are kept.
+- VitePress 1 does not support Vite 8, so migration adds an override that keeps Vite 5 for it: `vitepress@1>vite` with pnpm, or `vite` under `vitepress` with npm and Bun. The npm and Bun override applies to every VitePress version, so remove it when you upgrade to VitePress 2. Migration only warns with Yarn, with Bun before 1.4.0 (upgrade Bun and migrate again), when an npm project depends on `@vitejs/plugin-vue` 5 itself (upgrade it to 6 and migrate again), and when an npm or Bun workspace also has another major version of VitePress.
 - When migration sets or removes a package's own pin (`"."`) in an npm or Bun override, child entries such as `overrides.vite.postcss` stay in `package.json`.
 - Under pnpm the managed override keys use an explicit `@*` range (`vite@*`, `vitest@*`). pnpm applies an override by replacing the declared spec on every manifest, importer manifests included. A bare key matches any spec, including `catalog:`, and `vp up` then rewrites that reference to a concrete version. The `@*` range keeps the override on the semver ranges that transitive and peer declarations use. It leaves `catalog:` references to the catalog, which already resolves them to Vite+ core. Migration re-keys a project that still holds the bare key, and keeps its named-catalog choice.
 - Bun mirrors its core alias as a direct dependency for its peer resolver, and npm browser-provider layouts may need a top-level `vite` edge so nested Vitest packages can resolve `vite`.
@@ -278,7 +308,7 @@ Plugin packages (an unscoped name starting with `vite-plugin-` or `unplugin-`, o
 
 ### `vitest` and Browser Imports
 
-- Ordinary `vitest` and `vitest/*` imports are rewritten to `vite-plus/test*`.
+- Ordinary `vitest` imports are rewritten to `vite-plus/test`, and `vitest/config` to `vite-plus`. Other `vitest/*` subpaths follow the explicit entry-point map (identical to the table in [Vitest entry points](./vitest-v5.md#entry-points-and-packages)): `vitest/reporters` and `vitest/coverage` → `vite-plus/test/node`, `vitest/environments` and `vitest/snapshot` → `vite-plus/test/runtime`, `vitest/mocker` → `vite-plus/test/mocker`, and `@vitest/browser` subpaths → `vite-plus/test/browser*`. Legacy shims `vite-plus/test/reporters`, `vite-plus/test/coverage`, `vite-plus/test/environments`, and `vite-plus/test/snapshot` also map to `/test/node` and `/test/runtime` respectively.
 - Legacy Playwright and WebdriverIO provider imports are detected before this rewrite so their optional provider dependencies are not lost.
 - Scoped `@vitest/browser*` imports are rewritten to the corresponding `vite-plus/test/browser*` exports, provisioning opt-in providers when needed.
 - Existing `vite-plus/test*` imports are left unchanged.
@@ -320,7 +350,9 @@ After the switch, migration resolves each config as `vp build` does, in producti
 
 ### What Is Never Rewritten
 
-- `declare module 'vitest'` and `declare module '@vitest/browser*'`: module augmentation must retain the upstream module identity.
+- `vp migrate` preserves the module names in `declare module 'vitest'` and `declare module '@vitest/browser*'`. It still rewrites eligible side-effect imports such as `import 'vitest'` to `import 'vite-plus/test'`. TypeScript resolves the module named in the augmentation separately from the import.
+  - To keep `declare module 'vitest'`, keep a direct `vitest` dependency in the package that contains the declaration. The migrator keeps or adds it at the exact version bundled with Vite+. You can use `import 'vite-plus/test'` in the same file.
+  - To remove the direct `vitest` dependency, use both `import 'vite-plus/test'` and `declare module 'vite-plus/test'` in the matcher declaration file. Change the augmentation target by hand and check for [other uses that require Vitest](#when-vitest-is-directly-required) before removing the dependency.
 - References that stay behind, such as `compilerOptions.types`, `require.resolve`, `import.meta.resolve`, and `vitest/package.json`, require package-local Vitest (see [When Vitest Is Directly Required](#when-vitest-is-directly-required)).
 - In a package that declares `@nuxt/test-utils`, every `vitest` and `vitest/*` module specifier is preserved package-wide: the Nuxt transform requires the upstream identity and can otherwise inject a duplicate `vi` import. This exception does not apply to sibling packages or to scoped `@vitest/browser*` imports.
 
@@ -375,7 +407,7 @@ When a `package.json` script, a lint-staged task, or a `#!/usr/bin/env tsx` sheb
 
 `tsx watch` becomes `vpx --watch`, never `vpx watch`, which runs the npm package `watch`. Node.js options and tsx watch options keep their order, and `--no-cache` is dropped. A quoted command is rewritten only for programs that run it, such as `concurrently`, `nodemon --exec`, `sh -c`, and `cross-env-shell`; a quoted argument of other programs, as in `echo "tsx a.ts"`, is data. `vpx` needs the same Node.js versions as Vite+ itself, and migration already upgrades incompatible runtime pins to them (see [Vitest 5](/guide/vitest-v5)).
 
-The plain `node --import tsx` and `node --import=tsx` forms keep Node.js, its options, wrappers, and arguments. They use [`vite-plus/register`](/guide/vpx#using-nodejs-directly), so Node.js retains its eval, test discovery, and native watch behavior. Literal `NODE_OPTIONS` assignments also migrate, including assignments through `cross-env` and known command launchers. `vite-plus/register` accepts `TSX_TSCONFIG_PATH` as a fallback. Assignments that also load a legacy tsx hook, or reach a command that still needs tsx, stay unchanged.
+The plain `node --import tsx` and `node --import=tsx` forms keep Node.js, its options, wrappers, and arguments. They use [`vite-plus/register`](/guide/vpx#using-node-js-directly), so Node.js retains its eval, test discovery, and native watch behavior. Literal `NODE_OPTIONS` assignments also migrate, including assignments through `cross-env` and known command launchers. `vite-plus/register` accepts `TSX_TSCONFIG_PATH` as a fallback. Assignments that also load a legacy tsx hook, or reach a command that still needs tsx, stay unchanged.
 
 For the tsx executable and legacy loader forms such as `--loader tsx/esm` and `-r tsx/cjs`, migration keeps the existing `vpx` rules. It keeps tsx, with a warning, for `--eval`, `--print`, or `--check`, the REPL, `--test` without files or in watch mode, an entry without a file extension, or commands that load tsx through `NODE_OPTIONS`. Commands with pipes, variables, or subshells also stay unchanged. `vpx` accepts `TSX_TSCONFIG_PATH` as a fallback too; an explicit `--tsconfig` takes priority.
 
@@ -494,6 +526,10 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ### Yarn
 
 - Vite+ does not support Plug'n'Play. Migration detects explicit and implicit PnP and converts the project to `nodeLinker: node-modules`, preserving all unrelated `.yarnrc.yml` settings. `--no-interactive` accepts the conversion; a process-level `YARN_NODE_LINKER=pnp` must be fixed by the caller.
+- Before conversion, `vp migrate` can read the Vitest version from `yarn.lock` without loading `.pnp.cjs`. It looks for the workspace's direct `vitest` dependency first. If the workspace gets Vitest from `vite-plus`, it follows that dependency to the bundled `vitest` entry.
+- For `catalog:` and named catalogs such as `catalog:tools`, `vp migrate` checks that the workspace entry in `yarn.lock` matches the original reference. It then uses the range from `.yarnrc.yml` to find the locked version. For example, if a project declares `"vitest": "catalog:"`, the catalog specifies `^4 || ^5`, and Yarn locked Vitest to `5.1.3`, migration uses `5.1.3` for the version check.
+- Migration writes settings for the Yarn release that runs in the project. If `yarnPath` selects another release than the declared or default Yarn, that release counts. Yarn before 4.10.0 gets concrete versions, without `catalog` or `npmPreapprovedPackages`.
+- If the project runs Yarn 4.0 to 4.9 and `packageManager` is its only package manager declaration, migration runs `yarn set version stable`. This command writes the `packageManager` field and leaves `devEngines.packageManager` unchanged, so other projects keep their Yarn release. The migration then writes settings for the new release. If the upgrade fails, it writes concrete versions for the old one.
 - Catalog references and user hoisting settings are preserved.
 - Migration avoids split Vitest copies under workspace hoisting isolation: it applies a package-level fix where possible and warns when the isolation cannot be changed safely.
 
@@ -507,7 +543,8 @@ Migration converts the Volta `volta.node` pin to `.node-version`, because Vite+ 
 ## After the Migration
 
 - Each Vite config is inspected for Rolldown-incompatible patterns (such as `manualChunks`). Anything found is reported as a warning; the config is not changed.
-- Dependencies are reinstalled once to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- Migration reinstalls dependencies to refresh the lockfile. If installation fails, migration reports the error and exits with a nonzero status.
+- When upgrading an existing Vite+ project from Yarn PnP to `node-modules`, migration checks the installed packages after a successful install. It adds Vitest if a package requires it as a peer and removes `@oxlint/plugins` if no code or peer still needs it. These checks trigger one more install only if they change dependency declarations.
 - The project's lifecycle scripts run during these installs, but a `vp config` call from `prepare` or `postinstall` does nothing, and Husky skips its install (`HUSKY=0`). Migration applies the Git hook and agent file choices itself, so [a plain upgrade](#upgrade-vs-full-setup), `--no-hooks`, and `--no-agent` leave hooks, `core.hooksPath`, and agent files unchanged.
 - When the package manager skips dependency build scripts that still need an approval, the summary lists those packages once with the command to approve them: `vp pm approve-builds` for pnpm, npm, and Bun, or `dependenciesMeta` for Yarn. The list leaves out packages that the migration removed or approved. The migration still succeeds.
 - After a successful migration, `vp fmt` runs on the files changed during migration, excluding paths that were already dirty in the Git worktree. Oxfmt selects the supported formats; non-Git projects retain full-project formatting. Formatting is skipped while the project still uses Prettier. A formatter failure is reported as a warning so the migration result and the manual formatting command remain available.

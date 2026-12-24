@@ -18,8 +18,38 @@ import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import type { YamlMapping } from '../../utils/yaml.ts';
 import { isYamlMapping } from '../../utils/yaml.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import type { MigrationReport } from '../report.ts';
 import { addManualStep, addMigrationWarning } from '../report.ts';
+
+// Package-name patterns the migrator exempts from the package manager's release-age
+// gate. Vite+ pins its toolchain to exact, sometimes freshly published, versions, so
+// the gate would otherwise quarantine them and break `vp install`.
+// Shared between the writers and the pending checks so they cannot drift.
+export const RELEASE_AGE_EXEMPT_PACKAGES = [
+  'vite-plus',
+  '@voidzero-dev/*',
+  'oxlint',
+  '@oxlint/*',
+  'tsrs',
+  '@tsrs/*',
+  'oxfmt',
+  '@oxfmt/*',
+  'vitest',
+  '@vitest/*',
+] as const;
+
+// `0` (also quoted) turns the gate off and an empty value leaves it unset, so
+// neither needs an exemption. pnpm and npm expand variables such as `${VAR}` with
+// the install environment, which the migrator cannot know, so a value that is
+// not a number keeps the exemptions.
+export function releaseAgeEnabled(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const age = Number(value);
+  return Number.isNaN(age) || age > 0;
+}
 
 export interface RetainedImportDependencies {
   /** Package directories that need a direct Vitest dependency. */
@@ -70,6 +100,20 @@ export const RETENTION_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.hg',
   '.svn',
 ]);
+
+// Script files and framework components whose code can import a replaced tool.
+export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...SCRIPT_EXTENSIONS,
+  '.astro',
+  '.svelte',
+  '.vue',
+]);
+
+// The start of a module reference, up to its specifier. A comment can come before the
+// specifier, as in `import(/* @vite-ignore */ 'x')`.
+export const MODULE_REFERENCE_START =
+  /(?:\bfrom|\bimport|\bimport\.meta\.resolve|\brequire(?:\.resolve)?)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)*['"`]/
+    .source;
 
 // Oxlint does not inherit these fields through `extends`.
 export const OXLINT_OWNER_CONFIG_KEYS = new Set(['env', 'globals', 'settings', 'ignorePatterns']);
@@ -371,12 +415,41 @@ export function infoMigration(message: string, report?: MigrationReport) {
   }
 }
 
+export function removeMigratedConfigFile(
+  configPath: string,
+  report?: MigrationReport,
+  silent = false,
+): void {
+  if (!fs.existsSync(configPath)) {
+    return;
+  }
+  fs.unlinkSync(configPath);
+  if (report) {
+    report.removedConfigCount++;
+  }
+  if (!silent) {
+    promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
+  }
+}
+
 export function checkViteVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vite', '7.0.0');
 }
 
 export function checkVitestVersion(projectPath: string): boolean {
   return checkPackageVersion(projectPath, 'vitest', '4.0.0');
+}
+
+// electron-vite 6.0.0 is the first stable release that supports Vite 8. On Vite 8,
+// electron-vite 5 can bundle Electron's npm package when main or preload sets
+// `build.rollupOptions`.
+export function checkElectronViteVersion(projectPaths: ReadonlyArray<string>): boolean {
+  return projectPaths.every((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    const declared =
+      pkg?.dependencies?.['electron-vite'] ?? pkg?.devDependencies?.['electron-vite'];
+    return declared === undefined || checkPackageVersion(dir, 'electron-vite', '6.0.0');
+  });
 }
 
 /**

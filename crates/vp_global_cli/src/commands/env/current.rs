@@ -100,8 +100,15 @@ pub async fn execute(
         None
     };
 
+    let mut unsupported = None;
     let package_manager = if scope.includes_package_managers() {
-        resolve_package_manager_info(&cwd, scope, &config).await?
+        match resolve_package_manager_info(&cwd, scope, &config).await {
+            Err(Error::Install(vp_error::Error::UnsupportedDeclaration(declaration))) => {
+                unsupported = Some(declaration);
+                None
+            }
+            info => info?,
+        }
     } else {
         None
     };
@@ -145,6 +152,19 @@ pub async fn execute(
         ]);
         print_rows("Package Manager", &rows);
     }
+    if let Some(declaration) = unsupported {
+        if scope.includes_node() {
+            vp_shared::output::print_stdout_line(format_args!(""));
+        }
+        print_rows(
+            "Package Manager",
+            &[
+                ("Declared".into(), declaration.declared.to_string()),
+                ("Source".into(), declaration.field.into()),
+                ("Status".into(), "not managed by Vite+".into()),
+            ],
+        );
+    }
 
     Ok(ExitStatus::default())
 }
@@ -158,7 +178,7 @@ async fn resolve_package_manager_info(
     let selected = if scope.package_manager().is_some() {
         None
     } else {
-        package_manager::resolve_current_spec(cwd).await?
+        package_manager::resolve_declared_spec(cwd)?
     };
     let selected_type = selected
         .as_ref()
@@ -273,9 +293,7 @@ async fn resolve_package_manager_info(
     let source = resolution.source.to_string();
     let source_path = resolution.source_path.map(|path| path.as_path().display().to_string());
     let project_root = resolution.project_root.map(|path| path.as_path().display().to_string());
-    // Report the directory the shim selects for this pin (an unpinned manager uses
-    // the version-directory root). `installed` below reflects whether the directory
-    // actually holds the binaries.
+    // Report only the install the shim selects for this workspace.
     let install_dir = resolve_package_manager_install_dir(
         package_manager_type,
         &version,
@@ -308,5 +326,61 @@ fn mode_name(mode: ShimMode) -> &'static str {
     match mode {
         ShimMode::Managed => "managed",
         ShimMode::SystemFirst => "system_first",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vp_shared::{EnvConfig, env_vars};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn current_uses_the_user_registry_and_ignores_the_project_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(temp.path().join("project")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("package.json"), r#"{"packageManager":"pnpm@10.18.0"}"#).unwrap();
+        let user_config = temp.path().join("user.npmrc");
+        std::fs::write(&user_config, "registry=https://example.org/first/").unwrap();
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(temp.path().as_os_str())),
+                (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some(std::ffi::OsStr::new("1"))),
+                (env_vars::VP_PNPM_VERSION, None),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, None),
+                // Windows preserves the first spelling of a variable until it is removed.
+                ("npm_config_userconfig", None),
+                ("NPM_CONFIG_USERCONFIG", Some(user_config.as_os_str())),
+                ("npm_config_globalconfig", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ],
+            |_| async {
+                let scope = EnvScope::PackageManager(vp_pm_cli::PackageManagerType::Pnpm);
+                let config = config::Config::default();
+                let current = || resolve_package_manager_info(&cwd, scope, &config);
+                let first = current().await.unwrap().unwrap();
+                for bin in first.bin_paths.values() {
+                    std::fs::create_dir_all(std::path::Path::new(bin).parent().unwrap()).unwrap();
+                    std::fs::write(bin, "").unwrap();
+                }
+                assert!(current().await.unwrap().unwrap().installed);
+
+                std::fs::write(cwd.join(".npmrc"), "registry=https://example.org/project/")
+                    .unwrap();
+                let project = current().await.unwrap().unwrap();
+                assert_eq!(first.bin_paths, project.bin_paths);
+                assert!(project.installed);
+
+                std::fs::write(&user_config, "registry=https://example.org/second/").unwrap();
+                let second = current().await.unwrap().unwrap();
+                assert_eq!(first.version, second.version);
+                assert_ne!(first.bin_paths, second.bin_paths);
+                assert!(!second.installed);
+            },
+        )
+        .await;
     }
 }

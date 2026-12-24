@@ -20,7 +20,12 @@ unset-env = ["VP_SKIP_INSTALL", "CI"]
 comment = "The root config must load when only the TanStack app depends on vite-plus."
 steps = [
   { argv = ["vp", "pm", "pack", "--out", "../tarballs/cli-1.0.0.tgz"], cwd = "cli", snapshot = false },
+  { argv = ["vpt", "mkdir", "../standalone"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "react-start", "../react-start"], snapshot = false },
+  { argv = ["vp", "create", "@tanstack/start", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "app"], cwd = "../standalone", envs = [["VP_PACKAGE_MANAGER", "pnpm@11.24.0"]], snapshot = false },
+  ["vpt", "stat-file", "../standalone/app/src/routeTree.gen.ts", "--assert", "file"],
   { argv = ["vp", "create", "@tanstack/start", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--", "web"], snapshot = false },
+  ["vpt", "stat-file", "apps/web/src/routeTree.gen.ts", "--assert", "file"],
   ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "missing"],
   ["vpt", "stat-file", "apps/web/node_modules/vite-plus/package.json", "--assert", "file"],
   ["vpt", "print-file", "vite.config.ts"],

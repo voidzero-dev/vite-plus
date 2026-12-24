@@ -1,0 +1,71 @@
+# Several Yarn installs share the runner's local registry in parallel.
+[[case]]
+name = "bundled_vitest"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "With no installed dependencies, preflight follows the bundled Vitest version in yarn.lock and allows Yarn conversion."
+steps = [
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive"], timeout = 300000 },
+  ["vpt", "stat-file", "node_modules/vite-plus/package.json", "--assert", "file"],
+  ["vpt", "print-file", ".yarnrc.yml"],
+]
+
+[[case]]
+name = "required_peer"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "A single migration provides the Vitest peer discovered after Yarn switches to node-modules. A second migration leaves the manifest and lockfile unchanged."
+steps = [
+  ["vpt", "stat-file", "node_modules", "--assert", "missing"],
+  { argv = ["vp", "migrate", "--no-interactive"], timeout = 300000 },
+  ["vpt", "stat-file", "node_modules/vite-plugin-gherkin/package.json", "--assert", "file"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", ".yarnrc.yml"],
+  ["node", "verify-peer.cjs", "first"],
+  ["vp", "migrate", "--no-interactive"],
+  ["node", "verify-peer.cjs", "second"],
+]
+
+[[case]]
+name = "catalog_default"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "Migrate using Yarn's default catalog and implicit PnP linker without loading .pnp.cjs."
+steps = [
+  { argv = ["vp", "install"], snapshot = false, timeout = 300000 },
+  ["vpt", "stat-file", ".pnp.cjs", "--assert", "file"],
+  { argv = ["node", "migrate-catalog.cjs"], timeout = 300000 },
+]
+
+[[case]]
+name = "catalog_named"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8" }
+comment = "Migrate using Yarn's named catalog and explicit PnP linker without loading .pnp.cjs."
+steps = [
+  { argv = ["vp", "install"], snapshot = false, timeout = 300000 },
+  ["vpt", "stat-file", ".pnp.cjs", "--assert", "file"],
+  { argv = ["node", "migrate-catalog.cjs"], timeout = 300000 },
+]
+
+[[case]]
+name = "catalog_direct_vitest"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { YARN_ENABLE_SCRIPTS = "0", YARN_NETWORK_CONCURRENCY = "8", YARN_NPM_MINIMAL_AGE_GATE = "0" }
+comment = "Resolve a direct Vitest catalog range spanning v4 and v5 from yarn.lock on the first migration from PnP."
+steps = [
+  { argv = ["vp", "install"], snapshot = false, timeout = 300000 },
+  ["vpt", "stat-file", ".pnp.cjs", "--assert", "file"],
+  { argv = ["node", "migrate-catalog.cjs"], timeout = 300000 },
+]

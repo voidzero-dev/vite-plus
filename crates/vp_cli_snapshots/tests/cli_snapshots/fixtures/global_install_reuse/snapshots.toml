@@ -1,0 +1,57 @@
+[[case]]
+name = "global_install_reuse"
+vp = "global"
+local-registry = true
+comment = "Repeated global installs reuse a working package and record the requested version spec. A forced install, a change to script handling, or a missing binary configuration requires a fresh installation."
+steps = [
+  ["vp", "i", "-g", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "initial"], snapshot = false },
+  ["vp", "i", "-g", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "reused"], snapshot = false },
+  ["vp", "add", "-g", "vp-test-echo@1.0.0"],
+  { argv = ["node", "check-install.mjs", "reused", "1.0.0"], snapshot = false },
+  ["vp", "install", "-g", "vp-test-echo@1.0.0"],
+  { argv = ["node", "check-install.mjs", "reused", "1.0.0"], snapshot = false },
+  ["vp", "install", "-g", "vp-test-echo@^1", "vp-test-upper"],
+  { argv = ["node", "check-install.mjs", "reused", "^1"], snapshot = false },
+  ["vp", "install", "-g", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "reused"], snapshot = false },
+  ["vp-test-echo", "still", "callable"],
+  ["vp", "add", "-g", "--force", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "replaced"], snapshot = false },
+  ["vp", "install", "-g", "--ignore-scripts", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "replaced"], snapshot = false },
+  ["vp", "install", "-g", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "replaced"], snapshot = false },
+  { argv = ["vpt", "rm", "$VP_HOME/bins/vp-test-echo-alias.json"], snapshot = false },
+  ["vp", "install", "-g", "vp-test-echo"],
+  { argv = ["node", "check-install.mjs", "replaced"], snapshot = false },
+  ["vp-test-echo-alias", "repaired"],
+]
+
+[[case]]
+name = "global_install_new_version"
+vp = "global"
+comment = "Resolve the requested range even when it includes the installed version. An explicit tag can select a different release."
+steps = [
+  ["vp", "install", "-g", "yocto-queue@1.0.0"],
+  ["vp", "install", "-g", "yocto-queue@^1.0.0"],
+  ["vp", "install", "-g", "yocto-queue@latest"],
+  ["vp", "install", "-g", "yocto-queue@0.1.0"],
+  ["vp", "install", "-g", "yocto-queue"],
+]
+
+[[case]]
+name = "global_install_reuse_optional_binding"
+vp = "global"
+local-registry = true
+comment = "An offline install succeeds without the native package. Retry after caching it, then reuse the repaired installation."
+steps = [
+  { argv = ["npm", "cache", "add", "vp-test-native@1.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+  { argv = ["vp-test-native"], continue-on-failure = true },
+  { argv = ["npm", "cache", "add", "vp-test-upper@1.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+  ["vp-test-native"],
+  { tty = false, argv = ["vp", "i", "-g", "--ignore-scripts", "vp-test-native@1.0.0"], envs = [["npm_config_offline", "true"]] },
+]

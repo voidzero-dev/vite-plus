@@ -96,6 +96,89 @@ test('clock', () => { vi.setSystemTime(0); });`,
     },
   );
 
+  it.each([
+    ['4.1.12', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    ['4.1.12', 'vitest-pool-workers', 'vitest-plugin', '1.13.0', false],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.2', true],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.3', false],
+    [undefined, 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    [undefined, 'vitest-plugin', 'vitest-plugin', '1.4.2', false],
+    ['5.1.2', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', false],
+  ])(
+    'checks Vitest 5 support on Vitest %s with @cloudflare/%s resolved to %s %s',
+    (vitest, declared, name, version, blocks) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          devDependencies: { vitest, [`@cloudflare/${declared}`]: '*' },
+        }),
+        [`node_modules/@cloudflare/${declared}/package.json`]: JSON.stringify({
+          name: `@cloudflare/${name}`,
+          version,
+        }),
+      });
+      expect(
+        planProject(root).findings.some(
+          ({ code, severity }) => code === 'cloudflare-vitest-plugin' && severity === 'block',
+        ),
+      ).toBe(blocks);
+    },
+  );
+
+  it.each([
+    ['vitest-plugin', '1.4.2', undefined, true],
+    ['vitest-plugin', '1.4.3', undefined, false],
+    ['vitest-plugin', '^1.4.0', undefined, false],
+    ['vitest-plugin', '^1.4.0', '1.4.2(vitest@4.1.12)', true],
+    ['vitest-plugin', '^1.4.0', '1.4.3(vitest@4.1.12)', false],
+    ['vitest-pool-workers', '^0.18.0', undefined, true],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.8', undefined, false],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.2', undefined, true],
+    [
+      'vitest-pool-workers',
+      'npm:@cloudflare/vitest-plugin@^1.4.0',
+      '@cloudflare/vitest-plugin@1.4.2(vitest@4.1.12)',
+      true,
+    ],
+  ])(
+    'checks Vitest 5 support of @cloudflare/%s %s without node_modules, locked to %s',
+    (name, spec, locked, blocks) => {
+      const dependency = `@cloudflare/${name}`;
+      for (const specifier of [spec, 'catalog:']) {
+        const root = project({
+          'package.json': JSON.stringify({
+            devDependencies: { vitest: '4.1.12', [dependency]: specifier },
+          }),
+          'pnpm-workspace.yaml': JSON.stringify({ catalog: { [dependency]: spec } }),
+          ...(locked && {
+            'pnpm-lock.yaml': JSON.stringify({
+              importers: {
+                '.': { devDependencies: { [dependency]: { specifier, version: locked } } },
+              },
+            }),
+          }),
+        });
+        expect(planProject(root).findings.some(({ severity }) => severity === 'block')).toBe(
+          blocks,
+        );
+      }
+    },
+  );
+
+  it.each(['devDependencies', 'peerDependencies'])(
+    'does not suggest the codemod when the new Cloudflare package is in %s too',
+    (field) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          dependencies: { '@cloudflare/vitest-pool-workers': '^0.18.0' },
+          [field]: { '@cloudflare/vitest-plugin': '^1.6.1' },
+        }),
+      });
+      const blocker = planProject(root).findings.find(({ severity }) => severity === 'block');
+      expect(blocker?.message).toContain('remove the old package by hand');
+      expect(blocker?.message).not.toContain('npx @cloudflare/codemods');
+    },
+  );
+
   it.each(['export default { plugins: [] };', 'export default { test: { clearMocks: false } };'])(
     'resolves Vue-style globals with base %s',
     (baseConfig) => {
@@ -2794,6 +2877,21 @@ export default defineConfig(CONFIG);`,
       );
     },
   );
+
+  it('keeps an ambiguous runner version unresolved when only a PnP loader can identify it', () => {
+    const rootDir = project({
+      'package.json': JSON.stringify({ devDependencies: { vitest: '4.1.11 || 5.0.0' } }),
+      '.yarnrc.yml': 'nodeLinker: pnp\n',
+      '.yarn/cache/vitest/package.json': JSON.stringify({ name: 'vitest', version: '4.1.11' }),
+      '.pnp.cjs':
+        "module.exports = { resolveToUnqualified: () => __dirname + '/.yarn/cache/vitest' };",
+    });
+    const plan = planVitestV5Migration({ rootDir, packageManager: PackageManager.yarn });
+    expect(plan.projects[0].sourceVersion).toBeUndefined();
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ code: 'source-version', severity: 'block' }),
+    );
+  });
 
   it.each(['4.1.11', '5.0.0'])(
     'uses installed runner %s to disambiguate a cross-major range',

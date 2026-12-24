@@ -38,7 +38,8 @@ use std::{
 
 use flavor::{Flavor, FlavorRuntime};
 use redact::redact_output;
-use vt_pty_terminal_test::{CommandBuilder, ScreenSize, TestTerminal};
+use sha2::{Digest, Sha256};
+use vt_pty_terminal_test::{CommandBuilder, PtyWriter, ScreenSize, TestTerminal};
 
 /// Cases have isolated package-manager installs. Downloading a native Bun or
 /// pnpm binary can exceed a minute on CI, before the command itself starts.
@@ -586,6 +587,17 @@ impl CaseHome {
         if seed_runtime && let Some(seed) = flavor::js_runtime_seed_dir() {
             flavor::link_dir(&seed, &vp_home.join(flavor::JS_RUNTIME_DIR));
         }
+        // Yarn 4 unpacks packages with a WebAssembly module in worker threads.
+        // On arm64, V8 in Node.js 26 can publish a wrapper for the imports of
+        // that module before it flushes the instruction cache. Another worker
+        // then stops the process with SIGILL, and Yarn prints no error. The
+        // `async` mode unpacks in the main thread. Yarn 2 and 3 reject the
+        // setting in the environment but ignore it in the home directory.
+        // Remove this file when the Node.js releases of the suite contain the
+        // fix: <https://github.com/nodejs/node/issues/67467>
+        if cfg!(target_arch = "aarch64") {
+            std::fs::write(this.home.join(".yarnrc.yml"), "taskPoolMode: async\n").unwrap();
+        }
         this
     }
 
@@ -612,7 +624,7 @@ impl CaseHome {
                 .join("vp-shim.exe");
             if !shim.is_file() {
                 return Err(format!(
-                    "The global vp trampoline template does not exist at {}. Run `node packages/tools/src/build-trampoline.ts`.",
+                    "The global vp trampoline template does not exist at {}. Run `cargo build -p vp_trampoline`.",
                     shim.display()
                 ));
             }
@@ -895,6 +907,34 @@ fn baseline_env(case_home: &CaseHome, install: &CaseInstall) -> BTreeMap<String,
     env
 }
 
+/// Wakes line-mode console reads that missed their input, until the child exits.
+///
+/// In the conhost of Windows Server 2022 and 2025, `ReadConsoleW` finds no
+/// input, releases the console lock, and only then registers itself as a
+/// waiter. Input that arrives between those two actions wakes nobody. The read
+/// sleeps while the line is in the buffer, and the step times out.
+/// <https://github.com/microsoft/terminal/pull/18816> fixed this in Windows
+/// Terminal. No released Windows build had the fix in December 2026.
+///
+/// Each new input event wakes the read, which then finds the line. This thread
+/// sends the release of the Shift key, which programs ignore, in the
+/// win32-input-mode encoding: `ESC [ Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
+fn spawn_console_read_waker(writer: Arc<Mutex<PtyWriter>>) {
+    const INTERVAL: Duration = Duration::from_millis(500);
+    const SHIFT_RELEASE: &[u8] = b"\x1b[16;42;0;0;0;1_";
+
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(INTERVAL);
+            let Ok(mut writer) = writer.lock() else { return };
+            // The writer returns an error after the child exits.
+            if writer.write_all(SHIFT_RELEASE).and_then(|()| writer.flush()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 /// Runs a step with piped stdio (no PTY) for `tty = false` cases. Output is
 /// stdout followed by stderr; interleaving is intentionally not modelled.
 fn run_step_piped(
@@ -1022,6 +1062,18 @@ fn registry_env_alias(key: &str) -> Option<&'static str> {
     }
 }
 
+// Fake managed installs must use the same registry as the CLI. The local
+// registry runs on a different port each time, so fixtures cannot pin its key.
+fn set_registry_key(env: &mut BTreeMap<String, OsString>) {
+    let registry = env
+        .get("VP_PM_REGISTRY")
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("https://registry.npmjs.org");
+    let digest = Sha256::digest(registry.trim_end_matches('/').as_bytes());
+    env.insert("VPT_REGISTRY_KEY".into(), format!("r-{}", hex::encode(&digest[..16])).into());
+}
+
 fn step_context<'a>(
     step: &Step,
     case_env: &'a BTreeMap<String, OsString>,
@@ -1054,6 +1106,7 @@ fn step_context<'a>(
             // env, so the entries stay order-independent.
             env.insert(k.clone(), expand_env_value(v, &cwd, case_env));
         }
+        set_registry_key(&mut env);
         Cow::Owned(env)
     };
     // Resolution honors a per-step PATH override and runs from the step cwd
@@ -1396,6 +1449,7 @@ fn run_case<'a>(
         }
     }
 
+    set_registry_key(&mut case_env);
     drop(registry_phase);
 
     let stage_str = stage.to_str().unwrap().to_owned();
@@ -1488,6 +1542,8 @@ fn run_case<'a>(
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let mut terminal = terminal;
+                    let writer = Arc::new(Mutex::new(terminal.writer));
+                    let mut read_waker_started = false;
 
                     // Killing a timed-out child can make a milestone wait panic.
                     // Capture its final screen before propagating that panic.
@@ -1510,18 +1566,24 @@ fn run_case<'a>(
                                         .lock()
                                         .unwrap()
                                         .push_str(&format!("**← write:** `{}`\n\n", write.write));
-                                    terminal.writer.write_all(write.write.as_bytes()).unwrap();
-                                    terminal.writer.flush().unwrap();
+                                    let mut writer = writer.lock().unwrap();
+                                    writer.write_all(write.write.as_bytes()).unwrap();
+                                    writer.flush().unwrap();
                                 }
                                 Interaction::WriteLine(write_line) => {
                                     output_for_thread.lock().unwrap().push_str(&format!(
                                         "**← write-line:** `{}`\n\n",
                                         write_line.write_line
                                     ));
-                                    terminal
-                                        .writer
+                                    writer
+                                        .lock()
+                                        .unwrap()
                                         .write_line(write_line.write_line.as_bytes())
                                         .unwrap();
+                                    if cfg!(windows) && !read_waker_started {
+                                        read_waker_started = true;
+                                        spawn_console_read_waker(Arc::clone(&writer));
+                                    }
                                 }
                                 Interaction::WriteKey(write_key) => {
                                     let key_name = write_key.write_key.as_str();
@@ -1529,8 +1591,9 @@ fn run_case<'a>(
                                         .lock()
                                         .unwrap()
                                         .push_str(&format!("**← write-key:** `{key_name}`\n\n"));
-                                    terminal.writer.write_all(write_key.write_key.bytes()).unwrap();
-                                    terminal.writer.flush().unwrap();
+                                    let mut writer = writer.lock().unwrap();
+                                    writer.write_all(write_key.write_key.bytes()).unwrap();
+                                    writer.flush().unwrap();
                                 }
                             }
                         }

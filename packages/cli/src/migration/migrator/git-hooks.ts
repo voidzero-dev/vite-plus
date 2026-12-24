@@ -7,7 +7,12 @@ import { globSync } from 'tinyglobby';
 import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
-import { parseConfigArgs, parseLiteralCommands, rewriteScripts } from '../../../binding/index.js';
+import {
+  parseConfigArgs,
+  parseLiteralCommands,
+  readLiteralConfig,
+  rewriteScripts,
+} from '../../../binding/index.js';
 import {
   findUnsafeHookInstallPath,
   HOOK_STUB_SCRIPT,
@@ -22,9 +27,11 @@ import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
+import { detectConfigs } from '../detector.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
+  readInjectedDefaults,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
@@ -403,22 +410,35 @@ export function installGitHooks(
   const hasExistingHookPolicy = hasExistingViteHooksPolicy(projectPath);
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
+  let migratedScripts: Record<string, string> | undefined;
   if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
-    const pkg: DependencyBag & { 'lint-staged'?: Record<string, string | Array<string>> } =
-      readJsonFile(packageJsonPath);
-    if (hasStandaloneLintStagedConfig(projectPath)) {
-      if (pkg['lint-staged'] !== undefined) {
-        warnMigration(
-          'Found lint-staged rules in both package.json and a standalone config — skipping git hooks setup.',
-          report,
-        );
+    const pkg: DependencyBag & {
+      scripts?: Record<string, string>;
+      'lint-staged'?: Record<string, string | Array<string>>;
+    } = readJsonFile(packageJsonPath);
+    const standalone = hasStandaloneLintStagedConfig(projectPath);
+    if (standalone && pkg['lint-staged'] !== undefined) {
+      warnMigration(
+        'Found lint-staged rules in both package.json and a standalone config — skipping git hooks setup.',
+        report,
+      );
+      return false;
+    }
+    if (standalone || pkg['lint-staged'] !== undefined) {
+      migratedScripts = prepareLintStagedScripts(projectPath, packages, pkg.scripts, report);
+      if (!migratedScripts) {
         return false;
       }
-      if (!migrateStandaloneLintStagedConfig(projectPath, packages, silent, report)) {
+    }
+    if (standalone) {
+      rewriteLintStagedConfigFile(projectPath, report, silent);
+      if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
     } else {
-      const stagedConfig = pkg['lint-staged'] ?? DEFAULT_STAGED_CONFIG;
+      const stagedConfig =
+        pkg['lint-staged'] ??
+        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
@@ -436,9 +456,7 @@ export function installGitHooks(
     dependencies?: Record<string, string>;
   }>(packageJsonPath, (pkg) => {
     // Ensure the generated dispatcher is refreshed after dependency installs.
-    if (!pkg.scripts) {
-      pkg.scripts = {};
-    }
+    pkg.scripts = migratedScripts ?? pkg.scripts ?? {};
     if (!hasVpConfigLifecycleScript(pkg.scripts)) {
       // Yarn 2+ does not run prepare on install. Consumers can run a published
       // package's postinstall, so only private packages get it. Production
@@ -503,26 +521,63 @@ export function installGitHooks(
   return false;
 }
 
-/**
- * An existing Vite+ project adding hooks skips the config rewrite. Move its root
- * JSON lint-staged file as a fresh migration does, but only when it is the only
- * rule source and every script that runs lint-staged can switch to `vp staged`.
- */
-function migrateStandaloneLintStagedConfig(
+// A caller can pass options such as --config to an otherwise bare lint-staged script.
+function scriptsWithForwardedArgs(scripts: Record<string, string>): Set<string> {
+  const targets = new Set<string>();
+  const aliases = new Map<string, string>();
+  for (const [name, script] of Object.entries(scripts)) {
+    if (typeof script !== 'string') {
+      continue;
+    }
+    const commands = parseLiteralCommands(script, true) ?? [];
+    for (const tokens of commands) {
+      const args = tokens.map(({ value }) => value);
+      while (/^[A-Za-z_]\w*=/.test(args[0] ?? '')) {
+        args.shift();
+      }
+      const manager = args.shift();
+      if (!manager || !['npm', 'pnpm', 'yarn', 'bun', 'vp', 'vpr'].includes(manager)) {
+        continue;
+      }
+      if (manager !== 'vpr' && (args[0] === 'run' || args[0] === 'run-script')) {
+        args.shift();
+      } else if (manager === 'npm' || manager === 'vp') {
+        continue;
+      }
+      const [target, ...extra] = args;
+      if (!target || !Object.hasOwn(scripts, target)) {
+        continue;
+      }
+      if (extra.some((arg) => arg !== '--')) {
+        targets.add(target);
+      } else if (tokens === commands.at(-1)) {
+        aliases.set(name, target);
+      }
+    }
+  }
+  // Arguments reach the last command of a wrapper script. A Set also stops cycles.
+  for (const name of targets) {
+    const target = aliases.get(name);
+    if (target) {
+      targets.add(target);
+    }
+  }
+  return targets;
+}
+
+// Only commit the script changes after the rules have moved to vite.config.ts.
+function prepareLintStagedScripts(
   projectPath: string,
   packages: ReadonlyArray<WorkspacePackage>,
-  silent: boolean,
+  rootScripts: Record<string, string> | undefined,
   report?: MigrationReport,
-): boolean {
-  const packageJsonPath = path.join(projectPath, 'package.json');
-  const pkg: { scripts?: Record<string, string> } = readJsonFile(packageJsonPath);
-  const scripts = { ...pkg.scripts };
-  let scriptsChanged = false;
+): Record<string, string> | undefined {
+  const scripts = { ...rootScripts };
+  const forwarded = scriptsWithForwardedArgs(scripts);
   for (const [name, script] of Object.entries(scripts)) {
     // Options such as --config can select different rules and are not accepted by vp staged.
-    if (typeof script === 'string' && script.trim() === 'lint-staged') {
+    if (typeof script === 'string' && script.trim() === 'lint-staged' && !forwarded.has(name)) {
       scripts[name] = 'vp staged';
-      scriptsChanged = true;
     }
   }
   const reason = findLintStagedMigrationConflict(projectPath, packages, scripts);
@@ -531,22 +586,15 @@ function migrateStandaloneLintStagedConfig(
       `${reason} — keeping lint-staged. Move its rules to "staged" in vite.config.ts manually, see ${documentationUrl('/guide/migrate#lint-staged')}`,
       report,
     );
-    return false;
+    return undefined;
   }
-  rewriteLintStagedConfigFile(projectPath, report, silent);
-  if (!hasStagedConfigInViteConfig(projectPath)) {
-    return false;
-  }
-  if (scriptsChanged) {
-    editJsonFile<{ scripts?: Record<string, string> }>(packageJsonPath, (data) => {
-      data.scripts = scripts;
-      return data;
-    });
-  }
-  return true;
+  return scripts;
 }
 
-const runsLintStaged = (script: string) => /\blint-staged\b/.test(script);
+// Keep executable and module references, including Windows shims, but not filenames
+// such as lint-staged.test.ts or unrelated packages such as lint-staged-config.
+const runsLintStaged = (script: string) =>
+  /(?<![\w.-])lint-staged(?:\.(?:cmd|exe|ps1))?(?![\w.-])/i.test(script);
 
 function findLintStagedMigrationConflict(
   projectPath: string,
@@ -667,6 +715,40 @@ function hasUnsupportedLintStagedConfig(projectPath: string): boolean {
 }
 
 const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
+const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
+const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
+
+/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
+function formatsWithPrettier(
+  projectPath: string,
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): boolean {
+  const { prettierConfig, viteConfig } = detectConfigs(projectPath);
+  const scripts = Object.values(pkg.scripts ?? {}).join('\n');
+  if (
+    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
+    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
+    RUNS_OXFMT.test(scripts)
+  ) {
+    return false;
+  }
+  if (!viteConfig) {
+    return true;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  // A task in `run.tasks` can run Oxfmt too.
+  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
+    return false;
+  }
+  const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
+  // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
+  return (
+    settings === '{}' ||
+    (settings !== null &&
+      !('check' in JSON.parse(settings)) &&
+      !!readInjectedDefaults(viteConfigPath, 'fmt'))
+  );
+}
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {
   const huskyDir = path.join(projectPath, dir);

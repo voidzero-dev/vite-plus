@@ -11,7 +11,7 @@ A crashing dynamic config preserves Vitest imports while migration still rewrite
 ## `vpt replace-file-content vite.config.ts 'import { defineConfig } from '\''vite'\'';' `
 
 
-## `vpt replace-file-content vite.config.ts 'export default defineConfig({});' 'export default () => ({});'`
+## `vpt replace-file-content vite.config.ts 'export default defineConfig({});' 'export default () => ({ lint: Object.freeze({}) });'`
 
 
 ## `vpt write-file unit.test.ts 'import { test } from '\''vitest'\'';
@@ -69,7 +69,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • 1 file had imports rewritten

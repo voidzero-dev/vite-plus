@@ -16,6 +16,9 @@ export const TemplateType = {
 } as const;
 export type TemplateType = (typeof TemplateType)[keyof typeof TemplateType];
 
+// https://create.bingo/execution/#modes
+export type BingoMode = 'setup' | 'transition';
+
 export interface TemplateInfo {
   command: string;
   args: Array<string>;

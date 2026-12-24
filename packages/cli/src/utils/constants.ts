@@ -45,11 +45,11 @@ export const SKIP_LIFECYCLE_CONFIG_ENV = 'VP_SKIP_LIFECYCLE_CONFIG';
 // The TypeScript release that `vp migrate` installs for native declaration emit.
 // The dependency upgrade keeps it at the stable release that the bundled
 // rolldown-plugin-dts accepts, or else at the newest accepted rc or beta release.
-export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.0-beta';
+export const NATIVE_DTS_TYPESCRIPT_VERSION = '7.1.2';
 
 // Exact action release used by generated workflows and the @v1 migration.
 // The Renovate custom manager keeps this value current.
-export const SETUP_VP_VERSION = 'v1.22.1';
+export const SETUP_VP_VERSION = 'v1.23.1';
 
 export const TSDOWN_MIGRATION_SKILL_URL =
   'https://github.com/rolldown/tsdown/blob/main/skills/tsdown-migrate/SKILL.md';
@@ -76,22 +76,6 @@ export const VITE_PLUS_OVERRIDE_PACKAGES: Record<string, string> = process.env.V
       // vitest (Vitest would otherwise silently run mixed versions).
       vitest: VITEST_VERSION,
     };
-
-/**
- * Package-name patterns the migrator exempts from a package manager's
- * "minimum release age" gate (pnpm `minimumReleaseAgeExclude` / Yarn
- * `npmPreapprovedPackages`).
- *
- * Vite+ pins `vitest` to an exact, sometimes freshly published version, and the
- * in-tree `@vitest/*` siblings install transitively at that same version, so an
- * age gate would otherwise quarantine the Vite+-managed family and break
- * `vp install`. The `@vitest/*` glob also covers the optional `@vitest/browser-*`
- * peers the migrator pins for browser projects. This does NOT pin or manage any
- * package — it only lets the chosen versions through the user's gate, including
- * the `@vitest/coverage-*` version the coverage guard asks the user to align to
- * the bundled vitest.
- */
-export const VITEST_AGE_GATE_EXEMPT_PACKAGES = ['vitest', '@vitest/*'] as const;
 
 /**
  * When VP_FORCE_MIGRATE is set, force full dependency rewriting

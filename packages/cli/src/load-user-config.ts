@@ -4,9 +4,15 @@ import { types } from 'node:util';
 
 import { readLiteralConfig } from '../binding/index.js';
 import type { ConfigEnv, UserConfig } from './index.ts';
+import { ensureVitePlusLintRuleDefaults } from './oxlint-plugin-config.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { VITE_CONFIG_FILES } from './utils/constants.ts';
+import { configLoadError } from './utils/error.ts';
 import { parseJsonObject } from './utils/json-value.ts';
+import { pkgRoot } from './utils/path.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
+
+const staticFields = new Set<keyof UserConfig>(['check', 'lint', 'fmt', 'run', 'pack', 'staged']);
 
 export interface LoadUserConfigOptions<K extends keyof UserConfig = keyof UserConfig> {
   /** Directory for config discovery and relative paths. Defaults to process.cwd(). */
@@ -56,9 +62,35 @@ function selectFields(config: UserConfig, fields: LoadUserConfigOptions['fields'
   return Object.fromEntries(entries);
 }
 
+function withVitePlusLintDefaults(result: LoadUserConfigResult): LoadUserConfigResult {
+  const filename = path.basename(result.path);
+  if (!VITE_CONFIG_FILES.some((name) => name === filename)) {
+    return result;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(result.config, 'lint');
+  const lint: unknown = descriptor?.value;
+  if (!lint || typeof lint !== 'object' || Array.isArray(lint)) {
+    return result;
+  }
+
+  // The export can be frozen. Copy its descriptors to keep unrelated getters lazy.
+  const plugin = path.join(pkgRoot, 'dist', 'oxlint-plugin.js');
+  const defaulted = ensureVitePlusLintRuleDefaults(lint, plugin);
+  const config = Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(result.config),
+      lint: { ...descriptor, value: defaulted },
+    },
+  );
+  Reflect.setPrototypeOf(config, Reflect.getPrototypeOf(result.config));
+  return { ...result, config };
+}
+
 /**
  * Read the config as declared, without Vite plugin hooks or path normalization.
- * A dynamic file still runs its imports, top-level code and config function.
+ * Selected tool fields may skip imports, top-level code and the config function.
+ * If any requested field needs evaluation, read them all from the same export.
  */
 export function loadUserConfig<K extends keyof UserConfig = keyof UserConfig>(
   options?: LoadUserConfigOptions<K>,
@@ -77,17 +109,33 @@ export async function loadUserConfig(
     if (configFile === '') {
       throw new Error('Config file path must not be empty.');
     }
+    const snapshotFile = process.env.VP_CONFIG_SNAPSHOT_FILE;
+    if (
+      snapshotFile &&
+      !configEnv &&
+      fields?.length === 1 &&
+      (fields[0] === 'lint' || fields[0] === 'fmt')
+    ) {
+      const { readCheckSnapshot } = await import('./config-snapshot.ts');
+      const snapshot = readCheckSnapshot(snapshotFile, file, cwd, fields[0]);
+      if (snapshot) {
+        return withVitePlusLintDefaults(snapshot);
+      }
+    }
     // defineConfig injects internal plugins. Read the actual export if a caller
     // asks for plugins or the full config, even when the source is literal.
     if (
       !skipStaticExtraction &&
-      fields &&
-      !fields.includes('plugins') &&
+      fields?.every((field) => staticFields.has(field)) &&
       process.env.VP_SKIP_STATIC_CONFIG !== '1'
     ) {
       const json = readLiteralConfig(file, [...fields]);
       if (json !== null) {
-        return { path: file, dependencies: [file], config: parseJsonObject(json) };
+        return withVitePlusLintDefaults({
+          path: file,
+          dependencies: [file],
+          config: parseJsonObject(json),
+        });
       }
     }
 
@@ -115,10 +163,12 @@ export async function loadUserConfig(
     }
     // Inspect only a data property so an unrequested plugins getter stays lazy.
     observePluginPromises(Object.getOwnPropertyDescriptor(config, 'plugins')?.value);
-    return { path: file, dependencies: [...dependencies], config: selectFields(config, fields) };
+    return withVitePlusLintDefaults({
+      path: file,
+      dependencies: [...dependencies],
+      config: selectFields(config, fields),
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const failure = new Error(`Failed to load config from ${file}: ${message}`, { cause: error });
-    throw Object.assign(failure, { code: 'ERR_VP_CONFIG' });
+    throw configLoadError(file, error);
   }
 }

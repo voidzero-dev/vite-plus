@@ -4,8 +4,7 @@ import path from 'node:path';
 import type { WorkspacePackage } from '../types/index.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import type { JsonObject } from '../utils/json.ts';
-import { parseJsonValue, isJsonObject } from '../utils/json.ts';
-import { readJsonFile } from '../utils/json.ts';
+import { isJsonObject, parseJsonValue, readJsonFile } from '../utils/json.ts';
 
 export interface ConfigFiles {
   viteConfig?: string;
@@ -45,7 +44,7 @@ export const TSUP_CONFIG_FILES = [
 export const PRETTIER_CONFIG_FILES = [
   '.prettierrc',
   '.prettierrc.json',
-  '.prettierrc.jsonc',
+  '.prettierrc.json5',
   '.prettierrc.yaml',
   '.prettierrc.yml',
   '.prettierrc.toml',
@@ -89,7 +88,7 @@ const MIGRATION_WARNING_DETECTIONS = [
     ],
     packageJsonField: 'jest',
     warning:
-      'Jest configuration detected. Vitest is highly compatible with Jest, and so we recommend migrating. See the Vitest Jest migration guide: https://vitest.dev/guide/migration/jest, then re-run vp migrate.',
+      'Jest configuration detected. vp migrate does not convert Jest tests, config, or dependencies. Follow node_modules/vite-plus/docs/guide/migrate-jest.md (online: https://viteplus.dev/guide/migrate-jest; upstream Vitest guide: https://vitest.dev/guide/migration/jest): move jest.config into test in vite.config.ts, rewrite jest.* APIs to vi from vite-plus/test, switch @testing-library/jest-dom setup to @testing-library/jest-dom/vitest, update Jest globals types to vite-plus/test, run scripts through vp test, and remove jest, ts-jest/babel-jest, @types/jest, and jest-environment-* packages.',
   },
   {
     packageName: 'turbo',
@@ -100,11 +99,112 @@ const MIGRATION_WARNING_DETECTIONS = [
   },
 ] as const;
 
+const JEST_SOURCE_EXTENSIONS = new Set([
+  ...CONFIG_SCRIPT_EXTENSIONS.map((extension) => `.${extension}`),
+  '.jsx',
+  '.tsx',
+]);
+const JEST_SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.nuxt',
+  '.output',
+  '.turbo',
+]);
+const JEST_NAMESPACE_TYPES = /(?:^|\n)\s*declare\s+namespace\s+jest\b/;
+const JEST_NAMESPACE_MATCHERS = /interface\s+(?:Matchers|CustomMatchers)\b/;
+const JEST_MATCHER_REGISTRATION = /\bexpect\s*\.\s*extend\s*\(/;
+const JEST_MATCHER_TYPES_GUIDE =
+  'Local guide: node_modules/vite-plus/docs/guide/migrate-jest.md#custom-matchers-and-testing-library-jest-dom';
+const JEST_MATCHER_TYPES_REVIEW =
+  "Jest custom matcher types do not augment Vitest 5. Declare each matcher directly on interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> in declare module 'vite-plus/test' (or 'vitest'). Return R for synchronous matchers and Promise<void> for asynchronous matchers. Avoid Assertion<T> extends CustomMatchers<T>. TypeScript can miss an incorrect return type when tests discard the result.";
+
 function hasDependency(packageJson: JsonObject, packageName: string): boolean {
   return ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => {
     const dependencies = packageJson[field];
     return typeof dependencies === 'object' && dependencies !== null && packageName in dependencies;
   });
+}
+
+function jestMatcherKinds(file: string): Array<string> {
+  let source: string;
+  try {
+    source = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const kinds: Array<string> = [];
+  if (JEST_NAMESPACE_TYPES.test(source) && JEST_NAMESPACE_MATCHERS.test(source)) {
+    kinds.push('declare namespace jest');
+  }
+  if (JEST_MATCHER_REGISTRATION.test(source)) {
+    kinds.push('expect.extend');
+  }
+  return kinds;
+}
+
+/**
+ * Vitest accepts Jest's `expect.extend` at runtime, but TypeScript can miss
+ * incorrectly typed matchers when a test discards the assertion result.
+ */
+function formatJestMatcherTypesWarning(
+  workspaceRoot: string,
+  jestPackages: ReadonlyArray<string>,
+): string | undefined {
+  // Limit the advisory scan to one second across the workspace.
+  const deadline = Date.now() + 1000;
+  const findings = new Set<string>();
+
+  function scan(directory: string): void {
+    if (Date.now() >= deadline) {
+      return;
+    }
+    let entries: Array<fs.Dirent>;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (Date.now() >= deadline) {
+        return;
+      }
+      if (entry.isDirectory()) {
+        if (!JEST_SCAN_SKIP_DIRS.has(entry.name)) {
+          scan(path.join(directory, entry.name));
+        }
+        continue;
+      }
+      if (!entry.isFile() || !JEST_SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
+        continue;
+      }
+      const file = path.join(directory, entry.name);
+      const kinds = jestMatcherKinds(file);
+      if (kinds.length > 0) {
+        const relative = path.relative(workspaceRoot, file).split(path.sep).join('/');
+        findings.add(
+          `  ${relative} (${kinds.join(', ')})\n    REVIEW [jest-matcher-types] ${JEST_MATCHER_TYPES_REVIEW}\n    ${JEST_MATCHER_TYPES_GUIDE}`,
+        );
+      }
+    }
+  }
+
+  for (const directory of jestPackages) {
+    if (Date.now() >= deadline) {
+      break;
+    }
+    scan(directory);
+  }
+  if (findings.size === 0) {
+    return undefined;
+  }
+  return `Jest custom matcher migration needs review:\n${[...findings].toSorted().join('\n')}`;
 }
 
 /**
@@ -119,6 +219,7 @@ export function detectMigrationWarnings(
     ...packages.map((workspacePackage) => path.join(projectPath, workspacePackage.path)),
   ];
   const detected = new Set<string>();
+  const jestPackages: Array<string> = [];
   let rootPackageJson: JsonObject | undefined;
 
   for (const currentPath of projectPaths) {
@@ -135,6 +236,9 @@ export function detectMigrationWarnings(
     }
     if (currentPath === projectPath) {
       rootPackageJson = packageJson;
+    }
+    if (hasDependency(packageJson, 'jest')) {
+      jestPackages.push(currentPath);
     }
 
     for (const detection of MIGRATION_WARNING_DETECTIONS) {
@@ -158,8 +262,20 @@ export function detectMigrationWarnings(
     }
   }
 
-  return MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
+  const warnings: Array<string> = MIGRATION_WARNING_DETECTIONS.flatMap(({ warning }) =>
     detected.has(warning) ? [warning] : [],
+  );
+  const matcherTypesWarning = formatJestMatcherTypesWarning(projectPath, jestPackages);
+  if (matcherTypesWarning) {
+    warnings.push(matcherTypesWarning);
+  }
+  return warnings;
+}
+
+// https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
+export function detectOxlintConfig(projectPath: string): string | undefined {
+  return ['.oxlintrc.json', '.oxlintrc.jsonc'].find((config) =>
+    fs.existsSync(path.join(projectPath, config)),
   );
 }
 
@@ -221,14 +337,9 @@ export function detectConfigs(projectPath: string): ConfigFiles {
     }
   }
 
-  // Check for oxlint configs
-  // https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
-  const oxlintConfigs = ['.oxlintrc.json', '.oxlintrc.jsonc'];
-  for (const config of oxlintConfigs) {
-    if (fs.existsSync(path.join(projectPath, config))) {
-      configs.oxlintConfig = config;
-      break;
-    }
+  const oxlintConfig = detectOxlintConfig(projectPath);
+  if (oxlintConfig) {
+    configs.oxlintConfig = oxlintConfig;
   }
 
   // Check for oxfmt configs

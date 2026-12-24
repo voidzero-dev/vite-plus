@@ -38,6 +38,29 @@ export default defineConfig({
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
 :::
 
+## `run.bail`
+
+- **Type:** `boolean`
+- **Default:** `true`
+
+Whether a failing task stops the run. When enabled (the default), `vp run` kills the tasks that are still running and starts no new ones after a task fails.
+
+Set it to `false` to keep running the other tasks, as [`vp run --no-bail`](/guide/run#failures) does. Tasks that depend on a failed task still don't run, and the run still exits with a non-zero status.
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    bail: false, // Keep running other tasks after a task fails
+  },
+});
+```
+
+`--bail`, `--no-bail`, and the `VP_RUN_BAIL` environment variable override this option.
+
+::: warning
+This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
+:::
+
 ## `run.cache`
 
 - **Type:** `boolean | { scripts?: boolean, tasks?: boolean, remote?: { url?: string, headers?: Record<string, string | undefined> } }`
@@ -312,7 +335,7 @@ tasks: {
 
 Do not put a variable in `untrackedEnv` if its value changes the task result. If a cache-reporting tool covers the variable through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking), leave it out of both `env` and `untrackedEnv`.
 
-Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt_graph/src/config/mod.rs#L473) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
+Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt_graph/src/config/mod.rs#L477) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
 
 The defaults do not include platform, container, or credential variables such as `GITHUB_*`, `VERCEL_*`, `NEXT_*`, `DOCKER_*`, or `*_TOKEN`. Add each one that a task reads to `env` if its value changes the task result, or to `untrackedEnv` if it does not.
 

@@ -1,0 +1,12 @@
+{
+  "name": "@acme/generator",
+  "version": "1.2.3",
+  "description": "Acme project conventions",
+  "type": "module",
+  "bin": {
+    "acme-generator": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

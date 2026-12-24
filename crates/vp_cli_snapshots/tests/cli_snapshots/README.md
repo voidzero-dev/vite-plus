@@ -231,6 +231,11 @@ including when a milestone wait ends at EOF. Artifacts survive temporary
 workspace cleanup. CI uploads these files and timings on successful and failed
 runs. Listing tests with `--list` neither packs packages nor creates artifacts.
 
+When a macOS job fails, CI also uploads the crash reports of the last day in
+`crash-reports/`. If a command stops without an error message, look there for the
+signal and the process that sent it. A `JetsamEvent` report records a process
+that macOS stopped because of memory pressure.
+
 ## Case-specific project files
 
 Put shared inputs in the fixture root. For a case that needs several different
@@ -311,6 +316,13 @@ A step is a bare argv array or a table:
   interactions = [ ... ] }
 ```
 
+For paths that start with `$`, `vpt` expands a leading environment variable in
+each path component. Use `$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY`
+for a managed pnpm fixture. The runner sets `VPT_REGISTRY_KEY` to `r-` followed by the
+fingerprint of the step's `VP_PM_REGISTRY` URL (default `https://registry.npmjs.org`).
+Use `VP_PM_REGISTRY` to redirect managed downloads and `NPM_CONFIG_REGISTRY`
+to redirect npm dependency requests.
+
 `argv[0]` may be `vpt`, a runner-approved shell (including system `cmd.exe`
 exposed as `cmd`), or any executable exposed by the case's Vite+ installation,
 such as `vp`, `node`, `npm`, and `pnpm` and globally installed package
@@ -359,7 +371,10 @@ steps = [
 
 - `expect-milestone` blocks until the named milestone arrives, then captures
   the rendered screen into the snapshot.
-- `write` sends raw text, `write-line` adds the platform newline.
+- `write` sends raw text, `write-line` adds the platform newline. Answer a
+  program that reads a line with `write-line`, also for an empty line: the
+  conhost of Windows can miss the wakeup for such a read, so on Windows the
+  runner then sends a Shift key release every 500 ms until the child exits.
 - `write-key` sends one of: `up`, `down`, `left`, `right`, `enter`,
   `escape`, `space`, `tab`, `backspace`, `ctrl-c`.
 
@@ -404,7 +419,7 @@ cases that do not need a different major.
 | 18         | `18.20.8`             | None; the oldest release that `vp env` must install and run.                                                                          |
 | 20         | `20.20.2`             | None; unsupported-runtime and migration cases share this version.                                                                     |
 | 22         | `22.23.4`             | `22.18.0` tests asynchronous loader and watcher hooks and the exact supported migration target. Synchronous hooks start at `22.22.3`. |
-| 24         | `24.22.1`             | `24.3.0` is the unsupported migration input; `24.11.0` is the exact supported upgrade target.                                         |
+| 24         | `24.22.1`             | `24.3.0` is the unsupported version for migration and scripts; `24.11.0` is the exact supported upgrade target.                       |
 | 26         | `26.12.1`             | None; script, bare config-file argument, and executable packaging cases share this version.                                           |
 
 CI prepares the exact versions and selectors in [`node-versions.txt`](node-versions.txt),

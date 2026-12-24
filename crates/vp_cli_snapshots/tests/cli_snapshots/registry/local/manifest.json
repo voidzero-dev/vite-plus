@@ -1,4 +1,25 @@
 {
+  "create-vp-test-agent": {
+    "name": "create-vp-test-agent",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-agent",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "create-vp-test-agent": "cli.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-agent/-/create-vp-test-agent-1.0.0.tgz",
+          "integrity": "sha512-YpkWT3d7N8vCflt9aZrn/w9eUmAnwY/BH046ZTP32dJqSjk94+5EJTI5Bd6L1F1Y5RHUZHV5ICV8AIdzGsJ2lg=="
+        }
+      }
+    }
+  },
   "vp-test-classic-ts": {
     "name": "vp-test-classic-ts",
     "dist-tags": {
@@ -39,6 +60,60 @@
         "dist": {
           "tarball": "{REGISTRY}/vp-test-echo/-/vp-test-echo-1.0.0.tgz",
           "integrity": "sha512-LH7sCetZY9OeN7OZJOvwlvT/JES6RK2pBLJVsTr7MQzwr+6iPQBPj4fqcE50fWINAFa/++iY+N5SJ7d3oRFH8Q=="
+        }
+      }
+    }
+  },
+  "vp-test-native": {
+    "name": "vp-test-native",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vp-test-native",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-native": "cli.cjs"
+        },
+        "optionalDependencies": {
+          "@vp-test/binding-darwin-arm64": "npm:vp-test-upper@1.0.0",
+          "@vp-test/binding-darwin-x64": "npm:vp-test-upper@1.0.0",
+          "@vp-test/binding-freebsd-x64": "npm:vp-test-echo@1.0.0",
+          "@vp-test/binding-linux-arm64": "npm:vp-test-upper@1.0.0",
+          "@vp-test/binding-linux-x64": "npm:vp-test-upper@1.0.0",
+          "@vp-test/binding-win32-arm64": "npm:vp-test-upper@1.0.0",
+          "@vp-test/binding-win32-x64": "npm:vp-test-upper@1.0.0"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-native/-/vp-test-native-1.0.0.tgz",
+          "integrity": "sha512-QLlRQaOoKPJn8MyguhazwYsyaqGp1hueBfFNkDZulGHTalGSZ84+GzvknO0f+TmvfsFeNC/DFmY8elvi5yZCUg=="
+        }
+      }
+    }
+  },
+  "vp-test-postinstall": {
+    "name": "vp-test-postinstall",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "vp-test-postinstall",
+        "version": "1.0.0",
+        "private": true,
+        "license": "MIT",
+        "bin": {
+          "vp-test-postinstall": "cli.cjs"
+        },
+        "scripts": {
+          "postinstall": "node postinstall.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/vp-test-postinstall/-/vp-test-postinstall-1.0.0.tgz",
+          "integrity": "sha512-LpU594NEPhgNsYGt/z7VHQKbvN/s1y9Sqp8jV+yOhnbQUHqk5XzfmIiBpxpK5Mfc2eUtP/nDhZRC/3lvoSDyTQ=="
         }
       }
     }

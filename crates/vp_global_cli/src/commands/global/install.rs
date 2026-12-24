@@ -1,47 +1,66 @@
 //! Global package installation handling.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
-    process::Stdio,
 };
 
 use console::style;
 use futures::{StreamExt, stream::FuturesUnordered};
 use indexmap::IndexMap;
-use tokio::process::Command;
 use uuid::Uuid;
+use vp_cli_help::error::format_command_args;
 use vp_js_runtime::NodeProvider;
-use vp_shared::{PrependOptions, ToolPathEnv, output, progress::Progress};
-use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
+use vp_shared::{output, progress::Progress};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
     commands::{
         env::{
             bin_config::{BinConfig, validate_bin_name},
-            config::{get_bin_dir, get_node_modules_dir, resolve_version, resolve_version_alias},
-            package_metadata::{PackageMetadata, is_legacy_install_id, is_nested_install_id},
+            config::{
+                get_bin_dir, get_node_modules_dir, resolve_global_version, resolve_version_alias,
+            },
+            package_metadata::{
+                PackageMetadata, RegistryInstall, is_legacy_install_id, is_nested_install_id,
+            },
         },
         global::{
-            LEGACY_PACKAGE_MANAGER_PACKAGES, bin_lock, is_local_package_spec, parse_package_spec,
-            update_version_spec,
+            LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
+            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
+            real_folder_path, split_package_spec, unsupported_node_message, update_version_spec,
+            version_satisfies,
         },
     },
     error::Error,
 };
 
+mod reuse;
+
 struct Package<'a> {
-    spec: &'a str,
-    install: Option<InstalledPackage>,
+    target: &'a InstallTarget,
+    install: Option<InstallOutcome>,
+}
+
+enum InstallOutcome {
+    Reused(String),
+    Prepared(Box<InstalledPackage>),
 }
 
 struct InstalledPackage {
+    registry_install: Option<RegistryInstall>,
     installed_version: Option<String>,
+    /// The package's `engines.node` constraint.
+    node_engine: Option<String>,
+    /// Install scripts that npm did not run, see [`blocked_scripts`].
+    blocked_scripts: Vec<String>,
     bin_names: Vec<String>,
     js_bins: HashSet<String>,
     install_id: String,
     install_dir: AbsolutePathBuf,
+    /// Keep the new prefix alive until activation and cleanup finish.
+    lock_file: File,
 }
 
 type InstallError = (Option<String>, Box<Error>);
@@ -81,7 +100,7 @@ pub(crate) fn is_vp_shim_target(shim_path: &vt_path::AbsolutePath) -> bool {
                     .is_some_and(|name| name == vp_shared::VP_BINARY_NAME || name == "vp")
             } else {
                 let expected = package_shim_target();
-                let resolved = shim_path.parent().map(|parent| parent.join(&target).clean());
+                let resolved = shim_path.parent().and_then(|parent| parent.join(&target).clean());
                 resolved.as_ref().is_some_and(|path| path.as_path() == expected.as_path())
                     || (target.file_name().is_some_and(|name| name == "vp")
                         && std::fs::exists(shim_path.as_path()).unwrap_or(false))
@@ -113,10 +132,9 @@ pub(crate) fn is_protected_shim(bin_name: &str, ignore_case: bool) -> bool {
 
 /// Options for [`install`].
 pub struct InstallOptions<'a> {
-    /// Node.js version to install with; resolved from the current directory
-    /// when `None`.
+    /// Node.js version to install with; `None` uses [`resolve_global_version`].
     pub node_version: Option<&'a str>,
-    /// Auto-uninstall packages whose binaries conflict.
+    /// Reinstall even if unchanged and auto-uninstall packages whose binaries conflict.
     pub force: bool,
     /// Do not run lifecycle scripts.
     pub ignore_scripts: bool,
@@ -126,26 +144,42 @@ pub struct InstallOptions<'a> {
     pub update: bool,
 }
 
+/// A package to install.
+pub struct InstallTarget {
+    /// Spec the installed package records for later updates.
+    pub spec: String,
+    /// Registry version to install. npm's own resolution of a range or bare
+    /// name prefers releases whose `engines` fit the current Node.js, so it
+    /// can pick another version than the caller resolved.
+    pub version: Option<String>,
+    /// Registry deprecation message of `version`. npm prints its own warning
+    /// only in output that stays hidden on success.
+    pub deprecated: Option<String>,
+}
+
+impl From<String> for InstallTarget {
+    fn from(spec: String) -> Self {
+        Self { spec, version: None, deprecated: None }
+    }
+}
+
 /// Install global packages in parallel.
 pub async fn install(
-    package_specs: &[String],
+    targets: &[InstallTarget],
     options: InstallOptions<'_>,
 ) -> Result<(), InstallError> {
-    let InstallOptions { node_version, force, ignore_scripts, concurrency, update } = options;
-    if package_specs.is_empty() {
+    let InstallOptions { node_version, force, update, .. } = options;
+    if targets.is_empty() {
         return Ok(());
     }
 
-    let operation_progress = if update { "Updating" } else { "Installing" };
     let operation_past = if update { "Updated" } else { "Installed" };
 
     // 1. Parse package specs and skip legacy globals now provided by Vite+.
     let mut packages = IndexMap::<String, Package>::new();
-    for package_spec in package_specs {
-        let package_name = match parse_package_spec(package_spec) {
-            Ok((package_name, _)) => package_name,
-            Err(error) => return Err((Some(package_spec.clone()), Box::new(error))),
-        };
+    for target in targets {
+        let (package_name, _) =
+            parse_package_spec(&target.spec).map_err(|error| package_error(&target.spec, error))?;
         if package_name == "corepack" {
             return Err(package_error(
                 &package_name,
@@ -156,7 +190,7 @@ pub async fn install(
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;
         }
-        packages.insert(package_name, Package { spec: package_spec, install: None });
+        packages.insert(package_name, Package { target, install: None });
     }
     if packages.is_empty() {
         return Ok(());
@@ -170,16 +204,10 @@ pub async fn install(
             Err(error) => return Err((None, Box::new(error))),
         }
     } else {
-        // Resolve from current directory
-        let cwd = match current_dir() {
-            Ok(cwd) => cwd,
-            Err(error) => return Err((None, Box::new(error.into()))),
-        };
-        let resolution = match resolve_version(&cwd).await {
-            Ok(resolution) => resolution,
+        match resolve_global_version().await {
+            Ok(version) => version,
             Err(error) => return Err((None, Box::new(error))),
-        };
-        resolution.version
+        }
     };
 
     // 3. Ensure Node.js is installed
@@ -194,90 +222,37 @@ pub async fn install(
             }
         };
 
-    let node_bin_dir = runtime.get_bin_prefix();
-    let npm_path =
-        if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
-
     // 4. Install packages in parallel
+    let registry = match NpmRegistry::with_selected_npm(runtime.get_bin_prefix()).await {
+        Ok(registry) => registry,
+        Err(error) => return Err((None, Box::new(error))),
+    };
+    let mut first_error = prepare_installs(&mut packages, &registry, &node_version, &options).await;
     let packages_count = packages.len();
 
-    let concurrency = concurrency.max(1);
-    output::info(&format!(
-        "{} {} global {} with Node.js {}",
-        operation_progress,
-        packages_count,
-        if packages_count == 1 { "package" } else { "packages" },
-        node_version
-    ));
-
-    let progress = Progress::counter(
-        &format!("{} global packages", operation_progress),
-        packages_count as u64,
-    );
-
-    // We have to clone it because we will modify `packages` to storage package names
-    let package_names = packages.keys().cloned().collect::<Vec<_>>();
-    let mut package_names = package_names.iter();
-
-    let mut installs = FuturesUnordered::new();
-    let mut install_locks = HashMap::<String, File>::new();
-    let mut first_error = None;
-    let mut stop_scheduling = false;
-    loop {
-        while !stop_scheduling && installs.len() < concurrency {
-            let Some(package_name) = package_names.next() else { break };
-            let package = packages.get(package_name).unwrap();
-
-            installs.push(async {
-                (
-                    package_name.clone(),
-                    install_one(
-                        package_name,
-                        package.spec,
-                        &npm_path,
-                        &node_bin_dir,
-                        ignore_scripts,
-                    )
-                    .await,
-                )
-            });
-        }
-
-        if installs.is_empty() {
-            break;
-        }
-
-        match installs.next().await {
-            Some((package_name, Ok((installed_package, lock_file)))) => {
-                if let Some(progress) = &progress {
-                    progress.bar().inc(1);
-                }
-                packages.get_mut(&package_name).unwrap().install = Some(installed_package);
-                install_locks.insert(package_name, lock_file);
-            }
-            Some((package_name, Err(error))) => {
-                stop_scheduling = true;
-                if first_error.is_none() {
-                    first_error = Some((Some(package_name), Box::new(error)));
-                }
-            }
-            None => break,
-        }
-    }
-    drop(progress);
-
     // 5. Finalize installed packages.
-    for (index, (package_name, Package { spec, install })) in packages.into_iter().enumerate() {
-        let lock_file = install_locks.remove(&package_name);
-        let Some(InstalledPackage {
+    for (index, (package_name, Package { target, install })) in packages.into_iter().enumerate() {
+        let Some(install) = install else { continue };
+        let InstalledPackage {
+            registry_install,
             installed_version,
+            node_engine,
+            blocked_scripts,
             mut bin_names,
             mut js_bins,
             install_id,
             install_dir,
-        }) = install
-        else {
-            continue;
+            lock_file,
+        } = match install {
+            InstallOutcome::Prepared(install) => *install,
+            InstallOutcome::Reused(version) => {
+                output::raw(&format!(
+                    "Already installed {} {} (use --force to reinstall)",
+                    style(&package_name).bold(),
+                    style(version).bold()
+                ));
+                continue;
+            }
         };
 
         // Re-read ownership under the shared lock and hold it through rollback and cleanup.
@@ -430,11 +405,9 @@ pub async fn install(
         }
 
         // 5.3 Prepare metadata and remove binaries that the new install no longer provides.
-        let metadata_version = installed_version.as_deref().unwrap_or("unknown");
-
         let mut metadata = PackageMetadata::new(
             package_name.clone(),
-            metadata_version.to_string(),
+            installed_version.as_deref().unwrap_or("unknown").to_owned(),
             node_version.clone(),
             None,
             bin_names.clone(),
@@ -442,7 +415,10 @@ pub async fn install(
             "npm".to_string(),
         );
         metadata.install_id = install_id.clone();
-        metadata.version_spec = update_version_spec(spec);
+        metadata.version_spec = update_version_spec(&target.spec);
+        metadata.source_spec = non_registry_spec(&target.spec);
+        metadata.registry_install = registry_install;
+        metadata.blocked_scripts = !blocked_scripts.is_empty();
 
         let mut rollback = BinRollback::default();
         let result = async {
@@ -459,14 +435,7 @@ pub async fn install(
             for bin_name in &bin_names {
                 rollback.capture_bin(&bin_dir, bin_name).await?;
                 create_package_shim(&bin_dir, bin_name, &package_name).await?;
-                BinConfig::new(
-                    bin_name.clone(),
-                    package_name.clone(),
-                    metadata_version.to_string(),
-                    node_version.clone(),
-                )
-                .save()
-                .await?;
+                metadata.bin_config(bin_name.clone()).save().await?;
             }
             Ok::<(), Error>(())
         }
@@ -504,6 +473,34 @@ pub async fn install(
                 .join(", ");
             output::raw(&format!("  Bins: {}", bins));
         }
+        // npm only warns about an unsupported Node.js, and its output stays
+        // hidden on success.
+        if let Some(node_engine) = node_engine.as_deref()
+            && !version_satisfies(&node_version, node_engine)
+        {
+            output::warn(&unsupported_node_message(
+                &node_version,
+                node_engine,
+                &package_name,
+                installed_version.as_deref().unwrap_or("unknown"),
+            ));
+        }
+        if let (Some(version), Some(message)) = (&target.version, &target.deprecated) {
+            output::warn(&deprecation_message(&package_name, version, message));
+        }
+        if !blocked_scripts.is_empty() {
+            let hint = BlockedScriptsHint {
+                package_name: &package_name,
+                spec: &target.spec,
+                update,
+                // An update always passes the Node.js version, so it is not a choice of the user.
+                node_option: options.node_version.filter(|_| !update),
+                // npm copies the folder if the `install-links` setting is on.
+                local_folder: metadata.linked_folder().or_else(|| real_folder_path(&target.spec)),
+                env_name: vp_pm_cli::npm_config_env_name("allow-scripts"),
+            };
+            output::warn(&hint.message(&blocked_scripts));
+        }
         if index + 1 < packages_count {
             output::raw("");
         }
@@ -512,38 +509,94 @@ pub async fn install(
     if let Some(error) = first_error { Err(error) } else { Ok(()) }
 }
 
-/// Install one package into a unique final prefix.
+/// Prepare packages concurrently, keeping results in input order for activation.
+async fn prepare_installs(
+    packages: &mut IndexMap<String, Package<'_>>,
+    registry: &NpmRegistry,
+    node_version: &str,
+    options: &InstallOptions<'_>,
+) -> Option<InstallError> {
+    let operation = if options.update { "Updating" } else { "Installing" };
+    let count = packages.len();
+    let noun = if count == 1 { "package" } else { "packages" };
+    let npm = match &registry.selected_npm {
+        Some(npm) => format!(" and npm {}", npm.version),
+        None => String::new(),
+    };
+    output::info(&format!("{operation} {count} global {noun} with Node.js {node_version}{npm}"));
+    let progress = Progress::counter(&format!("{operation} global packages"), count as u64);
+
+    let mut queue = packages.iter_mut().map(|(name, package)| async move {
+        let result = install_one(name, package.target, registry, node_version, options).await;
+        (name, package, result)
+    });
+    let mut installs: FuturesUnordered<_> =
+        queue.by_ref().take(options.concurrency.max(1)).collect();
+    let mut first_error = None;
+    while let Some((name, package, result)) = installs.next().await {
+        match result {
+            Ok(outcome) => {
+                package.install = Some(outcome);
+                if let Some(progress) = &progress {
+                    progress.bar().inc(1);
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert_with(|| package_error(name, error));
+            }
+        }
+        // After an error, finish in-flight installs without starting new ones.
+        if first_error.is_none()
+            && let Some(next) = queue.next()
+        {
+            installs.push(next);
+        }
+    }
+    first_error
+}
+
+/// Reuse an active registry installation or prepare a unique final prefix.
 async fn install_one(
     package_name: &str,
-    package_spec: &str,
-    npm_path: &AbsolutePathBuf,
-    node_bin_dir: &AbsolutePathBuf,
-    ignore_scripts: bool,
-) -> Result<(InstalledPackage, File), Error> {
+    target: &InstallTarget,
+    registry: &NpmRegistry,
+    node_version: &str,
+    options: &InstallOptions<'_>,
+) -> Result<InstallOutcome, Error> {
+    let pinned = target
+        .version
+        .as_deref()
+        .map(|version| exact_version_spec(package_name, &target.spec, version));
+    let package_spec = pinned.as_deref().unwrap_or(&target.spec);
+    let source = reuse::RegistrySpec::parse(package_spec, options.ignore_scripts);
+    if !options.force
+        && !options.update
+        && let Some(source) = &source
+        && let Some(version) = source.try_reuse(package_name, registry, node_version).await?
+    {
+        return Ok(InstallOutcome::Reused(version));
+    }
+
     // 1. Create an immutable install directory.
     let install_id = new_install_id();
     let install_dir = PackageMetadata::installation_dir_for(package_name, &install_id)?;
     let lock_file = lock_install_dir(&install_dir)?;
-    tokio::fs::create_dir_all(&install_dir).await?;
+    // With `strict-allow-scripts`, npm fails if the parent of `node_modules` does not exist.
+    let root = if cfg!(windows) { install_dir.clone() } else { install_dir.join("lib") };
+    tokio::fs::create_dir_all(&root).await?;
 
     // 2. Run npm install with prefix set to the final installation directory.
-    //    Pipe stdout/stderr so npm output is hidden on success, shown on failure
-    let mut env = ToolPathEnv::from_env();
-    env.prepend(node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-    let mut command = Command::new(npm_path.as_path());
-    command.args(["install", "-g", "--no-fund", &package_spec]);
-    if ignore_scripts {
+    let mut command = registry.command()?;
+    command.args(["install", "-g", "--no-fund", package_spec]);
+    // `blocked_scripts` reads a warning that a lower log level or `json` in `.npmrc` hides.
+    // This also overrides a higher log level, but the log file of npm keeps the details.
+    command.args(["--loglevel=notice", "--no-json"]);
+    if options.ignore_scripts {
         command.arg("--ignore-scripts");
     }
     let output = command
         .env("npm_config_prefix", install_dir.as_path())
         .env("npm_config_update_notifier", "false")
-        .envs(env.into_envs())
-        // The spinner's raw stdin would be restored by Node when npm exits.
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .output()
         .await?;
 
@@ -590,6 +643,7 @@ async fn install_one(
     };
 
     let installed_version = package_json["version"].as_str().map(ToString::to_string);
+    let node_engine = package_json["engines"]["node"].as_str().map(ToString::to_string);
     let binary_infos = extract_binaries(&package_json, &node_modules_dir);
 
     let mut bin_names = Vec::new();
@@ -618,10 +672,104 @@ async fn install_one(
         }
     }
 
-    Ok((
-        InstalledPackage { installed_version, bin_names, js_bins, install_id, install_dir },
+    let blocked_scripts = blocked_scripts(&output.stderr);
+    Ok(InstallOutcome::Prepared(Box::new(InstalledPackage {
+        // Another npm version can run the blocked scripts, so do not reuse this installation.
+        registry_install: source
+            .filter(|_| blocked_scripts.is_empty())
+            .map(|source| source.settings),
+        installed_version,
+        node_engine,
+        blocked_scripts,
+        bin_names,
+        js_bins,
+        install_id,
+        install_dir,
         lock_file,
-    ))
+    })))
+}
+
+/// The packages whose install scripts npm blocked, such as
+/// `esbuild@0.28.1 (postinstall: node install.js)`.
+///
+/// npm 12 skips the scripts that its `allow-scripts` setting does not cover and exits
+/// successfully. npm 11 runs them and only prints a similar notice.
+fn blocked_scripts(npm_stderr: &[u8]) -> Vec<String> {
+    let stderr = String::from_utf8_lossy(npm_stderr);
+    console::strip_ansi_codes(&stderr)
+        .lines()
+        // The `heading` setting replaces `npm`.
+        .filter_map(|line| Some(line.split_once(" warn install-scripts ")?.1))
+        .skip_while(|line| !line.contains("install scripts blocked because"))
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|entry| entry.contains(" ("))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How to run the scripts that npm blocked while it installed a package.
+#[derive(Default)]
+struct BlockedScriptsHint<'a> {
+    package_name: &'a str,
+    spec: &'a str,
+    /// Whether `vp update -g` installed the package.
+    update: bool,
+    /// Value of `--node`.
+    node_option: Option<&'a str>,
+    /// Real path of the local folder that `spec` names.
+    local_folder: Option<AbsolutePathBuf>,
+    /// Environment variable that overrides `allow-scripts` in `.npmrc`.
+    env_name: Option<String>,
+}
+
+impl BlockedScriptsHint<'_> {
+    fn message(&self, blocked_scripts: &[String]) -> String {
+        let source = non_registry_spec(self.spec);
+        // npm matches a folder, tarball, Git repository, or URL by its source, not by its name.
+        let allowed_source = source.as_deref().map(|source| match &self.local_folder {
+            Some(folder) => folder.as_path().display().to_string(),
+            // `#` starts a comment in `.npmrc`, and npm does not match a Git tag or branch.
+            None => source.split('#').next().unwrap_or(source).to_owned(),
+        });
+        let allowed: Vec<_> = blocked_scripts
+            .iter()
+            .filter_map(|entry| entry.split_once(' '))
+            .map(|(package, _)| match (split_package_spec(package).0, &allowed_source) {
+                (name, Some(source)) if name == self.package_name => source.as_str(),
+                (name, _) => name,
+            })
+            .collect();
+        let allowed = format!("`{}`", allowed.join(","));
+        // `vp install -g` can resolve a name or range to an older release than the update did.
+        let operation = if self.update { "update" } else { "install" };
+        // An update by name uses the recorded tag or range, but `latest` is not recorded.
+        let is_recorded = self.update && update_version_spec(self.spec).is_some();
+        let spec = if is_recorded { self.package_name } else { self.spec };
+        let mut args = vec!["vp", operation, "-g"];
+        if let Some(node_version) = self.node_option {
+            args.extend(["--node", node_version]);
+        }
+        args.push(source.as_deref().unwrap_or(spec));
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let command = format_command_args(None, &args);
+        // A setting or a command with a redacted credential would fail.
+        let is_usable = |text: &String| !text.contains("***");
+        let allowed = Some(allowed).filter(is_usable);
+        let command = command.filter(is_usable).map(|command| format!("run `{command}` again"));
+        let list = match &self.env_name {
+            Some(name) => {
+                format!("list in the `{name}` environment variable, which overrides .npmrc files,")
+            }
+            None => "`allow-scripts` list in your user .npmrc file".to_owned(),
+        };
+        format!(
+            "npm blocked these install scripts:\n  {}\nTo allow them, add {} to the \
+             comma-separated {list} and {}.",
+            blocked_scripts.join("\n  "),
+            allowed.as_deref().unwrap_or("the packages"),
+            command.as_deref().unwrap_or("install the package again"),
+        )
+    }
 }
 
 fn new_install_id() -> String {
@@ -1191,7 +1339,9 @@ pub(crate) fn extract_binaries(
         }
     }
 
-    let package_root = package_dir.clean();
+    let Some(package_root) = package_dir.clean() else {
+        return Vec::new();
+    };
     bins.retain_mut(|bin| {
         if bin.name.starts_with('@') {
             if let Some((_, name)) = bin.name.split_once('/') {
@@ -1200,7 +1350,10 @@ pub(crate) fn extract_binaries(
         }
         // Like pnpm, check lexical containment without requiring the target to exist.
         validate_bin_name(&bin.name).is_ok()
-            && package_dir.join(&bin.path).clean().as_path().starts_with(package_root.as_path())
+            && package_dir
+                .join(&bin.path)
+                .clean()
+                .is_some_and(|p| p.as_path().starts_with(package_root.as_path()))
     });
     // Match npm: later valid entries overwrite earlier targets for the same command.
     bins.into_iter()
@@ -1448,8 +1601,11 @@ mod tests {
     async fn test_concurrent_installs_prepare_outside_lock_and_keep_active_installation() {
         use std::os::unix::fs::PermissionsExt;
 
+        use tokio::process::Command;
+
         let temp = tempfile::tempdir().unwrap();
-        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |env| async move {
+        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
             // A local npm stand-in exercises activation without downloads or lifecycle scripts.
             let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
             std::fs::create_dir_all(&node_bin).unwrap();
@@ -1466,7 +1622,7 @@ touch "$npm_config_prefix/prepared"
             std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
 
             let lock = bin_lock::acquire().await.unwrap();
-            let specs = vec!["test-package".to_string()];
+            let specs = [InstallTarget::from("test-package".to_string())];
             let options = || InstallOptions {
                 node_version: Some("22.18.0"),
                 force: false,
@@ -1518,7 +1674,7 @@ touch "$npm_config_prefix/prepared"
 
         let temp = tempfile::tempdir().unwrap();
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, temp.path())],
+            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
             |env| async move {
                 // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
                 let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
@@ -1547,17 +1703,126 @@ printf '#!/bin/sh\n' > "$package/cli"
                     update: false,
                 };
 
-                install(&["pkg-a".to_string()], options(false)).await.unwrap();
+                install(&["pkg-a".to_string().into()], options(false)).await.unwrap();
                 let bin_dir = get_bin_dir().unwrap();
                 std::fs::write(bin_dir.join("foreign").as_path(), b"user file").unwrap();
 
-                assert!(install(&["pkg-b".to_string()], options(true)).await.is_err());
+                assert!(install(&["pkg-b".to_string().into()], options(true)).await.is_err());
                 assert!(PackageMetadata::load("pkg-a").await.unwrap().is_some());
                 assert_eq!(BinConfig::load("shared").await.unwrap().unwrap().package, "pkg-a");
                 assert!(PackageMetadata::load("pkg-b").await.unwrap().is_none());
             },
         )
         .await;
+    }
+
+    #[test]
+    fn test_blocked_scripts_come_from_the_npm_12_warning() {
+        // npm 12.2.3 wrote this for `npm install -g`; the second entry is added.
+        let stderr = b"npm warn deprecated old@1.0.0: use (new) instead\n\
+            npm warn install-scripts 2 packages had install scripts blocked because they are not covered by allowScripts:\n\
+            npm warn install-scripts   @opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)\n\
+            npm warn install-scripts   native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)\n\
+            npm warn install-scripts\n\
+            npm warn install-scripts Run `npm install -g --allow-scripts=@opencode/cli,native` to allow these scripts once, or `npm config set allow-scripts=@opencode/cli,native --location=user` to allow them for all global installs.\n";
+        let blocked = blocked_scripts(stderr);
+        assert_eq!(
+            blocked,
+            [
+                "@opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)",
+                "native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)",
+            ]
+        );
+        let stderr = String::from_utf8_lossy(stderr).replace("npm warn", "custom warn");
+        assert_eq!(blocked_scripts(stderr.as_bytes()), blocked);
+
+        // npm 11 runs the scripts that it lists.
+        let notice = b"npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:\n\
+            npm warn install-scripts   esbuild@0.28.1 (postinstall: node install.js)\n";
+        assert!(blocked_scripts(notice).is_empty());
+    }
+
+    #[test]
+    fn test_blocked_scripts_message_names_the_setting_and_the_command() {
+        let blocked = ["tool@1.0.0 (install: a)", "@scope/native@2.0.0 (install: b)"];
+        let blocked = blocked.map(str::to_owned);
+        let last_line =
+            |hint: BlockedScriptsHint| hint.message(&blocked).lines().last().unwrap().to_owned();
+        let hint = |spec: &str| {
+            last_line(BlockedScriptsHint { package_name: "tool", spec, ..Default::default() })
+        };
+        let expected = |packages: &str, retry: &str| {
+            format!(
+                "To allow them, add {packages} to the comma-separated `allow-scripts` list in \
+                 your user .npmrc file and {retry}."
+            )
+        };
+
+        assert_eq!(
+            hint("tool@next"),
+            expected("`tool,@scope/native`", "run `vp install -g \"tool@next\"` again")
+        );
+        assert_eq!(
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                node_option: Some("24.24.0"),
+                ..Default::default()
+            }),
+            expected("`tool,@scope/native`", "run `vp install -g --node 24.24.0 tool` again")
+        );
+        assert_eq!(
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                env_name: Some("npm_config_allow_scripts".to_owned()),
+                ..Default::default()
+            }),
+            "To allow them, add `tool,@scope/native` to the comma-separated list in the \
+             `npm_config_allow_scripts` environment variable, which overrides .npmrc files, and \
+             run `vp install -g tool` again."
+        );
+        // No shell-independent quotes exist for `^`.
+        assert_eq!(hint("tool@^1"), expected("`tool,@scope/native`", "install the package again"));
+        let update_hint = |spec: &str| {
+            let package_name = "tool";
+            last_line(BlockedScriptsHint { package_name, spec, update: true, ..Default::default() })
+        };
+        for spec in ["tool", "tool@^1", "tool@npm:other@1"] {
+            assert_eq!(
+                update_hint(spec),
+                expected("`tool,@scope/native`", "run `vp update -g tool` again")
+            );
+        }
+        // The `tag` setting of npm can give a bare name another release.
+        assert_eq!(
+            update_hint("tool@latest"),
+            expected("`tool,@scope/native`", "run `vp update -g \"tool@latest\"` again")
+        );
+        let url = "tool@https://example.com/tool.tgz";
+        assert_eq!(
+            update_hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp update -g \"{url}\"` again")
+            )
+        );
+        assert_eq!(
+            hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp install -g \"{url}\"` again")
+            )
+        );
+        let git = "tool@git+https://example.com/tool.git";
+        assert_eq!(
+            hint(&format!("{git}#v1")),
+            expected(&format!("`{git},@scope/native`"), "install the package again")
+        );
+        assert_eq!(
+            hint("tool@https://user:secret@example.com/tool.tgz"),
+            expected("the packages", "install the package again")
+        );
     }
 
     #[test]

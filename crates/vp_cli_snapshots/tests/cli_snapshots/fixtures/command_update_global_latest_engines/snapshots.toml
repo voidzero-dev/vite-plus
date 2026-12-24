@@ -1,0 +1,245 @@
+# Every release above 1.0.2 declares `engines.node: ">=99"` and, like Angular
+# CLI, exits with status 3 on an older Node.js. The registry marks 1.0.2 as
+# deprecated. On any runner, npm's own resolution of a range or bare name falls
+# back to 1.0.1, while the registry lookup that decides the update reports a
+# newer version. The `latest` tag of vp-test-deprecated-latest names its
+# deprecated 1.1.0. vp-test-engine-postinstall 2.0.0 also requires Node.js >=99,
+# but both of its releases run on any Node.js and report whether `postinstall` ran.
+
+[[case]]
+name = "command_update_global_newest_supported"
+vp = "global"
+comment = "A plain `vp update -g` installs the newest release that supports the active Node.js and is not deprecated when the newest release does not support it."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { argv = ["vpt", "json-edit", "$VP_HOME/packages/vp-test-engine-gate.json", "versionSpec", "null"], comment = "should follow the `latest` tag, like a bare install made when 1.0.0 was the newest release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should update to 1.0.1, not the deprecated 1.0.2 or 2.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_keeps_supported_install"
+vp = "global"
+comment = "A plain `vp update -g` keeps a working installation when the newer release's `engines` exclude the active Node.js."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate"], comment = "should install 1.0.1, the newest release that supports this Node.js and is not deprecated" },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should keep 1.0.1 and name the Node.js requirement of 2.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should still run", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_skips_deprecated"
+vp = "global"
+comment = "A plain `vp update -g` skips a deprecated release that its recorded range resolves to."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { argv = ["vpt", "json-edit", "$VP_HOME/packages/vp-test-engine-gate.json", "versionSpec", "~1.0.0"], comment = "should follow `~1.0.0`, like an install made when 1.0.0 was the newest 1.0 release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should update to 1.0.1 and name the deprecation of 1.0.2", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.1", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_keeps_over_deprecated"
+vp = "global"
+comment = "A plain `vp update -g` keeps the installed release when every newer release in its range is deprecated."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@~1.0.0"], comment = "should install 1.0.1, not the deprecated 1.0.2" },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should keep 1.0.1", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.1", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_latest_engines"
+vp = "global"
+comment = "`vp update -g --latest` installs the release the `latest` tag names, even when its `engines` exclude the active Node.js (issue #3876)."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.1.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-gate"], comment = "should update to 2.0.0, not fall back to the engine-compatible 1.0.1", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not downgrade the installed version", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_latest_blocked_scripts"
+vp = "global"
+comment = "After npm 12 blocks the scripts of a `--latest` update, the command in the warning installs the same version again. npm alone would select the engine-compatible 1.0.0."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-postinstall@1.0.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-engine-postinstall"], comment = "should update to 2.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 2.0.0 again", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], comment = "should have nothing to do, because the scripts ran", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_blocked_scripts"
+vp = "global"
+comment = "The command in the warning also keeps the version and the range of an update to a version range."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-postinstall@1.0.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall@*"], comment = "should update to 2.0.0", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 2.0.0 again, not fall back to the engine-compatible 1.0.0", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-postinstall.json", 'versionSpec": "*"'], comment = "should keep the range for later updates", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_kept_blocked_scripts"
+vp = "global"
+comment = "An update keeps 1.0.0, because 2.0.0 does not support the Node.js version. The command in the warning installs 1.0.0 again."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "vp-test-engine-postinstall"], comment = "should install 1.0.0", snapshot = false },
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--reinstall-node-mismatch", "vp-test-engine-postinstall"], comment = "should install 1.0.0 for the new Node.js version", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], envs = [["npm_config_allow_scripts", "vp-test-engine-postinstall"]], comment = "should install 1.0.0 again", continue-on-failure = true },
+  { argv = ["vp-test-engine-postinstall"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_node_mismatch_blocked_scripts"
+vp = "global"
+comment = "Blocked scripts do not override the choice to keep a package on its Node.js version."
+env = { VP_NODE_VERSION = "22.23.4" }
+steps = [
+  { argv = ["vp", "env", "default", "npm@12.0.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "vp-test-engine-postinstall@1.0.0"], comment = "should install 1.0.0 with blocked scripts", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--ignore-node-mismatch", "vp-test-engine-postinstall"], comment = "should not install the package again", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-postinstall"], comment = "should ask for `--reinstall-node-mismatch`", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-postinstall.json", '"node": "20.20.2"'], comment = "should keep the Node.js version", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-postinstall"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_engines"
+vp = "global"
+comment = "An update to a version range installs the newest version in the range."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.1.0"], comment = "should install the pinned release", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@^1.0.0"], comment = "should update to 1.2.0, not fall back to the engine-compatible 1.0.1", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "should not downgrade the installed version", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/vp-test-engine-gate.json", 'versionSpec": "^1.0.0"'], comment = "should record the range, not the installed version" },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_replaces_tarball"
+vp = "global"
+comment = "An explicit registry version replaces a package installed from a tarball. The update resolves it like any other explicit version."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "./tarballs/vp-test-engine-gate-1.1.0.tgz"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@^1.0.0"], comment = "should update to 1.2.0, not fall back to the engine-compatible 1.0.1", continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "./tarballs/vp-test-engine-gate-1.0.2.tgz"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@1.0.2"], comment = "should install the same version from the registry and print its deprecation message", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate"], comment = "should follow the registry now", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_range_deprecated"
+vp = "global"
+comment = "An update to a version range installs the newest version in the range and names its deprecation."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-engine-gate@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-engine-gate@~1.0.0"], comment = "should update to the deprecated 1.0.2 and print the deprecation message", continue-on-failure = true },
+  { argv = ["vp-test-engine-gate"], comment = "should run 1.0.2", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-engine-gate"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_latest_deprecated"
+vp = "global"
+comment = "`vp update -g --latest` installs the release the `latest` tag names and names its deprecation."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "vp-test-deprecated-latest@1.0.0"], comment = "should install 1.0.0", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "vp-test-deprecated-latest"], comment = "should update to the deprecated 1.1.0 and print the deprecation message", continue-on-failure = true },
+  { argv = ["vp-test-deprecated-latest"], comment = "should run 1.1.0", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-deprecated-latest"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_alias_latest_engines"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "`vp update -g --latest` on an npm alias installs the release the aliased package's `latest` tag names."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "engine-gate-alias@npm:vp-test-engine-gate@1.1.0"], comment = "should install the pinned alias", snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g", "--latest", "engine-gate-alias"], comment = "should update to 2.0.0, not fall back to the engine-compatible 1.0.1", continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "engine-gate-alias"], comment = "should not downgrade the installed version", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/engine-gate-alias.json", 'versionSpec": "npm:vp-test-engine-gate"'], comment = "should keep the alias, not the installed version" },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "engine-gate-alias"], continue-on-failure = true },
+]
+
+[[case]]
+name = "global_install_reuse_node_engines"
+vp = "global"
+comment = "A bare name or range can reuse the latest compatible, non-deprecated release. An explicit tag selects its own release even if it requires a newer Node.js."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@1.0.1"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@^1"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+]
+
+[[case]]
+name = "global_install_reuse_npm_engine_strict"
+vp = "global"
+comment = "Enabling engine-strict makes npm reject the same explicit tag that previously installed with a warning."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "vp-test-engine-gate@latest"] },
+  { argv = ["node", "install-error.mjs", "vp-test-engine-gate@latest"], envs = [["npm_config_engine_strict", "true"]], continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "vp-test-engine-gate"], comment = "The failed install keeps 2.0.0 active." },
+]
+
+[[case]]
+name = "global_install_reuse_npm_before"
+vp = "global"
+comment = "A release date cutoff excludes the installed pin. npm rejects the exact request and selects an older release for the bare name."
+steps = [
+  { tty = false, argv = ["vp", "i", "-g", "yocto-queue@1.2.2"] },
+  { argv = ["node", "install-error.mjs", "yocto-queue@1.2.2"], envs = [["npm_config_before", "2024-01-01"]], continue-on-failure = true },
+  { argv = ["vp", "list", "-g", "yocto-queue"], comment = "The failed install keeps 1.2.2 active." },
+  { tty = false, argv = ["vp", "i", "-g", "yocto-queue"], envs = [["npm_config_before", "2024-01-01"]] },
+]

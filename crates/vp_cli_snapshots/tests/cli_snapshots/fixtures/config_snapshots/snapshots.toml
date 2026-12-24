@@ -1,0 +1,81 @@
+[[case]]
+name = "staged_isolates_check_config"
+vp = "local"
+steps = [
+  { argv = ["git", "init", "--quiet"], snapshot = false },
+  { argv = ["git", "add", "input.js"], snapshot = false },
+  { argv = ["vp", "staged", "--no-stash"], snapshot = false },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Staged and check each evaluate the config once." },
+  { argv = ["vp", "check", "input.js"], snapshot = false },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "A separate invocation evaluates the config again." },
+]
+
+[[case]]
+name = "run_isolates_checks"
+vp = "local"
+steps = [
+  { argv = ["vp", "run", "--no-cache", "verify"], snapshot = false },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Each check evaluates the config once, even with the task cache disabled." },
+]
+
+[[case]]
+name = "run_isolates_tracked_tasks"
+vp = "local"
+steps = [
+  { argv = ["vp", "run", "verify"], snapshot = false },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Each cacheable task tracks its own config inputs. Its child tools reuse that evaluation." },
+]
+
+[[case]]
+name = "check_snapshot_lifetime"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/.vite-temp/keep.txt", "keep"], snapshot = false },
+  { argv = ["vp", "check", "--fix", "input.js"], snapshot = false },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Both tools reuse the runtime config from check." },
+  { argv = ["vpt", "list-dir", "node_modules/.vite-temp"], comment = "Check removes its own file on exit and preserves other files." },
+]
+
+[[case]]
+name = "check_skips_disabled_fmt"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.mjs", "import { appendFileSync } from 'node:fs'; appendFileSync('evaluations.txt', 'evaluated\\n'); export default { fmt: Object.freeze({ semi: false }), lint: {} }"], snapshot = false },
+  { argv = ["vp", "check", "--no-fmt", "input.js"], comment = "A dynamic fmt block alone does not require evaluation with --no-fmt." },
+  { argv = ["vp", "check", "input.js"], comment = "Without the flag, check loads the dynamic semicolon setting." },
+  { argv = ["vpt", "print-file", "evaluations.txt"], comment = "Only the second invocation evaluates the config." },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "throw Error('evaluated'); export default { check: { fmt: false }, fmt: getFmt(), lint: {} }"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], comment = "A literal check.fmt setting also keeps lint on the static path." },
+]
+
+[[case]]
+name = "check_skips_fmt_getter"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { lint: Object.freeze({}), get fmt() { throw Error('unexpected fmt read') } }"], snapshot = false },
+  { argv = ["vp", "check", "--no-fmt", "input.js"], comment = "Dynamic lint settings still need JavaScript." },
+  { argv = ["vp", "check", "input.js"], comment = "With formatting enabled, the getter error identifies the config file.", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "export default { check: Object.freeze({ fmt: false }), get fmt() { throw Error('unexpected fmt read') } }"], snapshot = false },
+  { argv = ["vp", "check", "input.js"], comment = "The config can also disable formatting at runtime." },
+]
+
+[[case]]
+name = "static_check"
+vp = "local"
+steps = [
+  { argv = ["vpt", "mkdir", "node_modules"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.mjs", "throw new Error('evaluated'); export default { fmt: { semi: false }, lint: {} }"], snapshot = false },
+  { argv = ["vp", "check", "input.js"] },
+  { argv = ["vpt", "stat-file", "node_modules/.vite-temp"], comment = "Static settings require no runtime snapshot." },
+]
+
+[[case]]
+name = "check_in_workspace_package"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"type\": \"module\", \"workspaces\": [\"packages/*\"] }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/input.js", "export const value = 1\n"], snapshot = false },
+  { argv = ["vp", "check", "--no-lint", "input.js"], cwd = "packages/app" },
+  { argv = ["vpt", "print-file", "packages/app/evaluations.txt"], comment = "The tool reuses the root config that check evaluated in the package directory." },
+]

@@ -470,7 +470,7 @@ Templates operate in two modes:
 - Optionally cleans up old files
 - Preserves existing git history
 
-The CLI automatically infers the correct mode based on whether running in an existing repo.
+Bingo's CLI infers the mode from a `.git` entry in the target directory. `vp create` does not rely on this inference: it passes `--mode setup` to interactive runs of local Bingo generators, and `vp create --transition` passes `--mode transition`. See [RFC: Re-apply Generators with `vp create --transition`](./create-transition.md).
 
 ### 4. Blocks and Presets
 

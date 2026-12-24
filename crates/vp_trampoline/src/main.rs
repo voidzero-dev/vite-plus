@@ -10,10 +10,8 @@
 //! The trampoline ignores Ctrl+C because the child process handles it. This
 //! prevents the termination prompt that `.cmd` wrappers produce.
 //!
-//! On Windows, `#![no_main]` and raw Win32 calls omit the CRT startup.
-//! They also omit the `std::process::Command` implementation.
-//! The standalone build recompiles `std` for size.
-//! It uses immediate-abort panics.
+//! On Windows, raw Win32 calls replace the `std::process::Command`
+//! implementation to keep the binary small.
 //! Failure messages include the operation, path, and Windows error code.
 //! See `rfcs/trampoline-exe-for-shims.md`.
 //!
@@ -22,28 +20,32 @@
 //!
 //! See: <https://github.com/voidzero-dev/vite-plus/issues/835>
 
-#![cfg_attr(windows, no_main)]
-#![cfg_attr(windows, windows_subsystem = "console")]
+// Keep this condition in sync with win::startup. The custom entry point
+// requires the dynamic MSVC runtime and cannot unwind.
+#![cfg_attr(
+    all(
+        windows,
+        target_env = "msvc",
+        panic = "abort",
+        not(target_feature = "crt-static"),
+        not(test)
+    ),
+    no_std,
+    no_main,
+    windows_subsystem = "console"
+)]
+
+extern crate alloc;
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cmdline;
 #[cfg(windows)]
 mod win;
 
-/// The linker uses this symbol as the console entry point.
-/// Thus, the build does not need an `/ENTRY:` flag.
-/// The `std` runtime does not initialize. See win.rs.
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-#[allow(non_snake_case)]
-pub extern "C" fn mainCRTStartup() -> ! {
-    win::run()
-}
-
 #[cfg(not(windows))]
-fn main() {
-    portable::run();
-}
+use portable::run as main;
+#[cfg(windows)]
+use win::run as main;
 
 #[cfg(any(not(windows), test))]
 #[cfg_attr(windows, allow(dead_code))]

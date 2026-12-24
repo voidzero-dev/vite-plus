@@ -30,11 +30,13 @@ impl Resolve<DlxArgs> for Pnpm {
             return CommandResolution::Noop;
         };
 
+        // pnpm before 10.14 reads its options only before `dlx`. After `dlx`, it takes `--silent`
+        // as the package.
         let mut cmd = CommandBuilder::new("pnpm");
-        cmd.repeated("--package", args.package.iter());
-        cmd.arg("dlx")
+        cmd.repeated("--package", args.package.iter())
             .arg_if("-c", args.shell_mode)
             .arg_if("--silent", args.silent)
+            .arg("dlx")
             .arg(package_spec)
             .extend(command_args);
         cmd.into()
@@ -54,7 +56,8 @@ impl Resolve<DlxArgs> for Npm {
         for package in &args.package {
             cmd.arg(vt_str::format!("--package={package}"));
         }
-        if !args.shell_mode && !args.package.is_empty() {
+        // With `--package`, a bare name is a command. Only a spec such as `yo@5` names a package.
+        if !args.shell_mode && !args.package.is_empty() && package_spec.contains('@') {
             cmd.arg(vt_str::format!("--package={package_spec}"));
         }
         // npm 6 `npx` never prompts, and takes the word after an unknown `--yes` as its value.
@@ -239,18 +242,34 @@ mod tests {
         let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.contains(&"-c".to_string()));
-        assert!(command.args.contains(&"--package".to_string()));
+        assert_eq!(command.args, vec!["--package", "cowsay", "-c", "dlx", "echo hello | cowsay"]);
     }
 
     #[test]
     fn test_pnpm_dlx_with_silent() {
-        let mut options = dlx_args("create-vue", &["my-app"]);
+        for version in ["7.33.7", "9.15.9", "10.13.1", "10.14.0", "12.30.1"] {
+            let mut options = dlx_args("create-vue", &["my-app"]);
+            options.silent = true;
+            let command = expect_run(resolve(&pnpm(version), options).outcome);
+
+            assert_eq!(command.program, "pnpm");
+            assert_eq!(command.args, vec!["--silent", "dlx", "create-vue", "my-app"], "{version}");
+        }
+    }
+
+    #[test]
+    fn test_pnpm_dlx_with_packages_shell_mode_and_silent() {
+        let mut options = dlx_args("echo hello | cowsay", &[]);
+        options.package = vec!["cowsay".to_string()];
+        options.shell_mode = true;
         options.silent = true;
-        let command = expect_run(resolve(&pnpm("10.0.0"), options).outcome);
+        let command = expect_run(resolve(&pnpm("9.15.9"), options).outcome);
 
         assert_eq!(command.program, "pnpm");
-        assert!(command.args.contains(&"--silent".to_string()));
+        assert_eq!(
+            command.args,
+            vec!["--package", "cowsay", "-c", "--silent", "dlx", "echo hello | cowsay"]
+        );
     }
 
     #[test]
@@ -273,8 +292,9 @@ mod tests {
 
     #[test]
     fn test_npm_exec_with_packages() {
-        let mut options = dlx_args("yo", &["webapp"]);
-        options.package = vec!["yo".to_string(), "generator-webapp".to_string()];
+        // `tsc` is also an unrelated npm package.
+        let mut options = dlx_args("tsc", &["--version"]);
+        options.package = vec!["typescript".to_string(), "@types/node".to_string()];
         let command = expect_run(resolve(&npm("11.0.0"), options).outcome);
 
         assert_eq!(command.program, "npm");
@@ -282,13 +302,12 @@ mod tests {
             command.args,
             vec![
                 "exec",
-                "--package=yo",
-                "--package=generator-webapp",
-                "--package=yo",
+                "--package=typescript",
+                "--package=@types/node",
                 "--yes",
                 "--",
-                "yo",
-                "webapp"
+                "tsc",
+                "--version"
             ]
         );
     }
@@ -300,9 +319,9 @@ mod tests {
         let command = expect_run(resolve(&npm("11.0.0"), options).outcome);
 
         assert_eq!(command.program, "npm");
-        assert!(command.args.contains(&"--loglevel".to_string()));
-        assert!(command.args.contains(&"silent".to_string()));
-        assert!(command.args.contains(&"--yes".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--loglevel"));
+        assert!(command.args.iter().any(|arg| arg == "silent"));
+        assert!(command.args.iter().any(|arg| arg == "--yes"));
     }
 
     #[test]
@@ -466,7 +485,7 @@ mod tests {
         let command = expect_run(resolve(&yarn("4.0.0"), options).outcome);
 
         assert_eq!(command.program, "yarn");
-        assert!(command.args.contains(&"--quiet".to_string()));
+        assert!(command.args.iter().any(|arg| arg == "--quiet"));
     }
 
     #[test]

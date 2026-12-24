@@ -39,7 +39,9 @@ import { vitestV5Documentation } from '../vitest-v5/documentation.ts';
 import type { LockfileReader } from '../vitest-v5/lockfile.ts';
 import {
   createLockfileReader,
-  lockedVitestVersion,
+  lockedDependencyVersion,
+  lockedPnpmVersion,
+  lockedYarnWorkspaceVitestVersion,
   parsePnpmLockfile,
 } from '../vitest-v5/lockfile.ts';
 import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
@@ -71,6 +73,8 @@ const VITEST_COMMAND = /\b(?:vp\s+test|vitest)(?:\s|$)/;
 const BROWSER_SIGNAL =
   /@vitest\/browser|(?:vitest|vite-plus\/test)\/browser|vitest-browser-|browser\s*:\s*\{|--browser(?:[.=\s'"]|$)/;
 const LEGACY_RUNNER = '@voidzero-dev/vite-plus-test';
+const OWN_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+const DEPENDENCY_FIELDS = [...OWN_DEPENDENCY_FIELDS, 'peerDependencies'];
 
 interface ProjectPlan {
   directory: string;
@@ -120,13 +124,8 @@ function parseJson(source: string) {
 function record(value: unknown) {
   return isYamlMapping(value) ? value : undefined;
 }
-function dependency(pkg: JsonObject, name: string): string | undefined {
-  for (const field of [
-    'dependencies',
-    'devDependencies',
-    'optionalDependencies',
-    'peerDependencies',
-  ]) {
+function dependency(pkg: JsonObject, name: string, fields = DEPENDENCY_FIELDS): string | undefined {
+  for (const field of fields) {
     const spec = record(pkg[field])?.[name];
     if (typeof spec === 'string') {
       return spec;
@@ -198,7 +197,7 @@ function lockedSourceVersion(
   if (manager !== undefined && manager !== PackageManager.pnpm) {
     const spec = dependency(pkg, 'vitest');
     return spec && !expectedRunnerPackage
-      ? lockedVitestVersion(root, directory, manager, spec, readLockfile)
+      ? lockedDependencyVersion(root, directory, manager, 'vitest', spec, readLockfile)
       : undefined;
   }
   try {
@@ -214,9 +213,9 @@ function lockedSourceVersion(
     if (!spec) {
       return undefined;
     }
-    const entry = ['dependencies', 'devDependencies', 'optionalDependencies']
-      .map((field) => record(importer[field])?.[name])
-      .find((value) => value !== undefined);
+    const entry = OWN_DEPENDENCY_FIELDS.map((field) => record(importer[field])?.[name]).find(
+      (value) => value !== undefined,
+    );
     const metadata = record(entry);
     if (typeof metadata?.specifier === 'string' && metadata.specifier !== spec) {
       return undefined;
@@ -340,37 +339,40 @@ function sourceVersion(
   const vitePlusRange = vitePlus?.startsWith('catalog:')
     ? catalog?.(vitePlus, 'vite-plus')
     : vitePlus;
-  let spec = dependency(pkg, 'vitest');
-  if (spec?.startsWith('catalog:')) {
-    spec = catalog?.(spec, 'vitest');
-  }
-  const legacyAlias = spec?.startsWith(`npm:${LEGACY_RUNNER}@`);
-  if (spec?.startsWith('npm:vitest@')) {
-    spec = spec.slice('npm:vitest@'.length);
-  }
-  const hasOwnVitest = ['dependencies', 'devDependencies', 'optionalDependencies'].some(
-    (field) => typeof record(pkg[field])?.vitest === 'string',
-  );
+  const vitest = dependency(pkg, 'vitest');
+  const vitestRange = vitest?.startsWith('catalog:') ? catalog?.(vitest, 'vitest') : vitest;
+  const legacyAlias = vitestRange?.startsWith(`npm:${LEGACY_RUNNER}@`);
+  const spec = vitestRange?.replace(/^npm:vitest@/, '');
   // A retained peer range describes the library's consumers, not the runner
   // used by its installed Vite+ toolchain. Prefer that runner on stateless
   // reruns; an explicit runtime/dev Vitest dependency still takes precedence.
+  const hasOwnVitest = dependency(pkg, 'vitest', OWN_DEPENDENCY_FIELDS) !== undefined;
   if (!hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
     }
+    if (manager === PackageManager.yarn && vitePlusRange) {
+      const locked = lockedYarnWorkspaceVitestVersion(
+        root,
+        directory,
+        'vite-plus',
+        vitePlus,
+        vitePlusRange,
+        readLockfile,
+      );
+      if (locked) {
+        return locked;
+      }
+    }
   }
   // A stale install or catalog lock entry can still resolve upstream Vitest
   // under this name. Its version is not evidence for the declared wrapper.
   const expectedRunnerPackage = legacyAlias ? LEGACY_RUNNER : undefined;
-  const locked = lockedSourceVersion(
-    directory,
-    root,
-    pkg,
-    readLockfile,
-    manager,
-    expectedRunnerPackage,
-  );
+  const locked =
+    manager === PackageManager.yarn && vitest?.startsWith('catalog:') && spec && !legacyAlias
+      ? lockedYarnWorkspaceVitestVersion(root, directory, 'vitest', vitest, spec, readLockfile)
+      : lockedSourceVersion(directory, root, pkg, readLockfile, manager, expectedRunnerPackage);
   if (
     locked &&
     (!spec ||
@@ -395,7 +397,7 @@ function sourceVersion(
   if (spec && normalizeRange(spec)) {
     return unambiguousRunnerVersion(spec);
   }
-  if (vitePlus) {
+  if (hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
@@ -403,6 +405,13 @@ function sourceVersion(
   }
   // A workspace member commonly uses the root's test command and dependencies.
   if (directory !== root) {
+    // The root's Yarn lock entry cannot identify a member's own missing bundle.
+    if (
+      manager === PackageManager.yarn &&
+      dependency(pkg, 'vite-plus', OWN_DEPENDENCY_FIELDS) !== undefined
+    ) {
+      return undefined;
+    }
     return sourceVersion(
       root,
       root,
@@ -699,6 +708,66 @@ function scanAndRewriteFile(
   return { content: migrateNode(file, content, findings), findings };
 }
 
+/** Explain how to replace a Cloudflare package whose tests cannot start on Vitest 5. */
+function cloudflareVitest5Blocker(
+  directory: string,
+  root: string,
+  pkg: JsonObject,
+  vitestVersion: string | undefined,
+  readLockfile: LockfileReader,
+  manager: PackageManager = PackageManager.pnpm,
+): string | undefined {
+  if (vitestVersion && getMajor(vitestVersion) !== 4) {
+    return undefined;
+  }
+  const declared = ['@cloudflare/vitest-pool-workers', '@cloudflare/vitest-plugin'].find((name) =>
+    dependency(pkg, name, OWN_DEPENDENCY_FIELDS),
+  );
+  const spec = declared && dependency(pkg, declared, OWN_DEPENDENCY_FIELDS);
+  if (!declared || !spec) {
+    return undefined;
+  }
+  const resolvedSpec = spec.startsWith('catalog:')
+    ? createCatalogDependencyResolver(root, manager)?.(spec, declared)
+    : spec;
+  // The old name can be an alias of the new package.
+  const alias = /^npm:(@?[^@]+)(?:@(.+))?$/.exec(resolvedSpec ?? '');
+  const installed = detectPackageMetadata(directory, declared);
+  const name = installed?.name ?? alias?.[1] ?? declared;
+  if (name === '@cloudflare/vitest-pool-workers') {
+    if (dependency(pkg, '@cloudflare/vitest-plugin')) {
+      return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Cloudflare's codemod fails when one package.json has this package and `@cloudflare/vitest-plugin`, so change any remaining imports to `@cloudflare/vitest-plugin` and remove the old package by hand, install dependencies, then re-run migration.";
+    }
+    return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `'@cloudflare/vitest-plugin': ^1.6.1`, install dependencies, then re-run migration.";
+  }
+  if (!vitestVersion) {
+    return undefined;
+  }
+  // Without an install, use the version the migration would install.
+  const locked =
+    manager === PackageManager.pnpm
+      ? lockedPnpmVersion(root, directory, declared, spec, readLockfile)
+      : resolvedSpec &&
+        lockedDependencyVersion(
+          root,
+          directory,
+          manager,
+          declared,
+          resolvedSpec,
+          readLockfile,
+          alias?.[1],
+        );
+  const version = locked ?? installed?.version;
+  const range = alias ? alias[2] : resolvedSpec;
+  // 1.4.0 accepts Vitest 5, but its tests fail with Vitest's default module cache.
+  const tooOld = version
+    ? !isGreaterThanOrEqual(version, '1.4.3')
+    : range && normalizeRange(range) && isRangeSubset(range, '<1.4.3', { includePrerelease: true });
+  return tooOld
+    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, or 1.6.1 or later for \`vi.mock()\` factories, and this project uses ${version ?? range}. Update it, install dependencies, then re-run migration.`
+    : undefined;
+}
+
 /** Read-only preflight. Call before package-manager conversion, installs,
  * catalog updates, or generic import rewrites can erase the source version. */
 export function planVitestV5Migration(
@@ -792,6 +861,24 @@ export function planVitestV5Migration(
         ),
       );
     }
+    const cloudflareBlocker = cloudflareVitest5Blocker(
+      directory,
+      workspace.rootDir,
+      pkg,
+      version,
+      readLockfile,
+      workspace.packageManager,
+    );
+    if (cloudflareBlocker) {
+      findings.push(
+        finding(
+          path.join(directory, 'package.json'),
+          'cloudflare-vitest-plugin',
+          cloudflareBlocker,
+          'block',
+        ),
+      );
+    }
     const project = {
       directory,
       sourceVersion: version,
@@ -879,6 +966,10 @@ export function formatVitestV5Findings(
       `  ${item.line}:${item.column} ${item.severity === 'block' ? 'BLOCK' : 'REVIEW'} [${item.code}] ${item.message}`,
       `    Docs: ${vitestV5Documentation(item.code)}`,
     );
+  }
+  const localGuide = 'node_modules/vite-plus/docs/guide/vitest-v5.md';
+  if (fs.existsSync(path.join(plan.rootDir, localGuide))) {
+    lines.push('', `Local guide (works offline): ${localGuide}`);
   }
   return lines.join('\n');
 }

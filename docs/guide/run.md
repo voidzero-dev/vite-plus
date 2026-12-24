@@ -42,7 +42,9 @@ Select a task (↑/↓, Enter to run, type to search):
     test: jest
 ```
 
-With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to complete task names from your project.
+With [shell completion](/guide/env#shell-completion) enabled, press Tab after `vp run ` or `vpr ` to see script names from `package.json` and tasks that Vite+ can read from `run.tasks` without running project code.
+
+Vite+ checks each task separately. If one command depends on a variable, other tasks with literal commands can still appear. To see the full list, including dynamically generated tasks, run `vp run` without a task name.
 
 ## Built-in Commands vs Scripts
 
@@ -82,6 +84,23 @@ vp run --cache build
 $ node compile-legacy-app.js
 ✓ built in 69s
 ```
+
+::: info
+Cached scripts run in a [restricted environment](/guide/cache#environment-variables), even on a cache miss. For example, `compile-legacy-app.js` won't see `MARKET` from your shell.
+
+If `MARKET` affects the output, keep the `build` script and add a differently named task under [`run.tasks`](/config/run#run-tasks) in `vite.config.ts`:
+
+```ts [vite.config.ts]
+buildCached: {
+  command: 'node compile-legacy-app.js',
+  cache: { env: ['MARKET'] },
+},
+```
+
+Run `vp run buildCached` instead. [`cache.env`](/config/run#cache-env) passes `MARKET` to the command and includes its value in the cache key.
+
+For `vp build`, [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) includes `VITE_*` variables in the cache key but doesn't make them available in `process.env`. List any `VITE_*` variables your Vite config or plugins read directly from `process.env` in the task's `cache.env`. For example, if your config reads `process.env.VITE_BASE_URL`, add `VITE_BASE_URL`.
+:::
 
 If nothing changes, the output is replayed from the cache on the next run:
 
@@ -383,8 +402,8 @@ vp run --dry-run -r build
 
 `--json` prints JSON instead of text, for scripts and agents:
 
-- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved, and runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt/schemas/task-graph.json).
-- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/ddfa02ff8ea7eaf535b215db7f3e1b622201943f/crates/vt/schemas/run-plan.json).
+- `vp run --json`, with no task or other flags, prints every package and task in the workspace, with each task's `dependsOn` resolved and its `source`: `config` for a task in `run.tasks`, or `script` for a `package.json` script. It runs nothing. See the [task graph schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/task-graph.json).
+- `vp run --dry-run --json build` prints the plan for a run: each task it would run, the tasks each one waits for, each step's command, and whether each step would hit the cache. With a task, `--json` only works together with `--dry-run`. See the [run plan schema](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt/schemas/run-plan.json).
 
 Add `-v` or `-vv` for more detail:
 
@@ -450,6 +469,18 @@ This is useful when tasks are independent and you want maximum throughput. You c
 ```bash
 vp run -r --parallel --concurrency-limit 4 dev
 ```
+
+## Failures
+
+By default, a failing task stops the run: `vp run` kills the tasks that are still running and starts no new ones. Pass `--no-bail` to keep running the other tasks instead:
+
+```bash
+vp run -r --no-bail test
+```
+
+With `--no-bail`, tasks that depend on a failed task don't run, tasks that succeed are cached, and `vp run` still exits with a non-zero status once the other tasks finish.
+
+To keep running after failures without the flag, set `VP_RUN_BAIL=false` or [`run.bail: false`](/config/run#run-bail) in the workspace root's `vite.config.ts`. Pass `--bail` to stop at the first failure again. The flags take priority over `VP_RUN_BAIL`, which takes priority over `run.bail`.
 
 ## Additional Arguments
 

@@ -25,11 +25,12 @@ steps = [
 [[case]]
 name = "npm_offline"
 vp = "global"
-# Keep registry configuration out of PowerShell shim arguments and use a fresh cache on every platform.
+# Only the probe uses the unreachable registry. Keep npm itself on the runner's registry.
 env = { npm_config_fetch_retries = "0", npm_config_cache = ".npm-cache" }
 steps = [
-  { argv = ["npm", "--version"], comment = "provision npm before pointing its registry at an unreachable endpoint", snapshot = false },
-  { argv = ["vp", "install", "vp-install-option-uncached-probe@1.0.0", "--offline"], envs = [["npm_config_registry", "http://127.0.0.1:9"]], comment = "an uncached package fails in offline mode rather than attempting a connection", continue-on-failure = true },
+  { argv = ["npm", "--version"], comment = "provision npm before the offline install", snapshot = false },
+  { argv = ["vpt", "write-file", ".npmrc", "@vp-offline:registry=http://127.0.0.1:9/offline/"], snapshot = false },
+  { argv = ["vp", "install", "@vp-offline/uncached-probe@1.0.0", "--offline"], comment = "an uncached package fails in offline mode rather than attempting a connection", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "node_modules", "--assert", "missing"], continue-on-failure = true },
   ["vpt", "stat-file", "package-lock.json", "--assert", "missing"],
 ]
@@ -106,6 +107,17 @@ steps = [
   { argv = ["vp", "add", "./dep", "--frozen-lockfile"], comment = "Classic add changes the installed package but preserves the existing lockfile" },
   ["node", "-p", "require('./node_modules/install-option-dep/package.json').version"],
   ["vpt", "print-file", "package.json", "yarn.lock"],
+]
+
+[[case]]
+name = "yarn_classic_lockfile_without_declared_version"
+vp = "global"
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "yarn@1.22.22"], snapshot = false },
+  { argv = ["vp", "install", "./dep"], comment = "Yarn 1 writes the lockfile", snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", "{ \"private\": true, \"dependencies\": { \"install-option-dep\": \"./dep\" } }\n"], comment = "package.json no longer declares a Yarn version", snapshot = false },
+  { argv = ["vp", "install", "--frozen-lockfile"], comment = "the Yarn 1 lockfile selects Yarn 1, which installs from it", continue-on-failure = true },
+  ["vpt", "print-file", "yarn.lock"],
 ]
 
 [[case]]

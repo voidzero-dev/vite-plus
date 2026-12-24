@@ -10,6 +10,7 @@ import { PackageManager } from '../../types/index.ts';
 import {
   addYarnBuiltDependenciesMeta,
   approveBuilds,
+  approveInstallBuilds,
   collectDirectDependencyNames,
   filterToDirectDependencies,
   isPnpmIgnoredBuildsError,
@@ -387,6 +388,46 @@ describe('resolveApproveBuildTargets', () => {
   });
 });
 
+describe('approveInstallBuilds', () => {
+  it.each([PackageManager.pnpm, PackageManager.npm])(
+    'prints guidance for pending transitive builds only on pnpm in a standalone project (%s)',
+    async (packageManager) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-approve-builds-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'package.json'),
+          JSON.stringify({ dependencies: { nuxt: '*' } }),
+        );
+        const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+        const warn = vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+        const multiselect = vi.spyOn(prompts, 'multiselect').mockResolvedValue([]);
+
+        await approveInstallBuilds({
+          cwd: dir,
+          projectDir: dir,
+          packageManager,
+          summary: { status: 'installed', durationMs: 1, pendingBuilds: ['esbuild'] },
+          interactive: true,
+          autoApprove: false,
+        });
+
+        const showHint = packageManager === PackageManager.pnpm;
+        const guidance =
+          `These dependencies may not work until built. Run ${accent('vp pm approve-builds')} ` +
+          'in the project to approve them.';
+        expect(warn.mock.calls).toEqual(
+          showHint ? [[`Build scripts were not run for: ${accent('esbuild')}.`]] : [],
+        );
+        expect(info.mock.calls).toEqual(showHint ? [[guidance]] : []);
+        expect(multiselect).not.toHaveBeenCalled();
+      } finally {
+        vi.restoreAllMocks();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe('approveBuilds', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -464,5 +505,38 @@ describe('addYarnBuiltDependenciesMeta', () => {
     const pkg: JsonObject = { dependenciesMeta: 'nope' };
     addYarnBuiltDependenciesMeta(pkg, ['core-js']);
     expect(pkg.dependenciesMeta).toEqual({ 'core-js': { built: true } });
+  });
+});
+
+describe('approveBuilds', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const options = {
+    cwd: '/workspace',
+    projectDir: '/workspace',
+    packageManager: PackageManager.pnpm,
+    targets: ['example'],
+    interactive: true,
+    autoApprove: false,
+  };
+
+  it('exits when the build prompt is cancelled', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue(prompts.CANCEL_SYMBOL);
+    vi.spyOn(prompts, 'cancel').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    await expect(approveBuilds(options)).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('keeps the approval guidance when confirming an empty selection', async () => {
+    vi.spyOn(prompts, 'multiselect').mockResolvedValue([]);
+    vi.spyOn(prompts.log, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(prompts.log, 'info').mockImplementation(() => {});
+    await expect(approveBuilds(options)).resolves.toBe(true);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('vp pm approve-builds'));
   });
 });

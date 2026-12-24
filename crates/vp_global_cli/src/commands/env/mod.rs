@@ -157,8 +157,8 @@ pub async fn execute(cwd: AbsolutePathBuf, args: EnvArgs) -> Result<ExitStatus, 
             crate::cli::EnvSubcommands::List { scope, json } => {
                 list::execute(cwd, scope, json).await
             }
-            crate::cli::EnvSubcommands::ListRemote { values, lts, all, json, sort } => {
-                list_remote::execute(cwd, values, lts, all, json, sort).await
+            crate::cli::EnvSubcommands::ListRemote { scope, pattern, lts, all, json, sort } => {
+                list_remote::execute(cwd, scope, pattern, lts, all, json, sort).await
             }
             crate::cli::EnvSubcommands::Exec { node, npm, package_manager, command } => {
                 exec::execute(
@@ -215,11 +215,12 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
         bin_dirs.push(resolve_node_bin_dir(&cwd, &modes).await?.as_path().display().to_string());
     }
     if scope.includes_package_managers() {
-        let selected = package_manager::resolve_current_spec(&cwd).await?.filter(|resolution| {
-            scope
-                .package_manager()
-                .is_none_or(|expected| expected == resolution.package_manager_type)
-        });
+        let selected =
+            package_manager::resolve_current_spec_in(&cwd, scope)?.filter(|resolution| {
+                scope
+                    .package_manager()
+                    .is_none_or(|expected| expected == resolution.package_manager_type)
+            });
         let selected_type = selected
             .as_ref()
             .map(|resolution| resolution.package_manager_type)

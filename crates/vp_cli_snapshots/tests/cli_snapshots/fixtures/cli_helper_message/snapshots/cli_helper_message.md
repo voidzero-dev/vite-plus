@@ -11,12 +11,19 @@ Usage: vp [COMMAND]
 
 Start:
   create      Create a new project from a template
-  migrate     Migrate an existing project to Vite+
+  migrate     Migrate all tools to Vite+
   config      Configure hooks and agent integration
   hooks       Manage the Git hook dispatcher
   staged      Run linters on staged files
   install, i  Install all dependencies, or add packages if package names are provided
   env         Manage Node.js and package managers
+
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Guide: https://viteplus.dev/guide/migrate
 
 Develop:
   dev          Run the development server
@@ -40,7 +47,7 @@ Build:
 Manage Dependencies:
   add                        Add packages to dependencies
   remove, rm, un, uninstall  Remove packages from dependencies
-  update, up                 Update packages to their latest versions
+  update, up                 Update packages
   dedupe                     Deduplicate dependencies by removing older versions
   outdated                   Check for outdated packages
   list, ls                   List installed packages
@@ -106,8 +113,8 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -P, --prod                   Do not install devDependencies
-  -D, --dev                    Install devDependencies (install) / Save to devDependencies (add)
+  -P, --prod                   Skip devDependencies, or save new packages to dependencies
+  -D, --dev                    Include devDependencies, or save new packages there
   --no-optional                Do not install optionalDependencies
   --frozen-lockfile            Fail if lockfile needs to be updated (CI mode)
   --no-frozen-lockfile         Allow lockfile updates (opposite of --frozen-lockfile)
@@ -118,7 +125,7 @@ Options:
   --ignore-scripts             Do not run lifecycle scripts
   --no-lockfile                Don't read or generate lockfile
   --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@4+ only)
-  --shamefully-hoist           Create flat `node_modules` (pnpm only)
+  --shamefully-hoist           Hoist dependencies (pnpm, Bun <version>+)
   --resolution-only            Re-run resolution for peer dependency analysis (pnpm only)
   --silent                     Suppress output (silent mode)
   --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
@@ -168,7 +175,7 @@ Options:
   --offline                           Only use packages already in cache
   -f, --force                         Force reinstall all dependencies
   --no-lockfile                       Don't read or generate lockfile
-  --shamefully-hoist                  Create flat node_modules (pnpm only)
+  --shamefully-hoist                  Hoist dependencies (pnpm, Bun <version>+)
   --silent                            Suppress Vite+ output and enable native silent mode where supported
   --filter <PATTERN>                  Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root                Add to workspace root
@@ -219,14 +226,14 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp update [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 
-Update packages to their latest versions
+Update packages
 
 Arguments:
   [PACKAGES]...           Packages to update (optional - updates all if omitted)
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -L, --latest                 Update to latest version (ignore semver range)
+  -L, --latest                 Update to the latest versions, ignoring version ranges
   -g, --global                 Update global packages
   --concurrency <CONCURRENCY>  Number of global package updates to run in parallel (only with -g)
   --reinstall-node-mismatch    Reinstall up-to-date global packages installed with a different Node.js version
@@ -303,8 +310,13 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  --check     Check if deduplication would make changes
-  -h, --help  Print help
+  --check           Check if deduplication would make changes
+  --lockfile-only   Update the lockfile without installing dependencies
+  --prefer-offline  Use cached packages when available
+  --offline         Only use packages already in cache
+  --ignore-scripts  Do not run lifecycle scripts
+  --silent          Suppress Vite+ output and request native quiet output
+  -h, --help        Print help
 
 Documentation: https://viteplus.dev/guide/package-management/
 ```
@@ -552,7 +564,7 @@ Arguments:
   [VERSION]  Target version (e.g., "0.2.0"). Defaults to latest
 
 Options:
-  --tag <TAG>            npm dist-tag to install (default: "latest", also: "alpha") [default: latest]
+  --tag <TAG>            npm dist-tag to install [default: latest]
   --check                Check for updates without installing
   --rollback             Revert to the previously active version
   --force                Force reinstall even if already on the target version

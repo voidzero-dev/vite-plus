@@ -5,8 +5,29 @@ The root config must load when only the TanStack app depends on vite-plus.
 ## `cd cli && vp pm pack --out ../tarballs/cli-1.0.0.tgz`
 
 
+## `vpt mkdir ../standalone`
+
+
+## `vpt cp -r react-start ../react-start`
+
+
+## `cd ../standalone && VP_PACKAGE_MANAGER=pnpm@11.24.0 vp create @tanstack/start --no-interactive --no-agent --no-editor --no-hooks -- app`
+
+
+## `vpt stat-file ../standalone/app/src/routeTree.gen.ts --assert file`
+
+```
+../standalone/app/src/routeTree.gen.ts: file
+```
+
 ## `vp create @tanstack/start --no-interactive --no-agent --no-editor --no-hooks -- web`
 
+
+## `vpt stat-file apps/web/src/routeTree.gen.ts --assert file`
+
+```
+apps/web/src/routeTree.gen.ts: file
+```
 
 ## `vpt stat-file node_modules/vite-plus/package.json --assert missing`
 

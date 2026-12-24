@@ -1,0 +1,9 @@
+{
+  "name": "pnp-plugin-consumer",
+  "private": true,
+  "devDependencies": {
+    "vite-plugin-gherkin": "file:./plugin",
+    "vite-plus": "latest"
+  },
+  "packageManager": "yarn@4.12.0"
+}

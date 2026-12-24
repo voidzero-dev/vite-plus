@@ -15,7 +15,8 @@ export type CatalogDependencyResolver = ((
 
 // Whether `version` is at least `minVersion`. A non-coercible version passes
 // only when it is one of the given dist-tags, which always point at a current
-// (feature-capable) release.
+// (feature-capable) release. `default` is the version of a package manager that
+// only a lockfile selects. Vite+ resolves it to the latest release.
 export function versionAtLeast(version: string, minVersion: string, tags: Array<string>): boolean {
   const coerced = coerce(version);
   if (coerced) {
@@ -26,7 +27,7 @@ export function versionAtLeast(version: string, minVersion: string, tags: Array<
 
 export function bunSupportsMergedDefaultCatalogs(version: string): boolean {
   // Bun 1.4.0 unified the default catalogs: https://github.com/oven-sh/bun/pull/38333.
-  return versionAtLeast(version, '1.4.0', ['latest', 'canary']);
+  return versionAtLeast(version, '1.4.0', ['default', 'latest', 'canary']);
 }
 
 export function isNamedCatalog(

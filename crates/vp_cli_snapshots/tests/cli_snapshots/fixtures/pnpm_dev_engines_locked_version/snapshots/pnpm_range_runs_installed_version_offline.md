@@ -2,10 +2,10 @@
 
 Only pnpm 12.28.0 is installed and no registry answers. When pnpm does not switch to the locked version, the installed version satisfies the range and nothing is downloaded.
 
-## `vpt mkdir -p $VP_HOME/package_manager/pnpm`
+## `vpt mkdir -p $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0`
 
 
-## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/12.28.0`
+## `vpt cp -r pnpm-installs/12.28.0 $VP_HOME/package_manager/pnpm/.cache-v1/12.28.0/$VPT_REGISTRY_KEY`
 
 
 ## `vp install --offline --no-lockfile`

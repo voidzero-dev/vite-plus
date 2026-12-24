@@ -8,9 +8,11 @@ on:
     types: [opened, synchronize, reopened, labeled]
 
 concurrency:
-  # A skipped run for an unrelated label must not cancel installation tests.
+  # The release label arrives after the PR opens and must replace the initial run.
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'test: install-e2e' && 'unrelated-label' || 'install' }}
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{
+      github.event.label.name && github.event.label.name != 'test: install-e2e' &&
+      github.event.label.name != 'ci: homebrew-release' && 'unrelated-label' || 'install' }}
   cancel-in-progress: true
 
 defaults:
@@ -20,12 +22,18 @@ defaults:
 jobs:
   detect-changes:
     if: >-
-      github.event.action != 'labeled' || github.event.label.name == 'test: install-e2e'
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'test: install-e2e' ||
+      github.event.label.name == 'ci: homebrew-release'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     outputs:
       formula: ${{ steps.filter.outputs.formula }}
+      formula-release: >-
+        ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+            steps.filter.outputs.formula == 'true' &&
+            steps.filter.outputs.non-formula == 'false' }}
       installation: ${{ steps.filter.outputs.installation }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -35,6 +43,8 @@ jobs:
           filters: |
             formula:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
             installation:
               - '.github/workflows/test-homebrew*.yml'
               - '.github/scripts/*homebrew*.mjs'
@@ -107,7 +117,12 @@ jobs:
 
   install:
     name: Homebrew (${{ matrix.target }})
-    needs: check-formula
+    needs: [detect-changes, check-formula]
+    # Local builds replace the formula's release URLs and checksums with test archives.
+    if: >-
+      needs.detect-changes.outputs.formula-release != 'true' ||
+      needs.check-formula.outputs.published != 'true' ||
+      contains(github.event.pull_request.labels.*.name, 'test: install-e2e')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:

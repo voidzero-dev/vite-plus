@@ -1,0 +1,10 @@
+{
+  "description": "Move a standalone Vite + Oxlint + Oxfmt project to Vite+ and keep its lint rules, formatter options, ignore patterns, and Vite settings.",
+  "baseline": [
+    ["npm", "run", "lint"],
+    ["npm", "run", "fmt:check"],
+    ["npm", "test"],
+    ["npm", "run", "build"]
+  ],
+  "timeoutMinutes": 15
+}

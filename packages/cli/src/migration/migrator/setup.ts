@@ -8,16 +8,19 @@ import { parse as parseYaml } from 'yaml';
 
 import type { DownloadPackageManagerResult } from '../../../binding/index.js';
 import { SETUP_VP_VERSION } from '../../utils/constants.ts';
-import type { JsonObject } from '../../utils/json.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../../utils/json.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { detectConfigs } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import { isPlainRecord, warnMigration } from './shared.ts';
 
+/** Returns whether the project had no package manager pin, so that this call wrote one. */
 export function setPackageManager(
   projectDir: string,
-  downloadPackageManager: DownloadPackageManagerResult,
-) {
+  packageManager: Pick<DownloadPackageManagerResult, 'name' | 'version'>,
+): boolean {
+  let written = false;
   // Set the package manager pin. Compatibility-first rule (rfcs/dev-engines.md):
   // an existing `packageManager` field or `devEngines.packageManager` declaration
   // is the source of truth and is left as-is; otherwise the exact resolved version
@@ -26,7 +29,7 @@ export function setPackageManager(
     packageManager?: string;
     devEngines?: JsonObject;
   }>(path.join(projectDir, 'package.json'), (pkg) => {
-    if (!pkg.packageManager && !pkg.devEngines?.packageManager) {
+    if (!declaresPackageManager(pkg)) {
       // Only spread a well-formed object: spreading a malformed devEngines value
       // (string/array) would corrupt the field with numeric index keys
       const devEngines =
@@ -38,17 +41,29 @@ export function setPackageManager(
       pkg.devEngines = {
         ...devEngines,
         packageManager: {
-          name: downloadPackageManager.name,
-          version: downloadPackageManager.version,
+          name: packageManager.name,
+          version: packageManager.version,
           onFail: 'download',
         },
       };
+      written = true;
     }
     return pkg;
   });
+  return written;
 }
 
 export type NodeVersionManagerDetection = { file: 'package.json'; voltaNodeVersion: string };
+
+/** Whether a manifest declares a package manager, which `setPackageManager()` keeps. */
+export function declaresPackageManager(pkg: {
+  packageManager?: JsonValue;
+  devEngines?: JsonValue;
+}): boolean {
+  return Boolean(
+    pkg.packageManager || (isObjectValue(pkg.devEngines) && pkg.devEngines.packageManager),
+  );
+}
 
 /**
  * Detect a Volta node version in package.json for migration.

@@ -2,12 +2,34 @@ import { styleText } from 'node:util';
 
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { accent, formatDuration, log } from '../utils/terminal.ts';
+import type { ProjectNode } from './template-node.ts';
 
 export function getNextCommand(dir: string, command: string) {
   if (!dir || dir === '.') {
     return command;
   }
   return `cd ${formatPathArgument(dir)} && ${command}`;
+}
+
+/**
+ * Print how the install went. A failed install sets exit code 1, so a CI job
+ * does not continue with dependencies that are not installed.
+ */
+export function logInstallResult(installSummary: CommandRunSummary | undefined) {
+  if (installSummary?.status === 'installed') {
+    log(
+      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(
+        installSummary.durationMs,
+      )}`,
+    );
+  } else if (installSummary?.status === 'failed') {
+    log(
+      `${styleText('red', '✗')} Dependencies were not installed (exit code ${
+        installSummary.exitCode ?? 1
+      })`,
+    );
+    process.exitCode = 1;
+  }
 }
 
 function formatPathArgument(file: string) {
@@ -43,6 +65,8 @@ export function showCreateSummary(options: {
    * directory. With an empty list, the retry has no format step.
    */
   formatPaths?: Array<string>;
+  /** Node.js version of the project. The default is the version that runs `vp create`. */
+  node?: ProjectNode;
   packageManager: string;
   packageManagerVersion: string;
   projectDir: string;
@@ -55,6 +79,7 @@ export function showCreateSummary(options: {
     runCommand,
     installCommand,
     formatCommand,
+    node = { version: process.versions.node },
     packageManager,
     packageManagerVersion,
     projectDir,
@@ -65,30 +90,26 @@ export function showCreateSummary(options: {
   const formatStep = [formatCommand, ...(formatPaths ?? []).map(formatPathArgument)].join(' ');
   const retryCommand =
     formatPaths?.length === 0 ? installCommand : `${installCommand} && ${formatStep}`;
+  // pnpm locks a runtime from `package.json`. A pin in `.node-version` keeps the new lockfile valid.
+  const pinStep = node.undeclared ? `vp env pin ${node.version} --target node-version && ` : '';
   const nextCommand = installFailed
-    ? getNextCommand(installDir, retryCommand)
-    : getNextCommand(projectDir, runCommand);
+    ? getNextCommand(installDir, `${pinStep}${retryCommand}`)
+    : getNextCommand(projectDir, `${pinStep}${runCommand}`);
 
   log(
     `${styleText('magenta', '◇')} Scaffolded ${accent(projectDir)}${
       description ? ` with ${description}` : ''
     }`,
   );
-  log(
-    `${styleText('gray', '•')} Node ${process.versions.node}  ${packageManager} ${packageManagerVersion}`,
-  );
-  if (installSummary?.status === 'installed') {
-    log(
-      `${styleText('green', '✓')} Dependencies installed in ${formatDuration(
-        installSummary.durationMs,
-      )}`,
-    );
-  }
-  if (installFailed) {
-    log(`${styleText('red', '✗')} Dependencies were not installed`);
-    process.exitCode = 1;
-  } else if (fmtSummary?.status === 'failed') {
+  log(`${styleText('gray', '•')} Node ${node.version}  ${packageManager} ${packageManagerVersion}`);
+  logInstallResult(installSummary);
+  if (!installFailed && fmtSummary?.status === 'failed') {
     log(`${styleText('yellow', '!')} Code was not formatted`);
+  }
+  if (node.undeclared) {
+    log(
+      `${styleText('yellow', '!')} The project declares no Node.js version, so Vite+ would run it on ${process.versions.node}`,
+    );
   }
   if (gitInitialized) {
     const git =

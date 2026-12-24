@@ -39,7 +39,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -118,6 +119,14 @@ check .yarnrc.yml
 ```
 nodeLinker: node-modules
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
   - vitest
   - '@vitest/*'
 catalog:

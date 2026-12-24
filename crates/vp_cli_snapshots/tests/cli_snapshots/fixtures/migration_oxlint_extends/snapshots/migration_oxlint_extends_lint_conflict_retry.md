@@ -83,7 +83,7 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • 1 config update applied
@@ -108,6 +108,7 @@ export default {
       "no-alert": "off",
       "local/no-foo": "error",
       "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
     },
     ignorePatterns: ["shared/**", "vite.config.ts"],
     options: {},

@@ -17,7 +17,6 @@ import {
   versionAtLeast,
 } from '../../utils/catalog.ts';
 import {
-  VITEST_AGE_GATE_EXEMPT_PACKAGES,
   VITEST_VERSION,
   VITE_PLUS_NAME,
   VITE_PLUS_OVERRIDE_PACKAGES,
@@ -66,7 +65,9 @@ import {
   OPT_IN_BROWSER_PROVIDERS,
   bundledPackagesToRemove,
   findDeclaredSpec,
+  RELEASE_AGE_EXEMPT_PACKAGES,
   VITEST_IS_MANAGED_OVERRIDE,
+  releaseAgeEnabled,
   isPlainRecord,
   pinnedPackageManagerVersion,
   pnpmOverrideKey,
@@ -85,36 +86,6 @@ const PUBLIC_PEER_DEPENDENCY_FALLBACKS = {
   vitest: '*',
 };
 
-// Package-name patterns the migrator exempts from pnpm's `minimumReleaseAge`
-// gate. Vite+ pins `vitest` to an exact (sometimes freshly published) version and
-// the in-tree @vitest/* siblings install transitively at that version, so the age
-// gate would otherwise quarantine the Vite+-managed family and break `vp install`.
-// Shared between the writer (`rewritePnpmWorkspaceYaml`) and the pending check
-// (`pnpmWorkspaceMinimumReleaseAgeExemptionsPending`) so they cannot drift.
-const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
-  'vite-plus',
-  '@voidzero-dev/*',
-  'oxlint',
-  '@oxlint/*',
-  'tsrs',
-  '@tsrs/*',
-  'oxfmt',
-  '@oxfmt/*',
-  ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
-] as const;
-
-// `0` (also quoted) turns pnpm's gate off and an empty value leaves it unset,
-// so neither needs an exemption. pnpm expands `${VAR:-fallback}` with the
-// install environment, which the migrator cannot know, so a value that is not
-// a number keeps the exemptions.
-function pnpmMinimumReleaseAgeEnabled(value: unknown): boolean {
-  if (value === undefined || value === null) {
-    return false;
-  }
-  const minutes = Number(value);
-  return Number.isNaN(minutes) || minutes > 0;
-}
-
 // The packages field became optional in pnpm 10.5.0.
 // https://github.com/pnpm/pnpm/releases/tag/v10.5.0
 export function pnpmRequiresWorkspacePackages(version: string): boolean {
@@ -129,7 +100,11 @@ const PNPM_WORKSPACE_SETTINGS_MIN_VERSION = '10.6.2';
 // 10.5.1 and 10.6.2 respectively. Use the latter as the atomic migration
 // boundary so the complete object can move without splitting its ownership.
 export function pnpmSupportsWorkspaceSettings(version: string): boolean {
-  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, [
+    'default',
+    'latest',
+    'next',
+  ]);
 }
 
 const PNPM_CATALOG_MIN_VERSION = '9.5.0';
@@ -144,30 +119,30 @@ const PNPM_CATALOG_MIN_VERSION = '9.5.0';
 // already uses catalogs has its reconciled toolchain edges (vite/vite-plus and
 // the vitest ecosystem) inlined to concrete versions instead of kept `catalog:`.
 export function pnpmSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['default', 'latest', 'next']);
 }
 
 const YARN_CATALOG_MIN_VERSION = '4.10.0';
 
 // Yarn's `catalog:` protocol (and the `.yarnrc.yml` `catalog`/`catalogs` fields)
 // ships ENABLED BY DEFAULT only from Yarn 4.10.0. `vp migrate` auto-upgrades an
-// in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable, but the version this
-// helper receives is the RECORDED (pre-upgrade) `downloadPackageManager.version`,
-// and an older Yarn (1.x/2.x/3.x) is left untouched. Gating catalog emission on
-// the recorded version keeps the migration safe in every case: a project that is
-// not (yet) provably on a catalog-capable Yarn gets concrete specs instead of
-// `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
+// in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable if the `packageManager`
+// field is the only declaration. This helper then receives the new version. If the
+// upgrade fails, and for an older Yarn (1.x/2.x/3.x), which is left untouched, it
+// receives the version that still runs. Such a project gets concrete specs instead
+// of `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
 export function yarnSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['latest', 'next', 'stable']);
+  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['default', 'latest', 'next', 'stable']);
 }
 
 const YARN_PREAPPROVED_PACKAGES_MIN_VERSION = '4.10.0';
 
 // `npmPreapprovedPackages` shipped in Yarn 4.10.0, and an older Yarn refuses to
 // run at all with an rc key it does not know. Like `yarnSupportsCatalog`, this
-// receives the recorded (pre-upgrade) version.
+// receives the version that runs after an upgrade.
 export function yarnSupportsPreapprovedPackages(version: string): boolean {
   return versionAtLeast(version, YARN_PREAPPROVED_PACKAGES_MIN_VERSION, [
+    'default',
     'latest',
     'next',
     'stable',
@@ -191,7 +166,7 @@ export function bunSupportsCatalog(pkg: { workspaces?: NpmWorkspaces }, version:
   const writesNestedCatalog = getBunCatalogConfig(pkg) !== pkg;
   return (
     writesNestedCatalog ||
-    versionAtLeast(version, BUN_TOP_LEVEL_CATALOG_MIN_VERSION, ['latest', 'canary'])
+    versionAtLeast(version, BUN_TOP_LEVEL_CATALOG_MIN_VERSION, ['default', 'latest', 'canary'])
   );
 }
 
@@ -495,14 +470,14 @@ export function rewritePnpmWorkspaceYaml(
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
     // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (pnpmMinimumReleaseAgeEnabled(doc.get('minimumReleaseAge'))) {
+    if (releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
       const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
       if (existingExclude && !isSeq(existingExclude)) {
         throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
       }
       const minimumReleaseAgeExclude = isSeq(existingExclude) ? existingExclude : new YAMLSeq();
       const existing = yamlSequenceValues(minimumReleaseAgeExclude);
-      for (const exclude of PNPM_MINIMUM_RELEASE_AGE_EXCLUDES) {
+      for (const exclude of RELEASE_AGE_EXEMPT_PACKAGES) {
         if (!existing.has(exclude)) {
           minimumReleaseAgeExclude.add(scalarString(exclude));
         }
@@ -756,8 +731,9 @@ export function ensurePnpmVitestVitePeer(
 
   // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
   // devEngines can specify a range. Skip the workaround only if every version has the fix.
+  // `default` is the latest release.
   const range = packageManagerVersion && tryParseRange(packageManagerVersion);
-  if (range && isRangeSubset(range, '>=11.18.0')) {
+  if (packageManagerVersion === 'default' || (range && isRangeSubset(range, '>=11.18.0'))) {
     return;
   }
   setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
@@ -1422,13 +1398,13 @@ export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: str
     minimumReleaseAge?: unknown;
     minimumReleaseAgeExclude?: Array<string>;
   } | null;
-  if (!doc || !pnpmMinimumReleaseAgeEnabled(doc.minimumReleaseAge)) {
+  if (!doc || !releaseAgeEnabled(doc.minimumReleaseAge)) {
     return false;
   }
   const existing = new Set(
     Array.isArray(doc.minimumReleaseAgeExclude) ? doc.minimumReleaseAgeExclude : [],
   );
-  return PNPM_MINIMUM_RELEASE_AGE_EXCLUDES.some((exclude) => !existing.has(exclude));
+  return RELEASE_AGE_EXEMPT_PACKAGES.some((exclude) => !existing.has(exclude));
 }
 
 // Write one pnpm-workspace.yaml `peerDependencyRules` field, or delete it when

@@ -82,7 +82,8 @@ impl CommandHandler for VitePlusCommandHandler {
                 return Ok(HandledCommand::Verbatim);
             };
             let mut cache_config = cache_config_for(&subcmd);
-            let target_dir = command.cwd.join(dir).clean();
+            let joined = command.cwd.join(dir);
+            let target_dir = joined.clean().unwrap_or(joined);
             let target = target_dir.strip_prefix(self.resolver.workspace_path()).ok().flatten();
             rebase_package_inputs(&mut cache_config, target.as_ref().map(|path| path.as_str()));
             let package_cli = self.resolver.package_cli(&target_dir);
@@ -278,7 +279,12 @@ impl UserConfigLoader for VitePlusConfigLoader {
         package_path: &AbsolutePath,
     ) -> anyhow::Result<Option<UserRunConfig>> {
         // The task graph reads an absent config as the default, so `None` covers both.
-        let config = resolve_vite_config_fields(package_path, &["run"], &self.resolve_fn).await?;
+        let config = resolve_vite_config_fields(
+            package_path,
+            |config| config.select(&["run"]),
+            self.resolve_fn.as_ref(),
+        )
+        .await?;
         Ok(config.run.map(serde_json::from_value).transpose()?)
     }
 }

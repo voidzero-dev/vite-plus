@@ -1,8 +1,11 @@
 # bash_vpr_completion
 
+## `vpt write-file web/package.json '{"name":"web","scripts":{"review-web":"vpt print web"}}'`
+
+
 ## `bash --noprofile --norc bash_vpr_completion.sh`
 
-Check the words and cursor that Bash sends to the task completer
+Check the Bash cursor and words, then complete vpr through the real vp binary
 
 ```
 vpr review- -> index 2 <vp> <run> <review-> -> candidate
@@ -23,4 +26,6 @@ vpr -C ./#web review- -> index 4 <vp> <-C> <./#web> <run> <review-> -> candidate
 vpr -C "team web" review- -> no reply
 vpr "-C=team web" review- -> no reply
 vpr $"-C=web" review- -> no reply
+vpr -C web review- -> review-web
+vpr -C=web review- -> review-web
 ```

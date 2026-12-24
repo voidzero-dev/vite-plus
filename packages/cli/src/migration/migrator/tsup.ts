@@ -2,29 +2,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import {
-  confirm as promptConfirm,
-  isCancel,
-  log as promptLog,
-} from '@voidzero-dev/vite-plus-prompts';
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import corePkg from 'vite/package.json' with { type: 'json' };
 
 import type { PackageManager } from '../../types/index.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import { TSDOWN_MIGRATION_SKILL_URL } from '../../utils/constants.ts';
 import { parseJsonObject, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { detectConfigs, TSUP_CONFIG_FILES, TSUP_PACKAGE_JSON_CONFIG } from '../detector.ts';
+import { getWorkspaceProjectPaths } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { addMigrationWarning } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   declaresRuntimeDependency,
   readPackageJsonIfExists,
+  removeMigratedConfigFile,
   removeReplacedDevDependency,
 } from './shared.ts';
 
@@ -424,7 +422,7 @@ export async function migrateTsupToTsdown(
   // gets its own `tsdown.config.*`, which `mergeTsdownConfigFile` then picks
   // up per-project — mirroring how `tsdown.config.*` itself is merged.
   const rootPath = path.resolve(projectPath);
-  const targets = [rootPath, ...(packages ?? []).map((p) => path.resolve(rootPath, p.path))];
+  const targets = getWorkspaceProjectPaths({ rootDir: rootPath, packages });
   const tsupTargets = targets.filter((target) =>
     target === rootPath ? !!tsupConfigFile && !keepsTsup(target) : hasMigratableTsupConfig(target),
   );
@@ -570,34 +568,10 @@ function deleteTsupConfigFiles(
   report?: MigrationReport,
   silent = false,
 ): void {
-  const configs = detectConfigs(basePath);
-  if (configs.tsupConfig && configs.tsupConfig !== TSUP_PACKAGE_JSON_CONFIG) {
-    const configPath = path.join(basePath, configs.tsupConfig);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
-    }
-  }
-  // Also clean up any stale tsup config files that detectConfigs didn't pick
-  // (tsup only uses one config, but users may have leftover files).
   for (const file of TSUP_CONFIG_FILES) {
-    if (file === configs.tsupConfig) {
-      continue; // already handled above
-    }
     const configPath = path.join(basePath, file);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        promptLog.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
+    if (!preservedConfigs.has(configPath)) {
+      removeMigratedConfigFile(configPath, report, silent);
     }
   }
   // Remove "tsup" key from package.json if present — `tsdown-migrate`
@@ -654,9 +628,6 @@ export async function confirmTsupMigration(interactive: boolean): Promise<boolea
         ),
       initialValue: true,
     });
-    if (isCancel(confirmed)) {
-      cancelAndExit();
-    }
     if (!confirmed) {
       showTsdownMigrationOptions();
     }

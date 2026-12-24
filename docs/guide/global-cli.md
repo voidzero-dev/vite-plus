@@ -196,22 +196,47 @@ Low-priority managed shims live in `<DATA>/fallback-bin`, where `<DATA>` is the 
   curl -fsSL https://vite.plus | bash
   ```
 
+#### `VP_PM_REGISTRY`
+
+Set `VP_PM_REGISTRY` to select the default registry that Vite+ uses to resolve
+and download npm, pnpm, Yarn, and Bun. Project dependencies keep their usual
+registry settings.
+
+```bash
+VP_PM_REGISTRY=https://npm.corp.example/ vp env install pnpm@10.0.0
+```
+
+Vite+ checks `VP_PM_REGISTRY`, then your user `.npmrc`, then the selected
+global npm configuration. The default is `https://registry.npmjs.org`.
+A scoped registry in a trusted file takes precedence for that scope.
+
+npm can pass the project registry to child processes. For managed downloads,
+Vite+ ignores project and workspace `.npmrc` files and all spellings of
+`NPM_CONFIG_REGISTRY`, even if you set it yourself.
+
+Set `NPM_CONFIG_USERCONFIG` to select a user file other than `~/.npmrc`.
+Vite+ also reads a global file selected by `NPM_CONFIG_GLOBALCONFIG` or
+`globalconfig` in the user file. Use the exact uppercase variable names.
+Relative paths resolve from the directory where you start Vite+. In CI,
+use absolute paths to trusted files outside the checkout.
+
+Vite+ honors registry-scoped `_authToken`, `_auth`, or `username`/`_password`
+credentials. Keep secrets in environment variables such as `NPM_TOKEN` and
+reference them from your user `.npmrc`. Vite+ skips expansion of `npm_config_*`
+variables in any letter case for managed downloads.
+
+```ini
+registry=https://npm.corp.example/repository/npm/
+//npm.corp.example/repository/npm/:_authToken=${NPM_TOKEN}
+```
+
 #### `NPM_CONFIG_REGISTRY`
 
-- **Purpose**: Custom npm registry URL
+- **Purpose**: Custom npm registry URL for the Vite+ installer and npm dependencies
 - **Default**: `https://registry.npmjs.org`
 - **CLI equivalent**: `--registry`
-- **Managed package managers**: When Vite+ downloads a pinned npm, pnpm,
-  Yarn, or Bun version, it also reads the workspace-root and user `.npmrc`.
-  Package-scoped registries and registry-scoped `_authToken`, `_auth`, or
-  `username`/`_password` credentials are honored. Keep secrets in environment
-  variables and reference them from `.npmrc`, for example:
-
-  ```ini
-  registry=https://npm.corp.example/repository/npm/
-  //npm.corp.example/repository/npm/:_authToken=${NPM_TOKEN}
-  ```
-
+- **Upgrades**: `vp upgrade` uses this registry for both the CLI and the installer's pinned pnpm. An explicit `--registry` takes precedence.
+- **Managed package managers**: Use [`VP_PM_REGISTRY`](#vp-pm-registry) or your user `.npmrc` for these downloads.
 - **Example**:
   ```bash
   curl -fsSL https://vite.plus | NPM_CONFIG_REGISTRY=https://registry.npmmirror.com bash
@@ -348,9 +373,13 @@ These variables are set by Vite+ for tools it starts.
 
 #### `VP_USER_AGENT`
 
-`vp`, `vpr`, and `vpx` set `VP_USER_AGENT=vp/<version>` for their child processes. This works with both the global CLI and the project-local `vite-plus` package. Each invocation reports its own version; when the global CLI delegates to a local CLI, the local version takes over.
+`vp`, `vpr`, and `vpx` set `VP_USER_AGENT` to `vp/<version>` for their child processes. The version comes from the CLI that runs the command, even when the global CLI delegates to a project-local `vite-plus`.
 
-Use this variable to detect Vite+ even when an underlying package manager replaces `npm_config_user_agent`. Read the first space-separated product token (`vp/<version>`) so consumers can tolerate additional fields in future versions. The value identifies the CLI, not the command or its arguments. Ordinary tool shims, such as `node`, `npm`, and `npx`, preserve an inherited value without creating one.
+Only `vp create` appends `command/create` for its templates and generators. For example, `vp create vue` passes `vp/<version> command/create` to the initializer through its internal `dlx` call. Running `vp dlx create-vue` directly passes only `vp/<version>`.
+
+Split the value on spaces. Read the first field for the CLI version, match `command/create` as a whole field, and ignore unknown fields.
+
+Package managers can replace `npm_config_user_agent` without affecting `VP_USER_AGENT`. Tool shims such as `node`, `npm`, and `npx` preserve an inherited value without creating one.
 
 ### TLS/CA Configuration
 
@@ -472,7 +501,7 @@ $env:VP_NODE_DIST_MIRROR = "https://artifacts.corp.example/nodejs/dist"
 - **npm registry** (`NPM_CONFIG_REGISTRY`). The installer reads the global CLI package for your platform, such as `@voidzero-dev/vite-plus-cli-win32-x64-msvc` for Windows x64. The registry must preserve the published `dist.integrity` and `dist.attestations.provenance.predicateType` fields and serve the tarball at a URL your machine can reach. The bootstrap scripts need read access to this package without credentials from `.npmrc`. The registry must also serve the installer's pinned pnpm and the dependencies for your platform in the global CLI package's `vp-install-lock.yaml`.
 - **Node.js mirror** (`VP_NODE_DIST_MIRROR`). The installer expects the Node.js distribution layout, including `index.json`, the archive for your platform, and the checksum files. The `vpNodeVersion` field in the global CLI package specifies the default Node.js version. See [Custom Node.js Mirror](/guide/env#custom-node-js-mirror).
 
-You can also find `vp-install-lock.yaml` next to the `vp` binary in the [release archive](https://github.com/voidzero-dev/vite-plus/releases) for the version you plan to install. To find the installer's pnpm version, check `PINNED_PNPM_VERSION` in `crates/vp_setup/src/install.rs` at the same release tag.
+You can also find `vp-install-lock.yaml` next to the `vp` binary in the [release archive](https://github.com/voidzero-dev/vite-plus/releases) for the version you plan to install. At the same release tag, check `PINNED_PNPM_VERSION` in `crates/vp_pm_cli/src/package_manager/bootstrap.rs` to find the pnpm version your mirror must provide.
 
 :::
 
@@ -508,10 +537,11 @@ On Linux, you can copy `install.sh` from a connected machine and run `bash ./ins
 
 ### Setup and everyday use
 
-| Default host                                                                                                    | When you need it                                                                                                                                                   | Override                                                                                             |
-| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `registry.npmjs.org`                                                                                            | Setup and `vp upgrade` fetch the CLI, pnpm, and dependencies. `vp env` downloads package managers. `vp install`, `vp dlx`, and `vp create` can fetch npm packages. | [`NPM_CONFIG_REGISTRY`](#npm-config-registry). Managed package-manager downloads also read `.npmrc`. |
-| `nodejs.org` on macOS, Windows, and glibc Linux. `unofficial-builds.nodejs.org` on musl Linux (such as Alpine). | Setup and `vp env` resolve versions such as `lts` and download Node.js.                                                                                            | [`VP_NODE_DIST_MIRROR`](#vp-node-dist-mirror)                                                        |
+| Default host                                                                                                    | When you need it                                                                                                              | Override                                                  |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `registry.npmjs.org`                                                                                            | Setup and `vp upgrade` fetch the CLI, pnpm, and dependencies. `vp install`, `vp dlx`, and `vp create` can fetch npm packages. | [`NPM_CONFIG_REGISTRY`](#npm-config-registry)             |
+| `registry.npmjs.org`                                                                                            | Vite+ resolves and downloads managed package managers.                                                                        | [`VP_PM_REGISTRY`](#vp-pm-registry) or your user `.npmrc` |
+| `nodejs.org` on macOS, Windows, and glibc Linux. `unofficial-builds.nodejs.org` on musl Linux (such as Alpine). | Setup and `vp env` resolve versions such as `lts` and download Node.js.                                                       | [`VP_NODE_DIST_MIRROR`](#vp-node-dist-mirror)             |
 
 `vp env list-remote` lists Node.js and package-manager versions. Use `vp env list-remote node` to query only the Node.js index. [Node.js signature verification](/guide/env#node-js-signature-verification) uses bundled keys and needs no keyserver.
 

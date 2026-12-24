@@ -1,4 +1,10 @@
 [[case]]
+name = "command_env_list_remote_help"
+vp = "global"
+seed-runtime = false
+steps = [["vp", "env", "list-remote", "--help"]]
+
+[[case]]
 name = "command_env_list_remote"
 vp = "global"
 skip-platforms = ["windows"]
@@ -23,8 +29,8 @@ skip-platforms = ["windows"]
 seed-runtime = false
 steps = [
   { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node/22.11.0"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "#!/bin/sh\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx", "#!/bin/sh\n"], snapshot = false },
   { argv = ["vp", "env", "default", "22.11.0", "pnpm@10.18.0", "--no-install"], snapshot = false },
   { argv = ["vp", "env", "list", "node"], comment = "Installed Node.js versions retain their interactive formatting", formatted-snapshot = true },
   { argv = ["vp", "env", "list", "pnpm"], comment = "Installed package-manager versions use the same interactive formatting", formatted-snapshot = true },

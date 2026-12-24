@@ -1,5 +1,6 @@
 [[case]]
 name = "setup_initializes_missing_preferences"
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9", VP_PM_REGISTRY = "http://127.0.0.1:9" }
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
@@ -8,6 +9,7 @@ steps = [
 
 [[case]]
 name = "upgrade_preserves_bash_command_cache"
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9", VP_PM_REGISTRY = "http://127.0.0.1:9" }
 vp = "global"
 requires = ["bash"]
 skip-platforms = ["windows"]
@@ -17,6 +19,7 @@ steps = [
 
 [[case]]
 name = "calls_do_not_configure_preferences"
+env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:9", VP_PM_REGISTRY = "http://127.0.0.1:9" }
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
@@ -40,8 +43,8 @@ steps = [
   { argv = ["vpt", "chmod", "+x", "bin/pnpm"], snapshot = false },
   { argv = ["vp", "env", "off", "node"], snapshot = false },
   { argv = ["vp", "env", "off", "pnpm"], snapshot = false },
-  { argv = ["vp", "install"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH}"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]], comment = "a system-first package manager resolves offline and receives the Node.js selected by system-first Node mode" },
-  { argv = ["vp", "env", "exec", "--node", "20.20.2", "pnpm", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH}"], ["NPM_CONFIG_REGISTRY", "http://127.0.0.1:9"]], comment = "explicit Node execution inspects the system manager before resolving its declared range" },
+  { argv = ["vp", "install"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH}"], ["VP_PM_REGISTRY", "http://127.0.0.1:9"]], comment = "a system-first package manager resolves offline and receives the Node.js selected by system-first Node mode" },
+  { argv = ["vp", "env", "exec", "--node", "20.20.2", "pnpm", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-dispatch-bin${PATH_SEPARATOR}${PATH}"], ["VP_PM_REGISTRY", "http://127.0.0.1:9"]], comment = "explicit Node execution inspects the system manager before resolving its declared range" },
 ]
 
 [[case]]
@@ -52,10 +55,10 @@ seed-runtime = false
 skip-platforms = ["windows"]
 steps = [
   { argv = ["vpt", "write-file", "package.json", "{\"name\":\"managed-package-manager\",\"private\":true,\"packageManager\":\"pnpm@10.18.0\"}\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm", "#!/bin/sh\nnode --version\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx", "#!/bin/sh\nnode --version\n"], snapshot = false },
-  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm"], snapshot = false },
-  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm", "#!/bin/sh\nnode --version\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx", "#!/bin/sh\nnode --version\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "$VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx"], snapshot = false },
   { argv = ["vpt", "chmod", "+x", "system-dispatch-bin/node"], snapshot = false },
   { argv = ["vp", "env", "off", "node"], snapshot = false },
   { argv = ["vp", "env", "on", "pnpm"], snapshot = false },

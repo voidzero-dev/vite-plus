@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isCancel, log, select, text } from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import validateNpmPackageName from 'validate-npm-package-name';
 
-import { cancelAndExit } from '../utils/prompts.ts';
+import { cancelAndExit, select, text } from '../utils/cli-prompts.ts';
 import { accent } from '../utils/terminal.ts';
 import { getRandomProjectName } from './random-name.ts';
 import { findExistingProjectMarker, hasOnlyIgnorableEntries } from './staging.ts';
@@ -12,40 +12,40 @@ import { getProjectDirFromPackageName } from './utils.ts';
 
 export async function promptPackageNameAndTargetDir(
   defaultPackageName: string,
-  interactive?: boolean,
-) {
-  let packageName: string;
-  let targetDir: string;
+  { interactive, allowCurrentDir }: { interactive: boolean; allowCurrentDir: boolean },
+): Promise<{ packageName: string; targetDir: string }> {
+  function isCurrentDir(value: string): boolean {
+    return allowCurrentDir && value.trim() === '.';
+  }
 
+  let packageName = defaultPackageName;
   if (interactive) {
-    const selected = await text({
-      message: 'Package name:',
+    packageName = await text({
+      message: allowCurrentDir
+        ? 'Package name (or "." for the current directory):'
+        : 'Package name:',
       placeholder: defaultPackageName,
       defaultValue: defaultPackageName,
-      validate: (value) => {
-        if (value === null || value === undefined || value.length === 0) {
+      validate(value) {
+        if (!value || isCurrentDir(value)) {
           return undefined;
         }
-        const result = value ? validateNpmPackageName(value) : null;
-        if (result?.validForNewPackages) {
+        const result = validateNpmPackageName(value);
+        if (result.validForNewPackages) {
           return undefined;
         }
-        return result?.errors?.[0] ?? result?.warnings?.[0] ?? 'Invalid package name';
+        return result.errors?.[0] ?? result.warnings?.[0] ?? 'Invalid package name';
       },
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
+    if (isCurrentDir(packageName)) {
+      // As with --directory ., the caller derives the package name from cwd.
+      return { packageName: '', targetDir: '.' };
     }
-    packageName = selected;
-    targetDir = getProjectDirFromPackageName(packageName);
   } else {
-    // --no-interactive: use default
-    packageName = defaultPackageName;
-    targetDir = getProjectDirFromPackageName(packageName);
     log.info(`Using default package name: ${accent(packageName)}`);
   }
 
-  return { packageName, targetDir };
+  return { packageName, targetDir: getProjectDirFromPackageName(packageName) };
 }
 
 export async function promptTargetDir(
@@ -62,9 +62,6 @@ export async function promptTargetDir(
       defaultValue: defaultTargetDir,
       validate: (value) => validateTargetDir(value ?? defaultTargetDir, options?.cwd).error,
     });
-    if (isCancel(selected)) {
-      cancelAndExit();
-    }
     targetDir = validateTargetDir(selected ?? defaultTargetDir, options?.cwd).directory;
   } else {
     targetDir = validateTargetDir(defaultTargetDir, options?.cwd).directory;
@@ -96,7 +93,7 @@ interface CheckProjectDirOptions {
   keepExisting?: boolean;
 }
 
-function describeExistingTarget(projectDirFullPath: string, stats: fs.Stats) {
+function describeExistingTarget(projectDirFullPath: string, stats: fs.BigIntStats) {
   if (stats.isSymbolicLink()) {
     let linkedPath: string;
     try {
@@ -145,7 +142,7 @@ export async function checkProjectDirExists(
   options?: CheckProjectDirOptions,
 ): Promise<boolean> {
   const targetPath = stripTrailingPathSeparators(projectDirFullPath);
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  const stats = lstatTargetEntry(targetPath);
   if (!stats || (stats.isDirectory() && isEmpty(targetPath))) {
     return false;
   }
@@ -197,10 +194,6 @@ export async function checkProjectDirExists(
     ],
   });
 
-  if (isCancel(overwrite)) {
-    cancelAndExit();
-  }
-
   switch (overwrite) {
     case 'yes':
       clearTargetPath(targetPath, stats);
@@ -218,7 +211,15 @@ function isEmpty(path: string) {
   return files.length === 0 || (files.length === 1 && files[0] === '.git');
 }
 
-function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
+/**
+ * Read the stats that identify a target entry. NTFS file IDs are 64-bit, and
+ * two different IDs above 2^53 can become the same `ino` number.
+ */
+function lstatTargetEntry(targetPath: string) {
+  return fs.lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+}
+
+function isSameTargetEntry(expected: fs.BigIntStats, actual: fs.BigIntStats) {
   return (
     expected.dev === actual.dev &&
     expected.ino === actual.ino &&
@@ -227,8 +228,12 @@ function isSameTargetEntry(expected: fs.Stats, actual: fs.Stats) {
   );
 }
 
-function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanupStarted = false) {
-  const stats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+function getUnchangedTargetStats(
+  targetPath: string,
+  expected: fs.BigIntStats,
+  cleanupStarted = false,
+) {
+  const stats = lstatTargetEntry(targetPath);
   if (!stats) {
     return undefined;
   }
@@ -242,7 +247,7 @@ function getUnchangedTargetStats(targetPath: string, expected: fs.Stats, cleanup
   return stats;
 }
 
-function clearTargetPath(targetPath: string, expectedStats: fs.Stats) {
+function clearTargetPath(targetPath: string, expectedStats: fs.BigIntStats) {
   const strippedTargetPath = stripTrailingPathSeparators(targetPath);
   const stats = getUnchangedTargetStats(strippedTargetPath, expectedStats);
   if (!stats) {

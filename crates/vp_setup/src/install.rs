@@ -5,7 +5,7 @@
 
 use std::{
     env,
-    io::{Cursor, Read as _},
+    io::Cursor,
     path::Path,
     process::{self, Output},
     time::{SystemTime, UNIX_EPOCH},
@@ -14,7 +14,7 @@ use std::{
 use flate2::read::GzDecoder;
 use tar::Archive;
 use vp_js_runtime::{JsRuntimeType, download_runtime};
-use vp_pm_cli::{bootstrap_pnpm, npm_user_config_path};
+use vp_pm_cli::{PINNED_PNPM_INTEGRITY, PINNED_PNPM_VERSION, bootstrap_pnpm, npm_user_config_path};
 use vp_shared::EnvConfig;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
@@ -93,11 +93,10 @@ pub async fn extract_platform_package(
             }
 
             if PLATFORM_BINARY_NAMES.contains(&file_name) {
-                // Binary goes to bin/
+                // Writing into a running binary makes macOS kill every later exec of it.
+                // Replace the file instead.
                 let target = bin_dir_clone.join(file_name);
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
-                std::fs::write(&target, &buf)?;
+                vp_shared::replace_file_durably(&target, &mut entry)?;
 
                 // Set executable permission on Unix
                 #[cfg(unix)]
@@ -121,22 +120,6 @@ pub async fn extract_platform_package(
 
     Ok(())
 }
-
-/// The pnpm version pinned in the wrapper package.json for global installs.
-/// This ensures consistent install behavior regardless of the user's global pnpm version.
-const PINNED_PNPM_VERSION: &str = "10.34.10";
-
-/// Integrity of the pinned pnpm npm tarball, in the `packageManager` hash
-/// format (`sha512.<hex>`). Setup verifies the downloaded pnpm against this
-/// value, which the binary carries.
-///
-/// A project `.npmrc` may point the registry at any host, so setup must not
-/// trust an integrity value that the download source reports for its own
-/// tarball. This pin is the `sha512` of the official npm tarball for
-/// `PINNED_PNPM_VERSION`. A genuine registry or mirror serves identical bytes
-/// and still matches it, so private registries keep working. Update this value
-/// together with `PINNED_PNPM_VERSION`.
-const PINNED_PNPM_INTEGRITY: &str = "sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a";
 
 /// A reused target version must run its own setup again before accepting commands.
 pub async fn clear_self_setup_marker(version_dir: &AbsolutePath) -> Result<(), Error> {
@@ -521,6 +504,10 @@ async fn prepare_install_runtime(
     node_version: Option<NodeVersion<'_>>,
     registry: Option<&str>,
 ) -> Result<(vp_js_runtime::JsRuntime, AbsolutePathBuf), Error> {
+    // Use the CLI mirror for the installer's pinned pnpm. Leave the registry
+    // unset when neither --registry nor the environment selects a mirror.
+    let env_registry = EnvConfig::npm_registry_from_env();
+    let registry = registry.or(env_registry.as_deref());
     let pnpm_dir = bootstrap_pnpm(PINNED_PNPM_VERSION, PINNED_PNPM_INTEGRITY, registry)
         .await
         .map_err(|error| {
@@ -1198,14 +1185,13 @@ mod tests {
                 (env_vars::VP_NODE_DIST_MIRROR, server.base_url().as_str()),
             ],
             |env| async move {
-                // Key-address the seeded pnpm by its pin, so setup reuses it from
-                // the cache instead of fetching it from a registry.
-                let cache_key = vp_pm_cli::install_cache_key(Some(PINNED_PNPM_INTEGRITY), None);
-                let pnpm = vp_pm_cli::package_manager_install_dir(
+                // Seed the same pinned pnpm install that setup will look up.
+                let pnpm = vp_pm_cli::resolve_package_manager_install_dir(
                     vp_pm_cli::PackageManagerType::Pnpm,
                     PINNED_PNPM_VERSION,
-                    cache_key.as_deref(),
-                );
+                    Some(PINNED_PNPM_INTEGRITY),
+                )
+                .unwrap();
                 tokio::fs::create_dir_all(pnpm.join("bin")).await.unwrap();
                 for name in ["pnpm", "pnpm.cmd", "pnpm.ps1", "pnpm.cjs"] {
                     tokio::fs::write(pnpm.join("bin").join(name), "").await.unwrap();
@@ -1332,6 +1318,38 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reinstalling_a_binary_replaces_the_file_instead_of_writing_into_it() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        use flate2::{Compression, write::GzEncoder};
+
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        archive.append_data(&mut header, "package/vp", &b"new"[..]).unwrap();
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let directory = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let binary = directory.join("bin/vp");
+        std::fs::create_dir_all(directory.join("bin")).unwrap();
+        std::fs::write(&binary, b"old").unwrap();
+        let original = std::fs::metadata(&binary).unwrap().ino();
+
+        EnvConfig::with_vars_async([("VP_SETUP_SKIP_INSTALL_LOCKFILE", None::<&str>)], |_| async {
+            extract_platform_package(&archive, &directory).await.unwrap();
+        })
+        .await;
+
+        let installed = std::fs::metadata(&binary).unwrap();
+        assert_ne!(installed.ino(), original);
+        assert_eq!(installed.permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read(&binary).unwrap(), b"new");
     }
 
     #[tokio::test]
@@ -1564,7 +1582,16 @@ mod tests {
         let contender = std::fs::File::open(data.join(INSTALL_LOCK_FILE)).unwrap();
         assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(lock);
-        assert!(contender.try_lock().is_ok());
+        // A child process that a parallel test started can have a copy of the
+        // descriptor, and that copy keeps the lock until the exec. Poll for the
+        // release: `lock_install_dir` would hang the test if the lock stayed held.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while contender.try_lock().is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the drop should release the lock");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { runCommandSilently } from '../utils/command.ts';
+import { chunkPathsByArgLength, runCommandSilently } from '../utils/command.ts';
 import type { CommandRunSummary } from '../utils/prompts.ts';
 import { runViteFmt } from '../utils/prompts.ts';
 import { STANDALONE_RENOVATE_CONFIG_FILES } from './renovate.ts';
@@ -28,34 +28,6 @@ interface FormatMigratedProjectOptions {
 
 const FORMAT_FAILURE_MESSAGE =
   'Automatic formatting failed. Run `vp fmt` manually after migration.';
-
-// Keep each `vp fmt <...paths>` argument list well under the OS command-line
-// limit. Migrating a large monorepo can rewrite thousands of files, so the
-// path list is split into batches to avoid a spawn failure that would leave
-// the migrated source unformatted. The limit differs sharply by platform:
-// ARG_MAX is ~256KB on macOS, but Windows CreateProcess caps the whole joined
-// command line at 32,767 characters (shared with the node path and CLI entry).
-const MAX_FORMAT_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
-
-function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
-  const chunks: Array<Array<string>> = [];
-  let current: Array<string> = [];
-  let currentBytes = 0;
-  for (const filePath of paths) {
-    const bytes = Buffer.byteLength(filePath) + 1; // +1 for the argument separator
-    if (current.length > 0 && currentBytes + bytes > MAX_FORMAT_ARG_BYTES) {
-      chunks.push(current);
-      current = [];
-      currentBytes = 0;
-    }
-    current.push(filePath);
-    currentBytes += bytes;
-  }
-  if (current.length > 0) {
-    chunks.push(current);
-  }
-  return chunks;
-}
 
 function parseNullDelimitedPaths(output: Buffer): Array<string> {
   return output.toString().split('\0').filter(Boolean);
@@ -190,8 +162,13 @@ export async function formatMigratedProject(
     };
     // `undefined` means "format the whole project" (single invocation); a path
     // list is batched so a huge monorepo cannot overflow the command line.
+    // Oxfmt fails when it supports none of the paths, such as only `.npmrc`.
     const batches =
-      paths === undefined ? [wholeProjectFormatPaths(projectRoot)] : chunkPathsByArgLength(paths);
+      paths === undefined
+        ? [wholeProjectFormatPaths(projectRoot)]
+        : chunkPathsByArgLength(paths).map((batch) =>
+            ['--no-error-on-unmatched-pattern'].concat(batch),
+          );
     let allFormatted = true;
     for (const batch of batches) {
       const result = await format(projectRoot, interactive, batch, formatOptions);

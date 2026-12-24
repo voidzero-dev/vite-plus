@@ -1,9 +1,10 @@
 name: 'Build and deploy docs'
 description: >-
-  Build the VitePress docs site (which bundles install.sh / install.ps1 into
-  its public assets) and deploy it to a void.app project. Run on a Linux
-  runner after checkout. See rfcs/deploy-docs-on-release.md for which
-  workflow deploys to which project.
+  Build the docs site with the build-docs action and deploy it to a void.app
+  project. Run on a Linux runner after checkout. The caller must grant
+  `id-token: write` for remote cache uploads. The build can reach the deploy
+  token, so use this action only for reviewed code. See
+  rfcs/deploy-docs-on-release.md for which workflow deploys to which project.
 
 inputs:
   void-project:
@@ -20,33 +21,13 @@ inputs:
       Leave empty for production.
     required: false
     default: ''
-  remote-cache:
-    description: >-
-      Vite Task remote cache access: read-write, or read for builds that must
-      not upload. read-write requires the caller to grant `id-token: write`.
-    required: false
-    default: 'read-write'
 
 runs:
   using: 'composite'
   steps:
-    - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
+    - uses: ./.github/actions/build-docs
       with:
-        version: 1.10.0
-        cache: true
-        working-directory: docs
-        # Resolved relative to working-directory.
-        cache-dependency-path: pnpm-lock.yaml
-
-    # Vite Task shares the docs build through the remote cache. Uploads
-    # authenticate with a GitHub Actions OIDC token.
-    - run: vp run build
-      shell: bash
-      working-directory: docs
-      env:
-        DOCS_SITE_ORIGIN: ${{ inputs.site-origin }}
-        VP_REMOTE_CACHE_URL: https://voidzero-remote-cache.voidzero-docs.workers.dev/projects/vite-plus
-        VP_REMOTE_CACHE: ${{ inputs.remote-cache }}
+        site-origin: ${{ inputs.site-origin }}
 
     # void.app runs one deployment per project at a time and answers HTTP 409
     # ("deploy in progress") to a second one. A concurrency group in the

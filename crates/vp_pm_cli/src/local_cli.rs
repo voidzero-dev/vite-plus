@@ -122,6 +122,37 @@ pub async fn is_available_for_local_cli(
     }
 }
 
+/// The system package manager that [`provide_for_local_cli`] uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemPackageManager {
+    /// `None` when the version is unknown without a download, as for a Corepack shim with
+    /// an empty cache, or when the package manager fails to run.
+    pub version: Option<Str>,
+}
+
+/// Find the system package manager that [`provide_for_local_cli`] uses.
+///
+/// This never downloads. It returns `None` when `kind` comes from a download, and
+/// when no `kind` exists.
+pub async fn system_for_local_cli(
+    cwd: &AbsolutePath,
+    kind: PackageManagerType,
+) -> Result<Option<SystemPackageManager>, Error> {
+    match Source::resolve(cwd, kind).await {
+        Ok(Source::System { executable, .. }) => {
+            let version = PackageManager::from_system_executable_offline(kind, &executable, cwd)
+                .await
+                .map(|package_manager| package_manager.version);
+            Ok(Some(SystemPackageManager { version }))
+        }
+        Ok(Source::Download)
+        | Err(Error::PackageManagerNotInstalled(_) | Error::DisabledByEnvForbidden { .. }) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn download(
     cwd: &AbsolutePath,
     kind: PackageManagerType,
@@ -184,8 +215,6 @@ mod tests {
     /// In system-first mode, a system pnpm that fails to run is replaced by a download.
     #[tokio::test(flavor = "current_thread")]
     async fn system_first_downloads_when_the_system_one_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.json"),
@@ -197,26 +226,96 @@ mod tests {
         // Keep the server so the pool cannot hand it to a parallel test.
         let server = httpmock::MockServer::start_async().await;
         let registry = server.base_url();
-        let managed = |script: &'static str| {
-            let bin = home.path().join(if script.contains("exit") { "broken" } else { "working" });
+        let managed = |fixture: &'static str| {
+            let bin = home.path().join(fixture.trim_end_matches(".sh"));
             std::fs::create_dir_all(&bin).unwrap();
-            let pnpm = bin.join("pnpm");
-            std::fs::write(&pnpm, script).unwrap();
-            std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::link_fixture(fixture, bin.join("pnpm"));
             let vars = [
                 (env_vars::VP_HOME, Some(home.path().as_os_str().to_owned())),
                 ("PATH", Some(bin.into_os_string())),
-                ("NPM_CONFIG_REGISTRY", Some(registry.clone().into())),
+                (env_vars::VP_PM_REGISTRY, Some(registry.clone().into())),
             ];
             EnvConfig::with_vars_async(vars, |_| {
                 managed_for_local_cli(&cwd, PackageManagerType::Pnpm, "10.18.0", None)
             })
         };
 
-        let working = managed("#!/bin/sh\necho 10.18.0\n").await;
+        let working = managed("fake-pnpm.sh").await;
         assert!(matches!(working, Ok(None)), "the working system pnpm is used: {working:?}");
-        let broken = managed("#!/bin/sh\nexit 1\n").await;
+        let broken = managed("failing-pnpm.sh").await;
         assert!(broken.is_err(), "the broken system pnpm is replaced by a download: {broken:?}");
+    }
+
+    /// The version check reads only a system pnpm that the local CLI would use.
+    #[tokio::test(flavor = "current_thread")]
+    async fn system_version_needs_no_download() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(home.path().to_path_buf()).unwrap();
+        let config = home.path().join("config.json");
+        // A download attempt shows up as an error, because the registry has nothing.
+        let server = httpmock::MockServer::start_async().await;
+        let registry = server.base_url();
+        let version = |fixture: Option<&'static str>| {
+            let bin = home.path().join(fixture.unwrap_or("empty").trim_end_matches(".sh"));
+            std::fs::create_dir_all(&bin).unwrap();
+            if let Some(fixture) = fixture
+                && !bin.join("pnpm").exists()
+            {
+                crate::test_scripts::link_fixture(fixture, bin.join("pnpm"));
+            }
+            let vars = [
+                (env_vars::VP_HOME, Some(home.path().as_os_str().to_owned())),
+                ("PATH", Some(bin.into_os_string())),
+                (env_vars::VP_PM_REGISTRY, Some(registry.clone().into())),
+            ];
+            EnvConfig::with_vars_async(vars, |_| {
+                system_for_local_cli(&cwd, PackageManagerType::Pnpm)
+            })
+        };
+
+        // Without a global install, the system pnpm is the only one.
+        let system = version(Some("fake-pnpm.sh")).await.unwrap();
+        assert!(system.as_ref().is_some_and(|system| system.version.is_some()));
+        assert_eq!(version(None).await.unwrap(), None, "no pnpm exists");
+        let unknown = Some(SystemPackageManager { version: None });
+        assert_eq!(version(Some("failing-pnpm.sh")).await.unwrap(), unknown, "pnpm fails to run");
+
+        std::fs::write(&config, r#"{"packageManagerShimModes":{"pnpm":"system_first"}}"#).unwrap();
+        assert_eq!(version(Some("fake-pnpm.sh")).await.unwrap(), system);
+        assert_eq!(version(None).await.unwrap(), None, "system-first downloads pnpm");
+
+        std::fs::write(&config, "{}").unwrap();
+        assert_eq!(version(Some("fake-pnpm.sh")).await.unwrap(), None, "Vite+ manages pnpm");
+    }
+
+    /// A Corepack shim downloads a package manager that it does not have. The version
+    /// check must not cause that, but an install can.
+    #[tokio::test(flavor = "current_thread")]
+    async fn system_version_causes_no_corepack_download() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePathBuf::new(home.path().to_path_buf()).unwrap();
+        let bin = home.path().join("system-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::test_scripts::link_fixture("fake-corepack-download.sh", bin.join("yarn"));
+        let downloads = home.path().join("corepack-downloads");
+        let vars = [
+            (env_vars::VP_HOME, Some(home.path().as_os_str())),
+            ("PATH", Some(bin.as_os_str())),
+            // The user's own setting must not turn the network on for the version check.
+            ("COREPACK_ENABLE_NETWORK", Some(OsStr::new("1"))),
+        ];
+        let kind = PackageManagerType::Yarn;
+
+        let version = EnvConfig::with_vars_async(vars, |_| system_for_local_cli(&cwd, kind)).await;
+        let unknown = Some(SystemPackageManager { version: None });
+        assert_eq!(version.unwrap(), unknown, "Corepack has no Yarn in its cache");
+        assert!(!downloads.exists(), "the version check downloaded Yarn");
+
+        let provided =
+            EnvConfig::with_vars_async(vars, |_| provide_for_local_cli(&cwd, kind, "latest", None))
+                .await;
+        assert_eq!(provided.unwrap().0.get_version(), "1.22.22");
+        assert!(downloads.exists(), "an install lets Corepack download Yarn");
     }
 
     /// Under `VP_ENV_FORBIDDEN=1`, neither a download nor a managed pnpm on PATH

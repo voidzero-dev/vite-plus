@@ -33,20 +33,35 @@ env:
 
 jobs:
   detect-changes:
+    # rolldown-nightly.yml builds and tests these two branches, and nobody merges them.
+    if: >-
+      !contains(fromJSON('["nightly/rolldown", "nightly/rolldown-manual"]'), github.head_ref) ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      # snapshots is OR-ed in because the PTY runner stores its assertions
-      # as .md files (fixtures/**/snapshots/*.md), which the code filter's
-      # markdown exclusion would otherwise classify as docs-only.
-      code-changed: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.snapshots == 'true' }}
+      # PTY snapshots count as code even when stored as Markdown.
+      code-changed: >-
+        ${{ steps.filter.outputs.snapshots == 'true' ||
+            (steps.filter.outputs.code == 'true' && steps.homebrew.outputs.published-only != 'true') }}
+      docs-only: ${{ steps.filter.outputs.code == 'false' && steps.filter.outputs.snapshots == 'false' }}
+      android-changed: ${{ steps.android-filter.outputs.android }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      # Only the two nightly branches pin unreleased upstream commits
+      # (rfcs/rolldown-nightly-builds.md). This job does not run for them.
+      - name: Reject pins of unreleased upstream commits
+        run: |
+          unreleased=$(jq '.rolldown.preview == true or .vite.canary != null' packages/tools/.upstream-versions.json)
+          if [[ "$unreleased" != false ]]; then
+            echo '::error file=packages/tools/.upstream-versions.json::Only the nightly/rolldown branches can pin unreleased Rolldown or Vite commits.'
+            exit 1
+          fi
       - name: Read Node.js version
         id: node-version
         run: |
@@ -70,21 +85,46 @@ jobs:
               - 'crates/vp_cli_snapshots/**'
             homebrew:
               - 'HomebrewFormula/**'
+            non-formula:
+              - '!HomebrewFormula/vp.rb'
 
-      - name: Check whether published Homebrew tests are required
+      # Inputs of the test-android job. A separate step, because the filters
+      # above require a file to match every pattern, and here one is enough.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: android-filter
+        with:
+          filters: |
+            android:
+              - 'crates/vp_shared/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/clone/**'
+              - '.github/actions/setup-rust/**'
+
+      - name: Select Homebrew release checks
         id: homebrew
         if: github.event_name == 'pull_request'
         env:
-          RELEASE_PR: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
+          RELEASE_BRANCH: ${{ startsWith(github.head_ref, 'release/homebrew-v') }}
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
+          # Explicit installation tests need the CLI build even on release PRs.
+          PUBLISHED_ONLY_REQUESTED: >-
+            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+                steps.filter.outputs.non-formula == 'false' &&
+                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
+                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           const formula = fs.readFileSync('HomebrewFormula/vp.rb', 'utf8');
           const enabled = !/^\s*disable!\s/m.test(formula);
-          const required = process.env.RELEASE_PR === 'true' ||
+          const required = process.env.RELEASE_BRANCH === 'true' ||
             (process.env.FORMULA_CHANGED === 'true' && enabled);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+          const publishedOnly = required && process.env.PUBLISHED_ONLY_REQUESTED === 'true';
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\npublished-only=${publishedOnly}\n`);
           JS
 
   homebrew-published:
@@ -101,7 +141,7 @@ jobs:
     # Docs-only changes skip the full CI matrix, so nothing else format-checks
     # them (code changes get `vp check` in cli-e2e-test). The required `done`
     # job waits for this check and propagates failures.
-    if: needs.detect-changes.outputs.code-changed == 'false'
+    if: needs.detect-changes.outputs.docs-only == 'true'
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     permissions:
@@ -161,7 +201,7 @@ jobs:
 
       - run: cargo check --all-targets --all-features
         env:
-          RUSTFLAGS: '-D warnings --cfg tokio_unstable' # also update .cargo/config.toml
+          RUSTFLAGS: '-D warnings'
 
       - run: just test
 
@@ -206,20 +246,16 @@ jobs:
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -D warnings"
-          cargo rustc -Z unstable-options --target x86_64-pc-windows-msvc --print cfg | grep -Fx tokio_unstable
           cargo check --workspace --exclude rolldown --all-targets --all-features --target x86_64-pc-windows-msvc
 
       # Keep the package selection in sync with the `test` recipe in justfile.
       # vp_cli_snapshots is excluded there too: its snapshot suite needs a
       # built vp and node at runtime and joins the Windows archive later.
-      # vp_trampoline is not a workspace member.
-      # Run its portable parser and layout tests on Unix.
-      # The Windows CLI snapshot suite tests Windows shim behavior.
       - name: Build test archive
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
-          cargo nextest archive $(for d in crates/*/; do n=$(basename $d); [ "$n" = "vp_cli_snapshots" ] || [ "$n" = "vp_trampoline" ] || echo -n "-p $n "; done) -p vite-plus-cli \
+          cargo nextest archive $(for d in crates/*/; do n=$(basename $d); [ "$n" = "vp_cli_snapshots" ] || echo -n "-p $n "; done) -p vite-plus-cli \
             --target x86_64-pc-windows-msvc --archive-file windows-tests.tar.zst
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -257,13 +293,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
-      - uses: ./.github/actions/clone
+      # The archive holds the compiled tests, so this job needs no upstream sources.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-test-archive
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
 
@@ -308,9 +348,7 @@ jobs:
       # build-dep since voidzero-dev/vite-task#344) can't link against a
       # static musl libc. vite+ ships as a NAPI module that links musl libc
       # dynamically anyway, so matching here is correct.
-      # Must mirror `.cargo/config.toml` rustflags — RUSTFLAGS env overrides
-      # both [build] and [target.*] levels.
-      RUSTFLAGS: --cfg tokio_unstable -C target-feature=-crt-static
+      RUSTFLAGS: -C target-feature=-crt-static
     steps:
       - name: Install Alpine dependencies
         shell: sh {0}
@@ -348,6 +386,68 @@ jobs:
       # Skip separate cargo check — cargo test already compiles everything.
       - run: just test
 
+  # vp publishes no Android build, but Termux users compile it, and on Android
+  # crates/vp_shared/src/http.rs loads the CA roots itself. No other job
+  # compiles or runs that code. The runner's NDK cross-compiles the vp_shared
+  # test binary, and adb runs it in an emulator as the shell user, against the
+  # CA directories of a real Android system image.
+  test-android:
+    needs: detect-changes
+    if: >-
+      needs.detect-changes.outputs.code-changed == 'true' &&
+      needs.detect-changes.outputs.android-changed == 'true'
+    name: Test (Android)
+    # GitHub-hosted: the image ships the Android SDK and NDK and exposes KVM.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+      - uses: ./.github/actions/clone
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          save-cache: ${{ github.ref_name == 'main' }}
+          cache-key: test-android
+
+      - name: Add the Android Rust target
+        run: rustup target add x86_64-linux-android
+
+      # aws-lc-sys compiles C for the target, and rustc links through the
+      # NDK's clang. API level 24 is the oldest Android that Termux supports.
+      - name: Build vp_shared tests
+        run: |
+          ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
+          export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+          test_binary=$(
+            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
+              --message-format=json-render-diagnostics |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
+          )
+          test -f "$test_binary"
+          echo "TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # API level 34 (Android 14) is the first with the Conscrypt APEX CA
+      # directory, so the image has both directories that http.rs reads. The
+      # action runs each script line in its own shell, and adb shell exits
+      # with the status of the test binary.
+      - name: Run HTTP client tests in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: aosp_atd
+          arch: x86_64
+          script: |
+            adb push "$TEST_BINARY" /data/local/tmp/vp_shared_tests
+            adb shell "cd /data/local/tmp && chmod 755 vp_shared_tests && TMPDIR=/data/local/tmp ./vp_shared_tests http:: --test-threads=1"
+
   lint:
     needs: detect-changes
     if: needs.detect-changes.outputs.code-changed == 'true'
@@ -373,7 +473,6 @@ jobs:
         run: |
           cargo shear
           cargo fmt --check
-          cargo fmt --manifest-path crates/vp_trampoline/Cargo.toml --check
           just lint
           # RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items
 
@@ -1085,20 +1184,18 @@ jobs:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
 
-      # Fish and Zsh can both use apt or Homebrew; keep their installs sequential.
       - name: Install snapshot shells
         id: snapshot-shells
         background: true
         run: |
+          if [ "$RUNNER_OS" = 'Linux' ]; then
+            bash .github/scripts/install-snapshot-shells.sh
+          fi
+          # Homebrew takes a lock, so keep its installs sequential.
           for snapshot_shell in fish zsh; do
             if ! command -v "$snapshot_shell" >/dev/null 2>&1; then
-              if [ "$RUNNER_OS" = 'Linux' ]; then
-                sudo apt-get update
-                sudo apt-get install --yes "$snapshot_shell"
-              else
-                # The snapshots only need the binaries. Fish 4.9.3 can fail during Homebrew's post-install step.
-                brew install --skip-post-install "$snapshot_shell"
-              fi
+              # The snapshots only need the binaries. Fish 4.9.3 can fail during Homebrew's post-install step.
+              brew install --skip-post-install "$snapshot_shell"
             fi
             "$snapshot_shell" --version
           done
@@ -1108,13 +1205,24 @@ jobs:
         uses: hustcer/setup-nu@eacad52a4634c4f8d17a94916f93be6856861b9c # v3.29
         with:
           # renovate: datasource=github-releases depName=nushell/nushell
-          version: '0.117.0'
+          version: '0.118.0'
 
       - uses: ./.github/actions/setup-ci-node
 
       - uses: ./.github/actions/download-cli-test-binaries
         with:
           target: ${{ matrix.target }}
+
+      # Seed the repository pin, aliases, and shared fixture selectors before
+      # command timers start. Keep the version list shared across platforms.
+      # The separate VP_HOME lets this run while the job builds and installs
+      # the global CLI.
+      - name: Prewarm managed runtimes
+        id: managed-runtimes
+        background: true
+        run: bash .github/scripts/prewarm-node.sh "target/${{ matrix.target }}/release/vp" "$HOME/.vp-managed-runtimes"
+        env:
+          VP_LOG: vp_js_runtime=info
 
       - name: Install Playwright Chromium
         id: playwright
@@ -1132,14 +1240,7 @@ jobs:
       - name: Install Global CLI vp
         run: pnpm bootstrap-cli:ci
 
-      # Seed the repository pin, aliases, and shared fixture selectors before
-      # command timers start. Keep the version list shared across platforms.
-      - name: Prewarm managed runtimes
-        run: bash .github/scripts/prewarm-node.sh "$HOME/.vite-plus/bin/vp"
-        env:
-          VP_LOG: vp_js_runtime=info
-
-      - wait: [snapshot-shells, playwright]
+      - wait: [snapshot-shells, managed-runtimes, playwright]
 
       - name: Run PTY snapshot tests
         run: |
@@ -1147,7 +1248,7 @@ jobs:
           export VP_SNAP_BASH_BIN="$(command -v bash)"
           export VP_SNAP_ZSH_BIN="$(command -v zsh)"
           export VP_SNAP_GLOBAL_VP="$HOME/.vite-plus/bin/vp"
-          export VP_SNAP_JS_RUNTIME_DIR="$HOME/.vite-plus/js_runtime"
+          export VP_SNAP_JS_RUNTIME_DIR="$HOME/.vp-managed-runtimes/js_runtime"
           # Missing optional shells must leave their overrides unset.
           if VP_SNAP_FISH_BIN="$(command -v fish)"; then
             export VP_SNAP_FISH_BIN
@@ -1177,6 +1278,17 @@ jobs:
           VP_SNAP_SHARD: ${{ matrix.shard }}/3
           VP_SNAP_ARTIFACTS_DIR: ${{ runner.temp }}/snapshot-artifacts
           VP_SNAP_REGISTRY_CACHE_DIR: ${{ runner.temp }}/snapshot-registry-cache
+
+      # A process that a signal stops prints no error. The macOS report names
+      # the signal, its sender, and the stack.
+      - name: Collect macOS crash reports
+        if: ${{ failure() && runner.os == 'macOS' }}
+        run: |
+          reports="$RUNNER_TEMP/snapshot-artifacts/crash-reports"
+          mkdir -p "$reports"
+          # One of the directories can be absent or hold files that the runner user cannot read.
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports \
+            -name '*.ips' -mtime -1 -print -exec cp {} "$reports/" \; || true
 
       - name: Upload snapshot diagnostics and timings
         if: ${{ !cancelled() }}
@@ -1236,7 +1348,7 @@ jobs:
         with:
           name: windows-snapshot-test-archive
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
 
@@ -1247,6 +1359,18 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-cli-binaries
+
+      # Seed the repository pin, aliases, and shared fixture selectors before
+      # command timers start. Keep the version list shared across platforms.
+      # The separate VP_HOME lets this run while the job builds and installs
+      # the global CLI.
+      - name: Prewarm managed runtimes
+        id: managed-runtimes
+        background: true
+        shell: bash
+        run: bash .github/scripts/prewarm-node.sh target/x86_64-pc-windows-msvc/release/vp.exe "$USERPROFILE/.vp-managed-runtimes"
+        env:
+          VP_LOG: vp_js_runtime=info
 
       - name: Install Playwright Chromium
         id: playwright
@@ -1265,14 +1389,6 @@ jobs:
         shell: bash
         run: pnpm bootstrap-cli:ci
 
-      # Seed the repository pin, aliases, and shared fixture selectors before
-      # command timers start. Keep the version list shared across platforms.
-      - name: Prewarm managed runtimes
-        shell: bash
-        run: bash .github/scripts/prewarm-node.sh "$USERPROFILE/.vite-plus/bin/vp.exe"
-        env:
-          VP_LOG: vp_js_runtime=info
-
       # Keep fixtures outside runner.temp: setup-node writes an .npmrc there,
       # which Yarn Classic discovers when walking parent directories.
       - name: Create NTFS temp directory for case-sensitive shim snapshots
@@ -1285,7 +1401,7 @@ jobs:
           New-Item -ItemType Directory -Path $snapshotTemp | Out-Null
           "directory=$snapshotTemp" >> $env:GITHUB_OUTPUT
 
-      - wait: playwright
+      - wait: [managed-runtimes, playwright]
 
       # `cargo-nextest` is invoked directly so the job never depends on the
       # runner's Rust toolchain. --workspace-remap makes nextest rewrite
@@ -1299,7 +1415,7 @@ jobs:
           # each case an isolated VP_HOME with no install inside, so the
           # trampoline would fail. current\bin\vp.exe is the real CLI.
           export VP_SNAP_GLOBAL_VP="$USERPROFILE/.vite-plus/current/bin/vp.exe"
-          export VP_SNAP_JS_RUNTIME_DIR="$USERPROFILE/.vite-plus/js_runtime"
+          export VP_SNAP_JS_RUNTIME_DIR="$USERPROFILE/.vp-managed-runtimes/js_runtime"
           export VP_SNAP_CMD_BIN="$(cygpath -w "$(command -v cmd.exe)")"
           # Keep pwsh at its canonical installation path; copying pwsh.exe
           # alone can break its adjacent runtime dependencies.
@@ -1483,7 +1599,7 @@ jobs:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: certless-image-test
 
-      # Mounting the host rustup and cargo homes reuses the pinned nightly
+      # Mounting the host rustup and cargo homes reuses the pinned toolchain
       # that setup-rust installed and the restored registry cache, so the
       # container downloads nothing on a warm run (rustup dist binaries
       # target glibc 2.17 and run on bookworm's 2.36). `rustup show` still
@@ -1770,6 +1886,7 @@ jobs:
       - test-windows
       - build-windows-cli
       - test-musl
+      - test-android
       - lint
       - cli-e2e-test
       - cli-e2e-test-musl

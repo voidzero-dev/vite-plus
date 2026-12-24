@@ -22,7 +22,7 @@ vp install react
 | `--lockfile-only`        | Update the lockfile without a full install.                                 |                                                                                                      |
 | `--prefer-offline`       | Use cached packages when available.                                         |                                                                                                      |
 | `--offline`              | Only use packages already in cache.                                         |                                                                                                      |
-| `-f, --force`            | Request a forced reinstall.                                                 |                                                                                                      |
+| `-f, --force`            | Request a forced reinstall.                                                 | With `-g`, also remove managed packages with conflicting commands.                                   |
 | `--ignore-scripts`       | Do not run lifecycle scripts.                                               |                                                                                                      |
 | `--no-lockfile`          | Skip reading or generating a lockfile.                                      |                                                                                                      |
 | `--fix-lockfile`         | Repair lockfile entries.                                                    | Cannot be combined with package names.                                                               |
@@ -37,7 +37,7 @@ vp install react
 | `--save-catalog`         | Save the dependency to the default catalog.                                 | Requires package names.                                                                              |
 | `-g, --global`           | Install globally.                                                           | Requires the global CLI. Uses the [global package store](./global-packages). Requires package names. |
 | `--node <version>`       | Node.js version to use for global installation.                             | Requires --global.                                                                                   |
-| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer.                                                       |
+| `--concurrency <number>` | Number of global package installs to run in parallel.                       | Requires --global. Must be a positive integer. Defaults to 5.                                        |
 
 ## Compatibility
 
@@ -52,10 +52,10 @@ The commands below describe project operations. Global mode is described under [
 | Option                   | npm                       | pnpm                  | Yarn Classic          | Yarn Modern           | Bun                              | Notes                                              |
 | ------------------------ | ------------------------- | --------------------- | --------------------- | --------------------- | -------------------------------- | -------------------------------------------------- |
 | `-P, --prod`             | Yes                       | Yes                   | Yes                   | With package names    | Yes                              | Yarn Modern only warns in install mode.            |
-| `-D, --dev`              | Yes                       | Yes                   | Yes                   | With package names    | Yes                              |                                                    |
+| `-D, --dev`              | Yes                       | Yes                   | Yes                   | With package names    | Yes                              | Without package names, pnpm skips dependencies.    |
 | `--no-optional`          | Yes                       | Yes                   | Yes                   | No                    | Yes                              |                                                    |
 | `--frozen-lockfile`      | Without package names     | Without package names | Yes                   | Without package names | Yes                              |                                                    |
-| `--no-frozen-lockfile`   | Without package names     | Without package names | Without package names | Without package names | Yes                              |                                                    |
+| `--no-frozen-lockfile`   | Without package names     | Without package names | Without package names | Without package names | CLI only                         | Bun honors `frozenLockfile` in `bunfig.toml`.      |
 | `--lockfile-only`        | Yes                       | Yes                   | No                    | 3 or later            | Yes                              | With --frozen-lockfile, use npm 11.16.0 or later.  |
 | `--prefer-offline`       | Yes                       | Yes                   | Yes                   | No                    | 1.4.1 or later                   |                                                    |
 | `--offline`              | Yes                       | Yes                   | Yes                   | No                    | 1.4.1 or later                   |                                                    |
@@ -63,7 +63,7 @@ The commands below describe project operations. Global mode is described under [
 | `--ignore-scripts`       | Yes                       | Yes                   | Yes                   | 2.4 or later          | Yes                              | On Yarn Modern, lockfile-only mode takes priority. |
 | `--no-lockfile`          | Without --frozen-lockfile | Yes                   | Yes                   | No                    | No                               | npm ignores this in CI mode.                       |
 | `--fix-lockfile`         | No                        | Yes                   | No                    | 4 or later            | No                               |                                                    |
-| `--shamefully-hoist`     | No                        | Yes                   | No                    | No                    | No                               |                                                    |
+| `--shamefully-hoist`     | No                        | Yes                   | No                    | No                    | 1.4.4 or later                   |                                                    |
 | `--resolution-only`      | No                        | Yes                   | No                    | No                    | No                               |                                                    |
 | `--silent`               | Yes                       | Yes                   | Yes                   | No                    | Yes                              |                                                    |
 | `--filter <pattern>`     | 7.14.0 or later           | Yes                   | No                    | Yes                   | Install: Yes. Add: 1.4 or later. |                                                    |
@@ -77,6 +77,8 @@ The commands below describe project operations. Global mode is described under [
 | `--concurrency <number>` | Yes                       | Yes                   | Yes                   | Yes                   | Yes                              |                                                    |
 
 With package names, [add](./add) compatibility rules apply.
+
+When you pass both `--offline` and `--prefer-offline` to Vite+, it forwards only `--offline` to Yarn Classic. If `.yarnrc` enables `prefer-offline`, Yarn may still fetch missing packages from the registry.
 
 ### Git and Remote Tarball Dependencies
 

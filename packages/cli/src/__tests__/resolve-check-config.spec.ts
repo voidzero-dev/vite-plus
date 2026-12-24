@@ -7,8 +7,8 @@ import { getEnv } from '@voidzero-dev/vite-task-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { readLiteralConfig } from '../../binding/index.js';
+import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 import { resolveConfigFields } from '../resolve-vite-config.ts';
-import { parseJsonObject } from '../utils/json-value.ts';
 
 vi.mock('@voidzero-dev/vite-task-client', { spy: true });
 vi.mock('../../binding/index.js', { spy: true });
@@ -46,14 +46,36 @@ it.each([
       get run() { throw new Error('unexpected task settings') },
     })`,
     );
-    expect(parseJsonObject(await resolveConfigFields('check', dir))).toStrictEqual({
-      configFile: file,
-      check: { lint: true },
-      fmt: { semi: true },
-      lint: { rules: {} },
+    expect(await resolveConfigFields('check', dir)).toStrictEqual({
+      path: file,
+      dependencies: [file],
+      config: {
+        check: { lint: true },
+        fmt: { semi: true },
+        lint: {
+          rules: { [VITEST_MATCHER_TYPES_RULE]: 'error' },
+          jsPlugins: [
+            { name: 'vite-plus', specifier: expect.stringMatching(/oxlint-plugin\.js$/) },
+          ],
+        },
+      },
     });
   },
 );
+
+it('applies lint defaults to a frozen export without reading unrelated settings', async () => {
+  writeFileSync(
+    path.join(dir, 'vite.config.mjs'),
+    `export default Object.freeze({
+       lint: { rules: { eqeqeq: 'warn' } },
+       get run() { throw new Error('unexpected task settings') },
+     })`,
+  );
+  const loaded = await resolveConfigFields('check', dir);
+  expect(loaded?.config).toMatchObject({
+    lint: { rules: { eqeqeq: 'warn', [VITEST_MATCHER_TYPES_RULE]: 'error' } },
+  });
+});
 
 // Rust runs its own static read before calling this fallback.
 it.each(['check', 'run'] as const)(
@@ -61,7 +83,7 @@ it.each(['check', 'run'] as const)(
   async (command) => {
     const file = path.join(dir, 'vite.config.mjs');
     writeFileSync(file, 'export default { check: {}, fmt: {}, lint: {}, run: {} }');
-    expect(parseJsonObject(await resolveConfigFields(command, dir)).configFile).toBe(file);
+    expect((await resolveConfigFields(command, dir))?.path).toBe(file);
     expect(readLiteralConfig).not.toHaveBeenCalled();
   },
 );

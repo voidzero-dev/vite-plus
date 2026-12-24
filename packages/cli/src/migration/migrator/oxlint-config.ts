@@ -9,7 +9,7 @@ import type { OxlintConfig } from 'oxlint';
 import { analyzeMigrationSource, ResolverFactory } from '../../../binding/index.js';
 import { isJsonObject, isObjectValue } from '../../utils/json-value.ts';
 import type { JsonValue, JsonObject } from '../../utils/json.ts';
-import { detectConfigs } from '../detector.ts';
+import { detectOxlintConfig } from '../detector.ts';
 import { ensureSvelteRuneGlobals } from '../migrator.ts';
 import type { OxlintConfigFile, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
 import { OXLINT_OWNER_CONFIG_KEYS } from './shared.ts';
@@ -91,7 +91,7 @@ export function prepareOxlintConfigs(projectPaths: Array<string>): PreparedOxlin
   const configs: PreparedOxlintConfigs['configs'] = new Map();
   const cache = createConfigCache();
   for (const projectPath of projectPaths) {
-    const filename = detectConfigs(projectPath).oxlintConfig;
+    const filename = detectOxlintConfig(projectPath);
     if (!filename) {
       continue;
     }

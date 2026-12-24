@@ -69,11 +69,6 @@
       "automerge": false
     },
     {
-      "description": "Keep the Rust nightly equal to the vite-task toolchain: the vite-task crates build with it.",
-      "matchManagers": ["rust-toolchain"],
-      "enabled": false
-    },
-    {
       "description": "Manage the shared Node.js pin through .github/workflows/upgrade-deps.yml.",
       "matchFileNames": [".node-version"],
       "enabled": false
@@ -156,7 +151,6 @@
         "@rolldown/pluginutils",
         "@types/node",
         "cac",
-        "consola",
         "emnapi",
         "execa",
         "fresh-import",
@@ -190,19 +184,25 @@
         "cow-utils",
         "dashmap",
         "derive_more",
+        "dunce",
         "event-listener",
         "fast-glob",
         "flate2",
         "form_urlencoded",
         "futures",
+        "glob",
         "globstar",
         "heck",
         "idna_adapter",
         "indexmap",
         "infer",
+        "insta",
         "itertools",
         "itoa",
         "json-escape-simd",
+        "json-strip-comments",
+        "jsonschema",
+        "libc",
         "memchr",
         "mimalloc-safe",
         "mime",
@@ -212,7 +212,6 @@
         "nodejs-built-in-modules",
         "nom",
         "num-bigint",
-        "num_cpus",
         "owo-colors",
         "parking_lot",
         "path-posix",
@@ -248,6 +247,7 @@
         "uuid",
         "vfs",
         "walkdir",
+        "windows-sys",
         "xxhash-rust"
       ],
       "enabled": false

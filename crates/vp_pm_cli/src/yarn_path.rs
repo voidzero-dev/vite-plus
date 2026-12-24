@@ -24,16 +24,25 @@ pub(crate) async fn apply_effective_version(
     cwd: &AbsolutePath,
     manager: &mut PackageManager,
 ) -> Result<(), Error> {
-    if manager.client == PackageManagerType::Yarn
-        && manager.is_managed()
-        && project_may_delegate(cwd)
-    {
-        manager.version = query_version(cwd, manager).await?;
+    if manager.is_managed() {
+        manager.version = effective_version(cwd, manager).await?;
     }
     Ok(())
 }
 
-pub(crate) fn project_may_delegate(cwd: &AbsolutePath) -> bool {
+/// The version that runs in `cwd` when `manager` starts there. Only Yarn can
+/// hand over to another release than its launcher.
+pub async fn effective_version(cwd: &AbsolutePath, manager: &PackageManager) -> Result<Str, Error> {
+    if manager.client == PackageManagerType::Yarn && project_may_delegate(cwd) {
+        query_version(cwd, manager).await
+    } else {
+        Ok(manager.version.clone())
+    }
+}
+
+/// Whether a Yarn launcher that starts in `cwd` can hand over to another release.
+/// This check does not run Yarn, so `effective_version` gives the final answer.
+pub fn project_may_delegate(cwd: &AbsolutePath) -> bool {
     may_delegate(cwd, &vp_shared::EnvConfig::get().user_home, std::env::vars_os())
 }
 
@@ -72,13 +81,10 @@ async fn query_version(cwd: &AbsolutePath, manager: &PackageManager) -> Result<S
         vp_command::resolve_bin("yarn", Some(manager.bin_prefix.as_path().as_os_str()), cwd)?;
     let (program, prefix_args) = vp_command::rewrite_cmd_to_powershell(&executable)
         .unwrap_or_else(|| (executable, Vec::new()));
-    let output = vp_command::build_command(&program, cwd)
-        .args(prefix_args)
-        .arg("--version")
-        .envs(env.into_envs())
-        .env_remove("NODE_OPTIONS")
-        .output()
-        .await?;
+    let mut command = vp_command::build_command(&program, cwd);
+    let output =
+        crate::package_manager::query_version(command.args(prefix_args).envs(env.into_envs()))
+            .await?;
     if !output.status.success() {
         return Err(Error::UserMessage(vt_str::format!(
             "Failed to read the Yarn version selected by yarnPath:\n{}{}",
@@ -150,14 +156,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn version_query_ignores_node_preloads() {
-        use std::os::unix::fs::PermissionsExt;
-
         // Like a `NODE_OPTIONS=--require` preload, the fake yarn prints before its version.
         let (_dir, dir) = temp_dir();
-        let yarn = dir.join("yarn");
-        fs::write(&yarn, "#!/bin/sh\n[ -n \"$NODE_OPTIONS\" ] && echo preload\necho 3.8.7\n")
-            .unwrap();
-        fs::set_permissions(&yarn, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::link_fixture("fake-yarn-with-preload.sh", dir.join("yarn"));
         let manager =
             PackageManager::from_bin_prefix(PackageManagerType::Yarn, "2.4.2", dir.clone());
 
@@ -165,5 +166,41 @@ mod tests {
         let version =
             vp_shared::EnvConfig::with_vars_async(vars, |_| query_version(&dir, &manager)).await;
         assert_eq!(version.unwrap(), "3.8.7");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn version_queries_add_no_corepack_pin() {
+        // Like Corepack, the fake yarn writes a `packageManager` field to a project without one.
+        let (_dir, dir) = temp_dir();
+        let yarn = dir.join("yarn");
+        crate::test_scripts::link_fixture("fake-corepack-auto-pin.sh", &yarn);
+        fs::write(dir.join("package.json"), "{}").unwrap();
+
+        let vars = [("COREPACK_ENABLE_AUTO_PIN", Some(std::ffi::OsStr::new("1")))];
+        let version = vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            let kind = PackageManagerType::Yarn;
+            let manager = PackageManager::from_system_executable(kind, &yarn, &dir).await.unwrap();
+            assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), "{}");
+            query_version(&dir, &manager).await
+        })
+        .await;
+        assert_eq!(version.unwrap(), "4.19.0");
+        assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), "{}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn effective_version_follows_yarn_path() {
+        let (_dir, dir) = temp_dir();
+        crate::test_scripts::link_fixture("fake-yarn-with-preload.sh", dir.join("yarn"));
+        fs::write(dir.join(".yarnrc.yml"), "yarnPath: .yarn/releases/yarn-3.8.7.cjs\n").unwrap();
+        let version = |kind| {
+            let manager = PackageManager::from_bin_prefix(kind, "4.19.0", dir.clone());
+            let dir = dir.clone();
+            async move { effective_version(&dir, &manager).await.unwrap() }
+        };
+        assert_eq!(version(PackageManagerType::Yarn).await, "3.8.7");
+        assert_eq!(version(PackageManagerType::Pnpm).await, "4.19.0");
     }
 }

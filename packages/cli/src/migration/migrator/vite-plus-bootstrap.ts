@@ -38,6 +38,7 @@ import {
   managedOverridePackages,
   mergeManagedPnpmPeerDependencyRules,
   peerDependencyRulesHaveStaleEntry,
+  keepVitePress1Vite,
   migratePnpmSettingsToWorkspaceYaml,
   normalizeVitestPeerCatalogSpec,
   pnpmPackageJsonSettingsPending,
@@ -53,6 +54,7 @@ import {
   removeManagedVitestEntry,
   rewriteBunCatalog,
   rewritePnpmWorkspaceYaml,
+  rewriteReleaseAgeExclusions,
   rewriteYarnrcYml,
   setDirectViteEdge,
   pnpmPeerDependencyRuleKeys,
@@ -629,12 +631,50 @@ function yarnWorkspaceHoistingOptOutPending(
   });
 }
 
+/** The version of a package manager that must be downloaded before it can report one. */
+export const UNKNOWN_PACKAGE_MANAGER_VERSION = 'unknown';
+
 export function detectVitePlusBootstrapPending(
   projectPath: string,
   packageManager: PackageManager | undefined,
   packages?: Array<WorkspacePackage>,
   packageManagerVersion?: string,
   retainedImportDependencies?: RetainedImportDependencies,
+): boolean {
+  // This check writes no file, so one scan per package supplies every source
+  // signal, also for a second version.
+  const sourceScans = createPackageSourceScanCache();
+  const pending = (version: string | undefined) =>
+    bootstrapPendingForVersion(
+      projectPath,
+      packageManager,
+      packages,
+      version,
+      retainedImportDependencies,
+      sourceScans,
+    );
+  if (packageManagerVersion === UNKNOWN_PACKAGE_MANAGER_VERSION) {
+    // The settings must work in an old release and in the latest one. For Yarn, the
+    // settings of an old release work in each one.
+    return pending('0.0.0') || (packageManager !== PackageManager.yarn && pending('latest'));
+  }
+  if (!pending(packageManagerVersion)) {
+    return false;
+  }
+  // `yarnPath` can select an older Yarn than `default`. The settings for a Yarn
+  // before catalogs work in every release, so keep them.
+  const canBeOlderYarn =
+    packageManager === PackageManager.yarn && packageManagerVersion === 'default';
+  return !canBeOlderYarn || pending('4.9.0');
+}
+
+function bootstrapPendingForVersion(
+  projectPath: string,
+  packageManager: PackageManager | undefined,
+  packages: Array<WorkspacePackage> | undefined,
+  packageManagerVersion: string | undefined,
+  retainedImportDependencies: RetainedImportDependencies | undefined,
+  sourceScans: PackageSourceScanCache,
 ): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -655,7 +695,7 @@ export function detectVitePlusBootstrapPending(
 
   const detectedPackageManagerVersion = packageManagerVersion ?? pinnedPackageManagerVersion(pkg);
   // A lockfile-only project deliberately has no exact package-manager pin.
-  // Detection reports that source as `latest`, and migration resolves the
+  // Detection reports that source as `default`, and migration resolves the
   // current release before writing package-manager-specific configuration.
   // Model those current capabilities here as well so a completed migration
   // converges without introducing a new exact requirement solely for the
@@ -689,9 +729,6 @@ export function detectVitePlusBootstrapPending(
   ) {
     return true;
   }
-  // This function writes no file, so one scan per package supplies every source
-  // signal that the checks below read.
-  const sourceScans = createPackageSourceScanCache();
   // Match the actual reconcile so an already-installed provider whose catalog
   // entry the migration will add is reported pending (its spec must become
   // `catalog:`). See #2005.
@@ -735,6 +772,14 @@ export function detectVitePlusBootstrapPending(
   );
   const usesWebdriverio = workspaceUsesWebdriverioProvider(projectPath, packages, sourceScans);
 
+  if (
+    rewriteReleaseAgeExclusions(projectPath, packageManager, { dryRun: true }) ||
+    keepVitePress1Vite(projectPath, packageManager, resolvedPackageManagerVersion, packages, {
+      dryRun: true,
+    })
+  ) {
+    return true;
+  }
   if (packageManager === PackageManager.yarn) {
     return (
       !overridesSatisfyVitePlus(pkg.resolutions, usesVitest, undefined, 'bare', usesWebdriverio) ||
@@ -1298,6 +1343,25 @@ export function ensureVitePlusBootstrap(
     );
     const after = fs.readFileSync(packageJsonPath, 'utf8');
     result.packageJson = result.packageJson || before !== after;
+  }
+  if (
+    rewriteReleaseAgeExclusions(projectPath, workspaceInfo.packageManager, {
+      report,
+      npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    })
+  ) {
+    result.packageManagerConfig = true;
+  }
+  if (
+    keepVitePress1Vite(
+      projectPath,
+      workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
+      workspaceInfo.packages,
+      { report },
+    )
+  ) {
+    result.packageManagerConfig = true;
   }
 
   result.changed = result.packageJson || result.packageManagerConfig;

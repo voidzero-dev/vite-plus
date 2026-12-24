@@ -2,7 +2,7 @@
 
 `vp pack` reads tsdown settings from the `pack` block in `vite.config.ts`. See [tsdown's configuration](https://tsdown.dev/options/config-file) for details.
 
-Declare `pack` in the exported config or return it from a config function. If a top-level Vite plugin supplies or changes `pack` in a `config` hook, move those settings into the exported block. The loader skips Vite config hooks.
+Declare `pack` in the exported config or return it from a config function. Like a tsdown config file, `pack` can also be a function: `vp pack` calls it with the command-line options, such as `watch`, and builds the configs it returns. If a top-level Vite plugin supplies or changes `pack` in a `config` hook, move those settings into the exported block. The loader skips Vite config hooks.
 
 Use `pack.plugins` for plugins that transform the bundle. Set `--from-vite` to reuse Vite plugins and aliases through tsdown. In watch mode, `vp pack` reloads the config when you edit it or a local file it imports.
 
@@ -16,6 +16,35 @@ export default defineConfig({
     dts: true,
     format: ['esm', 'cjs'],
     sourcemap: true,
+  },
+});
+```
+
+## Key Options
+
+| Option              | Description                                                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fixedExtension`    | Defaults to `true` when `platform` is `'node'`, emitting `.mjs`/`.d.mts` + `.cjs`/`.d.cts`. Set to `false` in `"type": "module"` packages to emit `.js`/`.d.ts` + `.cjs`/`.d.cts`.                              |
+| `deps.alwaysBundle` | Force matching packages to be bundled even if listed in `dependencies` or `peerDependencies` (replaces `noExternal`).                                                                                           |
+| `deps.neverBundle`  | Keep matching packages external, or set `true` to externalize all dependencies (replaces `external`).                                                                                                           |
+| `deps.onlyBundle`   | Allowlist of `node_modules` packages allowed in the bundle. Set to `false` to silence bundling hints cleanly when using `deps.alwaysBundle` with `dts: true` (avoids unused-entry notices on the `.d.ts` pass). |
+| `banner`            | Prepend text (such as a license header or shebang) to emitted chunks. Accepts a string, `{ js?, css?, dts? }`, or a function `({ format, fileName }) => ...`.                                                   |
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    entry: ['src/index.ts'],
+    format: ['esm', 'cjs'],
+    dts: true,
+    fixedExtension: false,
+    banner: { js: '/* Copyright (c) Example */' },
+    deps: {
+      alwaysBundle: ['bundled-dep'],
+      neverBundle: ['optional-peer'],
+      onlyBundle: false,
+    },
   },
 });
 ```

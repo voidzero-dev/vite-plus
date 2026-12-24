@@ -355,7 +355,7 @@ pub struct BatchRewriteResult {
     pub preserved_vitest_files: Vec<String>,
     /// Files that had errors
     pub errors: Vec<BatchRewriteError>,
-    /// Pack configurations that need manual migration
+    /// Pack options that need manual migration
     pub warnings: Vec<BatchRewriteError>,
 }
 
@@ -442,6 +442,8 @@ pub fn migrate_task_cache_config(vite_config_path: String) -> Result<TaskCacheCo
 /// * `root` - The root directory to search for files
 /// * `preserve_vitest_in_nuxt_packages` - Preserve `vitest` and `vitest/*`
 ///   specifiers throughout packages that declare `@nuxt/test-utils`
+/// * `project_dirs` - Directories of the packages that migration covers; all of
+///   them when omitted
 ///
 /// # Returns
 ///
@@ -464,6 +466,7 @@ pub fn rewrite_imports_in_directory(
     preserve_vitest_in_nuxt_packages: Option<bool>,
     oxlint_owner_dirs: Option<Vec<String>>,
     import_rule_config: Option<String>,
+    project_dirs: Option<Vec<String>>,
 ) -> Result<BatchRewriteResult> {
     let import_rule = match import_rule_config.as_deref() {
         Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
@@ -479,6 +482,8 @@ pub fn rewrite_imports_in_directory(
                 .into_iter()
                 .map(std::path::PathBuf::from)
                 .collect(),
+            project_dirs: project_dirs
+                .map(|dirs| dirs.into_iter().map(std::path::PathBuf::from).collect()),
         },
     )
     .map_err(anyhow::Error::from)?;

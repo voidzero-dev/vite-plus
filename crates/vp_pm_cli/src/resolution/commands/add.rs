@@ -1,3 +1,4 @@
+use clap::builder::NonEmptyStringValueParser;
 use vp_pm_cli_macros::pm_args;
 
 use super::parse_positive_usize;
@@ -24,8 +25,8 @@ pub struct AddArgs {
     pub(crate) save_catalog: bool,
 
     /// A list of package names allowed to run postinstall
-    #[arg(long, value_name = "NAMES", conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
-    pub(crate) allow_build: Option<String>,
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', value_parser = NonEmptyStringValueParser::new(), conflicts_with = "global", not_supported(npm, pnpm < "10.4.0", yarn, bun))]
+    pub(crate) allow_build: Vec<String>,
 
     /// Do not run lifecycle scripts
     #[arg(long, not_supported(yarn >= "2" && < "3"))]
@@ -66,15 +67,15 @@ pub struct AddArgs {
     pub(crate) offline: bool,
 
     /// Force reinstall all dependencies
-    #[arg(short = 'f', long, conflicts_with = "global", not_supported(yarn >= "2"))]
+    #[arg(short = 'f', long, not_supported(yarn >= "2"))]
     pub(crate) force: bool,
 
     /// Don't read or generate lockfile
     #[arg(long, conflicts_with = "global", not_supported(yarn >= "2", bun))]
     pub(crate) no_lockfile: bool,
 
-    /// Create flat node_modules (pnpm only)
-    #[arg(long, conflicts_with = "global", not_supported(npm, yarn, bun))]
+    /// Hoist dependencies (pnpm, Bun 1.4.4+)
+    #[arg(long, conflicts_with = "global", not_supported(npm, yarn, bun < "1.4.4"))]
     pub(crate) shamefully_hoist: bool,
 
     /// Suppress Vite+ output and enable native silent mode where supported
@@ -197,8 +198,9 @@ impl Resolve<AddArgs> for Pnpm {
             }
         }
         cmd.arg_if("--save-catalog", args.save_catalog);
-        if let Some(allow_build) = &args.allow_build {
-            cmd.arg(vt_str::format!("--allow-build={allow_build}"));
+        // pnpm before 12 reads a comma-separated list as one package name.
+        for name in &args.allow_build {
+            cmd.arg(vt_str::format!("--allow-build={name}"));
         }
         cmd.arg_if("--ignore-scripts", args.ignore_scripts)
             .arg_if("--no-optional", args.no_optional)
@@ -302,7 +304,7 @@ impl Resolve<AddArgs> for Yarn {
             cmd.arg_if("--frozen-lockfile", args.frozen_lockfile)
                 .arg_if("--ignore-scripts", args.ignore_scripts)
                 .arg_if("--ignore-optional", args.no_optional)
-                .arg_if("--prefer-offline", args.prefer_offline)
+                .arg_if("--prefer-offline", args.prefer_offline && !args.offline)
                 .arg_if("--offline", args.offline)
                 .arg_if("--force", args.force)
                 .arg_if("--no-lockfile", args.no_lockfile)
@@ -330,7 +332,10 @@ impl Resolve<AddArgs> for Bun {
             Some(SaveDependencyTarget::Optional) => {
                 cmd.arg("--optional");
             }
-            Some(SaveDependencyTarget::Production) | None => {}
+            Some(SaveDependencyTarget::Production) => {
+                cmd.arg_if("--save-prod", self.supports_v1_4_4_commands());
+            }
+            None => {}
         }
         if let Some(name) = &args.save_catalog_name {
             if name.is_empty() {
@@ -346,6 +351,7 @@ impl Resolve<AddArgs> for Bun {
             .arg_if("--prefer-offline", args.prefer_offline)
             .arg_if("--offline", args.offline)
             .arg_if("--force", args.force)
+            .arg_if("--shamefully-hoist", args.shamefully_hoist)
             .arg_if("--silent", args.silent);
         if args.no_optional {
             cmd.arg("--omit").arg("optional");
@@ -667,13 +673,25 @@ mod tests {
 
     #[test]
     fn test_pnpm_add_with_allow_build() {
-        let mut options = add_args(&["react"]);
-        options.allow_build = Some("react,napi".to_string());
-        let resolution = resolve(&pnpm("10.4.0"), options);
-        let command = expect_run(resolution.outcome);
+        for args in [
+            vec!["react", "--allow-build=react,napi"],
+            vec!["react", "--allow-build=react", "--allow-build", "napi"],
+        ] {
+            let resolution = resolve(&pnpm("10.4.0"), parse_args::<AddArgs>(args).unwrap());
+            let command = expect_run(resolution.outcome);
 
-        assert_eq!(command.program, "pnpm");
-        assert_eq!(command.args, vec!["add", "--allow-build=react,napi", "react"]);
+            assert_eq!(command.program, "pnpm");
+            assert_eq!(
+                command.args,
+                vec!["add", "--allow-build=react", "--allow-build=napi", "react"]
+            );
+        }
+    }
+
+    #[test]
+    fn allow_build_rejects_empty_package_names() {
+        let error = parse_args::<AddArgs>(["react", "--allow-build=react,"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
@@ -716,7 +734,6 @@ mod tests {
             "--lockfile-only",
             "--prefer-offline",
             "--offline",
-            "--force",
             "--no-lockfile",
             "--shamefully-hoist",
             "--silent",
@@ -762,7 +779,7 @@ mod tests {
         options.workspace_root = true;
         options.workspace = true;
         options.save_catalog = true;
-        options.allow_build = Some("react".to_string());
+        options.allow_build = vec!["react".to_string()];
         options.prefer_offline = true;
         options.offline = true;
         let resolution = resolve(&bun("1.3.11"), options);
@@ -777,6 +794,33 @@ mod tests {
                 "bun does not support --workspace-root.",
                 "bun does not support --workspace.",
             ],
+        );
+    }
+
+    #[test]
+    fn bun_forwards_only_explicit_save_prod_from_1_4_4() {
+        let args = parse_args::<AddArgs>(["-P", "react"]).unwrap();
+        assert_eq!(expect_run(resolve(&bun("1.4.3"), args.clone()).outcome).args, ["add", "react"]);
+        assert_eq!(
+            expect_run(resolve(&bun("1.4.4"), args).outcome).args,
+            ["add", "--save-prod", "react"]
+        );
+        assert_eq!(
+            expect_run(resolve(&bun("1.5.0"), add_args(&["react"])).outcome).args,
+            ["add", "react"]
+        );
+    }
+
+    #[test]
+    fn bun_add_supports_shamefully_hoist_from_1_4_4() {
+        let args = parse_args::<AddArgs>(["--shamefully-hoist", "react"]).unwrap();
+        expect_unsupported(
+            resolve(&bun("1.4.3"), args.clone()),
+            &["bun < 1.4.4 does not support --shamefully-hoist."],
+        );
+        assert_eq!(
+            expect_run(resolve(&bun("1.4.4"), args).outcome).args,
+            ["add", "--shamefully-hoist", "react"]
         );
     }
 
