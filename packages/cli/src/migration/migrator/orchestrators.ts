@@ -354,6 +354,7 @@ export function rewriteStandaloneProject(
   rewriteReleaseAgeExclusions(projectPath, packageManager, {
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    pnpmVersion: workspaceInfo.downloadPackageManager.version,
   });
   keepVitePress1Vite(
     projectPath,
@@ -547,6 +548,7 @@ export function rewriteMonorepo(
   rewriteReleaseAgeExclusions(workspaceInfo.rootDir, workspaceInfo.packageManager, {
     report,
     npm: workspaceInfo.downloadPackageManager.binPaths?.npm,
+    pnpmVersion: workspaceInfo.downloadPackageManager.version,
   });
   keepVitePress1Vite(
     workspaceInfo.rootDir,
