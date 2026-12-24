@@ -212,7 +212,7 @@ To register jest-dom matchers at runtime, add `import '@testing-library/jest-dom
 
 TypeScript also reports `TS2428` ("All declarations of `Assertion` must have identical type parameters") when `@testing-library/jest-dom` `< 8.0.0` is loaded against Vitest `5.1.x` with `skipLibCheck: false`: jest-dom `6.x` and `7.x` declare `interface Assertion<T = any>` while Vitest 5 declares `interface Assertion<R extends void | Promise<void> = void, T = unknown>`. This happens in Node-only projects (through `@testing-library/jest-dom/vitest` in `compilerOptions.types` or a `.ts` setup file) and inside `node_modules/vitest` and `node_modules/@vitest/browser` `.d.ts` files, so import ordering alone does not fix it.
 
-Every jest-dom version, including `8.0.0`, also conflicts with `@vitest/browser`, which declares its own version of the jest-dom matchers on `Assertion`. The signatures of `toContainElement`, `toHaveClass`, `toHaveDisplayValue`, `toHaveStyle`, and `toHaveTextContent` differ. A type check that includes `vite.config.ts` loads the browser types, even in a project without browser tests. The conflict has two effects:
+Every jest-dom version, including `8.0.0`, also conflicts with `@vitest/browser`, which declares its own version of the jest-dom matchers on `Assertion`. The signatures of `toContainElement`, `toHaveClass`, `toHaveDisplayValue`, `toHaveStyle`, and `toHaveTextContent` differ. Type-checking a `vite.config.ts` that imports `defineConfig` from `vite-plus` loads the browser types, even in a project without browser tests. Run `tsc --noEmit --listFiles` to see whether your project loads `@vitest/browser/matchers.d.ts`. The conflict has two effects:
 
 - With `skipLibCheck: false`, TypeScript reports `TS2320` ("Interface `Assertion<R, T>` cannot simultaneously extend types") in a Vitest `.d.ts` file.
 - TypeScript uses the signatures it loads first. If the browser types come first, it rejects `toHaveTextContent(/pattern/)` and CSS custom properties in `toHaveStyle()`, even with `skipLibCheck: true`.
@@ -221,7 +221,7 @@ Remedies, in order:
 
 1. **Upgrade `@testing-library/jest-dom` to `8.0.0` or later** to remove its `TS2428` errors (`peerDependencies.vitest: ">=5 <6"`, so upgrade Vitest first or let `vp migrate` upgrade Vitest before installing jest-dom 8 — installing jest-dom 8 into a Vitest 4 project fails npm peer resolution with `ERESOLVE`). Keep the runtime import and the matcher declarations described above.
 2. **If `tsc --noEmit` still reports `TS2428`/`TS2320` from `.d.ts` files** (the `@vitest/browser` conflict above, or a custom `interface Assertion<...>` augmentation whose type-parameter defaults differ from another merged `Assertion` declaration), set `compilerOptions.skipLibCheck: true` and verify matcher types through `.ts` source or test files (TypeScript never skips `.ts` files under `skipLibCheck`, only `.d.ts`). Use `expectTypeOf(result).toEqualTypeOf<void>()` from `vite-plus/test` to check a synchronous matcher result. This rejects `any`. Use `// @ts-expect-error` on calls with wrong argument types.
-3. **If TypeScript rejects valid jest-dom calls in Node tests**, load the jest-dom types before the browser types. List the setup file in `files`, which TypeScript loads before `include`:
+3. **If TypeScript rejects valid jest-dom calls in Node tests**, load the jest-dom types before the browser types. If the project type-checks only Node tests, list the setup file in `files`, which TypeScript loads before `include`:
 
    ```json [tsconfig.json]
    {
@@ -230,7 +230,9 @@ Remedies, in order:
    }
    ```
 
-   You can also check `vite.config.ts` in a separate `tsconfig.json` project. An entry in `compilerOptions.types` does not change the order, because TypeScript loads it after the project files.
+   An entry in `compilerOptions.types` does not change the order, because TypeScript loads it after the project files.
+
+   If the package also has browser tests, check them with a separate `tsconfig` file that leaves out the jest-dom setup file. In a shared project, loading jest-dom first rejects valid browser assertions, such as `toHaveTextContent()` without arguments or a locator in `toContainElement()`. It also accepts `toHaveTextContent(/pattern/)`, which the browser matcher does not support.
 
 **Custom matcher generics (`assertion-types`).** Vitest 5 interfaces are `Assertion<R extends void | Promise<void> = void, T = unknown>` and `Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown>`: **return type `R` first, received type `T` second**. Synchronous matchers return `R`. A matcher that always runs asynchronously returns `Promise<void>`, even when called directly on `expect(value)`. Both parameters have defaults. Use `Matchers<R>` when the methods do not need `T`, or `Matchers` when all methods return `Promise<void>`. The example below shows the full signature.
 
