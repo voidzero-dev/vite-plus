@@ -8,7 +8,6 @@ steps = [
   { argv = ["vp", "exec", "--filter", "lib-c", "--", "echo", "lib-only"], comment = "exact name filter", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "app-a...", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "filter with dependencies", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "app-a^...", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "dependencies only, exclude self", continue-on-failure = true },
-  { argv = ["vp", "exec", "-r", "--parallel", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "parallel mode", continue-on-failure = true },
   { argv = ["vp", "exec", "-r", "-c", "echo shell-$VP_PACKAGE_NAME"], comment = "recursive + shell mode (vp's own shell expands the variable)", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "./packages/app-a", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "path filter", continue-on-failure = true },
   { argv = ["vp", "exec", "--filter", "{./packages/app-a}", "--", "node", "-e", "console.log(process.env.VP_PACKAGE_NAME)"], comment = "braced path filter", continue-on-failure = true },
@@ -34,5 +33,13 @@ skip-platforms = ["windows"]
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.19.0"], snapshot = false },
   { argv = ["vp", "exec", "--filter", "app-*", "--", "node", "../../assert-injected-pnpm.cjs"], comment = "Sequential workspace execution carries the package-manager PATH and its tool set" },
-  { argv = ["vp", "exec", "--filter", "app-*", "--parallel", "--", "node", "../../assert-injected-pnpm.cjs"], comment = "Parallel workspace execution carries the same environment" },
+  { argv = ["vp", "exec", "--filter", "app-*", "--parallel", "--", "node", "../../assert-injected-pnpm.cjs"], snapshot = false },
+]
+
+[[case]]
+name = "exec_parallel_streams_output"
+vp = "local"
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "stream-parallel.cjs"], comment = "Every package prints before any of them finishes" },
 ]

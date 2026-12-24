@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, process::Stdio, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use console::style;
 use petgraph::prelude::DiGraphMap;
@@ -138,7 +138,7 @@ pub(super) async fn execute_exec_workspace(
         let mut handles: Vec<(
             String,
             tokio::task::JoinHandle<
-                Result<(std::process::Output, std::time::Duration), std::io::Error>,
+                Result<(std::process::ExitStatus, std::time::Duration), std::io::Error>,
             >,
         )> = Vec::new();
         for &idx in &selected {
@@ -158,47 +158,37 @@ pub(super) async fn execute_exec_workspace(
             )?;
             cmd.env("PATH", &path_env)
                 .env(vp_shared::env_vars::VP_PATH_INJECTED_TOOLS, &injected_tools)
-                .env("VP_PACKAGE_NAME", &pkg_name)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .env("VP_PACKAGE_NAME", &pkg_name);
+
+            if show_prefix {
+                vp_shared::output::raw(&vt_str::format!("{pkg_name}$ {cmd_display}"));
+            }
 
             let start = std::time::Instant::now();
-            let child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+            let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
             let handle = tokio::spawn(async move {
-                let output = child.wait_with_output().await?;
+                let status = child.wait().await?;
                 let duration = start.elapsed();
-                Ok((output, duration))
+                Ok((status, duration))
             });
             handles.push((pkg_name, handle));
         }
 
-        // Collect results in order for deterministic output
-        let mut results = Vec::new();
+        // Track the worst exit code
+        let mut worst_exit = 0u8;
         for (name, handle) in handles {
-            let (output, duration) = handle
+            let (status, duration) = handle
                 .await
                 .map_err(|e| Error::Anyhow(e.into()))?
                 .map_err(|e| Error::Anyhow(e.into()))?;
-            results.push((name, output, duration));
-        }
-
-        // Print outputs in order and track worst exit code
-        let mut worst_exit = 0u8;
-        for (name, output, duration) in &results {
-            if show_prefix {
-                vp_shared::output::raw(&vt_str::format!("{name}$ {cmd_display}"));
-            }
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(&output.stdout);
-            let _ = std::io::stderr().write_all(&output.stderr);
-            let code = vp_shared::exit_code_from_status(output.status) as u8;
+            let code = vp_shared::exit_code_from_status(status) as u8;
             if code > worst_exit {
                 worst_exit = code;
             }
             if args.report_summary {
                 let status = if code == 0 { "passed" } else { "failed" };
                 summary.insert(
-                    name.clone(),
+                    name,
                     serde_json::json!({
                         "status": status,
                         "duration": duration.as_secs_f64() * 1000.0,
