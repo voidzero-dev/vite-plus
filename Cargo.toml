@@ -194,7 +194,7 @@ fspy = { git = "https://github.com/voidzero-dev/vite-task.git", tag = "prebuilt-
 futures = "0.3.32"
 futures-util = "0.3.34"
 glob = "0.3.3"
-globstar = "0.0.8"
+globstar = "0.2.0"
 heck = "0.5.0"
 hex = "0.4.3"
 html5gum = "0.9.2"
@@ -218,12 +218,12 @@ jiff = { version = "1.1.1", default-features = false, features = [
 js-semver = "1.0.2"
 json-escape-simd = "3.1.1"
 json-strip-comments = "3"
-jsonschema = { version = "0.66.0", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 junction = "2.1.0"
 libc = "0.2.191"
 libtest-mimic = "0.8.2"
 memchr = "2.8.2"
-mimalloc-safe = "0.2.0"
+mimalloc-safe = "0.2.1"
 mime = "0.3.17"
 napi = { version = "3.12.2", default-features = false, features = [
   "async",
@@ -297,7 +297,7 @@ terminal_size = "0.4.4"
 test-log = { version = "0.2.21", features = ["trace"] }
 testing_macros = "3.0.0"
 thiserror = "2.0.21"
-tokio = { version = "1.52.3", default-features = false }
+tokio = { version = "1.55.0", default-features = false }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-chrome = "0.7.2"
