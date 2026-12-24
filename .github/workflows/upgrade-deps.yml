@@ -369,6 +369,12 @@ jobs:
         # Dedupe runs in upgrade-deps.ts, before dependency sync and validation.
         run: pnpm install --no-frozen-lockfile
 
+      - name: Update Rust license notices
+        # A crate without an upstream license file needs a manual entry. The Lint job of the
+        # PR then reports it.
+        continue-on-error: true
+        run: node packages/cli/update-rust-notices.ts
+
       - name: Format code
         # `pnpm fmt` runs `vp fmt`, which loads the freshly built NAPI binding. When
         # `build-upstream` fails (e.g. an upstream rolldown/oxc desync the in-workflow

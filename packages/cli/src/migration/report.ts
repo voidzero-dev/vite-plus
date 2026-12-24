@@ -12,6 +12,13 @@ export interface DependencyVersionChange {
   to: string;
 }
 
+/** A devDependency `name` in the package at `dir` that these JS plugins need as a peer. */
+export interface EslintPeer {
+  dir: string;
+  name: string;
+  plugins: Array<string>;
+}
+
 export interface MigrationReport {
   createdViteConfigCount: number;
   mergedConfigCount: number;
@@ -29,6 +36,8 @@ export interface MigrationReport {
   preservedUpstreamVitestImportFileCount: number;
   rewrittenImportErrors: Array<{ path: string; message: string }>;
   eslintMigrated: boolean;
+  /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
+  eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;
   tsupMigrated: boolean;
   tsxMigrated: boolean;
@@ -69,6 +78,7 @@ export function createMigrationReport(): MigrationReport {
     preservedUpstreamVitestImportFileCount: 0,
     rewrittenImportErrors: [],
     eslintMigrated: false,
+    eslintPeers: [],
     tsupMigrated: false,
     tsxMigrated: false,
     oxnodeMigrated: false,

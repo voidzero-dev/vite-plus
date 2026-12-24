@@ -297,6 +297,48 @@ describe('Prettier migration', () => {
       });
     });
 
+    it('removes the ESLint packages that only the removed plugin needs', async () => {
+      const packageJsonPath = path.join(projectPath, 'package.json');
+      fs.writeFileSync(
+        packageJsonPath,
+        JSON.stringify({
+          devDependencies: {
+            ...prettierPlugin,
+            '@typescript-eslint/parser': '^8.0.0',
+            eslint: '^9.0.0',
+            'eslint-plugin-security': '^3.0.0',
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(projectPath, '.oxlintrc.json'),
+        JSON.stringify({ jsPlugins: ['eslint-plugin-prettier', 'eslint-plugin-security'] }),
+      );
+      const report = createMigrationReport();
+      report.eslintMigrated = true;
+      const parser = { dir: projectPath, name: '@typescript-eslint/parser' };
+      report.eslintPeers = [
+        {
+          dir: projectPath,
+          name: 'eslint',
+          plugins: ['eslint-plugin-prettier', 'eslint-plugin-security'],
+        },
+        { ...parser, plugins: ['eslint-plugin-prettier'] },
+      ];
+
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      });
+
+      expect(JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'))).toEqual({
+        devDependencies: { eslint: '^9.0.0', 'eslint-plugin-security': '^3.0.0' },
+      });
+      expect(report.eslintPeers).toEqual([
+        { dir: projectPath, name: 'eslint', plugins: ['eslint-plugin-security'] },
+      ]);
+    });
+
     it('removes the plugin and its rule from the generated lint config', async () => {
       const namedPlugin = { name: 'prettier', specifier: 'eslint-plugin-prettier' };
       fs.writeFileSync(

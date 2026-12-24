@@ -162,6 +162,8 @@ export default defineConfig({
       'evals/cases/*/fixture/**',
       'ecosystem-ci/*/**',
       'packages/cli/src/run-config.ts',
+      // Written by packages/cli/update-rust-notices.ts
+      'packages/cli/rust-notices.json',
       'vite',
       'rolldown',
     ],
