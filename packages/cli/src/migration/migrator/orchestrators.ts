@@ -54,7 +54,7 @@ import {
   projectUsesVitestDirectly,
   pruneLegacyWrapperAliases,
   removeLintStagedFromPackageJson,
-  removeMigratedOxlintConfigs,
+  cleanUpMergedOxcConfigs,
   removeManagedVitestEntry,
   rewriteAllImports,
   rewriteBunCatalog,
@@ -81,6 +81,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type {
+  MergedOxcConfigs,
   PnpmPackageJsonSettings,
   PreparedOxlintConfigs,
   RetainedImportDependencies,
@@ -381,7 +382,11 @@ export function rewriteStandaloneProject(
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
   replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
   rewriteTsconfigTypes(projectPath, silent, report, workspaceInfo);
-  mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages);
+  const merged: MergedOxcConfigs = new Map();
+  mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages, undefined, undefined, {
+    merged,
+  });
+  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report);
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
@@ -487,11 +492,12 @@ export function rewriteMonorepo(
     workspaceInfo.packageManager,
     workspaceInfo.downloadPackageManager.version,
   );
+  const merged: MergedOxcConfigs = new Map();
   const workspaceContext = {
     retainedImportDependencies,
     rootDir: workspaceInfo.rootDir,
     packages: workspaceInfo.packages,
-    oxlintConfigs: prepareOxlintConfigs(projectPaths),
+    oxlintConfigs: { ...prepareOxlintConfigs(projectPaths), merged },
   };
   // rewrite root workspace
   if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -604,7 +610,13 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceContext.oxlintConfigs,
   );
-  removeMigratedOxlintConfigs(workspaceContext.oxlintConfigs);
+  cleanUpMergedOxcConfigs(
+    workspaceInfo.rootDir,
+    workspaceInfo.packages,
+    merged,
+    report,
+    workspaceContext.oxlintConfigs,
+  );
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);

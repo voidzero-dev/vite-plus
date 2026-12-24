@@ -68,22 +68,28 @@ import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
+  cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
   hasDirectVitePlusInstallEntry,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
   rewriteViteConfigArgs,
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
-  sanitizeInheritedJsPlugins,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { createMigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
-import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
+import type {
+  MergedOxcConfigs,
+  OxlintConfigFile,
+  OxlintConfigMigration,
+  OxlintModulePlan,
+  PreparedOxlintConfigs,
+} from './shared.ts';
 import {
   getCommandStartIndex,
   packageDeclaresRuntimeDependency,
@@ -1613,7 +1619,8 @@ function collectConditionTargets(
   }
 }
 
-function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
+/** The targets of all conditions for a key of `imports` or `exports` in package.json. */
+export function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
   if (Object.hasOwn(map, request)) {
     const exact = map[request];
     if (exact === null) {
@@ -5013,7 +5020,7 @@ function unwrapSingleDefineConfigCall(node: Node): Node {
   return unwrapped;
 }
 
-function walkAstNodes(
+export function walkAstNodes(
   node: Node,
   parent: Node | undefined,
   visit: (node: Node, parent: Node | undefined) => void,
@@ -5851,6 +5858,8 @@ export interface MergeViteConfigOptions {
   eslintMigrated?: boolean;
   /** Workspace glob patterns for discovering member directories whose Vite configs or scripts may reference root Oxc configs. */
   workspacePatterns?: ReadonlyArray<string>;
+  /** Record merged JSON configs here and leave their removal to the caller. */
+  merged?: MergedOxcConfigs;
 }
 
 /**
@@ -5869,6 +5878,7 @@ export function mergeViteConfigFiles(
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   options?: MergeViteConfigOptions,
 ): void {
+  const merged = options?.merged ?? preparedOxlintConfigs?.merged;
   const configs = detectConfigs(projectPath);
   // A package that declares oxlint or oxfmt at runtime keeps running that tool, which
   // still reads its standalone config.
@@ -5933,11 +5943,23 @@ export function mergeViteConfigFiles(
       workspaceRoot,
       preparedOxlintConfigs,
       options?.eslintMigrated === true,
+      merged,
     );
   }
   if (oxfmtConfig && !skipOxfmt) {
     // merge oxfmt config into vite.config.ts
-    mergeAndRemoveJsonConfig(projectPath, viteConfig, oxfmtConfig, 'fmt', silent, report);
+    mergeAndRemoveJsonConfig(
+      projectPath,
+      viteConfig,
+      oxfmtConfig,
+      'fmt',
+      silent,
+      report,
+      undefined,
+      merged !== undefined,
+      false,
+      merged,
+    );
   }
 }
 
@@ -5956,6 +5978,8 @@ export function retryPreservedOxlintConfigs(
     workspaceRoot,
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
+  const mergedBefore: Array<string> = [];
+  const merged: MergedOxcConfigs = new Map();
   let updated = false;
   for (const [filename, migration] of prepared.configs) {
     const projectPath = path.dirname(filename);
@@ -5967,6 +5991,9 @@ export function retryPreservedOxlintConfigs(
       if (!(migration instanceof Error)) {
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
+        if (migration.migrated) {
+          mergedBefore.push(filename);
+        }
       }
       continue;
     }
@@ -5983,10 +6010,34 @@ export function retryPreservedOxlintConfigs(
       packages,
       workspaceRoot,
       prepared,
+      undefined,
+      merged,
     );
     updated ||= !(migration instanceof Error) && migration.migrated === true;
   }
-  return removeMigratedOxlintConfigs(prepared) || updated;
+  const removed = cleanUpMergedOxcConfigs(
+    workspaceRoot,
+    packages,
+    merged,
+    report,
+    prepared,
+    mergedBefore,
+  );
+  return removed || updated;
+}
+
+/**
+ * npm, Yarn and Bun link all workspace packages into the root node_modules. pnpm and the
+ * isolated installs of Bun link only the packages that a package.json lists.
+ */
+function linksAllWorkspacePackages(rootDir: string): boolean {
+  const exists = (file: string) => fs.existsSync(path.join(rootDir, file));
+  // Isolated installs are the default for new Bun workspaces. Only node_modules shows
+  // which layout the project uses.
+  if (exists('node_modules/.bun') || (exists('bun.lock') && !exists('node_modules'))) {
+    return false;
+  }
+  return !exists('pnpm-workspace.yaml');
 }
 
 function mergeOxlintConfigFile(
@@ -5999,6 +6050,7 @@ function mergeOxlintConfigFile(
   workspaceRoot?: string,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   preserveExisting = false,
+  merged?: MergedOxcConfigs,
 ): void {
   const fullOxlintPath = path.join(projectPath, oxlintConfig);
   function recordPendingMigration(): void {
@@ -6085,36 +6137,47 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing `extends` tree can declare JS plugins in another layer,
-  // whose namespaces are not resolved across inherited files here. The ESLint
-  // migration sanitizer cannot validate those rules independently.
-  if (!oxlintJson.extends?.length) {
+  // A failed merge keeps the original config, so report the removed names only
+  // after a successful merge.
+  const sanitizerReport = createMigrationReport();
+  const workspacePackages = new Set(packages?.map((pkg) => pkg.name));
+  const linksWorkspacePackages = linksAllWorkspacePackages(workspaceRoot ?? projectPath);
+  // `@oxlint/migrate` writes only this config, always as a regular file.
+  const rootConfig = path.join(fs.realpathSync(workspaceRoot ?? projectPath), '.oxlintrc.json');
+  function sanitize(
+    { filename, shared, extends: inherited }: OxlintConfigFile,
+    config: OxlintConfig,
+  ) {
     sanitizeMigratedOxlintConfig(
-      oxlintJson,
+      config,
       availablePackages,
-      path.dirname(file.filename),
-      report,
+      path.dirname(filename),
+      sanitizerReport,
+      {
+        usesExtends: shared || inherited.length > 0,
+        isBaseConfig: shared && fs.realpathSync(filename) !== rootConfig,
+        workspacePackages,
+        linksWorkspacePackages,
+      },
     );
-  } else {
-    sanitizeInheritedJsPlugins(
-      sourceConfig,
-      availablePackages,
-      path.dirname(file.filename),
-      report,
-    );
-  }
-  for (const layer of layers) {
-    ensureSvelteRuneGlobals(layer);
-  }
-  const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  for (const rule of VITE_PLUS_LINT_RULES) {
-    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
-    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
-      // Keep the shared rule live: copying its value into the root would mask later edits.
-      delete normalizedOxlintConfig.rules?.[rule];
-    }
   }
   try {
+    // A shared config moves into a module. Another workspace package can write the
+    // module first, so it is sanitized when it is written.
+    if (!file.shared) {
+      sanitize(file, sourceConfig);
+    }
+    for (const layer of layers) {
+      ensureSvelteRuneGlobals(layer);
+    }
+    const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
+    for (const rule of VITE_PLUS_LINT_RULES) {
+      const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+      if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+        // Keep the shared rule live: copying its value into the root would mask later edits.
+        delete normalizedOxlintConfig.rules?.[rule];
+      }
+    }
     const plan: OxlintModulePlan =
       file.shared || file.extends.length > 0
         ? prepareOxlintConfigModules(
@@ -6122,6 +6185,7 @@ function mergeOxlintConfigFile(
             normalizedOxlintConfig,
             path.join(projectPath, viteConfig),
             workspaceRoot ?? projectPath,
+            sanitize,
           )
         : {
             configContent: JSON.stringify(normalizedOxlintConfig, null, 2),
@@ -6143,11 +6207,16 @@ function mergeOxlintConfigFile(
       silent,
       report,
       plan,
-      preparedOxlintConfigs !== undefined,
+      preparedOxlintConfigs !== undefined || merged !== undefined,
       preserveExisting,
+      merged,
     );
     if (!migration.migrated) {
       recordPendingMigration();
+      return;
+    }
+    for (const warning of sanitizerReport.warnings) {
+      warnMigration(warning, report);
     }
   } catch (error) {
     warnPreservedConfig(error);
@@ -6768,9 +6837,14 @@ function mergeAndRemoveJsonConfig(
   modulePlan?: OxlintModulePlan,
   deferRemoval = false,
   preserveExisting = false,
+  merged?: MergedOxcConfigs,
 ): boolean {
   const fullViteConfigPath = path.join(projectPath, viteConfigPath);
   const fullJsonConfigPath = path.join(projectPath, jsonConfigPath);
+  // The workspace root merges twice. Keep the result of the first merge.
+  if (merged?.has(fullJsonConfigPath)) {
+    return true;
+  }
   // Skip merge when the key is already present in vite.config.ts — the Rust
   // merge step always prepends, so without this guard a template that ships
   // both an inline `${configKey}:` block and a standalone JSON file (e.g.
@@ -6820,9 +6894,10 @@ function mergeAndRemoveJsonConfig(
     if (!deferRemoval) {
       fs.unlinkSync(fullJsonConfigPath);
     }
+    merged?.set(fullJsonConfigPath, undefined);
     if (!silent) {
       promptLog.info(
-        `${configKey} config already present in ${displayRelative(fullViteConfigPath)} — ${deferRemoval ? 'deferred removal of' : 'removed redundant'} ${displayRelative(fullJsonConfigPath)}`,
+        `${configKey} config already present in ${displayRelative(fullViteConfigPath)} — ${deferRemoval ? 'did not merge' : 'removed redundant'} ${displayRelative(fullJsonConfigPath)}`,
       );
     }
     return true;
@@ -6925,6 +7000,7 @@ function mergeAndRemoveJsonConfig(
   for (const [filename, module] of modulePlan?.modules ?? []) {
     module.file.modulePath = filename;
   }
+  merged?.set(fullJsonConfigPath, fullViteConfigPath);
   if (report) {
     report.mergedConfigCount++;
   }

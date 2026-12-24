@@ -214,7 +214,7 @@ impl NodeProvider {
     const fn archive_format(platform: Platform) -> ArchiveFormat {
         match platform.os {
             Os::Windows => ArchiveFormat::Zip,
-            Os::Linux | Os::Darwin => ArchiveFormat::TarGz,
+            Os::Linux | Os::Android | Os::Darwin => ArchiveFormat::TarGz,
         }
     }
 
@@ -663,6 +663,9 @@ impl JsRuntimeProvider for NodeProvider {
     fn platform_string(&self, platform: Platform) -> Str {
         let os = match platform.os {
             Os::Linux => "linux",
+            // Node.js publishes no Android archives, so only a custom mirror can have one.
+            // The Linux archives need glibc or musl and do not run on Android.
+            Os::Android => "android",
             Os::Darwin => "darwin",
             Os::Windows => "win",
         };
@@ -720,14 +723,14 @@ impl JsRuntimeProvider for NodeProvider {
     fn binary_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "node.exe".into(),
-            Os::Linux | Os::Darwin => "bin/node".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin/node".into(),
         }
     }
 
     fn bin_dir_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "".into(),
-            Os::Linux | Os::Darwin => "bin".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin".into(),
         }
     }
 
@@ -800,6 +803,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),
@@ -809,6 +813,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64-musl"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64-musl"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),

@@ -7,10 +7,15 @@ license.workspace = true
 publish = false
 rust-version.workspace = true
 
+[features]
+# `run_command_with_fspy`, which only the NAPI binding calls. fspy builds only on
+# Windows, macOS, and Linux, so the global CLI must build without it.
+fspy = ["dep:bitflags", "dep:fspy"]
+
 [dependencies]
-bitflags = { workspace = true }
-fspy = { workspace = true }
-tokio = { workspace = true }
+bitflags = { workspace = true, optional = true }
+fspy = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["process"] }
 tracing = { workspace = true }
 vp_error = { workspace = true }
 vt_path = { workspace = true }
@@ -32,3 +37,7 @@ workspace = true
 
 [lib]
 doctest = false
+
+[[test]]
+name = "argument_logging"
+required-features = ["fspy"]

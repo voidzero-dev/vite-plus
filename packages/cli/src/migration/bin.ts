@@ -105,6 +105,7 @@ import {
   migrateTsxToVpx,
   migrateOxnodeToVpx,
   migrateTsNodeToVpx,
+  onlyVitePress1UsesOldVite,
   configureYarnNodeModulesMode,
   rewriteAllImports,
   reportEsbuildMinifiers,
@@ -727,6 +728,14 @@ function showMigrationSummary(options: {
   if (report.eslintMigrated) {
     log(`${styleText('gray', '•')} ESLint rules migrated to Oxlint`);
   }
+  for (const name of new Set(report.eslintPeers.map((peer) => peer.name))) {
+    const plugins = new Set(
+      report.eslintPeers.flatMap((peer) => (peer.name === name ? peer.plugins : [])),
+    );
+    log(
+      `${styleText('gray', '•')} Kept ${name} as a peer dependency of Oxlint JS plugins: ${[...plugins].join(', ')}`,
+    );
+  }
   if (report.prettierMigrated) {
     log(`${styleText('gray', '•')} Prettier migrated to Oxfmt`);
   }
@@ -985,7 +994,13 @@ async function executeMigrationPlan(
 
   // 4. Check that migration supports the installed Vite, Vitest and electron-vite
   updateMigrationProgress('Validating toolchain');
-  const isViteSupported = checkViteVersion(workspaceInfo.rootDir);
+  const isViteSupported =
+    onlyVitePress1UsesOldVite(
+      workspaceInfo.rootDir,
+      workspaceInfo.packageManager,
+      workspaceInfo.downloadPackageManager.version,
+      workspaceInfo.packages,
+    ) || checkViteVersion(workspaceInfo.rootDir);
   const isVitestSupported = checkVitestVersion(workspaceInfo.rootDir);
   const isElectronViteSupported = checkElectronViteVersion(getWorkspaceProjectPaths(workspaceInfo));
   if (!isViteSupported || !isVitestSupported || !isElectronViteSupported) {

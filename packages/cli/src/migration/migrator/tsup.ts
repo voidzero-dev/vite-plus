@@ -8,7 +8,7 @@ import corePkg from 'vite/package.json' with { type: 'json' };
 import type { PackageManager } from '../../types/index.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
-import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
+import { runCommandSilently } from '../../utils/command.ts';
 import { TSDOWN_MIGRATION_SKILL_URL } from '../../utils/constants.ts';
 import { parseJsonObject, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
@@ -21,9 +21,11 @@ import { addMigrationWarning } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   declaresRuntimeDependency,
+  getMigrationToolCommand,
   readPackageJsonIfExists,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
+  resolveMigrationToolSpec,
 } from './shared.ts';
 
 function showTsdownMigrationOptions(
@@ -371,20 +373,18 @@ function extractTsdownMigrationWarnings(output: Buffer): Array<string> {
 /** Run `vp dlx tsdown-migrate` in `cwd` with graceful error handling. */
 async function runTsdownMigrateStep(
   cwd: string,
+  migratePackage: string,
   packageManager: PackageManager,
 ): Promise<{ ok: boolean; warnings: Array<string> }> {
   try {
     const result = await runCommandSilently({
-      ...getVpCommand([
-        'dlx',
-        `tsdown-migrate@${corePkg.bundledVersions.tsdown}`,
+      ...getMigrationToolCommand(migratePackage, [
         '--yes',
         '--package-manager',
         packageManager,
         '--no-install',
       ]),
       cwd,
-      envs: process.env,
     });
     if (result.exitCode !== 0) {
       const stderr = result.stderr.toString().trim();
@@ -483,10 +483,15 @@ export async function migrateTsupToTsdown(
     const snapshots = snapshotTsupMigrationTargets(tsupTargets);
     const migrationWarnings: Array<{ targetLabel: string; warning: string }> = [];
     spinner.start('Migrating tsup config to tsdown...');
+    const migratePackage = await resolveMigrationToolSpec(
+      'tsdown-migrate',
+      { bundled: corePkg.bundledVersions.tsdown, oldest: '0.23.0' },
+      rootPath,
+    );
     for (const target of tsupTargets) {
       const targetLabel =
         target === rootPath ? 'the project root' : displayRelative(target, projectPath);
-      const migrateResult = await runTsdownMigrateStep(target, packageManager);
+      const migrateResult = await runTsdownMigrateStep(target, migratePackage, packageManager);
       if (!migrateResult.ok) {
         spinner.stop();
         const restoreFailures = restoreTsupMigrationTargets(snapshots);

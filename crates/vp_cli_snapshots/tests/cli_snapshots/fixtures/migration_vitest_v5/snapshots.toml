@@ -159,6 +159,32 @@ steps = [
 ]
 
 [[case]]
+name = "node_preflight_workspace"
+vp = "global"
+comment = "Migrate a workspace package with browser tests from an unsupported runtime. The scan of its sources stops early."
+steps = [
+  { argv = ["vpt", "write-file", ".node-version", "20.20.2\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages:\n  - packages/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", '{ "name": "app", "devDependencies": { "vitest": "4.1.11" } }'], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/setup.ts", "import '@vitest/browser/context';\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", ".node-version", "packages/app/setup.ts", "packages/app/package.json"],
+]
+
+[[case]]
+name = "node_preflight_interactive"
+vp = "global"
+comment = "Prompt on an unsupported runtime."
+steps = [
+  { argv = ["vpt", "write-file", ".node-version", "20.20.2\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-hooks", "--no-editor"], comment = "Escape cancels the migration before it changes a file", continue-on-failure = true, interactions = [
+    { "expect-milestone" = "multiselect:multiselect:0:1" },
+    { "write-key" = "escape" },
+  ] },
+  ["vpt", "print-file", ".node-version"],
+]
+
+[[case]]
 name = "volta_runtime_upgrade"
 vp = "global"
 comment = "Upgrade the Volta pin before converting it to .node-version, including the cached setup decision."

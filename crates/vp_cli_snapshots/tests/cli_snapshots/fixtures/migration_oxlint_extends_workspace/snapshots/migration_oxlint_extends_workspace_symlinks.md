@@ -18,7 +18,7 @@
 ## `vpt write-file packages/b/index.js 'console.log("hello");'`
 
 
-## `node create-config-links.mjs`
+## `node create-config-links.mjs .oxlintrc.json`
 
 
 ## `vpt stat-file packages/a/.oxlintrc.json --assert symlink`

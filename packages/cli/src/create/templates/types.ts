@@ -27,6 +27,8 @@ export interface TemplateInfo {
   // The parent directory of the generated package, only for monorepo
   // For example, "packages"
   parentDir?: string;
+  // The first template argument of the user, which can be the target directory
+  requestedDir?: string;
   interactive?: boolean;
   // Absolute path to an extracted template directory. Only set for
   // `TemplateType.bundled` entries sourced from a manifest's relative path.

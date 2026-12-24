@@ -473,10 +473,16 @@ function tsconfigListsVitestTypes(
       return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
     }
     // A source scan may have stopped early. Check configs without reading more sources.
-    return scannedSourceFiles(projectPath, {
+    // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
+    for (const file of scannedSourceFiles(projectPath, {
       extensions: new Set(),
       fileNamePattern: TSCONFIG_FILE_RE,
-    }).some((file) => hasVitestTypesInTsconfig(file.path));
+    })) {
+      if (hasVitestTypesInTsconfig(file.path)) {
+        return true;
+      }
+    }
+    return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }
@@ -651,32 +657,36 @@ export function projectListsRequiredOxlintPluginsPeer(
     if (originalDependencyNames && !originalDependencyNames.has(name)) {
       continue;
     }
-    const metadata = detectPackageMetadata(projectPath, name);
-    if (!metadata) {
-      if (retainUnknownPeers) {
-        return true;
-      }
-      continue;
-    }
-    try {
-      const installedPkg = readJsonFile(path.join(metadata.path, 'package.json')) as {
-        peerDependencies?: Record<string, string>;
-        peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-      };
-      if (
-        typeof installedPkg.peerDependencies?.[OXLINT_PLUGINS_PACKAGE] === 'string' &&
-        installedPkg.peerDependenciesMeta?.[OXLINT_PLUGINS_PACKAGE]?.optional !== true
-      ) {
-        return true;
-      }
-    } catch {
-      // An unknown peer contract is not evidence that the provider is unused.
-      if (retainUnknownPeers) {
-        return true;
-      }
+    // An unknown peer contract is not evidence that the provider is unused.
+    if (
+      readRequiredPeers(projectPath, name)?.includes(OXLINT_PLUGINS_PACKAGE) ??
+      retainUnknownPeers
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/** The required peers of an installed package, or `undefined` if its metadata is not available. */
+export function readRequiredPeers(projectPath: string, name: string): Array<string> | undefined {
+  const metadata = detectPackageMetadata(projectPath, name);
+  if (!metadata) {
+    return undefined;
+  }
+  try {
+    const { peerDependencies, peerDependenciesMeta } = readJsonFile(
+      path.join(metadata.path, 'package.json'),
+    ) as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    return Object.keys(peerDependencies ?? {}).filter(
+      (peer) => peerDependenciesMeta?.[peer]?.optional !== true,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> {
@@ -753,12 +763,14 @@ const IMPORTED_PACKAGE = new RegExp(
  * Find the devDependencies of a replaced tool that project files still import, and report
  * them. Maps each package directory to the names to keep, each with a file that imports it.
  * Call this after the tool's config files are deleted, because their imports do not count.
+ * `visitSource` gets each scanned file, so a caller needs no second scan.
  */
 export function keepImportedDevDependencies(
   workspace: WorkspaceProjects,
   tool: string,
   isReplaced: (name: string) => boolean,
   report?: MigrationReport,
+  visitSource?: (content: string, file: string) => void,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
   const projectPaths = getWorkspaceProjectPaths(workspace);
   const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
@@ -797,6 +809,7 @@ export function keepImportedDevDependencies(
   sourceTreeMatches(
     workspace.rootDir,
     (content, file) => {
+      visitSource?.(content, file);
       for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
         for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
           keepSuppliers(name, file);

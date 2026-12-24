@@ -857,6 +857,11 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
         'eslint-plugin-b': '^1.0.0',
       },
     });
+    // Without an installed plugin, migration keeps ESLint as a possible peer.
+    write('node_modules/eslint-plugin-a/package.json', {
+      name: 'eslint-plugin-a',
+      version: '1.0.0',
+    });
     write(
       'oxlint.config.ts',
       `export default { plugins: ['eslint'], jsPlugins: ['eslint-plugin-a'] };\n`,
