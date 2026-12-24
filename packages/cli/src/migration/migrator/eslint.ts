@@ -27,7 +27,11 @@ import {
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
-import { getWorkspaceProjectPaths, keepImportedDevDependencies } from '../migrator.ts';
+import {
+  collectOxlintModuleStrings,
+  getWorkspaceProjectPaths,
+  keepImportedDevDependencies,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -308,6 +312,12 @@ export async function migrateEslintToOxlint(
   ].filter((target) => fs.existsSync(path.join(target, 'package.json')));
   for (const target of cleanupTargets) {
     deleteEslintConfigFiles(target, options?.report, options?.silent);
+    for (const name of collectOxlintModuleStrings(target)) {
+      // In `plugins`, `eslint` names built-in rules.
+      if (name !== 'eslint') {
+        preserveJsPlugins.add(name);
+      }
+    }
   }
   const imported = keepImportedDevDependencies(
     { rootDir: projectPath, packages },

@@ -6,6 +6,7 @@ import { styleText } from 'node:util';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { ParseError } from 'jsonc-parser';
 import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
+import { minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
 import { confirm } from './cli-prompts.ts';
@@ -115,6 +116,53 @@ function isPackageConfig(root: string, file: string): boolean {
     return fs.realpathSync(parent) === parent && isPackageConfig(root, target);
   } catch {
     return false;
+  }
+}
+
+/**
+ * List the `added` files in each composite project that lists `file`. TypeScript reports TS6307
+ * if a file of such a project imports a file outside its list.
+ */
+export function includeInCompositeProjects(
+  projectPath: string,
+  file: string,
+  added: ReadonlyArray<string>,
+): void {
+  const root = fs.realpathSync(projectPath);
+  for (const tsconfigPath of findReferencedTsconfigFiles(projectPath)) {
+    const config = readTsconfig(tsconfigPath);
+    if (!config || !readTsconfigBooleanOption(tsconfigPath, 'composite')) {
+      continue;
+    }
+    const relativePath = (target: string) =>
+      path.relative(path.dirname(tsconfigPath), target).replaceAll('\\', '/');
+    const lists = (field: string, target: string) => {
+      const entries = config[field];
+      return (
+        Array.isArray(entries) &&
+        entries.some((entry) => {
+          // An entry can name a directory.
+          const pattern = typeof entry === 'string' ? entry.replaceAll(/^\.\/|\/$/g, '') : '';
+          return [pattern, `${pattern}/**`].some((glob) =>
+            minimatch(relativePath(target), glob, { dot: true }),
+          );
+        })
+      );
+    };
+    const field = ['include', 'files'].find((name) => lists(name, path.join(root, file)));
+    const missing = added.filter((name) => !lists('include', name) && !lists('files', name));
+    if (!field || missing.length === 0) {
+      continue;
+    }
+    let text = fs.readFileSync(tsconfigPath, 'utf8');
+    for (const target of missing) {
+      const edits = modify(text, [field, -1], relativePath(target), {
+        formattingOptions: { insertSpaces: true, tabSize: 2 },
+        isArrayInsertion: true,
+      });
+      text = applyEdits(text, edits);
+    }
+    fs.writeFileSync(tsconfigPath, text);
   }
 }
 
