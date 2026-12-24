@@ -86,11 +86,12 @@ export function restoreClientEnv(config: ResolvedConfig): void {
     viteLoadEnv(mode, envDir, envPrefixes(config)),
   );
   for (const key of Object.keys(env)) {
-    if (isClientKey(key, config) && !Object.hasOwn(own, key)) {
+    if (isClientKey(key, config)) {
       delete env[key];
     }
   }
-  Object.assign(env, own);
+  // Only the keys that Vite sets itself are left.
+  Object.assign(env, { ...own, ...env });
 }
 
 /**
