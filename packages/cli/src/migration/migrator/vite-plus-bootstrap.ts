@@ -79,7 +79,6 @@ import {
   hasProviderPeerDependency,
   resolveProviderPeerSpec,
   OPT_IN_BROWSER_PROVIDERS,
-  bundledPackagesToRemove,
   declaresRuntimeDependency,
   REMOVE_PACKAGES,
   removeBundledDevDependencies,
@@ -414,11 +413,11 @@ function reconcileVitePlusBootstrapPackage(
     }
   }
 
-  // Match the fresh migration and catalog cleanup. A preserved browser import
-  // still needs its declared browser dependency in this package.
+  // Match the fresh migration and catalog cleanup. A preserved import still
+  // needs its declared dependency in this package.
   removeBundledDevDependencies(
     pkg,
-    bundledPackagesToRemove(retainedImportDependencies?.browser.get(projectPath)),
+    retainedImportDependencies?.bundled.get(projectPath),
     scriptsNeedTsdown(pkg) || (ensureVitePlus && catalogAdditions.has('tsdown')),
   );
 
@@ -512,18 +511,18 @@ export function bootstrapProjectPaths(
 }
 
 /**
- * Catalog entries needed for retained browser imports, newly installed
- * providers, and bundled packages that a package declares at runtime.
+ * Catalog entries needed for retained imports, newly installed providers, and
+ * bundled packages that a package declares at runtime.
  */
 export function collectCatalogAdditions(
   rootDir: string,
   packages?: Array<WorkspacePackage>,
-  retainedBrowserPackages?: RetainedImportDependencies['browser'],
+  retainedBundledPackages?: RetainedImportDependencies['bundled'],
   sourceScans?: PackageSourceScanCache,
 ): Set<string> {
   const names = new Set<string>();
   for (const packagePath of bootstrapProjectPaths(rootDir, packages)) {
-    for (const name of retainedBrowserPackages?.get(packagePath) ?? []) {
+    for (const name of retainedBundledPackages?.get(packagePath) ?? []) {
       names.add(name);
     }
     const packageJsonPath = path.join(packagePath, 'package.json');
@@ -738,7 +737,7 @@ function bootstrapPendingForVersion(
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     packages,
-    retainedImportDependencies?.browser,
+    retainedImportDependencies?.bundled,
     sourceScans,
   );
   for (const [index, packagePath] of bootstrapProjectPaths(projectPath, packages).entries()) {
@@ -1102,7 +1101,7 @@ export function ensureVitePlusBootstrap(
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     workspaceInfo.packages,
-    retainedImportDependencies?.browser,
+    retainedImportDependencies?.bundled,
     sourceScans,
   );
   let movedPnpmSettings: JsonObject | undefined;

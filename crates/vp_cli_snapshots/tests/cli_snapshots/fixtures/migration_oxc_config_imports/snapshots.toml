@@ -1,0 +1,19 @@
+[[case]]
+name = "migration_oxc_config_imports"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The Vite config of an existing Vite+ project imports `oxlint.config.ts` and `oxfmt.config.ts`. Both import `defineConfig` from the standalone tool, so an upgrade must keep that tool."
+steps = [
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vp", "lint", "src"], comment = "Before the upgrade, `vp lint` reads the rule from `oxlint.config.ts`.", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], continue-on-failure = true },
+  ["vpt", "print-file", "package.json", "oxlint.config.ts", "oxfmt.config.ts"],
+  { argv = ["vpt", "rm", "-rf", "node_modules"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["vp", "lint", "src"], comment = "After the upgrade, the same rule applies.", continue-on-failure = true },
+  { argv = ["vp", "fmt", "--check", "src"], comment = "Oxfmt still uses single quotes.", continue-on-failure = true },
+  { argv = ["vp", "build"], snapshot = false, continue-on-failure = true },
+  ["vpt", "stat-file", "dist/index.html", "--assert", "file"],
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "Another migration has nothing to change." },
+]

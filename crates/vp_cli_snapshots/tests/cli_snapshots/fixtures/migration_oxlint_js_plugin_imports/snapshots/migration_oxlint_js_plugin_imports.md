@@ -2,7 +2,7 @@
 
 ## `vp migrate --no-interactive`
 
-the standalone oxlint dependency goes away, so the JS plugin's authoring imports must move to vite-plus
+the JS plugin's authoring imports move to vite-plus
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -14,7 +14,7 @@ VITE+ - The Unified Toolchain for the Web
 
 ## `vpt print-file package.json`
 
-oxlint and @oxlint/plugins are both gone from devDependencies, and nothing replaces them. The API now comes from vite-plus
+@oxlint/plugins is gone, because the API now comes from vite-plus. oxlint stays for the config import in lint/shared-config.ts
 
 ```
 {
@@ -24,6 +24,7 @@ oxlint and @oxlint/plugins are both gone from devDependencies, and nothing repla
     "prepare": "vp config"
   },
   "devDependencies": {
+    "oxlint": "^1.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }
@@ -86,7 +87,7 @@ new RuleTester().run('no-foo', noFoo, {
 
 ## `vpt print-file lint/shared-config.ts`
 
-the config surface is NOT redirected. vite-plus/lint/plugins has no defineConfig or OxlintOverride. KNOWN PRE-EXISTING GAP, wider than this PR: `oxlint` is in REMOVE_PACKAGES, so the migration deletes the dependency while this import survives. Under pnpm strict layout the import then fails to resolve. That predates the plugin-API rewrite, since config-surface imports were never rewritten and `oxlint` was always removed. Recorded so a fix shows up as a snapshot diff
+the config surface is NOT redirected. vite-plus/lint/plugins has no defineConfig or OxlintOverride, so this import still needs the oxlint devDependency
 
 ```
 import { defineConfig } from 'oxlint';

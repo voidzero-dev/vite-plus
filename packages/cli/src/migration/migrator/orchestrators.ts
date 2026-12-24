@@ -127,6 +127,7 @@ export function rewriteStandaloneProject(
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
+    report,
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -134,7 +135,7 @@ export function rewriteStandaloneProject(
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
-    retainedImportDependencies.browser,
+    retainedImportDependencies.bundled,
     sourceScans,
   );
   const pnpmMajorVersion = pnpmMajor(workspaceInfo.downloadPackageManager.version);
@@ -277,7 +278,7 @@ export function rewriteStandaloneProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
-      retainedBrowserPackages: retainedImportDependencies.browser.get(projectPath),
+      retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -453,6 +454,7 @@ export function rewriteMonorepo(
   const retainedImportDependencies = collectRetainedImportDependencies(
     workspaceInfo,
     importRuleConfig,
+    report,
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -468,7 +470,7 @@ export function rewriteMonorepo(
   const catalogAdditions = collectCatalogAdditions(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
-    retainedImportDependencies.browser,
+    retainedImportDependencies.bundled,
     sourceScans,
   );
   // Catalog support: pnpm >= 9.5.0, Yarn >= 4.10.0, bun per `bunSupportsCatalog`.
@@ -688,6 +690,10 @@ export function rewriteMonorepoProject(
       ? findYarnWorkspaceHoisting(workspaceContext?.rootDir ?? projectPath)
       : undefined;
 
+  // `vp create` calls this for one package, without the scan of the whole workspace.
+  const retainedImportDependencies =
+    workspaceContext?.retainedImportDependencies ??
+    collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report);
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -704,7 +710,7 @@ export function rewriteMonorepoProject(
     const sourceScans = createPackageSourceScanCache();
     const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
     const retainedVitestModule =
-      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
+      retainedImportDependencies.vitest.has(projectPath) ||
       sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
     // Later Oxlint merges must see the dependencies left by this rewrite.
     const counts = workspaceContext?.oxlintConfigs?.installedPackageCounts;
@@ -723,10 +729,9 @@ export function rewriteMonorepoProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
+      retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
-      retainedBrowserPackages:
-        workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);

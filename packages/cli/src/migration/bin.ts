@@ -1310,6 +1310,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     const retainedImportDependencies = collectRetainedImportDependencies(
       workspaceInfoOptional,
       importRuleConfig,
+      report,
     );
     const pendingCoreMigration = detectPendingCoreMigration(workspaceInfoOptional);
     // The system package manager can be older than the latest release, and then
@@ -1906,6 +1907,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         resolvedDependencies = collectRetainedImportDependencies(
           workspaceInfoOptional,
           resolvedImportRuleConfig,
+          report,
         );
       }
       updateMigrationProgress('Rewriting toolchain imports across the workspace');
