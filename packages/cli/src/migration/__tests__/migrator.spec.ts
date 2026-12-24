@@ -1902,6 +1902,49 @@ describe('rewriteEslintPackageJson', () => {
       expect(readJson(memberPkgPath).devDependencies).toEqual({ 'eslint-plugin-kumo': '^1.0.0' });
     });
 
+    it('keeps a linked root package that only the config of a workspace package loads', async () => {
+      const rootPkgPath = writePkg({
+        name: 'root',
+        workspaces: ['packages/*'],
+        devDependencies: { eslint: '^9.0.0', 'eslint-plugin-acme': 'file:./tools/plugin' },
+      });
+      writeWorkspaceFile(
+        'tools/plugin/package.json',
+        JSON.stringify({ name: 'eslint-plugin-acme', main: 'index.js' }),
+      );
+      writeWorkspaceFile('tools/plugin/index.js', 'module.exports = { rules: {} };');
+      fs.mkdirSync(path.join(tmpDir, 'node_modules'));
+      fs.symlinkSync(
+        path.join(tmpDir, 'tools/plugin'),
+        path.join(tmpDir, 'node_modules/eslint-plugin-acme'),
+        'junction',
+      );
+      writeWorkspaceFile('packages/a/package.json', JSON.stringify({ name: 'a' }));
+      writeWorkspaceFile(
+        'packages/a/.oxlintrc.json',
+        JSON.stringify({
+          jsPlugins: ['eslint-plugin-acme'],
+          rules: { 'acme/no-foo': 'error' },
+        }),
+      );
+      const viteConfigPath = writeWorkspaceFile(
+        'packages/a/vite.config.ts',
+        "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n",
+      );
+      const report = createMigrationReport();
+
+      await migrateEslintToOxlint(tmpDir, false, undefined, packages, { silent: true, report });
+      mergeViteConfigFiles(path.join(tmpDir, 'packages/a'), true, report, packages, tmpDir);
+
+      expect(readJson(rootPkgPath).devDependencies).toEqual({
+        'eslint-plugin-acme': 'file:./tools/plugin',
+      });
+      const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
+      expect(viteConfig).toContain('"eslint-plugin-acme"');
+      expect(viteConfig).toContain('"acme/no-foo": "error"');
+      expect(report.warnings).toEqual([]);
+    });
+
     it.each(['vite.config.ts', 'packages/a/vite.config.ts'])(
       'keeps the JS plugin packages of the lint block in %s',
       async (configFile) => {
