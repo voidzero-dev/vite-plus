@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "managed pnpm, running on: $(node)"

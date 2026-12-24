@@ -1,0 +1,52 @@
+# local-tool has the name of a registry package, vp-test-upper 1.0.0, and a
+# command that the registry package does not provide. Windows quotes the path in
+# the `Kept` line, so the cases that print it skip Windows.
+
+[[case]]
+name = "command_update_global_keeps_local_folder"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "./local-tool"], snapshot = false },
+  { tty = false, argv = ["vp", "outdated", "-g"], comment = "should not compare it with the registry package", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "--reinstall-node-mismatch"], comment = "should not replace it", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-upper"], comment = "should keep it and name the command that updates it", continue-on-failure = true },
+  { argv = ["my-local-tool"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-upper@./local-tool"], comment = "should reinstall the folder", continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-upper"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_keeps_local_tarball"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["npm", "pack", "./local-tool"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "./vp-test-upper-9.0.0.tgz"], snapshot = false },
+  { tty = false, argv = ["vp", "outdated", "-g"], comment = "should not compare it with the registry package", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should not replace it", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "vp-test-upper"], comment = "should keep it and name the command that updates it", continue-on-failure = true },
+  { argv = ["my-local-tool"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-upper"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_update_global_keeps_unrecorded_local_folder"
+vp = "global"
+local-registry = true
+comment = "Metadata from an older Vite+ has no `sourceSpec`, but npm links a package installed from a folder."
+steps = [
+  { tty = false, argv = ["vp", "install", "-g", "./local-tool"], snapshot = false },
+  { argv = ["vpt", "json-edit", "$VP_HOME/packages/vp-test-upper.json", "sourceSpec", "null"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should not replace it", continue-on-failure = true },
+  { argv = ["my-local-tool"], continue-on-failure = true },
+]
+after = [
+  { tty = false, argv = ["vp", "remove", "-g", "vp-test-upper"], continue-on-failure = true },
+]

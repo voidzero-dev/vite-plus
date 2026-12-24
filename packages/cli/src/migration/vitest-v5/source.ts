@@ -1182,7 +1182,7 @@ function rewriteSource(file: string, source: string, options: SourceOptions): Re
         editor.report(
           node,
           'assertion-types',
-          'Update custom matcher declarations for the v5 return and received type parameters; review jest.Matchers augmentations.',
+          'Update custom matcher declarations from Assertion<T> to Assertion<R, T> (return type R first, such as R extends void | Promise<void>, and received type T second) or declare the method on Matchers<R, T>; review jest.Matchers augmentations.',
         );
       }
     },
@@ -1197,7 +1197,7 @@ function rewriteSource(file: string, source: string, options: SourceOptions): Re
         editor.report(
           node,
           'assertion-types',
-          'Review old assertion generics; v5 includes return and received types.',
+          'Review old assertion generics; v5 uses Assertion<R, T> (return type R first, received type T second) and Matchers<R, T>.',
         );
       }
     },

@@ -52,7 +52,7 @@ impl UpgradeCheckCache {
 }
 
 struct UpgradeCheckLock {
-    _file: File,
+    file: File,
     cache_dir: vt_path::AbsolutePathBuf,
     identity: same_file::Handle,
 }
@@ -69,6 +69,15 @@ impl UpgradeCheckLock {
         }
 
         persist_cache(&self.cache_dir, cache)
+    }
+}
+
+impl Drop for UpgradeCheckLock {
+    fn drop(&mut self) {
+        // A child process that started while the lock was held has a copy of the
+        // descriptor until its exec, and that copy keeps the lock after `file`
+        // closes. `unlock` releases the lock for every copy.
+        let _ = self.file.unlock();
     }
 }
 
@@ -123,7 +132,7 @@ fn try_acquire_lock(
         .ok()?;
     let identity = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
     file.try_lock().ok()?;
-    Some(UpgradeCheckLock { _file: file, cache_dir: cache_dir.to_absolute_path_buf(), identity })
+    Some(UpgradeCheckLock { file, cache_dir: cache_dir.to_absolute_path_buf(), identity })
 }
 
 fn now_secs() -> u64 {
@@ -428,6 +437,8 @@ mod tests {
             try_acquire_lock(&dir_path, &dir_path).is_none(),
             "second process must not acquire the lock"
         );
+        // Stands in for the copy that a child process has until its exec.
+        let _copy = lock.file.try_clone().unwrap();
         drop(lock);
 
         try_acquire_lock(&dir_path, &dir_path).expect("lock should be reusable after owner exits");

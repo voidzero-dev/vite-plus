@@ -1,0 +1,12 @@
+{
+  "description": "Migrate a Jest + ts-jest + jsdom + Vite project to Vite+ while preserving mocks, fake timers, custom matchers, jest-dom, aliases, asset mapping, snapshots, and Vite settings.",
+  "reference": false,
+  "baseline": [
+    ["npm", "test"],
+    ["npm", "run", "typecheck"],
+    ["npm", "run", "build"],
+    ["npm", "run", "lint"],
+    ["npm", "run", "fmt:check"]
+  ],
+  "timeoutMinutes": 15
+}

@@ -1,0 +1,6 @@
+#!/bin/sh
+# With arguments, run them as a child process.
+if [ $# -gt 0 ]; then
+  exec "$@"
+fi
+echo "node selected by the project"

@@ -7,6 +7,6 @@
 
 ```
 {
-  "extends": ["config:recommended","group:vitePlus"]
+  "extends": ["config:recommended", "group:vitePlus"]
 }
 ```

@@ -1,7 +1,7 @@
 [[case]]
 name = "entrypoints"
 vp = ["local", "global"]
-env = { VP_USER_AGENT = "vp/0.0.0-parent" }
+env = { VP_USER_AGENT = "vp/0.0.0-parent command/create" }
 comment = "Each explicit vp, vpr, or vpx invocation replaces an inherited user agent with its own version."
 steps = [
   ["vp", "exec", "node", "check-agent.cjs", "current"],
@@ -12,6 +12,14 @@ steps = [
   ["vpx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs current pnpm"],
   { argv = ["vpt", "rm", "package.json"], snapshot = false },
   { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node check-agent.cjs current pnpm"], comment = "The marker also reaches dlx children outside a project." },
+]
+
+[[case]]
+name = "templates"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "create", "vp-test-agent", "--no-interactive"], comment = "The remote initializer sees command/create through the internal dlx invocation." },
+  { argv = ["vp", "run", "nested-dlx"], comment = "The same initializer sees only the version when the script runs vp dlx." },
 ]
 
 [[case]]
@@ -30,7 +38,7 @@ steps = [
   ["pnpm", "--package", "vp-test-echo", "dlx", "--silent", "-c", "node check-agent.cjs unset pnpm"],
   ["npm", "exec", "--yes", "--package", "vp-test-echo", "--", "node", "check-agent.cjs", "unset", "npm"],
   ["npx", "--yes", "--package", "vp-test-echo", "node", "check-agent.cjs", "unset", "npm"],
-  { argv = ["node", "check-agent.cjs", "vp/0.0.0-parent"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
+  { argv = ["node", "check-agent.cjs", "vp/0.0.0-parent command/create"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent command/create"]] },
   { argv = ["pnpm", "--package", "vp-test-echo", "dlx", "--silent", "-c", "node check-agent.cjs vp/0.0.0-parent pnpm"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
   { argv = ["npx", "--yes", "--package", "vp-test-echo", "node", "check-agent.cjs", "vp/0.0.0-parent", "npm"], envs = [["VP_USER_AGENT", "vp/0.0.0-parent"]] },
   { argv = ["vp", "check-agent.cjs", "unset"], envs = [["VP_SHIM_TOOL", "node"]], comment = "Windows trampoline-style shim dispatch must also leave the marker unset." },

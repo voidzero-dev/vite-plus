@@ -1,0 +1,5 @@
+{
+  "name": "system-first-path",
+  "private": true,
+  "devEngines": { "runtime": { "name": "node", "version": "22.23.4" } }
+}

@@ -16,6 +16,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { writeCheckSnapshot } from '../config-snapshot.ts';
 import { loadUserConfig } from '../load-user-config.ts';
+import { VITEST_MATCHER_TYPES_RULE } from '../oxlint-plugin-config.ts';
 
 let cwd: string;
 let file: string;
@@ -47,6 +48,17 @@ async function publish(source: string) {
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', snapshot);
   return snapshot;
 }
+
+it('preserves the matcher default when lint consumes a dynamic check snapshot', async () => {
+  await publish(`export default () => ({ lint: { rules: { eqeqeq: 'error' } } });`);
+  writeFileSync(file, `throw Error('unexpected config reload')`);
+  const result = await loadUserConfig({ cwd, fields: ['lint'], skipStaticExtraction: true });
+  expect(result?.config.lint?.rules).toEqual({
+    eqeqeq: 'error',
+    [VITEST_MATCHER_TYPES_RULE]: 'error',
+  });
+  expect(result?.config.lint?.jsPlugins).toHaveLength(1);
+});
 
 it('shares only the requested tool field and preserves dependencies and known absences', async () => {
   const dep = join(cwd, 'settings.mjs');
@@ -99,7 +111,9 @@ it('skips non-JSON settings independently without calling getters or proxy traps
   `);
   writeFileSync(file, 'export default () => ({ fmt: {}, lint: { rules: {} } })');
   expect((await loadUserConfig({ cwd, fields: ['fmt'] }))?.config.fmt).toEqual({ semi: false });
-  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toEqual({ rules: {} });
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint?.rules).toEqual({
+    [VITEST_MATCHER_TYPES_RULE]: 'error',
+  });
   vi.stubEnv('VP_CONFIG_SNAPSHOT_FILE', undefined);
   expect(
     await publish(`
@@ -163,9 +177,11 @@ it('shares plain data with repeated non-cyclic object references', async () => {
   expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toStrictEqual({
     extends: [{ env: { node: true }, rules: { a: ['error', { allow: ['x'] }] } }],
     env: { node: true },
+    jsPlugins: [{ name: 'vite-plus', specifier: expect.stringMatching(/oxlint-plugin\.js$/) }],
     rules: {
       a: ['error', { allow: ['x'] }],
       b: ['error', { allow: ['x'] }],
+      [VITEST_MATCHER_TYPES_RULE]: 'error',
     },
   });
 });
@@ -200,5 +216,8 @@ it.each([
   await publish(source);
   writeFileSync(file, 'export default () => ({ fmt: { semi: true }, lint: { rules: {} } })');
   expect((await loadUserConfig({ cwd, fields: ['fmt'] }))?.config.fmt).toEqual({ semi: false });
-  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toEqual({ rules: {} });
+  expect((await loadUserConfig({ cwd, fields: ['lint'] }))?.config.lint).toEqual({
+    jsPlugins: [{ name: 'vite-plus', specifier: expect.stringMatching(/oxlint-plugin\.js$/) }],
+    rules: { [VITEST_MATCHER_TYPES_RULE]: 'error' },
+  });
 });

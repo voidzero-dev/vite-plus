@@ -8,7 +8,7 @@ use crate::resolution::{
 #[pm_args]
 #[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateArgs {
-    /// Update to latest version (ignore semver range)
+    /// Update to the latest versions, ignoring version ranges
     #[arg(short = 'L', long, not_supported(npm))]
     pub(crate) latest: bool,
 

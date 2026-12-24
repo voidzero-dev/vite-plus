@@ -70,6 +70,14 @@ export function rewriteTarballs<T>(value: T, registry: string): T {
   return value;
 }
 
+interface RegistryCacheOptions {
+  enabled?: boolean;
+  logFile?: string;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  allowedOrigin?: string;
+}
+
 export class RegistryCache {
   private readonly agent = new Agent({ keepAlive: true, maxSockets: 64 });
   private readonly pending = new Map<string, Promise<Response>>();
@@ -79,19 +87,15 @@ export class RegistryCache {
   private readonly logFile?: string;
   private readonly timeoutMs: number;
   private readonly idleTimeoutMs: number;
+  private readonly allowedOrigin?: string;
 
-  constructor(
-    directory: string,
-    enabled = true,
-    logFile?: string,
-    timeoutMs = 60_000,
-    idleTimeoutMs = 15_000,
-  ) {
+  constructor(directory: string, options: RegistryCacheOptions = {}) {
     this.directory = directory;
-    this.enabled = enabled;
-    this.logFile = logFile;
-    this.timeoutMs = timeoutMs;
-    this.idleTimeoutMs = idleTimeoutMs;
+    this.enabled = options.enabled ?? true;
+    this.logFile = options.logFile;
+    this.timeoutMs = options.timeoutMs ?? 60_000;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 15_000;
+    this.allowedOrigin = options.allowedOrigin;
   }
 
   record(event: string, url: string): void {
@@ -220,6 +224,10 @@ export class RegistryCache {
   }
 
   private async download(url: string, accept: string, redirects = 5): Promise<Response> {
+    // Both decoded tarball URLs and redirect targets must pass the same check.
+    if (this.allowedOrigin && new URL(url).origin !== this.allowedOrigin) {
+      throw new Error('Download outside the configured registry origin');
+    }
     this.record('upstream', url);
     return new Promise((resolve, reject) => {
       const stalled = new AbortController();
@@ -250,12 +258,13 @@ export class RegistryCache {
           const status = res.statusCode ?? 502;
           if (status >= 300 && status < 400 && res.headers.location) {
             res.resume();
-            if (redirects === 0) {
+            const target = URL.parse(res.headers.location, url);
+            if (!target) {
+              reject(new Error('Invalid registry redirect'));
+            } else if (redirects === 0) {
               reject(new Error(`Too many registry redirects: ${url}`));
             } else {
-              resolve(
-                this.download(new URL(res.headers.location, url).href, accept, redirects - 1),
-              );
+              resolve(this.download(target.href, accept, redirects - 1));
             }
             return;
           }

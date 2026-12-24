@@ -1,6 +1,8 @@
 [[case]]
 name = "command_rebuild_yarn4"
 vp = "global"
+# Use pipes for lifecycle output so Yarn cannot spawn before its log file opens.
+env = { YARN_ENABLE_INLINE_BUILDS = "1" }
 steps = [
   { argv = ["vp", "install"], comment = "Run the initial build script." },
   ["vpt", "print-file", "builds.txt"],

@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest';
 import { isMap, isScalar, parse, parseDocument, stringify } from 'yaml';
 
 import { VITEST_VERSION } from '../../../cli/src/utils/constants.ts';
+import { parseInheritedDependencies, syncCargoRolldownDependencies } from '../cargo-toml.ts';
 import {
   collectWorkspaceCatalogReferences,
   mergePnpmWorkspaces,
@@ -694,5 +695,119 @@ oxc_ast = { git = "https://example.com/oxc", rev = "abc" }
     expect(content).toContain('oxc_ast = "0.135.0"');
     // ...but the [patch] git override is left intact.
     expect(content).toContain('oxc_ast = { git = "https://example.com/oxc", rev = "abc" }');
+  });
+});
+
+// A new Rolldown commit can add a crate or a registry dependency. Cargo then fails to load
+// the vendored manifests, because they inherit from the root workspace.
+describe('syncCargoRolldownDependencies()', () => {
+  const mainCargo = `[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+glob = "0.3.4"
+itertools = "0.15.0"
+napi = { version = "3.12.2", default-features = false, features = [
+  "async",
+] }
+# Rolldown pins 2.5.0.
+walkdir = "=2.5.0"
+which = "8.0.7" # for shims
+winreg = "0.56.0"
+
+oxc = "0.161.0"
+
+# rolldown crates
+rolldown_plugin = { path = "./rolldown/crates/rolldown_plugin" }
+rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
+
+[profile.release]
+itertools = "0.1.0"
+`;
+  const rolldownCargo = `[workspace.dependencies]
+glob = "0.3.3" # older than the root
+itertools = "0.16.0"
+napi = { version = "3", features = ["anyhow"] }
+walkdir = "2.6.0"
+oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+dev_tool = "1"
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+] }
+rolldown_plugin = { version = "=1.5.0", path = "crates/rolldown_plugin" }
+rolldown_plugin_source_phase_wasm = { version = "=1.5.0", path = "crates/rolldown_plugin_source_phase_wasm", default-features = false }
+`;
+  const inherited = new Set(
+    parseInheritedDependencies(`[package]
+edition.workspace = true
+
+[dependencies]
+glob.workspace = true
+itertools = { workspace = true }
+napi = { features = [
+  "async",
+], workspace = true }
+oxc = { workspace = true, features = ["cfg"] }
+oxc_resolver = { workspace = true }
+rolldown_plugin_source_phase_wasm = { workspace = true }
+walkdir = { workspace = true }
+serde = { version = "1" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
+`),
+  );
+
+  test('collects only the dependencies inherited from the workspace', () => {
+    expect(inherited.has('serde')).toBe(false);
+    expect([...inherited]).toEqual(
+      expect.arrayContaining(['glob', 'itertools', 'napi', 'walkdir', 'windows-sys']),
+    );
+  });
+
+  test('adds inherited dependencies and raises older requirements', () => {
+    const { content, changes } = syncCargoRolldownDependencies(mainCargo, rolldownCargo, inherited);
+
+    expect(content).toBe(`[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+glob = "0.3.4"
+itertools = "0.16.0"
+napi = { version = "3.12.2", default-features = false, features = [
+  "async",
+] }
+# Rolldown pins 2.5.0.
+walkdir = "=2.5.0"
+which = "8.0.7" # for shims
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+] }
+winreg = "0.56.0"
+
+oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+
+# rolldown crates
+rolldown_plugin = { path = "./rolldown/crates/rolldown_plugin" }
+rolldown_plugin_source_phase_wasm = { path = "./rolldown/crates/rolldown_plugin_source_phase_wasm", default-features = false }
+rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
+
+[profile.release]
+itertools = "0.1.0"
+`);
+    expect(changes.map(({ key }) => key)).toEqual([
+      'itertools',
+      'oxc',
+      'oxc_resolver',
+      'windows-sys',
+      'rolldown_plugin_source_phase_wasm',
+    ]);
+    // A second run on the result changes nothing.
+    expect(syncCargoRolldownDependencies(content, rolldownCargo, inherited)).toEqual({
+      content,
+      changes: [],
+    });
   });
 });

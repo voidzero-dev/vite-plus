@@ -237,11 +237,14 @@ describe('build artifacts', () => {
     expect(cliPkg.dependencies.tsrs).toBe('catalog:');
   });
 
-  it('accepts the native TypeScript beta and existing stable compilers as peers', () => {
+  it('accepts stable TypeScript compilers as peers', () => {
     const range = corePkg.peerDependencies.typescript;
-    for (const version of ['5.9.3', '6.0.3', '7.0.2', '7.1.0-beta']) {
+    for (const version of ['5.9.3', '6.0.3', '7.0.2', '7.1.2']) {
       expect(satisfies(version, range)).toBe(true);
     }
-    expect(satisfies('7.2.0-beta', range)).toBe(false);
+    // rolldown-plugin-dts 0.31.3 dropped the TypeScript 7.1 prereleases from its peer range.
+    for (const version of ['7.1.0-beta', '7.1.1-rc', '7.2.0-beta']) {
+      expect(satisfies(version, range)).toBe(false);
+    }
   });
 });

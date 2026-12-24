@@ -19,7 +19,7 @@ fn normalizes_pack_warning_interleavings_without_dropping_messages() {
         "ℹ entry: ./src/index.ts",
         "ℹ tsconfig: tsconfig.json",
         "ℹ Build start",
-        "ℹ Emit types with typescript@7.0.2",
+        "ℹ Emit types with typescript@<version>",
     ];
     for copies in [1, 2] {
         for position in 0..=startup.len() {
@@ -41,7 +41,7 @@ fn normalizes_pack_warning_interleavings_without_dropping_messages() {
 #[test]
 fn keeps_pack_warnings_outside_a_complete_startup_block_in_place() {
     for lines in [
-        vec![TS7_WARNING, "ℹ Emit types with typescript@7.0.2"],
+        vec![TS7_WARNING, "ℹ Emit types with typescript@<version>"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "warn: plugin failed", "ℹ Build start"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "", "ℹ Build start"],
         vec!["ℹ entry: a.ts", TS7_WARNING, "$ vp pack", "ℹ Build start"],
@@ -52,6 +52,23 @@ fn keeps_pack_warnings_outside_a_complete_startup_block_in_place() {
         let input = lines.join("\n");
         assert_eq!(redact_output(input.clone(), &[], true), input);
     }
+}
+
+#[test]
+fn masks_the_compiler_version_only_in_the_pack_emit_line() {
+    let input = concat!(
+        "ℹ Emit types with tsrs@7.1.0\n",
+        "ℹ Emit types with typescript@7.1.0-beta\n",
+        "ℹ Emit types with @typescript/native-preview@7.0.0-dev.20250101.1\n",
+        "Package compiler: typescript@7.1.2\n",
+    );
+    let expected = concat!(
+        "ℹ Emit types with tsrs@<version>\n",
+        "ℹ Emit types with typescript@<version>\n",
+        "ℹ Emit types with @typescript/native-preview@<version>\n",
+        "Package compiler: typescript@7.1.2\n",
+    );
+    assert_eq!(redact_output(input.into(), &[], true), expected);
 }
 
 #[test]

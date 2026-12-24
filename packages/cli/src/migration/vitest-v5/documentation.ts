@@ -36,6 +36,7 @@ const sections = {
 
 export const localSections = {
   'browser-provider': 'community-webdriverio-provider',
+  'cloudflare-vitest-plugin': 'cloudflare-workers-tests',
   'dynamic-config': 'resolve-migration-findings',
   'dynamic-project': 'resolve-migration-findings',
   'global-api-ownership': 'resolve-migration-findings',

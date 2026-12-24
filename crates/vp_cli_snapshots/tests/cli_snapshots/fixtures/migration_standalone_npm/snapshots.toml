@@ -1,4 +1,16 @@
 [[case]]
+name = "migration_standalone_npm_skip_install"
+vp = "global"
+comment = "Skipping the reinstall must leave the existing Vite installation and its lock entry intact."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/vite/package.json", '{"name":"vite","version":"7.3.5"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "package-lock.json", '{"lockfileVersion":3,"packages":{"node_modules/vite":{"version":"7.3.5"}}}'], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent"],
+  ["vpt", "print-file", "node_modules/vite/package.json"],
+  ["vpt", "print-file", "package-lock.json"],
+]
+
+[[case]]
 name = "migration_standalone_npm"
 vp = "global"
 # Exceeded 50 seconds on Linux in CI run 38677540536.

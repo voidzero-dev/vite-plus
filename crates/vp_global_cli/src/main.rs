@@ -77,10 +77,9 @@ pub(crate) fn apply_chdir(
     cwd: &vt_path::AbsolutePath,
     dir: &str,
 ) -> Result<vt_path::AbsolutePathBuf, String> {
-    let target = cwd.join(dir).clean();
-    if !target.as_path().is_dir() {
+    let Some(target) = cwd.join(dir).clean().filter(|p| p.as_path().is_dir()) else {
         return Err(format!("directory not found: {dir}"));
-    }
+    };
     if let Err(e) = std::env::set_current_dir(target.as_path()) {
         return Err(format!("Failed to change directory to {dir}: {e}"));
     }

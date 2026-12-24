@@ -174,7 +174,7 @@ async function collectEslintMigrationDecision(
   } else if (eslintProject.hasDependency && eslintProject.configFile) {
     migrateEslint = await confirmEslintMigration(options.interactive);
   } else if (eslintProject.hasDependency) {
-    warnPackageLevelEslint();
+    warnPackageLevelEslint(rootDir, packages);
   }
 
   return { migrateEslint, eslintConfigFile: eslintProject.configFile };

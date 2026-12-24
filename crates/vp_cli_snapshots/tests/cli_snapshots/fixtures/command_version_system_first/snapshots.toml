@@ -1,5 +1,6 @@
 [[case]]
 name = "command_version_system_first"
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
 vp = "global"
 # The fake system package managers are shell scripts.
 skip-platforms = ["windows"]
@@ -39,7 +40,7 @@ steps = [["node", "version-pnpm.cjs", "runtime"]]
 
 [[case]]
 name = "command_version_pnpm_cached_node_range"
-env = { NPM_CONFIG_REGISTRY = "http://127.0.0.1:1" }
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
 vp = "global"
 skip-platforms = ["windows"]
 prewarm-package-managers = false

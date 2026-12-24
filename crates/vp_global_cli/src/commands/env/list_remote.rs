@@ -446,7 +446,7 @@ mod tests {
         EnvConfig::with_vars_async(
             [
                 (env_vars::VP_HOME, home.path().as_os_str()),
-                (env_vars::NPM_CONFIG_REGISTRY, std::ffi::OsStr::new(&registry)),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 let resolve =

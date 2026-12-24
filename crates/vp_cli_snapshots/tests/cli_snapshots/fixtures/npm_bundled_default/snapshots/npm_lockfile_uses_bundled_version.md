@@ -1,6 +1,6 @@
 # npm_lockfile_uses_bundled_version
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 node assert-npm.cjs`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 node assert-npm.cjs`
 
 A Node-only devEngines declaration and npm lockfile use bundled npm without querying the registry
 

@@ -7,6 +7,7 @@
     "eval": "node run.ts"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "catalog:"
+    "@anthropic-ai/claude-agent-sdk": "catalog:",
+    "jsonc-parser": "catalog:"
   }
 }

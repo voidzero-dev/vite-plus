@@ -1,0 +1,10 @@
+{
+  "name": "lib",
+  "private": true,
+  "scripts": {
+    "compiler": "tsc --version"
+  },
+  "devDependencies": {
+    "typescript": "7.1.0-beta"
+  }
+}

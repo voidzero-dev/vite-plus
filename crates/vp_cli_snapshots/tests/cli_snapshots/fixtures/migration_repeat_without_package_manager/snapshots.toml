@@ -1,0 +1,74 @@
+# Only the lockfile selects the package manager. The first migration writes the settings for its latest
+# release. The second one must accept them without that package manager.
+[[case]]
+name = "migration_repeat_without_pnpm"
+vp = "local"
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no pnpm" },
+]
+
+[[case]]
+name = "migration_repeat_without_yarn"
+vp = "local"
+skip-platforms = ["windows"] # The CI image has a system Yarn on PATH.
+steps = [
+  { argv = ["vpt", "write-file", "yarn.lock", "__metadata:\n  version: 8\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"] },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "an up-to-date project needs no yarn" },
+]
+
+[[case]]
+name = "migration_repeat_with_older_system_pnpm"
+vp = "local"
+skip-platforms = ["windows"] # The system pnpm is a shell script.
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-lock.yaml", "lockfileVersion: '9.0'\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"@cloudflare/vitest-plugin":"1.8.4","vitest":"^5.0.0"}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the latest pnpm gives the Vite+ core to the `vite` peer of Vitest" },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "system-bin/pnpm"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "pnpm before 11.18.0 needs a direct `vite` for that" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vp", "migrate", "--no-interactive"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]] },
+]
+
+[[case]]
+name = "migration_repeat_with_newer_system_yarn"
+vp = "local"
+skip-platforms = ["windows"] # The system Yarn is a shell script.
+steps = [
+  { argv = ["vpt", "write-file", "yarn.lock", "# yarn lockfile v1\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "nodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the Yarn 1 lockfile selects Yarn 1, which has no catalogs" },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--editor", "vscode"], comment = "the setup of an editor does not start Yarn, so the summary shows no version" },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "system-bin/yarn"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "the system Yarn 4 runs the install and checks the release age" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vpt", "print-file", ".yarnrc.yml"] },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], envs = [["PATH", "${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]] },
+]
+
+[[case]]
+name = "migration_repeat_with_uncached_corepack_yarn"
+vp = "local"
+skip-platforms = ["windows"] # The system Yarn is a shell script.
+steps = [
+  { argv = ["vpt", "write-file", "yarn.lock", "__metadata:\n  version: 8\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".yarnrc.yml", "nodeLinker: node-modules\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the managed Yarn 4 supports catalogs" },
+  { argv = ["vpt", "rm", "../home/.vite-plus/config.json"], snapshot = false, comment = "the global install's config is the local CLI's only sign of a global install" },
+  { argv = ["vpt", "chmod", "+x", "corepack-bin/yarn"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--strict"], envs = [["PATH", "${workspace}/corepack-bin${PATH_SEPARATOR}${PATH}"]], comment = "Corepack runs Yarn Classic, which cannot install `catalog:`" },
+  { argv = ["vpt", "print-file", "package.json"] },
+  { argv = ["vpt", "rm", "-f", "corepack-cache"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks"], envs = [["PATH", "${workspace}/corepack-bin${PATH_SEPARATOR}${PATH}"]], comment = "each Yarn release can install concrete versions" },
+  { argv = ["vpt", "stat-file", "corepack-cache"], comment = "Corepack downloaded nothing" },
+]

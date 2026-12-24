@@ -2,7 +2,7 @@
 
 A component selector must not resolve excluded components or turn an unrelated local listing into network work.
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env list node --json`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env list node --json`
 
 the node selector does not resolve an excluded package manager
 
@@ -12,7 +12,7 @@ the node selector does not resolve an excluded package manager
 }
 ```
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env list-remote 20.18.0 --lts --json`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env list-remote 20.18.0 --lts --json`
 
 the implicit node selector does not resolve an excluded package manager
 

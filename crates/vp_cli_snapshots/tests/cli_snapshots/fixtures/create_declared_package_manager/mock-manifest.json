@@ -1,0 +1,78 @@
+{
+  "npm/latest": {
+    "name": "npm",
+    "version": "11.11.0"
+  },
+  "pnpm/latest": {
+    "name": "pnpm",
+    "version": "10.18.0"
+  },
+  "@yarnpkg/cli-dist/latest": {
+    "name": "@yarnpkg/cli-dist",
+    "version": "4.18.1"
+  },
+  "pnpm/10.99.0": {
+    "name": "pnpm",
+    "version": "10.99.0"
+  },
+  "create-vp-test-package-manager": {
+    "name": "create-vp-test-package-manager",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-package-manager",
+        "version": "1.0.0",
+        "bin": {
+          "create-vp-test-package-manager": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-package-manager/-/create-vp-test-package-manager-1.0.0.tgz",
+          "integrity": "sha512-qjZIWnRGzCGvFq7JeJHMI/TbT3d3HxV/1nTdEFxGhUAZLtFtdUMThMgEpwrB0DrrP8GVjdQOfCTY+2IUffy8gw=="
+        }
+      }
+    }
+  },
+  "@declared/create": {
+    "name": "@declared/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "@declared/create",
+        "version": "1.0.0",
+        "createConfig": {
+          "templates": [
+            {
+              "name": "app",
+              "description": "Application",
+              "template": "./app"
+            },
+            {
+              "name": "mono",
+              "description": "Monorepo",
+              "template": "./mono",
+              "monorepo": true
+            },
+            {
+              "name": "hash",
+              "description": "Pinned with a hash",
+              "template": "./hash"
+            },
+            {
+              "name": "settings",
+              "description": "pnpm settings only",
+              "template": "./settings"
+            }
+          ]
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/@declared/create/-/create-1.0.0.tgz",
+          "integrity": "sha512-F4W8zFsA5xzzem9IsvDWl0iLrlKzMm49rdEI8j8QhFHh+uFi8Mg7kZnVMA11DPM5qxTWi6TwnaMxy30kpTBunw=="
+        }
+      }
+    }
+  }
+}

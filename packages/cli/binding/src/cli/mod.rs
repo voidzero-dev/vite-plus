@@ -293,6 +293,7 @@ fn vp_untracked_env_vars() -> Vec<Str> {
         env_vars::VP_CACHE_DIR,
         env_vars::VP_LOG,
         env_vars::VP_NODE_DIST_MIRROR,
+        env_vars::VP_PM_REGISTRY,
         env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY,
         env_vars::VP_NODE_VERSION,
         env_vars::VP_SKIP_STATIC_CONFIG,
@@ -734,7 +735,7 @@ mod tests {
         vp_shared::EnvConfig::with_vars_async(
             [
                 (vp_shared::env_vars::VP_HOME, vp_home.as_os_str()),
-                ("NPM_CONFIG_REGISTRY", std::ffi::OsStr::new(&registry)),
+                (vp_shared::env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
             ],
             |_| async {
                 let result = envs_with_explicit_package_manager_path(&cwd, envs).await;

@@ -1,0 +1,10 @@
+[[case]]
+name = "pack_config_function"
+vp = "local"
+comment = "A pack block can be a function, as in a tsdown config file. It receives the CLI flags."
+steps = [
+  { argv = ["vp", "pack"], snapshot = false },
+  { argv = ["vpt", "list-dir", "dist"], comment = "both entries of the returned config are built" },
+  { argv = ["vp", "pack", "--format", "cjs"], snapshot = false },
+  { argv = ["vpt", "list-dir", "dist-cjs"], comment = "the function reads --format" },
+]

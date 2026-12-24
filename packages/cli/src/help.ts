@@ -1077,7 +1077,13 @@ const commandHelpDocs = {
             description:
               'Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run',
           },
-          { label: '--cache', description: 'Force caching on for all tasks and scripts' },
+          {
+            label: '--cache',
+            description: [
+              'Run tasks and scripts with caching and a restricted environment',
+              'Use `cache.env` in `run.tasks` for extra variables that affect output',
+            ],
+          },
           { label: '--no-cache', description: 'Force caching off for all tasks and scripts' },
           {
             label: '--remote-cache <MODE>',

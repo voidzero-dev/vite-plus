@@ -7,6 +7,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../utils/command.ts', () => ({
   runCommandSilently: vi.fn<typeof runCommandSilently>(),
 }));
+// `/project` does not exist on disk. The check needs a Vite config to start a worker.
+vi.mock(import('../../resolve-vite-config.ts'), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    findViteConfig: (dir) =>
+      dir === '/project' ? '/project/vite.config.ts' : original.findViteConfig(dir),
+  };
+});
 
 import { runCommandSilently } from '../../utils/command.ts';
 import { LINT_CONFIG_RESULT_PREFIX } from '../compat/protocol.ts';
@@ -61,6 +70,16 @@ describe('checkRolldownCompatibility', () => {
 
     const [{ args }] = mockRunCommandSilently.mock.calls[0];
     expect(args[0]).not.toMatch(/compat[/\\]compat/);
+  });
+
+  it('does not start a worker for a project without a Vite config', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-compat-no-config-'));
+    try {
+      await expect(checkRolldownCompatibility(rootDir)).resolves.toBeUndefined();
+      expect(mockRunCommandSilently).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 
   it.each([

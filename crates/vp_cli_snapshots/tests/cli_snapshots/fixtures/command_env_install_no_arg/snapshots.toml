@@ -28,3 +28,12 @@ steps = [
   { argv = ["node", "assert-installed-npm.cjs"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "the standalone npm fallback is installed but is not selected" },
   { argv = ["vp", "env", "current", "npm", "--json"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "installing standalone npm does not select it: current reports Node's bundled npm until a version is configured" },
 ]
+
+[[case]]
+name = "command_env_install_help"
+vp = "global"
+seed-runtime = false
+steps = [
+  { argv = ["vp", "env", "install", "--help"] },
+  { argv = ["vp", "env", "uninstall", "--help"] },
+]

@@ -62,7 +62,7 @@ Options:
   --node <NODE>                        Node.js version to use (e.g., "20.18.0", "lts", "^20.0.0"). If omitted and command is node/npm/npx or a global package binary, version is resolved automatically (same as shim behavior)
   --npm <NPM>                          npm version to use (alias for --package-manager npm@<version>)
   --package-manager <PACKAGE_MANAGER>  Package manager and version to use (for example, pnpm@10)
-  -h, --help                           Print help (see a summary with '-h')
+  -h, --help                           Print help
 
 Examples:
   vp env exec --node lts node -v                     # Override Node.js

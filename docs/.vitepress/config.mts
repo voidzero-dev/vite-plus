@@ -14,7 +14,7 @@ import { resolveDocsSiteOrigin } from './site-origin.ts';
 // copies of the install scripts and llms dumps, so the https://vite.plus
 // installer shortcuts and absolute site URLs must point at the deploy's
 // origin instead of production. The deploy workflows set DOCS_SITE_ORIGIN via
-// the deploy-docs composite action; markdown content is rewritten through
+// the build-docs composite action; markdown content is rewritten through
 // markdown-it below, and Vue components read the __DOCS_*__ define constants.
 const siteOrigin = resolveDocsSiteOrigin();
 const docsOrigin = siteOrigin || 'https://viteplus.dev';
@@ -49,6 +49,7 @@ const guideSidebar = [
         link: '/guide/migrate',
         items: [
           { text: 'Migration Rules', link: '/guide/migrate-rules' },
+          { text: 'Migrate from Jest', link: '/guide/migrate-jest' },
           { text: 'Upgrade to Vitest 5', link: '/guide/vitest-v5' },
         ],
       },

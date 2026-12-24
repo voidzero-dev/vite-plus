@@ -8,6 +8,7 @@ steps = [
   { argv = ["vpt", "print-file", "package.json"], comment = "husky/lint-staged and prepare are left untouched", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".husky", "--assert", "dir"], comment = ".husky is kept", continue-on-failure = true },
   { argv = ["vp", "migrate", "--hooks", "--no-interactive"], comment = "--hooks still preserves a detected Husky setup", continue-on-failure = true },
+  { argv = ["vp", "migrate", "--hooks", "--no-interactive", "--strict"], comment = "Setup warnings about the package manager and Husky do not fail a strict migration." },
   { argv = ["vpt", "print-file", "package.json"], comment = "Husky and lint-staged metadata should remain", continue-on-failure = true },
   { argv = ["vpt", "print-file", ".husky/pre-commit"], comment = "the Husky hook should remain unchanged", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".husky", "--assert", "dir"], comment = ".husky should remain", continue-on-failure = true },

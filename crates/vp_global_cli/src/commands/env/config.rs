@@ -181,6 +181,17 @@ pub async fn resolve_version(cwd: &AbsolutePath) -> Result<VersionResolution, Er
     resolve_version_from_files(cwd).await
 }
 
+/// Resolve the Node.js version that global packages use.
+///
+/// Global packages belong to no project, so this skips project files:
+/// the session override wins, then the user default, then the latest LTS.
+pub async fn resolve_global_version() -> Result<String, Error> {
+    if let Some(session) = resolve_session_version().await? {
+        return Ok(session.version);
+    }
+    Ok(resolve_default_version(&NodeProvider::new()).await?.version)
+}
+
 /// Resolve the session override set by `vp env use`, if any.
 ///
 /// The `VP_NODE_VERSION` env var takes precedence over the
@@ -238,12 +249,18 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
     let provider = NodeProvider::new();
 
     if let Some(project_source) = resolve_project_version_source(cwd, true).await? {
-        let (version, project_index) =
-            resolve_version_string(&project_source.version, &provider).await?;
+        let spec = &project_source.version;
+        let is_range = !NodeProvider::is_exact_version(spec);
+        let (version, project_index) = if is_range && !NodeProvider::is_version_alias(spec) {
+            let (version, index) = provider.resolve_project_range(spec).await?;
+            (version.to_string(), index)
+        } else {
+            resolve_version_string(spec, &provider).await?
+        };
         return Ok(VersionResolution {
             version,
-            project_version_spec: Some(project_source.version.to_string()),
-            is_range: project_index.is_some(),
+            project_version_spec: Some(spec.to_string()),
+            is_range,
             project_index,
             source: project_source.source.to_string(),
             source_path: Some(project_source.source_path),
@@ -251,10 +268,15 @@ pub async fn resolve_version_from_files(cwd: &AbsolutePath) -> Result<VersionRes
         });
     }
 
+    resolve_default_version(&provider).await
+}
+
+/// Resolve the user default, or the latest LTS when none is set.
+async fn resolve_default_version(provider: &NodeProvider) -> Result<VersionResolution, Error> {
     // CLI-specific: Check user default from config
     let config = load_config().await?;
     if let Some(default_version) = config.default_node_version {
-        let resolved = resolve_version_alias(&default_version, &provider).await?;
+        let resolved = resolve_version_alias(&default_version, provider).await?;
         let is_alias = default_version.eq_ignore_ascii_case("lts")
             || NodeProvider::is_latest_alias(&default_version);
         return Ok(VersionResolution {
@@ -1287,6 +1309,30 @@ mod tests {
 
     // ── resolve_version_from_files tests ──
 
+    #[tokio::test]
+    async fn project_range_reuses_an_installed_node_without_reading_the_index() {
+        let home = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let cwd = AbsolutePathBuf::new(project.path().to_path_buf()).unwrap();
+
+        with_mock_node_index([(env_vars::VP_HOME, home.path().as_os_str())], || async {
+            tokio::fs::write(cwd.join("package.json"), r#"{"engines":{"node":">=22"}}"#)
+                .await
+                .unwrap();
+            let binary =
+                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, "22.20.0")
+                    .get_binary_path();
+            tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+            tokio::fs::write(binary, "node").await.unwrap();
+
+            let resolution = resolve_version_from_files(&cwd).await.unwrap();
+            assert_eq!(resolution.version, "22.20.0");
+            assert!(resolution.is_range);
+            assert!(resolution.project_index.is_none());
+        })
+        .await;
+    }
+
     /// Verify that `resolve_version_from_files` ignores session env var override.
     /// This is the key behavior for `vp env use` without arguments.
     #[tokio::test]
@@ -1361,6 +1407,25 @@ mod tests {
                 assert_eq!(resolution_from_files.source, ".node-version");
             },
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_global_version_prefers_session_over_default() {
+        let temp_dir = TempDir::new().unwrap();
+        let home = (env_vars::VP_HOME, temp_dir.path().as_os_str());
+        let no_node_override = (env_vars::VP_NODE_VERSION, std::ffi::OsStr::new(""));
+        with_mock_node_index([home, no_node_override], || async {
+            assert_eq!(resolve_global_version().await.unwrap(), "24.11.0");
+
+            let config =
+                Config { default_node_version: Some("20.18.0".to_string()), ..Default::default() };
+            save_config(&config).await.unwrap();
+            assert_eq!(resolve_global_version().await.unwrap(), "20.18.0");
+
+            write_session_version("22.20.0").await.unwrap();
+            assert_eq!(resolve_global_version().await.unwrap(), "22.20.0");
+        })
         .await;
     }
 

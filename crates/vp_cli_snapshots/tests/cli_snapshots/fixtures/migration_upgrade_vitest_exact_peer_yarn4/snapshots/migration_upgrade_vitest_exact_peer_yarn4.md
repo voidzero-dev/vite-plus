@@ -56,6 +56,14 @@ catalog:
   vitest: <version>
   '@vitest/ui': <version>
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
   - vitest
   - '@vitest/*'
 ```

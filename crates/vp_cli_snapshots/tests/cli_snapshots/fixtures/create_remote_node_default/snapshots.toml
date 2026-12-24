@@ -1,0 +1,133 @@
+# The fake `create-vp-test-node-version` CLI requires Node.js 24 or newer.
+[[case]]
+name = "create_remote_node_default"
+vp = "global"
+env = { VP_PACKAGE_MANAGER = "pnpm@10.18.0" }
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], comment = "names the global default that selects Node.js, and suggests the latest LTS when the generator fails", continue-on-failure = true },
+  { argv = ["vp", "create", "vp-test-node-version", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "does not name the default when the session selects Node.js" },
+]
+
+# The fake `create-vp-test-node-range` CLI declares `24.22.1` in `engines.node`.
+# An exact version keeps the output the same when a runner has other 24.22 releases.
+[[case]]
+name = "create_remote_node_range"
+vp = "global"
+env = { VP_PACKAGE_MANAGER = "pnpm@10.18.0" }
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], comment = "runs the generator on Node.js 24.22.1 in place of the global default, and suggests that version for the project" },
+  { argv = ["vpt", "write-file", "node_modules/preload-output/index.js", "console.log('preload output');"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-with-engines", "--engines"], envs = [["NODE_OPTIONS", "--require=preload-output"]], comment = "suggests no version for a project that declares one, also when a preload writes to stdout" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-with-session"], envs = [["VP_NODE_VERSION", "22.23.4"]], comment = "keeps the version that the session selects" },
+]
+
+# The fake `create-vp-test-node-release` CLI has two releases. `1.0.0` runs only on Node.js 22.
+# `latest` is `2.0.0`, which runs only on Node.js 24, and its publication date is in the future.
+[[case]]
+name = "create_remote_node_release"
+vp = "global"
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-release", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "pnpm-app"], envs = [["VP_PACKAGE_MANAGER", "pnpm@12.28.0"], ["PNPM_CONFIG_MINIMUM_RELEASE_AGE", "1440"], ["pnpm_config_minimum_release_age", "1440"]], comment = "selects Node.js for the release that pnpm runs, not for the latest release" },
+  { argv = ["vp", "create", "vp-test-node-release", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "npm-app"], envs = [["VP_PACKAGE_MANAGER", "npm@11.11.0"], ["NPM_CONFIG_BEFORE", "2090-01-01"]], comment = "selects Node.js for the release that npm runs" },
+  { argv = ["vp", "create", "vp-test-node-release", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "yarn-app"], envs = [["VP_PACKAGE_MANAGER", "yarn@4.18.1"], ["YARN_NPM_MINIMAL_AGE_GATE", "1440"]], comment = "selects Node.js for the release that Yarn runs" },
+]
+
+# The fake `create-vp-test-node-missing` CLI has two releases. `1.0.0` runs only on Node.js 22.
+# `latest` is `2.0.0`, which needs a Node.js version that does not exist.
+[[case]]
+name = "create_remote_node_missing"
+vp = "global"
+env = { VP_PACKAGE_MANAGER = "npm@11.11.0", NPM_CONFIG_ENGINE_STRICT = "true" }
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-missing", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], comment = "npm selects the release that supports the global default" },
+]
+
+# Without a system npm, `vp env off npm` makes each Node.js release use the npm that comes with it.
+# The PATH of the Windows runner has a system npm, so these steps set their own PATH.
+[[case]]
+name = "create_remote_node_bundled_npm"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "installs the project with the npm of the selected Node.js version" },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "11.19.1"], comment = "the project declares that npm version" },
+  { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-with-override"], envs = [["VP_PACKAGE_MANAGER", "npm@10.9.9"], ["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "uses the same npm when the session selects a version, which `vp env off npm` ignores" },
+  { argv = ["vpt", "grep-file", "my-app-with-override/package.json", "11.19.1"] },
+]
+
+# The template declares npm 10.9.9, which comes with Node.js 22.23.4. Node.js 24.22.1 comes with npm 11.19.1.
+[[case]]
+name = "create_remote_node_declared_npm"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app", "--npm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "runs only the generator on Node.js 24.22.1, because the npm of that version cannot install the project" },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "\"version\": \"10.9.9\""], comment = "the project keeps the npm version of the template" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app-from-pnpm", "--npm", "--vite-plus"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "does the same when pnpm runs the generator, because the project selects npm" },
+  { argv = ["vpt", "grep-file", "my-app-from-pnpm/package.json", "\"version\": \"10.9.9\""] },
+]
+
+# `vp env off npm` prefers the npm of the system. A managed `node` keeps it on PATH for its children.
+[[case]]
+name = "create_remote_node_system_npm"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["node", "-e", "process.exitCode = child_process.spawnSync('vp', process.argv.slice(1), { stdio: 'inherit' }).status", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "runs the generator on the selected Node.js version, and installs the project with the npm of the system" },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "10.9.9"], comment = "the project declares that npm version" },
+]
+
+# The system npm is 10.9.9. Node.js 24.22.1, which runs the generator, comes with npm 11.19.1.
+[[case]]
+name = "create_remote_node_system_npm_install"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off", "npm"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "a shell starts `vp create` directly" },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "10.9.9"], comment = "the project declares the version of the system npm" },
+  { argv = ["vp", "install", "--silent"], cwd = "my-app", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "a later install accepts that version" },
+  { argv = ["vp", "env", "pin", "24.22.1", "--target", "node-version"], cwd = "my-app", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "the summary suggests this pin" },
+  { argv = ["vp", "install", "--silent"], cwd = "my-app", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "the system npm also installs the project after the pin" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "pnpm-app", "--show-npm"], envs = [["VP_PACKAGE_MANAGER", "pnpm@10.18.0"], ["VP_SKIP_INSTALL", "1"], ["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin${PATH_SEPARATOR}${VP_HOME}/fallback-bin"]], comment = "the generator of a pnpm project also gets the system npm" },
+]
+
+# After `vp env off`, `vp create` runs on a managed Node.js because the system has none.
+[[case]]
+name = "create_remote_node_system_first"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { argv = ["vp", "env", "install", "24.22.1"], snapshot = false },
+  { argv = ["vp", "env", "off"], snapshot = false },
+  { argv = ["vpt", "rm", "system-bin/node"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-node-range", "--package-manager", "npm", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "my-app", "--engines"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin"]], comment = "installs the project on the Node.js version that it declares" },
+  { argv = ["vpt", "grep-file", "my-app/package.json", "11.19.1"], comment = "the project declares the npm version of that Node.js version" },
+  { argv = ["vp", "install", "--silent"], cwd = "my-app", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin"]], comment = "a later install accepts that version" },
+  { argv = ["vp", "create", "vp-test-node-range", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--", "pnpm-app", "--show-npm"], envs = [["VP_PACKAGE_MANAGER", "pnpm@10.18.0"], ["VP_SKIP_INSTALL", "1"], ["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}/usr/bin${PATH_SEPARATOR}/bin"]], comment = "a system npm without a system Node.js also runs on the selected version" },
+]

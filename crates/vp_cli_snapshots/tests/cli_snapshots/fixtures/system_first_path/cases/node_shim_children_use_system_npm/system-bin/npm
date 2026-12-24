@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "system npm, running on: $(node)"

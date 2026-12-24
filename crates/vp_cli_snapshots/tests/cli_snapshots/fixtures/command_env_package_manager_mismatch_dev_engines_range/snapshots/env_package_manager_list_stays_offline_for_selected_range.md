@@ -2,7 +2,7 @@
 
 Local inventory must remain available offline even when marking the selected package-manager range requires best-effort resolution.
 
-## `NPM_CONFIG_REGISTRY=http://127.0.0.1:9 vp env list pm --json`
+## `VP_PM_REGISTRY=http://127.0.0.1:9 vp env list pm --json`
 
 local listing remains available when the selected range cannot reach the registry
 

@@ -20,7 +20,7 @@ Options:
   --sort <SORT>  Sort versions from oldest to newest (asc) or newest to oldest (desc)
                  [default: asc]
                  [possible values: asc, desc]
-  -h, --help     Print help (see a summary with '-h')
+  -h, --help     Print help
 
 Examples:
   vp env list-remote          # List Node.js and package manager versions

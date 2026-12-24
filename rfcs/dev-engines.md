@@ -242,7 +242,7 @@ When **both** `packageManager` and `devEngines.packageManager` exist:
 
 #### 3.2 Resolving a `devEngines.packageManager` entry
 
-- `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. For other names (the spec leaves the namespace open): in array form, skip to the next entry; if no usable entry remains, apply the effective `onFail` of the last entry (`error` → fail with a clear message; `ignore`/`warn` → continue down the detection chain). `download` for an unsupported manager is an error.
+- `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. For other names (the spec leaves the namespace open): in array form, skip to the next entry; if no usable entry remains, apply the effective `onFail` of the last entry (`error` → commands that run the package manager fail with a clear message, and the shims and `vp env` select none, except that `vp env install pm`, `vp env use pm`, and `vp env print pm` keep the error; `ignore`/`warn` → continue down the detection chain). `download` for an unsupported manager is an error.
 - `version` may be exact, a range, or absent:
   - Exact (`11.5.1`): used directly (same as the `packageManager` field path, minus hash).
   - Range (`^11.0.0`) or absent (= any):

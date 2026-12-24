@@ -114,6 +114,7 @@ steps = [
 
 [[case]]
 name = "env_forbidden_overrides_managed_shims"
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
 vp = "global"
 # The pnpm pin must not be downloaded, so prewarming it would be wasted.
 prewarm-package-managers = false
@@ -145,6 +146,7 @@ steps = [
 
 [[case]]
 name = "env_forbidden_child_processes"
+env = { VP_PM_REGISTRY = "http://127.0.0.1:1" }
 vp = "global"
 comment = "VP_ENV_FORBIDDEN=1 holds for what the selected tools run: a `#!/usr/bin/env node` shebang and a nested `npm` resolve from the child PATH. The shims add no directory to it and leave directories inherited from a parent in place; where Vite+ selects a tool from PATH, a managed install there fails. A nested managed npm would print its version instead of the system marker."
 # The fake npm is a shebang script, and run-shim.cjs starts shims without the `.exe` suffix.

@@ -1,0 +1,12 @@
+{
+  "name": "vp-test-postinstall",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "vp-test-postinstall": "cli.cjs"
+  },
+  "scripts": {
+    "postinstall": "node postinstall.cjs"
+  }
+}

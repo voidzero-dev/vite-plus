@@ -1,0 +1,6 @@
+{
+  "name": "migration-yarn-path",
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

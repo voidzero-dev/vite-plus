@@ -9,6 +9,14 @@ import { inspect } from 'node:util';
 export const STARTUP_DEADLINE_MS = 15_000;
 
 /**
+ * How long a probe waits for a response, an exit, or a refused connection
+ * after Vite listens. macOS CI runners can pause all processes for up to 5 s,
+ * and after the pause an expired timer runs before the I/O callback that
+ * would have met it.
+ */
+export const STEP_DEADLINE_MS = 10_000;
+
+/**
  * Yield the lines of `stream`, and fail when the deadline passes first.
  * Without a deadline, a launcher that hangs before Vite listens keeps the
  * probe silent until the runner's step timeout stops it.

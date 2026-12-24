@@ -1,0 +1,29 @@
+[[case]]
+name = "migration_vitepress_1_npm"
+vp = "global"
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "VitePress 1 does not support Vite 8" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "VitePress 1 keeps Vite 5" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a second run changes nothing" },
+]
+
+[[case]]
+name = "migration_vitepress_1_pnpm_monorepo"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","devDependencies":{"vite":"^8.0.0"},"packageManager":"pnpm@10.20.0"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: [docs]\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "docs/package.json", '{"name":"docs","devDependencies":{"vitepress":"^1.6.4"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "VitePress 1 does not support Vite 8" },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "VitePress 1 keeps Vite 5" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a second run changes nothing" },
+]
+
+[[case]]
+name = "migration_vitepress_1_own_vue_plugin"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","devDependencies":{"@vitejs/plugin-vue":"^5.2.1","vite":"^8.0.0","vitepress":"^1.6.4"},"packageManager":"npm@11.7.0"}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "npm cannot keep Vite 5 for VitePress 1 next to this plugin" },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "a second run changes nothing and warns again" },
+]
