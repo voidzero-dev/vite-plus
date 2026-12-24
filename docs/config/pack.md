@@ -49,6 +49,27 @@ export default defineConfig({
 });
 ```
 
+## Environment Variables
+
+`vp pack` replaces `import.meta.env.NAME` and `process.env.NAME` in the bundle when the variable name starts with `VITE_PACK_` or `TSDOWN_`. It reads the variables from the environment of the command and from the files in `envFile`. The environment takes precedence over the files. `vp pack` does not load `.env` unless `envFile` lists it.
+
+Set `envPrefix` to use other prefixes. Your value replaces both defaults, and the `--env-prefix` flag replaces your value. The top-level `envPrefix` option of Vite does not apply to `vp pack`.
+
+```ts [vite.config.ts]
+import { defineConfig } from 'vite-plus';
+
+export default defineConfig({
+  pack: {
+    envFile: '.env',
+    envPrefix: ['MY_LIB_'],
+  },
+});
+```
+
+The values become part of the published files, so do not use a prefix that matches a secret.
+
+In a cached [`vp run`](/guide/cache#environment-variables) task or script, `vp pack` adds the variables with these prefixes to the cache key. List a variable in [`cache.env`](/config/run#cache-env) only if your config reads it from `process.env`.
+
 ## Workspace
 
 Set `workspace` in the root `pack` block to build several packages of a monorepo with one `vp pack` command. A glob or an array of globs selects package directories, and `true` selects every directory below the root that has a `package.json`. By default, `vp pack` skips `node_modules`, `dist`, `test`, `tests`, `temp`, and `tmp` directories. Set `workspace.exclude` to change this list.
