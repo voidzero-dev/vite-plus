@@ -1,0 +1,698 @@
+diff --git a/src/import_glob.rs b/src/import_glob.rs
+index 7b2e65e..7ecf8e5 100644
+--- a/src/import_glob.rs
++++ b/src/import_glob.rs
+@@ -17,9 +17,12 @@ use std::{
+ 
+ use oxc::{
+     allocator::{Allocator, TakeIn},
+-    ast::ast::{
+-        Argument, ArrayExpressionElement, CallExpression, Expression, ImportMeta,
+-        ObjectPropertyKind, Program,
++    ast::{
++        ast::{
++            Argument, ArrayExpressionElement, CallExpression, Expression, ImportMeta,
++            ObjectPropertyKind, Program,
++        },
++        builder::AstBuilder,
+     },
+     ast_visit::{VisitMut, walk_mut},
+     diagnostics::OxcDiagnostic,
+@@ -65,7 +68,7 @@ fn expand_calls<'a>(
+         return Ok(Vec::new());
+     }
+     let mut expander = Expander {
+-        allocator,
++        ast: AstBuilder::from_program(allocator, program),
+         source,
+         importer_dir: parent(importer),
+         importer,
+@@ -77,14 +80,14 @@ fn expand_calls<'a>(
+         globs: Vec::new(),
+     };
+     expander.visit_program(program);
+-    let Expander { calls, other_import_metas, imports, errors, globs, .. } = expander;
++    let Expander { ast, calls, other_import_metas, imports, errors, globs, .. } = expander;
+     if !errors.is_empty() {
+         return Err(errors);
+     }
+     // As in Vite, the eager imports come first, so the matched modules run before the
+     // importer's own imports. A `#!` line and the directives stay ahead of them.
+     if !imports.is_empty() {
+-        let imports = parse_generated_module(allocator, &imports);
++        let imports = parse_generated_module(&ast, &imports);
+         let mut body =
+             oxc::allocator::Vec::with_capacity_in(imports.len() + program.body.len(), &allocator);
+         body.extend(imports);
+@@ -96,7 +99,7 @@ fn expand_calls<'a>(
+     // CommonJS there, and as an ES module through `import`. A call that failed returned
+     // the errors above, so here every call expanded.
+     if calls > 0 && other_import_metas == 0 && !has_module_declaration(program) {
+-        program.body.extend(parse_generated_module(allocator, "export {};"));
++        program.body.extend(parse_generated_module(&ast, "export {};"));
+     }
+     Ok(globs)
+ }
+@@ -127,7 +130,7 @@ enum Form {
+ }
+ 
+ struct Expander<'a, 'i> {
+-    allocator: &'a Allocator,
++    ast: AstBuilder<'a>,
+     /// The importer's source, which the spans point into.
+     source: &'i str,
+     /// The importer, absolute and with `/`.
+@@ -267,7 +270,7 @@ impl<'a> Expander<'a, '_> {
+                 files: Some(files),
+             });
+         }
+-        let expression = generated_expression(self.allocator, &text);
++        let expression = generated_expression(&self.ast, &text);
+         Some(match expression {
+             // `({ ... })`: an object at the start of a statement needs them.
+             Expression::ParenthesizedExpression(parenthesized) => parenthesized.unbox().expression,
+@@ -2230,7 +2233,7 @@ mod tests {
+             code(&main, "import.meta.glob('./a.ts');\nexport const x = 1;"),
+             format!("{glob};\nexport const x = 1;\n")
+         );
+-        assert_eq!(code(&main, "import.meta.url; // glob\n"), "import.meta.url;\n");
++        assert_eq!(code(&main, "import.meta.url; // glob\n"), "import.meta.url;\n// glob\n");
+     }
+ 
+     // The whole transform: TypeScript first, then the pass; tokens after a glob call keep
+diff --git a/src/lib.rs b/src/lib.rs
+index 156b76d..5fd2db9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -15,8 +15,9 @@ use std::{
+ use napi::bindgen_prelude::*;
+ use napi_derive::napi;
+ use oxc::{
+-    allocator::{Allocator, CloneIn, TakeIn},
++    allocator::{Allocator, CloneIn, GetAllocator, TakeIn},
+     ast::{
++        AstKind, CommentPlacement,
+         ast::{
+             Argument, ArrayAssignmentTargetElement, ArrayPatternElement, ArrowFunctionExpression,
+             AssignmentOperator, AssignmentTarget, AssignmentTargetMaybeDefault,
+@@ -28,17 +29,17 @@ use oxc::{
+             TSGlobalDeclaration, TSModuleReference, TSNamespaceDeclaration,
+             TaggedTemplateExpression, TemplateLiteral, VariableDeclaration,
+         },
+-        builder::AstBuilder,
++        builder::{AstBuild, AstBuilder},
+     },
+     ast_visit::{Visit, VisitMut, walk, walk_mut},
+-    codegen::{Codegen, CodegenOptions, CodegenReturn},
++    codegen::{Codegen, CodegenOptions, CodegenReturn, CommentOptions},
+     diagnostics::{
+         Diagnostics, GraphicalReportHandler, GraphicalTheme, NamedSource, OxcDiagnostic,
+     },
+-    parser::{Parser, ParserReturn},
++    parser::{ParseOptions, Parser, ParserReturn},
+     semantic::{Scoping, SemanticBuilder, SymbolId},
+     span::{SPAN, SourceType, Span},
+-    syntax::{module_record::ModuleRecord, scope::ScopeFlags},
++    syntax::{module_record::ModuleRecord, node::NodeId, scope::ScopeFlags},
+     transformer::{
+         ClassPropertiesOptions, CompilerAssumptions, DecoratorOptions, ES2022Options,
+         ES2026Options, EnvOptions, HelperLoaderOptions, JsxOptions, JsxRuntime, Module,
+@@ -2461,13 +2462,26 @@ fn is_cts(source_type: SourceType) -> bool {
+     source_type.is_typescript() && source_type.is_commonjs()
+ }
+ 
++/// The parser options for a file whose [`ModuleRecord`] is read: the parser only builds one
++/// on request.
++fn module_record_options() -> ParseOptions {
++    ParseOptions { build_module_record: true, ..Default::default() }
++}
++
++/// The module record of a parse with [`module_record_options`].
++fn requested(module_record: Option<ModuleRecord<'_>>) -> ModuleRecord<'_> {
++    module_record.expect("requested by `module_record_options`")
++}
++
+ /// Whether a `.cts` file that failed to parse uses `import.meta`, which the CommonJS
+ /// parse rejects as a syntax error: it parses cleanly as a module and has one.
+ fn cts_uses_import_meta(source: &str, source_type: SourceType) -> bool {
+     let allocator = Allocator::default();
+     let ParserReturn { diagnostics, module_record, .. } =
+-        Parser::new(&allocator, source, source_type.with_module(true)).parse();
+-    diagnostics.is_empty() && !module_record.import_metas.is_empty()
++        Parser::new(&allocator, source, source_type.with_module(true))
++            .with_options(module_record_options())
++            .parse();
++    diagnostics.is_empty() && !requested(module_record).import_metas.is_empty()
+ }
+ 
+ /// The error for a `.cts` file that uses ECMAScript module syntax.
+@@ -2596,19 +2610,26 @@ fn parse_source<'a>(
+     allow_module_retry: bool,
+ ) -> Parsed<'a> {
+     let ParserReturn { program, diagnostics, module_record, .. } =
+-        Parser::new(allocator, source, source_type).parse();
++        Parser::new(allocator, source, source_type).with_options(module_record_options()).parse();
+     if allow_module_retry && source_type.is_unambiguous() && !diagnostics.is_empty() {
+-        let retry = Parser::new(allocator, source, source_type.with_module(true)).parse();
++        let retry = Parser::new(allocator, source, source_type.with_module(true))
++            .with_options(module_record_options())
++            .parse();
+         if retry.diagnostics.is_empty() {
+             return Parsed {
+                 program: retry.program,
+                 diagnostics: retry.diagnostics,
+-                module_record: retry.module_record,
++                module_record: requested(retry.module_record),
+                 only_module_parse: true,
+             };
+         }
+     }
+-    Parsed { program, diagnostics, module_record, only_module_parse: false }
++    Parsed {
++        program,
++        diagnostics,
++        module_record: requested(module_record),
++        only_module_parse: false,
++    }
+ }
+ 
+ // The callers pass a grab-bag of parse and transform decisions; grouping them into a
+@@ -2810,6 +2831,9 @@ fn transform_program<'a>(
+             assumptions: CompilerAssumptions { set_public_class_fields, ..Default::default() },
+             decorator: DecoratorOptions {
+                 legacy: legacy_decorators,
++                // Read only without `legacy`, where decorators were rejected above. `None` follows
++                // `env`, which has no target, so `accessor` stays as written there.
++                lower: None,
+                 emit_decorator_metadata: compiler_options
+                     .and_then(|c| c.emit_decorator_metadata)
+                     .unwrap_or(false),
+@@ -2960,8 +2984,17 @@ fn transform_program<'a>(
+         }
+     }
+ 
++    drop_arrow_parameter_comments(program);
++    // [`retain_lines`] cannot join a comment's lines, so one that takes more lines in the
++    // output than the source had room for would push the code after it down.
++    let print_comments = module_runner.is_none();
+     let CodegenReturn { code, map, .. } = Codegen::new()
+         .with_options(CodegenOptions {
++            comments: CommentOptions {
++                normal: print_comments,
++                jsdoc: print_comments,
++                ..Default::default()
++            },
+             source_map_path: Some(src_path.to_path_buf()),
+             ..Default::default()
+         })
+@@ -2974,6 +3007,33 @@ fn transform_program<'a>(
+     Ok(Output { code, map })
+ }
+ 
++/// Drops the comments around the parentheses of an arrow function's parameters.
++///
++/// TypeScript allows a line break there where a type stands between, as in
++/// `return <T,> /* ... */ (x: T) => x` or `(x) // ...` before a return type. Printed without
++/// the type, the comment's line break makes `return` end early, and is a syntax error after
++/// `async` and before `=>`. A comment inside empty parentheses stays.
++fn drop_arrow_parameter_comments(program: &mut Program<'_>) {
++    struct Parameters(HashSet<NodeId>);
++
++    impl<'a> Visit<'a> for Parameters {
++        fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
++            self.0.insert(it.params.node_id());
++            walk::walk_arrow_function_expression(self, it);
++        }
++    }
++
++    if program.comments.is_empty() {
++        return;
++    }
++    let mut parameters = Parameters(HashSet::default());
++    parameters.visit_program(program);
++    program.comments.retain(|comment| {
++        comment.placement == CommentPlacement::Dangling
++            || comment.node_id.get().is_none_or(|owner| !parameters.0.contains(&owner))
++    });
++}
++
+ /// What the module runner asks of [`transform_program`] on top of the normal
+ /// transform, and what it learns about the file.
+ #[derive(Default)]
+@@ -3212,36 +3272,49 @@ fn top_level_declarators<'p, 'a>(
+         .flat_map(|declaration| declaration.declarations.iter())
+ }
+ 
+-/// Parses generated code of `source_type` into `allocator`, without mappings.
++/// Gives every node it visits an ID of the program the builder is for. The parser numbers
++/// the nodes of each source from 1, and the codegen prints a comment at the node with its
++/// owner's ID, so generated nodes that kept theirs would take comments of that program.
++struct Renumber<'b, 'a>(&'b AstBuilder<'a>);
++
++impl<'a> Visit<'a> for Renumber<'_, 'a> {
++    fn enter_node(&mut self, kind: AstKind<'a>) {
++        kind.set_node_id(self.0.node_id());
++    }
++}
++
++/// Parses generated code of `source_type` for the program `ast` is for, without mappings.
+ fn parse_generated_program<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     source: &str,
+     source_type: SourceType,
+ ) -> Program<'a> {
++    let allocator = ast.allocator();
+     let source = allocator.alloc_str(source);
+     let ParserReturn { mut program, diagnostics, .. } =
+         Parser::new(allocator, source, source_type).parse();
+     debug_assert!(diagnostics.is_empty(), "{diagnostics:?} in {source}");
+     Unmap.visit_program(&mut program);
++    Renumber(ast).visit_program(&program);
+     program
+ }
+ 
+-/// Parses generated CommonJS into `allocator`, without mappings.
++/// Parses generated CommonJS for the program `ast` is for, without mappings.
+ fn parse_generated<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     source: &str,
+ ) -> (oxc::allocator::Vec<'a, Directive<'a>>, oxc::allocator::Vec<'a, Statement<'a>>) {
+-    let program = parse_generated_program(allocator, source, SourceType::cjs());
++    let program = parse_generated_program(ast, source, SourceType::cjs());
+     (program.directives, program.body)
+ }
+ 
+-/// Parses generated ES module statements (`import`, `export`) into `allocator`, without
+-/// mappings.
++/// Parses generated ES module statements (`import`, `export`) for the program `ast` is for,
++/// without mappings.
+ fn parse_generated_module<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     source: &str,
+ ) -> oxc::allocator::Vec<'a, Statement<'a>> {
+-    parse_generated_program(allocator, source, SourceType::mjs()).body
++    parse_generated_program(ast, source, SourceType::mjs()).body
+ }
+ 
+ /// `exports.name` for an export name, or `exports["name"]` when it is not an identifier.
+@@ -3346,11 +3419,11 @@ fn top_level_bindings<'s>(statement: &'s Statement<'_>) -> (Vec<&'s str>, bool)
+ /// Runs after the runner transform has hoisted the imports and exports and dropped the
+ /// imports' awaits. The caller has ruled out `import.meta` and top-level await.
+ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+-    struct Rewrite<'a> {
+-        ast: AstBuilder<'a>,
++    struct Rewrite<'b, 'a> {
++        ast: &'b AstBuilder<'a>,
+     }
+ 
+-    impl<'a> VisitMut<'a> for Rewrite<'a> {
++    impl<'a> VisitMut<'a> for Rewrite<'_, 'a> {
+         fn visit_expression(&mut self, expression: &mut Expression<'a>) {
+             walk_mut::walk_expression(self, expression);
+             if let Expression::CallExpression(call) = expression
+@@ -3358,14 +3431,14 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+                 && let Some(source) =
+                     call.arguments.first_mut().and_then(Argument::as_expression_mut)
+             {
+-                let source = source.take_in(&self.ast);
++                let source = source.take_in(self.ast);
+                 let options = call
+                     .arguments
+                     .get_mut(1)
+                     .and_then(Argument::as_expression_mut)
+-                    .map(|options| options.take_in(&self.ast));
++                    .map(|options| options.take_in(self.ast));
+                 *expression =
+-                    Expression::new_import_expression(call.span, source, options, None, &self.ast);
++                    Expression::new_import_expression(call.span, source, options, None, self.ast);
+             }
+         }
+ 
+@@ -3376,6 +3449,8 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+         }
+     }
+ 
++    let ast = AstBuilder::from_program(allocator, program);
++
+     // `export const a = 1, b = f();` has `a` exported before `f()` runs, as `tsc` emits
+     // `exports.a = 1, exports.b = f()`: one declaration per declarator gives each export
+     // its own place right after it.
+@@ -3394,7 +3469,7 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+                         kind,
+                         declarations,
+                         false,
+-                        &AstBuilder::new(allocator),
++                        &ast,
+                     ));
+                 }
+             }
+@@ -3729,7 +3804,7 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+     }
+     prelude.insert_str(prelude.find("Object.defineProperty").unwrap_or(0), &helpers);
+ 
+-    let (directives, prelude) = parse_generated(allocator, &prelude);
++    let (directives, prelude) = parse_generated(&ast, &prelude);
+     let mut body =
+         oxc::allocator::Vec::with_capacity_in(program.body.len() + prelude.len(), &allocator);
+     body.extend(prelude);
+@@ -3739,10 +3814,10 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+             continue;
+         }
+         match replacements.remove(&index) {
+-            Some(replacement) => body.extend(parse_generated(allocator, &replacement).1),
++            Some(replacement) => body.extend(parse_generated(&ast, &replacement).1),
+             None if Some(index) == default_function => {
+                 body.push(default_function_declaration(
+-                    allocator,
++                    &ast,
+                     statement,
+                     default_name.as_deref().expect("named with the function"),
+                 ));
+@@ -3755,13 +3830,13 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+                         })
+                     }) =>
+                 {
+-                    body.extend(exported_declarations(allocator, declaration.unbox(), &members));
++                    body.extend(exported_declarations(&ast, declaration.unbox(), &members));
+                 }
+                 statement => body.push(statement),
+             },
+         }
+         if let Some(assignments) = assigned_after.remove(&index) {
+-            body.extend(parse_generated(allocator, &assignments).1);
++            body.extend(parse_generated(&ast, &assignments).1);
+         }
+     }
+     program.body = body;
+@@ -3769,12 +3844,12 @@ fn lower_runner_to_commonjs<'a>(allocator: &'a Allocator, program: &mut Program<
+         program.directives.extend(directives);
+     }
+     if !members.is_empty() {
+-        ExportedBindings { allocator, scoping: &scoping, members: &members }.visit_program(program);
++        ExportedBindings { ast: &ast, scoping: &scoping, members: &members }.visit_program(program);
+     }
+     if let Some(default_name) = &default_name {
+         RenameDefault { name: allocator.alloc_str(default_name) }.visit_program(program);
+     }
+-    Rewrite { ast: AstBuilder::new(allocator) }.visit_program(program);
++    Rewrite { ast: &ast }.visit_program(program);
+ }
+ 
+ const SSR_EXPORT_DEFAULT: &str = "__vite_ssr_export_default__";
+@@ -3800,8 +3875,8 @@ fn binding_symbol(declarator: &oxc::ast::ast::VariableDeclarator<'_>) -> Option<
+ }
+ 
+ /// One generated expression, without mappings.
+-fn generated_expression<'a>(allocator: &'a Allocator, source: &str) -> Expression<'a> {
+-    let (_, mut body) = parse_generated(allocator, &format!("{source};"));
++fn generated_expression<'a>(ast: &AstBuilder<'a>, source: &str) -> Expression<'a> {
++    let (_, mut body) = parse_generated(ast, &format!("{source};"));
+     match body.pop() {
+         Some(Statement::ExpressionStatement(statement)) => statement.unbox().expression,
+         _ => unreachable!("{source} is an expression"),
+@@ -3810,7 +3885,7 @@ fn generated_expression<'a>(allocator: &'a Allocator, source: &str) -> Expressio
+ 
+ /// `const __vite_ssr_export_default__ = function () {}` as `function default_1() {}`.
+ fn default_function_declaration<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     statement: Statement<'a>,
+     name: &str,
+ ) -> Statement<'a> {
+@@ -3819,7 +3894,7 @@ fn default_function_declaration<'a>(
+     let Some(Expression::FunctionExpression(mut function)) = declarator.init.take() else {
+         unreachable!("checked by the caller")
+     };
+-    let (_, mut named) = parse_generated(allocator, &format!("function {name}() {{}}"));
++    let (_, mut named) = parse_generated(ast, &format!("function {name}() {{}}"));
+     let Some(Statement::FunctionDeclaration(mut named)) = named.pop() else { unreachable!() };
+     function.r#type = FunctionType::FunctionDeclaration;
+     function.id = named.id.take();
+@@ -3830,7 +3905,7 @@ fn default_function_declaration<'a>(
+ /// declarator is an assignment to its export (or nothing, without an initializer), and the
+ /// others keep a declaration of their own.
+ fn exported_declarations<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     declaration: VariableDeclaration<'a>,
+     members: &HashMap<SymbolId, String>,
+ ) -> Vec<Statement<'a>> {
+@@ -3841,26 +3916,21 @@ fn exported_declarations<'a>(
+             && let Some(init) = declarator.init.take()
+         {
+             // Every binding of the pattern is a member: `[exports.a = 1] = v;`.
+-            let builder = AstBuilder::new(allocator);
+-            let target = pattern_target(allocator, declarator.id, members);
++            let target = pattern_target(ast, declarator.id, members);
+             let assignment = Expression::new_assignment_expression(
+                 declarator.span,
+                 AssignmentOperator::Assign,
+                 target,
+                 init,
+-                &builder,
++                ast,
+             );
+-            statements.push(Statement::new_expression_statement(
+-                declarator.span,
+-                assignment,
+-                &builder,
+-            ));
++            statements.push(Statement::new_expression_statement(declarator.span, assignment, ast));
+             continue;
+         }
+         match binding_symbol(&declarator).and_then(|symbol| members.get(&symbol)) {
+             Some(member) => {
+                 let Some(init) = declarator.init.take() else { continue };
+-                let (_, mut assignment) = parse_generated(allocator, &format!("{member} = 0;"));
++                let (_, mut assignment) = parse_generated(ast, &format!("{member} = 0;"));
+                 let Some(Statement::ExpressionStatement(statement)) = assignment.last_mut() else {
+                     unreachable!()
+                 };
+@@ -3873,7 +3943,7 @@ fn exported_declarations<'a>(
+                 statements.extend(assignment);
+             }
+             None => {
+-                let (_, mut kept) = parse_generated(allocator, &format!("{kind} binding;"));
++                let (_, mut kept) = parse_generated(ast, &format!("{kind} binding;"));
+                 let Some(Statement::VariableDeclaration(kept_declaration)) = kept.last_mut() else {
+                     unreachable!()
+                 };
+@@ -3914,31 +3984,26 @@ fn names_a_default(pattern: &BindingPattern<'_>) -> bool {
+ /// `pattern` as an assignment target, its bindings replaced by the `exports` members
+ /// they became.
+ fn pattern_target<'a>(
+-    allocator: &'a Allocator,
++    ast: &AstBuilder<'a>,
+     pattern: BindingPattern<'a>,
+     members: &HashMap<SymbolId, String>,
+ ) -> AssignmentTarget<'a> {
+-    let builder = AstBuilder::new(allocator);
+     let maybe_default = |pattern: BindingPattern<'a>| match pattern {
+         BindingPattern::AssignmentPattern(assignment) => {
+             let assignment = assignment.unbox();
+             AssignmentTargetMaybeDefault::new_assignment_target_with_default(
+                 assignment.span,
+-                pattern_target(allocator, assignment.left, members),
++                pattern_target(ast, assignment.left, members),
+                 assignment.right,
+-                &builder,
++                ast,
+             )
+         }
+-        pattern => AssignmentTargetMaybeDefault::from(pattern_target(allocator, pattern, members)),
++        pattern => AssignmentTargetMaybeDefault::from(pattern_target(ast, pattern, members)),
+     };
+     let rest = |rest: Option<oxc::allocator::Box<'a, BindingRestElement<'a>>>| {
+         rest.map(|rest| {
+             let rest = rest.unbox();
+-            AssignmentTargetRest::boxed(
+-                rest.span,
+-                pattern_target(allocator, rest.argument, members),
+-                &builder,
+-            )
++            AssignmentTargetRest::boxed(rest.span, pattern_target(ast, rest.argument, members), ast)
+         })
+     };
+     match pattern {
+@@ -3948,7 +4013,7 @@ fn pattern_target<'a>(
+                 .get()
+                 .and_then(|symbol| members.get(&symbol))
+                 .expect("every binding of the pattern is a member");
+-            let (_, mut body) = parse_generated(allocator, &format!("{member} = 0;"));
++            let (_, mut body) = parse_generated(ast, &format!("{member} = 0;"));
+             match body.pop() {
+                 Some(Statement::ExpressionStatement(statement)) => {
+                     match statement.unbox().expression {
+@@ -3961,8 +4026,7 @@ fn pattern_target<'a>(
+         }
+         BindingPattern::ArrayPattern(array) => {
+             let array = array.unbox();
+-            let mut elements =
+-                oxc::allocator::Vec::with_capacity_in(array.elements.len(), &allocator);
++            let mut elements = oxc::allocator::Vec::with_capacity_in(array.elements.len(), ast);
+             elements.extend(array.elements.into_iter().map(|element| {
+                 match element {
+                     ArrayPatternElement::Elision(elision) => {
+@@ -3978,26 +4042,26 @@ fn pattern_target<'a>(
+                 array.span,
+                 elements,
+                 rest(array.rest),
+-                &builder,
++                ast,
+             )
+         }
+         BindingPattern::ObjectPattern(object) => {
+             let object = object.unbox();
+             let mut properties =
+-                oxc::allocator::Vec::with_capacity_in(object.properties.len(), &allocator);
++                oxc::allocator::Vec::with_capacity_in(object.properties.len(), ast);
+             properties.extend(object.properties.into_iter().map(|property| {
+                 AssignmentTargetProperty::new_assignment_target_property_property(
+                     property.span,
+                     property.key,
+                     maybe_default(property.value),
+-                    &builder,
++                    ast,
+                 )
+             }));
+             AssignmentTarget::new_object_assignment_target(
+                 object.span,
+                 properties,
+                 rest(object.rest),
+-                &builder,
++                ast,
+             )
+         }
+         BindingPattern::AssignmentPattern(_) => unreachable!("only inside an array or object"),
+@@ -4090,7 +4154,7 @@ fn target_identifier<'t, 'a>(
+ 
+ /// Reads and writes of a binding that became `exports.name` go through `exports.name`.
+ struct ExportedBindings<'s, 'a> {
+-    allocator: &'a Allocator,
++    ast: &'s AstBuilder<'a>,
+     scoping: &'s Scoping,
+     members: &'s HashMap<SymbolId, String>,
+ }
+@@ -4107,7 +4171,7 @@ impl<'a> VisitMut<'a> for ExportedBindings<'_, 'a> {
+         if let Expression::Identifier(ident) = expression
+             && let Some(member) = self.member(ident)
+         {
+-            *expression = generated_expression(self.allocator, member);
++            *expression = generated_expression(self.ast, member);
+             return;
+         }
+         walk_mut::walk_expression(self, expression);
+@@ -4118,7 +4182,7 @@ impl<'a> VisitMut<'a> for ExportedBindings<'_, 'a> {
+         if let Expression::Identifier(ident) = call.callee.without_parentheses()
+             && let Some(member) = self.member(ident)
+         {
+-            call.callee = generated_expression(self.allocator, &format!("(0, {member})"));
++            call.callee = generated_expression(self.ast, &format!("(0, {member})"));
+         }
+         walk_mut::walk_call_expression(self, call);
+     }
+@@ -4128,7 +4192,7 @@ impl<'a> VisitMut<'a> for ExportedBindings<'_, 'a> {
+         if let Expression::Identifier(ident) = tagged.tag.without_parentheses()
+             && let Some(member) = self.member(ident)
+         {
+-            tagged.tag = generated_expression(self.allocator, &format!("(0, {member})"));
++            tagged.tag = generated_expression(self.ast, &format!("(0, {member})"));
+         }
+         walk_mut::walk_tagged_template_expression(self, tagged);
+     }
+@@ -4138,7 +4202,7 @@ impl<'a> VisitMut<'a> for ExportedBindings<'_, 'a> {
+             && let Some(member) = self.member(ident)
+         {
+             let Expression::AssignmentExpression(assignment) =
+-                generated_expression(self.allocator, &format!("{member} = 0"))
++                generated_expression(self.ast, &format!("{member} = 0"))
+             else {
+                 unreachable!()
+             };
+@@ -4161,7 +4225,7 @@ impl<'a> VisitMut<'a> for ExportedBindings<'_, 'a> {
+                 format!("({{ {key}: {member} }} = 0)")
+             };
+             let Expression::ParenthesizedExpression(parenthesized) =
+-                generated_expression(self.allocator, &source)
++                generated_expression(self.ast, &source)
+             else {
+                 unreachable!()
+             };
+@@ -6821,6 +6885,22 @@ mod tests {
+         assert!(code.contains("exports.compute = compute;"), "{code}");
+         assert!(!code.contains("get: function"), "{code}");
+ 
++        // A comment stays with the code it is in, not with a generated statement.
++        let code = run(
++            "cjs/comment.ts",
++            "export let count = 0;\nexport function add(): void {\n  /* v8 ignore next */\n  count += 1;\n}\n",
++        );
++        assert!(lowered(&code), "{code}");
++        assert!(code.contains("\nfunction add() { /* v8 ignore next */"), "{code}");
++
++        // A comment does not push the code after it off its source line.
++        let code = run(
++            "cjs/lines.ts",
++            "export const o = {\n  // one\n  // two\n  // three\n};\nexport const after = 1;\n",
++        );
++        assert!(lowered(&code), "{code}");
++        assert!(code.lines().nth(5).is_some_and(|line| line.contains("const after")), "{code}");
++
+         let code = run(
+             "cjs/forms.ts",
+             "import def from './a';\nimport * as ns from './b';\nimport { named } from './c';\n\
+@@ -7150,6 +7230,29 @@ mod tests {
+         let _ = fs::remove_dir_all(&root);
+     }
+ 
++    // JavaScript allows no line break after `async`, before `=>` or after `return`. TypeScript
++    // does where a type stands between, so a comment there may not outlive the type.
++    #[test]
++    fn comments_beside_erased_arrow_types() {
++        let _lock = watch_lock();
++        for (source, expected) in [
++            ("(a: number) // why\n  : number => a;\n", "(a) => a;"),
++            ("async <T>\n  // why\n  (a: T) => a;\n", "async (a) => a;"),
++            ("() => {\n  return <T,> /* why\n  */ (a: T) => a;\n};\n", "return (a) => a;"),
++            ("(/* none */) => 1;\n", "/* none */"),
++        ] {
++            let source = format!("export const f = {source}");
++            let code = match OxcTransformer::new(None, None)
++                .transform("comments.ts".to_owned(), Either::A(source))
++            {
++                Ok(output) => output.code,
++                // Dropping a napi `Error` calls into Node-API, which a test binary lacks.
++                Err(error) => panic!("{}", mem::ManuallyDrop::new(error).reason),
++            };
++            assert!(code.contains(expected), "{code}");
++        }
++    }
++
+     // `@oxc-node/core/importer`'s transform: which files are ES modules, the form
+     // `require()` of one runs, and lines that stay where the source has them.
+     #[test]
+@@ -7217,6 +7320,21 @@ mod tests {
+         let throw_line = map.get_tokens().find(|token| token.get_dst_line() == 5).unwrap();
+         assert_eq!(throw_line.get_src_line(), 5);
+ 
++        // Comments take no lines of their own, wherever the source has them.
++        for (source, needle, line) in [
++            ("export const o = {\n  // one\n  // two\n  // three\n};\nf();\n", "f();", 5),
++            (
++                "export class K {\n  constructor(\n    /**\n     * one\n     */\n    \
++                 public x: number,\n  ) {\n    f();\n  }\n}\n",
++                "f();",
++                7,
++            ),
++            ("const a = 1;\nf();\nexport {\n  a // why\n    as b,\n};\n", "f();", 1),
++        ] {
++            let output = run("comments.ts", source, false);
++            assert_eq!(lines(&output.code, needle), Some(line), "{}", output.code);
++        }
++
+         fs::remove_dir_all(&root).unwrap();
+     }
+ }

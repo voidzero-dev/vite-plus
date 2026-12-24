@@ -141,6 +141,14 @@ export interface CodegenOptions {
    */
   asciiOnly?: boolean;
   /**
+   * Preserve annotation and JSDoc comments. `true` enables both kinds;
+   * an object enables each kind individually. Regular comments are always removed.
+   * Legal comments are controlled separately by `legalComments`.
+   *
+   * @default false
+   */
+  comments?: boolean | CommentsOptions;
+  /**
    * How to handle legal comments (comments containing `@license`, `@preserve`, or starting with `//!`/`/*!`).
    *
    * * `"none"` - Do not preserve any legal comments.
@@ -152,6 +160,23 @@ export interface CodegenOptions {
    * @default "none" (when minifying)
    */
   legalComments?: 'none' | 'inline' | 'eof' | 'external' | { linked: string };
+}
+
+export interface CommentsOptions {
+  /**
+   * Preserve annotation comments, e.g. `@__PURE__`, `#__PURE__`,
+   * `@__NO_SIDE_EFFECTS__`, `@__KEY__`, `webpackChunkName`, `@vite-ignore`,
+   * and coverage pragmas (`v8 ignore`, `c8 ignore`, `istanbul ignore`, …).
+   *
+   * @default false
+   */
+  annotation?: boolean;
+  /**
+   * Preserve JSDoc comments.
+   *
+   * @default false
+   */
+  jsdoc?: boolean;
 }
 
 export interface CompressOptions {
@@ -1318,6 +1343,18 @@ export interface DecoratorOptions {
    */
   legacy?: boolean;
   /**
+   * Lower standard decorators and auto-accessors.
+   *
+   * When omitted, lowering follows the target: a concrete target lowers them, and `esnext`
+   * or no target preserves them. Set to `false` to preserve this syntax for a later transform
+   * at any target while stripping TypeScript types. Set to `true` to lower it regardless of
+   * target. Other target-selected transforms still run on unrelated syntax.
+   * `legacy: true` takes precedence over this option.
+   *
+   * @default undefined
+   */
+  lower?: boolean;
+  /**
    * Enables emitting decorator metadata.
    *
    * This option the same as [emitDecoratorMetadata](https://www.typescriptlang.org/tsconfig/#emitDecoratorMetadata)
@@ -1361,6 +1398,9 @@ export declare const enum HelperMode {
   /**
    * External mode: Helper functions are accessed from a global `babelHelpers` object.
    *
+   * Lowered decorators, legacy or standard, call helpers that only `@oxc-project/runtime`
+   * provides and Babel's helpers lack, so use the `Runtime` mode when decorators are lowered.
+   *
    * Example:
    *
    * ```js
@@ -1371,6 +1411,12 @@ export declare const enum HelperMode {
 }
 
 export interface Helpers {
+  /**
+   * How helper functions are loaded. Defaults to `Runtime`.
+   *
+   * Lowered decorators, legacy or standard, call helpers that only `@oxc-project/runtime`
+   * provides and Babel's helpers lack, so use the `Runtime` mode when decorators are lowered.
+   */
   mode?: HelperMode;
 }
 
@@ -2449,6 +2495,11 @@ export declare class BindingPluginContext {
   ): boolean;
   getModuleIds(): Array<string>;
   addWatchFile(file: string): void;
+}
+
+export declare class BindingRenderBundleChunk {
+  get chunk(): BindingRenderedChunk;
+  takeCode(): string;
 }
 
 export declare class BindingRenderedChunk {
@@ -3602,6 +3653,12 @@ export interface BindingPluginOptions {
   ) => MaybePromise<VoidNullable<BindingHookRenderChunkOutput>>;
   renderChunkMeta?: BindingPluginHookMeta;
   renderChunkFilter?: BindingHookFilter;
+  renderBundle?: (
+    ctx: BindingPluginContext,
+    opts: BindingNormalizedOptions,
+    chunks: BindingRenderBundleChunk[],
+  ) => MaybePromise<VoidNullable<BindingRenderBundleEdit[]>>;
+  renderBundleMeta?: BindingPluginHookMeta;
   augmentChunkHash?: (
     ctx: BindingPluginContext,
     chunk: BindingRenderedChunk,
@@ -3713,6 +3770,11 @@ export declare const enum BindingPropertyWriteSideEffects {
 export declare const enum BindingRebuildStrategy {
   Always = 0,
   Never = 1,
+}
+
+export interface BindingRenderBundleEdit {
+  fileName: string;
+  output: BindingHookRenderChunkOutput;
 }
 
 export interface BindingReplacePluginConfig {
