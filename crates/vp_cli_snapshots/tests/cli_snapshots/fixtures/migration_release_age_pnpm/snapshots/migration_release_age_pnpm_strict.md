@@ -29,6 +29,7 @@ VITE+ - The Unified Toolchain for the Web
 ```
 minimumReleaseAgeStrict: true
 minimumReleaseAgeExclude:
+  - '@acme/*'
   - vite-plus
   - '@voidzero-dev/*'
   - oxlint
@@ -40,7 +41,6 @@ minimumReleaseAgeExclude:
   - '@oxc-project/*'
   - vitest
   - '@vitest/*'
-  - '@acme/*'
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>

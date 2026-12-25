@@ -12,7 +12,8 @@ import { isAlias, isNode, isScalar, isSeq, parse as parseYaml, visit } from 'yam
 
 import { PackageManager } from '../../types/index.ts';
 import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
-import { isJsonObject, parseJsonValue, readJsonFile } from '../../utils/json.ts';
+import { parseJsonObject } from '../../utils/json-value.ts';
+import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
 import { editYamlFile, isYamlMapping, scalarString } from '../../utils/yaml.ts';
 import type { MigrationReport } from '../report.ts';
@@ -159,36 +160,41 @@ function readPnpmrc(source: string, rejectUnset = false): ReturnType<typeof pars
     // pnpm 10's ini parser treats a section header with trailing space as a bare key.
     const settings = parseIni(source.replaceAll(/^\[[^\]\r\n]*\][^\S\r\n]+$/gm, ''));
     return Object.fromEntries(
-      Object.entries(settings).map(([key, value]) => {
-        if (rejectUnset && typeof value === 'string') {
-          expandPnpmrcKey(value, true);
-        }
-        return [expandPnpmrcKey(key, rejectUnset), value];
-      }),
+      Object.entries(settings).map(([key, value]) => [
+        expandPnpmrcKey(key, rejectUnset),
+        rejectUnset && typeof value === 'string' ? expandPnpmrcKey(value, true) : value,
+      ]),
     );
   } catch {
     return undefined;
   }
 }
 
-function prependPnpmrcExclusions(
+function insertPnpmrcExclusions(
   source: string,
   missing: ReadonlyArray<string>,
-  existing: ReadonlyArray<unknown>,
+  expected: ReadonlyArray<unknown>,
+  pin: unknown,
 ): string | undefined {
-  const first = [...source.matchAll(/[^\r\n]+/g)].find(([line]) =>
-    Array.isArray(readPnpmrc(line)?.[PNPMRC_EXCLUSIONS]),
-  );
-  if (!first) {
-    return undefined;
-  }
-  const start = first.index === 0 && source.startsWith('\uFEFF') ? 1 : first.index;
   const newline = detectNewline(source) ?? '\n';
-  const added = missing.map((name) => `${PNPMRC_EXCLUSIONS}[]=${name}${newline}`).join('');
-  const updated = source.slice(0, start) + added + source.slice(start);
-  return isDeepStrictEqual(readPnpmrc(updated)?.[PNPMRC_EXCLUSIONS], [...missing, ...existing])
-    ? updated
-    : undefined;
+  const added = missing.map((name) => `${PNPMRC_EXCLUSIONS}[]=${name}`).join(newline);
+  const beforePin = pin !== undefined;
+  const insertion = beforePin ? added + newline : newline + added;
+  const bomLength = source.startsWith('\uFEFF') ? 1 : 0;
+  const lines = [...source.matchAll(/[^\r\n]+/g)];
+  for (const line of beforePin ? lines : lines.toReversed()) {
+    const value: unknown = readPnpmrc(line[0])?.[PNPMRC_EXCLUSIONS];
+    const entry: unknown = Array.isArray(value) ? value[0] : value;
+    if (entry === undefined || (beforePin && entry !== pin)) {
+      continue;
+    }
+    const offset = beforePin ? Math.max(line.index, bomLength) : line.index + line[0].length;
+    const updated = source.slice(0, offset) + insertion + source.slice(offset);
+    if (isDeepStrictEqual(readPnpmrc(updated)?.[PNPMRC_EXCLUSIONS], expected)) {
+      return updated;
+    }
+  }
+  return undefined;
 }
 
 /** The folder of the user's own pnpm config, as pnpm finds it. */
@@ -212,12 +218,10 @@ function readFileIfExists(file: string): string {
   }
 }
 
-const PNPM_CONFIG_SOURCE = /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i;
-const PNPMFILE_CONFIG_HOOK = /\b(?:updateConfig|require|import|from)\b/;
-
-function hasPnpmConfigSource(keys: ReadonlyArray<string>): boolean {
-  return keys.some((key) => PNPM_CONFIG_SOURCE.test(key));
-}
+const isPnpmConfigSource = (key: string) =>
+  /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i.test(key);
+// A pnpmfile that sets the list, or loads a module that can.
+const PNPMFILE_LIST_RE = /minimumReleaseAgeExclude|\b(?:require|import|from)\s*\(?\s*["'](?!node:)/;
 
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
 function pnpmCanBeIn(version: string | undefined, range: string): boolean {
@@ -226,84 +230,77 @@ function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   return rangesIntersect(allowed, parseRange(range));
 }
 
-const PRESERVE_PNPM_SETTINGS = Symbol('preserve pnpm settings');
-// `null` marks an unreadable list. A separate config source also matters with a project list.
-type PnpmUserExclusions = Array<string> | null | typeof PRESERVE_PNPM_SETTINGS;
-
-function toPnpmUserExclusions(value: unknown): PnpmUserExclusions {
-  return Array.isArray(value) && value.every((name: unknown) => typeof name === 'string')
-    ? value
-    : null;
+function knownPnpmExclusions(value: unknown): Array<string> {
+  const names: Array<unknown> = Array.isArray(value) ? value : [];
+  return names.every((name) => typeof name === 'string') &&
+    !names.some((name) => /^!|.@/.test(name))
+    ? names
+    : [];
 }
 
 function readInheritedPnpmrcExclusions(
   projectPath: string,
   npm: string,
   hasRcList: boolean,
-): PnpmUserExclusions | undefined {
+): Array<string> | undefined {
   try {
-    const settings = parseJsonValue(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
-    if (!isJsonObject(settings)) {
-      return null;
-    }
+    const settings = parseJsonObject(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
     // npm reports its own `include` default in the JSON output.
     const { userconfig, globalconfig, include: _npmInclude, ...config } = settings;
     const files = [userconfig, globalconfig].filter((file) => typeof file === 'string');
-    if (hasPnpmConfigSource(Object.keys(config)) || files.some((file) => file.includes('${'))) {
-      return PRESERVE_PNPM_SETTINGS;
-    }
-    const configs = files.map((file) => readPnpmrc(readFileIfExists(file), true));
-    if (configs.some((rc) => rc && hasPnpmConfigSource(Object.keys(rc)))) {
-      return PRESERVE_PNPM_SETTINGS;
-    }
-    if (configs.includes(undefined)) {
-      return null;
+    if (
+      Object.keys(config).some(isPnpmConfigSource) ||
+      files.some((file) => {
+        const rc = file.includes('${') ? undefined : readPnpmrc(readFileIfExists(file), true);
+        return !rc || Object.keys(rc).some(isPnpmConfigSource);
+      })
+    ) {
+      return [];
     }
     const value = settings[PNPMRC_EXCLUSIONS];
     return value === undefined || (value === '' && !hasRcList)
       ? undefined
-      : toPnpmUserExclusions(value);
+      : knownPnpmExclusions(value);
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** The setting in a `config.yaml`, the file with the user's own settings for pnpm 11 and later. */
-function readPnpmYamlExclusions(file: string): PnpmUserExclusions | undefined {
+function readPnpmYamlExclusions(file: string): Array<string> | undefined {
   try {
     // pnpm also ends a line at a carriage return alone.
     const source = readFileIfExists(file).replaceAll(/\r\n?/g, '\n');
     const parsed: unknown = parseYaml(source, { merge: true, maxAliasCount: -1 });
     const settings = isYamlMapping(parsed) ? parsed : {};
-    if (Object.keys(settings).some((key) => PNPM_CONFIG_SOURCE.test(key) || key.includes('${'))) {
-      return PRESERVE_PNPM_SETTINGS;
+    if (Object.keys(settings).some((key) => isPnpmConfigSource(key) || key.includes('${'))) {
+      return [];
     }
-    const { minimumReleaseAgeExclude: value } = settings;
-    return value === undefined || value === null ? undefined : toPnpmUserExclusions(value);
+    const value = settings.minimumReleaseAgeExclude ?? undefined;
+    return value === undefined ? undefined : knownPnpmExclusions(value);
   } catch {
-    // A failed read cannot establish that there is no user list.
-    return null;
+    // Malformed user config blocks a first project list.
+    return [];
   }
 }
 
-/** The settings that the user has outside the project. pnpm uses one of them. */
+/** Return undefined when there is no inherited setting. Otherwise return the names known to be exempt. */
 function readPnpmUserExclusions(
   projectPath: string,
   npm: string,
   pnpmVersion: string | undefined,
-): Array<PnpmUserExclusions> {
+): Array<string> | undefined {
   const configDir = getPnpmConfigDir(projectPath);
-  const found: Array<PnpmUserExclusions | undefined> = [];
+  const found: Array<Array<string> | undefined> = [];
   if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
     const rcSource = readFileIfExists(path.join(configDir, 'rc'));
     const rc = readPnpmrc(rcSource);
     const value: unknown = rc?.[PNPMRC_EXCLUSIONS];
     const hasRcList = value !== undefined && value !== '';
     found.push(readInheritedPnpmrcExclusions(projectPath, npm, hasRcList));
-    if (!rc || hasPnpmConfigSource(Object.keys(rc))) {
-      found.push(rc ? PRESERVE_PNPM_SETTINGS : null);
+    if (!rc || Object.keys(rc).some(isPnpmConfigSource)) {
+      found.push([]);
     } else if (hasRcList) {
-      found.push(readPnpmrc(rcSource, true) ? toPnpmUserExclusions(value) : null);
+      found.push(readPnpmrc(rcSource, true) ? knownPnpmExclusions(value) : []);
     }
   }
   if (pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')) {
@@ -311,7 +308,7 @@ function readPnpmUserExclusions(
       (process.env.pnpm_config_minimum_release_age_exclude ??
         process.env.PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) !== undefined
     ) {
-      found.push(null);
+      found.push([]);
     }
     const configHome = process.env.PNPM_CONFIG_HOME;
     if (configHome && pnpmCanBeIn(pnpmVersion, '>=12.23.0-0')) {
@@ -321,10 +318,10 @@ function readPnpmUserExclusions(
       found.push(readPnpmYamlExclusions(path.join(configDir, 'config.yaml')));
     }
   }
-  return found.filter((setting) => setting !== undefined);
+  const lists = found.filter((setting) => setting !== undefined);
+  return lists.length > 1 ? [] : lists[0];
 }
 
-/** Exempt the packages from the pnpm gate that the project sets. */
 function rewritePnpmExclusions(
   projectPath: string,
   pnpmVersion: string | undefined,
@@ -341,36 +338,34 @@ function rewritePnpmExclusions(
   }
   const yamlAge = settings?.minimumReleaseAge ?? undefined;
   const yamlList: unknown = settings?.minimumReleaseAgeExclude;
-  if (
-    (yamlAge !== undefined &&
-      (!releaseAgeEnabled(yamlAge) || !pnpmCanBeIn(pnpmVersion, '>=10.16.0'))) ||
-    (yamlList && !Array.isArray(yamlList))
-  ) {
+  // pnpm 11 and later have a default age. Strict mode can reject a new release even without a list.
+  const yamlGate =
+    yamlAge === undefined
+      ? (Array.isArray(yamlList) || String(settings?.minimumReleaseAgeStrict) === 'true') &&
+        pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')
+      : releaseAgeEnabled(yamlAge) && pnpmCanBeIn(pnpmVersion, '>=10.16.0');
+  if ((yamlAge !== undefined && !yamlGate) || (yamlList && !Array.isArray(yamlList))) {
     return false;
   }
   // pnpm 10 reads each setting that `pnpm-workspace.yaml` does not set from `.npmrc`.
   const npmrc = path.join(projectPath, '.npmrc');
-  const source = pnpmCanBeIn(pnpmVersion, '>=10.16.0 <11.0.0-0') ? readFileIfExists(npmrc) : '';
+  const source =
+    (!yamlGate || !Array.isArray(yamlList)) && pnpmCanBeIn(pnpmVersion, '>=10.16.0 <11.0.0-0')
+      ? readFileIfExists(npmrc)
+      : '';
   const rc = readPnpmrc(source);
   const rcList: unknown = rc?.[PNPMRC_EXCLUSIONS];
   const useNpmrc = yamlList === undefined && rcList !== undefined && rcList !== '';
   const dropsProjectRc = useNpmrc && !readPnpmrc(source, true);
-  if (yamlAge === undefined) {
-    // pnpm 11 and later use one day by default. `pnpm install` accepts newer versions if
-    // it must, but fails with `minimumReleaseAgeStrict`.
-    const strict =
-      String(settings?.minimumReleaseAgeStrict) === 'true' &&
-      pnpmCanBeIn(pnpmVersion, '>=11.0.0-0');
-    const rcAge = [rc?.['minimum-release-age']]
-      .flat()
-      .some(
-        (value) =>
-          typeof value === 'string' &&
-          (Number(value.replace(/^"(.*)"$/, '$1')) > 0 || value.includes('${')),
-      );
-    if (!strict && !rcAge && !dropsProjectRc) {
-      return false;
-    }
+  const rcAge = [rc?.['minimum-release-age']]
+    .flat()
+    .some(
+      (value) =>
+        typeof value === 'string' &&
+        (Number(value.replace(/^"(.*)"$/, '$1')) > 0 || value.includes('${')),
+    );
+  if (!yamlGate && !rcAge && !dropsProjectRc) {
+    return false;
   }
 
   const configured = useNpmrc ? rcList : yamlList;
@@ -403,31 +398,32 @@ function rewritePnpmExclusions(
   if ((missing.length === 0 || onlyNegations) && !dropsProjectRc) {
     return false;
   }
+  const firstPin = pins.findIndex((pin) => pin && packages.some((name) => minimatch(pin, name)));
+  const index = firstPin < 0 ? names.length : firstPin;
+  const merged = names.toSpliced(index, 0, ...missing);
   const updated =
-    useNpmrc && Array.isArray(rcList) ? prependPnpmrcExclusions(source, missing, names) : undefined;
+    useNpmrc && Array.isArray(rcList)
+      ? insertPnpmrcExclusions(source, missing, merged, names[firstPin])
+      : undefined;
   // Before pnpm 12, an empty YAML key also hides the user's list.
   const firstList =
     !useNpmrc &&
     (yamlList === undefined || (yamlList === null && pnpmCanBeIn(pnpmVersion, '>=12.0.0-0')));
-  const envKeys = Object.keys(process.env).flatMap(
-    (key) => /^(?:pnpm|npm)_config_(.+)$/i.exec(key)?.[1] ?? [],
-  );
-  const hidden: Array<PnpmUserExclusions> =
-    dropsProjectRc ||
-    (yamlList === undefined && !rc) ||
-    (useNpmrc && updated === undefined) ||
-    hasPnpmConfigSource(Object.keys({ ...settings, ...rc }).concat(envKeys)) ||
-    Object.keys(settings ?? {}).some((key) => key.includes('${')) ||
-    ['.pnpmfile.cjs', '.pnpmfile.mjs'].some((file) =>
-      PNPMFILE_CONFIG_HOOK.test(readFileIfExists(path.join(projectPath, file))),
-    )
-      ? [PRESERVE_PNPM_SETTINGS]
-      : readPnpmUserExclusions(projectPath, npm, pnpmVersion);
-  if ((firstList && hidden.length > 0) || hidden.includes(PRESERVE_PNPM_SETTINGS)) {
-    const [list] = hidden;
-    const known =
-      hidden.length === 1 && Array.isArray(list) && !list.some((name) => /^!|.@/.test(name));
-    const missingUserNames = known ? packages.filter((name) => !list.includes(name)) : packages;
+  const otherSource =
+    firstList &&
+    ((yamlList === undefined && !rc) ||
+      Object.keys(settings ?? {}).some((key) => isPnpmConfigSource(key) || key.includes('${')) ||
+      Object.keys(rc ?? {}).some(isPnpmConfigSource) ||
+      Object.keys(process.env).some((key) =>
+        isPnpmConfigSource(/^(?:pnpm|npm)_config_(.+)$/i.exec(key)?.[1] ?? ''),
+      ) ||
+      ['.pnpmfile.cjs', '.pnpmfile.mjs'].some((file) =>
+        PNPMFILE_LIST_RE.test(readFileIfExists(path.join(projectPath, file))),
+      ));
+  const hidden =
+    firstList && !otherSource ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : undefined;
+  if (dropsProjectRc || (useNpmrc && updated === undefined) || otherSource || hidden) {
+    const missingUserNames = packages.filter((name) => !hidden?.includes(name));
     if ((!dryRun || report) && missingUserNames.length > 0) {
       warnMigration(
         `Migration did not add \`minimumReleaseAgeExclude\` to pnpm-workspace.yaml, because pnpm reads only one list, and one here could hide yours. To let new Vite+ versions through, make sure your own list has these packages: ${missingUserNames.join(', ')}`,
@@ -457,14 +453,14 @@ function rewritePnpmExclusions(
         });
       }
       const [first] = list.items;
-      if (isNode(first) && list.commentBefore) {
+      if (index === 0 && isNode(first) && list.commentBefore) {
         first.commentBefore = [list.commentBefore, first.commentBefore].filter(Boolean).join('\n');
         list.commentBefore = undefined;
       }
-      list.items.unshift(...missing.map(scalarString));
+      list.items.splice(index, 0, ...missing.map(scalarString));
       return;
     }
-    const added = doc.createNode([...missing, ...names]);
+    const added = doc.createNode(merged);
     if (isScalar(list) || isAlias(list)) {
       if (isScalar(list) && list.source === '') {
         // An empty value can also have the comment above the next key.
