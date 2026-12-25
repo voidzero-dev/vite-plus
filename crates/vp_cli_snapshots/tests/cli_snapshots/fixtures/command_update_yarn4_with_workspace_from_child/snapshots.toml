@@ -16,6 +16,6 @@ local-registry = true
 skip-platforms = ["windows"]
 steps = [
   { argv = ["vp", "install"], snapshot = false },
-  { argv = ["vp", "update", "--recursive", "--latest"], cwd = "packages/app", comment = "omitting package names still updates all workspace dependencies" },
+  { argv = ["vp", "update", "--recursive", "--latest"], cwd = "packages/app", comment = "reject --latest without package names, because updating everything rewrites catalog references", continue-on-failure = true },
   ["vpt", "print-file", "package.json", "packages/app/package.json", "packages/utils/package.json"],
 ]

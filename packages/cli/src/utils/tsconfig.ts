@@ -6,6 +6,7 @@ import { styleText } from 'node:util';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { ParseError } from 'jsonc-parser';
 import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
+import { minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
 import { confirm } from './cli-prompts.ts';
@@ -14,6 +15,7 @@ import { BASEURL_TSCONFIG_FIX_PACKAGE, createBaseUrlTsconfigFixArgs } from './co
 import type { JsonObject, JsonValue } from './json-value.ts';
 import { isJsonObject, isObjectValue } from './json-value.ts';
 import { hasOwnKey } from './object.ts';
+import { displayRelative } from './path.ts';
 
 function parseCompilerOptions(text: string): JsonObject | undefined {
   const parsed: unknown = parseJsonc(text);
@@ -115,6 +117,161 @@ function isPackageConfig(root: string, file: string): boolean {
     return fs.realpathSync(parent) === parent && isPackageConfig(root, target);
   } catch {
     return false;
+  }
+}
+
+/** The value of `field`, which a project can get from a base, and the file that sets it. */
+function readTsconfigField(tsconfigPath: string, field: string): OptionSource | undefined {
+  return readTsconfigOption(tsconfigPath, field, (tsconfig) => tsconfig);
+}
+
+/** Resolve a path in a tsconfig. A base can use `${configDir}` for the directory of the project. */
+function resolveTsconfigPath(tsconfigPath: string, { file }: OptionSource, value: string): string {
+  const [, inProject] = /^\$\{configDir\}[/\\]?(.*)$/.exec(value) ?? [];
+  return inProject === undefined
+    ? path.resolve(path.dirname(file), value)
+    : path.resolve(path.dirname(tsconfigPath), inProject);
+}
+
+function matchesTsconfigList(tsconfigPath: string, field: string, file: string): boolean {
+  const list = readTsconfigField(tsconfigPath, field);
+  if (!Array.isArray(list?.value)) {
+    return false;
+  }
+  return list.value.some((entry) => {
+    if (typeof entry !== 'string') {
+      return false;
+    }
+    const from = path.dirname(entry.startsWith('${configDir}') ? tsconfigPath : list.file);
+    const target = path.relative(from, file).replaceAll('\\', '/');
+    const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
+    // An entry can name a directory.
+    return [pattern, `${pattern}/**`].some((glob) => minimatch(target, glob, { dot: true }));
+  });
+}
+
+/** Whether `files`, `include`, and `exclude` make the file a root of the project. */
+function isInProject(tsconfigPath: string, file: string): boolean {
+  if (matchesTsconfigList(tsconfigPath, 'files', file)) {
+    return true;
+  }
+  const hasLists = ['files', 'include'].some((field) => readTsconfigField(tsconfigPath, field));
+  return (
+    (hasLists
+      ? matchesTsconfigList(tsconfigPath, 'include', file)
+      : isInside(path.dirname(tsconfigPath), file)) &&
+    !matchesTsconfigList(tsconfigPath, 'exclude', file)
+  );
+}
+
+function isInside(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file);
+  return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
+}
+
+/** The directory that must contain the source files of a project, if it has one. */
+function findSourceRoot(tsconfigPath: string): string | undefined {
+  const rootDir = readTsconfigOption(tsconfigPath, 'rootDir');
+  if (typeof rootDir?.value === 'string') {
+    return resolveTsconfigPath(tsconfigPath, rootDir, rootDir.value);
+  }
+  // These options need a root directory, and its default is the directory of the project.
+  return ['outDir', 'declarationDir', 'mapRoot', 'sourceRoot'].some(
+    (option) => typeof readTsconfigOption(tsconfigPath, option)?.value === 'string',
+  )
+    ? path.dirname(tsconfigPath)
+    : undefined;
+}
+
+/**
+ * TypeScript files, and for each file an import in it that ends with a TypeScript extension.
+ * The first file imports the others.
+ */
+export type TypeScriptModules = ReadonlyMap<string, string | undefined>;
+
+/** The projects of these packages that check `importer`. */
+function findProjectsOf(packageDirs: ReadonlyArray<string>, importer: string): Array<string> {
+  const file = path.join(fs.realpathSync(path.dirname(importer)), path.basename(importer));
+  return [...new Set(packageDirs.flatMap(findReferencedTsconfigFiles))].filter((tsconfigPath) =>
+    isInProject(tsconfigPath, file),
+  );
+}
+
+/** The list that can name more files. A list from a base also applies to other projects. */
+function findOwnList(tsconfigPath: string): string | undefined {
+  const config = readTsconfig(tsconfigPath);
+  return ['include', 'files'].find((field) => Array.isArray(config?.[field]));
+}
+
+/**
+ * Find a project that fails if `importer` starts to import these modules, and the reason.
+ * A project that already checks the first module gets no new files.
+ */
+export function findImportProblem(
+  packageDirs: ReadonlyArray<string>,
+  importer: string,
+  modules: TypeScriptModules,
+): { tsconfigPath: string; reason: string } | undefined {
+  const files = [...modules.keys()];
+  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
+    if (isInProject(tsconfigPath, files[0])) {
+      continue;
+    }
+    const added = files.filter((file) => !isInProject(tsconfigPath, file));
+    const sourceRoot = findSourceRoot(tsconfigPath);
+    const outside =
+      sourceRoot && added.find((file) => !file.endsWith('.json') && !isInside(sourceRoot, file));
+    if (outside) {
+      return {
+        tsconfigPath,
+        reason: `TS6059: ${displayRelative(outside)} is outside its root directory`,
+      };
+    }
+    const allowsExtensions = ['allowImportingTsExtensions', 'rewriteRelativeImportExtensions'].some(
+      (option) => readTsconfigBooleanOption(tsconfigPath, option),
+    );
+    const specifier = added.map((file) => modules.get(file)).find((name) => name !== undefined);
+    if (specifier !== undefined && !allowsExtensions) {
+      return { tsconfigPath, reason: `TS5097: it does not allow the import of '${specifier}'` };
+    }
+    const unlisted = findOwnList(tsconfigPath)
+      ? added.find((file) => matchesTsconfigList(tsconfigPath, 'exclude', file))
+      : added[0];
+    if (unlisted && readTsconfigBooleanOption(tsconfigPath, 'composite')) {
+      return {
+        tsconfigPath,
+        reason: `TS6307: migration cannot add ${displayRelative(unlisted)} to its files`,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * List these modules in each composite project that checks `importer`. TypeScript reports TS6307
+ * if a file of such a project imports a file outside its list.
+ */
+export function includeInCompositeProjects(
+  packageDirs: ReadonlyArray<string>,
+  importer: string,
+  modules: TypeScriptModules,
+): void {
+  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
+    const field = findOwnList(tsconfigPath);
+    const missing = [...modules.keys()].filter((file) => !isInProject(tsconfigPath, file));
+    if (!field || !missing.length || !readTsconfigBooleanOption(tsconfigPath, 'composite')) {
+      continue;
+    }
+    let text = fs.readFileSync(tsconfigPath, 'utf8');
+    for (const file of missing) {
+      const entry = path.relative(path.dirname(tsconfigPath), file).replaceAll('\\', '/');
+      const edits = modify(text, [field, -1], entry, {
+        formattingOptions: { insertSpaces: true, tabSize: 2 },
+        isArrayInsertion: true,
+      });
+      text = applyEdits(text, edits);
+    }
+    fs.writeFileSync(tsconfigPath, text);
   }
 }
 
