@@ -35,6 +35,23 @@ parent: system Node.js, from PATH
 child: system Node.js, selected by the manager
 ```
 
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/leaving-manager${PATH_SEPARATOR}${workspace}/system-bin VP_BYPASS=1 node report-node-selection.cjs`
+
+This manager removes its directory from PATH before it comes back, as Volta does.
+
+```
+parent: system Node.js, from PATH
+child: system Node.js, from PATH
+```
+
+## `vpt print-file leaving-manager/runs.txt`
+
+The shim finds the next Node.js without a question, so the manager runs once.
+
+```
+run
+```
+
 ## `cd selected && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../spawn-manager${PATH_SEPARATOR}${workspace}/../later-bin VP_BYPASS=1 node ../restart-node.cjs spawn`
 
 A program that starts itself again with the same call is no manager. It keeps the Node.js that the manager selects.

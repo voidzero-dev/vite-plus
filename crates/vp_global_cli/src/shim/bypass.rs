@@ -61,27 +61,25 @@ impl Handoff {
     /// The directories to skip for `call` in the process `pid`.
     ///
     /// The same call means that the tool is a manager without a version, or that
-    /// a program ran and started itself again. `came_back` tells them apart. Any
-    /// other call comes from a program that ran, and searches all of PATH, because
-    /// a manager can select a version for it.
+    /// a program ran and started itself again. `came_back` tells them apart, and
+    /// gets the directories to skip in each case. Any other call comes from a
+    /// program that ran, and searches all of PATH, because a manager can select a
+    /// version for it.
     fn skipped_for(
         &self,
         pid: u32,
         call: u64,
-        came_back: impl FnOnce(&Self) -> bool,
+        came_back: impl FnOnce(&Self, &[String], &[String]) -> bool,
     ) -> Vec<String> {
         if self.call != call {
             return Vec::new();
         }
-        let mut skipped = self.skipped.clone();
-        if came_back(self) {
-            skipped.push(self.directory.clone());
-        } else if self.pid != pid {
-            // The program can set a variable that selects a version in a skipped
-            // manager. In the same process, such a manager can report a loop.
-            skipped.clear();
-        }
-        skipped
+        let mut for_manager = self.skipped.clone();
+        for_manager.push(self.directory.clone());
+        // The program can set a variable that selects a version in a skipped
+        // manager. In the same process, such a manager can report a loop.
+        let for_program = if self.pid == pid { self.skipped.clone() } else { Vec::new() };
+        if came_back(self, &for_manager, &for_program) { for_manager } else { for_program }
     }
 
     fn depth_at(&self, time: u64) -> u32 {
@@ -151,6 +149,8 @@ pub(super) fn run_next_system_tool(
     let asked = asked_directories();
     let is_question = asked.is_some();
     let mut skipped = asked.unwrap_or_default();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, cwd, &accept);
     if let Some(previous) = Handoff::from_env() {
         depth = previous.depth_at(time);
         // A manager that changes the call to come back looks like a program that
@@ -161,12 +161,16 @@ pub(super) fn run_next_system_tool(
                 path_entry: previous.path_entry,
             };
         }
-        skipped.extend(previous.skipped_for(pid, call, |previous| {
+        skipped.extend(previous.skipped_for(pid, call, |previous, for_manager, for_program| {
             let came_back = match tool {
                 // The asked manager is in `skipped`. Another tool that comes back
                 // during the question has no version either. Do not ask it here, or
                 // the questions could start each other without end.
                 "node" if is_question => Some(true),
+                // Some managers, such as Volta, remove their directory from PATH
+                // before they come back. The next tool is then the same for each
+                // answer, and a question would only start the manager again.
+                "node" if next(for_manager) == next(for_program) => Some(true),
                 "node" => ask(previous, cwd, &env),
                 _ => None,
             };
@@ -176,8 +180,7 @@ pub(super) fn run_next_system_tool(
         }));
     }
 
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some((system_path, entry)) = next_system_tool(tool, &path, &skipped, cwd, accept) else {
+    let Some((system_path, entry)) = next(&skipped) else {
         return Outcome::NotFound { skipped };
     };
     let directory = directory_of(&system_path);
@@ -314,13 +317,13 @@ mod tests {
     #[test]
     fn only_a_manager_that_comes_back_with_the_same_call_is_skipped() {
         for pid in [1, 2] {
-            assert_eq!(handoff().skipped_for(pid, 7, |_| true), ["/other", "/manager"]);
+            assert_eq!(handoff().skipped_for(pid, 7, |_, _, _| true), ["/other", "/manager"]);
             // A selected Node.js runs another script, as local `vpx` does.
-            assert!(handoff().skipped_for(pid, 8, |_| unreachable!()).is_empty());
+            assert!(handoff().skipped_for(pid, 8, |_, _, _| unreachable!()).is_empty());
         }
         // A program replaced itself, or started itself again in a new process.
-        assert_eq!(handoff().skipped_for(1, 7, |_| false), ["/other"]);
-        assert!(handoff().skipped_for(2, 7, |_| false).is_empty());
+        assert_eq!(handoff().skipped_for(1, 7, |_, _, _| false), ["/other"]);
+        assert!(handoff().skipped_for(2, 7, |_, _, _| false).is_empty());
     }
 
     #[test]
