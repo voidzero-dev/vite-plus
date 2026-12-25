@@ -177,32 +177,32 @@ catalogs:
       specifier: ^0.8.1
       version: 0.8.1
     '@emnapi/core':
-      specifier: 2.0.0-beta.6
-      version: 2.0.0-beta.6
+      specifier: 2.0.0-rc.1
+      version: 2.0.0-rc.1
     '@emnapi/runtime':
-      specifier: 2.0.0-beta.6
-      version: 2.0.0-beta.6
+      specifier: 2.0.0-rc.1
+      version: 2.0.0-rc.1
     '@napi-rs/cli':
       specifier: ^3.13.0
       version: 3.13.0
     '@napi-rs/wasm-runtime':
-      specifier: 1.3.0
-      version: 1.3.0
+      specifier: 1.3.1
+      version: 1.3.1
     '@nkzw/safe-word-list':
       specifier: ^3.1.0
       version: 3.1.0
     '@oxc-node/cli':
-      specifier: ^1.1.0
-      version: 1.1.0
+      specifier: ^1.2.1
+      version: 1.2.1
     '@oxc-node/core':
-      specifier: ^1.1.0
-      version: 1.1.0
+      specifier: ^1.2.1
+      version: 1.2.1
     '@oxc-project/runtime':
-      specifier: '=0.163.0'
-      version: 0.163.0
+      specifier: '=0.164.0'
+      version: 0.164.0
     '@oxc-project/types':
-      specifier: '=0.163.0'
-      version: 0.163.0
+      specifier: '=0.164.0'
+      version: 0.164.0
     '@oxlint/plugins':
       specifier: '=1.99.0'
       version: 1.99.0
@@ -210,11 +210,11 @@ catalogs:
       specifier: ^1.0.0
       version: 1.0.1
     '@tsdown/css':
-      specifier: '=0.23.11'
-      version: 0.23.11
+      specifier: '=0.23.12'
+      version: 0.23.12
     '@tsdown/exe':
-      specifier: '=0.23.11'
-      version: 0.23.11
+      specifier: '=0.23.12'
+      version: 0.23.12
     '@types/cross-spawn':
       specifier: ^6.0.6
       version: 6.0.6
@@ -276,14 +276,14 @@ catalogs:
       specifier: ^4.0.1
       version: 4.0.1
     emnapi:
-      specifier: 2.0.0-beta.6
-      version: 2.0.0-beta.6
+      specifier: 2.0.0-rc.1
+      version: 2.0.0-rc.1
     execa:
       specifier: ^9.2.0
       version: 9.6.1
     fresh-import:
-      specifier: ^0.2.1
-      version: 0.2.1
+      specifier: ^0.3.0
+      version: 0.3.0
     glob:
       specifier: ^14.0.0
       version: 14.0.6
@@ -357,8 +357,8 @@ catalogs:
       specifier: ^0.2.15
       version: 0.2.17
     tsdown:
-      specifier: '=0.23.11'
-      version: 0.23.11
+      specifier: '=0.23.12'
+      version: 0.23.12
     tsrs:
       specifier: '=7.1.0'
       version: 7.1.0
@@ -416,16 +416,16 @@ importers:
         version: 0.8.1(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@24.10.3)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.3
@@ -476,10 +476,10 @@ importers:
     dependencies:
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.163.0
+        version: 0.164.0
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.163.0
+        version: 0.164.0
       '@oxlint/plugins':
         specifier: 'catalog:'
         version: 1.99.0
@@ -528,16 +528,16 @@ importers:
         version: 0.3.0(eslint@9.39.5(jiti@2.7.0)(supports-color@8.1.1))(oxlint@1.99.0(vite-plus@packages+cli))(tsrs@7.1.0)(vite-plus@packages+cli)
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@jridgewell/sourcemap-codec':
         specifier: ^1.6.0
         version: 1.6.0
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@24.10.3)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@nkzw/safe-word-list':
         specifier: 'catalog:'
         version: 3.1.0
@@ -612,7 +612,7 @@ importers:
         version: 0.2.17
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
+        version: 0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
       validate-npm-package-name:
         specifier: 'catalog:'
         version: 8.0.0
@@ -636,7 +636,7 @@ importers:
         version: 0.18.2
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.163.0
+        version: 0.164.0
       '@types/node':
         specifier: ^20.19.0 || >=22.12.0
         version: 26.6.12
@@ -706,22 +706,22 @@ importers:
         version: 0.51.0
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@26.6.12)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@26.6.12)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@tsdown/css':
         specifier: 'catalog:'
-        version: 0.23.11(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.11)(tsx@4.23.16)(yaml@2.9.1)
+        version: 0.23.12(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.12)(tsx@4.23.16)(yaml@2.9.1)
       '@tsdown/exe':
         specifier: 'catalog:'
-        version: 0.23.11(tsdown@0.23.11)
+        version: 0.23.12(tsdown@0.23.12)
       '@vitejs/devtools':
         specifier: ^0.9.2
         version: 0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core)
@@ -775,7 +775,7 @@ importers:
         version: 1.2.2
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
+        version: 0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -825,13 +825,13 @@ importers:
         version: 4.1.0
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
+        version: 0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
 
   packages/tools:
     devDependencies:
       '@oxc-node/core':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       verkit:
         specifier: 'catalog:'
         version: 0.5.0
@@ -846,10 +846,10 @@ importers:
     devDependencies:
       '@oxc-node/core':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@oxc-project/runtime':
         specifier: 'catalog:'
-        version: 0.163.0
+        version: 0.164.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.3
@@ -857,7 +857,7 @@ importers:
         specifier: ^2.3.0
         version: 2.3.0
       knip:
-        specifier: ^6.55.0
+        specifier: ^6.56.0
         version: 6.57.0(@clack/prompts@1.9.0)
       playwright-chromium:
         specifier: ^1.66.0
@@ -879,26 +879,26 @@ importers:
     dependencies:
       '@oxc-project/types':
         specifier: 'catalog:'
-        version: 0.163.0
+        version: 0.164.0
       '@rolldown/pluginutils':
         specifier: 'catalog:'
         version: 1.0.1
     devDependencies:
       '@emnapi/core':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@emnapi/runtime':
         specifier: 'catalog:'
-        version: 2.0.0-beta.6
+        version: 2.0.0-rc.1
       '@napi-rs/cli':
         specifier: 'catalog:'
-        version: 3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)
+        version: 3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@24.10.3)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)
       '@napi-rs/wasm-runtime':
         specifier: 'catalog:'
-        version: 1.3.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)
+        version: 1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)
       '@oxc-node/cli':
         specifier: 'catalog:'
-        version: 1.1.0
+        version: 1.2.1
       '@rolldown/notify':
         specifier: 0.2.0
         version: 0.2.0
@@ -907,13 +907,13 @@ importers:
         version: 7.1.1
       emnapi:
         specifier: 'catalog:'
-        version: 2.0.0-beta.6(node-addon-api@7.1.1)
+        version: 2.0.0-rc.1(node-addon-api@7.1.1)
       execa:
         specifier: 'catalog:'
         version: 9.6.1
       fresh-import:
         specifier: 'catalog:'
-        version: 0.2.1
+        version: 0.3.0
       glob:
         specifier: 'catalog:'
         version: 14.0.6
@@ -1655,8 +1655,8 @@ packages:
   '@emnapi/core@2.0.0-beta.3':
     resolution: {integrity: sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg==}
 
-  '@emnapi/core@2.0.0-beta.6':
-    resolution: {integrity: sha512-gy6sVz/5Zd8ng/46NqnYvef/vGK36Xl4u42VikNBXC2w+T2ISp8x2yRG7yhSEMKTAlAcih3wv4CttlRV8Mg3LA==}
+  '@emnapi/core@2.0.0-rc.1':
+    resolution: {integrity: sha512-FM3prKhH0ouRLDoebSqZ4elRVdy7X8GTuvPd1wC40i2pgrybaFnyFRPhIOW4sT1t5cRTEQU3p/Gn/Hw3ojyIyQ==}
 
   '@emnapi/runtime@2.0.0-alpha.4':
     resolution: {integrity: sha512-Wy1TQ99obRP3Ah7cf/OOtK1zD9t3pYTWz+G/SpAwTFMhG5hoMdlvfzBpYoHUigS/izu3q+VhYMKhJd7Ii/trpg==}
@@ -1664,8 +1664,8 @@ packages:
   '@emnapi/runtime@2.0.0-beta.3':
     resolution: {integrity: sha512-ayb/PyyLzpwRyFVxeC0uoEHu59QlB1iWGcGsOpXQcaB/Dc+uGfBmNmpCHp3HmTT0t8lSsMmg3j7+tdJW/TlHjQ==}
 
-  '@emnapi/runtime@2.0.0-beta.6':
-    resolution: {integrity: sha512-V2j0kebemt51/qkCE7vG9O+XERr8PGKExGEV1JiaCyF/l03+8hAD22gxZkb1YfOQmfcJnrg2WresbRIx3M+TiA==}
+  '@emnapi/runtime@2.0.0-rc.1':
+    resolution: {integrity: sha512-DbKpj29E0YqI5pqqMqMLoV2T3e0Y+i8aODGfIQe2YikQ0a+GZmPWSZqCVVPhHfV/fyQ5M4Vtz/np2MD/eZd24A==}
 
   '@emnapi/wasi-threads@2.0.1':
     resolution: {integrity: sha512-9DsSk+o5NBX0CCJT8s0EROGSGxjR/tKu6aBTaVyq+SjAEQH4XcdcRxPBRzsBLizTTJ49MJjF+jgu3qnO9GLQcQ==}
@@ -2364,12 +2364,12 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
 
-  '@napi-rs/wasm-runtime@1.3.0':
-    resolution: {integrity: sha512-S3gO1nTb64lybyfaHQ4MCRqCvNK34ikSCjkd56vZfSYbOpAHJ+C8Word1j98tZ2J0U8Ao8tG/d4uhSusnNbjNA==}
+  '@napi-rs/wasm-runtime@1.3.1':
+    resolution: {integrity: sha512-HwDMQm8QfcE7bkg1ufyYB6N+cQ6weleHcU7WDwqviUmO5NLdxQCVd+TSXuLuor5moiGiH74mYsJUNhyI21wjzQ==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     peerDependencies:
-      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6
-      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6
+      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
+      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
 
   '@napi-rs/wasm-tools-android-arm-eabi@1.1.2':
     resolution: {integrity: sha512-a+SYoe8acnmJsBCeJ23V9Gxp0rKHY7tm+mDCouOxaf4ELQuoVLPMso8t4ofIK3PpVLIEKY98YdS1cqJ5wLabNQ==}
@@ -2614,103 +2614,103 @@ packages:
     resolution: {integrity: sha512-3giAOQvZiH5F9bMlMiv8+GSPMeqg0dbaeo58/0SlA9sxSqZhnUtxzX9/2FzyhS9sWQf5S0GJE0AKBrFqjpeYcg==}
     engines: {node: '>=8.0.0'}
 
-  '@oxc-node/cli@1.1.0':
-    resolution: {integrity: sha512-6p3p7bhdaDRMQiGmBSEP/l4eRDPuKs4RnPDOsV6seHyuFVbL2FxKASm4Qlx+05lXfe/+ohof/D7mkTFzQTAHXw==}
+  '@oxc-node/cli@1.2.1':
+    resolution: {integrity: sha512-nin6taW1Mx+wN2GzCk8wjBzqjiRWxCv2UgDnSDEvXSnxgNAA0kZPY2EoFWLcKS7TtzGyewLeZTOPAAr9fwdFnw==}
     hasBin: true
 
-  '@oxc-node/core-android-arm-eabi@1.1.0':
-    resolution: {integrity: sha512-ocZJrmTRVgnBvT5mWe0aHf1ev/dCALxExicATzE620kmbakHddfC1SVeIf9Nk0yFD+MxPS/genN15xc2JoCr0w==}
+  '@oxc-node/core-android-arm-eabi@1.2.1':
+    resolution: {integrity: sha512-2XfO4yx+4rUOAJEudMHGMNazK+XQTK9cFhTdyFDwbgeELe/mlm1ZxvnVn+oxz73JPe1UogF0wrxsiPDUUPvQHA==}
     cpu: [arm]
     os: [android]
 
-  '@oxc-node/core-android-arm64@1.1.0':
-    resolution: {integrity: sha512-VG52rhHxgPjG0N7Tm/1PMoKcH9k0BxeXR0jyGPVXu9KzuKDyC+1oPowpny7otzwYlcdmijBPCy4a/+eqsqkQHQ==}
+  '@oxc-node/core-android-arm64@1.2.1':
+    resolution: {integrity: sha512-MomHJjjLtfzyWjVAnEi2WPo/nsT4ElpYkHVetasy9XUnQNM4fTk36fdosXT5HvBi55F70UFLktAK4698MliciQ==}
     cpu: [arm64]
     os: [android]
 
-  '@oxc-node/core-darwin-arm64@1.1.0':
-    resolution: {integrity: sha512-GsQQgQBUOwL4JygyjQSP0YDxqx55Wto0PWVrC5dOxHxoKeslhny1jbzZtQ1YbJYG+kbRecNb9+STflQOhXvDkA==}
+  '@oxc-node/core-darwin-arm64@1.2.1':
+    resolution: {integrity: sha512-UhuJeUOmrqunglAovVc1z5k9ExCpALUS0BY37aAjYiYKOQzljObd7WFMM/BQl7yxnnW8MSFgGJ2t5ltTbg1LsA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@oxc-node/core-darwin-x64@1.1.0':
-    resolution: {integrity: sha512-vTzDnn59hsefd0gAQBIAY14CYUUGpKKX3vkjp1025WmFH4E3YRaRwX5R+vVwHqy4drO6XsRrkIYtqNOjyTGUrw==}
+  '@oxc-node/core-darwin-x64@1.2.1':
+    resolution: {integrity: sha512-9JJ+++Ptio7XBSez6W8H9pNR36N1PxvRLLNUsVKleGt/4CFiFh7fCuDr/Yf0JBw1UVIheRmhTNNG3NlYK1PeEw==}
     cpu: [x64]
     os: [darwin]
 
-  '@oxc-node/core-freebsd-x64@1.1.0':
-    resolution: {integrity: sha512-RCra8dnbOFtykZuLb4qSp82EyihYkvX2gkF4miCGkV3v9tJcLBx32k4s+uJ0Va//YYbqPm2Oi2V5AJyGOhXTjw==}
+  '@oxc-node/core-freebsd-x64@1.2.1':
+    resolution: {integrity: sha512-nSTiawsKtiUhKWRtSzjQrvW2hgWVSOqBBU9GVlv67Rz/8yxOV3N3et0Jz5nKQugMBU9/CSRasxRqe522dtNkPg==}
     cpu: [x64]
     os: [freebsd]
 
-  '@oxc-node/core-linux-arm-gnueabihf@1.1.0':
-    resolution: {integrity: sha512-+DPrwMQ/KvSDU1oAatxMXh4CbAQGzq16TZO/BK6OFSyfez1LoCHHf713syFv7fdtRqUoV8YFC5mPiCtW7TfA/Q==}
+  '@oxc-node/core-linux-arm-gnueabihf@1.2.1':
+    resolution: {integrity: sha512-rzp+ngcqk1aNGhCA/kNVkW5VHNtTghwj2QJMImg57CO1lNg/stEPNU9T8cGC1jMgVZNb0b0hc94kBandI/7oKg==}
     cpu: [arm]
     os: [linux]
 
-  '@oxc-node/core-linux-arm64-gnu@1.1.0':
-    resolution: {integrity: sha512-HVu7cF7PGBcmQLzJtRbMBigvt+cBo1DxNTptyhIr3MDT1BgTbmmq/UbOjoC8EDW73bq+ChpdOXXKu0kBjD8Z+Q==}
+  '@oxc-node/core-linux-arm64-gnu@1.2.1':
+    resolution: {integrity: sha512-Wtn0ZDdTJ9VBK2gJZtcgq4OLKkKaloidTkv0M5YQsWxdjjQhrnzthbb1Bb6ZS/tO5l5ZARdg1APHFDVDyaXhgw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-arm64-musl@1.1.0':
-    resolution: {integrity: sha512-p1qtnqvN2OEZBvPcYM13447etFa7snrHRJ0ZDc+vQu0wcl7KX3Awgt3PmiCpEWRU0/JtQi0npv+d88RA1kv7MQ==}
+  '@oxc-node/core-linux-arm64-musl@1.2.1':
+    resolution: {integrity: sha512-39GUwqvsucmSmRHmfWmBJ6p3BUp/pY6sidTzps4Ir1cY+ZWrSAWajXj6q7O3NoAUK7CbhLFOJhZzWm4FApVDuw==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@oxc-node/core-linux-ppc64-gnu@1.1.0':
-    resolution: {integrity: sha512-vDh9VYWvV5IztOI73WbJgceUSMF4t70QonEw4C/Xp+hTv5knulFKPV1NVa/M2jSgZzuTZ++zIb7IxNA7FGoOHA==}
+  '@oxc-node/core-linux-ppc64-gnu@1.2.1':
+    resolution: {integrity: sha512-Tg3t+Y6+B1vDweLrZ+pX+I47Mo+nIng9I5eZ/jmN0qtkgRFeZtFPMryKD6OBEM5D2GIY2SkGYHm6NKBjSKTyLQ==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-s390x-gnu@1.1.0':
-    resolution: {integrity: sha512-xP2+6p0r/xKPsmRcTVk75SDEnFhLadHaD4zvcGjOCR9QVahZnSbE9g0qCGe6Zg3i/3mAXRsg/ek/jatAxzzhqA==}
+  '@oxc-node/core-linux-s390x-gnu@1.2.1':
+    resolution: {integrity: sha512-5Got9vOkRBS3tUS7devh8RhQ7UsTfGdWRlGbnmUN+7ZSy8ix9j937kHja5gqR4s1ZcTaLar55luK1wZtWF4k3g==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-x64-gnu@1.1.0':
-    resolution: {integrity: sha512-N9wcC48BtsecFivc6sCVwJxyEi8XRoxPdg9xeUasf51wWcoM+n3fmPrJAd00zEhSZwOmtb9syOJYaeOzx0DfPg==}
+  '@oxc-node/core-linux-x64-gnu@1.2.1':
+    resolution: {integrity: sha512-iVsMyu9nP8kVMai7a5wsBIkHimkOeiasddslYgjl0lrhZuabhFC47V7k5zO4oFqGIWYFKqiqSv+uwfaO6taBAA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@oxc-node/core-linux-x64-musl@1.1.0':
-    resolution: {integrity: sha512-MVP784qC/wgnoXWiefD9c5uHSZALdYFmn1UWWVdDkOaIHHKhwAgkuZuATfsdqN21/mz/qajAeS24nOxoOI2ing==}
+  '@oxc-node/core-linux-x64-musl@1.2.1':
+    resolution: {integrity: sha512-E3JvIE8cMqBG7W7IHXSxDiQYRGjDW+yzX98RbqsEYSfDxJJrzQddoBrDgSTQWR/4qabDE1bkDFdVho7/nyJ5TA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@oxc-node/core-openharmony-arm64@1.1.0':
-    resolution: {integrity: sha512-NX9akjMJjlYCQqlxdHm7v+ty+AM+vHdPigMSbuxGrxgRgIvMCGHOV6lbfW0HBE0+/dNibiEBehjC9SxKXe4PCA==}
+  '@oxc-node/core-openharmony-arm64@1.2.1':
+    resolution: {integrity: sha512-ejD7ZolCGVy5cXFXsQnpXpyyrpwwxliIIo1oncEXPDgIoA+mri+57QODBYSlbI9eVHUh1sa8cmmz1hg/IZg7PQ==}
     cpu: [arm64]
     os: [openharmony]
 
-  '@oxc-node/core-wasm32-wasi@1.1.0':
-    resolution: {integrity: sha512-V5/llfM8+z1ZGofBhoJqColbkqLGRKo8CuhYSvB4VKyOXGl5mosG7cIDBonZVNKKkkioDyqEfAbPjqIZb8Je1g==}
+  '@oxc-node/core-wasm32-wasi@1.2.1':
+    resolution: {integrity: sha512-zAjBE9CEn2bJlnJNxsH28PZxcsUb7sByhXocLGlkaffTnIBkuQcB52EhoOJTKi/NM15EXmkSx5NyfqKVf2JrSQ==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     cpu: [wasm32]
 
-  '@oxc-node/core-win32-arm64-msvc@1.1.0':
-    resolution: {integrity: sha512-w1G9zlccHuE5fWfdNYFmn0fCJMTwg3GayP0eNl3Dql9vmxVHYJvwoCGSrF/L3DJ66hRdAADLkGOJ467yW1QA2w==}
+  '@oxc-node/core-win32-arm64-msvc@1.2.1':
+    resolution: {integrity: sha512-jhLdQHzqpLRzbIwPjwztk2ozV9JsVpQ7LJspYBhGtTPahC3SNOKU+N/YK/KGhc4g0i0iMfLU6Rt3sVE0mVDhKA==}
     cpu: [arm64]
     os: [win32]
 
-  '@oxc-node/core-win32-ia32-msvc@1.1.0':
-    resolution: {integrity: sha512-qk/1tgaT5Yef2s50iSAUrsaJUrydy/ZId6s0HY/HwnrTswxim5eq+vPSr0Jqtjoo+6TwQ1xa5Co4PY8zYMjLGg==}
+  '@oxc-node/core-win32-ia32-msvc@1.2.1':
+    resolution: {integrity: sha512-xKtfMrH4xhT6jwRurCdWUQVnsdwpTbPl/gHJ25NW4k6BdaSWEeTFTCqXrR40Kl95nm6v/LkYP3mpmcEuwi0xOA==}
     cpu: [ia32]
     os: [win32]
 
-  '@oxc-node/core-win32-x64-msvc@1.1.0':
-    resolution: {integrity: sha512-vBLNqeM6n8vaLeo6VQ6GVAGXm/aOdEfYOVBF6ize12ye46IFSLchQKR0l1sH6jJLxkeYIs+gd3nsBJRr8ZLTrA==}
+  '@oxc-node/core-win32-x64-msvc@1.2.1':
+    resolution: {integrity: sha512-5z/u016yVLn1OrhEFQ6I+mJJD7IV/G6cBDECWHHl1+byMidBXvgMTVVTwKRzG+/qcl2KLvHRMi+7Qa01LgJAKA==}
     cpu: [x64]
     os: [win32]
 
-  '@oxc-node/core@1.1.0':
-    resolution: {integrity: sha512-Ptujy5fJxwu1lFzYXzIrS+2Iamr4ngya3+WSh4qVXScGC2+650mJSeD9xbkkJp+JBcK00NXj4PydT5HNtHAGxw==}
+  '@oxc-node/core@1.2.1':
+    resolution: {integrity: sha512-+1p2nIgASDGUWwyqjcjUOio2A6HH791YPvk4sklEzJVzERHwK07kM5r6zMHfhaYqzj0DQJjbDCBmSP9ogQdgLw==}
 
   '@oxc-parser/binding-android-arm-eabi@0.162.0':
     resolution: {integrity: sha512-zQPzW27l3cG4C35bgQRErvfJnpeeO3A0Aj8raXQMH7619SS+Wjlg+m3hB2QQXGPrGP+ea3ZyAI9YLwXcwP3aBA==}
@@ -2956,15 +2956,12 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@oxc-project/runtime@0.163.0':
-    resolution: {integrity: sha512-g96nmZOYk0xnAgk7qApw880sAFKUqWn5ImOK7yBg/26LLBse9Eh1n3O9c/QZMzcRHCYJsyTDYrouFyejzBnmmA==}
+  '@oxc-project/runtime@0.164.0':
+    resolution: {integrity: sha512-tbXwS2+SZ2Wo/TQYjUyP9ZBvudqIWxZikCb6cn6hZuv0PsohESH9OiUE/OwnnRc25ldMvPlfzb1JpfMcazZ9PA==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@oxc-project/types@0.162.0':
     resolution: {integrity: sha512-SVukuGasuFVkkizEZzNKauDslMfxkN7zxH/62XF81EBwOutSbuiR+ZfhUNB5ub3qPou2Wdr0Pho2Q5fGal2hLQ==}
-
-  '@oxc-project/types@0.163.0':
-    resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
 
   '@oxc-project/types@0.164.0':
     resolution: {integrity: sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g==}
@@ -3826,8 +3823,8 @@ packages:
   '@tootallnate/quickjs-emscripten@0.23.0':
     resolution: {integrity: sha512-C5Mc6rdnsaJDjO3UpGW/CQTHtCKaYlScZTly4JIu97Jxo/odCiH0ITnDXSJPTOrEKk/ycSZ0AOgTmkDtkOsvIA==}
 
-  '@tsdown/css@0.23.11':
-    resolution: {integrity: sha512-jKlWK5vbWNbp9Z2l8elIpbOnET5Fa2Z0tuKEAhQ5G079CtXOvmD9/dZNgOAkXt5pKfPZ1MWBW0owt16FmoZXFA==}
+  '@tsdown/css@0.23.12':
+    resolution: {integrity: sha512-QKJ5Ij9kEZba0gSweknpEAxMnUFF+oChlOwe5dWk4Wpa8VPeJttHyDY4wk0IhIsZLzUJLHDLdBcfURBwAiiSmQ==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       postcss: ^8.4.0
@@ -3835,7 +3832,7 @@ packages:
       postcss-modules: ^6.0.0 || ^7.0.0 || ^8.0.0 || ^9.0.0
       sass: '*'
       sass-embedded: '*'
-      tsdown: 0.23.11
+      tsdown: 0.23.12
     peerDependenciesMeta:
       postcss:
         optional: true
@@ -3848,11 +3845,11 @@ packages:
       sass-embedded:
         optional: true
 
-  '@tsdown/exe@0.23.11':
-    resolution: {integrity: sha512-Co3qp28T/g62o7iNGps/zq2pRuOwnCQicnol+A9/T3Gq6HjQh2rl9qnki+o10AeTfBgw5plC33bjV74cQHNsuw==}
+  '@tsdown/exe@0.23.12':
+    resolution: {integrity: sha512-3KayABaQhX4NSHD/w+ZgJZvTab9PDL4Dibmqq3QPByzE9HE5RlFyV1KARsEIeVlA7EHZCLKf0EnexhKYzabw+Q==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
-      tsdown: 0.23.11
+      tsdown: 0.23.12
 
   '@tsrs/darwin-arm64@7.1.0':
     resolution: {integrity: sha512-n+Wyajwi6dKXjlyUS7Qh3LVUbJTgUEi1y6C+/s0hMt+zzq/E5F0gtqC8WhUHbxhJeYFR7XFD3TzZVO/hC6n3Qg==}
@@ -3908,6 +3905,9 @@ packages:
 
   '@tybys/wasm-util@0.10.3':
     resolution: {integrity: sha512-F3fo1MYrRJYL3zER0OUOmkutjr1Vp23m7OsSgp7nq4SP6OqX6C/56XFIPAl5bt3zaBRjmW7SGz3u/6LwFpYcOg==}
+
+  '@tybys/wasm-util@0.11.3':
+    resolution: {integrity: sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ==}
 
   '@type-challenges/utils@0.1.1':
     resolution: {integrity: sha512-A7ljYfBM+FLw+NDyuYvGBJiCEV9c0lPWEAdzfOAkb3JFqfLl0Iv/WhWMMARHiRKlmmiD1g8gz/507yVvHdQUYA==}
@@ -5000,8 +5000,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  emnapi@2.0.0-beta.6:
-    resolution: {integrity: sha512-aRurLEYiKZpo8TyMd3IQk94UWf48JoUXO4cSPGK+hALcM1NCaqAdsm3SQC6wSr9UF2TFd9yBdjG1jwIUOX3fJg==}
+  emnapi@2.0.0-rc.1:
+    resolution: {integrity: sha512-hs1NQJRCmcphRZZMzmfXFvvXAQOJGvQZEW2Eix4B/CQw+w+79V5uBIUZ0wXCZ/BT5BVVdkdPx9gJYGWX4S8S4A==}
     peerDependencies:
       node-addon-api: '>= 6.1.0'
     peerDependenciesMeta:
@@ -5366,6 +5366,10 @@ packages:
 
   fresh-import@0.2.1:
     resolution: {integrity: sha512-fwvkgwvZ60xFe0FQ5nynh9mgayR5HY0e0rzPs2cDiGhrOo7N8ARyMHP0Ew7bUFe7QAaZmouphLnCoJKAe6dTog==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+
+  fresh-import@0.3.0:
+    resolution: {integrity: sha512-6gUS8hOu3KYuqJRcAyn91oAwRbrk/SGfojlY93X3cufNzpd0jy5AGniLmGvPw0g5NK6DOBP/Qxajg70kmoRTdg==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   fresh@2.0.0:
@@ -7168,14 +7172,14 @@ packages:
     peerDependencies:
       typescript: '>=4.0.0'
 
-  tsdown@0.23.11:
-    resolution: {integrity: sha512-xxQ5u3Lnn0l32cQ34RvQOeY6TBpkTnNkYWaSE72tM8GsiO9I2qILBqanHJauJpTe9H5jzcLfAED0HSVoifRDXw==}
+  tsdown@0.23.12:
+    resolution: {integrity: sha512-WTzOcIIaQJtrJEgclNUz9pIzBrUZOtb5qjX+0cK+WibMETdwd5GybihvTJkWpqRwtRYB1E6vBs8jCCowKCMCIQ==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@arethetypeswrong/core': ^0.18.1
-      '@tsdown/css': 0.23.11
-      '@tsdown/exe': 0.23.11
+      '@tsdown/css': 0.23.12
+      '@tsdown/exe': 0.23.12
       '@vitejs/devtools': '*'
       publint: ^0.3.8
       tsx: '*'
@@ -7953,7 +7957,7 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@emnapi/core@2.0.0-beta.6':
+  '@emnapi/core@2.0.0-rc.1':
     dependencies:
       '@emnapi/wasi-threads': 2.3.0
       tslib: 2.8.1
@@ -7967,7 +7971,7 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@emnapi/runtime@2.0.0-beta.6':
+  '@emnapi/runtime@2.0.0-rc.1':
     dependencies:
       tslib: 2.8.1
 
@@ -8437,7 +8441,7 @@ snapshots:
       '@modelcontextprotocol/core': 2.4.0
       zod: 4.6.7
 
-  '@napi-rs/cli@3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@24.10.3)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)':
+  '@napi-rs/cli@3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@24.10.3)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)':
     dependencies:
       '@inquirer/prompts': 10.0.2(@types/node@24.10.3)
       '@napi-rs/cross-toolchain': 1.0.5(supports-color@8.1.1)
@@ -8452,9 +8456,9 @@ snapshots:
       typanion: 3.14.0
       typescript: 6.0.3
     optionalDependencies:
-      '@emnapi/core': 2.0.0-beta.6
-      '@emnapi/runtime': 2.0.0-beta.6
-      emnapi: 2.0.0-beta.6(node-addon-api@7.1.1)
+      '@emnapi/core': 2.0.0-rc.1
+      '@emnapi/runtime': 2.0.0-rc.1
+      emnapi: 2.0.0-rc.1(node-addon-api@7.1.1)
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -8469,7 +8473,7 @@ snapshots:
       - '@types/node'
       - supports-color
 
-  '@napi-rs/cli@3.13.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)(@types/node@26.6.12)(emnapi@2.0.0-beta.6(node-addon-api@7.1.1))(supports-color@8.1.1)':
+  '@napi-rs/cli@3.13.0(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)(@types/node@26.6.12)(emnapi@2.0.0-rc.1(node-addon-api@7.1.1))(supports-color@8.1.1)':
     dependencies:
       '@inquirer/prompts': 10.0.2(@types/node@26.6.12)
       '@napi-rs/cross-toolchain': 1.0.5(supports-color@8.1.1)
@@ -8484,9 +8488,9 @@ snapshots:
       typanion: 3.14.0
       typescript: 6.0.3
     optionalDependencies:
-      '@emnapi/core': 2.0.0-beta.6
-      '@emnapi/runtime': 2.0.0-beta.6
-      emnapi: 2.0.0-beta.6(node-addon-api@7.1.1)
+      '@emnapi/core': 2.0.0-rc.1
+      '@emnapi/runtime': 2.0.0-rc.1
+      emnapi: 2.0.0-rc.1(node-addon-api@7.1.1)
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -8671,18 +8675,11 @@ snapshots:
       '@tybys/wasm-util': 0.10.3
     optional: true
 
-  '@napi-rs/wasm-runtime@1.3.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)':
+  '@napi-rs/wasm-runtime@1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      '@tybys/wasm-util': 0.10.3
-    optional: true
-
-  '@napi-rs/wasm-runtime@1.3.0(@emnapi/core@2.0.0-beta.6)(@emnapi/runtime@2.0.0-beta.6)':
-    dependencies:
-      '@emnapi/core': 2.0.0-beta.6
-      '@emnapi/runtime': 2.0.0-beta.6
-      '@tybys/wasm-util': 0.10.3
+      '@emnapi/core': 2.0.0-rc.1
+      '@emnapi/runtime': 2.0.0-rc.1
+      '@tybys/wasm-util': 0.11.3
 
   '@napi-rs/wasm-tools-android-arm-eabi@1.1.2':
     optional: true
@@ -8928,86 +8925,86 @@ snapshots:
 
   '@opentelemetry/api@1.9.0': {}
 
-  '@oxc-node/cli@1.1.0':
+  '@oxc-node/cli@1.2.1':
     dependencies:
-      '@oxc-node/core': 1.1.0
+      '@oxc-node/core': 1.2.1
 
-  '@oxc-node/core-android-arm-eabi@1.1.0':
+  '@oxc-node/core-android-arm-eabi@1.2.1':
     optional: true
 
-  '@oxc-node/core-android-arm64@1.1.0':
+  '@oxc-node/core-android-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-darwin-arm64@1.1.0':
+  '@oxc-node/core-darwin-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-darwin-x64@1.1.0':
+  '@oxc-node/core-darwin-x64@1.2.1':
     optional: true
 
-  '@oxc-node/core-freebsd-x64@1.1.0':
+  '@oxc-node/core-freebsd-x64@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm-gnueabihf@1.1.0':
+  '@oxc-node/core-linux-arm-gnueabihf@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm64-gnu@1.1.0':
+  '@oxc-node/core-linux-arm64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-arm64-musl@1.1.0':
+  '@oxc-node/core-linux-arm64-musl@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-ppc64-gnu@1.1.0':
+  '@oxc-node/core-linux-ppc64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-s390x-gnu@1.1.0':
+  '@oxc-node/core-linux-s390x-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-x64-gnu@1.1.0':
+  '@oxc-node/core-linux-x64-gnu@1.2.1':
     optional: true
 
-  '@oxc-node/core-linux-x64-musl@1.1.0':
+  '@oxc-node/core-linux-x64-musl@1.2.1':
     optional: true
 
-  '@oxc-node/core-openharmony-arm64@1.1.0':
+  '@oxc-node/core-openharmony-arm64@1.2.1':
     optional: true
 
-  '@oxc-node/core-wasm32-wasi@1.1.0':
+  '@oxc-node/core-wasm32-wasi@1.2.1':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.3
-      '@emnapi/runtime': 2.0.0-beta.3
-      '@napi-rs/wasm-runtime': 1.3.0(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
+      '@emnapi/core': 2.0.0-rc.1
+      '@emnapi/runtime': 2.0.0-rc.1
+      '@napi-rs/wasm-runtime': 1.3.1(@emnapi/core@2.0.0-rc.1)(@emnapi/runtime@2.0.0-rc.1)
     optional: true
 
-  '@oxc-node/core-win32-arm64-msvc@1.1.0':
+  '@oxc-node/core-win32-arm64-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core-win32-ia32-msvc@1.1.0':
+  '@oxc-node/core-win32-ia32-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core-win32-x64-msvc@1.1.0':
+  '@oxc-node/core-win32-x64-msvc@1.2.1':
     optional: true
 
-  '@oxc-node/core@1.1.0':
+  '@oxc-node/core@1.2.1':
     dependencies:
       pirates: 4.0.7
     optionalDependencies:
-      '@oxc-node/core-android-arm-eabi': 1.1.0
-      '@oxc-node/core-android-arm64': 1.1.0
-      '@oxc-node/core-darwin-arm64': 1.1.0
-      '@oxc-node/core-darwin-x64': 1.1.0
-      '@oxc-node/core-freebsd-x64': 1.1.0
-      '@oxc-node/core-linux-arm-gnueabihf': 1.1.0
-      '@oxc-node/core-linux-arm64-gnu': 1.1.0
-      '@oxc-node/core-linux-arm64-musl': 1.1.0
-      '@oxc-node/core-linux-ppc64-gnu': 1.1.0
-      '@oxc-node/core-linux-s390x-gnu': 1.1.0
-      '@oxc-node/core-linux-x64-gnu': 1.1.0
-      '@oxc-node/core-linux-x64-musl': 1.1.0
-      '@oxc-node/core-openharmony-arm64': 1.1.0
-      '@oxc-node/core-wasm32-wasi': 1.1.0
-      '@oxc-node/core-win32-arm64-msvc': 1.1.0
-      '@oxc-node/core-win32-ia32-msvc': 1.1.0
-      '@oxc-node/core-win32-x64-msvc': 1.1.0
+      '@oxc-node/core-android-arm-eabi': 1.2.1
+      '@oxc-node/core-android-arm64': 1.2.1
+      '@oxc-node/core-darwin-arm64': 1.2.1
+      '@oxc-node/core-darwin-x64': 1.2.1
+      '@oxc-node/core-freebsd-x64': 1.2.1
+      '@oxc-node/core-linux-arm-gnueabihf': 1.2.1
+      '@oxc-node/core-linux-arm64-gnu': 1.2.1
+      '@oxc-node/core-linux-arm64-musl': 1.2.1
+      '@oxc-node/core-linux-ppc64-gnu': 1.2.1
+      '@oxc-node/core-linux-s390x-gnu': 1.2.1
+      '@oxc-node/core-linux-x64-gnu': 1.2.1
+      '@oxc-node/core-linux-x64-musl': 1.2.1
+      '@oxc-node/core-openharmony-arm64': 1.2.1
+      '@oxc-node/core-wasm32-wasi': 1.2.1
+      '@oxc-node/core-win32-arm64-msvc': 1.2.1
+      '@oxc-node/core-win32-ia32-msvc': 1.2.1
+      '@oxc-node/core-win32-x64-msvc': 1.2.1
 
   '@oxc-parser/binding-android-arm-eabi@0.162.0':
     optional: true
@@ -9123,11 +9120,9 @@ snapshots:
   '@oxc-parser/binding-win32-x64-msvc@0.164.0':
     optional: true
 
-  '@oxc-project/runtime@0.163.0': {}
+  '@oxc-project/runtime@0.164.0': {}
 
   '@oxc-project/types@0.162.0': {}
-
-  '@oxc-project/types@0.163.0': {}
 
   '@oxc-project/types@0.164.0': {}
 
@@ -9646,12 +9641,12 @@ snapshots:
 
   '@tootallnate/quickjs-emscripten@0.23.0': {}
 
-  '@tsdown/css@0.23.11(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.11)(tsx@4.23.16)(yaml@2.9.1)':
+  '@tsdown/css@0.23.12(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.12)(tsx@4.23.16)(yaml@2.9.1)':
     dependencies:
       lightningcss: 1.33.0
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.35)(tsx@4.23.16)(yaml@2.9.1)
       rolldown: link:rolldown/packages/rolldown
-      tsdown: 0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
+      tsdown: 0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
     optionalDependencies:
       postcss: 8.5.35
       postcss-import: 16.2.0(postcss@8.5.35)
@@ -9663,11 +9658,11 @@ snapshots:
       - tsx
       - yaml
 
-  '@tsdown/exe@0.23.11(tsdown@0.23.11)':
+  '@tsdown/exe@0.23.12(tsdown@0.23.12)':
     dependencies:
       obug: 3.0.0
       tinyexec: 1.6.0
-      tsdown: 0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
+      tsdown: 0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2))
       verkit: 0.5.0
 
   '@tsrs/darwin-arm64@7.1.0':
@@ -9697,6 +9692,8 @@ snapshots:
   '@tybys/wasm-util@0.10.3':
     dependencies:
       tslib: 2.8.1
+
+  '@tybys/wasm-util@0.11.3': {}
 
   '@type-challenges/utils@0.1.1': {}
 
@@ -10801,7 +10798,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  emnapi@2.0.0-beta.6(node-addon-api@7.1.1):
+  emnapi@2.0.0-rc.1(node-addon-api@7.1.1):
     optionalDependencies:
       node-addon-api: 7.1.1
 
@@ -11245,6 +11242,8 @@ snapshots:
   forwarded@0.2.0: {}
 
   fresh-import@0.2.1: {}
+
+  fresh-import@0.3.0: {}
 
   fresh@2.0.0: {}
 
@@ -13116,7 +13115,7 @@ snapshots:
       typescript: 7.1.2
     optional: true
 
-  tsdown@0.23.11(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.11)(@tsdown/exe@0.23.11)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2)):
+  tsdown@0.23.12(@arethetypeswrong/core@0.18.2)(@tsdown/css@0.23.12)(@tsdown/exe@0.23.12)(@vitejs/devtools@0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core))(@volar/typescript@2.4.28)(@vue/language-core@3.3.12)(publint@0.3.25)(tsrs@7.1.0)(tsx@4.23.16)(typescript@7.1.2)(unplugin-unused@0.5.6)(unrun@0.3.1)(vue-tsc@3.3.12(typescript@7.1.2)):
     dependencies:
       cac: 7.1.1
       defu: 6.1.7
@@ -13134,8 +13133,8 @@ snapshots:
       verkit: 0.5.0
     optionalDependencies:
       '@arethetypeswrong/core': 0.18.2
-      '@tsdown/css': 0.23.11(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.11)(tsx@4.23.16)(yaml@2.9.1)
-      '@tsdown/exe': 0.23.11(tsdown@0.23.11)
+      '@tsdown/css': 0.23.12(jiti@2.7.0)(postcss-import@16.2.0(postcss@8.5.35))(postcss-modules@9.1.4(postcss@8.5.35))(postcss@8.5.35)(sass-embedded@1.109.0(source-map-js@1.3.0))(sass@1.109.0)(tsdown@0.23.12)(tsx@4.23.16)(yaml@2.9.1)
+      '@tsdown/exe': 0.23.12(tsdown@0.23.12)
       '@vitejs/devtools': 0.9.2(crossws@0.4.17(srvx@1.0.10))(srvx@1.0.10)(vite@packages+core)
       publint: 0.3.25
       tsx: 4.23.16
