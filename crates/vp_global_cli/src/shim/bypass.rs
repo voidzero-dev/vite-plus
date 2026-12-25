@@ -127,11 +127,9 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
         depth: depth + 1,
         time,
     };
-    if let Ok(handoff) = serde_json::to_string(&handoff) {
-        // SAFETY: Setting env vars at this point before exec is safe
-        unsafe { std::env::set_var(env_vars::VP_BYPASS_HANDOFF, handoff) };
-    }
-    exec::exec_tool(&system_path, args, env)
+    let handoff = serde_json::to_string(&handoff).ok();
+    let handoff = handoff.map(|handoff| (env_vars::VP_BYPASS_HANDOFF, handoff));
+    exec::exec_tool_with_var(&system_path, args, env, handoff)
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
