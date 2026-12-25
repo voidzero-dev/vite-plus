@@ -96,15 +96,16 @@ fn rewrite_simple_commands(
     let Some(mut program) = parse_program(script) else {
         return script.to_owned();
     };
-    if !visit_simple_commands(&mut program, &mut visitor) {
+    if !visit_simple_commands(&mut program, &mut |cmd, _| visitor(cmd)) {
         return script.to_owned();
     }
     collapse_newlines(&normalize_pipe_spacing(&program.to_string()))
 }
 
+/// Call `visitor` with each command and whether it is part of a pipe.
 pub(crate) fn visit_simple_commands(
     program: &mut ast::Program,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = false;
     for command in &mut program.complete_commands {
@@ -115,7 +116,7 @@ pub(crate) fn visit_simple_commands(
 
 fn visit_compound_list(
     list: &mut ast::CompoundList,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = false;
     for item in &mut list.0 {
@@ -126,7 +127,7 @@ fn visit_compound_list(
 
 fn visit_and_or_list(
     list: &mut ast::AndOrList,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     let mut changed = visit_pipeline(&mut list.first, visitor);
     for and_or in &mut list.additional {
@@ -141,21 +142,23 @@ fn visit_and_or_list(
 
 fn visit_pipeline(
     pipeline: &mut ast::Pipeline,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
+    let is_piped = pipeline.seq.len() > 1;
     let mut changed = false;
     for cmd in &mut pipeline.seq {
-        changed |= visit_command(cmd, visitor);
+        changed |= visit_command(cmd, is_piped, visitor);
     }
     changed
 }
 
 fn visit_command(
     cmd: &mut ast::Command,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    is_piped: bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     match cmd {
-        ast::Command::Simple(simple) => visitor(simple),
+        ast::Command::Simple(simple) => visitor(simple, is_piped),
         ast::Command::Compound(ast::CompoundCommand::ExtendedTest(test), Some(redirects)) => {
             // brush-parser joins `]]` and its redirects without spaces.
             // Use SimpleCommand's formatter for this parsed node so it inserts
@@ -180,12 +183,12 @@ fn visit_command(
 
 fn visit_compound_command(
     cmd: &mut ast::CompoundCommand,
-    visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
+    visitor: &mut impl FnMut(&mut ast::SimpleCommand, bool) -> bool,
 ) -> bool {
     match cmd {
         ast::CompoundCommand::BraceGroup(bg) => visit_compound_list(&mut bg.list, visitor),
         ast::CompoundCommand::Subshell(sub) => visit_compound_list(&mut sub.list, visitor),
-        ast::CompoundCommand::Coprocess(coproc) => visit_command(&mut coproc.body, visitor),
+        ast::CompoundCommand::Coprocess(coproc) => visit_command(&mut coproc.body, false, visitor),
         ast::CompoundCommand::IfClause(if_cmd) => {
             let mut changed = visit_compound_list(&mut if_cmd.condition, visitor);
             changed |= visit_compound_list(&mut if_cmd.then, visitor);
@@ -227,10 +230,10 @@ enum CommandWordPosition {
     Suffix(usize),
 }
 
-struct CommandWord {
+pub(crate) struct CommandWord {
     position: CommandWordPosition,
     ordinal: usize,
-    value: String,
+    pub(crate) value: String,
 }
 
 struct BunxInvocation {
@@ -243,7 +246,7 @@ fn cross_env_command_index(suffix: &ast::CommandSuffix) -> Option<usize> {
     )
 }
 
-fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
+pub(crate) fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
     let mut words = Vec::new();
     let Some(name) = &cmd.word_or_name else {
         return words;
@@ -275,7 +278,7 @@ fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> 
     words
 }
 
-fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
+pub(crate) fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
     let contiguous = |left: usize, right: usize| {
         words.get(left).zip(words.get(right)).is_some_and(|(a, b)| b.ordinal == a.ordinal + 1)
     };

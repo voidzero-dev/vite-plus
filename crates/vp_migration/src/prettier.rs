@@ -1,4 +1,9 @@
-use crate::script_rewrite::{FlagConversion, ScriptRewriteConfig, rewrite_script};
+use brush_parser::ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand};
+
+use crate::script_rewrite::{
+    FlagConversion, ScriptRewriteConfig, bunx_target, collect_launched_command_words,
+    parse_program, rewrite_script, visit_simple_commands,
+};
 
 const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
     source_command: "prettier",
@@ -27,6 +32,7 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "-u",
         "--no-color",
         "--no-plugin-search",
+        "--stdin",
     ],
     value_flags: &[
         "--config",
@@ -35,7 +41,6 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--cache-location",
         "--cache-strategy",
         "--log-level",
-        "--stdin-filepath",
         "--cursor-offset",
         "--range-start",
         "--range-end",
@@ -60,8 +65,51 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
 /// and convert `--list-different`/`-l` → `--check`.
+///
+/// Keep a script that prints formatted code to a pipe or a file, because `vp fmt` writes to the
+/// source files instead, unless it has `--stdin-filepath`.
 pub fn rewrite_prettier_script(script: &str) -> String {
+    if prints_formatted_code(script) {
+        return script.to_owned();
+    }
     rewrite_script(script, &PRETTIER_CONFIG)
+}
+
+fn prints_formatted_code(script: &str) -> bool {
+    let Some(mut program) = parse_program(script) else {
+        return false;
+    };
+    visit_simple_commands(&mut program, &mut |cmd, is_piped| {
+        let words = collect_launched_command_words(cmd);
+        let start = bunx_target(&words, 0).unwrap_or(0);
+        words.get(start).is_some_and(|command| command.value == "prettier")
+            && (is_piped || redirects_stdin_or_stdout(cmd))
+            && !words.iter().any(|word| {
+                matches!(
+                    word.value.as_str(),
+                    "--write" | "-w" | "--check" | "-c" | "--list-different" | "-l"
+                ) || word.value.starts_with("--stdin-filepath")
+            })
+    })
+}
+
+fn redirects_stdin_or_stdout(cmd: &SimpleCommand) -> bool {
+    let prefix = cmd.prefix.iter().flat_map(|prefix| &prefix.0);
+    let suffix = cmd.suffix.iter().flat_map(|suffix| &suffix.0);
+    prefix.chain(suffix).any(|item| {
+        let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item else {
+            return false;
+        };
+        !matches!(
+            redirect,
+            IoRedirect::File(Some(2..), ..)
+                | IoRedirect::File(
+                    _,
+                    IoFileRedirectKind::DuplicateInput | IoFileRedirectKind::DuplicateOutput,
+                    _
+                )
+        )
+    })
 }
 
 #[cfg(test)]
@@ -141,6 +189,47 @@ mod tests {
             rewrite_prettier_script("prettier --write --no-error-on-unmatched-pattern ."),
             "vp fmt --no-error-on-unmatched-pattern ."
         );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_stdin_filepath() {
+        for (script, expected) in [
+            (
+                "json2ts a.json | prettier --stdin --stdin-filepath a.ts --single-quote > src/a.ts",
+                "json2ts a.json | vp fmt --stdin-filepath a.ts > src/a.ts",
+            ),
+            (
+                "prettier --stdin-filepath=a.ts < a.ts > b.ts",
+                "vp fmt --stdin-filepath=a.ts < a.ts > b.ts",
+            ),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
+    }
+
+    // Without `--stdin-filepath`, `vp fmt` would write to the source files instead of stdout.
+    #[test]
+    fn test_keep_prettier_that_prints_formatted_code() {
+        for script in [
+            "prettier src/a.json > dist/a.json",
+            "prettier src/a.json >> dist/a.json",
+            "prettier --parser json < in.json",
+            "json2ts a.json | prettier --parser typescript > src/a.ts",
+            "prettier src/a.json | pbcopy",
+            "cross-env A=1 prettier src/a.json > dist/a.json",
+            "json2ts a.json | bunx --bun prettier --parser typescript",
+            "prettier --write . && prettier src/a.json > dist/a.json",
+        ] {
+            assert_eq!(rewrite_prettier_script(script), script);
+        }
+        for (script, expected) in [
+            ("prettier --check . > report.txt", "vp fmt --check . > report.txt"),
+            ("prettier -l . | wc -l", "vp fmt --check . | wc -l"),
+            ("prettier . 2> errors.txt", "vp fmt . 2> errors.txt"),
+            ("cat a | grep b && prettier .", "cat a | grep b && vp fmt ."),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
     }
 
     #[test]

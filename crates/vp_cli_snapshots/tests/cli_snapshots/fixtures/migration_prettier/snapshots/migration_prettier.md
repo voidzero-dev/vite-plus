@@ -12,6 +12,8 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 2 config updates applied
 • Prettier migrated to Oxfmt
+! Warnings:
+  - Migration removed prettier, but these files still use it: package.json. Use `vp fmt` in them instead, or install prettier again.
 ```
 
 ## `vpt print-file package.json`
@@ -26,6 +28,8 @@ check prettier removed and scripts rewritten
     "build": "vp build",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
+    "generate": "node generate.js | vp fmt --stdin-filepath types.ts > src/types.ts",
+    "schema": "prettier src/schema.json > dist/schema.json",
     "prepare": "vp config"
   },
   "devDependencies": {
