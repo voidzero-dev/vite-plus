@@ -671,6 +671,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 | `prettier --check .`                              | `vp fmt --check .`                   |
 | `prettier --list-different .`                     | `vp fmt --check .`                   |
 | `prettier -l .`                                   | `vp fmt --check .`                   |
+| `prettier --write --list-different .`             | `vp fmt .`                           |
 | `prettier --write --single-quote --tab-width 4 .` | `vp fmt .`                           |
 | `prettier --config .prettierrc --write .`         | `vp fmt .`                           |
 | `prettier --plugin prettier-plugin-tailwindcss .` | `vp fmt .`                           |
@@ -684,7 +685,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 - Value flags: `--config`, `--ignore-path`, `--plugin`, `--parser`, `--cache-location`, `--cache-strategy`, `--log-level`, `--stdin-filepath`, `--cursor-offset`, `--range-start`, `--range-end`, `--config-precedence`, `--tab-width`, `--print-width`, `--trailing-comma`, `--arrow-parens`, `--prose-wrap`, `--end-of-line`, `--html-whitespace-sensitivity`, `--quote-props`, `--embedded-language-formatting`, `--experimental-ternaries`
 - Boolean flags: `--write`, `--cache`, `--no-config`, `--no-editorconfig`, `--with-node-modules`, `--require-pragma`, `--insert-pragma`, `--no-bracket-spacing`, `--single-quote`, `--no-semi`, `--jsx-single-quote`, `--bracket-same-line`, `--use-tabs`, `--debug-check`, `--debug-print-doc`, `--debug-benchmark`, `--debug-repeat`
 
-**Converted flags**: `--list-different` / `-l` → `--check`
+**Converted flags**: `--list-different` / `-l` / `-c` → `--check`, also when combined with `-u` (such as `-uc`). If the command has `--write`, Prettier formats the files, so these flags and `--check` are stripped
 
 **Kept flags**: `--check`, `--fix`, `--no-error-on-unmatched-pattern`, positional args (file paths/globs)
 

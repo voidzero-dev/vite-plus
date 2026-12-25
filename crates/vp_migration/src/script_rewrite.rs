@@ -10,6 +10,8 @@ pub struct FlagConversion {
     /// An existing flag that means the same thing — used for dedup
     /// (e.g. `"--check"` so we don't emit two `--check` flags).
     pub(crate) dedup_flag: &'static str,
+    /// Flags that turn the target flag off: next to one of them, it is dropped.
+    pub(crate) unless_flags: &'static [&'static str],
 }
 
 /// Tool-specific configuration for script rewriting.
@@ -509,21 +511,25 @@ fn strip_flags_from_suffix(
 ) {
     let suffix = cmd.suffix.as_mut().expect("suffix was just set");
     let items = std::mem::take(&mut suffix.0);
-    let mut iter = items.into_iter().enumerate();
+    let mut iter = items.into_iter();
 
     // Keep items before start_idx unconditionally
-    for (i, item) in iter.by_ref() {
-        suffix.0.push(item);
-        if i + 1 >= start_idx {
-            break;
-        }
-    }
+    suffix.0.extend(iter.by_ref().take(start_idx));
 
     let mut skip_next = false;
-    // One dedup tracker per flag conversion rule (no allocation when empty)
-    let mut conversion_emitted = vec![false; config.flag_conversions.len()];
+    // Per conversion rule: the target flag was emitted, or is turned off (no allocation when empty)
+    let mut conversion_emitted: Vec<bool> = config
+        .flag_conversions
+        .iter()
+        .map(|conversion| {
+            iter.as_slice().iter().any(|item| {
+                matches!(item, ast::CommandPrefixOrSuffixItem::Word(word)
+                    if conversion.unless_flags.contains(&word.value.as_str()))
+            })
+        })
+        .collect();
 
-    for (_, item) in iter {
+    for item in iter {
         if skip_next {
             skip_next = false;
             continue;
@@ -561,7 +567,7 @@ fn strip_flags_from_suffix(
                     break;
                 }
                 if val == conv.dedup_flag {
-                    // Drop a duplicate if the target flag was already emitted;
+                    // Drop it if the target flag was already emitted or is turned off;
                     // otherwise keep this one and mark it emitted.
                     if conversion_emitted[ci] {
                         converted = true;

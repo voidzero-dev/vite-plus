@@ -26,6 +26,7 @@ check prettier removed and scripts rewritten
     "build": "vp build",
     "format": "vp fmt .",
     "format:check": "vp fmt --check .",
+    "format:list": "vp fmt .",
     "prepare": "vp config"
   },
   "devDependencies": {
