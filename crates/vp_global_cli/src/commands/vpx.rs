@@ -403,8 +403,12 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
 /// Check if a package spec includes a version (e.g., `eslint@9`).
 ///
 /// Scoped packages like `@vue/cli` are not version specs, but
-/// `@vue/cli@5.0.0` is.
+/// `@vue/cli@5.0.0` is. An `@` in an explicit path, as in `./@scope/deploy.sh`, is part
+/// of the path.
 pub fn has_version_spec(spec: &str) -> bool {
+    if vpx_script::is_explicit_path(spec) {
+        return false;
+    }
     if spec.starts_with('@') {
         // Scoped package: @scope/pkg@version
         if let Some(slash_pos) = spec.find('/') {
@@ -423,7 +427,11 @@ pub fn has_version_spec(spec: &str) -> bool {
 /// - `eslint@9` → `eslint`
 /// - `@vue/cli` → `cli`
 /// - `@vue/cli@5.0.0` → `cli`
+/// - `./@scope/deploy.sh` → `./@scope/deploy.sh`
 fn extract_command_name(spec: &str) -> String {
+    if vpx_script::is_explicit_path(spec) {
+        return spec.to_string();
+    }
     if spec.starts_with('@') {
         // Scoped package: @scope/pkg or @scope/pkg@version
         if let Some(slash_pos) = spec.find('/') {
