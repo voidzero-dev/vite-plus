@@ -7,9 +7,10 @@ import spawn from 'cross-spawn';
 import { detectNewline } from 'detect-newline';
 import { parse as parseIni } from 'ini';
 import { minimatch } from 'minimatch';
-import { isValid, parseRange, rangesIntersect, tryParseRange } from 'verkit';
+import { parseRange, rangesIntersect, tryParseRange } from 'verkit';
 import { isAlias, isNode, isScalar, isSeq, parse as parseYaml, visit } from 'yaml';
 
+import { parseSync } from '../../../binding/index.js';
 import { PackageManager } from '../../types/index.ts';
 import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
 import { parseJsonObject } from '../../utils/json-value.ts';
@@ -225,7 +226,15 @@ const isPnpmConfigSource = (key: string) =>
   /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i.test(key);
 // A pnpmfile that sets the list, or loads a module that can.
 const PNPMFILE_LIST_RE =
-  /minimumReleaseAgeExclude|\b(?:require|import)\s*\((?!\s*["']node:)|\b(?:import|from)\s*["'](?!node:)/;
+  /minimumReleaseAgeExclude|\bcreateRequire\b|\brequire\b(?!\s*\(\s*["']node:[\w/-]+["']\s*,?\s*\))|\bimport\s*\((?!\s*["']node:[\w/-]+["']\s*[),])|\b(?:import|from)\s*["'](?!node:)/;
+
+function pnpmfileUsesExclusions(file: string): boolean {
+  const source = readFileIfExists(file);
+  const { comments, errors } = parseSync(file, source, { showSemanticErrors: true });
+  const code = source.split('');
+  comments.forEach(({ start, end }) => code.fill(' ', start, end));
+  return errors.length > 0 || PNPMFILE_LIST_RE.test(code.join(''));
+}
 
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
 function pnpmCanBeIn(version: string | undefined, range: string): boolean {
@@ -236,8 +245,7 @@ function pnpmCanBeIn(version: string | undefined, range: string): boolean {
 
 function knownPnpmExclusions(value: unknown): Array<string> {
   const names: Array<unknown> = Array.isArray(value) ? value : [];
-  return names.every((name) => typeof name === 'string') &&
-    !names.some((name) => /^!|.@/.test(name))
+  return names.every((name): name is string => typeof name === 'string' && !/^!|.@/.test(name))
     ? names
     : [];
 }
@@ -246,6 +254,7 @@ function readInheritedPnpmrcExclusions(
   projectPath: string,
   npm: string,
   hasRcList: boolean,
+  projectList: unknown,
 ): Array<string> | undefined {
   try {
     const settings = parseJsonObject(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
@@ -262,7 +271,9 @@ function readInheritedPnpmrcExclusions(
       return [];
     }
     const value = settings[PNPMRC_EXCLUSIONS];
-    return value === undefined || (value === '' && !hasRcList)
+    return value === undefined ||
+      (value === '' && !hasRcList) ||
+      isDeepStrictEqual(value, projectList)
       ? undefined
       : knownPnpmExclusions(value);
   } catch {
@@ -292,6 +303,7 @@ function readPnpmUserExclusions(
   projectPath: string,
   npm: string,
   pnpmVersion: string | undefined,
+  projectList: unknown,
 ): Array<string> | undefined {
   const configDir = getPnpmConfigDir(projectPath);
   const found: Array<Array<string> | undefined> = [];
@@ -300,7 +312,7 @@ function readPnpmUserExclusions(
     const rc = readPnpmrc(rcSource);
     const value: unknown = rc?.[PNPMRC_EXCLUSIONS];
     const hasRcList = value !== undefined && value !== '';
-    found.push(readInheritedPnpmrcExclusions(projectPath, npm, hasRcList));
+    found.push(readInheritedPnpmrcExclusions(projectPath, npm, hasRcList, projectList));
     if (!rc || Object.keys(rc).some(isPnpmConfigSource)) {
       found.push([]);
     } else if (hasRcList) {
@@ -353,36 +365,28 @@ function rewritePnpmExclusions(
   }
   // pnpm 10 reads each setting that `pnpm-workspace.yaml` does not set from `.npmrc`.
   const npmrc = path.join(projectPath, '.npmrc');
+  const hasYamlList = yamlGate && Array.isArray(yamlList);
   const source =
-    (!yamlGate || !Array.isArray(yamlList)) && pnpmCanBeIn(pnpmVersion, '>=10.16.0 <11.0.0-0')
-      ? readFileIfExists(npmrc)
-      : '';
+    !hasYamlList && pnpmCanBeIn(pnpmVersion, '>=10.16.0 <11.0.0-0') ? readFileIfExists(npmrc) : '';
   const rc = readPnpmrc(source);
   const rcList: unknown = rc?.[PNPMRC_EXCLUSIONS];
   const useNpmrc = yamlList === undefined && rcList !== undefined && rcList !== '';
   const dropsProjectRc = useNpmrc && !readPnpmrc(source, true);
-  const copyRc = useNpmrc && yamlAge !== undefined && Array.isArray(rcList);
-  const canCopyRc =
-    copyRc &&
-    (!pnpmCanBeIn(pnpmVersion, '>=10.19.0 <11.0.0-0') ||
-      rcList.every((name) => {
-        const versions = typeof name === 'string' ? /^(?:@[^@]*|[^@]+)@(.*)$/s.exec(name)?.[1] : '';
-        return versions === undefined || versions.split('||').every((value) => isValid(value));
-      }));
-  const rcAge = [rc?.['minimum-release-age']]
-    .flat()
-    .some(
-      (value) =>
-        typeof value === 'string' &&
-        (Number(value.replace(/^"(.*)"$/, '$1')) > 0 || value.includes('${')),
-    );
+  const rcAge = [rc?.['minimum-release-age']].flat().some((value) => {
+    const age = typeof value === 'string' ? value.replace(/^"(.*)"$/, '$1') : '';
+    return Number(age) > 0 || age.includes('${');
+  });
   if (!yamlGate && !rcAge && !dropsProjectRc) {
     return false;
   }
 
   const configured = useNpmrc ? rcList : yamlList;
   const names: Array<unknown> = Array.isArray(configured) ? configured : [];
-  const pins = names.map((name) =>
+  const unclearList =
+    dropsProjectRc ||
+    (useNpmrc && (yamlAge !== undefined || !Array.isArray(rcList))) ||
+    names.some((name) => typeof name === 'string' && /^!|^@?[^@*?]*[*?][^@]*@/.test(name));
+  const pins = (unclearList ? [] : names).map((name) =>
     typeof name === 'string' ? /^((?:@[^@/\s]+\/)?[^!@/\s]+)@.+/.exec(name)?.[1] : undefined,
   );
   const legacy = pnpmCanBeIn(pnpmVersion, '<10.17.0-0');
@@ -401,54 +405,48 @@ function rewritePnpmExclusions(
     const index = names.indexOf(name);
     return index === -1 || pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
   });
-  // On pnpm 10.17 and 10.18, positive entries narrow negation-only lists and later negations cancel exemptions.
-  const patterns = useNpmrc ? names.filter(Boolean) : names;
-  const orderedNegations = pnpmCanBeIn(pnpmVersion, '>=10.17.0-0 <10.19.0-0');
-  const onlyNegations =
-    patterns.length > 0 &&
-    orderedNegations &&
-    patterns.every((name) => typeof name === 'string' && name.startsWith('!'));
-  const denied = yamlGate && onlyNegations && packages.some((name) => names.includes(`!${name}`));
-  if (!denied && !dropsProjectRc && (onlyNegations || (!copyRc && missing.length === 0))) {
+  if (!unclearList && missing.length === 0) {
     return false;
   }
   const beforePin = missing.filter((name) => pins.some((pin) => pin && minimatch(pin, name)));
   const index = pins.findIndex((pin) => pin && beforePin.some((name) => minimatch(pin, name)));
-  const later = orderedNegations && index >= 0 ? names.slice(index) : [];
-  const negated = [...exact, ...beforePin].filter(
-    (name) => later.lastIndexOf(`!${name}`) > later.lastIndexOf(name),
-  );
-  const appended = missing.filter(
-    (name) => !beforePin.includes(name) || negated.some((entry) => minimatch(entry, name)),
-  );
+  const appended = missing.filter((name) => !beforePin.includes(name));
   const withPins = names.toSpliced(index, 0, ...beforePin);
   const merged = [...withPins, ...appended];
-  const writeRc = useNpmrc && Array.isArray(rcList) && (!copyRc || rcAge);
-  const rcWithPins = writeRc && insertPnpmrcExclusions(source, beforePin, withPins, names[index]);
+  const rcWithPins =
+    useNpmrc && !unclearList && insertPnpmrcExclusions(source, beforePin, withPins, names[index]);
   const updated = rcWithPins && insertPnpmrcExclusions(rcWithPins, appended, merged);
   // Before pnpm 12, an empty YAML key also hides the user's list.
   const firstList =
     !useNpmrc &&
     (yamlList === undefined || (yamlList === null && pnpmCanBeIn(pnpmVersion, '>=12.0.0-0')));
+  const checkPin = beforePin.length > 0;
+  const checkSources = !unclearList && (firstList || checkPin);
+  const projectRc =
+    checkPin && hasYamlList && pnpmCanBeIn(pnpmVersion, '<11.0.0-0')
+      ? readPnpmrc(readFileIfExists(npmrc))
+      : rc;
   const otherSource =
-    firstList &&
-    ((yamlList === undefined && !rc) ||
+    checkSources &&
+    ((!projectRc && (checkPin || yamlList === undefined)) ||
       Object.keys(settings ?? {}).some((key) => isPnpmConfigSource(key) || key.includes('${')) ||
-      Object.keys(rc ?? {}).some(isPnpmConfigSource) ||
+      Object.keys(projectRc ?? {}).some(isPnpmConfigSource) ||
       Object.keys(process.env).some((key) =>
         isPnpmConfigSource(/^(?:pnpm|npm)_config_(.+)$/i.exec(key)?.[1] ?? ''),
       ) ||
       ['.pnpmfile.cjs', '.pnpmfile.mjs'].some((file) =>
-        PNPMFILE_LIST_RE.test(readFileIfExists(path.join(projectPath, file))),
+        pnpmfileUsesExclusions(path.join(projectPath, file)),
       ));
+  const projectList: unknown = checkPin ? projectRc?.[PNPMRC_EXCLUSIONS] : undefined;
   const hidden =
-    firstList && !otherSource ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : undefined;
-  const rcNeedsAdvice = useNpmrc && (copyRc ? !canCopyRc : !updated);
-  if (denied || dropsProjectRc || rcNeedsAdvice || otherSource || hidden) {
-    const missingUserNames = packages.filter((name) => !hidden?.includes(name));
+    checkSources && !otherSource
+      ? readPnpmUserExclusions(projectPath, npm, pnpmVersion, projectList)
+      : undefined;
+  if (unclearList || (useNpmrc && !updated) || otherSource || hidden) {
+    const missingUserNames = packages.filter((name) => checkPin || !hidden?.includes(name));
     if ((!dryRun || report) && missingUserNames.length > 0) {
       warnMigration(
-        `Migration did not add \`minimumReleaseAgeExclude\` to pnpm-workspace.yaml, because pnpm reads only one list, and one here could hide yours. To let new Vite+ versions through, make sure your own list has these packages: ${missingUserNames.join(', ')}`,
+        `Migration did not add the Vite+ packages to \`minimumReleaseAgeExclude\`, because that could hide or break a list you already have. To let new Vite+ versions through, make sure your list has these packages: ${missingUserNames.join(', ')}`,
         report,
       );
     }
@@ -457,10 +455,8 @@ function rewritePnpmExclusions(
   if (dryRun) {
     return true;
   }
-  if (updated && updated !== source) {
+  if (updated) {
     fs.writeFileSync(npmrc, updated);
-  }
-  if (updated && !copyRc) {
     return true;
   }
   if (!fs.existsSync(workspaceYaml)) {
