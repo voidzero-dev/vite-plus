@@ -1,0 +1,17 @@
+[[case]]
+name = "migration_tsx_decorators"
+vp = "local"
+local-registry = true
+env = { VP_NODE_VERSION = "22.23.4" }
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "A script with standard decorators prints the same output with the published tsx and, after the migration, with vpx and vite-plus/register. The local registry supplies tsx, and the migration installs the packed Vite+."
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vp", "run", "seed"], comment = "Before the migration, tsx runs the script" },
+  { argv = ["vp", "run", "preload"], comment = "The tsx preload gives the same output" },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  { argv = ["vpt", "print-file", "package.json"], comment = "The scripts use vpx and vite-plus/register, and the tsx devDependency is gone" },
+  { argv = ["vpt", "stat-file", "node_modules/tsx", "--assert", "missing"], comment = "No later step can use tsx" },
+  { argv = ["vp", "run", "seed"], comment = "vpx gives the same decorator order and values as tsx" },
+  { argv = ["vp", "run", "preload"], comment = "So does vite-plus/register" },
+]
