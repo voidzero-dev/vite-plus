@@ -157,14 +157,17 @@ fn next_system_tool(
     })
 }
 
-/// Whether `path` is Node.js itself. The shim of a manager is a script or a link
-/// to an executable with another name.
+/// Whether `path` is Node.js itself. The shim of a manager is a script, a link to
+/// an executable with another name, or a copy of the manager outside a Node.js
+/// installation. A Linux package without headers also counts as a manager.
 fn is_node_executable(path: &AbsolutePath) -> bool {
     let Ok(target) = path.as_path().canonicalize() else {
         return false;
     };
+    let headers = target.ancestors().nth(2).map(|prefix| prefix.join("include/node"));
     let mut start = [0; 2];
     target.file_stem().is_some_and(|name| name == "node")
+        && headers.is_some_and(|headers| headers.join("node_version.h").is_file())
         && File::open(&target).and_then(|mut file| file.read_exact(&mut start)).is_ok()
         && start != *b"#!"
 }
@@ -208,11 +211,14 @@ mod tests {
     fn manager_shims_are_not_node_executables() {
         let temp = tempfile::tempdir().unwrap();
         let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-        for directory in ["node/bin", "brew", "script", "link"] {
+        for directory in ["node/bin", "node/include/node", "brew", "script", "link", "proto"] {
             std::fs::create_dir_all(root.join(directory)).unwrap();
         }
         std::fs::write(root.join("node/bin/node"), b"\x7fELF").unwrap();
+        std::fs::write(root.join("node/include/node/node_version.h"), "").unwrap();
         std::fs::write(root.join("manager"), b"\x7fELF").unwrap();
+        // proto creates its shims as copies of one executable.
+        std::fs::write(root.join("proto/node"), b"\x7fELF").unwrap();
         std::fs::write(root.join("script/node"), "#!/bin/sh\n").unwrap();
         std::os::unix::fs::symlink(root.join("node/bin/node"), root.join("brew/node")).unwrap();
         std::os::unix::fs::symlink(root.join("manager"), root.join("link/node")).unwrap();
@@ -221,6 +227,7 @@ mod tests {
         assert!(is_node_executable(&root.join("brew/node")));
         assert!(!is_node_executable(&root.join("script/node")));
         assert!(!is_node_executable(&root.join("link/node")));
+        assert!(!is_node_executable(&root.join("proto/node")));
     }
 
     #[test]
