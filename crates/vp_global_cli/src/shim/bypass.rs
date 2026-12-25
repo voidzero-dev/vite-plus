@@ -123,15 +123,23 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
         }
         skipped.extend(previous.skipped_for(pid, call, |previous, for_manager, for_program| {
             let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, &cwd);
+            let is_on_path = |directory: &str| {
+                system_tools(tool, &path, &cwd).any(|(tool, _)| directory_of(&tool) == directory)
+            };
             let came_back = match tool {
                 // The asked manager is in `skipped`. Another tool that comes back
                 // during the question has no version either. Do not ask it here, or
                 // the questions could start each other without end.
                 "node" if is_question => Some(true),
-                // Some managers, such as Volta, remove their directory from PATH
-                // before they come back. The next tool is then the same for each
-                // answer, and a question would only start the manager again.
-                "node" if next(for_manager) == next(for_program) => Some(true),
+                // A manager such as Volta removes its directory from PATH before it
+                // comes back, so there is no directory to skip. The answer then
+                // matters only if a program can use a manager that was skipped.
+                "node"
+                    if !is_on_path(&previous.directory)
+                        && next(for_manager) == next(for_program) =>
+                {
+                    Some(false)
+                }
                 "node" => ask(previous, &cwd, &env),
                 _ => None,
             };
@@ -232,19 +240,27 @@ fn call_id(tool: &str, args: &[String], cwd: &AbsolutePath) -> u64 {
 }
 
 /// The first external tool outside `skipped` and the PATH entry that supplied it.
-///
-/// Compare resolved directories for loop detection, but keep the original entry
-/// for `VP_BYPASS`, which matches before relative paths and `~` are expanded.
 fn next_system_tool(
     tool: &str,
     path: &OsStr,
     skipped: &[String],
     cwd: &AbsolutePath,
 ) -> Option<(AbsolutePathBuf, OsString)> {
-    std::env::split_paths(path).find_map(|entry| {
+    system_tools(tool, path, cwd).find(|(tool, _)| !skipped.contains(&directory_of(tool)))
+}
+
+/// The external tools on PATH, each with the PATH entry that supplied it.
+///
+/// Compare resolved directories for loop detection, but keep the original entry
+/// for `VP_BYPASS`, which matches before relative paths and `~` are expanded.
+fn system_tools(
+    tool: &str,
+    path: &OsStr,
+    cwd: &AbsolutePath,
+) -> impl Iterator<Item = (AbsolutePathBuf, OsString)> {
+    std::env::split_paths(path).filter_map(move |entry| {
         let entry = std::env::join_paths([entry]).ok()?;
-        let candidate = find_external_tool_on_path_in(tool, &entry, cwd)?;
-        (!skipped.contains(&directory_of(&candidate))).then_some((candidate, entry))
+        Some((find_external_tool_on_path_in(tool, &entry, cwd)?, entry))
     })
 }
 
