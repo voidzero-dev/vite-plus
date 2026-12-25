@@ -24,6 +24,14 @@ The shim uses the session version.
 node: managed Node.js <version>
 ```
 
+## `cd alias && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH} node ../report-node.cjs`
+
+It also applies in a project that declares an invalid version.
+
+```
+node: managed Node.js <version>
+```
+
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} vp env use`
 
 Without a pin, the command removes the session version.

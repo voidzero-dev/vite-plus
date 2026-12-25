@@ -280,7 +280,7 @@ pub(crate) fn is_system_default(version: &str) -> bool {
     version.eq_ignore_ascii_case(SYSTEM_DEFAULT)
 }
 
-fn has_system_default(config: &Config) -> bool {
+pub(super) fn has_system_default(config: &Config) -> bool {
     config.default_node_version.as_deref().is_some_and(is_system_default)
 }
 
@@ -312,15 +312,13 @@ pub(crate) async fn uses_system_default(
     config: &Config,
     cwd: &AbsolutePath,
 ) -> Result<bool, Error> {
-    if !files_use_system_default(config, cwd).await? {
-        return Ok(false);
-    }
+    // A session version also applies where the project files are not valid.
     let has_session_version = vp_shared::EnvConfig::get()
         .node_version
         .as_deref()
         .is_some_and(|version| !version.trim().is_empty())
         || read_session_version().await.is_some();
-    Ok(!has_session_version)
+    Ok(!has_session_version && files_use_system_default(config, cwd).await?)
 }
 
 /// Like [`uses_system_default`], but without the session version.
@@ -795,9 +793,12 @@ mod tests {
         let project = root.join("project");
         let dependency = project.join("node_modules/dependency");
         let pinned = root.join("pinned");
-        for directory in [&home, &dependency, &pinned.join("node_modules/dependency")] {
+        let invalid = root.join("invalid");
+        for directory in [&home, &dependency, &invalid, &pinned.join("node_modules/dependency")] {
             std::fs::create_dir_all(directory).unwrap();
         }
+        let alias = r#"{ "devEngines": { "runtime": { "name": "node", "version": "lts/*" } } }"#;
+        std::fs::write(invalid.join("package.json"), alias).unwrap();
         let engines = r#"{ "engines": { "node": "20.18.0" } }"#;
         std::fs::write(dependency.join("package.json"), engines).unwrap();
         std::fs::write(pinned.join("package.json"), engines).unwrap();
@@ -812,6 +813,7 @@ mod tests {
             assert!(!uses_system_default(&config, &pinned).await.unwrap());
             let dependency = pinned.join("node_modules/dependency");
             assert!(!uses_system_default(&config, &dependency).await.unwrap());
+            assert!(uses_system_default(&config, &invalid).await.is_err());
 
             let lts = Config { default_node_version: Some("lts".into()), ..Config::default() };
             assert!(!uses_system_default(&lts, &project).await.unwrap());
@@ -824,6 +826,7 @@ mod tests {
 
             write_session_version("20.18.0").await.unwrap();
             assert!(!uses_system_default(&config, &project).await.unwrap());
+            assert!(!uses_system_default(&config, &invalid).await.unwrap());
             assert!(files_use_system_default(&config, &project).await.unwrap());
             delete_session_version().await.unwrap();
         })
@@ -832,6 +835,7 @@ mod tests {
         let version = Some(std::ffi::OsStr::new("20.18.0"));
         vp_shared::EnvConfig::with_vars_async(vars(VERSION_ENV_VAR, version), |_| async {
             assert!(!uses_system_default(&config, &project).await.unwrap());
+            assert!(!uses_system_default(&config, &invalid).await.unwrap());
         })
         .await;
 

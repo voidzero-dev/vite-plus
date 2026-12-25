@@ -9,6 +9,8 @@ steps = [
   { argv = ["node", "report-node.cjs", "parent", "pinned", "project", "project/packages/lib", "project/node_modules/dependency"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin, the shim runs the system Node.js. Children select Node.js again: a pin selects managed Node.js, and the `engines.node` of a dependency is no pin." },
   { argv = ["node", "../report-node.cjs"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The pin wins over the default." },
   { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["VP_NODE_VERSION", "20.20.2"]], comment = "The session version wins over the default." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"], ["VP_NODE_VERSION", "20.20.2"]], comment = "The project declares an invalid version. The session version still applies." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a session version, the shim reports the invalid version.", continue-on-failure = true },
   { argv = ["npm", "project", "project/packages/lib", "project/node_modules/dependency"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin or a default for npm, npm comes with the system Node.js. Its scripts keep that Node.js." },
   { argv = ["vp", "exec", "node", "../report-node.cjs"], cwd = "project", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "vp exec runs on the system Node.js." },
   { argv = ["vp", "exec", "node", "../report-node.cjs"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "In a pinned project it runs on managed Node.js." },
@@ -50,6 +52,7 @@ steps = [
   { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
   { argv = ["vp", "env", "use", "20.20.2"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A session version applies to all directories." },
   { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim uses the session version." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "It also applies in a project that declares an invalid version." },
   { argv = ["vp", "env", "use"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin, the command removes the session version." },
   { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim uses the system Node.js again." },
 ]
@@ -139,12 +142,30 @@ steps = [
 [[case]]
 name = "env_default_system_clean"
 vp = "global"
-comment = "The default `system` protects no managed version, and `vp env clean` does not try to resolve it."
+comment = "The default `system` is not a version that `vp env clean` can keep. It keeps the versions that global packages and the global CLI run on."
 env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
 seed-runtime = false
 steps = [
-  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2", "$VP_HOME/js_runtime/node/21.7.3"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.23.4/bin/node", ""], comment = "The global CLI runs on an installed version that it supports. The file has another name on Windows.", snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/js_runtime/node/22.23.4/node.exe", ""], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/bins/tool.json", '{ "name": "tool", "package": "tool", "version": "1.0.0", "nodeVersion": "18.20.8" }'], comment = "A global package runs on the Node.js version of its installation.", snapshot = false },
   { argv = ["vp", "env", "default", "system"], snapshot = false },
   { argv = ["vp", "env", "clean", "node"], cwd = "pinned", comment = "The pinned version stays." },
-  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2"], comment = "Only the unused version is gone." },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2", "$VP_HOME/js_runtime/node/21.7.3", "$VP_HOME/js_runtime/node/22.23.4"], comment = "Only the unused version, the third one, is gone." },
+  { argv = ["vp", "env", "clean", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/fake-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin, the system Node.js is current, so the command does not look for the latest LTS." },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2", "$VP_HOME/js_runtime/node/22.23.4"], comment = "The global package and the global CLI keep their versions." },
+]
+
+[[case]]
+name = "env_default_system_homebrew"
+vp = "global"
+comment = "Homebrew keeps npm outside the directory of Node.js. `vp env current` must report the npm that runs."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "../setup-homebrew.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], snapshot = false },
+  { argv = ["vp", "env", "current", "npm", "--json"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/homebrew/bin${PATH_SEPARATOR}${PATH}"]] },
+  { argv = ["node", "report-npm.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/homebrew/bin${PATH_SEPARATOR}${PATH}"]] },
 ]

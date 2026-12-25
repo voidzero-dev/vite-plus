@@ -43,6 +43,25 @@ The session version wins over the default.
 node: managed Node.js <version>
 ```
 
+## `cd alias && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH} VP_NODE_VERSION=20.20.2 node ../report-node.cjs`
+
+The project declares an invalid version. The session version still applies.
+
+```
+node: managed Node.js <version>
+```
+
+## `cd alias && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH} node ../report-node.cjs`
+
+Without a session version, the shim reports the invalid version.
+
+**Exit code:** 1
+
+```
+vp: Failed to resolve Node version: Configuration error: devEngines.runtime.version "lts/*" in <workspace>/alias/package.json is not a valid semver range (see devEngines spec). Use a semver version or range instead, or run `vp env pin lts` in that directory to pin the current LTS version
+vp: Run 'vp env doctor' for diagnostics
+```
+
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} npm project project/packages/lib project/node_modules/dependency`
 
 Without a pin or a default for npm, npm comes with the system Node.js. Its scripts keep that Node.js.

@@ -1127,22 +1127,13 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         }
     };
 
-    // The selection below reports a config that it cannot read.
+    // The selection below reports a config or a project file that is not valid.
     if tool == "node"
         && let Ok(config) = config::load_config().await
+        && let Ok(true) = config::uses_system_default(&config, &cwd).await
+        && let Some(exit_code) = super::system_node::run(args, &cwd, env.clone())
     {
-        match config::uses_system_default(&config, &cwd).await {
-            Ok(true) => {
-                if let Some(exit_code) = super::system_node::run(args, &cwd, env.clone()) {
-                    return exit_code;
-                }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                eprintln!("vp: Failed to resolve Node version: {error}");
-                return 1;
-            }
-        }
+        return exit_code;
     }
 
     // The flags of a pnpm command decide which pnpm version runs it, and

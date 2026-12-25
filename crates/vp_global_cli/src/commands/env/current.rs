@@ -253,34 +253,33 @@ async fn resolve_package_manager_info(
             )
             .get_bin_prefix()
         };
+        let executable = |name: &str| {
+            let path = bin_dir.join(name);
+            if cfg!(windows) { path.with_extension("cmd") } else { path }
+        };
         let bin_paths = selected_type
             .bin_names()
             .iter()
-            .map(|name| {
-                let path = bin_dir.join(name);
-                let path = if cfg!(windows) { path.with_extension("cmd") } else { path };
-                ((*name).to_string(), path.as_path().display().to_string())
-            })
+            .map(|name| ((*name).to_string(), executable(name).as_path().display().to_string()))
             .collect();
-        let manifest = bin_dir.join(if cfg!(windows) {
-            "node_modules/npm/package.json"
-        } else {
-            "../lib/node_modules/npm/package.json"
-        });
-        let version = tokio::fs::read_to_string(&manifest)
-            .await
-            .ok()
-            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-            .and_then(|manifest| manifest["version"].as_str().map(str::to_string));
+        let npm = executable("npm");
+        // `npm` can be a link to a shared package, a script, or a Corepack shim.
+        let version = vp_pm_cli::PackageManager::from_system_executable_offline(
+            vp_pm_cli::PackageManagerType::Npm,
+            &npm,
+            cwd,
+        )
+        .await
+        .map(|npm| npm.get_version().to_string());
         return Ok(Some(PackageManagerInfo {
             name: selected_type.to_string(),
-            version: version.clone().unwrap_or_else(|| "unknown".into()),
+            version: version.unwrap_or_else(|| "unknown".into()),
             source: "Node.js bundled npm".into(),
             source_path: None,
             project_root: selected
                 .and_then(|resolution| resolution.project_root)
                 .map(|path| path.as_path().display().to_string()),
-            installed: version.is_some(),
+            installed: tokio::fs::try_exists(&npm).await.unwrap_or(false),
             bin_paths,
             mode,
         }));

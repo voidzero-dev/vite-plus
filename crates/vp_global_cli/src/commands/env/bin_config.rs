@@ -170,31 +170,45 @@ impl BinConfig {
         Self::find_bins_where(|config| config.package == package_name).await
     }
 
+    /// The Node.js versions that the installed binaries run on.
+    pub async fn node_versions() -> Result<Vec<String>, Error> {
+        Ok(Self::list_all().await?.into_iter().map(|config| config.node_version).collect())
+    }
+
     /// Scan `<DATA>/bins` and return names of binaries matching a predicate.
     async fn find_bins_where(predicate: impl Fn(&BinConfig) -> bool) -> Result<Vec<String>, Error> {
+        let mut bins = Vec::new();
+        for config in Self::list_all().await? {
+            if predicate(&config) {
+                validate_bin_name(&config.name)?;
+                bins.push(config.name);
+            }
+        }
+        Ok(bins)
+    }
+
+    /// Read the configs in `<DATA>/bins`, except those that are not valid.
+    async fn list_all() -> Result<Vec<Self>, Error> {
         let bins_dir = Self::bins_dir()?;
         if !tokio::fs::try_exists(&bins_dir).await.unwrap_or(false) {
             return Ok(Vec::new());
         }
 
-        let mut bins = Vec::new();
+        let mut configs = Vec::new();
         let mut entries = tokio::fs::read_dir(&bins_dir).await?;
 
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "json") {
                 if let Ok(content) = tokio::fs::read_to_string(&path).await {
-                    if let Ok(config) = serde_json::from_str::<BinConfig>(&content) {
-                        if predicate(&config) {
-                            validate_bin_name(&config.name)?;
-                            bins.push(config.name);
-                        }
+                    if let Ok(config) = serde_json::from_str(&content) {
+                        configs.push(config);
                     }
                 }
             }
         }
 
-        Ok(bins)
+        Ok(configs)
     }
 }
 
