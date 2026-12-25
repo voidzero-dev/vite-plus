@@ -5,8 +5,8 @@ use vp_error::Error;
 
 use crate::{
     ast_grep,
-    eslint::rewrite_eslint_script,
-    prettier::rewrite_prettier_script,
+    eslint::{rewrite_eslint_script, rewrite_staged_eslint_script},
+    prettier::{rewrite_prettier_script, rewrite_staged_prettier_script},
     script_rewrite::{rewrite_bunx_commands, rewrite_pack_flags},
     vite_command::move_vite_command,
 };
@@ -96,16 +96,22 @@ fn transform_scripts_json(
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
 /// compound commands (`&&`, `||`, `|`), and quoted arguments.
-pub fn rewrite_eslint(scripts_json: &str) -> Result<Option<String>, Error> {
-    transform_scripts_json(scripts_json, rewrite_eslint_script)
+///
+/// `staged` is true if lint-staged runs the commands.
+pub fn rewrite_eslint(scripts_json: &str, staged: bool) -> Result<Option<String>, Error> {
+    let rewrite = if staged { rewrite_staged_eslint_script } else { rewrite_eslint_script };
+    transform_scripts_json(scripts_json, rewrite)
 }
 
 /// Rewrite Prettier scripts in JSON content: rename `prettier` → `vp fmt` and strip Prettier-only flags.
 ///
 /// Uses brush-parser to parse shell commands, so it correctly handles env var prefixes,
 /// compound commands (`&&`, `||`, `|`), and quoted arguments.
-pub fn rewrite_prettier(scripts_json: &str) -> Result<Option<String>, Error> {
-    transform_scripts_json(scripts_json, rewrite_prettier_script)
+///
+/// `staged` is true if lint-staged runs the commands.
+pub fn rewrite_prettier(scripts_json: &str, staged: bool) -> Result<Option<String>, Error> {
+    let rewrite = if staged { rewrite_staged_prettier_script } else { rewrite_prettier_script };
+    transform_scripts_json(scripts_json, rewrite)
 }
 
 /// rewrite scripts json content using rules from `rules_yaml`
@@ -189,12 +195,20 @@ mod tests {
 
     #[test]
     fn eslint_preserves_conditional_redirects() {
-        assert_conditional_redirects(crate::rewrite_eslint, "eslint --cache .", "vp lint .");
+        assert_conditional_redirects(
+            |json| crate::rewrite_eslint(json, false),
+            "eslint --cache .",
+            "vp lint .",
+        );
     }
 
     #[test]
     fn prettier_preserves_conditional_redirects() {
-        assert_conditional_redirects(crate::rewrite_prettier, "prettier --write .", "vp fmt .");
+        assert_conditional_redirects(
+            |json| crate::rewrite_prettier(json, false),
+            "prettier --write .",
+            "vp fmt .",
+        );
     }
 
     #[test]
@@ -698,7 +712,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, false).expect("failed to rewrite eslint");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
@@ -721,7 +735,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, false).expect("failed to rewrite eslint");
         assert!(updated.is_none());
     }
 
@@ -733,17 +747,17 @@ fix: vp pack
   "*.ts": "eslint --cache --fix"
 }
         "#;
-        let updated = rewrite_eslint(scripts_json).expect("failed to rewrite eslint");
+        let updated = rewrite_eslint(scripts_json, true).expect("failed to rewrite eslint");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
             r#"
 {
   "*.js": [
-    "vp lint --fix",
+    "vp lint --no-error-on-unmatched-pattern --fix",
     "oxfmt --fix"
   ],
-  "*.ts": "vp lint --fix"
+  "*.ts": "vp lint --no-error-on-unmatched-pattern --fix"
 }
         "#
             .trim()
@@ -759,7 +773,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
@@ -782,7 +796,7 @@ fix: vp pack
   "build": "vite build"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, false).expect("failed to rewrite prettier");
         assert!(updated.is_none());
     }
 
@@ -794,17 +808,17 @@ fix: vp pack
   "*.ts": "prettier --write --single-quote"
 }
         "#;
-        let updated = rewrite_prettier(scripts_json).expect("failed to rewrite prettier");
+        let updated = rewrite_prettier(scripts_json, true).expect("failed to rewrite prettier");
         assert!(updated.is_some());
         assert_eq!(
             updated.unwrap(),
             r#"
 {
   "*.js": [
-    "vp fmt",
+    "vp fmt --no-error-on-unmatched-pattern",
     "eslint --fix"
   ],
-  "*.ts": "vp fmt"
+  "*.ts": "vp fmt --no-error-on-unmatched-pattern"
 }
         "#
             .trim()

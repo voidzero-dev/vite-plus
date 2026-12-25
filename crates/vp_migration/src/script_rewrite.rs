@@ -1,5 +1,8 @@
 use brush_parser::ast;
 
+/// Without it, Oxlint and Oxfmt fail if they ignore all files that they get.
+pub(crate) const NO_UNMATCHED_ERROR_FLAG: &str = "--no-error-on-unmatched-pattern";
+
 /// Configuration for converting one flag (or set of aliases) into a different flag.
 /// Example: Prettier's `--list-different`/`-l` → `--check`.
 pub struct FlagConversion {
@@ -24,6 +27,9 @@ pub struct ScriptRewriteConfig {
     pub(crate) value_flags: &'static [&'static str],
     /// Flags to convert to a different flag.
     pub(crate) flag_conversions: &'static [FlagConversion],
+    /// Whether lint-staged runs the command. It appends the staged files, and a commit must not
+    /// fail because the tool ignores all of them.
+    pub(crate) staged: bool,
 }
 
 // Shell keywords after which a newline is cosmetic (not a statement terminator).
@@ -546,6 +552,16 @@ fn strip_flags_from_suffix(
         suffix.0.push(item);
     }
 
+    let has_unmatched_flag = || {
+        suffix.0.iter().any(|item| {
+            matches!(item, ast::CommandPrefixOrSuffixItem::Word(word)
+                if word.value.contains(NO_UNMATCHED_ERROR_FLAG))
+        })
+    };
+    if config.staged && !has_unmatched_flag() {
+        suffix.0.insert(start_idx, make_suffix_word(NO_UNMATCHED_ERROR_FLAG));
+    }
+
     if suffix.0.is_empty() {
         cmd.suffix = None;
     }
@@ -640,6 +656,7 @@ mod tests {
             boolean_flags: &["--cache"],
             value_flags: &[],
             flag_conversions: &[],
+            staged: false,
         };
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),

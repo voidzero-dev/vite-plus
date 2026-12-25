@@ -40,7 +40,7 @@ import {
   walkAstNodes,
 } from '../migrator.ts';
 import type { EslintPeer, MigrationReport } from '../report.ts';
-import type { DependencyBag, OxlintConfigFile } from './shared.ts';
+import type { DependencyBag, LintToolRewrite, OxlintConfigFile } from './shared.ts';
 import {
   findPackageDir,
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -904,7 +904,7 @@ export function rewriteEslintPackageJson(
  */
 export function rewriteToolLintStagedConfigFiles(
   projectPath: string,
-  rewriteFn: (json: string) => string | null,
+  rewriteFn: LintToolRewrite,
   toolName: string,
   report?: MigrationReport,
 ): void {
@@ -921,7 +921,7 @@ export function rewriteToolLintStagedConfigFiles(
       continue;
     }
     editJsonFile<Record<string, string | Array<string>>>(configPath, (config) =>
-      rewriteScriptMap(config, rewriteFn),
+      rewriteScriptMap(config, (json) => rewriteFn(json, true)),
     );
   }
   for (const filename of LINT_STAGED_OTHER_CONFIG_FILES) {

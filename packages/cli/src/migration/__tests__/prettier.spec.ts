@@ -271,7 +271,7 @@ describe('Prettier migration', () => {
       name: 'fixture',
       scripts: { format: 'vp fmt .' },
       devDependencies: {},
-      'lint-staged': { '*.ts': 'vp fmt' },
+      'lint-staged': { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
     });
     expect(report.prettierMigrated).toBe(true);
   });

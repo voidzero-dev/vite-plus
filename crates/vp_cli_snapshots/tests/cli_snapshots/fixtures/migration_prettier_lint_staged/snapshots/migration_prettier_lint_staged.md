@@ -54,7 +54,7 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
   staged: {
-    "*.ts": "vp fmt"
+    "*.ts": "vp fmt --no-error-on-unmatched-pattern"
   },
   fmt: {
     semi: true,

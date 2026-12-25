@@ -740,6 +740,7 @@ export function lookupSetting<T>(table: Readonly<Record<string, T>>, key: string
 }
 
 type NativeScriptRewrite = (serialized: string) => string | null | undefined;
+export type LintToolRewrite = (serialized: string, staged?: boolean) => string | null | undefined;
 type Scripts = Record<string, string>;
 type StagedCommands = Record<string, string | Array<string>>;
 
@@ -768,13 +769,14 @@ export function rewriteScriptMap(
 /** Rewrite the command fields that both ESLint and Prettier can appear in. */
 export function rewritePackageScriptFields(
   pkg: { scripts?: Scripts; 'lint-staged'?: StagedCommands },
-  rewrite: NativeScriptRewrite,
+  rewrite: LintToolRewrite,
 ): boolean {
   const scripts = pkg.scripts && rewriteScriptMap(pkg.scripts, rewrite);
   if (scripts) {
     pkg.scripts = scripts;
   }
-  const staged = pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], rewrite);
+  const staged =
+    pkg['lint-staged'] && rewriteScriptMap(pkg['lint-staged'], (json) => rewrite(json, true));
   if (staged) {
     pkg['lint-staged'] = staged;
   }
