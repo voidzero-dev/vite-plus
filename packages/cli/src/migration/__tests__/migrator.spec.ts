@@ -7085,6 +7085,7 @@ describe('ensureVitePlusBootstrap', () => {
     expect(workspace.minimumReleaseAgeExclude).toContain('@vitest/*');
     expect(workspace.minimumReleaseAgeExclude).toContain('tsrs');
     expect(workspace.minimumReleaseAgeExclude).toContain('@tsrs/*');
+    expect(workspace.minimumReleaseAgeExclude).toContain('@oxc-project/*');
     // The user's own entry and the vite-plus/ox families are preserved.
     expect(workspace.minimumReleaseAgeExclude).toContain('my-internal-pkg');
     expect(workspace.minimumReleaseAgeExclude).toContain('vite-plus');
@@ -7215,6 +7216,7 @@ describe('ensureVitePlusBootstrap', () => {
         'min-release-age-exclude[]=@tsrs/*',
         'min-release-age-exclude[]=oxfmt',
         'min-release-age-exclude[]=@oxfmt/*',
+        'min-release-age-exclude[]=@oxc-project/*',
         'min-release-age-exclude[]=vitest',
         'min-release-age-exclude[]=@vitest/*',
         'fund=false',
@@ -7261,6 +7263,8 @@ describe('ensureVitePlusBootstrap', () => {
       '@voidzero-dev/vite-plus-core',
       '@oxlint/binding-linux-x64-gnu',
       '@oxfmt/binding-win32-x64-msvc',
+      '@oxc-project/runtime',
+      '@oxc-project/types',
       '@vitest/web-worker',
     ]) {
       expect(migrated.split(`"${name}"`)).toHaveLength(2);
@@ -7292,6 +7296,7 @@ describe('ensureVitePlusBootstrap', () => {
     expect(yarnrc.npmPreapprovedPackages).toContain('@my-org/*');
     expect(yarnrc.npmPreapprovedPackages).toContain('vite-plus');
     expect(yarnrc.npmPreapprovedPackages).toContain('@oxlint/*');
+    expect(yarnrc.npmPreapprovedPackages).toContain('@oxc-project/*');
     expect(yarnrc.npmPreapprovedPackages).toContain('vitest');
     expect(yarnrc.npmPreapprovedPackages).toContain('@vitest/*');
   });

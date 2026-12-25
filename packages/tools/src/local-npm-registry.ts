@@ -13,6 +13,8 @@
 //   a registry for cases with `local-registry = true`. Fixtures may provide a
 //   `./mock-manifest.json` (keyed by URL path, e.g. `"@your-org/create"`) and
 //   `./tarballs/<name>` in their case directory (the `create_org_*` cases).
+//   `./mock-publish-times.json` maps a package, or a scope such as `@org/*`, to
+//   the publish time of all its upstream versions, for release-age gates.
 // - ecosystem e2e: `patch-project.ts` serves the e2e tgz artifacts with
 //   `--packages-dir` so `vp migrate` / `vp install` resolve the local build
 //   through the standard registry code paths.
@@ -60,7 +62,12 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 import type { JsonObject, JsonValue } from '../../cli/src/utils/json-value.ts';
-import { isObjectValue, parseJsonObject, isStringRecord } from '../../cli/src/utils/json-value.ts';
+import {
+  isObjectValue,
+  isStringRecord,
+  parseJsonObject,
+  parseJsonValue,
+} from '../../cli/src/utils/json-value.ts';
 import { exitCodeFromClose } from './exit-code.ts';
 import { packLocalVitePlusPackages } from './pack-local-vite-plus.ts';
 import { RegistryCache, rewriteTarballs, upstreamUrl } from './registry-cache.ts';
@@ -265,6 +272,10 @@ if (pack && !packagesDir) {
 
 const fixtureManifest = existsSync('./mock-manifest.json')
   ? parseJsonObject(readFileSync('./mock-manifest.json', 'utf8'))
+  : {};
+
+const publishTimes = existsSync('./mock-publish-times.json')
+  ? parseJsonObject(readFileSync('./mock-publish-times.json', 'utf8'))
   : {};
 
 const sharedManifest: JsonObject = {};
@@ -532,6 +543,22 @@ function loadLocalPackages(): void {
 // runner validates them under its package lock before making any requests.
 if (!snapshotRunner) {
   loadLocalPackages();
+}
+
+/** Give each version the time from the fixture's `mock-publish-times.json`, if it sets one. */
+function mockPublishTimes(name: string, response: JsonValue): JsonValue {
+  const publishTime = publishTimes[name] ?? publishTimes[`${name.split('/')[0]}/*`];
+  if (publishTime === undefined || !isObjectValue(response)) {
+    return response;
+  }
+  // The short metadata has no `time`. pnpm reads `modified` there, and an old date ends its check.
+  const mocked: JsonObject = { ...response, modified: publishTime };
+  if (isObjectValue(response.time)) {
+    mocked.time = Object.fromEntries(
+      Object.keys(response.time).map((version) => [version, publishTime]),
+    );
+  }
+  return mocked;
 }
 
 // Serialize a manifest/packument with its `{REGISTRY}` placeholders (only our
@@ -816,7 +843,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
         address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
       const body =
         response.contentType.includes('json') && response.status === 200
-          ? serializeForRegistry(JSON.parse(response.body.toString()), registry)
+          ? serializeForRegistry(
+              mockPublishTimes(key, parseJsonValue(response.body.toString())),
+              registry,
+            )
           : response.body;
       res.writeHead(response.status, { 'content-type': response.contentType });
       res.end(req.method === 'HEAD' ? undefined : body);

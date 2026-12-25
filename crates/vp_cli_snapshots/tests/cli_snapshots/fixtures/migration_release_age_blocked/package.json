@@ -1,0 +1,5 @@
+{
+  "name": "migration-release-age-blocked",
+  "private": true,
+  "packageManager": "npm@11.17.0"
+}
