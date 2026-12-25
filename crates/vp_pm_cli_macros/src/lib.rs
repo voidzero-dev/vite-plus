@@ -434,6 +434,7 @@ impl FieldSupport {
 struct Clause {
     manager: Manager,
     versions: Vec<VersionCondition>,
+    hint: Option<LitStr>,
 }
 
 #[derive(Clone)]
@@ -458,8 +459,9 @@ impl Clause {
                 )
             }
         });
+        let hint = self.hint.iter().map(|hint| quote!(.with_hint(#hint)));
         quote! {
-            crate::resolution::PmSupportRule::manager(#manager) #(#versions)*
+            crate::resolution::PmSupportRule::manager(#manager) #(#versions)* #(#hint)*
         }
     }
 }
@@ -531,14 +533,20 @@ impl Parse for Clause {
         };
 
         let mut versions = Vec::new();
-        if !input.is_empty() && !input.peek(Token![,]) {
+        if !input.is_empty() && !input.peek(Token![,]) && !input.peek(Token![=>]) {
             versions.push(input.parse()?);
             while input.peek(Token![&&]) {
                 input.parse::<Token![&&]>()?;
                 versions.push(input.parse()?);
             }
         }
-        Ok(Self { manager, versions })
+        let hint = if input.peek(Token![=>]) {
+            input.parse::<Token![=>]>()?;
+            Some(input.parse()?)
+        } else {
+            None
+        };
+        Ok(Self { manager, versions, hint })
     }
 }
 
@@ -641,12 +649,29 @@ mod tests {
     }
 
     #[test]
+    fn expands_hints_with_and_without_version_bounds() {
+        let output = pm_args_impl(quote! {
+            struct Demo {
+                #[arg(long, not_supported(npm => "Use A.", yarn >= "2" => "Use B.", bun))]
+                json: bool,
+            }
+        })
+        .unwrap()
+        .to_string();
+
+        assert_eq!(output.matches("with_hint").count(), 2);
+        assert!(output.contains("\"Use A.\""));
+        assert!(output.contains("\"Use B.\""));
+    }
+
+    #[test]
     fn rejects_invalid_conjoined_version_bounds() {
         for clauses in [
             quote!(yarn >= "2" &&),
             quote!(yarn >= "2" && < "invalid"),
             quote!(yarn >= "2" && npm < "4.9.3"),
             quote!(yarn >= "2" || < "4.9.3"),
+            quote!(yarn =>),
         ] {
             assert!(syn::parse2::<ClauseList>(clauses).is_err());
         }
