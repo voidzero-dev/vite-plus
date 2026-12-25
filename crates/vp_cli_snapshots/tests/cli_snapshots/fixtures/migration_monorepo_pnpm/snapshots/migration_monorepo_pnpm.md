@@ -242,7 +242,6 @@ export default defineConfig({
       }
     ]
   },
-
 });
 ```
 

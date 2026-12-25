@@ -13589,6 +13589,31 @@ export default { define: { RULES: JSON.stringify(rules) } };
     );
   });
 
+  it('sets up hooks without the default staged config if a shared object has one', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    const viteConfig = `const shared = { staged: { '*.ts': 'vp check' } };\nexport default { ...shared };\n`;
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+
+    expect(installGitHooks(tmpDir, true)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+  });
+
+  it('keeps lint-staged rules that a shared staged config would replace', () => {
+    const rules = { '*.js': 'eslint --fix' };
+    writePkgAt(tmpDir, { devDependencies: { 'lint-staged': '^16.2.7' }, 'lint-staged': rules });
+    const viteConfig = `const shared = { staged: { '*.ts': 'vp check' } };\nexport default { ...shared };\n`;
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(false);
+    expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty('lint-staged', rules);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('Failed to merge staged config into'),
+    ]);
+  });
+
   it.each([
     ['a config', true, {}, '{ fmt: {} }', true],
     ['a script', false, { format: 'npx prettier --write .' }, '{}', true],

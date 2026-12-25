@@ -7,6 +7,7 @@ import type { ExternalPluginEntry, OxlintConfig } from 'oxlint';
 
 import {
   hasConfigKey,
+  isConfigKeyOverridden,
   keepsPrettier,
   readLiteralConfig,
   removeConfigKey,
@@ -209,7 +210,10 @@ export async function migratePrettierToOxfmt(
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
-    if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
+    if (
+      viteConfigPath &&
+      (hasConfigKey(viteConfigPath, 'fmt') || isConfigKeyOverridden(viteConfigPath, 'fmt'))
+    ) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {

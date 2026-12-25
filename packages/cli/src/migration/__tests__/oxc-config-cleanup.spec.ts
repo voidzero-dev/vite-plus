@@ -839,6 +839,59 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('.oxlintrc.json')).toBe(false);
   });
 
+  it.each([
+    {
+      name: 'keeps an .oxfmtrc.json that a spread always replaces',
+      spread: '...shared',
+      expected: {
+        changed: false,
+        warnings: [expect.stringContaining('already has a fmt config. Merge it manually.')],
+        kept: true,
+        merged: false,
+      },
+    },
+    {
+      name: 'merges an .oxfmtrc.json that a spread replaces in one mode',
+      spread: "...(mode === 'test' ? shared : {})",
+      expected: { changed: true, warnings: [], kept: false, merged: true },
+    },
+  ])('$name', ({ spread, expected }) => {
+    fs.rmSync(path.join(project, '.oxlintrc.json'));
+    write(
+      'vite.config.ts',
+      `const shared = { fmt: { printWidth: 120 } };\nexport default defineConfig(({ mode }) => ({ fmt: {}, ${spread} }));\n`,
+    );
+
+    const { changed, warnings } = migrateFullAgain();
+
+    expect({
+      changed,
+      warnings,
+      kept: exists('.oxfmtrc.json'),
+      merged: fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8').includes('singleQuote'),
+    }).toEqual(expected);
+  });
+
+  it.each([
+    ['always sets fmt', '({ ...shared })', 'already has a fmt config. Merge it manually.'],
+    [
+      'sets fmt in one of two results',
+      "{ if (mode === 'test') return { ...shared }; return createConfig(); }",
+      'Failed to merge ',
+    ],
+  ])('keeps the configs in a first migration if a shared object %s', (_, body, warning) => {
+    fs.rmSync(path.join(project, '.oxlintrc.json'));
+    write(
+      'vite.config.ts',
+      `const shared = { fmt: { printWidth: 120 } };\nexport default defineConfig(({ mode }) => ${body});\n`,
+    );
+
+    const { warnings } = migrate();
+
+    expect(exists('.oxfmtrc.json')).toBe(true);
+    expect(warnings).toContainEqual(expect.stringContaining(warning));
+  });
+
   it('keeps only the workspace config that a path leads to', () => {
     write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
     for (const name of ['a', 'my app']) {

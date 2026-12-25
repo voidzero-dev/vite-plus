@@ -19,3 +19,14 @@ steps = [
   { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert-not", "file"] },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The function keeps its shape and gets the fmt block" },
 ]
+
+[[case]]
+name = "migration_prettier_rerun_shared_fmt"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = { fmt: { printWidth: 120 } };\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "The spread would replace a merged fmt block, so Prettier stays" },
+  { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert", "file"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The shared fmt block stays the only one" },
+]

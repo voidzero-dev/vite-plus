@@ -219,6 +219,30 @@ describe('Prettier migration', () => {
     expect(report.removedConfigCount).toBe(0);
   });
 
+  it.each([
+    ['a spread', '({ fmt: {}, ...shared })'],
+    ['a spread and no default block', '({ ...shared })'],
+  ])('keeps Prettier when the Vite config sets fmt with %s', async (_, config) => {
+    const viteConfig = `import { defineConfig } from 'vite-plus';\n\nconst shared = { fmt: { printWidth: 120 } };\nexport default defineConfig(() => ${config});\n`;
+    writeProjectFile('vite.config.ts', viteConfig);
+    writeProjectFile('.prettierrc.json', { semi: false });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(mockRunCommandSilently).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+    expect(report.warnings).toEqual([
+      'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {
     const config = '{ invalid json }';
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);

@@ -58,6 +58,5 @@ export default defineConfig({
   staged: {
     "*.ts": "vp check --fix"
   },
-
 });
 ```

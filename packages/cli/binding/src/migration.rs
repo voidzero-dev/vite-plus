@@ -297,6 +297,8 @@ pub fn append_create_template(source: String, entry_json: String) -> MergeJsonCo
 /// * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
 /// * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
 /// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
+/// * `allow_override` - Merge even if `isConfigKeyOverridden`, for a caller that moves the block
+///   afterwards. Otherwise, such a merge reports `updated: false`.
 ///
 /// # Returns
 ///
@@ -317,11 +319,13 @@ pub fn merge_json_config(
     vite_config_path: String,
     json_config_path: String,
     config_key: String,
+    allow_override: Option<bool>,
 ) -> Result<MergeJsonConfigResult> {
     let result = vp_migration::merge_json_config(
         Path::new(&vite_config_path),
         Path::new(&json_config_path),
         &config_key,
+        allow_override.unwrap_or(false),
     )
     .map_err(anyhow::Error::from)?;
 
@@ -385,6 +389,15 @@ pub fn upsert_json_config(
 pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bool> {
     let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
+}
+
+/// Whether a later spread or a returned variable always replaces the `config_key` block that
+/// `mergeJsonConfig` adds. Only variables of the same file count.
+#[napi]
+pub fn is_config_key_overridden(vite_config_path: String, config_key: String) -> Result<bool> {
+    let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
+    Ok(vp_migration::is_config_key_overridden(&content, &config_key)
+        .map_err(anyhow::Error::from)?)
 }
 
 /// Remove a top-level key from a recognized Vite config object.

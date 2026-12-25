@@ -8,6 +8,7 @@ import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
+  isConfigKeyOverridden,
   parseConfigArgs,
   parseLiteralCommands,
   readLiteralConfig,
@@ -435,7 +436,7 @@ export function installGitHooks(
       if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
-    } else {
+    } else if (pkg['lint-staged'] !== undefined || !sharesStagedConfig(projectPath)) {
       const stagedConfig =
         pkg['lint-staged'] ??
         (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
@@ -748,6 +749,12 @@ function formatsWithPrettier(
       !('check' in JSON.parse(settings)) &&
       !!readInjectedDefaults(viteConfigPath, 'fmt'))
   );
+}
+
+/** Whether a shared object of the Vite config supplies `staged`, so the defaults have no effect. */
+function sharesStagedConfig(projectPath: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  return !!viteConfig && isConfigKeyOverridden(path.join(projectPath, viteConfig), 'staged');
 }
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {

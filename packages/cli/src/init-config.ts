@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
+import { hasConfigKey, isConfigKeyOverridden, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
@@ -115,6 +115,12 @@ function resolveInitSpec(command: string | undefined, args: Array<string>): Init
   return spec;
 }
 
+function setsConfigKey(viteConfigPath: string, configKey: string): boolean {
+  return (
+    hasConfigKey(viteConfigPath, configKey) || isConfigKeyOverridden(viteConfigPath, configKey)
+  );
+}
+
 export function inspectInitCommand(
   command: string | undefined,
   args: Array<string>,
@@ -131,7 +137,7 @@ export function inspectInitCommand(
     configKey: spec.configKey,
     projectPath,
     viteConfigPathWithExistingKey:
-      viteConfigPath && hasConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
+      viteConfigPath && setsConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
     // The tools write their default filenames. --config is not an output path.
     configPathsAbsentBeforeRun: spec.defaultConfigFiles
       .map((filename) => path.join(projectPath, filename))
@@ -154,7 +160,7 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   const viteConfigPath = ensureViteConfigPath(projectPath);
-  if (hasConfigKey(viteConfigPath, configKey)) {
+  if (setsConfigKey(viteConfigPath, configKey)) {
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
   }

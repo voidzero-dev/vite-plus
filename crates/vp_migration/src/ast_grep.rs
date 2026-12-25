@@ -3,28 +3,6 @@ use ast_grep_core::{AstGrep, replacer::Replacer, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
 use vp_error::Error;
 
-/// Apply ast-grep rules to content and return the transformed content
-///
-/// This is the core transformation function that:
-/// 1. Parses the rule YAML
-/// 2. Applies each rule to find matches
-/// 3. Replaces matches from back to front to maintain correct positions
-///
-/// # Arguments
-///
-/// * `content` - The source content to transform
-/// * `rule_yaml` - The ast-grep rules in YAML format
-///
-/// # Returns
-///
-/// A tuple of (`transformed_content`, `was_updated`)
-pub fn apply_rules(content: &str, rule_yaml: &str) -> Result<(String, bool), Error> {
-    let rules = load_rules(rule_yaml)?;
-    let result = apply_loaded_rules(content, &rules);
-    let updated = result != content;
-    Ok((result, updated))
-}
-
 /// Load ast-grep rules from YAML string
 pub fn load_rules(yaml: &str) -> Result<Vec<RuleConfig<SupportLang>>, Error> {
     let globals = GlobalRules::default();
@@ -93,7 +71,7 @@ pub fn apply_loaded_rules<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_rules;
+    use super::{apply_loaded_rules, load_rules};
 
     #[test]
     fn later_rules_see_earlier_edits_and_updated_offsets() {
@@ -116,9 +94,8 @@ rule:
   pattern: intermediateName()
 fix: after()
 "#;
-        let (result, updated) = apply_rules("before(); before();", rules).unwrap();
+        let result = apply_loaded_rules("before(); before();", &load_rules(rules).unwrap());
         assert_eq!(result, "after(); after();");
-        assert!(updated);
     }
 
     #[test]
@@ -136,8 +113,7 @@ rule:
   pattern: echo $TEXT
 fix: printf $TEXT
 "#;
-        let (result, updated) = apply_rules("echo hello", rules).unwrap();
+        let result = apply_loaded_rules("echo hello", &load_rules(rules).unwrap());
         assert_eq!(result, "printf hello");
-        assert!(updated);
     }
 }
