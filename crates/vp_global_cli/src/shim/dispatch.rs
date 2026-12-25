@@ -1091,9 +1091,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         return 1;
     }
 
-    if tool == "node"
-        && let Some(exit_code) = super::system_node::answer_query(args, &env)
-    {
+    if let Some(exit_code) = super::bypass::answer_query(tool, args) {
         return exit_code;
     }
 

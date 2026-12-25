@@ -3,6 +3,7 @@
 // MANAGER_SELECTED. Elsewhere it runs the next `node` on PATH, which is the
 // Vite+ shim, as mise does. `exec-manager` keeps the process ID on Unix, and
 // `spawn-manager` starts a new process. A Windows batch file always starts one.
+// `option-manager` also adds an option to each call.
 const { mkdirSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
@@ -12,9 +13,10 @@ process.chdir(__dirname);
 const windows = process.platform === 'win32';
 const system = path.resolve('system-bin', windows ? 'node.exe' : 'node');
 
-for (const [directory, run] of [
-  ['exec-manager', 'exec '],
-  ['spawn-manager', ''],
+for (const [directory, run, option] of [
+  ['exec-manager', 'exec ', ''],
+  ['spawn-manager', '', ''],
+  ['option-manager', '', '--no-warnings '],
 ]) {
   mkdirSync(directory);
   if (windows) {
@@ -24,7 +26,7 @@ for (const [directory, run] of [
       '  set MANAGER_SELECTED=yes',
       `  "${system}" %*`,
       ') else (',
-      '  "%VP_HOME%\\bin\\node.exe" %*',
+      `  "%VP_HOME%\\bin\\node.exe" ${option}%*`,
       ')',
       '',
     ];
@@ -36,7 +38,7 @@ for (const [directory, run] of [
       '  export MANAGER_SELECTED=yes',
       `  ${run}"${system}" "$@"`,
       'else',
-      `  ${run}"$VP_HOME/bin/node" "$@"`,
+      `  ${run}"$VP_HOME/bin/node" ${option}"$@"`,
       'fi',
       '',
     ];

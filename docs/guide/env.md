@@ -80,7 +80,7 @@ npm comes with the selected Node.js, unless a [package-manager version](#package
 
 Keep managed mode (`vp env on`) for this default. `vp env off` also prefers the system Node.js in projects that declare a version.
 
-If the next `node` belongs to a version manager, the manager selects the version. When it has none for the directory, the `node` after it on `PATH` runs. Some managers start the Vite+ shim again in a new process, which can repeat without end, mainly on Windows. The shim then stops with an error. Select a version in the manager, or set another default.
+If the next `node` belongs to a version manager, the manager selects the version. When it has none for the directory, the `node` after it on `PATH` runs. A manager that adds arguments to `node` can start the Vite+ shim again without end. The shim then stops with an error. Select a version in the manager, or set another default.
 
 ## Package-Manager Selection
 

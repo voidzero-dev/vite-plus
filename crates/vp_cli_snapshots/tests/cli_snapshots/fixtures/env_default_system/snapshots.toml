@@ -82,7 +82,7 @@ steps = [
 name = "env_default_system_skips_a_manager_that_falls_back"
 vp = "global"
 comment = "A version manager without a selected version runs the next node on PATH, which is the managed shim. The shim must then try the next system Node.js."
-# The shim recognizes the manager by its process ID, which only `exec` keeps.
+# A Windows batch file always starts a new process, as in the next case.
 skip-platforms = ["windows"]
 steps = [
   { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
@@ -96,15 +96,29 @@ steps = [
 ]
 
 [[case]]
-name = "env_default_system_stops_a_manager_that_starts_new_processes"
+name = "env_default_system_skips_a_manager_that_starts_new_processes"
 vp = "global"
-comment = "A manager that starts a new process to run the shim again looks like a program that calls node. The shim stops such a chain at a fixed depth."
+comment = "A version manager can also start a new process to run the managed shim. The process ID then differs, as for a program that calls node."
 env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
 steps = [
   { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
   { argv = ["node", "../setup-managers.cjs"], cwd = "pinned", snapshot = false },
   { argv = ["vp", "env", "default", "system"], snapshot = false },
-  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The error names the directory of the manager.", continue-on-failure = true },
+  { argv = ["node", "report-node.cjs", "parent", "selected", "pinned"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The manager selects Node.js only for the child that runs where it has a version. A pin wins over the manager." },
+  { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "npm runs on the Node.js that the manager falls back to." },
+  { argv = ["node", "report-commands.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The inspection commands report the Node.js that runs, not the manager." },
+]
+
+[[case]]
+name = "env_default_system_stops_a_manager_that_changes_the_arguments"
+vp = "global"
+comment = "A manager that comes back with other arguments looks like a program that calls node. The shim stops such a chain at a fixed depth."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["node", "../setup-managers.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], snapshot = false },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/option-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The error names the directory of the manager.", continue-on-failure = true },
 ]
 
 [[case]]

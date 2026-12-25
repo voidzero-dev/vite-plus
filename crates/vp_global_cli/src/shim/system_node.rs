@@ -4,9 +4,9 @@
 //! `node` shim runs the next `node` on PATH as it is. The other commands need the
 //! path of the executable, and ask a version manager for it.
 
-use std::path::Path;
+use std::{fs::File, io::Read, path::Path, process::Output};
 
-use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
+use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
@@ -15,51 +15,9 @@ use super::{
 };
 use crate::error::Error;
 
-/// The arguments that ask Node.js for the path of its executable.
-const QUERY: [&str; 2] = ["-p", "process.execPath"];
-
 /// Run the next system `node` on PATH, or return `None` to use the latest LTS.
 pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Option<i32> {
-    run_outside(Vec::new(), args, cwd, env)
-}
-
-/// Run `node` for [`resolve`], when the version manager that it asks starts the
-/// shim. Returns `None` if this run is not a part of such a query.
-///
-/// The config, a pin, and the tools of a parent process have no effect, because
-/// the query is about the Node.js behind the manager.
-pub(super) fn answer_query(args: &[String], env: &ToolPathEnv) -> Option<i32> {
-    // A manager can also start other Node.js programs, which inherit the variable.
-    if args != QUERY {
-        return None;
-    }
-    let query = std::env::var(env_vars::VP_SYSTEM_NODE_QUERY).ok()?;
-    let cwd = vt_path::current_dir().ok()?;
-    // Without another Node.js, print nothing.
-    Some(run_outside(asked_directory(&query), args, &cwd, env.clone()).unwrap_or(0))
-}
-
-/// The directory of the manager that [`resolve`] asked, if that manager came back
-/// with `exec`. The `node` shim also skips such a manager, but no other one.
-fn asked_directory(query: &str) -> Vec<String> {
-    #[cfg(unix)]
-    if let Some((pid, directory)) = query.split_once(':')
-        && pid == std::os::unix::process::parent_id().to_string()
-    {
-        return vec![directory.to_owned()];
-    }
-    #[cfg(windows)]
-    let _ = query;
-    Vec::new()
-}
-
-fn run_outside(
-    skipped: Vec<String>,
-    args: &[String],
-    cwd: &AbsolutePath,
-    env: ToolPathEnv,
-) -> Option<i32> {
-    match bypass::run_next_system_tool("node", args, cwd, env, skipped, is_outside_vite_plus) {
+    match bypass::run_next_system_tool("node", args, cwd, env, is_outside_vite_plus) {
         Outcome::Ran(exit_code) => Some(exit_code),
         Outcome::NotFound { .. } => None,
         Outcome::Loop { directory, .. } => {
@@ -79,65 +37,62 @@ fn run_outside(
 /// when that is the latest LTS.
 pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some((node, _)) = bypass::next_system_tool("node", &path, &[], cwd, is_outside_vite_plus)
-    else {
-        return Ok(None);
-    };
-    // On Windows, the shim of a manager can also be a `node.exe`.
-    if cfg!(unix) && is_installation(&node) {
-        return Ok(Some(link_target(node)));
+    let mut skipped = Vec::new();
+    while let Some((node, _)) =
+        bypass::next_system_tool("node", &path, &skipped, cwd, is_outside_vite_plus)
+    {
+        // On Windows, the shim of a manager can also be a `node.exe`.
+        if cfg!(unix) && is_installation(&node) {
+            return Ok(Some(link_target(node)));
+        }
+        let question = bypass::question(node.as_path(), cwd);
+        let output = tokio::process::Command::from(question).output().await;
+        match output.map_err(|error| error.to_string()).and_then(|output| parse_answer(&output)) {
+            Ok(Some(executable)) => return Ok(Some(executable)),
+            // A manager without a version runs the next `node` on PATH.
+            Ok(None) => skipped.push(bypass::directory_of(&node)),
+            Err(error) => {
+                let node = node.as_path().display();
+                return Err(Error::Other(
+                    format!("The system Node.js at {node} does not run: {error}").into(),
+                ));
+            }
+        }
     }
-    let output = tokio::process::Command::new(node.as_path())
-        .args(QUERY)
-        .current_dir(cwd.as_path())
-        // User preloads belong to the actual command, not to this query.
-        .env_remove("NODE_OPTIONS")
-        .env(
-            env_vars::VP_SYSTEM_NODE_QUERY,
-            format!("{}:{}", std::process::id(), bypass::directory_of(&node)),
-        )
-        .output()
-        .await;
-    let error = match output {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            match parse_executable(&stdout) {
-                Ok(executable) => return Ok(executable),
-                Err(error) => error,
-            }
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.trim().is_empty() {
-                output.status.to_string()
-            } else {
-                stderr.trim().to_owned()
-            }
-        }
-        Err(error) => error.to_string(),
-    };
-    Err(Error::Other(
-        format!("The system Node.js at {} does not run: {error}", node.as_path().display()).into(),
-    ))
+    Ok(None)
 }
 
-/// Whether `node` is in a Node.js installation with headers. Any other `node` can
-/// be a wrapper without npm beside it, so [`resolve`] asks it for its path.
+/// Whether `node` is in a Node.js installation with headers, and needs no question.
+/// Any other `node` can be the shim of a version manager, or a wrapper without npm
+/// beside it.
 fn is_installation(node: &AbsolutePath) -> bool {
-    bypass::is_node_executable(node)
-        && node.as_path().canonicalize().is_ok_and(|node| {
-            let prefix = node.ancestors().nth(2);
-            prefix.is_some_and(|prefix| prefix.join("include/node/node_version.h").is_file())
-        })
+    let Ok(target) = node.as_path().canonicalize() else {
+        return false;
+    };
+    let headers = target.ancestors().nth(2).map(|prefix| prefix.join("include/node"));
+    let mut start = [0; 2];
+    target.file_name().is_some_and(|name| name == "node")
+        && headers.is_some_and(|headers| headers.join("node_version.h").is_file())
+        && File::open(&target).and_then(|mut file| file.read_exact(&mut start)).is_ok()
+        && start != *b"#!"
 }
 
-/// Read the path that `node -p process.execPath` printed. An empty output means
-/// that a manager came back to the shim, which found no other Node.js.
-fn parse_executable(stdout: &str) -> Result<Option<AbsolutePathBuf>, String> {
-    // A wrapper can print other lines before it runs Node.js.
-    let Some(executable) = stdout.trim().lines().last() else {
+/// Read the answer of a `node` to [`bypass::question`]. `None` means that it is a
+/// manager that runs the shim again.
+fn parse_answer(output: &Output) -> Result<Option<AbsolutePathBuf>, String> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(match stderr.trim() {
+            "" => output.status.to_string(),
+            stderr => stderr.to_owned(),
+        });
+    }
+    if bypass::is_shim_answer(&output.stdout) {
         return Ok(None);
-    };
+    }
+    // A wrapper can print other lines before it runs Node.js.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let executable = stdout.trim().lines().last().unwrap_or_default();
     AbsolutePathBuf::new(executable.into())
         .map(Some)
         .ok_or_else(|| format!("it reports the invalid path '{executable}'"))
@@ -229,6 +184,8 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    use vp_shared::env_vars;
+
     use super::*;
 
     #[test]
@@ -244,40 +201,52 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn only_the_query_itself_gets_an_answer() {
-        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, Some("1:/manager"), || {
-            let args = ["script.js".to_owned()];
-            assert_eq!(answer_query(&args, &ToolPathEnv::new("".into(), "")), None);
-        });
+    fn only_node_with_headers_needs_no_question() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().canonicalize().unwrap()).unwrap();
+        for prefix in ["node", "script", "manager", "no-headers"] {
+            std::fs::create_dir_all(root.join(prefix).join("bin")).unwrap();
+        }
+        for prefix in ["node", "script", "manager"] {
+            let headers = root.join(prefix).join("include/node");
+            std::fs::create_dir_all(&headers).unwrap();
+            std::fs::write(headers.join("node_version.h"), "").unwrap();
+        }
+        for file in ["node/bin/node", "no-headers/bin/node", "manager/bin/manager"] {
+            std::fs::write(root.join(file), b"\x7fELF").unwrap();
+        }
+        std::fs::write(root.join("script/bin/node"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink("manager", root.join("manager/bin/node")).unwrap();
+        std::os::unix::fs::symlink("node/bin/node", root.join("node-link")).unwrap();
+
+        assert!(is_installation(&root.join("node/bin/node")));
+        assert!(is_installation(&root.join("node-link")));
+        assert!(!is_installation(&root.join("script/bin/node")));
+        assert!(!is_installation(&root.join("manager/bin/node")));
+        assert!(!is_installation(&root.join("no-headers/bin/node")));
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_wrapper_is_no_installation() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = AbsolutePathBuf::new(temp.path().canonicalize().unwrap()).unwrap();
-        for directory in ["node/bin", "node/include/node", "wrapper/bin", "links"] {
-            std::fs::create_dir_all(root.join(directory)).unwrap();
-        }
-        std::fs::write(root.join("node/include/node/node_version.h"), "").unwrap();
-        for node in ["node/bin/node", "wrapper/bin/node"] {
-            std::fs::write(root.join(node), b"\x7fELF").unwrap();
-        }
-        std::os::unix::fs::symlink(root.join("node/bin/node"), root.join("links/node")).unwrap();
+    fn an_answer_is_a_path_or_a_manager_that_comes_back() {
+        use std::os::unix::process::ExitStatusExt;
 
-        assert!(is_installation(&root.join("node/bin/node")));
-        assert!(is_installation(&root.join("links/node")));
-        assert!(!is_installation(&root.join("wrapper/bin/node")));
-    }
-
-    #[test]
-    fn only_an_empty_answer_means_that_path_has_no_other_node() {
-        let node = std::env::temp_dir().join("node");
-        let answer = format!("Now using node v22\n{}\n", node.display());
-        assert_eq!(parse_executable(&answer).unwrap().unwrap().as_path(), node);
-        assert_eq!(parse_executable("\n"), Ok(None));
-        assert!(parse_executable("Now using node v22").is_err());
+        let answer = |code: i32, stdout: &str, stderr: &str| {
+            let status = std::process::ExitStatus::from_raw(code << 8);
+            parse_answer(&Output { status, stdout: stdout.into(), stderr: stderr.into() })
+        };
+        let node = AbsolutePathBuf::new("/usr/bin/node".into()).unwrap();
+        assert_eq!(answer(0, "Now using node v22\n/usr/bin/node\n", ""), Ok(Some(node)));
+        assert_eq!(answer(0, "vite-plus-shim\n", ""), Ok(None));
+        assert!(answer(0, "", "").is_err());
+        assert!(answer(0, "Now using node v22\n", "").is_err());
+        assert_eq!(
+            answer(1, "", "node 23 is not installed\n").unwrap_err(),
+            "node 23 is not installed"
+        );
+        assert_eq!(answer(1, "", "").unwrap_err(), "exit status: 1");
     }
 
     #[cfg(unix)]

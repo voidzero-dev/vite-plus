@@ -192,11 +192,11 @@ pub const VP_BYPASS: &str = "VP_BYPASS";
 /// tasks.
 pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
 
-/// Set when Vite+ asks the system Node.js for the path of its executable.
+/// Set when Vite+ runs `node -p process.execPath` to ask a `node` on `PATH` for
+/// its executable, or whether it is a version manager that runs the shim again.
 ///
-/// The value is `<process ID of the query>:<directory of the asked node>`. If the
-/// asked `node` is a version manager that starts the `node` shim, the shim runs
-/// the next system Node.js, or prints nothing. Only that one query sets it.
+/// The shim then prints a fixed answer. Only that run has the variable, so
+/// `vp run` must not pass it to cached tasks.
 pub const VP_SYSTEM_NODE_QUERY: &str = "VP_SYSTEM_NODE_QUERY";
 
 /// Comma-separated tools whose real binary directories have been injected into PATH.
