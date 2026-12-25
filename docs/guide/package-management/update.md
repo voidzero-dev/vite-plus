@@ -55,7 +55,7 @@ The commands below describe project operations. Global mode is described under [
 | `--no-save`                 | Yes              | Yes  | No           | --recursive without --latest | Yes          |       |
 | `--workspace`               | No               | Yes  | No           | No                           | No           |       |
 
-To change a dependency's declared range on npm, use [add](./add) with a new version specification. Yarn Modern follows project-wide update semantics. Recursive mode without `--latest` re-resolves existing ranges without rewriting manifests; combining it with `--latest` and package names uses ordinary `yarn up`.
+To change a dependency's declared range on npm, use [add](./add) with a new version specification, such as `vp add <pkg>@latest`. npm then saves its default `^` range, also for a dependency that had an exact version or a `~` range. Yarn Modern follows project-wide update semantics. Recursive mode without `--latest` re-resolves existing ranges without rewriting manifests; combining it with `--latest` and package names uses ordinary `yarn up`.
 
 On Yarn 3 and later, running `vp update` with no arguments has the same effect as `vp update -r`. Passing native arguments after `--` disables this default.
 
