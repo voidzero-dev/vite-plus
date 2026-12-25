@@ -150,11 +150,9 @@ impl Yarn {
             .arg_if("--recursive", recursive)
             .arg_if("--interactive", args.interactive)
             .extend(args.pass_through_args.iter())
-            .extend(args.packages.iter());
-        if recursive && selects_nothing {
+            .extend(args.packages.iter())
             // Recursive mode needs ** to match scoped names.
-            cmd.arg("**");
-        }
+            .arg_if("**", recursive && selects_nothing);
         cmd.into()
     }
 
