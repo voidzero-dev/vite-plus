@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoadedEnvGraph, LoadedEnvItem } from '../integration.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import {
+  keepInheritedEnv,
   keepLoadedEnv,
   loadSchema,
   loadSetupVariables,
@@ -27,6 +28,7 @@ let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
 let keepEnv: (directory?: string) => KeptEnv | undefined;
+let keepEnvOfWorker: (graph: LoadedEnvGraph) => KeptEnv | undefined;
 /** What the end of a command in a test file does. */
 let endCommand: (tests: KeptEnv | undefined) => void;
 /** What the end of a command in a global setup does. */
@@ -45,6 +47,7 @@ beforeEach(() => {
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
   keepEnv = (directory = root) => keepLoadedEnv(modules, directory);
+  keepEnvOfWorker = (graph) => keepInheritedEnv(modules, root, graph);
   endCommand = (tests) => tests && returnToTests(modules, tests);
   endCommandOfSetup = (tests) =>
     tests &&
@@ -574,6 +577,32 @@ describe('a variable that a script sets for another schema', () => {
     expect(variables().GONE).toBeUndefined();
     load('production', { root: app });
     expect(variables().GONE).toBe('');
+  });
+});
+
+describe('a variable that a test sets before its first build', () => {
+  // `ENV` in the test file made a copy of the environment before.
+  it.each([undefined, 'of the shell'])('has its next value in the next build: %s', (value) => {
+    const app = path.join(root, 'app');
+    vi.stubEnv('TITLE', value);
+    userEnv = { ...process.env };
+    const graph = { basePath: root, config: { OTHER: {} } };
+    varlock.adopt(graph);
+    vi.stubEnv('TITLE', 'of the test');
+    const tests = keepEnvOfWorker(graph);
+    for (const title of ['of the test', value]) {
+      vi.stubEnv('TITLE', title);
+      if (tests !== undefined) {
+        requestVariables(tests);
+      }
+      load('production', { root: app });
+      endCommand(tests);
+    }
+    expect(varlock.loads.map(({ variables: { TITLE } = {} }) => TITLE)).toEqual([
+      'of the test',
+      value,
+    ]);
+    expect(varlock.loads.at(-1)?.variables).toHaveProperty('TITLE');
   });
 });
 

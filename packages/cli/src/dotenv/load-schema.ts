@@ -493,13 +493,21 @@ export function keepInheritedEnv(
   // This process can have started with a copy of an empty line, `KEY=`, which varlock
   // took away.
   const withoutValue = loadedNames().filter((name) => isTakenAway(name));
+  // Each load starts from the environment at the import. The test can have set these
+  // variables before, and change them for the next command.
+  const others = Object.entries(variablesSetSince(varlock, { isOtherSchema: true })).filter(
+    ([name]) => !Object.hasOwn(graph.config, name),
+  );
   // Before the import, a request would make the integration run varlock then.
   requestLoad({
     environment: loadedEnvironment(graph) ?? '',
     varlockDirectory: varlock.directory,
     allowsMissingBootValues: false,
     isProvisional: false,
-    variables: Object.fromEntries(withoutValue.map((name) => [name, undefined])),
+    variables: {
+      ...Object.fromEntries(withoutValue.map((name) => [name, undefined])),
+      ...Object.fromEntries(others),
+    },
   });
   return keepLoadedEnv(varlock, schemaRoot);
 }
@@ -512,7 +520,7 @@ export function keepInheritedEnv(
 export function requestVariables(tests: KeptEnv): void {
   if (tests.isLoaded()) {
     const variables = Object.fromEntries(loadedNames().map((name) => [name, process.env[name]]));
-    requestLoad({ ...tests.request, variables });
+    requestLoad({ ...tests.request, variables: { ...tests.request.variables, ...variables } });
   }
 }
 
