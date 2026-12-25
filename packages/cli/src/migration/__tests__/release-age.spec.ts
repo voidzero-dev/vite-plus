@@ -191,8 +191,7 @@ function writeUserFile(file: string, content: string) {
 function exemptPnpm(
   pnpmVersion: string | undefined,
   { npmrc = '', yaml = '' }: PnpmFiles,
-  // npm starts slowly, and it is only needed for the files in `home`.
-  npm = fs.readdirSync(home).length > 0 ? 'npm' : 'missing-npm',
+  npm = 'npm',
 ) {
   fs.writeFileSync(path.join(project, '.npmrc'), npmrc);
   fs.writeFileSync(path.join(project, 'pnpm-workspace.yaml'), yaml);
@@ -225,13 +224,12 @@ describe('release-age list of pnpm', () => {
   it.each<[string | undefined, PnpmFiles]>([
     ['10.19.0', { npmrc: gate }],
     ['10.33.0+sha512.abc', { npmrc: gate }],
-    ['<11', { npmrc: gate }],
+    ['>=10.19 <11', { npmrc: gate }],
     ['10.33.0', { npmrc: `\uFEFF${gate}` }],
     ['10.33.0', { npmrc: '"minimum-release-age" = "1440" ; one day\r\n' }],
     ['10.33.0', { npmrc: 'minimum-release-age=${AGE}\n' }],
     ['10.33.0', { npmrc: 'minimum-release-age[]=1440\nminimum-release-age=0\n' }],
-    // pnpm ignores a list without brackets, unless it has a `*`.
-    ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=next,@next/env\n` }],
+    ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=\n` }],
     ['11.0.0-rc.1', { yaml: 'minimumReleaseAgeStrict: true\n' }],
     ['^12.0.0', { yaml: "minimumReleaseAgeStrict: 'true'\n" }],
     ['latest', { yaml: 'minimumReleaseAgeStrict: true\n' }],
@@ -246,6 +244,46 @@ describe('release-age list of pnpm', () => {
     expect(warnings).toEqual([]);
   });
 
+  it.each([
+    ['\u00a0minimum-release-age\u00a0=1440\n', true],
+    [`\v${gate}`, true],
+    ['${AGE_KEY}=1440\n', true],
+    ['${OPTIONAL_AGE_KEY:-minimum-release-age}=1440\n', true],
+    [String.raw`"\u006d${'${OPTIONAL_AGE_KEY:-inimum-release-age}'}"=1440` + '\n', true],
+    ['${OPTIONAL_AGE_KEY-minimum-release-age}=1440\n', true],
+    ['${EMPTY_AGE_KEY:-minimum-release-age}=1440\n', true],
+    ['${EMPTY_AGE_KEY-minimum-release-age}=1440\n', false],
+    ['${OPTIONAL_AGE_KEY}=1440\n', false],
+    [`[section\n${gate}`, true],
+    [` [section]\n${gate}`, true],
+    [`[section] \n${gate}`, true],
+    ['//${HOST}/:_authToken=${AGE_KEY}=1440\n', false],
+  ])('finds a top-level .npmrc age setting in %j', (npmrc, hasAge) => {
+    vi.stubEnv('AGE_KEY', 'minimum-release-age');
+    vi.stubEnv('EMPTY_AGE_KEY', '');
+    vi.stubEnv('OPTIONAL_AGE_KEY', undefined);
+    vi.stubEnv('HOST', 'registry.example.invalid');
+
+    expect(exemptPnpm('10.33.0', { npmrc })).toMatchObject({
+      changed: hasAge,
+      npmrc,
+      list: hasAge ? managed : undefined,
+      warnings: [],
+    });
+  });
+
+  it('warns when a project .npmrc exclusion key comes from the environment', () => {
+    vi.stubEnv('EXCLUSION_KEY', 'minimum-release-age-exclude');
+    const npmrc = `${gate}\${EXCLUSION_KEY}[]=@acme/*\n`;
+
+    expect(exemptPnpm('10.33.0', { npmrc })).toMatchObject({
+      changed: false,
+      npmrc,
+      list: undefined,
+      warnings: [expect.stringContaining(managed.join(', '))],
+    });
+  });
+
   const yamlGate = 'minimumReleaseAge: 60\n';
   const ownYaml = 'minimumReleaseAgeExclude: ["@acme/*", vite-plus]\n';
   const ownRc = `${own}minimum-release-age-exclude[]=vite-plus\n`;
@@ -253,7 +291,7 @@ describe('release-age list of pnpm', () => {
   it.each<[string, PnpmFiles, string, string]>([
     ['10.33.0', { npmrc: gate }, 'home/.npmrc', ownRc],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', ownRc],
-    ['10.16.0', { yaml: yamlGate }, 'config/pnpm/rc', ownRc],
+    ['10.33.0', { yaml: yamlGate }, 'config/pnpm/rc', ownRc],
     ['11.25.0', { yaml: 'minimumReleaseAgeStrict: true\n' }, 'config/pnpm/config.yaml', ownYaml],
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', ownYaml],
     [
@@ -270,14 +308,35 @@ describe('release-age list of pnpm', () => {
       const { changed, warnings } = exemptPnpm(version, files);
 
       expect(changed).toBe(false);
-      expect(warnings).toEqual([expect.stringContaining('to your own list: @voidzero-dev/*, ')]);
+      const expected = file.endsWith('/rc') ? managed : managed.slice(1);
+      expect(warnings).toEqual([
+        expect.stringContaining(`has these packages: ${expected.join(', ')}`),
+      ]);
+    },
+  );
 
-      const all = managed.map((name) =>
-        file.endsWith('.yaml') ? `  - "${name}"\n` : `minimum-release-age-exclude[]=${name}\n`,
+  const allRc = managed.map((name) => `minimum-release-age-exclude[]=${name}\n`).join('');
+  const allYaml = `minimumReleaseAgeExclude: ${JSON.stringify(managed)}\n`;
+
+  it.each([
+    ['10.16.1', 'home/.npmrc', allRc, 1],
+    ['10.16.1 || 10.33.0', 'home/.npmrc', allRc, 1],
+    ['10.33.0', 'home/.npmrc', allRc, 0],
+    ['10.33.0', 'config/pnpm/rc', allRc, 1],
+    ['11.28.8', 'config/pnpm/config.yaml', allYaml, 0],
+    ['12.30.1', 'config/pnpm/config.yaml', allYaml, 0],
+  ])(
+    'handles all managed entries in a user list for pnpm %s in %s',
+    (version, file, content, count) => {
+      writeUserFile(file, content);
+
+      const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
+
+      expect(changed).toBe(false);
+      const warning = expect.stringContaining(
+        version.startsWith('10.16.1') ? '@voidzero-dev/vite-plus-core' : 'vite-plus, ',
       );
-      const header = file.endsWith('.yaml') ? 'minimumReleaseAgeExclude:\n' : '';
-      writeUserFile(file, header + all.join(''));
-      expect(exemptPnpm(version, files)).toMatchObject({ changed: false, warnings: [] });
+      expect(warnings).toEqual(count === 0 ? [] : [warning]);
     },
   );
 
@@ -286,7 +345,6 @@ describe('release-age list of pnpm', () => {
     ['12.30.1', { yaml: yamlGate }, 'home/.npmrc', ownRc],
     ['10.33.0', { yaml: yamlGate }, 'config/pnpm/config.yaml', ownYaml],
     // There are no names to keep.
-    ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [""]\n'],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=\n'],
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', '# minimumReleaseAgeExclude:\n'],
     ['11.25.0', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude:\n'],
@@ -303,7 +361,19 @@ describe('release-age list of pnpm', () => {
       'config/pnpm/config.yaml',
       'globalPackagesConfig:\n  minimumReleaseAgeExclude: ["@acme/*"]\n',
     ],
-    ['10.33.0', { yaml: yamlGate }, 'config/pnpm/rc', `[section]\n${ownRc}`],
+    ['10.33.0', { yaml: yamlGate }, 'config/pnpm/rc', `# ${own}; ${own}user=\${USER}\n`],
+    [
+      '10.33.0',
+      { yaml: yamlGate },
+      'config/pnpm/rc',
+      'minimum-release-age-exclude-prune=true\nuser-agent=minimum-release-age-exclude\n',
+    ],
+    [
+      '10.33.0',
+      { yaml: yamlGate },
+      'config/pnpm/rc',
+      '${RELEASE_AGE_TEST_RC_KEY}=false\n${RELEASE_AGE_TEST_UNSET_KEY}[]=*\n',
+    ],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', gate],
     // The project already hides the list of the user.
     ['10.33.0', { yaml: `${yamlGate}minimumReleaseAgeExclude:\n` }, 'home/.npmrc', ownRc],
@@ -316,6 +386,8 @@ describe('release-age list of pnpm', () => {
   ])(
     'adds a list for pnpm %s with %j and %s that does not apply',
     (version, files, file, content) => {
+      vi.stubEnv('RELEASE_AGE_TEST_RC_KEY', 'strict-peer-dependencies');
+      vi.stubEnv('RELEASE_AGE_TEST_UNSET_KEY', undefined);
       writeUserFile(file, content);
 
       expect(exemptPnpm(version, files)).toMatchObject({ list: managed, warnings: [] });
@@ -338,20 +410,56 @@ describe('release-age list of pnpm', () => {
   });
 
   it.each([
-    ['10.18.3', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
-    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
-    ['11.28.8', 'PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE', '["@acme/*"]', 1],
-    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '["*"]', 0],
-    // pnpm 12 ignores a value that is not an array.
-    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '*', 1],
-  ])('keeps the list in a variable for pnpm %s: %s=%s', (version, name, value, count) => {
-    writeUserFile('home/.npmrc', '');
+    ['11.28.8', 'XDG_CONFIG_HOME', 'pnpm/config.yaml'],
+    ['12.30.1', 'PNPM_CONFIG_HOME', 'config.yaml'],
+  ])('resolves a relative config folder for pnpm %s from the project', (version, env, file) => {
+    const target = path.join(project, 'relative', file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, ownYaml);
+    vi.stubEnv(env, 'relative');
+
+    expect(exemptPnpm(version, { yaml: yamlGate })).toMatchObject({
+      changed: false,
+      yaml: yamlGate,
+      warnings: [expect.stringContaining(managed.slice(1).join(', '))],
+    });
+  });
+
+  it.each([
+    ['10.18.3', 'npm_config_minimum_release_age_exclude', '@acme/*'],
+    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*'],
+    ['11.28.8', 'PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE', JSON.stringify(managed)],
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '["*"]'],
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '["x,*"]'],
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '[*]'],
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '*'],
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', ''],
+  ])('keeps the list in a variable for pnpm %s: %s=%s', (version, name, value) => {
     vi.stubEnv(name, value);
 
     const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
 
     expect(changed).toBe(false);
-    expect(warnings).toHaveLength(count);
+    expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
+  });
+
+  it.each([
+    ['11.28.8', 'pnpm_config_minimum_release_age_exclude', '["foo"]', { yaml: yamlGate + ownYaml }],
+    ['12.30.1', 'PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE', '[]', { yaml: yamlGate + ownYaml }],
+    ['10.33.0', 'npm_config_minimum_release_age_exclude', 'foo', { npmrc: own, yaml: yamlGate }],
+    ['10.33.0', 'Npm_Config_Minimum_Release_Age_Exclude', 'foo', { npmrc: own, yaml: yamlGate }],
+    ['10.33.0', 'Npm_Config_Minimum-Release-Age-Exclude', 'foo', { npmrc: own, yaml: yamlGate }],
+    ['10.33.0', 'npm_config_minimum_release_age_exclude', 'foo', { yaml: yamlGate + ownYaml }],
+  ] as const)('adds to the project list for pnpm %s with %s=%s', (version, name, value, files) => {
+    vi.stubEnv(name, value);
+
+    expect(exemptPnpm(version, files)).toMatchObject({
+      changed: true,
+      ...('npmrc' in files
+        ? { npmrc: allRc + own }
+        : { list: [...managed.slice(1), '@acme/*', 'vite-plus'] }),
+      warnings: [],
+    });
   });
 
   it.each([
@@ -370,14 +478,30 @@ describe('release-age list of pnpm', () => {
 publicHoistPattern: ["*", vitest]
 `,
     ],
+    ['10.33.0', 'config/pnpm/rc', `[section] \n${ownRc}`],
+    ['10.33.0', 'config/pnpm/rc', 'minimum-release-age-exclude[]="* "\n'],
+    ['10.33.0', 'config/pnpm/rc', '${RELEASE_AGE_TEST_RC_KEY}[]=*\n'],
+    ['10.33.0', 'config/pnpm/rc', 'minimum-${UNSET_RC_KEY:-release-age}-exclude[]=*\n'],
+    ['10.33.0', 'config/pnpm/rc', '"minimum-release-age-exclude[]"=*\n'],
+    ['10.33.0', 'config/pnpm/rc', '"\\u006dinimum-release-age-exclude[]"=*\n'],
     ['10.18.3', 'home/.npmrc', 'minimum-release-age-exclude=@acme/foo\n'],
     ['12.30.1', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [123]\n'],
+    ['12.30.1', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [""]\n'],
+    ['12.30.1', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: []\n'],
+    ['12.30.1', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [\n'],
+    [
+      '11.28.8',
+      'config/pnpm/config.yaml',
+      `pkg: &pkg "@acme/*"\nminimumReleaseAgeExclude: [${Array(125).fill('*pkg').join(', ')}]\n`,
+    ],
     [
       '12.30.1',
       'config/pnpm/config.yaml',
       'minimumReleaseAge: 60\rminimumReleaseAgeExclude: ["@acme/*"]\r',
     ],
   ])('reads only the list of the user for pnpm %s in %s', (version, file, content) => {
+    vi.stubEnv('RELEASE_AGE_TEST_RC_KEY', 'minimum-release-age-exclude');
+    vi.stubEnv('UNSET_RC_KEY', undefined);
     writeUserFile(file, content);
 
     const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
@@ -386,29 +510,38 @@ publicHoistPattern: ["*", vitest]
     expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
   });
 
+  it('ignores an exclusion key inside a user rc section', () => {
+    writeUserFile('config/pnpm/rc', `[section]\n${ownRc}`);
+
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate })).toMatchObject({
+      list: managed,
+      warnings: [],
+    });
+  });
+
   it.each([
-    // Patterns work since pnpm 10.17.
-    ['10.16.1', '[]=*', 1],
-    ['10.17.0', '[]=*', 0],
-    ['10.17.0', '[]=*\nminimum-release-age-exclude[]=!vite', 1],
-    // Only pnpm knows what a value without brackets exempts.
-    ['10.33.0', '=@acme/*', 1],
-    ['10.33.0', '=${UNSET?}*', 1],
-    ['10.33.0', '="#*"', 1],
-  ])('does not hide a list of the user for pnpm %s: %s', (version, value, count) => {
+    ['10.16.1', '[]=*'],
+    ['10.17.0', '[]=*'],
+    ['10.17.0', '[]=*\nminimum-release-age-exclude[]=!vite'],
+    ['10.33.0', '=@acme/*'],
+    ['10.33.0', '=${UNSET?}*'],
+    ['10.33.0', '="#*"'],
+    ['10.33.0', `[]=!vite\n${allRc}`],
+  ])('does not hide a list of the user for pnpm %s: %s', (version, value) => {
     const list = `minimum-release-age-exclude${value}\n`;
     for (const file of ['home/.npmrc', 'config/pnpm/rc']) {
       writeUserFile(file, list);
       const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
 
       expect(changed).toBe(false);
-      expect(warnings).toHaveLength(count);
+      const expected = version === '10.16.1' ? 'vite-plus, oxlint' : managed.join(', ');
+      expect(warnings).toEqual([expect.stringContaining(expected)]);
       fs.rmSync(path.join(path.dirname(project), file));
     }
   });
 
   it.each([
-    ['10.33.0', own, 'config/pnpm/rc', 'minimum-release-age-exclude[]=*\n'],
+    ['10.33.0', allRc, 'config/pnpm/rc', 'minimum-release-age-exclude[]=*\n'],
     ['12.30.1', '', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: ["*"]\n'],
   ])('warns when the user has two lists for pnpm %s', (version, npmrc, file, content) => {
     writeUserFile('home/.npmrc', npmrc);
@@ -423,14 +556,111 @@ publicHoistPattern: ["*", vitest]
 
   it.each([
     ['10.16.1', '@acme/foo,react'],
+    ['10.16.1', '@types/is-number'],
+    ['10.16.1', 'is-number-foo'],
+    ['10.33.0', 'q'],
+    ['10.33.0', 'lodash,q'],
+    ['10.33.0', '@acme/q'],
     ['10.33.0', '${EXCLUDE}'],
     ['10.33.0', '"#*"'],
+    ['10.33.0', '!react'],
   ])('does not hide an unclear value of the project for pnpm %s: %s', (version, value) => {
     const npmrc = `minimum-release-age-exclude=${value}\n`;
     const { changed, warnings } = exemptPnpm(version, { npmrc, yaml: yamlGate });
 
     expect(changed).toBe(false);
-    expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
+    const expected = version === '10.16.1' ? 'vite-plus, oxlint' : managed.join(', ');
+    expect(warnings).toEqual([expect.stringContaining(expected)]);
+  });
+
+  it.each(['10.17.1', '10.18.3'])(
+    'keeps user negations after the Vite+ names on pnpm %s',
+    (version) => {
+      const mixed = ['*', '!*types', '!vite-plus'];
+      const expected = [...managed, 'vite', ...mixed];
+
+      expect(
+        exemptPnpm(version, {
+          yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(mixed)}\n`,
+        }),
+      ).toMatchObject({ list: expected, warnings: [] });
+      const { npmrc, warnings } = exemptPnpm(version, {
+        npmrc: gate + mixed.map((name) => `minimum-release-age-exclude[]=${name}\n`).join(''),
+      });
+      expect(npmrc).toBe(
+        gate + expected.map((name) => `minimum-release-age-exclude[]=${name}\n`).join(''),
+      );
+      expect(warnings).toEqual([]);
+    },
+  );
+
+  it.each(['10.19.0', '10.33.0', '11.1.1', '11.28.8', '12.30.1'])(
+    'puts the Vite+ names before version-specific exclusions on pnpm %s',
+    (version) => {
+      const pinned = ['vite-plus@1.11.0', '@voidzero-dev/vite-plus-core@8.4.5000'];
+      const { list, warnings } = exemptPnpm(version, {
+        yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(pinned)}\n`,
+      });
+
+      expect(list).toEqual([...managed, ...pinned]);
+      expect(warnings).toEqual([]);
+    },
+  );
+
+  it.each(['10.17.1', '10.18.3', '10.16.1 || 10.18.3'])(
+    'preserves an all-negation list for pnpm %s',
+    (version) => {
+      const npmrc = gate + 'minimum-release-age-exclude[]=!is-number\n';
+      expect(exemptPnpm(version, { npmrc })).toMatchObject({ changed: false, npmrc, warnings: [] });
+    },
+  );
+
+  it('preserves pnpm 10.18 negations after an empty assignment', () => {
+    const npmrc = `${gate}minimum-release-age-exclude=\nminimum-release-age-exclude[]=!is-number\n`;
+
+    expect(exemptPnpm('10.18.3', { npmrc })).toMatchObject({ changed: false, npmrc, warnings: [] });
+  });
+
+  it('includes the project exclusions inherited through a YAML merge key', () => {
+    const yaml = `${yamlGate}defaults: &defaults {minimumReleaseAgeExclude: [ours]}\n<<: *defaults\n`;
+
+    expect(exemptPnpm('12.30.1', { yaml })).toMatchObject({
+      list: [...managed, 'ours'],
+      warnings: [],
+    });
+  });
+
+  it('adds exemptions without adding packages to other settings using the same anchor', () => {
+    const yaml = `${yamlGate}minimumReleaseAgeExclude: &ours [&entry is-number]
+original: &entry isolated
+ignoredOptionalDependencies: *ours
+publicHoistPattern: *ours
+nodeLinker: *entry
+`;
+
+    expect(exemptPnpm('12.30.1', { yaml }).list).toEqual([...managed, 'is-number']);
+    expect(readYamlFile(path.join(project, 'pnpm-workspace.yaml'))).toMatchObject({
+      ignoredOptionalDependencies: ['is-number'],
+      publicHoistPattern: ['is-number'],
+      nodeLinker: 'isolated',
+    });
+  });
+
+  it('reports the user list during a dry run with a migration report', () => {
+    writeUserFile('config/pnpm/config.yaml', ownYaml);
+    const workspace = path.join(project, 'pnpm-workspace.yaml');
+    fs.writeFileSync(workspace, yamlGate);
+    const report = createMigrationReport();
+
+    expect(
+      rewriteReleaseAgeExclusions(project, PackageManager.pnpm, {
+        dryRun: true,
+        pnpmVersion: '12.30.1',
+        report,
+      }),
+    ).toBe(false);
+    expect(report.warnings).toEqual([expect.stringContaining(managed.slice(1).join(', '))]);
+    expect(fs.readFileSync(workspace, 'utf8')).toBe(yamlGate);
   });
 
   it.each([
@@ -448,17 +678,28 @@ publicHoistPattern: ["*", vitest]
     expect(warnings).toHaveLength(1);
   });
 
-  it.each([
-    { name: 'with devEngines for another version', npm: 'npm' },
-    { name: 'without npm', npm: 'missing-npm' },
-  ])('keeps the list in .npmrc for pnpm 10 $name', ({ npm }) => {
+  it('keeps the list for pnpm 10 with devEngines for another version', () => {
     writeUserFile('home/.npmrc', own);
     fs.writeFileSync(
       path.join(project, 'package.json'),
       '{ "devEngines": { "packageManager": { "name": "pnpm", "version": "10.33.0" } } }',
     );
 
-    expect(exemptPnpm('10.33.0', { yaml: yamlGate }, npm).changed).toBe(false);
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate })).toMatchObject({
+      changed: false,
+      warnings: [expect.stringContaining(managed.join(', '))],
+    });
+  });
+
+  it('keeps the list selected by userconfig when npm cannot read it', () => {
+    writeUserFile('home/other.npmrc', own);
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', path.join(home, 'other.npmrc'));
+
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate }, 'missing-npm')).toMatchObject({
+      changed: false,
+      yaml: yamlGate,
+      warnings: [expect.stringContaining(managed.join(', '))],
+    });
   });
 
   it('ignores a user config that it cannot read', () => {
@@ -479,8 +720,8 @@ publicHoistPattern: ["*", vitest]
     const yaml = `${files.yaml ?? ''}minimumReleaseAgeExclude:\n  # Ours\n  - '@acme/*'\n`;
     const result = exemptPnpm(version, { npmrc: `${files.npmrc ?? ''}${own}`, yaml });
 
-    expect(result.list).toEqual(['@acme/*', ...managed]);
-    expect(result.yaml.startsWith(yaml)).toBe(true);
+    expect(result.list).toEqual([...managed, '@acme/*']);
+    expect(result.yaml).toContain("  # Ours\n  - '@acme/*'\n");
     expect(result.npmrc).toBe(`${files.npmrc ?? ''}${own}`);
   });
 
@@ -498,7 +739,7 @@ minimumReleaseAgeExclude: # Before
 `,
     });
 
-    expect(list).toEqual([...names, ...managed]);
+    expect(list).toEqual([...managed, ...names]);
     expect(yaml.match(/#.*/g)).toEqual(['# Before', '# Above', '# After']);
   });
 
@@ -522,20 +763,56 @@ minimumReleaseAgeExclude: # Before
     });
   });
 
-  it.each<[string, PnpmFiles]>([
-    ['10.33.0', { npmrc: `${own}${gate}`, yaml: '' }],
-    ['10.16.0', { npmrc: own, yaml: 'minimumReleaseAge: 60\n' }],
-  ])('adds to the list in .npmrc for pnpm %s with %j', (version, files) => {
-    const { npmrc, yaml } = exemptPnpm(version, files);
+  it.each([
+    own.trimEnd(),
+    '"minimum-release-age-exclude[]"="@acme/*"',
+    String.raw`"\u006dinimum-release-age-exclude[]"="@acme/*"`,
+  ])('adds entries before %s in .npmrc', (entry) => {
+    const bom = '\uFEFF';
+    const source = `${bom}${entry}\r\n${gate.trimEnd()}\r\n`;
+    const added = managed.map((name) => `minimum-release-age-exclude[]=${name}\r\n`).join('');
 
-    const added = managed.map((name) => `minimum-release-age-exclude[]=${name}\n`).join('');
-    expect(npmrc).toBe(files.npmrc?.replace(own, `${own}${added}`));
-    expect(yaml).toBe(files.yaml);
+    expect(exemptPnpm('10.33.0', { npmrc: source })).toMatchObject({
+      npmrc: bom + added + source.slice(1),
+      warnings: [],
+    });
   });
 
+  it('writes exact names for the pnpm 10.16 age gate', () => {
+    const exact = ['vite', 'vite-plus', '@oxc-project/types', '@voidzero-dev/vite-plus-core'];
+    const { list } = exemptPnpm('10.16.1', { yaml: yamlGate });
+    const { npmrc } = exemptPnpm('10.16.1', { yaml: yamlGate, npmrc: own });
+
+    expect(list).toEqual(expect.arrayContaining(exact));
+    expect(list).not.toContain('@oxc-project/*');
+    expect(npmrc).toContain('minimum-release-age-exclude[]=@oxc-project/types');
+    expect(npmrc).not.toContain('@oxc-project/*');
+  });
+
+  it('does not warn when a user list has all exact names for pnpm 10.16', () => {
+    const { npmrc } = exemptPnpm('10.16.1', {
+      npmrc: 'minimum-release-age-exclude[]=ours\n',
+      yaml: yamlGate,
+    });
+    writeUserFile('home/.npmrc', npmrc);
+
+    expect(exemptPnpm('10.16.1', { yaml: yamlGate })).toMatchObject({
+      changed: false,
+      warnings: [],
+    });
+  });
+
+  it.each(['10.17.0', '10.18.3'])(
+    'writes the vite alias for the pnpm %s .npmrc gate',
+    (version) => {
+      expect(exemptPnpm(version, { npmrc: gate })).toMatchObject({
+        list: [...managed, 'vite'],
+        warnings: [],
+      });
+    },
+  );
+
   it.each<[string | undefined, PnpmFiles]>([
-    // These versions reject the aliased `vite` even with a list.
-    ['10.18.3', { npmrc: gate }],
     // These versions don't read the age in .npmrc.
     ['11.25.0', { npmrc: gate }],
     ['latest', { npmrc: gate }],
@@ -547,9 +824,6 @@ minimumReleaseAgeExclude: # Before
     ['10.33.0', { npmrc: 'minimum-release-age=true\n' }],
     ['10.33.0', { npmrc: `# ${gate}` }],
     ['10.33.0', { npmrc: `[foo]\n${gate}` }],
-    // These values can exempt every package.
-    ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=react,@acme/*\n` }],
-    ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=!react\n` }],
     // The age in pnpm-workspace.yaml wins.
     ['10.33.0', { npmrc: gate, yaml: 'minimumReleaseAge: 0\n' }],
     // These versions do not know the setting.

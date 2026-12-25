@@ -25,7 +25,7 @@ VITE+ - The Unified Toolchain for the Web
     vite              → <version>
 • Package manager settings configured
 ! Warnings:
-  - Migration did not add `minimumReleaseAgeExclude` to pnpm-workspace.yaml, because pnpm reads only one list, and one here would hide your own. To let new Vite+ versions through, add these packages to your own list: vite-plus, @voidzero-dev/*, oxlint, @oxlint/*, tsrs, @tsrs/*, oxfmt, @oxfmt/*, @oxc-project/*, vitest, @vitest/*
+  - Migration did not add `minimumReleaseAgeExclude` to pnpm-workspace.yaml, because pnpm reads only one list, and one here could hide yours. To let new Vite+ versions through, make sure your own list has these packages: vite-plus, @voidzero-dev/*, oxlint, @oxlint/*, tsrs, @tsrs/*, oxfmt, @oxfmt/*, @oxc-project/*, vitest, @vitest/*
 ```
 
 ## `vpt print-file pnpm-workspace.yaml`

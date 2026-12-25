@@ -109,6 +109,7 @@ import {
   reportEsbuildMinifiers,
   resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
+  rewriteReleaseAgeExclusions,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -1511,6 +1512,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
     for (const warning of coreMigrationResult.manualWarnings) {
       addMigrationWarning(report, warning);
+    }
+    if (alreadyUpToDate && packageManager === PackageManager.pnpm) {
+      const previous = report.warnings.length;
+      rewriteReleaseAgeExclusions(workspaceInfoOptional.rootDir, packageManager, {
+        dryRun: true,
+        report,
+        pnpmVersion: packageManagerVersion,
+      });
+      report.warnings.slice(previous).forEach((warning) => promptLog.warn(warning));
     }
     if (alreadyUpToDate) {
       showMigrationWarnings(migrationWarnings);

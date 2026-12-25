@@ -218,6 +218,9 @@ catalogs:
     '@types/cross-spawn':
       specifier: ^6.0.6
       version: 6.0.6
+    '@types/ini':
+      specifier: ^4.1.1
+      version: 4.1.1
     '@types/node':
       specifier: 24.10.3
       version: 24.10.3
@@ -281,6 +284,9 @@ catalogs:
     glob:
       specifier: ^14.0.0
       version: 14.0.6
+    ini:
+      specifier: ^6.0.0
+      version: 6.0.0
     jsonc-parser:
       specifier: ^3.3.1
       version: 3.3.1
@@ -532,6 +538,9 @@ importers:
       '@types/cross-spawn':
         specifier: 'catalog:'
         version: 6.0.6
+      '@types/ini':
+        specifier: 'catalog:'
+        version: 4.1.1
       '@types/validate-npm-package-name':
         specifier: 'catalog:'
         version: 4.0.2
@@ -562,6 +571,9 @@ importers:
       detect-newline:
         specifier: 'catalog:'
         version: 4.0.1
+      ini:
+        specifier: 'catalog:'
+        version: 6.0.0
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
@@ -3924,6 +3936,9 @@ packages:
   '@types/estree@1.0.9':
     resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
 
+  '@types/ini@4.1.1':
+    resolution: {integrity: sha512-MIyNUZipBTbyUNnhvuXJTY7B6qNI78meck9Jbv3wk0OgNwRyOOVEKDutAkOs1snB/tx0FafyR6/SN4Ps0hZPeg==}
+
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
 
@@ -5565,6 +5580,10 @@ packages:
 
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
+
+  ini@6.0.0:
+    resolution: {integrity: sha512-IBTdIkzZNOpqm7q3dRqJvMaldXjDHWkEDfrwGEQTs5eaQMWV+djAhR+wahyNNMAa+qpbDUhBMVt4ZKNwpPm7xQ==}
+    engines: {node: ^20.17.0 || >=22.9.0}
 
   ip-address@10.7.7:
     resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
@@ -9677,6 +9696,8 @@ snapshots:
 
   '@types/estree@1.0.9': {}
 
+  '@types/ini@4.1.1': {}
+
   '@types/json-schema@7.0.15': {}
 
   '@types/less@3.0.8': {}
@@ -11414,6 +11435,8 @@ snapshots:
   index-to-position@1.2.0: {}
 
   inherits@2.0.4: {}
+
+  ini@6.0.0: {}
 
   ip-address@10.7.7: {}
 
