@@ -15,7 +15,7 @@ import { isMainThread } from 'node:worker_threads';
 
 import { getEnv } from '@voidzero-dev/vite-task-client';
 
-import type { DevCommand } from '../binding/index.js';
+import type { ViteCommand } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
@@ -74,11 +74,11 @@ async function loadCliConfig(
 }
 
 /**
- * Run the dev server command in this process, as `vite` would run. The
- * launcher's process ID is then the dev server's, so a signal to it reaches
+ * Run the dev or preview server command in this process, as `vite` would run.
+ * The launcher's process ID is then the server's, so a signal to it reaches
  * Vite, and Node.js options such as `--inspect` or `--cpu-prof` cover Vite.
  */
-async function runInProcess(command: DevCommand): Promise<void> {
+async function runInProcess(command: ViteCommand): Promise<void> {
   Object.assign(process.env, command.env);
   process.chdir(command.cwd);
   process.argv = [process.execPath, command.entry, ...command.args];
@@ -216,7 +216,7 @@ if (maybePrintCommandHelp(args)) {
       process.exit(0);
     }
 
-    const { exitCode, devCommand } = await run({
+    const { exitCode, viteCommand } = await run({
       nodeExecPath: process.execPath,
       lint: checkTool(lint),
       pack,
@@ -233,7 +233,7 @@ if (maybePrintCommandHelp(args)) {
       invocationDir,
       // A Worker cannot change the working directory, so it keeps Vite in a
       // child process. Rust decides which command can run in this process.
-      devInProcess: isMainThread,
+      viteInProcess: isMainThread,
       args: rustCliArgs,
     });
 
@@ -257,9 +257,9 @@ if (maybePrintCommandHelp(args)) {
       }
     }
 
-    if (devCommand) {
+    if (viteCommand) {
       // Vite keeps this process running and exits by itself.
-      await runInProcess(devCommand);
+      await runInProcess(viteCommand);
     } else {
       process.exit(finalExitCode);
     }

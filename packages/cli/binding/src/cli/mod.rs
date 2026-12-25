@@ -100,7 +100,7 @@ async fn execute_direct_subcommand(
     };
     let workspace_path: Arc<AbsolutePath> = workspace_root.path.into();
 
-    let in_process_dev = options.as_ref().is_some_and(|options| options.in_process_dev);
+    let in_process_vite = options.as_ref().is_some_and(|options| options.in_process_vite);
     let resolver = if let Some(options) = options {
         SubcommandResolver::new(Arc::clone(&workspace_path)).with_cli_options(options)
     } else {
@@ -176,7 +176,7 @@ async fn execute_direct_subcommand(
                 )
                 .await?
             } else {
-                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_dev, note)
+                return resolve_and_execute(&resolver, other, &envs, cwd, in_process_vite, note)
                     .await;
             }
         }
