@@ -7,7 +7,7 @@ import spawn from 'cross-spawn';
 import { detectNewline } from 'detect-newline';
 import { parse as parseIni } from 'ini';
 import { minimatch } from 'minimatch';
-import { parseRange, rangesIntersect, tryParseRange } from 'verkit';
+import { isValid, parseRange, rangesIntersect, tryParseRange } from 'verkit';
 import { isAlias, isNode, isScalar, isSeq, parse as parseYaml, visit } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
@@ -174,8 +174,11 @@ function insertPnpmrcExclusions(
   source: string,
   missing: ReadonlyArray<string>,
   expected: ReadonlyArray<unknown>,
-  pin: unknown,
+  pin?: unknown,
 ): string | undefined {
+  if (missing.length === 0) {
+    return source;
+  }
   const newline = detectNewline(source) ?? '\n';
   const added = missing.map((name) => `${PNPMRC_EXCLUSIONS}[]=${name}`).join(newline);
   const beforePin = pin !== undefined;
@@ -221,7 +224,8 @@ function readFileIfExists(file: string): string {
 const isPnpmConfigSource = (key: string) =>
   /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i.test(key);
 // A pnpmfile that sets the list, or loads a module that can.
-const PNPMFILE_LIST_RE = /minimumReleaseAgeExclude|\b(?:require|import|from)\s*\(?\s*["'](?!node:)/;
+const PNPMFILE_LIST_RE =
+  /minimumReleaseAgeExclude|\b(?:require|import)\s*\((?!\s*["']node:)|\b(?:import|from)\s*["'](?!node:)/;
 
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
 function pnpmCanBeIn(version: string | undefined, range: string): boolean {
@@ -357,6 +361,14 @@ function rewritePnpmExclusions(
   const rcList: unknown = rc?.[PNPMRC_EXCLUSIONS];
   const useNpmrc = yamlList === undefined && rcList !== undefined && rcList !== '';
   const dropsProjectRc = useNpmrc && !readPnpmrc(source, true);
+  const copyRc = useNpmrc && yamlAge !== undefined && Array.isArray(rcList);
+  const canCopyRc =
+    copyRc &&
+    (!pnpmCanBeIn(pnpmVersion, '>=10.19.0 <11.0.0-0') ||
+      rcList.every((name) => {
+        const versions = typeof name === 'string' ? /^(?:@[^@]*|[^@]+)@(.*)$/s.exec(name)?.[1] : '';
+        return versions === undefined || versions.split('||').every((value) => isValid(value));
+      }));
   const rcAge = [rc?.['minimum-release-age']]
     .flat()
     .some(
@@ -389,22 +401,31 @@ function rewritePnpmExclusions(
     const index = names.indexOf(name);
     return index === -1 || pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
   });
-  // Positive entries narrow a list of negations in pnpm 10.17 and 10.18.
+  // On pnpm 10.17 and 10.18, positive entries narrow negation-only lists and later negations cancel exemptions.
   const patterns = useNpmrc ? names.filter(Boolean) : names;
+  const orderedNegations = pnpmCanBeIn(pnpmVersion, '>=10.17.0-0 <10.19.0-0');
   const onlyNegations =
     patterns.length > 0 &&
-    pnpmCanBeIn(pnpmVersion, '>=10.17.0-0 <10.19.0-0') &&
+    orderedNegations &&
     patterns.every((name) => typeof name === 'string' && name.startsWith('!'));
-  if ((missing.length === 0 || onlyNegations) && !dropsProjectRc) {
+  const denied = yamlGate && onlyNegations && packages.some((name) => names.includes(`!${name}`));
+  if (!denied && !dropsProjectRc && (onlyNegations || (!copyRc && missing.length === 0))) {
     return false;
   }
-  const firstPin = pins.findIndex((pin) => pin && packages.some((name) => minimatch(pin, name)));
-  const index = firstPin < 0 ? names.length : firstPin;
-  const merged = names.toSpliced(index, 0, ...missing);
-  const updated =
-    useNpmrc && Array.isArray(rcList)
-      ? insertPnpmrcExclusions(source, missing, merged, names[firstPin])
-      : undefined;
+  const beforePin = missing.filter((name) => pins.some((pin) => pin && minimatch(pin, name)));
+  const index = pins.findIndex((pin) => pin && beforePin.some((name) => minimatch(pin, name)));
+  const later = orderedNegations && index >= 0 ? names.slice(index) : [];
+  const negated = [...exact, ...beforePin].filter(
+    (name) => later.lastIndexOf(`!${name}`) > later.lastIndexOf(name),
+  );
+  const appended = missing.filter(
+    (name) => !beforePin.includes(name) || negated.some((entry) => minimatch(entry, name)),
+  );
+  const withPins = names.toSpliced(index, 0, ...beforePin);
+  const merged = [...withPins, ...appended];
+  const writeRc = useNpmrc && Array.isArray(rcList) && (!copyRc || rcAge);
+  const rcWithPins = writeRc && insertPnpmrcExclusions(source, beforePin, withPins, names[index]);
+  const updated = rcWithPins && insertPnpmrcExclusions(rcWithPins, appended, merged);
   // Before pnpm 12, an empty YAML key also hides the user's list.
   const firstList =
     !useNpmrc &&
@@ -422,7 +443,8 @@ function rewritePnpmExclusions(
       ));
   const hidden =
     firstList && !otherSource ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : undefined;
-  if (dropsProjectRc || (useNpmrc && updated === undefined) || otherSource || hidden) {
+  const rcNeedsAdvice = useNpmrc && (copyRc ? !canCopyRc : !updated);
+  if (denied || dropsProjectRc || rcNeedsAdvice || otherSource || hidden) {
     const missingUserNames = packages.filter((name) => !hidden?.includes(name));
     if ((!dryRun || report) && missingUserNames.length > 0) {
       warnMigration(
@@ -435,8 +457,10 @@ function rewritePnpmExclusions(
   if (dryRun) {
     return true;
   }
-  if (updated !== undefined) {
+  if (updated && updated !== source) {
     fs.writeFileSync(npmrc, updated);
+  }
+  if (updated && !copyRc) {
     return true;
   }
   if (!fs.existsSync(workspaceYaml)) {
@@ -457,7 +481,8 @@ function rewritePnpmExclusions(
         first.commentBefore = [list.commentBefore, first.commentBefore].filter(Boolean).join('\n');
         list.commentBefore = undefined;
       }
-      list.items.splice(index, 0, ...missing.map(scalarString));
+      list.items.splice(index, 0, ...beforePin.map(scalarString));
+      list.items.push(...appended.map(scalarString));
       return;
     }
     const added = doc.createNode(merged);
