@@ -11,11 +11,12 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 4 config updates applied
 • ESLint rules migrated to Oxlint
+• Kept eslint as a peer dependency of Oxlint JS plugins: eslint-plugin-survives
 ```
 
 ## `vpt print-file package.json`
 
-eslint-plugin-survives stays in devDependencies (eslint itself is removed)
+eslint-plugin-survives stays in devDependencies, and eslint stays as its peer because the plugin is not installed
 
 ```
 {
@@ -25,6 +26,7 @@ eslint-plugin-survives stays in devDependencies (eslint itself is removed)
     "prepare": "vp config"
   },
   "devDependencies": {
+    "eslint": "^9.0.0",
     "eslint-plugin-survives": "^1.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"

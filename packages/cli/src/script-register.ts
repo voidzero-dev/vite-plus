@@ -21,7 +21,9 @@ if (!canRegisterSyncHooks(process.versions.node)) {
   // The hooks thread has no IPC channel, so under watch mode its reports come back
   // through this port, and this thread passes them on.
   const watch = threadWatchSink();
-  const watchPort = watch ? createRelay(watch, oxcNode.takeWatchDependencies) : undefined;
+  const watchPort = watch
+    ? createRelay(watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs)
+    : undefined;
   // The native loader context is thread-local. Freeze both choices here so ESM
   // uses the same tsconfig and dependency policy as the CommonJS preload.
   if (!register) {

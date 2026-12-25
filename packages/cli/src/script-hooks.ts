@@ -5,7 +5,7 @@
 import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 
-import type { WatchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
+import type { WatchGlob, WatchGlobSink } from '../../../oxc-node/packages/core/watch-report.mjs';
 import { watchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
@@ -39,6 +39,18 @@ export function loadOxcNode(): OxcNodeBinding {
   return binding.oxcNode;
 }
 
+/**
+ * The test `vpx --watch` runs for one `import.meta.glob` call of the script: the code that
+ * listed the call's files, so the watcher and the script cannot disagree about a file.
+ * The watcher gets here with the script's first glob, so it loads the binding only then.
+ */
+export function createGlobMatcher(
+  glob: Pick<WatchGlob, 'include' | 'exclude' | 'dot' | 'nocase'>,
+): InstanceType<OxcNodeBinding['GlobMatcher']> {
+  const { GlobMatcher } = loadOxcNode();
+  return new GlobMatcher(glob.include, glob.exclude, glob.dot, glob.nocase);
+}
+
 const WATCH_SINK = Symbol.for('vite-plus:script-watch-sink');
 const SCRIPT_CONFIG = Symbol.for('vite-plus:script-config');
 
@@ -69,8 +81,8 @@ export function threadScriptConfig(): FrozenTsconfig {
  * watching (see oxc-node's `watchSink()`). It opens a channel, so it runs once per thread:
  * the preload and the `--import` entry are separate bundles and share it here.
  */
-export function threadWatchSink(): WatchSink | null {
-  const holder: typeof globalThis & { [WATCH_SINK]?: WatchSink | null } = globalThis;
+export function threadWatchSink(): WatchGlobSink | null {
+  const holder: typeof globalThis & { [WATCH_SINK]?: WatchGlobSink | null } = globalThis;
   if (holder[WATCH_SINK] === undefined) {
     holder[WATCH_SINK] = watchSink();
   }
@@ -132,22 +144,49 @@ export function canRegisterSyncHooks(version: string): boolean {
  * The module name oxc-node gives the runtime helpers it injects, passed to its transformer
  * and load hook. Only these hooks emit it, so they redirect only their own helper imports,
  * not `@oxc-node/core/helpers/*` imports that another oxc-node copy produced.
+ *
+ * It must not parse as a URL: for a `require()` of an ES module, Node.js 22 and 24.11.0
+ * assert that an import with a scheme is a `file:`, `node:`, or `data:` URL before they
+ * call the resolve hook.
  */
-export const HELPER_MODULE_NAME = 'vite-plus:oxc-node';
+export const HELPER_MODULE_NAME = '@vite-plus/oxc-node';
 
 const OXC_NODE_HELPERS = `${HELPER_MODULE_NAME}/helpers/`;
 const RUNTIME_HELPERS = '@oxc-project/runtime/helpers/';
 
 /**
- * oxc-node lowers class fields, static blocks, `using`, and legacy decorators to
- * helper imports. The same helpers ship in `@oxc-project/runtime`, a dependency of
- * `vite-plus`; the hooks resolve them from here, because the user's project usually
+ * oxc-node lowers class fields, static blocks, `using`, `accessor` fields, and
+ * decorators to helper imports. The same helpers ship in `@oxc-project/runtime`, a
+ * dependency of `vite-plus`; the hooks resolve them from here, because the user's project usually
  * does not have it.
  */
 export function runtimeHelperSpecifier(specifier: string): string | undefined {
   return specifier.startsWith(OXC_NODE_HELPERS)
     ? RUNTIME_HELPERS + specifier.slice(OXC_NODE_HELPERS.length)
     : undefined;
+}
+
+const lostFieldNameMessage = (file: string) =>
+  `Failed to transform ${file}: vpx does not support a standard decorator on an instance field with a quoted name, such as \`@column 'first-name'\`. Write the name in brackets: \`@column ['first-name']\`.`;
+
+// The arguments of a `decorateElement` call: 5 is a public instance field, then comes its name.
+// The callee is not always `_decorateElement`: a module compiled to CommonJS gives it another name.
+const LOST_FIELD_NAME = /\(_init\d*,\s*5,\s*null,/;
+
+/**
+ * Oxc 0.164 loses the name of a decorated instance field when the name is quoted: it compiles
+ * `@column 'first-name' = 1` to `_decorateElement(_init, 5, null, …)`. The decorator would then
+ * read and write a property named "null" without an error, so fail instead. No other element
+ * has `null` there. Remove this check when Oxc has oxc-project/oxc#32205.
+ */
+export function rejectLostFieldName(file: string, source: unknown): void {
+  if (
+    typeof source === 'string' &&
+    source.includes(`${OXC_NODE_HELPERS}decorateElement`) &&
+    LOST_FIELD_NAME.test(source)
+  ) {
+    throw new Error(lostFieldNameMessage(file));
+  }
 }
 
 /** URL that runtime helper imports resolve from: this package. */

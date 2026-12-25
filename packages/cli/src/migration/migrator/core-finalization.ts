@@ -21,6 +21,7 @@ import {
   dropDeadOxlintPluginsDependency,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
+  hasPendingOxcModuleConfig,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
@@ -484,8 +485,8 @@ function collectStandaloneOxcConfigFiles(
 }
 
 /**
- * Whether the workspace root has a standalone `.oxlintrc.json(c)` or
- * `.oxfmtrc.json(c)` file that can be merged into `vite.config.*` (or, with
+ * Whether the workspace root has a standalone Oxlint or Oxfmt config that can be merged into
+ * `vite.config.*`, or imported there for `oxlint.config.ts` and `oxfmt.config.ts` (or, with
  * `includeConflicts`, needs a manual-merge warning on `--full`).
  */
 export function hasStandaloneOxcConfigs(
@@ -493,7 +494,10 @@ export function hasStandaloneOxcConfigs(
   options?: StandaloneOxcDetectionOptions,
 ): boolean {
   const mode = options?.includeConflicts ? 'actionable' : 'mergeable';
-  return collectStandaloneOxcConfigFiles(workspaceInfo, mode).length > 0;
+  return (
+    collectStandaloneOxcConfigFiles(workspaceInfo, mode).length > 0 ||
+    hasPendingOxcModuleConfig(workspaceInfo.rootDir, options?.includeConflicts)
+  );
 }
 
 type PackageManifestWithScripts = DependencyBag & {

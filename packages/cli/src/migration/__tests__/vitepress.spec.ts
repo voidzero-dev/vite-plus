@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PackageManager } from '../../types/index.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
-import { keepVitePress1Vite } from '../migrator/vitepress.ts';
+import { keepVitePress1Vite, onlyVitePress1UsesOldVite } from '../migrator/vitepress.ts';
 import { createMigrationReport } from '../report.ts';
 
 const CORE = 'npm:@voidzero-dev/vite-plus-core@latest';
@@ -223,5 +223,110 @@ describe('keepVitePress1Vite', () => {
       manualWarnings,
     });
     expect(manualWarnings).toEqual(report.warnings);
+  });
+});
+
+interface LockedPackage {
+  version?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional: boolean }>;
+}
+
+describe('onlyVitePress1UsesOldVite', () => {
+  const vite = { vite: '^5.4.14' };
+  const vitepress = { vitepress: '^1.6.4' };
+  const vuePlugin = { '@vitejs/plugin-vue': '^5.2.4' };
+  const optionalVitePeer = {
+    peerDependencies: { vite: '^5.0.0 || ^6.0.0' },
+    peerDependenciesMeta: { vite: { optional: true } },
+  };
+  const locked = {
+    '': { devDependencies: vitepress },
+    'node_modules/vite': { version: '5.4.21' },
+    'node_modules/vitepress': { version: '1.6.4', dependencies: vite },
+    'node_modules/@vitejs/plugin-vue': { version: '5.2.4', peerDependencies: vite },
+    'node_modules/unplugin': optionalVitePeer,
+  };
+  const app = (version: string) => ({
+    'packages/app': { devDependencies: { vite: '*', '@vitejs/plugin-react': '*' } },
+    'packages/app/node_modules/vite': { version },
+    'packages/app/node_modules/@vitejs/plugin-react': { peerDependencies: vite },
+  });
+
+  it.each<[string, boolean, Record<string, LockedPackage>]>([
+    ['only VitePress 1 and its Vue plugin use Vite', true, {}],
+    ['an override gives VitePress Vite 6', true, { 'node_modules/vite': { version: '6.4.3' } }],
+    ['a workspace package has its own Vite 8', true, app('8.1.0')],
+    ['a workspace package has its own Vite 6', false, app('6.4.1')],
+    ['the project declares Vite 5', false, { '': { devDependencies: { ...vite, ...vitepress } } }],
+    [
+      'the root declares Vite as an optional peer',
+      false,
+      { '': { devDependencies: vitepress, ...optionalVitePeer } },
+    ],
+    [
+      'a workspace package declares Vite as an optional peer',
+      true,
+      { 'packages/app': optionalVitePeer },
+    ],
+    ['another package needs it', false, { 'node_modules/astro': { dependencies: vite } }],
+    ['only a theme needs VitePress', false, { '': { devDependencies: { theme: '1' } } }],
+    ...['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].map(
+      (field): [string, boolean, Record<string, LockedPackage>] => [
+        `the project lists the Vue plugin 5 in ${field}`,
+        false,
+        { 'packages/app': { [field]: vuePlugin } },
+      ],
+    ),
+    [
+      'the project uses the Vue plugin 6 without its own Vite',
+      false,
+      {
+        'packages/app': { devDependencies: { '@vitejs/plugin-vue': '^6.0.0' } },
+        'packages/app/node_modules/@vitejs/plugin-vue': {
+          version: '6.0.1',
+          peerDependencies: vite,
+        },
+      },
+    ],
+    ...['dependencies', 'devDependencies', 'optionalDependencies'].map(
+      (field): [string, boolean, Record<string, LockedPackage>] => [
+        `a workspace package lists VitePress 2 in ${field}`,
+        false,
+        {
+          'packages/app': { [field]: { vitepress: '2.0.0-alpha.21' } },
+          'packages/app/node_modules/vite': { version: '8.1.0' },
+          'packages/app/node_modules/vitepress': {
+            version: '2.0.0-alpha.21',
+            dependencies: { vite: '^8.0.0' },
+          },
+        },
+      ],
+    ),
+    ['the installed Vite is older', false, { 'node_modules/vite': { version: '3.2.11' } }],
+    [
+      'VitePress is older',
+      false,
+      { 'node_modules/vitepress': { version: '0.22.4', dependencies: vite } },
+    ],
+  ])('when %s: %s', (_, expected, changes) => {
+    const packages: Record<string, LockedPackage> = { ...locked, ...changes };
+    writeJson('package-lock.json', { packages });
+    writeJson('package.json', packages['']);
+    const members = 'packages/app' in packages ? [{ name: 'app', path: 'packages/app' }] : [];
+    for (const { path: dir } of members) {
+      writeJson(`${dir}/package.json`, packages[dir]);
+    }
+    const check = (packageManager: PackageManager) =>
+      onlyVitePress1UsesOldVite(project, packageManager, '11.0.0', members);
+    expect(check(PackageManager.npm)).toBe(expected);
+    expect(check(PackageManager.yarn)).toBe(false);
+  });
+
+  it('is false without a lockfile', () => {
+    writeJson('package.json', locked['']);
+    expect(onlyVitePress1UsesOldVite(project, PackageManager.npm, '11.0.0', [])).toBe(false);
   });
 });
