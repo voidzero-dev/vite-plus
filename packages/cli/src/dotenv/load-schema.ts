@@ -538,12 +538,18 @@ export function requestVariables(tests: KeptEnv): void {
   }
 }
 
-/** Give the process the env of `tests`, and leave the variables that a test set. */
+/**
+ * Give the process the env of `tests`, and leave the variables that a test set. The
+ * process can have that env already, such as after a build that ended at the same
+ * time. Then a test can also have set a variable to its value in `ENV`.
+ */
 export function returnToTests(varlock: VarlockModules, tests: KeptEnv): void {
-  const own = ownEnvironment(varlock);
-  tests.load();
-  for (const name of Object.keys(tests.graph.config)) {
-    setVariable(process.env, name, own[name]);
+  if (!tests.isLoaded()) {
+    const own = ownEnvironment(varlock);
+    tests.load();
+    for (const name of Object.keys(tests.graph.config)) {
+      setVariable(process.env, name, own[name]);
+    }
   }
   // The next command can have another schema.
   forgetSchema();

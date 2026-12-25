@@ -794,6 +794,25 @@ describe('a copy of the env files that a plugin makes after the load', () => {
       expect(process.env.TITLE).toBe('one');
     });
 
+    it('is not the value that a test sets, also when the env of the tests comes back twice', () => {
+      varlock.graphs = {
+        test: graphWith({ value: 'test' }, settings),
+        production: graphWith({ value: 'live' }, settings),
+      };
+      load('test', { root: directory });
+      const tests = keepEnv(directory);
+      vi.stubEnv('TITLE', 'test');
+      if (tests !== undefined) {
+        requestVariables(tests);
+      }
+      load('production', { root: directory });
+      endCommand(tests);
+      expect(process.env.TITLE).toBe('test');
+      // Such as for another build that ends at the same time.
+      endCommand(tests);
+      expect(process.env.TITLE).toBe('test');
+    });
+
     it('is not the `NODE_ENV` that Vite sets for a build', () => {
       const config = { NODE_ENV: { value: 'production' } };
       varlock.graphs = { production: { config, settings }, staging: { config: {}, settings } };
