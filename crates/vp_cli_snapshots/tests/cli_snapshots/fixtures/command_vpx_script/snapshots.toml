@@ -135,7 +135,8 @@ steps = [
   { argv = ["vpx", "./exact.ts"], comment = "Each entry loads the file its key names, also with a TypeScript file of the same name next to it, and a negative pattern can name a folder" },
   { argv = ["vpx", "./exact.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "In-thread hooks on Node.js 26" },
   { argv = ["vpx", "./position.ts"], comment = "An error after a glob call on the same line keeps its source position" },
-  { argv = ["vpx", "./unsupported.ts"], comment = "A pattern that needs Vite's project root fails before the script runs", continue-on-failure = true },
+  { argv = ["vpx", "./guarded.ts"], comment = "An unsupported call that never runs, or whose error the script catches, does not stop the other calls in the file" },
+  { argv = ["vpx", "./unsupported.ts"], comment = "A pattern that needs Vite's project root throws where the call runs", continue-on-failure = true },
   { argv = ["vpx", "./main.ts"], cwd = "glob/commonjs", comment = "A file with a glob call is an ES module, also in a package without \"type\"" },
   { argv = ["vpx", "./require.cts"], cwd = "glob/commonjs", comment = "require() loads it as an ES module too" },
 ]
@@ -282,9 +283,12 @@ steps = [
   ["node", "verify-watch.mjs", "glob-renamed", "--watch"],
   { argv = ["node", "verify-watch.mjs", "glob-unrelated", "--watch"], comment = "A new file that does not match and an edit of a matched file that the script did not load" },
   ["node", "verify-watch.mjs", "glob-required", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "glob-new-folder", "--watch"], comment = "A new file right after a new folder next to it" },
   { argv = ["node", "verify-watch.mjs", "glob-added", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
   { argv = ["node", "verify-watch.mjs", "glob-removed", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
   { argv = ["node", "verify-watch.mjs", "glob-required", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["node", "verify-watch.mjs", "glob-failed-start", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "A long glob report does not hold back the report of the file that fails the first run" },
+  { argv = ["node", "verify-watch.mjs", "glob-failed-start-added", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]], comment = "The watcher gets the long glob report too" },
 ]
 
 [[case]]

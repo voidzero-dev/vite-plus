@@ -130,7 +130,7 @@ Each entry loads the file that its key names: `./routes/hello.js` loads `hello.j
 
 A file that uses `import.meta.glob` is an ES module, like any file that uses `import.meta`. `vpx` replaces each direct call with the object before the file runs. So `typeof import.meta.glob` is `'undefined'`, and a call with a cast, such as `(import.meta as any).glob()`, fails. `vpx` does not replace calls in JavaScript dependencies.
 
-[`vp pack`](/guide/pack) and [`vp build`](/guide/build) do not support every pattern that `vpx` supports, and print no warning. If you also bundle the script:
+[`vp pack`](/guide/pack) and [`vp build`](/guide/build) do not support every pattern that `vpx` supports, and print no warning when a pattern matches nothing. If you also bundle the script:
 
 - Write `{ts,tsx}` instead of `(ts|tsx)`, and `[1-3]` instead of `{1..3}`.
 - Write `'!**/*.test.ts'` instead of `'!./**/*.test.ts'`, and `'!**/__tests__/**'` instead of `'!**/__tests__'`.
@@ -190,7 +190,7 @@ Keep the tool's existing TypeScript file patterns and other settings. A JavaScri
 
 To select a tsconfig, set `VP_SCRIPT_TSCONFIG=tsconfig.scripts.json`. The existing `TSX_TSCONFIG_PATH` variable also works, with `VP_SCRIPT_TSCONFIG` taking precedence. Otherwise the [usual tsconfig discovery](#tsconfig) applies. Each worker selects its config from its own environment, so workers can use different configs without changing their parent.
 
-Node.js owns its flags, test discovery, and native watch mode. `node --watch` watches only the files that the script imported, so it does not run the script again for a new file that matches an `import.meta.glob` pattern; [`vpx --watch`](#watch-mode) does. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
+Node.js owns its flags, test discovery, and native watch mode. `node --watch` does not know the patterns of `import.meta.glob`, so it does not run the script again for a new file that matches one; [`vpx --watch`](#watch-mode) does. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
 
 The [compiler differences from tsx](#coming-from-tsx) also apply when you use `vite-plus/register`.
 
@@ -208,9 +208,9 @@ vpx --watch --include "./config/*.json" --exclude "src/**/*.test.ts" ./src/serve
 vpx --watch --inspect --clear-screen=false ./src/index.ts
 ```
 
-It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. `node_modules` is not watched unless `--include` names it.
+It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. Imported files in `node_modules` are not watched unless `--include` names them.
 
-It also reruns the script when a file that matches an [`import.meta.glob`](#glob-imports) pattern is added, removed, or renamed, also in `node_modules`. An edit of a matching file reruns the script only when the script imported that file. For files that the script reads itself, add `--include` with a pattern relative to the working directory, such as `--include "./src/sql/*.sql"`. If each run writes a new file that the script's own pattern matches, add `--exclude` for these files. Otherwise, each run starts the next one.
+It also reruns the script when a file that matches an [`import.meta.glob`](#glob-imports) pattern is added, removed, or renamed, also in `node_modules`. An edit of a matching file reruns the script only when the script imported that file. For files that the script reads itself, add `--include` with a pattern relative to the working directory, such as `--include "./src/sql/*.sql"`. If each run creates or deletes files that the script's own pattern matches, add `--exclude` for these files. Otherwise, each run can start the next one.
 
 Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
 

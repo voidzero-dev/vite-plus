@@ -46,7 +46,7 @@ ES module syntax compiled to CommonJS: a decorated field with a quoted name fail
 
 Error: Failed to transform file://<workspace>/commonjs/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
     at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:445:129)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:555:2)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:556:2)
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:829:16)

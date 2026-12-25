@@ -142,30 +142,34 @@ An error after a glob call on the same line keeps its source position
 3 position.ts:3:59
 ```
 
+## `vpx ./guarded.ts`
+
+An unsupported call that never runs, or whose error the script catches, does not stop the other calls in the file
+
+```
+guarded not called
+caught TypeError: Glob option "query" is not supported: Node.js loads each matched file as a module, without import queries
+supported [ './routes/health.ts', './routes/users.test.ts', './routes/users.ts' ]
+```
+
 ## `vpx ./unsupported.ts`
 
-A pattern that needs Vite's project root fails before the script runs
+A pattern that needs Vite's project root throws where the call runs
 
 **Exit code:** 1
 
 ```
+runs up to the call
+<workspace>/glob/src/unsupported.ts:2
+export const routes = import.meta.glob('/src/routes/*.ts');
+                                  ^
 
-node:internal/modules/run_main:123
-    triggerUncaughtException(
-    ^
-Error: Failed to transform file://<workspace>/glob/src/unsupported.ts:
-
-  x Invalid glob: "/src/routes/*.ts". oxc-node has no project root, so the glob must start with './' or '../'
-   ,-[<workspace>/glob/src/unsupported.ts:2:40]
- 1 | console.log('never runs');
- 2 | export const routes = import.meta.glob('/src/routes/*.ts');
-   :                                        ^^^^^^^^^^^^^^^^^^
-   `----
-    at async nextLoad (node:internal/modules/esm/hooks:748:22)
-    at async Hooks.load (node:internal/modules/esm/hooks:385:20)
-    at async handleMessage (node:internal/modules/esm/worker:199:18) {
-  code: 'GenericFailure'
-}
+TypeError: Invalid glob: "/src/routes/*.ts". oxc-node has no project root, so the glob must start with './' or '../'
+    at <anonymous> (<workspace>/glob/src/unsupported.ts:2:35)
+    at <anonymous> (<workspace>/glob/src/unsupported.ts:2:38)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:647:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
 
 Node.js <version>
 ```
