@@ -100,7 +100,11 @@
     { "spec": "create-vue@latest", "versioned": true, "command": "create-vue" },
     { "spec": "@vue/cli", "versioned": false, "command": "cli" },
     { "spec": "@vue/cli@5.0.0", "versioned": true, "command": "cli" },
-    { "spec": "@scope", "versioned": false, "command": "@scope" }
+    { "spec": "@scope", "versioned": false, "command": "@scope" },
+    { "spec": "./deploy.sh", "versioned": false, "command": "./deploy.sh" },
+    { "spec": "./@scope/deploy.sh", "versioned": false, "command": "./@scope/deploy.sh" },
+    { "spec": "../app@2/deploy.sh", "versioned": false, "command": "../app@2/deploy.sh" },
+    { "spec": "/opt/@scope/deploy", "versioned": false, "command": "/opt/@scope/deploy" }
   ],
   "explicitPrograms": [
     {

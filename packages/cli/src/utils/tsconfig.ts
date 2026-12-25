@@ -73,12 +73,9 @@ export function findReferencedTsconfigFiles(projectPath: string): Array<string> 
       if (!config) {
         continue;
       }
-      if (files === projects && Array.isArray(config.references)) {
-        for (const ref of config.references) {
-          if (isObjectValue(ref) && typeof ref.path === 'string') {
-            const target = path.resolve(path.dirname(file), ref.path);
-            projects.add(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
-          }
+      if (files === projects) {
+        for (const target of referencedConfigs(config, file)) {
+          projects.add(target);
         }
       }
       for (const specifier of [config.extends].flat()) {
@@ -92,6 +89,19 @@ export function findReferencedTsconfigFiles(projectPath: string): Array<string> 
     }
   }
   return [...configs];
+}
+
+function referencedConfigs(config: JsonObject, file: string): Array<string> {
+  const targets: Array<string> = [];
+  if (Array.isArray(config.references)) {
+    for (const ref of config.references) {
+      if (isObjectValue(ref) && typeof ref.path === 'string') {
+        const target = path.resolve(path.dirname(file), ref.path.replaceAll('\\', '/'));
+        targets.push(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
+      }
+    }
+  }
+  return targets;
 }
 
 function isPackageConfig(root: string, file: string): boolean {
@@ -332,11 +342,13 @@ export async function fixBaseUrlInTsconfig(
       if (!options?.silent) {
         log.info(`Running vp dlx ${BASEURL_TSCONFIG_FIX_PACKAGE} ${fixArgs.join(' ')}`);
       }
+      const configs = readFixerConfigs(projectPath, files);
       const result = await runCommandSilently({
         ...getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]),
         cwd: projectPath,
         envs: process.env,
       });
+      repairFixerConfigs(configs);
 
       if (result.exitCode !== 0) {
         if (!options?.silent) {
@@ -367,6 +379,89 @@ export async function fixBaseUrlInTsconfig(
 
   options?.onStatus?.('fixed', projectPath);
   return 'fixed';
+}
+
+/**
+ * The text of the valid configs that ts5to6 can change: the ones that it finds in the package, and
+ * the ones that they extend or reference.
+ */
+function readFixerConfigs(projectPath: string, projects: Array<string>): Map<string, string> {
+  const root = findFixerRoot(projectPath);
+  const files = new Set(projects);
+  for (const file of fs.globSync('**/tsconfig*.json', {
+    cwd: root,
+    exclude: ['**/node_modules/**'],
+  })) {
+    files.add(path.join(root, file));
+  }
+  const configs = new Map<string, string>();
+  for (const file of files) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const config = parseTsconfig(text);
+      if (!config) {
+        continue;
+      }
+      configs.set(file, text);
+      for (const target of referencedConfigs(config, file)) {
+        files.add(target);
+      }
+      for (const specifier of [config.extends].flat()) {
+        const base = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
+        if (base !== undefined) {
+          files.add(base);
+        }
+      }
+    } catch {
+      // ts5to6 reports a file that it needs and cannot read.
+    }
+  }
+  return configs;
+}
+
+/** ts5to6 1.1.1 can leave `,,` or `{,` when it removes `baseUrl`. */
+function repairFixerConfigs(configs: Map<string, string>): void {
+  for (const [file, original] of configs) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const cleaned = parseTsconfig(text) ? text : removeExtraCommas(text, original);
+      if (cleaned !== text) {
+        fs.writeFileSync(file, cleaned);
+      }
+    } catch {
+      // The user can delete a config while ts5to6 runs.
+    }
+  }
+}
+
+function removeExtraCommas(text: string, original: string): string {
+  let previous = '';
+  let hasNewComment = false;
+  const tokens = /"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\/|\S/g;
+  const cleaned = text.replaceAll(tokens, (token) => {
+    if (/^\/[/*]/.test(token)) {
+      hasNewComment ||= !original.includes(token);
+      return token;
+    }
+    const isExtra = token === ',' && (previous === ',' || previous === '{');
+    previous = token;
+    return isExtra ? '' : token;
+  });
+  // ts5to6 can also write an option into a comment. An invalid config is then better than one
+  // that lost the option.
+  return !hasNewComment && parseTsconfig(cleaned) ? cleaned : text;
+}
+
+/** The folder in which ts5to6 looks for configs. */
+function findFixerRoot(projectPath: string): string {
+  let dir = path.resolve(projectPath);
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  return projectPath;
 }
 
 export function removeDeprecatedTsconfigFalseOption(filePath: string, optionName: string): boolean {
@@ -680,14 +775,17 @@ function readOption(
 }
 
 function readTsconfig(file: string): JsonObject | undefined {
-  const errors: Array<ParseError> = [];
-  let tsconfig: unknown;
   try {
-    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-    tsconfig = parseJsonc(text, errors, { allowTrailingComma: true });
+    return parseTsconfig(fs.readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
+}
+
+function parseTsconfig(text: string): JsonObject | undefined {
+  const errors: Array<ParseError> = [];
+  const json = text.replace(/^\uFEFF/, '');
+  const tsconfig: unknown = parseJsonc(json, errors, { allowTrailingComma: true });
   return errors.length === 0 && isJsonObject(tsconfig) ? tsconfig : undefined;
 }
 
@@ -739,8 +837,11 @@ function isLocalExtends(specifier: string): boolean {
 function resolveExtends(specifier: string, fromFile: string): string | undefined {
   const dir = path.dirname(fromFile);
   if (isLocalExtends(specifier)) {
-    const file = path.resolve(dir, specifier);
-    for (const candidate of [file, `${file}.json`]) {
+    const file = path.resolve(dir, specifier.replaceAll('\\', '/'));
+    // Only `.` and `..` can name a folder.
+    const isFolder = specifier === '.' || specifier === '..';
+    const candidates = isFolder ? [path.join(file, 'tsconfig.json')] : [file, `${file}.json`];
+    for (const candidate of candidates) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
         return candidate;
       }

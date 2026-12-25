@@ -21,7 +21,7 @@ import {
   VITEST_VERSION,
 } from '../../utils/constants.ts';
 import type { JsonObject } from '../../utils/json.ts';
-import { readJsonFile as readJson } from '../../utils/json.ts';
+import { editJsonFile, readJsonFile as readJson } from '../../utils/json.ts';
 import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
 import type { MigrationReport } from '../report.ts';
@@ -60,6 +60,7 @@ const {
   projectListsRequiredVitestPeer,
   detectVitePlusBootstrapPending,
   UNKNOWN_PACKAGE_MANAGER_VERSION,
+  addVitePlusForYarnScripts,
   ensureVitePlusBootstrap,
   createPackageSourceScanCache,
   collectProjectDependencyNames,
@@ -7661,6 +7662,80 @@ describe('yarn catalog version gating', () => {
     info.downloadPackageManager = { ...info.downloadPackageManager, version };
     return info;
   }
+
+  // Yarn 2 and later do not offer a script the commands that the workspace root installs.
+  it.each([
+    [PackageManager.yarn, '4.12.0', 'vp lint src', 'catalog:'],
+    [PackageManager.yarn, '4.12.0', 'CI=1 vp check && vpr build', 'catalog:'],
+    [PackageManager.yarn, '4.12.0', 'vpx run.ts', 'catalog:'],
+    [PackageManager.yarn, '4.12.0', 'concurrently "vp lint" "tsc -w"', 'catalog:'],
+    [PackageManager.yarn, '4.12.0', 'eslint -c vp.config.js', undefined],
+    [PackageManager.yarn, '1.22.22', 'vp lint src', undefined],
+    [PackageManager.npm, '11.6.0', 'vp lint src', undefined],
+    [PackageManager.pnpm, '10.26.0', 'vp lint src', undefined],
+  ])('gives a package vite-plus for its scripts: %s %s `%s`', (manager, version, script, spec) => {
+    const packageJson = path.join(tmpDir, 'package.json');
+    fs.writeFileSync(packageJson, JSON.stringify({ name: 'ui', scripts: { task: script } }));
+
+    rewriteMonorepoProject(tmpDir, manager, {
+      ...PROJECT_REWRITE_OPTIONS,
+      packageManagerVersion: version,
+    });
+
+    const pkg: { devDependencies?: Record<string, string> } = readJson(packageJson);
+    expect(pkg.devDependencies?.['vite-plus']).toBe(spec);
+  });
+
+  // A React Native app can read files from its own `node_modules`.
+  it.each([
+    ['', {}, 'catalog:'],
+    ['', { optionalDependencies: { 'vite-plus': 'catalog:' } }, undefined],
+    ['', { installConfig: { hoistingLimits: 'workspaces' } }, undefined],
+    ['nmHoistingLimits: workspaces\n', {}, undefined],
+    ['nmHoistingLimits: dependencies\n', { installConfig: { hoistingLimits: 'none' } }, undefined],
+  ])('gives only shared packages vite-plus for their scripts: %j %j', (yarnrc, fields, spec) => {
+    const appPackageJson = path.join(tmpDir, 'packages/app/package.json');
+    const write = () =>
+      fs.writeFileSync(
+        appPackageJson,
+        JSON.stringify({ name: 'app', scripts: { lint: 'vp lint' }, ...fields }),
+      );
+    const addedSpec = () => {
+      const pkg: { devDependencies?: Record<string, string> } = readJson(appPackageJson);
+      return pkg.devDependencies?.['vite-plus'];
+    };
+    fs.mkdirSync(path.dirname(appPackageJson), { recursive: true });
+    write();
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+    );
+    fs.writeFileSync(path.join(tmpDir, '.yarnrc.yml'), `nodeLinker: node-modules\n${yarnrc}`);
+    const packages = [{ name: 'app', path: 'packages/app' }];
+    const report = createMigrationReport();
+
+    rewriteMonorepo(
+      { ...yarnWorkspaceInfo('4.12.0'), isMonorepo: true, packages },
+      true,
+      true,
+      report,
+    );
+    expect(addedSpec()).toBe(spec);
+    expect(report.warnings).toEqual([]);
+
+    // A tool migration in a project that already uses Vite+.
+    write();
+    expect(addVitePlusForYarnScripts(tmpDir, packages, '4.12.0')).toBe(spec !== undefined);
+    expect(addedSpec()).toBe(spec);
+    expect(addVitePlusForYarnScripts(tmpDir, packages, '4.12.0')).toBe(false);
+
+    write();
+    editJsonFile(path.join(tmpDir, 'package.json'), (pkg) => ({
+      ...pkg,
+      devDependencies: { 'vite-plus': 'file:./vite-plus.tgz' },
+    }));
+    expect(addVitePlusForYarnScripts(tmpDir, packages, '4.12.0')).toBe(false);
+  });
 
   it('writes concrete specs (no catalog) for a standalone Yarn project below 4.10.0', () => {
     fs.writeFileSync(
