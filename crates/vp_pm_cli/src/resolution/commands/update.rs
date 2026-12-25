@@ -129,6 +129,17 @@ impl Resolve<UpdateArgs> for Yarn {
 
 impl Yarn {
     fn resolve_berry_update(&self, args: &UpdateArgs) -> CommandResolution {
+        // `yarn up` without a pattern only installs, and `yarn up '*'` rewrites `catalog:` references.
+        if args.latest
+            && !args.interactive
+            && args.packages.is_empty()
+            && args.pass_through_args.is_empty()
+        {
+            return CommandResolution::InvalidArgument(
+                "yarn >= 2 requires package names with --latest, such as `vp update react --latest`."
+                    .into(),
+            );
+        }
         // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
         // dependency within its range, as `-r` does.
         let update_all = args.packages.is_empty()
@@ -495,6 +506,19 @@ mod tests {
     }
 
     #[test]
+    fn test_yarn_berry_latest_requires_package_names() {
+        for argv in [vec!["--latest"], vec!["-r", "--latest"]] {
+            let args = parse_args::<UpdateArgs>(argv).unwrap();
+            expect_unsupported(
+                resolve(&yarn("4.0.0"), args),
+                &[
+                    "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.",
+                ],
+            );
+        }
+    }
+
+    #[test]
     fn test_yarn_berry_update_rejects_filter() {
         let mut options = update_args(&["react"]);
         options.filter = vec!["app".to_string()];
@@ -531,7 +555,7 @@ mod tests {
         for version in ["2.4.2", "3.0.0", "3.6.0", "4.0.0", "4.16.0"] {
             for (argv, expected) in [
                 (vec!["-r", "--latest", "react"], vec!["up", "react"]),
-                (vec!["-r", "--latest"], vec!["up", "*"]),
+                (vec!["-r", "--latest", "--interactive"], vec!["up", "--interactive", "*"]),
                 (
                     vec!["-r", "--latest", "--interactive", "react"],
                     vec!["up", "--interactive", "react"],
