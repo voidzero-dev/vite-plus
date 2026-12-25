@@ -4,7 +4,8 @@
     "dev": "vite",
     "build": "vite build",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "format:list": "prettier --write --list-different ."
   },
   "devDependencies": {
     "prettier": "^3.0.0",

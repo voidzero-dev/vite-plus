@@ -34,6 +34,7 @@ const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         source_flags: &["--no-warn-ignored"],
         target_flag: "--no-error-on-unmatched-pattern",
         dedup_flag: "--no-error-on-unmatched-pattern",
+        unless_flags: &[],
     }],
 };
 

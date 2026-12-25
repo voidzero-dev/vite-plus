@@ -52,9 +52,11 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--experimental-ternaries",
     ],
     flag_conversions: &[FlagConversion {
-        source_flags: &["--list-different", "-l", "-c"],
+        source_flags: &["--list-different", "-l", "-c", "-cu", "-uc", "-lu", "-ul"],
         target_flag: "--check",
         dedup_flag: "--check",
+        // `prettier --write --list-different` formats the files and lists them.
+        unless_flags: &["--write", "-w", "-uw", "-wu"],
     }],
 };
 
@@ -237,6 +239,26 @@ mod tests {
             rewrite_prettier_script("prettier --list-different --check ."),
             "vp fmt --check ."
         );
+
+        // `-u` is --ignore-unknown
+        for flags in ["-cu", "-uc", "-lu", "-ul", "-u -c"] {
+            assert_eq!(
+                rewrite_prettier_script(&format!("prettier {flags} .")),
+                "vp fmt --check .",
+                "{flags}"
+            );
+        }
+
+        // with --write, Prettier formats the files and lists the changed ones
+        for flags in
+            ["--write --list-different", "--check --write", "-w -l", "-c -w", "--write -lu"]
+        {
+            assert_eq!(
+                rewrite_prettier_script(&format!("prettier {flags} .")),
+                "vp fmt .",
+                "{flags}"
+            );
+        }
 
         // two literal --check → still a single --check
         assert_eq!(rewrite_prettier_script("prettier --check --check ."), "vp fmt --check .");
