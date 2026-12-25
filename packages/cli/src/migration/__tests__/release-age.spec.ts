@@ -289,6 +289,21 @@ describe('release-age list of pnpm', () => {
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [""]\n'],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=\n'],
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', '# minimumReleaseAgeExclude:\n'],
+    ['11.25.0', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude:\n'],
+    // pnpm reads the list only from this key at the top level.
+    [
+      '12.30.1',
+      { yaml: yamlGate },
+      'config/pnpm/config.yaml',
+      'minimumReleaseAgeExcludePrune: true\n',
+    ],
+    [
+      '12.30.1',
+      { yaml: yamlGate },
+      'config/pnpm/config.yaml',
+      'globalPackagesConfig:\n  minimumReleaseAgeExclude: ["@acme/*"]\n',
+    ],
+    ['10.33.0', { yaml: yamlGate }, 'config/pnpm/rc', `[section]\n${ownRc}`],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', gate],
     // The project already hides the list of the user.
     ['10.33.0', { yaml: `${yamlGate}minimumReleaseAgeExclude:\n` }, 'home/.npmrc', ownRc],
@@ -308,12 +323,14 @@ describe('release-age list of pnpm', () => {
   );
 
   it.each([
-    ['11.0.0', 'minimumReleaseAgeExclude: ["@acme/*"]\n'],
-    ['12.30.1', 'own: &own { minimumReleaseAgeExclude: ["@acme/*"] }\n<<: *own\n'],
-  ])('keeps the list in PNPM_CONFIG_HOME for pnpm %s', (version, content) => {
-    writeUserFile('home/config.yaml', content);
+    ['12.22.0', 'config/pnpm/config.yaml', 'home/config.yaml'],
+    ['12.23.0', 'home/config.yaml', 'config/pnpm/config.yaml'],
+  ])('reads the config folder that pnpm %s uses with PNPM_CONFIG_HOME', (version, read, other) => {
     vi.stubEnv('PNPM_CONFIG_HOME', home);
+    writeUserFile(other, ownYaml);
+    expect(exemptPnpm(version, { yaml: yamlGate })).toMatchObject({ list: managed, warnings: [] });
 
+    writeUserFile(read, 'own: &own { minimumReleaseAgeExclude: ["@acme/*"] }\n<<: *own\n');
     const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
 
     expect(changed).toBe(false);

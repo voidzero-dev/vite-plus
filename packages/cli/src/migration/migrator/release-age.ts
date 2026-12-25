@@ -6,13 +6,13 @@ import spawn from 'cross-spawn';
 import { detectNewline } from 'detect-newline';
 import { minimatch } from 'minimatch';
 import { parseRange, rangesIntersect, tryParseRange } from 'verkit';
-import { isAlias, isScalar, isSeq } from 'yaml';
+import { isAlias, isScalar, isSeq, parse as parseYaml } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
 import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
-import { editYamlFile, readYamlFile, scalarString } from '../../utils/yaml.ts';
+import { editYamlFile, isYamlMapping, readYamlFile, scalarString } from '../../utils/yaml.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
@@ -20,8 +20,6 @@ import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from '.
 const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
 // Also matches `install.minimumReleaseAgeExcludes` and an inline `install` table.
 const BUN_EXCLUSIONS_START_RE = /^[^#\n]*\bminimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
-// The rest of the line and the indented lines, in `.npmrc` and in YAML.
-const PNPM_EXCLUSION_RE = /minimum-?release-?age-?exclude(.*(?:\r?\n(?:[ \t-].*)?)*)/gi;
 
 function readNpmExclusions(source: string): Set<string> {
   return new Set(
@@ -194,40 +192,53 @@ function readPnpmrcNames({ isList, lines }: ReturnType<typeof findPnpmrcSetting>
   return /[*!$]/.test(lines[0]?.value ?? '') ? [...RELEASE_AGE_EXEMPT_PACKAGES] : [];
 }
 
-/** The names in the user's own list. pnpm accepts more ways to write one than this needs to know. */
+/** The names in the exemption list of a `config.yaml`, the user's own settings for pnpm 11 and later. */
+function readPnpmYamlExclusions(file: string): Array<string> {
+  try {
+    const settings: unknown = parseYaml(readFileIfExists(file), { merge: true });
+    const list: unknown = isYamlMapping(settings) ? settings.minimumReleaseAgeExclude : undefined;
+    return [list].flat().filter((name) => typeof name === 'string');
+  } catch {
+    // pnpm stops at an invalid file.
+    return [];
+  }
+}
+
+/** The names in the lists that the user has outside the project. */
 function readPnpmUserExclusions(
   projectPath: string,
   npm: string,
   pnpmVersion: string | undefined,
 ): Array<string> {
   const configDir = getPnpmConfigDir();
-  const sources = [];
+  const names: Array<string> = [];
   if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
     // pnpm 10 reads the same `.npmrc` files as npm, and one of its own.
     const setting = 'minimum-release-age-exclude';
-    const list = readNpmConfig(projectPath, npm, setting);
-    sources.push(
-      list === undefined
-        ? readFileIfExists(path.join(os.homedir(), '.npmrc'))
-        : `${setting}=${list}`,
-      readFileIfExists(path.join(configDir, 'rc')),
+    const readRc = (file: string) =>
+      readPnpmrcNames(findPnpmrcSetting(readFileIfExists(file), setting));
+    names.push(
+      ...(readNpmConfig(projectPath, npm, setting)?.split(/[\s,]+/) ??
+        readRc(path.join(os.homedir(), '.npmrc'))),
+      ...readRc(path.join(configDir, 'rc')),
     );
   }
   if (pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')) {
-    // Only newer versions read `PNPM_CONFIG_HOME`.
-    for (const dir of [configDir, process.env.PNPM_CONFIG_HOME]) {
-      sources.push(dir ? readFileIfExists(path.join(dir, 'config.yaml')) : '');
+    const { PNPM_CONFIG_HOME } = process.env;
+    if (PNPM_CONFIG_HOME && pnpmCanBeIn(pnpmVersion, '>=12.23.0-0')) {
+      names.push(...readPnpmYamlExclusions(path.join(PNPM_CONFIG_HOME, 'config.yaml')));
+    }
+    if (!PNPM_CONFIG_HOME || pnpmCanBeIn(pnpmVersion, '>=11.0.0-0 <12.23.0-0')) {
+      names.push(...readPnpmYamlExclusions(path.join(configDir, 'config.yaml')));
     }
     const { pnpm_config_minimum_release_age_exclude, PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE } =
       process.env;
     const list =
       pnpm_config_minimum_release_age_exclude ?? PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE ?? '';
-    sources.push(`minimumReleaseAgeExclude: ${list}`);
+    // The value is a name or a JSON array.
+    names.push(...list.split(/[\s"',[\]]+/));
   }
-  const settings = sources.join('\n').replaceAll(/(?<=^|\s)[#;].*/gm, '');
-  return Array.from(settings.matchAll(PNPM_EXCLUSION_RE), ([, list]) =>
-    list.split(/[\s"',:=[\]{}]+/).filter((name) => name !== '' && name !== '-'),
-  ).flat();
+  return names.filter((name) => name !== '');
 }
 
 /** Exempt the packages from the pnpm gate that the project sets. */
