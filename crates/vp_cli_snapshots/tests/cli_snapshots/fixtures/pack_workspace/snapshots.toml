@@ -52,3 +52,13 @@ steps = [
   { argv = ["vp", "pack", "src/cli.ts", "--format", "esm", "--out-dir", "staging"], cwd = "packages/d", comment = "--out-dir takes precedence over the outDir of the esm format" },
   { argv = ["vpt", "stat-file", "packages/d/staging/cli.mjs", "--assert", "file"], comment = "the output is in the --out-dir directory", snapshot = false },
 ]
+
+[[case]]
+name = "pack_workspace_filter_tracked_env"
+vp = "local"
+comment = "A cached script with --filter tracks only the env prefixes of the packages that it builds."
+steps = [
+  { argv = ["vp", "run", "build:a"], comment = "builds only package a", envs = [["VITE_PACK_FOO", "one"], ["B_FOO", "one"]] },
+  { argv = ["vp", "run", "build:a"], comment = "B_ is the env prefix of package b, which is not built: cache hit", envs = [["VITE_PACK_FOO", "one"], ["B_FOO", "two"]] },
+  { argv = ["vp", "run", "build:a"], comment = "package a uses the default env prefixes: cache miss", envs = [["VITE_PACK_FOO", "two"], ["B_FOO", "two"]] },
+]

@@ -23,7 +23,7 @@
 '`
 
 
-## `node create-config-links.mjs`
+## `node create-config-links.mjs .oxlintrc.json`
 
 
 ## `cd packages/a && vp lint --threads=1 -c .oxlintrc.json index.js`

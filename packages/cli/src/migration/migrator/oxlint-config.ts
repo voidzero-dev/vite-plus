@@ -12,7 +12,7 @@ import type { JsonValue, JsonObject } from '../../utils/json.ts';
 import { detectOxlintConfig } from '../detector.ts';
 import { ensureSvelteRuneGlobals } from '../migrator.ts';
 import type { OxlintConfigFile, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
-import { OXLINT_OWNER_CONFIG_KEYS } from './shared.ts';
+import { findPackageDir, OXLINT_OWNER_CONFIG_KEYS } from './shared.ts';
 
 interface OxlintConfigCache {
   sources: Map<string, JsonObject>;
@@ -125,7 +125,8 @@ export function prepareOxlintConfigs(projectPaths: Array<string>): PreparedOxlin
   return { configs };
 }
 
-function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile>): void {
+/** Add a config and all files that it extends to `target`. */
+export function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile>): void {
   if (target.has(file)) {
     return;
   }
@@ -133,6 +134,21 @@ function collectConfigFiles(file: OxlintConfigFile, target: Set<OxlintConfigFile
   for (const child of file.extends) {
     collectConfigFiles(child, target);
   }
+}
+
+/** The real paths of all workspace configs and of the JSON files that they extend. */
+export function oxlintGraphPaths({ configs }: PreparedOxlintConfigs): ReadonlySet<string> {
+  const files = new Set<OxlintConfigFile>();
+  for (const migration of configs.values()) {
+    if (!(migration instanceof Error)) {
+      collectConfigFiles(migration.file, files);
+    }
+  }
+  return new Set(
+    [...configs.keys(), ...Array.from(files, (file) => file.filename)].map((filename) =>
+      fs.realpathSync(filename),
+    ),
+  );
 }
 
 /** Identify a completed merge by its original workspace path and JSON graph. */
@@ -166,12 +182,12 @@ export function oxlintMigrationMarker(
   return `// vp migrate: merged ${encodeURIComponent(relative(filename))} (${digest}).`;
 }
 
-function configPathInRealDirectory(filename: string): string {
+export function configPathInRealDirectory(filename: string): string {
   return path.join(fs.realpathSync(path.dirname(filename)), path.basename(filename));
 }
 
 /** Retain each link in a chain, without conflating independent aliases of its target. */
-function retainConfigPath(filename: string, retained: Set<string>): void {
+export function retainConfigPath(filename: string, retained: Set<string>): void {
   filename = configPathInRealDirectory(filename);
   while (!retained.has(filename)) {
     retained.add(filename);
@@ -185,7 +201,10 @@ function retainConfigPath(filename: string, retained: Set<string>): void {
 }
 
 /** Retained JSON consumers still need their full inheritance graph on disk. */
-export function removeMigratedOxlintConfigs({ configs }: PreparedOxlintConfigs): boolean {
+export function removeMigratedOxlintConfigs(
+  { configs }: PreparedOxlintConfigs,
+  referenced: ReadonlySet<string> = new Set(),
+): boolean {
   const files = new Set<OxlintConfigFile>();
   const retained = new Set<OxlintConfigFile>();
   const retainedPaths = new Set<string>();
@@ -199,7 +218,7 @@ export function removeMigratedOxlintConfigs({ configs }: PreparedOxlintConfigs):
     }
     const { file, migrated } = migration;
     collectConfigFiles(file, files);
-    if (!migrated) {
+    if (!migrated || referenced.has(filename)) {
       retainConfigPath(filename, retainedPaths);
       collectConfigFiles(file, retained);
       continue;
@@ -337,6 +356,7 @@ export function prepareOxlintConfigModules(
   config: OxlintConfig,
   viteConfigPath: string,
   workspaceRoot: string,
+  sanitize: (file: OxlintConfigFile, config: OxlintConfig) => void,
 ): OxlintModulePlan {
   viteConfigPath = fs.realpathSync(viteConfigPath);
   const viteConfigDir = path.dirname(viteConfigPath);
@@ -397,7 +417,13 @@ export function prepareOxlintConfigModules(
         resolver ??= new ResolverFactory({ conditionNames: ['module-sync', 'node', 'import'] });
         const original = resolver.sync(configDir, specifier);
         const migrated = resolver.sync(viteConfigDir, specifier);
-        if (original.path && original.path !== migrated.path) {
+        // The target can be missing before an install or a build, but a `#` specifier
+        // always uses the closest package.json.
+        const resolvesDifferently = original.path
+          ? original.path !== migrated.path
+          : specifier.startsWith('#') &&
+            findPackageDir(configDir) !== findPackageDir(viteConfigDir);
+        if (resolvesDifferently) {
           throw new Error(
             `JS plugin "${specifier}" in ${file.filename} resolves differently from the Vite config directory; migrate this plugin manually`,
           );
@@ -452,6 +478,7 @@ export function prepareOxlintConfigModules(
       return `fileURLToPath(new URL(${JSON.stringify(url)}, import.meta.url))`;
     }
     const config = structuredClone(sourceConfig);
+    sanitize(file, config);
     ensureSvelteRuneGlobals(config);
     const body = printConfig(config, inherited, { pluginExpression });
     if (needsFileUrl) {

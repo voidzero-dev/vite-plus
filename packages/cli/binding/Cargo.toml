@@ -29,7 +29,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }
 vp_app_target = { workspace = true }
-vp_command = { workspace = true }
+vp_command = { workspace = true, features = ["fspy"] }
 vp_cli_help = { workspace = true }
 vp_error = { workspace = true }
 vp_migration = { workspace = true }

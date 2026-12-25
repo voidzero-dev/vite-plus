@@ -101,6 +101,9 @@ jobs:
           filters: |
             android:
               - 'crates/vp_shared/**'
+              - 'crates/vp_js_runtime/**'
+              - 'crates/vp_command/**'
+              - 'crates/*/Cargo.toml'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -468,9 +471,9 @@ jobs:
 
   # vp publishes no Android build, but Termux users compile it, and on Android
   # crates/vp_shared/src/http.rs loads the CA roots itself. No other job
-  # compiles or runs that code. The runner's NDK cross-compiles the vp_shared
-  # test binary, and adb runs it in an emulator as the shell user, against the
-  # CA directories of a real Android system image.
+  # compiles or runs that code. The runner's NDK cross-compiles the test binaries
+  # of vp_shared and vp_js_runtime, and adb runs them in an emulator as the shell
+  # user, against the CA directories of a real Android system image.
   test-android:
     needs: detect-changes
     if: >-
@@ -494,19 +497,24 @@ jobs:
 
       # aws-lc-sys compiles C for the target, and rustc links through the
       # NDK's clang. API level 24 is the oldest Android that Termux supports.
-      - name: Build vp_shared tests
+      - name: Build tests
         run: |
           ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
           export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
-          test_binary=$(
-            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
-              --message-format=json-render-diagnostics |
-              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
-          )
-          test -f "$test_binary"
-          echo "TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+          test_dir="$RUNNER_TEMP/vp_tests"
+          mkdir "$test_dir"
+          cargo test -p vp_shared -p vp_js_runtime --lib --target x86_64-linux-android --no-run \
+            --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test) | "\(.target.name) \(.executable)"' |
+            while read -r name binary; do
+              install -m 755 "$binary" "$test_dir/$name"
+            done
+          echo "TEST_DIR=$test_dir" >> "$GITHUB_ENV"
+          # A dependency that does not build on Android, such as fspy, must not
+          # reach the global CLI.
+          cargo check -p vp_global_cli --target x86_64-linux-android
 
       - name: Enable KVM
         run: |
@@ -518,15 +526,16 @@ jobs:
       # directory, so the image has both directories that http.rs reads. The
       # action runs each script line in its own shell, and adb shell exits
       # with the status of the test binary.
-      - name: Run HTTP client tests in the emulator
+      - name: Run tests in the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: aosp_atd
           arch: x86_64
           script: |
-            adb push "$TEST_BINARY" /data/local/tmp/vp_shared_tests
-            adb shell "cd /data/local/tmp && chmod 755 vp_shared_tests && TMPDIR=/data/local/tmp ./vp_shared_tests http:: --test-threads=1"
+            adb push "$TEST_DIR" /data/local/tmp/
+            adb shell "cd /data/local/tmp/vp_tests && TMPDIR=/data/local/tmp ./vp_shared http:: --test-threads=1"
+            adb shell "cd /data/local/tmp/vp_tests && TMPDIR=/data/local/tmp ./vp_js_runtime --test-threads=1"
 
   lint:
     needs: detect-changes
@@ -585,6 +594,10 @@ jobs:
           exit 1
 
       - wait: rust-lint
+
+      # Some crates ship without a license file, so a new version needs a reviewed notice.
+      - name: Check Rust license notices
+        run: node packages/cli/update-rust-notices.ts --check
 
   # Cross-compiles the Windows release NAPI binding (vite-plus .node) and CLI
   # binaries (vp.exe, vp-shim.exe, vp-setup.exe) on a fast Linux runner with

@@ -6,6 +6,8 @@ import type { OxlintConfig } from 'oxlint';
 import { coerce, isLessThan, satisfies, tryParse } from 'verkit';
 
 import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
+import type { RunCommandOptions } from '../../utils/command.ts';
+import { getVpCommand, runCommandSilently } from '../../utils/command.ts';
 import {
   VITEST_VERSION,
   VITE_PLUS_OVERRIDE_PACKAGES,
@@ -24,7 +26,8 @@ import { addManualStep, addMigrationWarning } from '../report.ts';
 
 // Package-name patterns the migrator exempts from the package manager's release-age
 // gate. Vite+ pins its toolchain to exact, sometimes freshly published, versions, so
-// the gate would otherwise quarantine them and break `vp install`.
+// the gate would otherwise quarantine them and break `vp install`. `@oxc-project/*`
+// has the runtime helpers and types that Vite+ depends on.
 // Shared between the writers and the pending checks so they cannot drift.
 export const RELEASE_AGE_EXEMPT_PACKAGES = [
   'vite-plus',
@@ -35,6 +38,7 @@ export const RELEASE_AGE_EXEMPT_PACKAGES = [
   '@tsrs/*',
   'oxfmt',
   '@oxfmt/*',
+  '@oxc-project/*',
   'vitest',
   '@vitest/*',
 ] as const;
@@ -51,11 +55,54 @@ export function releaseAgeEnabled(value: unknown): boolean {
   return Number.isNaN(age) || age > 0;
 }
 
+/** The command that runs a migration tool with the package manager of the project. */
+export function getMigrationToolCommand(
+  spec: string,
+  args: ReadonlyArray<string>,
+): Pick<RunCommandOptions, 'command' | 'args' | 'envs'> {
+  return {
+    ...getVpCommand(['dlx', spec, ...args]),
+    // With `lowest-direct` in the user's config, pnpm 12 selects the oldest release for `dlx`.
+    envs: { ...process.env, PNPM_CONFIG_RESOLUTION_MODE: 'highest' },
+  };
+}
+
+/**
+ * Select the package spec that `vp dlx` runs for a migration tool.
+ *
+ * The bundled version does not run while a release-age gate blocks it, or when the tool has no
+ * release for it yet. The range then lets the package manager select the newest release that it
+ * accepts. The spec is an alias of the package to itself, because npm runs an older installed
+ * copy that satisfies a plain range.
+ *
+ * `oldest` is the first release that has the options that the caller passes and writes a config
+ * that the bundled tools accept.
+ */
+export async function resolveMigrationToolSpec(
+  name: string,
+  { bundled, oldest }: { bundled: string; oldest: string },
+  cwd: string,
+): Promise<string> {
+  const bundledSpec = `${name}@${bundled}`;
+  try {
+    const { exitCode } = await runCommandSilently({
+      ...getMigrationToolCommand(bundledSpec, ['--version']),
+      cwd,
+    });
+    if (exitCode === 0) {
+      return bundledSpec;
+    }
+  } catch {
+    // The caller runs the tool with the range and reports the error.
+  }
+  return `${name}@npm:${name}@>=${oldest} <=${bundled}`;
+}
+
 export interface RetainedImportDependencies {
   /** Package directories that need a direct Vitest dependency. */
   vitest: ReadonlySet<string>;
-  /** Declared browser dependencies and peers to keep in each package directory. */
-  browser: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Declared bundled dependencies and peers to keep in each package directory. */
+  bundled: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export const DISABLED_IMPORT_RULE_CONFIG = JSON.stringify({ enabled: false, overrides: [] });
@@ -148,7 +195,14 @@ export interface OxlintConfigMigration {
   migrated?: boolean;
 }
 
+/**
+ * The JSON configs to remove after the last merge. The value is the Vite config that received the
+ * settings, or `undefined` when the Vite config already had its own block.
+ */
+export type MergedOxcConfigs = Map<string, string | undefined>;
+
 export interface PreparedOxlintConfigs {
+  merged?: MergedOxcConfigs;
   configs: Map<string, OxlintConfigMigration | Error>;
   installedPackageCounts?: Map<string, number>;
 }
@@ -196,7 +250,7 @@ export const REMOVE_PACKAGES = [
   '@vitest/browser-preview',
 ] as const;
 
-// A preserved browser import still needs its original dependency and catalog entry.
+// A preserved import still needs its original dependency and catalog entry.
 export function bundledPackagesToRemove(retained?: ReadonlySet<string>): ReadonlyArray<string> {
   return retained?.size ? REMOVE_PACKAGES.filter((name) => !retained.has(name)) : REMOVE_PACKAGES;
 }
@@ -507,6 +561,9 @@ export function isPlainRecord(value: unknown): value is YamlMapping {
   return isYamlMapping(value);
 }
 
+// `@oxlint/migrate` keeps this plugin, and the Prettier migration removes its rule.
+export const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
+
 export type DependencyBag = {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -534,6 +591,14 @@ export function updateInstalledPackageCounts(
       }
     }
   }
+}
+
+/** The closest directory with a package.json, or the file system root. */
+export function findPackageDir(dir: string): string {
+  while (!fs.existsSync(path.join(dir, 'package.json')) && dir !== path.dirname(dir)) {
+    dir = path.dirname(dir);
+  }
+  return dir;
 }
 
 export function readPackageJsonIfExists(packageJsonPath: string): DependencyBag | undefined {
@@ -626,19 +691,24 @@ export function removeReplacedDevDependency(pkg: DependencyBag, name: string): b
 }
 
 /**
- * Remove the bundled packages that Vite+ replaces. Returns whether the package
- * lists any of them as a devDependency, kept or not.
+ * Remove the bundled packages that Vite+ replaces, except those that preserved
+ * imports need. Returns whether the package lists any of them as a
+ * devDependency, kept or not: its rewritten scripts and imports need Vite+.
  */
 export function removeBundledDevDependencies(
   pkg: DependencyBag,
-  names: ReadonlyArray<string>,
+  retained: ReadonlySet<string> | undefined,
   keepTsdown: boolean,
 ): boolean {
   let declared = false;
-  for (const name of names) {
+  for (const name of REMOVE_PACKAGES) {
     declared ||= pkg.devDependencies?.[name] !== undefined;
     // A kept `catalog:` reference still resolves because `collectCatalogAdditions` keeps its entry.
-    if (!declaresRuntimeDependency(pkg, name) && !(keepTsdown && name === 'tsdown')) {
+    if (
+      !retained?.has(name) &&
+      !declaresRuntimeDependency(pkg, name) &&
+      !(keepTsdown && name === 'tsdown')
+    ) {
       delete pkg.devDependencies?.[name];
     }
   }

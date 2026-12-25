@@ -99,7 +99,7 @@ buildCached: {
 
 Run `vp run buildCached` instead. [`cache.env`](/config/run#cache-env) passes `MARKET` to the command and includes its value in the cache key.
 
-For `vp build`, [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) includes `VITE_*` variables in the cache key but doesn't make them available in `process.env`. List any `VITE_*` variables your Vite config or plugins read directly from `process.env` in the task's `cache.env`. For example, if your config reads `process.env.VITE_BASE_URL`, add `VITE_BASE_URL`.
+For `vp build`, [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) includes `VITE_*` variables in the cache key but doesn't make them available in `process.env`. List any `VITE_*` variables your Vite config or plugins read directly from `process.env` in the task's `cache.env`. For example, if your config reads `process.env.VITE_BASE_URL`, add `VITE_BASE_URL`. The same applies to `VITE_PACK_*` variables that your config reads for `vp pack`.
 :::
 
 If nothing changes, the output is replayed from the cache on the next run:
