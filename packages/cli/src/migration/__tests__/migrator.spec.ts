@@ -982,6 +982,13 @@ describe('rewritePackageJson', () => {
   });
 });
 
+const scriptsWith = (command: string) => ({
+  dev: `${command} dev`,
+  build: `tsc && ${command} build 2>&1 | tee log`,
+  // A `vp` command in the script stays.
+  ci: `vp build && ${command} build`,
+});
+
 describe('runtime tsdown scripts in a workspace', () => {
   let tmpDir: string;
 
@@ -1032,6 +1039,50 @@ describe('runtime tsdown scripts in a workspace', () => {
     const app = readJson(path.join(tmpDir, 'packages/app/package.json'));
     expect(app.scripts).toEqual({ build: 'vp pack' });
     expect(app.devDependencies).toEqual({ 'vite-plus': 'catalog:' });
+  });
+
+  // A bare `vp build` picks a package in a workspace root that does not look like an app.
+  it.each([
+    { name: 'names the root', index: false, member: true, vp: 'vp -C .' },
+    { name: 'sees an app', index: true, member: true, vp: 'vp' },
+    { name: 'finds no other package', index: false, member: false, vp: 'vp' },
+  ])('$name in the scripts of a workspace root', ({ index, member, vp }) => {
+    const root = { name: 'root', private: true, workspaces: ['packages/*'] };
+    const scripts = {
+      dev: 'vite',
+      build: 'tsc && vite build 2>&1 | tee log',
+      ci: 'vp build && vite build',
+    };
+    writePkgAt(tmpDir, { ...root, scripts });
+    fs.writeFileSync(path.join(tmpDir, 'package-lock.json'), '{}');
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { plugins: [sveltekit()] };\n",
+    );
+    if (index) {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), '');
+    }
+    const memberDir = path.join(tmpDir, 'packages/ui');
+    if (member) {
+      writePkgAt(memberDir, { name: 'ui', scripts });
+    }
+    const workspace = {
+      ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
+      isMonorepo: true,
+      workspacePatterns: ['packages/*'],
+      packages: member ? [{ name: 'ui', path: 'packages/ui' }] : [],
+    };
+
+    rewriteMonorepo(workspace, true, true);
+    const directories = member ? [tmpDir, memberDir] : [tmpDir];
+    expect(
+      directories.map((directory) => readJson(path.join(directory, 'package.json')).scripts),
+    ).toEqual(member ? [scriptsWith(vp), scriptsWith('vp')] : [scriptsWith(vp)]);
+
+    // The same in a project that uses Vite+
+    writePkgAt(tmpDir, { ...root, scripts });
+    finalizeCoreMigrationForExistingVitePlus(workspace, true);
+    expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual(scriptsWith(vp));
   });
 
   const defaultConfig = {
