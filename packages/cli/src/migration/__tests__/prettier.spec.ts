@@ -21,7 +21,9 @@ import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { migrateEslintToOxlint } from '../migrator/eslint.ts';
+import { installGitHooks } from '../migrator/git-hooks.ts';
 import { detectPrettierProject, migratePrettierToOxfmt } from '../migrator/prettier.ts';
+import { injectFmtDefaults } from '../migrator/vite-config.ts';
 import { createMigrationReport } from '../report.ts';
 
 const mockRunCommandSilently = vi.mocked(runCommandSilently);
@@ -220,11 +222,21 @@ describe('Prettier migration', () => {
   });
 
   it.each([
-    ['a spread', '({ fmt: {}, ...shared })'],
-    ['a spread and no default block', '({ ...shared })'],
-  ])('keeps Prettier when the Vite config sets fmt with %s', async (_, config) => {
-    const viteConfig = `import { defineConfig } from 'vite-plus';\n\nconst shared = { fmt: { printWidth: 120 } };\nexport default defineConfig(() => ${config});\n`;
+    ['sets fmt', '({ ...shared })', 'already has a fmt config'],
+    ['sets fmt after a default block', '({ fmt: {}, ...shared })', 'already has a fmt config'],
+    ['sets fmt in another file', '({ ...imported })', 'already has a fmt config'],
+    ['can set fmt', '({ ...preset })', undefined],
+    ['can set fmt after a default block', '({ fmt: {}, ...preset })', undefined],
+  ])('keeps Prettier when a spread %s', async (_, config, reason) => {
+    const viteConfig = `import { defineConfig } from 'vite-plus';
+import preset from '@repo/preset';
+import imported from './vite.shared.ts';
+
+const shared = { fmt: { printWidth: 120 } };
+export default defineConfig(() => ${config});
+`;
     writeProjectFile('vite.config.ts', viteConfig);
+    writeProjectFile('vite.shared.ts', 'export default { fmt: { printWidth: 120 } };\n');
     writeProjectFile('.prettierrc.json', { semi: false });
     const report = createMigrationReport();
 
@@ -239,8 +251,68 @@ describe('Prettier migration', () => {
     expect(fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
     expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
     expect(report.warnings).toEqual([
-      'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
+      `Kept Prettier because ${reason ? `vite.config.ts ${reason}` : 'another object in vite.config.ts can replace the fmt config'}. Move the Prettier options into it manually, then remove Prettier.`,
     ]);
+  });
+
+  it('keeps Prettier when a merge cannot edit the root config', async () => {
+    const viteConfig = `const unit = defineConfig({ fmt: {}, test: { name: 'unit' } });
+const config = { test: { projects: [unit] } };
+export default defineConfig(config);
+`;
+    writeProjectFile('vite.config.ts', viteConfig);
+    writeProjectFile('.prettierrc.json', { semi: false });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(mockRunCommandSilently).not.toHaveBeenCalled();
+    expect(fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([
+      'Kept Prettier because vp migrate cannot add a fmt config to vite.config.ts. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
+  it.each([
+    ['a preset can set fmt', "import shared from '@repo/preset';", true],
+    ['a preset sets check', 'const shared = { check: { lint: false } };', false],
+    ['the config sets fmt', 'const shared = { fmt: {} };', false],
+  ])('sets --no-fmt in the hook after it keeps Prettier: %s', async (_, shared, noFmt) => {
+    writeProjectFile('package.json', { devDependencies: { prettier: '^3.0.0' } });
+    writeProjectFile(
+      'vite.config.ts',
+      `${shared}\nimport preset from '@repo/preset';\nexport default { ...preset, ...shared };\n`,
+    );
+    writeProjectFile('.prettierrc.json', { semi: false });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
+    // The first migration also adds a default `fmt` block. A later one does not.
+    for (const isFirstMigration of [false, true]) {
+      fs.rmSync(path.join(projectPath, '.vite-hooks'), { recursive: true, force: true });
+      fs.writeFileSync(viteConfigPath, viteConfig);
+      if (isFirstMigration) {
+        injectFmtDefaults(projectPath, true);
+      }
+
+      expect(installGitHooks(projectPath, true, report)).toBe(true);
+
+      expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(
+        `"*": "vp check --fix${noFmt ? ' --no-fmt' : ''}"`,
+      );
+    }
   });
 
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {
@@ -478,7 +550,7 @@ describe('Prettier migration', () => {
       ['packages/.oxlintrc.json', '{"jsPlugins":["eslint-plugin-prettier"]}', true],
       ['packages/app/vite.config.mjs', 'export { default } from "./shared.mjs";', true],
       [
-        'vite.config.mjs',
+        'packages/vite.config.mjs',
         'import shared from "./shared.mjs"; export default { [process.env.TOOL]: shared };',
         true,
       ],

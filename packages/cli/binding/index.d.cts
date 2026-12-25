@@ -4324,6 +4324,17 @@ export interface ConfigArgs {
   agent?: boolean;
 }
 
+/**
+ * Whether later values, such as a spread or a returned variable, replace the `config_key` block
+ * that `mergeJsonConfig` adds, or the existing block. This follows the variables of the file and
+ * its relative imports. `possible`: only in some cases, or the value is not known. `never` also
+ * applies if the file has no config object to edit.
+ */
+export declare function configKeyOverride(
+  viteConfigPath: string,
+  configKey: string,
+): 'never' | 'possible' | 'always';
+
 export interface CreateArgs {
   templateName?: string;
   directory?: string;
@@ -4504,7 +4515,7 @@ export declare function getVpDirs(): VpDirsJs;
  * vite config's `defineConfig({...})` (or equivalent) object literal.
  *
  * AST-based check covering the six shapes the merger understands; ignores
- * comments, string literal occurrences, and nested keys. Returns `false`
+ * comments, string literal occurrences, nested keys, and Vitest projects. Returns `false`
  * for unrecognized shapes (e.g. `return $VAR` from a callback).
  */
 export declare function hasConfigKey(viteConfigPath: string, configKey: string): boolean;
@@ -4533,12 +4544,6 @@ export interface InProcessCommand {
   /** Diagnostic to print before starting the tool. */
   note?: string;
 }
-
-/**
- * Whether a later spread or a returned variable always replaces the `config_key` block that
- * `mergeJsonConfig` adds. Only variables of the same file count.
- */
-export declare function isConfigKeyOverridden(viteConfigPath: string, configKey: string): boolean;
 
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
@@ -4593,8 +4598,8 @@ export interface LiteralCommandToken {
  * * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
  * * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
  * * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
- * * `allow_override` - Merge even if `isConfigKeyOverridden`, for a caller that moves the block
- *   afterwards. Otherwise, such a merge reports `updated: false`.
+ * * `allow_override` - Merge even if `configKeyOverride` is `always`, for a caller that moves the
+ *   block afterwards. Otherwise, such a merge reports `updated: false`.
  *
  * # Returns
  *
@@ -4740,7 +4745,7 @@ export declare function readLiteralConfig(configFile: string, fields: Array<stri
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
 
-/** Remove a top-level key from a recognized Vite config object. */
+/** Remove a top-level key from the config objects that the default export evaluates to. */
 export declare function removeConfigKey(
   viteConfigPath: string,
   configKey: string,
@@ -5019,8 +5024,9 @@ export interface TaskCacheConfigResult {
  * it replaces the value of an existing `config_key` (pair or shorthand
  * property) or inserts the key when absent. Unrecognized shapes (e.g.
  * `module.exports`, `return someVar`) report `updated: false` instead of
- * being corrupted. The splice is raw, the JS caller is expected to reformat
- * afterwards.
+ * being corrupted. The file also stays unchanged if the default export has
+ * another result, such as `ci ? defineConfig({...}) : load()`. The splice is
+ * raw, the JS caller is expected to reformat afterwards.
  *
  * # Arguments
  *

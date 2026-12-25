@@ -24,6 +24,11 @@ import { createMigrationReport } from '../report.ts';
 const require = createRequire(import.meta.url);
 const CLI_BIN = path.resolve(import.meta.dirname, '../../../node_modules/.bin');
 
+/** The text after " because " in each warning. */
+function reasons(warnings: Array<string>) {
+  return warnings.map((text) => text.split(' because ')[1]);
+}
+
 describe('cleanup of merged Oxc configs', () => {
   let directory: string;
   let project: string;
@@ -76,8 +81,11 @@ describe('cleanup of merged Oxc configs', () => {
   }
 
   /** The config step of `vp migrate --full` in a project that already uses Vite+. */
-  function migrateFullAgain(packages: Array<string> = [], eslintMigrated = false) {
-    const report = createMigrationReport();
+  function migrateFullAgain(
+    packages: Array<string> = [],
+    eslintMigrated = false,
+    report = createMigrationReport(),
+  ) {
     const { changed } = finalizeExistingVitePlusFullConfigs(workspace(packages), {
       eslintMigrated,
       prettierMigrated: false,
@@ -839,47 +847,163 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('.oxlintrc.json')).toBe(false);
   });
 
+  const replaced = 'vite.config.ts already has a fmt config. Merge it manually.';
+  const canReplace =
+    'another object in vite.config.ts can replace the merged fmt config. Check that the merged config applies, then delete the file.';
+
   it.each([
-    {
-      name: 'keeps an .oxfmtrc.json that a spread always replaces',
-      spread: '...shared',
-      expected: {
-        changed: false,
-        warnings: [expect.stringContaining('already has a fmt config. Merge it manually.')],
-        kept: true,
-        merged: false,
-      },
-    },
-    {
-      name: 'merges an .oxfmtrc.json that a spread replaces in one mode',
-      spread: "...(mode === 'test' ? shared : {})",
-      expected: { changed: true, warnings: [], kept: false, merged: true },
-    },
-  ])('$name', ({ spread, expected }) => {
+    ['always sets fmt', '...shared', replaced],
+    ['sets fmt in one mode', "...(mode === 'test' ? shared : {})", canReplace],
+    ['sets fmt in another file', '...imported', replaced],
+    ['comes from a package', '...preset', canReplace],
+    ['has no fmt', '...base, ...importedBase', undefined],
+  ])('keeps an .oxfmtrc.json that a spread can replace: a spread %s', (_, spread, warning) => {
     fs.rmSync(path.join(project, '.oxlintrc.json'));
     write(
-      'vite.config.ts',
-      `const shared = { fmt: { printWidth: 120 } };\nexport default defineConfig(({ mode }) => ({ fmt: {}, ${spread} }));\n`,
+      'vite.shared.ts',
+      `export default { fmt: { printWidth: 120 } };\nexport const base = { base: '/' };\n`,
     );
+    const source = `import preset from '@repo/preset';
+import imported, { base as importedBase } from './vite.shared.ts';
+
+const shared = { fmt: { printWidth: 120 } };
+const base = { base: '/' };
+export default defineConfig(({ mode }) => ({ fmt: {}, ${spread} }));
+`;
+    write('vite.config.ts', source);
 
     const { changed, warnings } = migrateFullAgain();
 
-    expect({
-      changed,
-      warnings,
-      kept: exists('.oxfmtrc.json'),
-      merged: fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8').includes('singleQuote'),
-    }).toEqual(expected);
+    const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+    expect(changed).toBe(warning !== replaced);
+    expect(exists('.oxfmtrc.json')).toBe(!!warning);
+    expect(reasons(warnings)).toEqual(warning ? [warning] : []);
+    expect(viteConfig === source).toBe(warning === replaced);
+    expect(viteConfig.includes('singleQuote')).toBe(warning !== replaced);
+
+    // The next run finds the merged settings and does not change them.
+    const rerun = migrateFullAgain();
+    expect(rerun.changed).toBe(false);
+    expect(reasons(rerun.warnings)).toEqual(warning === replaced ? [replaced] : []);
+    expect(fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
   });
 
   it.each([
-    ['always sets fmt', '({ ...shared })', 'already has a fmt config. Merge it manually.'],
+    ['a single project', []],
+    ['a workspace', ['a']],
+  ])(
+    'merges and keeps configs that a preset can replace in a first migration of %s',
+    (_, packages) => {
+      write('package.json', { scripts: { lint: 'oxlint -c .oxlintrc.json', fmt: 'oxfmt' } });
+      if (packages.length > 0) {
+        write('packages/a/package.json', { name: 'a' });
+        write('packages/a/vite.config.ts', 'export default { ...preset };\n');
+        write('packages/a/.oxlintrc.json', { rules: { 'no-alert': 'error' } });
+      }
+      write(
+        'vite.config.ts',
+        "import preset from '@repo/preset';\nexport default { ...preset, base: '/' };\n",
+      );
+
+      const { warnings } = migrate(packages);
+
+      const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+      expect(viteConfig).toMatch(/no-debugger[^]*\.\.\.preset/);
+      expect(viteConfig).toMatch(/singleQuote[^]*\.\.\.preset/);
+      expect(viteConfig).not.toContain('// vp migrate:');
+      const kept = [
+        '.oxlintrc.json',
+        '.oxfmtrc.json',
+        ...packages.map((name) => `packages/${name}/.oxlintrc.json`),
+      ];
+      expect(kept.filter(exists)).toEqual(kept);
+      expect(warnings).toHaveLength(kept.length + 1);
+      const lintConfigs = kept.filter((file) => file.endsWith('.oxlintrc.json')).join(', ');
+      expect(warnings.pop()).toBe(
+        `Kept ${lintConfigs}, still in use by package.json. Update these references before you delete the kept files.`,
+      );
+      for (const warning of warnings) {
+        expect(warning).toMatch(/^Preserved .* can replace the merged (lint|fmt) config\. /);
+      }
+      expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({
+        lint: 'vp lint -c .oxlintrc.json',
+        fmt: 'vp fmt',
+      });
+
+      // The next run does not remove the sources.
+      retryPreservedOxlintConfigs(project, true, undefined, workspace(packages).packages);
+      expect(kept.filter(exists)).toEqual(kept);
+    },
+  );
+
+  it('keeps the root config that a kept package config extends', () => {
+    fs.rmSync(path.join(project, '.oxfmtrc.json'));
+    write('packages/a/package.json', { name: 'a' });
+    write(
+      'packages/a/vite.config.ts',
+      "import preset from '@repo/preset';\nexport default { ...preset };\n",
+    );
+    write('packages/a/.oxlintrc.json', { extends: ['../../.oxlintrc.json'] });
+
+    const { warnings } = migrate(['a']);
+
+    expect(exists('packages/a/.oxlintrc.json')).toBe(true);
+    expect(exists('.oxlintrc.json')).toBe(true);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('packages/a/.oxlintrc.json because another object');
+    expect(warnings[1]).toContain(
+      'Kept .oxlintrc.json, still in use by packages/a/.oxlintrc.json.',
+    );
+  });
+
+  it('warns once when a retry merges a config that a preset can replace', () => {
+    fs.rmSync(path.join(project, '.oxfmtrc.json'));
+    write('.oxlintrc.json', { extends: ['./base.json'] });
+    write(
+      'vite.config.ts',
+      "import preset from '@repo/preset';\nexport default { ...preset, base: '/' };\n",
+    );
+    migrate();
+    write('base.json', { rules: { 'no-debugger': 'error' } });
+    const report = createMigrationReport();
+
+    expect(retryPreservedOxlintConfigs(project, true, report)).toBe(true);
+    migrateFullAgain([], false, report);
+
+    expect(exists('.oxlintrc.json')).toBe(true);
+    expect(reasons(report.warnings)).toEqual([canReplace.replace('fmt', 'lint')]);
+  });
+
+  it.each([
+    ['the workspace root', '../../vite.config.ts'],
+    ['a package that merges later', '../b/vite.config.ts'],
+  ])('keeps the config of a package that spreads the Vite config of %s', (_, source) => {
+    fs.rmSync(path.join(project, '.oxlintrc.json'));
+    fs.rmSync(path.join(project, '.oxfmtrc.json'));
+    for (const name of ['a', 'b']) {
+      write(`packages/${name}/package.json`, { name });
+      write(`packages/${name}/.oxfmtrc.json`, { semi: name === 'b' });
+    }
+    write('packages/b/vite.config.ts', 'export default {};\n');
+    write(
+      'packages/a/vite.config.ts',
+      `import shared from '${source}';\nexport default { ...shared, base: '/a/' };\n`,
+    );
+
+    const { warnings } = migrate(['a', 'b']);
+
+    expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
+    expect(exists('packages/b/.oxfmtrc.json')).toBe(false);
+    expect(reasons(warnings)).toEqual([canReplace]);
+  });
+
+  it.each([
+    ['always sets fmt', '({ ...shared })'],
     [
       'sets fmt in one of two results',
       "{ if (mode === 'test') return { ...shared }; return createConfig(); }",
-      'Failed to merge ',
     ],
-  ])('keeps the configs in a first migration if a shared object %s', (_, body, warning) => {
+  ])('keeps the configs in a first migration if a shared object %s', (_, body) => {
     fs.rmSync(path.join(project, '.oxlintrc.json'));
     write(
       'vite.config.ts',
@@ -889,7 +1013,52 @@ describe('cleanup of merged Oxc configs', () => {
     const { warnings } = migrate();
 
     expect(exists('.oxfmtrc.json')).toBe(true);
-    expect(warnings).toContainEqual(expect.stringContaining(warning));
+    expect(reasons(warnings)).toEqual([replaced]);
+  });
+
+  it.each([
+    ['is in a variable', 'const config = { test };\nexport default defineConfig(config);', false],
+    ['is inline', 'export default defineConfig({ test });', true],
+  ])(
+    'merges into the root config and not into a named Vitest project: it %s',
+    (_, root, merged) => {
+      fs.rmSync(path.join(project, '.oxlintrc.json'));
+      const unit = "const unit = defineConfig(() => ({ test: { name: 'unit' } }));";
+      write('vite.config.ts', `${unit}\nconst test = { projects: [unit] };\n${root}\n`);
+
+      migrateFullAgain();
+
+      const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+      expect(viteConfig).toContain(unit);
+      expect(viteConfig.match(/singleQuote/g) ?? []).toHaveLength(merged ? 1 : 0);
+      expect(exists('.oxfmtrc.json')).toBe(!merged);
+    },
+  );
+
+  it.each([
+    [
+      "const unit = defineConfig({ fmt: {}, test: { name: 'unit' } });",
+      'defineConfig(config)',
+      'Failed to merge',
+    ],
+    [
+      'const vitest = defineConfig({ fmt: {}, test: {} });',
+      'process.env.VITEST ? vitest : config',
+      'Preserved',
+    ],
+  ])('does not replace the default fmt block of another config: %s', (other, root, warning) => {
+    fs.rmSync(path.join(project, '.oxlintrc.json'));
+    const source = `${other}
+const config = { test: { projects: [${other.split(' ')[1]}] } };
+export default ${root};
+`;
+    write('vite.config.ts', source);
+
+    const { warnings } = migrateFullAgain();
+
+    expect(fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8')).toBe(source);
+    expect(exists('.oxfmtrc.json')).toBe(true);
+    expect(warnings).toEqual([expect.stringContaining(warning)]);
   });
 
   it('keeps only the workspace config that a path leads to', () => {
@@ -1004,6 +1173,20 @@ describe('cleanup of merged Oxc configs', () => {
     expect(migrate(['a', 'b']).warnings).toHaveLength(1);
 
     expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the target of a kept symlink', () => {
+    write('packages/a/package.json', { name: 'a' });
+    write(
+      'packages/a/vite.config.ts',
+      "import preset from '@repo/preset';\nexport default { ...preset };\n",
+    );
+    fs.symlinkSync('../../.oxfmtrc.json', path.join(project, 'packages/a/.oxfmtrc.json'));
+
+    expect(reasons(migrate(['a']).warnings)).toEqual([canReplace]);
+
+    expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
+    expect(exists('.oxfmtrc.json')).toBe(true);
   });
 
   it.each([

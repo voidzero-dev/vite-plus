@@ -297,8 +297,8 @@ pub fn append_create_template(source: String, entry_json: String) -> MergeJsonCo
 /// * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
 /// * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
 /// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
-/// * `allow_override` - Merge even if `isConfigKeyOverridden`, for a caller that moves the block
-///   afterwards. Otherwise, such a merge reports `updated: false`.
+/// * `allow_override` - Merge even if `configKeyOverride` is `always`, for a caller that moves the
+///   block afterwards. Otherwise, such a merge reports `updated: false`.
 ///
 /// # Returns
 ///
@@ -340,8 +340,9 @@ pub fn merge_json_config(
 /// it replaces the value of an existing `config_key` (pair or shorthand
 /// property) or inserts the key when absent. Unrecognized shapes (e.g.
 /// `module.exports`, `return someVar`) report `updated: false` instead of
-/// being corrupted. The splice is raw, the JS caller is expected to reformat
-/// afterwards.
+/// being corrupted. The file also stays unchanged if the default export has
+/// another result, such as `ci ? defineConfig({...}) : load()`. The splice is
+/// raw, the JS caller is expected to reformat afterwards.
 ///
 /// # Arguments
 ///
@@ -383,7 +384,7 @@ pub fn upsert_json_config(
 /// vite config's `defineConfig({...})` (or equivalent) object literal.
 ///
 /// AST-based check covering the six shapes the merger understands; ignores
-/// comments, string literal occurrences, and nested keys. Returns `false`
+/// comments, string literal occurrences, nested keys, and Vitest projects. Returns `false`
 /// for unrecognized shapes (e.g. `return $VAR` from a callback).
 #[napi]
 pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bool> {
@@ -391,16 +392,22 @@ pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bo
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
 }
 
-/// Whether a later spread or a returned variable always replaces the `config_key` block that
-/// `mergeJsonConfig` adds. Only variables of the same file count.
-#[napi]
-pub fn is_config_key_overridden(vite_config_path: String, config_key: String) -> Result<bool> {
-    let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
-    Ok(vp_migration::is_config_key_overridden(&content, &config_key)
-        .map_err(anyhow::Error::from)?)
+/// Whether later values, such as a spread or a returned variable, replace the `config_key` block
+/// that `mergeJsonConfig` adds, or the existing block. This follows the variables of the file and
+/// its relative imports. `possible`: only in some cases, or the value is not known. `never` also
+/// applies if the file has no config object to edit.
+#[napi(ts_return_type = "'never' | 'possible' | 'always'")]
+pub fn config_key_override(vite_config_path: String, config_key: String) -> Result<&'static str> {
+    let result = vp_migration::config_key_override(Path::new(&vite_config_path), &config_key)
+        .map_err(anyhow::Error::from)?;
+    Ok(match result {
+        vp_migration::KeyOverride::Never => "never",
+        vp_migration::KeyOverride::Possible => "possible",
+        vp_migration::KeyOverride::Always => "always",
+    })
 }
 
-/// Remove a top-level key from a recognized Vite config object.
+/// Remove a top-level key from the config objects that the default export evaluates to.
 #[napi]
 pub fn remove_config_key(
     vite_config_path: String,

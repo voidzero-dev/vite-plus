@@ -8,7 +8,8 @@ import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
-  isConfigKeyOverridden,
+  configKeyOverride,
+  hasConfigKey,
   parseConfigArgs,
   parseLiteralCommands,
   readLiteralConfig,
@@ -412,7 +413,8 @@ export function installGitHooks(
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
-  if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
+  const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
+  if (!hasExistingHookPolicy && !hasStagedConfig) {
     const pkg: DependencyBag & {
       scripts?: Record<string, string>;
       'lint-staged'?: Record<string, string | Array<string>>;
@@ -436,15 +438,20 @@ export function installGitHooks(
       if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
-    } else if (pkg['lint-staged'] !== undefined || !sharesStagedConfig(projectPath)) {
+    } else if (pkg['lint-staged'] !== undefined || stagedOverride(projectPath) !== 'always') {
       const stagedConfig =
         pkg['lint-staged'] ??
-        (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
+        (formatsWithPrettier(projectPath, pkg, report)
+          ? NO_FMT_STAGED_CONFIG
+          : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
-      if (!mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report)) {
+      mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report, {
+        isDefault: pkg['lint-staged'] === undefined,
+      });
+      if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
     }
@@ -479,7 +486,18 @@ export function installGitHooks(
   });
 
   if (!hasExistingHookPolicy) {
-    removeLintStagedFromPackageJson(packageJsonPath);
+    if (stagedOverride(projectPath) !== 'possible') {
+      removeLintStagedFromPackageJson(packageJsonPath);
+    } else if (
+      hasStagedConfig &&
+      !report?.mergedStagedConfigCount &&
+      detectLegacyGitHooksMigrationCandidate(projectPath)
+    ) {
+      warnMigration(
+        `Preserved the lint-staged rules because ${detectConfigs(projectPath).viteConfig} already has a staged config. Merge them manually.`,
+        report,
+      );
+    }
     createPreCommitHook(projectPath, hooksDir);
   }
 
@@ -723,6 +741,7 @@ const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
 function formatsWithPrettier(
   projectPath: string,
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  report?: MigrationReport,
 ): boolean {
   const { prettierConfig, viteConfig } = detectConfigs(projectPath);
   const scripts = Object.values(pkg.scripts ?? {}).join('\n');
@@ -742,19 +761,28 @@ function formatsWithPrettier(
     return false;
   }
   const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
-  // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
+  // `null`: only running the config tells what it sets. If this run kept Prettier, use `--no-fmt`
+  // unless the config is certain to set `check` or `fmt`. `--no-fmt` fails if `check` turns off lint.
+  if (settings === null) {
+    return (
+      report?.prettierKept === true &&
+      !hasConfigKey(viteConfigPath, 'check') &&
+      configKeyOverride(viteConfigPath, 'check') !== 'always' &&
+      configKeyOverride(viteConfigPath, 'fmt') !== 'always' &&
+      (!hasConfigKey(viteConfigPath, 'fmt') ||
+        !!readInjectedDefaults(viteConfigPath, 'fmt', { allowOverride: true }))
+    );
+  }
   return (
     settings === '{}' ||
-    (settings !== null &&
-      !('check' in JSON.parse(settings)) &&
-      !!readInjectedDefaults(viteConfigPath, 'fmt'))
+    (!('check' in JSON.parse(settings)) && !!readInjectedDefaults(viteConfigPath, 'fmt'))
   );
 }
 
-/** Whether a shared object of the Vite config supplies `staged`, so the defaults have no effect. */
-function sharesStagedConfig(projectPath: string): boolean {
+/** Whether a shared object of the Vite config supplies `staged`, so that a block has no effect. */
+function stagedOverride(projectPath: string): ReturnType<typeof configKeyOverride> {
   const { viteConfig } = detectConfigs(projectPath);
-  return !!viteConfig && isConfigKeyOverridden(path.join(projectPath, viteConfig), 'staged');
+  return viteConfig ? configKeyOverride(path.join(projectPath, viteConfig), 'staged') : 'never';
 }
 
 export function createPreCommitHook(projectPath: string, dir = '.vite-hooks'): void {

@@ -140,6 +140,13 @@ If another file or script names a merged config, such as a CI workflow, a `preli
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
+The migration also keeps the JSON file and prints a warning if another object in the Vite config can replace the `lint` or `fmt` block, such as `shared` in `defineConfig({ ...shared })`, or a function around the config, such as `withPreset(defineConfig({}))`:
+
+- If the object or function always sets the key, the migration adds no block. Move the settings there, or put a block after the spread, then delete the JSON file.
+- If the object or function comes from a package, or sets the key only in some modes, the migration adds the block. Check that the merged config applies, then delete the JSON file.
+
+To find the keys, the migration follows variables, local functions, and relative imports. The same rules apply to lint-staged rules and `tsdown.config.json`. A project with Prettier keeps Prettier in both cases.
+
 ## Pack Configuration
 
 `vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.

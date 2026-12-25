@@ -20,8 +20,8 @@ import type { OxlintConfig } from 'oxlint';
 
 import {
   analyzeMigrationSource,
+  configKeyOverride,
   hasConfigKey,
-  isConfigKeyOverridden,
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
@@ -4807,7 +4807,7 @@ type ExistingOxcConfigPreserveDetails =
       reference: ExistingOxcConfigReference;
     }
   | { reason: 'migrated' }
-  | { reason: 'existing-config' };
+  | { reason: 'existing-config'; viteConfigPath: string };
 
 function hasMigratedOxlintMarker(
   viteConfigSource: string,
@@ -4828,7 +4828,9 @@ function tryReadInjectedDefaults(
   configKey: 'lint' | 'fmt',
 ): { ignorePatterns: Array<string> } | undefined {
   try {
-    return readInjectedDefaults(viteConfigPath, configKey);
+    return readInjectedDefaults(viteConfigPath, configKey, {
+      allowOverride: configKeyOverride(viteConfigPath, configKey) === 'possible',
+    });
   } catch {
     return undefined;
   }
@@ -5007,7 +5009,7 @@ function inspectExistingOxcConfigPreserve(
   ) {
     return undefined;
   }
-  return { reason: 'existing-config' };
+  return { reason: 'existing-config', viteConfigPath: fullViteConfigPath };
 }
 
 export function getExistingOxcConfigPreserveReason(
@@ -5071,11 +5073,11 @@ function shouldPreserveExistingOxcConfig(
     }
     return true;
   }
-  if (details.reason === 'migrated') {
+  if (details.reason === 'migrated' || report?.keptConfigs.includes(fullJsonConfigPath)) {
     return true;
   }
   warnMigration(
-    `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfig ?? 'vite.config'} already has a ${configKey} config. Merge it manually.`,
+    `Preserved ${displayRelative(fullJsonConfigPath)} because ${mergeConflictReason(details.viteConfigPath, configKey)}. Merge it manually.`,
     report,
   );
   return true;
@@ -5889,7 +5891,8 @@ export function hasOnlyNamedTsdownExports(filePath: string): boolean {
 
 /**
  * Merge tsdown.config.* into vite.config.ts
- * - For JSON files: merge content directly into `pack` field and delete the JSON file
+ * - For JSON files: merge content directly into `pack` field and delete the JSON file, unless
+ *   another object can replace the field
  * - For TS/JS files: import the config file
  *
  * A package that declares tsdown at runtime keeps running `tsdown`, which still reads
@@ -5919,7 +5922,7 @@ export function mergeTsdownConfigFile(
   const fullViteConfigPath = path.join(projectPath, viteConfig);
   const fullTsdownConfigPath = path.join(projectPath, configs.tsdownConfig);
 
-  // For JSON files, merge content directly and delete the file unless deferred
+  // For JSON files, merge content directly. The merge decides whether to delete the file.
   if (configs.tsdownConfig.endsWith('.json')) {
     const merged = mergeAndRemoveJsonConfig(
       projectPath,
@@ -5932,9 +5935,7 @@ export function mergeTsdownConfigFile(
       deferJsonRemoval,
       preserveExisting,
     );
-    return preserveExisting || deferJsonRemoval
-      ? merged
-      : createdViteConfig || !fs.existsSync(fullTsdownConfigPath);
+    return !!merged || (createdViteConfig && !preserveExisting && !deferJsonRemoval);
   }
 
   // For TS/JS files, import the config file
@@ -6155,7 +6156,9 @@ export function retryPreservedOxlintConfigs(
       undefined,
       merged,
     );
-    updated ||= !(migration instanceof Error) && migration.migrated === true;
+    updated ||=
+      (!(migration instanceof Error) && migration.migrated === true) ||
+      merged.get(filename) === false;
   }
   const removed = cleanUpMergedOxcConfigs(
     workspaceRoot,
@@ -6228,7 +6231,7 @@ function mergeOxlintConfigFile(
     warnPreservedConfig(error);
     return;
   }
-  if (migration.migrated) {
+  if (migration.migrated || merged?.get(fullOxlintPath) === false) {
     return;
   }
   const { file } = migration;
@@ -6334,7 +6337,7 @@ function mergeOxlintConfigFile(
             imports: [],
             modules: new Map(),
           };
-    migration.migrated = mergeAndRemoveJsonConfig(
+    const result = mergeAndRemoveJsonConfig(
       projectPath,
       viteConfig,
       oxlintConfig,
@@ -6346,7 +6349,9 @@ function mergeOxlintConfigFile(
       preserveExisting,
       merged,
     );
-    if (!migration.migrated) {
+    // The cleanup removes the source of a completed migration.
+    migration.migrated = result === 'merged';
+    if (!result) {
       recordPendingMigration();
       return;
     }
@@ -6718,7 +6723,7 @@ function parseConfigObject(source: string): ObjectExpression | undefined {
 /**
  * Only Vite+ defaults can be replaced during a later tool migration.
  * Keep the generated route tree paths so the new settings can inherit them.
- * If a later spread sets the key too, settings in the block have no effect.
+ * If a later spread sets the key too, settings in the block can have no effect.
  */
 export function readInjectedDefaults(
   viteConfigPath: string,
@@ -6728,7 +6733,7 @@ export function readInjectedDefaults(
   if (configKey !== 'fmt' && configKey !== 'lint') {
     return undefined;
   }
-  if (!allowOverride && isConfigKeyOverridden(viteConfigPath, configKey)) {
+  if (!allowOverride && configKeyOverride(viteConfigPath, configKey) !== 'never') {
     return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
@@ -6981,6 +6986,27 @@ export function mergeConfigExpression(
   }
 }
 
+/** Whether another object can replace a new `configKey` block, or the block of injected defaults. */
+function canBeReplaced(viteConfigPath: string, configKey: string): boolean {
+  return (
+    configKeyOverride(viteConfigPath, configKey) === 'possible' &&
+    (!hasConfigKey(viteConfigPath, configKey) ||
+      !!readInjectedDefaults(viteConfigPath, configKey, { allowOverride: true }))
+  );
+}
+
+/** Why the user must merge a config into the `configKey` block of the Vite config. */
+export function mergeConflictReason(viteConfigPath: string, configKey: string): string {
+  const viteConfig = path.basename(viteConfigPath);
+  return canBeReplaced(viteConfigPath, configKey)
+    ? `another object in ${viteConfig} can replace the ${configKey} config`
+    : `${viteConfig} already has a ${configKey} config`;
+}
+
+/**
+ * Merge a JSON config as the `configKey` block and remove the file. `kept` means that the block is
+ * in the Vite config, but the file stays, because another object can replace the block.
+ */
 function mergeAndRemoveJsonConfig(
   projectPath: string,
   viteConfigPath: string,
@@ -6992,12 +7018,12 @@ function mergeAndRemoveJsonConfig(
   deferRemoval = false,
   preserveExisting = false,
   merged?: MergedOxcConfigs,
-): boolean {
+): 'merged' | 'kept' | undefined {
   const fullViteConfigPath = path.join(projectPath, viteConfigPath);
   const fullJsonConfigPath = path.join(projectPath, jsonConfigPath);
   // The workspace root merges twice. Keep the result of the first merge.
   if (merged?.has(fullJsonConfigPath)) {
-    return true;
+    return merged.get(fullJsonConfigPath) === false ? 'kept' : 'merged';
   }
   // Skip merge when the key is already present in vite.config.ts — the Rust
   // merge step always prepends, so without this guard a template that ships
@@ -7005,14 +7031,23 @@ function mergeAndRemoveJsonConfig(
   // create-fate's vite.config.ts + .oxfmtrc.jsonc) ends up with two of them.
   // AST-based check ignores comments, string-literal occurrences, and nested
   // keys (e.g. `plugins: [{ fmt: ... }]`).
-  const overridden = isConfigKeyOverridden(fullViteConfigPath, configKey);
-  const keyExists = overridden || hasConfigKey(fullViteConfigPath, configKey);
+  const override = configKeyOverride(fullViteConfigPath, configKey);
+  const keyExists = hasConfigKey(fullViteConfigPath, configKey);
   // A block of injected defaults is not a second copy of the JSON config. The
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
   // same decision before its conversion, see `migratePrettierToOxfmt`.
-  const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
-  if (keyExists && !defaults) {
+  const defaults =
+    keyExists && override !== 'always'
+      ? readInjectedDefaults(fullViteConfigPath, configKey, { allowOverride: true })
+      : undefined;
+  // Vite+ commands do not read the JSON config, so add the block even if another object can replace
+  // it. After a tsup migration, only a certain `pack` config is enough.
+  const keepSource =
+    override === 'possible' &&
+    (!keyExists || !!defaults) &&
+    !(configKey === 'pack' && preserveExisting);
+  if ((keyExists && !defaults) || (override !== 'never' && !keepSource)) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
     const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
     // This run converted the JSON from ESLint and already removed the ESLint
@@ -7026,10 +7061,10 @@ function mergeAndRemoveJsonConfig(
       !readsWholeImport(fullViteConfigPath, configKey, imports)
     ) {
       warnMigration(
-        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
+        `Preserved ${displayRelative(fullJsonConfigPath)} because ${mergeConflictReason(fullViteConfigPath, configKey)}. Merge it manually.`,
         report,
       );
-      return false;
+      return undefined;
     }
     if (imports.length > 0) {
       if (!silent) {
@@ -7037,14 +7072,18 @@ function mergeAndRemoveJsonConfig(
           `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
         );
       }
-      return false;
+      return undefined;
     }
-    if (preserveExisting || overridden) {
+    if (report?.keptConfigs.includes(fullJsonConfigPath)) {
+      // This run already added the block and printed a warning.
+      return undefined;
+    }
+    if (preserveExisting || override !== 'never') {
       warnMigration(
-        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
+        `Preserved ${displayRelative(fullJsonConfigPath)} because ${mergeConflictReason(fullViteConfigPath, configKey)}. Merge it manually.`,
         report,
       );
-      return false;
+      return undefined;
     }
     if (!deferRemoval) {
       fs.unlinkSync(fullJsonConfigPath);
@@ -7055,7 +7094,7 @@ function mergeAndRemoveJsonConfig(
         `${configKey} config already present in ${displayRelative(fullViteConfigPath)} — ${deferRemoval ? 'did not merge' : 'removed redundant'} ${displayRelative(fullJsonConfigPath)}`,
       );
     }
-    return true;
+    return 'merged';
   }
   // Only delete the original JSON after a successful merge. Resolved lint
   // configs contain object extends, which JSON Oxlint configs do not accept.
@@ -7085,7 +7124,7 @@ function mergeAndRemoveJsonConfig(
       `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
       report,
     );
-    return false;
+    return undefined;
   }
 
   let content = result.content;
@@ -7106,7 +7145,7 @@ function mergeAndRemoveJsonConfig(
       `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}: ${String(error)}`,
       report,
     );
-    return false;
+    return undefined;
   }
 
   if (
@@ -7122,7 +7161,7 @@ function mergeAndRemoveJsonConfig(
       `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
       report,
     );
-    return false;
+    return undefined;
   }
 
   const originalViteConfig = fs.readFileSync(fullViteConfigPath, 'utf8');
@@ -7138,7 +7177,7 @@ function mergeAndRemoveJsonConfig(
       }
     }
     fs.writeFileSync(fullViteConfigPath, content);
-    if (!deferRemoval) {
+    if (!deferRemoval && !keepSource) {
       fs.unlinkSync(fullJsonConfigPath);
     }
   } catch (error) {
@@ -7151,7 +7190,14 @@ function mergeAndRemoveJsonConfig(
   for (const [filename, module] of modulePlan?.modules ?? []) {
     module.file.modulePath = filename;
   }
-  merged?.set(fullJsonConfigPath, fullViteConfigPath);
+  if (keepSource) {
+    report?.keptConfigs.push(fullJsonConfigPath);
+    warnMigration(
+      `Preserved ${displayRelative(fullJsonConfigPath)} because another object in ${viteConfigPath} can replace the merged ${configKey} config. Check that the merged config applies, then delete the file.`,
+      report,
+    );
+  }
+  merged?.set(fullJsonConfigPath, keepSource ? false : fullViteConfigPath);
   if (report) {
     report.mergedConfigCount++;
   }
@@ -7160,18 +7206,22 @@ function mergeAndRemoveJsonConfig(
       `✔ Merged ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}`,
     );
   }
-  return true;
+  return keepSource ? 'kept' : 'merged';
 }
 
 /**
  * Merge a staged config object into vite.config.ts as `staged: { ... }`.
  * Writes the config to a temp JSON file, calls mergeJsonConfig NAPI, then cleans up.
+ *
+ * Returns whether the caller can delete the source of the config. If another object can replace the
+ * block, the source stays, except for the default config.
  */
 export function mergeStagedConfigToViteConfig(
   projectPath: string,
   stagedConfig: JsonObject,
   silent = false,
   report?: MigrationReport,
+  { isDefault = false } = {},
 ): boolean {
   const configs = detectConfigs(projectPath);
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
@@ -7188,6 +7238,7 @@ export function mergeStagedConfigToViteConfig(
     fs.unlinkSync(tempJsonPath);
   }
 
+  const keepSource = !isDefault && canBeReplaced(fullViteConfigPath, 'staged');
   if (result.updated) {
     fs.writeFileSync(fullViteConfigPath, result.content);
     rewriteViteConfigArgs(projectPath, report);
@@ -7197,10 +7248,17 @@ export function mergeStagedConfigToViteConfig(
     if (!silent) {
       promptLog.success(`✔ Merged staged config into ${displayRelative(fullViteConfigPath)}`);
     }
-    return true;
+    if (keepSource) {
+      warnMigration(
+        `Preserved the lint-staged rules because another object in ${viteConfig} can replace the merged staged config. Check that the merged config applies, then delete the rules.`,
+        report,
+      );
+    }
+    return !keepSource;
   } else {
+    const isOverridden = configKeyOverride(fullViteConfigPath, 'staged') === 'always';
     warnMigration(
-      `Failed to merge staged config into ${displayRelative(fullViteConfigPath)}`,
+      `Failed to merge staged config into ${displayRelative(fullViteConfigPath)}${isOverridden ? ` because ${mergeConflictReason(fullViteConfigPath, 'staged')}` : ''}`,
       report,
     );
     infoMigration(

@@ -290,13 +290,14 @@ function readScriptFile(file: string): string {
 export function cleanUpMergedOxcConfigs(
   rootDir: string,
   packages: Array<WorkspacePackage> | undefined,
-  merged: MergedOxcConfigs,
+  results: MergedOxcConfigs,
   report?: MigrationReport,
   prepared: PreparedOxlintConfigs = { configs: new Map() },
   mergedBefore: MergedOxcConfigs = new Map(),
 ): boolean {
+  const merged = new Map([...results].filter(([, viteConfig]) => viteConfig !== false));
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
-  const configs = [...merged.keys(), ...mergedBefore.keys()];
+  const configs = [...results.keys(), ...mergedBefore.keys()];
   const unmerged = findUnmergedConfigs(projects, configs);
   const { references, inherited } = findOxcConfigReferences(
     rootDir,
@@ -306,6 +307,13 @@ export function cleanUpMergedOxcConfigs(
     unmerged,
     oxlintGraphPaths(prepared),
   );
+  for (const [config, files] of inherited) {
+    // A config that stays still uses the configs that it extends.
+    const users = [...files].filter((file) => results.get(file) === false);
+    if (users.length > 0) {
+      references.set(config, new Set([...(references.get(config) ?? []), ...users]));
+    }
+  }
   const unused = new Map([...merged].filter(([config]) => !references.has(config)));
   for (const directory of merged.size > 0 ? projects : []) {
     const packageJsonPath = path.join(directory, 'package.json');
@@ -329,8 +337,10 @@ export function cleanUpMergedOxcConfigs(
     });
   }
   const kept = new Set<string>();
-  for (const file of references.keys()) {
-    retainConfigPath(file, kept);
+  for (const file of [...references.keys(), ...results.keys()]) {
+    if (!unused.has(file)) {
+      retainConfigPath(file, kept);
+    }
   }
   const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
   for (const file of merged.keys()) {
@@ -357,9 +367,9 @@ export function cleanUpMergedOxcConfigs(
 
   const display = (files: Iterable<string>) =>
     Array.from(files, (file) => displayRelative(file, rootDir)).join(', ');
-  function warnKept(isMerged: boolean, advice: string): void {
-    const configs = [...merged.keys()].filter(
-      (config) => references.has(config) && !!merged.get(config) === isMerged,
+  function warnKept(result: 'string' | 'undefined' | 'boolean', advice: string): void {
+    const configs = [...results.keys()].filter(
+      (config) => references.has(config) && typeof results.get(config) === result,
     );
     if (configs.length === 0) {
       return;
@@ -373,12 +383,14 @@ export function cleanUpMergedOxcConfigs(
     warnMigration(`Kept ${display(configs)}, still in use by ${display(users)}. ${advice}`, report);
   }
   warnKept(
-    true,
+    'string',
     'Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.',
   );
   warnKept(
-    false,
+    'undefined',
     'The Vite config already has its own settings, so these were not merged. Merge them manually and update these references before you delete the kept files.',
   );
+  // The merge already printed a warning with the reason.
+  warnKept('boolean', 'Update these references before you delete the kept files.');
   return removed;
 }

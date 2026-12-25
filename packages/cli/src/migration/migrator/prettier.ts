@@ -6,8 +6,8 @@ import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 import type { ExternalPluginEntry, OxlintConfig } from 'oxlint';
 
 import {
+  configKeyOverride,
   hasConfigKey,
-  isConfigKeyOverridden,
   keepsPrettier,
   readLiteralConfig,
   removeConfigKey,
@@ -36,6 +36,8 @@ import {
   createEsmViteConfig,
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
+  mergeConfigExpression,
+  mergeConflictReason,
   readInjectedDefaults,
   removeEslintPeers,
   rewriteToolLintStagedConfigFiles,
@@ -210,10 +212,21 @@ export async function migratePrettierToOxfmt(
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
-    if (
-      viteConfigPath &&
-      (hasConfigKey(viteConfigPath, 'fmt') || isConfigKeyOverridden(viteConfigPath, 'fmt'))
-    ) {
+    let conflict: string | undefined;
+    if (viteConfigPath) {
+      if (
+        hasConfigKey(viteConfigPath, 'fmt') ||
+        configKeyOverride(viteConfigPath, 'fmt') !== 'never'
+      ) {
+        conflict = mergeConflictReason(viteConfigPath, 'fmt');
+      } else if (
+        // Try an empty merge first, because the conversion removes the Prettier config.
+        !mergeConfigExpression(projectPath, viteConfigPath, '{}', 'fmt', { replace: false }).updated
+      ) {
+        conflict = `vp migrate cannot add a fmt config to ${viteConfig}`;
+      }
+    }
+    if (viteConfigPath && conflict) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {
@@ -221,9 +234,12 @@ export async function migratePrettierToOxfmt(
           PRETTIER_ESLINT_PLUGIN,
         );
         warnMigration(
-          `Kept Prettier because ${viteConfig} already has a fmt config. Move the Prettier options into it manually, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
+          `Kept Prettier because ${conflict}. Move the Prettier options into it manually, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
           options?.report,
         );
+        if (options?.report) {
+          options.report.prettierKept = true;
+        }
         return 'skipped';
       }
       originalViteConfig = fs.readFileSync(viteConfigPath, 'utf8');

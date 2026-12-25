@@ -11,7 +11,12 @@ use ast_grep_language::{LanguageExt, SupportLang};
 use regex::Regex;
 use vp_error::Error;
 
-use crate::ast_grep;
+mod config_objects;
+mod key_override;
+
+use config_objects::{ConfigObjects, find_config_objects};
+use key_override::block_applies;
+pub use key_override::{KeyOverride, config_key_override};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -35,8 +40,8 @@ pub struct MergeResult {
 /// * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
 /// * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc.json, .oxfmtrc.json)
 /// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
-/// * `allow_override` - Merge even if [`is_config_key_overridden`], for a caller that moves the
-///   block afterwards
+/// * `allow_override` - Merge even if the block has no effect, for a caller that moves the block
+///   afterwards
 ///
 /// # Returns
 ///
@@ -77,7 +82,7 @@ pub fn merge_json_config(
 ) -> Result<MergeResult, Error> {
     // Read the vite config file
     let vite_config_content = std::fs::read_to_string(vite_config_path)?;
-    if !allow_override && is_config_key_overridden(&vite_config_content, config_key)? {
+    if !allow_override && !block_applies(vite_config_path, config_key)? {
         return Ok(MergeResult { content: vite_config_content, updated: false });
     }
 
@@ -86,11 +91,12 @@ pub fn merge_json_config(
     let js_config = std::fs::read_to_string(json_config_path)?;
 
     // Merge the config
-    merge_json_config_content(&vite_config_content, &js_config, config_key)
+    merge_json_config_content(vite_config_path, &vite_config_content, &js_config, config_key)
 }
 
 /// Prepend the JSON config under `config_key` in each supported Vite config object.
 fn merge_json_config_content(
+    vite_config_path: &Path,
     vite_config_content: &str,
     ts_config: &str,
     config_key: &str,
@@ -100,7 +106,7 @@ fn merge_json_config_content(
     let value_end = value_end_before_line_comments(trimmed).unwrap_or(trimmed.len());
     config.to_mut().insert(value_end, ',');
     // A branch the merge rules cannot rewrite would silently lose the merged config.
-    prepend_config_property(vite_config_content, config_key, &config, true)
+    prepend_config_property(vite_config_path, vite_config_content, config_key, &config, true)
 }
 
 /// Insert `config_key` as the first property of each Vite config object. `value` ends with the
@@ -109,18 +115,17 @@ fn merge_json_config_content(
 /// The insertion keeps the source text of the other properties. A replacement of the whole object
 /// would indent it again, which changes the lines of a template literal.
 fn prepend_config_property(
+    vite_config_path: &Path,
     content: &str,
     config_key: &str,
     value: &str,
-    require_all_returns: bool,
+    require_complete: bool,
 ) -> Result<MergeResult, Error> {
     let grep = SupportLang::TypeScript.ast_grep(content);
-    let root = grep.root();
-    let unused = unused_declaration_ranges(&root);
-    let configs = find_config_objects(&root, &unused)?;
+    let ConfigObjects { configs, complete, .. } =
+        find_config_objects(&grep.root(), vite_config_path)?;
     let mut content = content.to_owned();
-    if configs.is_empty() || (require_all_returns && has_unsupported_direct_return(&root, &unused))
-    {
+    if configs.is_empty() || (require_complete && !complete) {
         return Ok(MergeResult { content, updated: false });
     }
 
@@ -135,36 +140,15 @@ fn prepend_config_property(
     Ok(MergeResult { content, updated: true })
 }
 
-/// Find the Vite config objects that `MERGE_CONFIG_RULES` describe: object literals, and the
-/// variables of `return config` statements.
-fn find_config_objects<'a, D: Doc>(
-    root: &Node<'a, D>,
-    unused: &[Range<usize>],
-) -> Result<Vec<Node<'a, D>>, Error> {
-    let mut configs = Vec::new();
-    for rule in &ast_grep::load_rules(MERGE_CONFIG_RULES)? {
-        for node in root.find_all(&rule.matcher) {
-            // The first object is the config. Only `return config` has none.
-            let config = node
-                .dfs()
-                .find(|child| child.kind() == "object")
-                .or_else(|| node.children().find(|child| child.kind() == "identifier"));
-            configs.extend(config.filter(|config| !range_in_any(&config.range(), unused)));
-        }
-    }
-    // A config inside another one, such as a `test.projects` entry, is not a Vite+ config.
-    let ranges: Vec<_> = configs.iter().map(Node::range).collect();
-    configs.retain(|config| {
-        let range = config.range();
-        !ranges
-            .iter()
-            .any(|outer| *outer != range && range_in_any(&range, std::slice::from_ref(outer)))
-            && !config.ancestors().any(|ancestor| {
+/// Whether `node` is in the `projects` or `workspace` list, which holds Vitest projects.
+fn is_in_projects<D: Doc>(node: &Node<'_, D>) -> bool {
+    ["projects", "workspace"].iter().any(|list| {
+        (node.kind() == "shorthand_property_identifier" && node.text() == *list)
+            || node.ancestors().any(|ancestor| {
                 ancestor.kind() == "pair"
-                    && ancestor.field("key").is_some_and(|key| pair_key_matches(&key, "projects"))
+                    && ancestor.field("key").is_some_and(|key| pair_key_matches(&key, list))
             })
-    });
-    Ok(configs)
+    })
 }
 
 /// The edits that put `config_key` first in `config`: an object literal, or the variable of a
@@ -218,7 +202,8 @@ fn property_insertion<D: Doc>(
 /// absent. Objects nested deeper (e.g. a plugin's `config()` return) are never
 /// touched, and unrecognized shapes (`module.exports`, `return someVar`)
 /// report `updated: false` so the caller can surface the failure instead of
-/// writing a key that is dead at runtime.
+/// writing a key that is dead at runtime. The file also stays unchanged if the
+/// default export has another result, such as `ci ? defineConfig({...}) : load()`.
 ///
 /// This is intended for the case where the JS side wants to write back a fully
 /// recomputed key (e.g. regenerate `create:`) and must not corrupt anything
@@ -247,13 +232,14 @@ pub fn upsert_json_config(
     // JSON/JSONC content is valid JS (comments are valid in JS too)
     let js_config = std::fs::read_to_string(json_config_path)?;
 
-    upsert_json_config_content(&vite_config_content, &js_config, config_key)
+    upsert_json_config_content(vite_config_path, &vite_config_content, &js_config, config_key)
 }
 
 /// Set `config_key` to `ts_config` in every direct config object (see
 /// [`upsert_json_config`]). Splices are raw byte-range edits; the JS caller is
 /// expected to reformat afterwards, so indentation is not handled here.
 fn upsert_json_config_content(
+    vite_config_path: &Path,
     vite_config_content: &str,
     ts_config: &str,
     config_key: &str,
@@ -266,6 +252,10 @@ fn upsert_json_config_content(
 
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     let root = grep.root();
+    let (configs, complete) = find_direct_config_objects(&root, vite_config_path)?;
+    if !complete {
+        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
+    }
 
     // Byte-range edits: (start, end, replacement). An empty range is an insert.
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -275,7 +265,7 @@ fn upsert_json_config_content(
     for node in root.dfs() {
         match node.kind().as_ref() {
             "object" => {
-                if is_direct_recognized_config_object(&node) {
+                if configs.contains(&node.range()) {
                     direct_objects.push((node.range().start, false));
                 }
             }
@@ -391,8 +381,9 @@ fn strip_schema_property(config: &str) -> Cow<'_, str> {
 ///
 /// The key can be a `key: value` pair or a `{ key }` shorthand property (e.g. a template wiring in
 /// tooling config with `fmt,` / `lint,`). Comments, string occurrences, nested keys (e.g.
-/// `plugins: [{ fmt: ... }]`), and declarations that the default export does not use are ignored.
-/// For a key that a spread or `return config` supplies, see [`is_config_key_overridden`].
+/// `plugins: [{ fmt: ... }]`), Vitest projects, and declarations that the default export does not use
+/// are ignored.
+/// For a key that a spread or `return config` supplies, see [`config_key_override`].
 pub fn has_config_key(vite_config_content: &str, config_key: &str) -> Result<bool, Error> {
     if !vite_config_content.contains(config_key) {
         return Ok(false);
@@ -405,38 +396,13 @@ pub fn has_config_key(vite_config_content: &str, config_key: &str) -> Result<boo
             && is_recognized_config_object(&node)
             && node.children().any(|property| property_sets_key(&property, config_key))
             && !range_in_any(&node.range(), &unused)
+            && !is_in_projects(&node)
     }))
 }
 
-/// Check whether a later value replaces the `config_key` block that [`merge_json_config`] adds.
-///
-/// This is `true` if every returned config is a variable of this file that sets the key, or spreads
-/// one after its own `config_key` property. The value of a function call, an import, a reassigned
-/// variable, or a condition with a branch that does not set the key is not known to set it.
-pub fn is_config_key_overridden(
-    vite_config_content: &str,
-    config_key: &str,
-) -> Result<bool, Error> {
-    if !vite_config_content.contains(config_key) {
-        return Ok(false);
-    }
-    let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    let root = grep.root();
-    let unused = unused_declaration_ranges(&root);
-    let configs = find_config_objects(&root, &unused)?;
-    Ok(!configs.is_empty()
-        && !has_unsupported_direct_return(&root, &unused)
-        && configs.iter().all(|config| {
-            if config.kind() != "object" {
-                return sets_key(config, config_key, &mut BTreeSet::new());
-            }
-            let properties: Vec<_> = config.children().collect();
-            properties
-                .iter()
-                .rev()
-                .take_while(|property| !property_sets_key(property, config_key))
-                .any(|property| spread_sets_key(property, config_key, &mut BTreeSet::new()))
-        }))
+fn export_specifier_name<D: Doc>(specifier: &Node<'_, D>) -> Option<String> {
+    let name = specifier.field("alias").or_else(|| specifier.field("name"))?;
+    Some(name.text().trim_matches(['\'', '"']).to_owned())
 }
 
 /// Match both `key: value` pairs and `{ key }` shorthand properties. A custom template that wires
@@ -450,80 +416,43 @@ fn property_sets_key<D: Doc>(property: &Node<'_, D>, config_key: &str) -> bool {
     }
 }
 
-/// Whether `value` is an object that always sets `config_key`, directly or through a spread.
-/// Follows the variables of this file. `visited` stops at a variable that refers to itself.
-fn sets_key<D: Doc>(value: &Node<'_, D>, config_key: &str, visited: &mut BTreeSet<usize>) -> bool {
-    match value.kind().as_ref() {
-        "object" => value.children().any(|property| {
-            property_sets_key(&property, config_key)
-                || spread_sets_key(&property, config_key, visited)
-        }),
-        "parenthesized_expression"
-        | "as_expression"
-        | "satisfies_expression"
-        | "type_assertion"
-        | "non_null_expression" => {
-            value.children().any(|child| sets_key(&child, config_key, visited))
-        }
-        "ternary_expression" => ["consequence", "alternative"].iter().all(|branch| {
-            value.field(branch).is_some_and(|branch| sets_key(&branch, config_key, visited))
-        }),
-        "call_expression" if is_define_config_call(value) => value
-            .field("arguments")
-            .is_some_and(|list| list.children().any(|child| sets_key(&child, config_key, visited))),
-        "identifier" => variable_value(value).is_some_and(|value| {
-            let start = value.range().start;
-            let sets_key = visited.insert(start) && sets_key(&value, config_key, visited);
-            visited.remove(&start);
-            sets_key
-        }),
-        _ => false,
+/// The ranges of the object literals that the default export evaluates to, and whether they are its
+/// only results.
+fn find_direct_config_objects<'a, D: Doc>(
+    root: &Node<'a, D>,
+    vite_config_path: &'a Path,
+) -> Result<(Vec<Range<usize>>, bool), Error> {
+    let ConfigObjects { configs, other_values, known, .. } =
+        find_config_objects(root, vite_config_path)?;
+    if known {
+        let count = configs.len() + other_values.len();
+        let objects: Vec<_> = configs
+            .iter()
+            .chain(&other_values)
+            .filter(|config| is_direct_config_object(config))
+            .map(Node::range)
+            .collect();
+        let complete = objects.len() == count;
+        return Ok((objects, complete));
     }
+    let unused = unused_declaration_ranges(root);
+    let objects = root
+        .dfs()
+        .filter(|node| {
+            is_direct_config_object(node)
+                && !range_in_any(&node.range(), &unused)
+                && !is_in_projects(node)
+        })
+        .map(|node| node.range())
+        .collect();
+    Ok((objects, true))
 }
 
-fn spread_sets_key<D: Doc>(
-    property: &Node<'_, D>,
-    config_key: &str,
-    visited: &mut BTreeSet<usize>,
-) -> bool {
-    property.kind() == "spread_element"
-        && property.children().any(|child| sets_key(&child, config_key, visited))
+fn is_direct_config_object<D: Doc>(node: &Node<'_, D>) -> bool {
+    node.kind() == "object" && is_direct_recognized_config_object(node)
 }
 
-/// The value of the variable that `identifier` refers to, if this file declares it and assigns no
-/// other value.
-fn variable_value<'a, D: Doc>(identifier: &Node<'a, D>) -> Option<Node<'a, D>> {
-    let name = identifier.text();
-    for scope in identifier.ancestors() {
-        if matches!(
-            scope.kind().as_ref(),
-            "program" | "statement_block" | "switch_case" | "switch_default"
-        ) && let Some(declaration) = scope
-            .children()
-            .map(|statement| statement.field("declaration").unwrap_or(statement))
-            .find(|declaration| decl_binds_name(declaration, &name))
-        {
-            let assigns_name = |node: Node<'_, D>| {
-                matches!(node.kind().as_ref(), "assignment_expression" | "for_in_statement")
-                    && node.field("left").is_some_and(|left| pattern_binds_name(&left, &name))
-            };
-            let is_const = declaration.field("kind").is_some_and(|kind| kind.text() == "const");
-            if !is_const && identifier.ancestors().last()?.dfs().any(assigns_name) {
-                return None;
-            }
-            return declaration
-                .children()
-                .find(|child| child.field("name").is_some_and(|n| n.text() == name))?
-                .field("value");
-        }
-        if scope_binds_name(&scope, identifier, &name) {
-            return None;
-        }
-    }
-    None
-}
-
-/// Remove a top-level key from each recognized Vite config object.
+/// Remove a top-level key from each direct config object that the default export evaluates to.
 ///
 /// Unrecognized config shapes are left untouched. The returned content may
 /// retain whitespace where the property was removed; callers format generated
@@ -534,6 +463,7 @@ pub fn remove_config_key(
 ) -> Result<MergeResult, Error> {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     let root = grep.root();
+    let (configs, _) = find_direct_config_objects(&root, Path::new(""))?;
     let mut edits = Vec::new();
 
     for node in root.dfs() {
@@ -546,7 +476,7 @@ pub fn remove_config_key(
             continue;
         }
         let Some(parent_object) = node.parent() else { continue };
-        if parent_object.kind() != "object" || !is_direct_recognized_config_object(&parent_object) {
+        if !configs.contains(&parent_object.range()) {
             continue;
         }
 
@@ -991,7 +921,10 @@ fn reachable_ranges<'a, D: Doc>(root: &Node<'a, D>, seeds: Vec<Node<'a, D>>) -> 
             if visited_bindings.contains(name.as_ref()) || !bindings.contains_key(name.as_ref()) {
                 continue;
             }
-            if !is_value_reference(&desc) || is_shadowed_before_module_scope(&desc, name.as_ref()) {
+            if !is_value_reference(&desc)
+                || is_shadowed_before_module_scope(&desc, name.as_ref())
+                || is_in_projects(&desc)
+            {
                 continue;
             }
             let name_owned = name.into_owned();
@@ -1024,17 +957,12 @@ fn default_export_seed_nodes<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>>
             seeds.push(statement);
             continue;
         }
-        if statement.field("source").is_some() {
-            continue;
-        }
         for clause in statement.children().filter(|child| child.kind() == "export_clause") {
             for specifier in clause.children().filter(|child| child.kind() == "export_specifier") {
                 if specifier.children().any(|child| child.kind() == "type") {
                     continue;
                 }
-                if specifier
-                    .field("alias")
-                    .is_some_and(|alias| alias.text().trim_matches(['\'', '"']) == "default")
+                if export_specifier_name(&specifier).as_deref() == Some("default")
                     && let Some(name) = specifier.field("name")
                 {
                     seeds.push(name);
@@ -1419,20 +1347,21 @@ fn function_body_var_binds_name<D: Doc>(body: &Node<'_, D>, name: &str) -> bool 
 pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
     return_node: &Node<'_, D>,
 ) -> bool {
-    return_node
-        .ancestors()
-        .find(|node| {
-            matches!(
-                node.kind().as_ref(),
-                "arrow_function"
-                    | "function_expression"
-                    | "function_declaration"
-                    | "generator_function"
-                    | "generator_function_declaration"
-                    | "method_definition"
-            )
-        })
-        .is_some_and(|function| is_define_config_callback(&function))
+    enclosing_function(return_node).is_some_and(|function| is_define_config_callback(&function))
+}
+
+fn enclosing_function<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    node.ancestors().find(|node| {
+        matches!(
+            node.kind().as_ref(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "generator_function"
+                | "generator_function_declaration"
+                | "method_definition"
+        )
+    })
 }
 
 fn node_has_descendant_kind<D: Doc>(node: &Node<'_, D>, kind: &str) -> bool {
@@ -1671,7 +1600,10 @@ pub fn merge_tsdown_config(
     tsdown_config_path: &str,
 ) -> Result<MergeResult, Error> {
     let vite_config_content = std::fs::read_to_string(vite_config_path)?;
-    merge_tsdown_config_content(&vite_config_content, tsdown_config_path)
+    if !block_applies(vite_config_path, "pack")? {
+        return Ok(MergeResult { content: vite_config_content, updated: false });
+    }
+    merge_tsdown_config_content(vite_config_path, &vite_config_content, tsdown_config_path)
 }
 
 /// Merge tsdown config into vite config content
@@ -1682,6 +1614,7 @@ pub fn merge_tsdown_config(
 ///
 /// This function is idempotent - running it multiple times will not create duplicates.
 fn merge_tsdown_config_content(
+    vite_config_path: &Path,
     vite_config_content: &str,
     tsdown_config_path: &str,
 ) -> Result<MergeResult, Error> {
@@ -1706,8 +1639,14 @@ fn merge_tsdown_config_content(
         format!("import tsdownConfig from '{import_path}';\n\n{vite_config_content}");
 
     // Step 2: Add pack: tsdownConfig to defineConfig reachable from the default export
-    let result = prepend_config_property(&content_with_import, "pack", "tsdownConfig,", false)?;
-    if !result.updated || is_config_key_overridden(vite_config_content, "pack")? {
+    let result = prepend_config_property(
+        vite_config_path,
+        &content_with_import,
+        "pack",
+        "tsdownConfig,",
+        false,
+    )?;
+    if !result.updated {
         return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
     }
 
@@ -1772,6 +1711,27 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    /// Call the functions that need a path without one, so they resolve no relative imports.
+    fn merge_json_config_content(
+        content: &str,
+        config: &str,
+        config_key: &str,
+    ) -> Result<MergeResult, Error> {
+        super::merge_json_config_content(Path::new(""), content, config, config_key)
+    }
+
+    fn upsert_json_config_content(
+        content: &str,
+        config: &str,
+        config_key: &str,
+    ) -> Result<MergeResult, Error> {
+        super::upsert_json_config_content(Path::new(""), content, config, config_key)
+    }
+
+    fn merge_tsdown_config_content(content: &str, tsdown: &str) -> Result<MergeResult, Error> {
+        super::merge_tsdown_config_content(Path::new(""), content, tsdown)
+    }
 
     // ── has_config_key ────────────────────────────────────────────────────
 
@@ -1954,8 +1914,8 @@ export default defineConfig(({ mode }) => {
 });
 "#;
         assert!(!has_config_key(cfg, "fmt").unwrap());
-        assert!(is_config_key_overridden(cfg, "fmt").unwrap());
-        assert!(!is_config_key_overridden(cfg, "lint").unwrap());
+        assert_eq!(key_override(cfg, "fmt"), KeyOverride::Always);
+        assert_eq!(key_override(cfg, "lint"), KeyOverride::Never);
     }
 
     #[test]
@@ -2205,8 +2165,15 @@ export default defineConfig({callback} ({{
         }
     }
 
+    fn key_override(vite_config: &str, config_key: &str) -> KeyOverride {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vite.config.ts");
+        std::fs::write(&path, vite_config).unwrap();
+        config_key_override(&path, config_key).unwrap()
+    }
+
     #[test]
-    fn test_is_config_key_overridden() {
+    fn test_config_key_override_always() {
         let shared = "const shared = { fmt: { printWidth: 120 } };";
         for (declaration, argument) in [
             (shared, "() => ({ ...shared, base: '/' })"),
@@ -2220,57 +2187,473 @@ export default defineConfig({callback} ({{
             ("const fmt = {}; const shared = { fmt };", "() => ({ ...shared })"),
             ("const base = { fmt: {} }; const shared = { ...base };", "() => ({ ...shared })"),
             ("let shared = { fmt: {} }; shared.base = '/';", "() => ({ ...shared })"),
+            (shared, "{ ...Object.assign({}, shared) }"),
+            (shared, "{ ...mergeConfig(shared, {}) }"),
             ("", "() => { const shared = { fmt: {} }; return { ...shared }; }"),
             ("", "() => { switch (1) { case 1: const config = { fmt: {} }; return config; } }"),
             ("", "() => ({ ...{ fmt: {} } })"),
+            ("", "() => ({ ...{ get 'fmt'() { return {}; } } })"),
+            ("function load() { return { fmt: {} }; }", "() => ({ ...load() })"),
+            ("const load = async () => ({ fmt: {} });", "async () => ({ ...(await load()) })"),
+            ("const load = (shared) => shared;", "() => ({ ...load({ fmt: {} }) })"),
+            ("const load = (shared = { fmt: {} }) => ({ ...shared });", "() => ({ ...load() })"),
+            (
+                "const load = (shared = { fmt: {} }) => ({ ...shared });",
+                "() => ({ ...load(undefined) })",
+            ),
+            // The copy contains the settings that the variable already has.
+            (
+                shared,
+                "() => { const config = { ...shared }; Object.assign(config, mergeConfig(config, {})); return config; }",
+            ),
+            (
+                shared,
+                "() => { const config = { ...shared }; Object.assign(config, { ...config, base: '/' }); return config; }",
+            ),
         ] {
             let source = format!("{declaration}\nexport default defineConfig({argument});\n");
-            assert!(is_config_key_overridden(&source, "fmt").unwrap(), "{source}");
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Always, "{source}");
             assert_eq!(has_config_key(&source, "fmt").unwrap(), argument.starts_with("{ fmt"));
         }
+
+        let declarations = "import { mergeConfig as merge } from 'vite';
+import { defineConfig as defineVitest } from 'vitest/config';
+const base = { fmt: {} };
+const config = defineConfig({});
+const withBase = (config) => mergeConfig(config, base);
+function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
+        for export in [
+            "mergeConfig(defineConfig({}), base)",
+            "defineConfig(() => mergeConfig(defineConfig({}), base))",
+            "merge(defineConfig({}), base)",
+            "vite.mergeConfig(defineConfig({}), base)",
+            "mergeConfig(defineConfig({}), defineVitest(base))",
+            "Object.assign(config as object, base)",
+            "((config) => ({ ...config, fmt: {} }))(config)",
+            "withBase(config)",
+            "withBase(defineConfig({ fmt: {} }))",
+            "withFmt(defineConfig(() => ({})))",
+        ] {
+            let source = format!("{declarations}\nexport default {export};");
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Always, "{source}");
+        }
+        // `upsert_json_config` can edit this object, but a merge cannot.
+        let source = format!(
+            "{declarations}\nexport default defineConfig(() => {{ return {{ fmt: {{}}, ...base }} satisfies object; }});"
+        );
+        assert_eq!(key_override(&source, "fmt"), KeyOverride::Always);
+        let source = format!(
+            "{declarations}\nObject.assign(config as object, base);\nexport default config;"
+        );
+        assert_eq!(key_override(&source, "fmt"), KeyOverride::Always);
     }
 
     #[test]
-    fn test_is_config_key_overridden_only_if_certain() {
+    fn test_config_key_override_possible() {
         let shared = "const shared = { fmt: {} };";
         for (declaration, argument) in [
-            ("const shared = { server: { fmt: {} } };", "() => ({ ...shared })"),
-            ("const shared = { ...shared, fmtOptions: {} };", "() => ({ ...shared })"),
-            ("import { shared } from './fmt';", "() => ({ ...shared })"),
-            (shared, "() => ({ plugins: [plugin({ ...shared })] })"),
-            (shared, "{ test: { projects: [defineConfig({ ...shared })] } }"),
+            ("import shared from 'preset';", "() => ({ ...shared })"),
+            ("import { shared } from './missing';", "() => ({ ...shared })"),
+            ("", "() => ({ ...load() })"),
+            ("", "() => ({ ...presets.base })"),
+            ("", "() => ({ [name]: {} })"),
             // The merged block applies whenever the condition is false.
             (shared, "({ mode }) => ({ ...(mode === 'a' ? shared : {}) })"),
             (shared, "({ mode }) => ({ ...(mode === 'a' && shared) })"),
             (shared, "({ mode }) => { if (mode === 'a') return shared; return {}; }"),
             // Another variable has the same name.
             (shared, "(shared) => ({ ...shared })"),
-            (shared, "() => { const shared = {}; return { ...shared }; }"),
             (shared, "() => { for (const shared of list) return shared; }"),
             (shared, "() => { try { load(); } catch (shared) { return shared; } }"),
-            (shared, "() => { switch (1) { case 1: const shared = {}; return shared; } }"),
             (shared, "() => { if (ci) { var shared = {}; } return shared; }"),
             // The variable can have another value.
             ("let shared = { fmt: {} }; if (ci) { shared = {}; }", "{ ...shared }"),
+            ("let shared; if (ci) { shared = { fmt: {} }; }", "{ ...shared }"),
+            ("const shared = {}; shared[key] = {};", "{ ...shared }"),
             ("var shared = { fmt: {} }; ({ shared } = load());", "{ ...shared }"),
+            ("const shared = {}; Object.assign(shared, load());", "{ ...shared }"),
+            ("const shared = {}; shared.fmt = {};", "{ ...shared }"),
+            ("const shared = {}; shared['fmt'] ??= {};", "{ ...shared }"),
             ("", "() => { let config = { fmt: {} }; config = load(config); return config; }"),
+            // Another function can change the variable.
+            (
+                "import { shared } from 'preset';",
+                "() => { const config = {}; merge(config, shared); return config; }",
+            ),
+            (shared, "async () => { const config = {}; await apply(config); return config; }"),
+            (
+                "const shared = { fmt: {} }; const apply = (config) => { Object.assign(config, shared); };",
+                "() => { const config = {}; apply(config); return config; }",
+            ),
+            ("const shared = {}; copy(shared, { fmt: {} });", "{ ...shared }"),
+            ("function load() { if (ci) return { fmt: {} }; }", "{ ...load() }"),
+            (
+                "const load = (shared = { fmt: {} }) => ({ ...shared });",
+                "() => ({ ...load(ci ? {} : undefined) })",
+            ),
+            // The function can change the variable through another object.
+            ("", "() => { const config = {}; apply({ config, mode }); return config; }"),
+            (
+                "",
+                "async () => { const config = {}; await apply({ vite: config }); return config; }",
+            ),
+            ("const shared = {}; apply([shared]);", "{ ...shared }"),
+            (
+                "const shared = { fmt: {} }; const apply = (config) => { Object.assign(config, shared); };",
+                "() => { const config = {}; ci && apply(config); return config; }",
+            ),
+            ("", "() => { const config = {}; const result = apply(config); return config; }"),
+            (
+                "",
+                "() => { const config = {}; [apply].forEach((change) => change(config)); return config; }",
+            ),
         ] {
             let source = format!("{declaration}\nexport default defineConfig({argument});\n");
-            assert!(!is_config_key_overridden(&source, "fmt").unwrap(), "{source}");
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Possible, "{source}");
             assert!(!has_config_key(&source, "fmt").unwrap(), "{source}");
             let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
             assert!(result.updated, "{source}");
         }
 
-        for argument in [
-            // The own property replaces the spread.
-            "{ ...shared, fmt: {} }",
-            // The value of the last return is not known.
-            "({ mode }) => { if (mode === 'a') return { ...shared }; return load(); }",
-            "({ mode }) => { if (mode === 'a') return shared; return mode ? {} : { base: '/' }; }",
+        // A merge cannot edit the second result.
+        let source = "const shared = { fmt: {} };\nexport default defineConfig(() => { if (ci) return { ...shared }; return load(); });";
+        assert_eq!(key_override(source, "fmt"), KeyOverride::Always);
+        assert!(!merge_json_config_content(source, "{}", "fmt").unwrap().updated);
+        let source = "const config = defineConfig({});\nconfig.fmt = {};\nexport default config;";
+        assert_eq!(key_override(source, "fmt"), KeyOverride::Possible);
+        for source in [
+            "export default mergeConfig(defineConfig({}), load());",
+            // The override applies in one case.
+            "const base = defineConfig({});\nexport default ci ? mergeConfig(base, { fmt: {} }) : base;",
+            "let config = defineConfig({});\nif (ci) { config = mergeConfig(config, { fmt: {} }); }\nexport default config;",
+            "const config = defineConfig({});\nfor (const key in shared) { config[key] = shared[key]; }\nexport default config;",
+            "const config = defineConfig({});\nif (ci) { Object.assign(config, { fmt: {} }); }\nexport default config;",
+            "export default mergeConfig(defineConfig({}), ci ? defineConfig({ fmt: {} }) : undefined);",
+            "module.exports = defineConfig({});\nObject.assign(module.exports, { fmt: {} });",
+            // The file does not show what these functions return.
+            "export default wrap(defineConfig({}));",
+            "export default defineConfig(() => { return wrap(defineConfig({})); });",
+            "import { defineConfig } from '@repo/vite-config';\nexport default defineConfig({});",
+            "import * as shared from '@repo/vite-config';\nexport default shared.defineConfig(defineConfig({}));",
+            "const { defineConfig } = require('@repo/vite-config');\nmodule.exports = defineConfig({});",
+            "const { defineConfig } = await import('@repo/vite-config');\nexport default defineConfig({});",
+            "const { create: defineConfig } = require('vite');\nmodule.exports = defineConfig({});",
+            // The function gets the config in an option.
+            "export default create({ name: 'app', vite: defineConfig({}) });",
+            "const create = (fmt) => (config) => ({ ...config, fmt });\nconst wrap = create({});\nexport default wrap(defineConfig({}));",
+            "const wrap = ({ vite }) => vite;\nexport default wrap(defineConfig({}));",
+            "const wrap = (...configs) => configs.at(-1);\nexport default defineConfig(() => ({ ...wrap(defineConfig({})), ...load() }));",
+            // The default export can be a config without the merged block.
+            "const configs = { a: defineConfig({}), b: {} };\nexport default configs[mode];",
         ] {
-            let source = format!("{shared}\nexport default defineConfig({argument});\n");
-            assert!(!is_config_key_overridden(&source, "fmt").unwrap(), "{source}");
+            assert_eq!(key_override(source, "fmt"), KeyOverride::Possible, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_never() {
+        let shared = "const shared = { fmt: {} };";
+        for (declaration, argument) in [
+            ("const shared = { server: { fmt: {} } };", "() => ({ ...shared })"),
+            ("const shared = { ...shared, fmtOptions: {} };", "() => ({ ...shared })"),
+            (shared, "() => ({ plugins: [plugin({ ...shared })] })"),
+            (shared, "{ test: { projects: [defineConfig({ ...shared })] } }"),
+            (shared, "() => { const shared = {}; return { ...shared }; }"),
+            (shared, "() => { switch (1) { case 1: const shared = {}; return shared; } }"),
+            ("let shared = {}; if (ci) { shared = { ...shared, base: '/' }; }", "{ ...shared }"),
+            ("const base = {};", "{ ...(ci && base), ...(ci ? { base: '/' } : undefined) }"),
+            ("function load() { return { base: '/' }; }", "() => ({ ...load() })"),
+            ("const load = () => ({ ...load() });", "() => ({ ...load() })"),
+            (
+                "const load = (shared) => ({ ...shared });",
+                "() => ({ ...load({ base: '/' }), ...load() })",
+            ),
+            ("const shared = {}; console.log(shared);", "() => ({ ...shared })"),
+            // The call uses the config to create plugins.
+            ("", "() => { const config = {}; const plugins = load({ config }); return config; }"),
+            ("const { fmt, ...shared } = { fmt: {} };", "() => ({ ...shared })"),
+            (
+                "const apply = (config) => { config.base = '/'; };",
+                "() => { const config = {}; apply(config); return config; }",
+            ),
+            // The own property replaces the spread.
+            (shared, "{ ...shared, fmt: {} }"),
+        ] {
+            let source = format!("{declaration}\nexport default defineConfig({argument});\n");
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Never, "{source}");
+        }
+
+        for source in [
+            "export default mergeConfig(load(), defineConfig({}));",
+            "import * as vite from 'vite';\nexport default vite.mergeConfig(defineConfig({}), vite.defineConfig({}));",
+            "const vite = require('vite');\nmodule.exports = vite.mergeConfig(defineConfig({}), { base: '/' });",
+            "import { defineConfig, mergeConfig } from 'vite-plus';\nexport default mergeConfig(defineConfig({}), {});",
+            "const { defineConfig: define, mergeConfig } = require('vite');\nmodule.exports = mergeConfig(define({}), {});",
+            "const { defineConfig } = await import('vite');\nexport default defineConfig({});",
+            "const { defineConfig } = await import(resolve('vite'));\nexport default defineConfig({});",
+            // The own settings replace the default ones.
+            "const wrap = (config) => ({ fmt: {}, ...config });\nexport default wrap(defineConfig({}));",
+            "const wrap = (config) => mergeConfig({ fmt: {} }, config);\nexport default wrap(defineConfig({}));",
+            "const create = (name, overrides = {}) => defineConfig({ base: name, ...overrides });\nexport default create('a');",
+            "const create = (overrides) => mergeConfig(defineConfig({}), overrides);\nexport default create({ build: {} });",
+            "export default defineConfig(() => { if (ci) return {}; });",
+            "import { defineConfig as defineVitest } from 'vitest/config';\nexport default mergeConfig(defineConfig({}), defineVitest({ test: {} }));",
+            "export default mergeConfig(defineConfig({}), defineProject({ test: {} }));",
+            // A plugin has a variable with the same name.
+            "const config = defineConfig({ plugins: [plugin()] });\nfunction plugin() { let config; return { configResolved(resolved) { config = resolved; } }; }\nexport default config;",
+            "export default mergeConfig(defineConfig({}), { base: '/' });",
+            "const withTest = (config) => ({ ...config, test: {} });\nexport default withTest(defineConfig({ fmt: {} }));",
+        ] {
+            assert_eq!(key_override(source, "fmt"), KeyOverride::Never, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_follows_relative_imports() {
+        let directory = tempfile::tempdir().unwrap();
+        let write = |name: &str, content: &str| {
+            let path = directory.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        write("with-fmt.ts", "export default { fmt: {} };\nexport const base = { base: '/' };\n");
+        write("cycle.ts", "import { config } from './cycle.ts';\nexport { config };\n");
+        write("with/index.mts", "const config = { fmt: {} };\nexport { config as shared };\n");
+        write("nested/without.ts", "import { base } from '../with-fmt';\nexport default base;\n");
+        write("mutated.ts", "export const shared = {};\nshared.fmt = {};\n");
+        write("common.cts", "module.exports = { fmt: {} };\n");
+        write(
+            "create.ts",
+            "export function createBase() { return { base: '/' }; }
+export const createFmt = () => ({ fmt: {} });
+export default defineConfig(() => ({ fmt: {} }));
+",
+        );
+        write(
+            "barrel.ts",
+            "export { createFmt, createBase as create } from './create';
+export { base } from './with-fmt';
+",
+        );
+        write("other.ts", "export { default } from './with-fmt';\nexport function shared() {}\n");
+        write(
+            "wrap.ts",
+            "import { defineConfig as defineVite } from 'vite';
+export { mergeConfig } from 'vite';
+export { defineVite };
+export const withBase = (config) => ({ ...config, base: '/' });
+export const withDefaults = (config) => ({ fmt: {}, ...config });
+export const withCallback = (create) => async (env) => ({ ...(await create(env)), fmt: {} });
+export const createWrapper = (options) => (config) => ({ ...config, fmt: options });
+export const withFmt = (config) => mergeConfig(config, { fmt: {} });
+export const defineConfig = (config) => defineVite({ ...config, fmt: {} });
+export function apply(config) { Object.assign(config, { fmt: {} }); }
+",
+        );
+        for (import, expected) in [
+            ("shared from './with-fmt'", KeyOverride::Always),
+            ("shared from './with-fmt.ts'", KeyOverride::Always),
+            ("shared from './with-fmt.js'", KeyOverride::Always),
+            ("{ default as shared } from './with-fmt'", KeyOverride::Always),
+            ("{ base as shared } from './with-fmt'", KeyOverride::Never),
+            ("{ shared } from './with'", KeyOverride::Always),
+            ("shared from './nested/without.js'", KeyOverride::Never),
+            ("shared from './common.cjs'", KeyOverride::Always),
+            ("{ shared } from './mutated'", KeyOverride::Possible),
+            // The value refers to itself.
+            ("{ config as shared } from './cycle'", KeyOverride::Never),
+            ("{ missing as shared } from './with-fmt'", KeyOverride::Possible),
+            ("shared from './other'", KeyOverride::Always),
+            // The function itself has no config keys.
+            ("{ shared } from './other'", KeyOverride::Never),
+        ] {
+            let source =
+                format!("import {import};\nexport default defineConfig({{ ...shared }});\n");
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+
+        for (import, properties, expected) in [
+            // One statement declares both names.
+            ("shared, { base } from './with-fmt'", "...base, ...shared", KeyOverride::Always),
+            ("shared, { base } from './with-fmt'", "...shared, ...base", KeyOverride::Always),
+            (
+                "shared, { base } from './with-fmt'",
+                "...(ci ? base : shared)",
+                KeyOverride::Possible,
+            ),
+            ("{ createBase } from './create'", "...createBase()", KeyOverride::Never),
+            ("{ createFmt } from './create'", "...createFmt()", KeyOverride::Always),
+            ("create from './create'", "...create(env)", KeyOverride::Always),
+            ("{ base } from './barrel'", "...base", KeyOverride::Never),
+            ("{ create } from './barrel'", "...create()", KeyOverride::Never),
+            ("{ createFmt } from './barrel'", "...createFmt()", KeyOverride::Always),
+        ] {
+            let source =
+                format!("import {import};\nexport default defineConfig({{ {properties} }});\n");
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+
+        for (import, export, expected) in [
+            ("{ withBase }", "withBase(defineConfig({}))", KeyOverride::Never),
+            ("{ withFmt }", "withFmt(defineConfig({}))", KeyOverride::Always),
+            ("{ withFmt }", "withFmt(defineConfig({ fmt: {} }))", KeyOverride::Always),
+            ("{ defineConfig }", "defineConfig({})", KeyOverride::Always),
+            ("{ defineVite as defineConfig }", "defineConfig({})", KeyOverride::Never),
+            ("{ withDefaults }", "withDefaults(defineConfig({}))", KeyOverride::Never),
+            ("{ withCallback }", "withCallback(defineConfig(() => ({})))", KeyOverride::Always),
+            ("{ createWrapper }", "createWrapper({})(defineConfig({}))", KeyOverride::Possible),
+            ("* as shared", "shared.withFmt(defineConfig({}))", KeyOverride::Always),
+            ("* as shared", "shared.withBase(defineConfig({}))", KeyOverride::Never),
+            ("{ mergeConfig }", "mergeConfig(defineConfig({}), { fmt: {} })", KeyOverride::Always),
+            (
+                "{ apply }",
+                "defineConfig(() => { const config = {}; apply(config); return config; })",
+                KeyOverride::Possible,
+            ),
+        ] {
+            let source = format!("import {import} from './wrap';\nexport default {export};\n");
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+
+        for (declaration, properties, expected) in [
+            ("const shared = require('./common.cjs');", "...shared", KeyOverride::Always),
+            ("import * as shared from './with-fmt';", "...shared", KeyOverride::Possible),
+            ("import * as shared from './with-fmt';", "...shared.base", KeyOverride::Never),
+            ("import * as shared from './with-fmt';", "...shared.default", KeyOverride::Always),
+            ("import shared from './with-fmt';", "...shared.base", KeyOverride::Possible),
+            ("const { base } = await import('./with-fmt');", "...base", KeyOverride::Never),
+            (
+                "const { default: shared } = await import('./with-fmt');",
+                "...shared",
+                KeyOverride::Always,
+            ),
+            (
+                "const { createFmt } = await import('./barrel');",
+                "...createFmt()",
+                KeyOverride::Always,
+            ),
+            (
+                "const { missing } = await import('./with-fmt');",
+                "...missing",
+                KeyOverride::Possible,
+            ),
+            (
+                "import base from './nested/without';\nconst { build, ...shared } = base;",
+                "...shared, build: { ...build }",
+                KeyOverride::Never,
+            ),
+            (
+                "import base from './with-fmt';\nconst { build, ...shared } = base;",
+                "...shared",
+                KeyOverride::Always,
+            ),
+        ] {
+            let source =
+                format!("{declaration}\nexport default defineConfig({{ {properties} }});\n");
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+
+        // The functions call each other from two directories.
+        write(
+            "lib/resolve.ts",
+            "import { extend } from '../src/extend';\nexport const resolve = (config) => config.preset ? extend(config.preset, config) : config;\n",
+        );
+        write(
+            "src/extend.ts",
+            "import { resolve } from '../lib/resolve';\nexport const extend = (preset, config) => mergeConfig(resolve(preset), config);\n",
+        );
+        let source =
+            "import { resolve } from './lib/resolve';\nexport default resolve(defineConfig({}));\n";
+        let vite_config = write("vite.config.ts", source);
+        assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), KeyOverride::Never);
+
+        // Node.js can load modules that refer to each other.
+        for (first, second, with_fmt) in [
+            (
+                "module.exports = { base: '/', ...require('./second.cjs') };",
+                "module.exports = { ...require('./first.cjs') };",
+                KeyOverride::Always,
+            ),
+            (
+                "module.exports = {};\nObject.assign(module.exports, require('./second.cjs'));",
+                "module.exports = {};\nObject.assign(module.exports, require('./first.cjs'));",
+                KeyOverride::Possible,
+            ),
+        ] {
+            for (fmt, expected) in [("", KeyOverride::Never), ("fmt: {}, ", with_fmt)] {
+                write("first.cjs", first);
+                write("second.cjs", &second.replacen('{', &format!("{{ {fmt}"), 1));
+                let source = "import shared from './first.cjs';\nexport default defineConfig({ ...shared });\n";
+                let vite_config = write("vite.config.ts", source);
+                let actual = config_key_override(&vite_config, "fmt").unwrap();
+                assert_eq!(actual, expected, "{first} {second}");
+            }
+        }
+
+        // The package file selects the module.
+        write("package/package.json", r#"{ "main": "./config.js" }"#);
+        write("package/index.js", "export default {};\n");
+        // The migration can add a block to another Vite config.
+        write("app/vite.config.ts", "export default defineConfig({});\n");
+        let source = "import root from './app/vite.config';\nexport default defineConfig((env) => ({ ...root(env) }));\n";
+        let vite_config = write("vite.config.ts", source);
+        assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), KeyOverride::Possible);
+        // Vite prefers JavaScript to `.mts` files.
+        write("both.js", "export default { fmt: {} };\n");
+        write("both.mts", "export default {};\n");
+        for (module, expected) in [
+            ("./package", KeyOverride::Possible),
+            ("./app/vite.config", KeyOverride::Possible),
+            ("./both", KeyOverride::Always),
+        ] {
+            let source = format!(
+                "import shared from '{module}';\nexport default defineConfig({{ ...shared }});\n"
+            );
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_follows_imported_functions() {
+        let directory = tempfile::tempdir().unwrap();
+        let vite_config = directory.path().join("vite.config.ts");
+        let json_config = directory.path().join(".oxfmtrc.json");
+        std::fs::write(&json_config, "{}").unwrap();
+        std::fs::write(
+            directory.path().join("helpers.ts"),
+            "import { mergeConfig } from 'vite';
+export const withProject = (project, config) => mergeConfig(config, { test: { projects: [project] } });
+export const both = (first, second) => mergeConfig(first, second);
+export const createApp = (config) => ({ build: config.build });
+export default (options) => defineConfig({ build: { lib: options } });
+",
+        )
+        .unwrap();
+        let unit = "const unit = defineConfig({ test: { name: 'unit' } });";
+        for (export, count) in [
+            ("withProject(unit, defineConfig({ base: '/' }))", 1),
+            ("defineConfig(() => withProject(unit, defineConfig({ base: '/' })))", 1),
+            ("both(defineConfig({ base: '/' }), defineConfig({}))", 2),
+            // No result has the block.
+            ("withProject(unit, { base: '/' })", 0),
+            ("createApp(defineConfig({ build: {} }))", 0),
+            ("create(defineConfig({ entry: 'a' }))", 0),
+        ] {
+            let source = format!(
+                "import create, {{ both, createApp, withProject }} from './helpers';\n{unit}\nexport default {export};\n"
+            );
+            std::fs::write(&vite_config, &source).unwrap();
+            let result = merge_json_config(&vite_config, &json_config, "fmt", false).unwrap();
+            assert_eq!(result.updated, count > 0, "{source}");
+            assert!(result.content.contains(unit), "{}", result.content);
+            assert_eq!(result.content.matches("fmt: {}").count(), count, "{}", result.content);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), KeyOverride::Never);
         }
     }
 
@@ -2293,9 +2676,13 @@ export default defineConfig({callback} ({{
     }
 
     #[test]
-    fn test_merge_tsdown_config_content_keeps_an_overridden_pack() {
+    fn test_merge_tsdown_config_keeps_an_overridden_pack() {
+        let directory = tempfile::tempdir().unwrap();
+        let vite_config = directory.path().join("vite.config.ts");
         let source = "const shared = { pack: {} };\nexport default defineConfig({ ...shared });\n";
-        let result = merge_tsdown_config_content(source, "./tsdown.config.ts").unwrap();
+        std::fs::write(&vite_config, source).unwrap();
+
+        let result = merge_tsdown_config(&vite_config, "./tsdown.config.ts").unwrap();
         assert!(!result.updated);
         assert_eq!(result.content, source);
     }
@@ -2383,6 +2770,275 @@ export default defineConfig(() => shared);
             "const configs = { dev: defineConfig({ base: '/a' }) };\nexport default configs[mode];";
         let result = merge_json_config_content(source, "{}", "fmt").unwrap();
         assert!(result.updated);
+    }
+
+    #[test]
+    fn test_merge_json_config_content_edits_only_the_root_config() {
+        let unit = "const unit = defineConfig(() => ({ test: { name: 'unit' } }));";
+        for (export, root) in [
+            ("defineConfig(config)", "{ test: { projects: [unit] } }"),
+            ("config", "{ test: { projects: [unit] } }"),
+            ("wrap(config)", "{ test: { projects: [unit] } }"),
+            ("defineConfig(config)", "{ test }"),
+        ] {
+            let source = format!(
+                "{unit}\nconst test = {{ projects: [unit] }};\nconst config = {root};\nexport default {export};\n"
+            );
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(!result.updated, "{}", result.content);
+        }
+
+        // Another module declares the default export.
+        for export in ["{ default }", "{ config as default }"] {
+            let source = format!("{unit}\nexport {export} from './shared';\n");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(!result.updated, "{}", result.content);
+        }
+
+        for (statements, config) in [
+            ("", "{ test: { projects: [unit] } }"),
+            ("const projects = [unit];", "{ test: { projects } }"),
+            ("const projects = []; projects.push(unit);", "{ test: { projects } }"),
+            ("", "{ environments: { ssr: unit } }"),
+            ("", "{ plugins: [{ name: 'a', config: () => unit }] }"),
+        ] {
+            for (before, after) in [
+                ("defineConfig(", ")"),
+                ("defineConfig(() => (", "))"),
+                ("defineConfig(() => { return ", "; })"),
+                ("mergeConfig(base, defineConfig(", "))"),
+            ] {
+                let source =
+                    format!("{unit}\n{statements}\nexport default {before}{config}{after};\n");
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert!(result.updated, "{source}");
+                assert!(result.content.contains(unit), "{}", result.content);
+                assert_eq!(result.content.matches("fmt: {}").count(), 1, "{}", result.content);
+            }
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_follows_the_default_export() {
+        for (source, count) in [
+            ("export default create();\nfunction create() { return defineConfig({}); }", 1),
+            ("const create = async () => defineConfig({});\nexport default await create();", 1),
+            (
+                "const base = defineConfig({});\nexport { local as default };\nconst local = { ...base, base: '/' };",
+                1,
+            ),
+            (
+                "let config = defineConfig({});\nif (ci) { config = defineConfig({}); }\nexport default config;",
+                2,
+            ),
+            (
+                "let config = defineConfig({});\nconfig = mergeConfig(config, { base: '/' });\nexport default config;",
+                1,
+            ),
+            (
+                "if (ci) { module.exports = defineConfig({}); } else { module.exports = defineConfig(() => ({})); }",
+                2,
+            ),
+            // Settings in the last object replace the others.
+            (
+                "const config = defineConfig({});\nObject.assign(config, defineConfig({}));\nexport default config;",
+                1,
+            ),
+            ("export default mergeConfig(defineConfig({}), defineConfig({}));", 1),
+            // The file always replaces the initial value.
+            (
+                "let config = {};\nif (ci) { config = defineConfig({}); } else { config = defineConfig({}); }\nexport default config;",
+                2,
+            ),
+            (
+                "let config = {};\nswitch (mode) { case 'a': case 'b': { config = defineConfig({}); break; } default: config = defineConfig({}); }\nexport default config;",
+                2,
+            ),
+            (
+                "import base from './base';\nlet config = base;\nconfig = mergeConfig(config, defineConfig({}));\nexport default config;",
+                1,
+            ),
+            (
+                "let config = {};\nswitch (mode) { case 'a': break; default: config = defineConfig({}); }\nexport default config;",
+                0,
+            ),
+            ("const config = wrap(defineConfig({}));\nexport default config;", 1),
+            ("const config = defineConfig({});\nexport default ci ? wrap(config) : config;", 1),
+            ("export default mergeConfig(wrap(defineConfig({})), { base: '/' });", 1),
+            ("export default wrap(defineConfig({}), { silent: true });", 1),
+            ("export default all([defineConfig({}), load()]);", 1),
+            ("const configs = { app: defineConfig({}) };\nexport default wrap(configs.app);", 1),
+            (
+                "const a = defineConfig({});\nconst b = load();\nexport default ci ? a : ci2 ? b : b;",
+                0,
+            ),
+            // One result would lose the settings.
+            ("export default ci ? defineConfig({}) : { base: '/' };", 0),
+            ("export default ci ? defineConfig({}) : load();", 0),
+            ("export default mergeConfig(ci ? defineConfig({}) : {}, { base: '/' });", 0),
+            ("const config = ci ? defineConfig({}) : {};\nexport default wrap(config);", 0),
+            ("let config = defineConfig({});\nif (ci) { config = {}; }\nexport default config;", 0),
+            ("if (ci) { module.exports = defineConfig({}); } else { module.exports = load(); }", 0),
+            (
+                "function create() { if (ci) return {}; return defineConfig({}); }\nexport default create();",
+                0,
+            ),
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert_eq!(result.content.matches("fmt: {}").count(), count, "{}", result.content);
+            assert_eq!(result.updated, count > 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_skips_optional_configs() {
+        let root = "defineConfig({ base: '/' })";
+        let ci = "defineConfig({ build: {} })";
+        for (statements, export) in [
+            ("", "mergeConfig(ROOT, ci ? CI : undefined)"),
+            ("", "mergeConfig(ROOT, testOnly(CI))"),
+            ("const config = ROOT; if (ci) { Object.assign(config, CI); }", "config"),
+            ("const config = ROOT; function build() { Object.assign(config, CI); }", "config"),
+            ("const base = ROOT; const ciConfig = ci ? CI : null;", "{ ...base, ...ciConfig }"),
+            ("let ciConfig; if (ci) ciConfig = CI;", "mergeConfig(ROOT, ciConfig)"),
+            ("function load() { if (ci) return CI; }", "mergeConfig(ROOT, load())"),
+            ("function load() { if (!ci) return; return CI; }", "mergeConfig(ROOT, load())"),
+            (
+                "function load() { switch (mode) { case 'a': return CI; } }",
+                "mergeConfig(ROOT, load())",
+            ),
+            ("const load = (config) => ci ? config : undefined;", "mergeConfig(ROOT, load(CI))"),
+        ] {
+            let source = format!("{statements}\nexport default {export};\n")
+                .replace("ROOT", root)
+                .replace("CI", ci);
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
+            assert!(result.content.contains(ci), "{}", result.content);
+            assert_eq!(result.content.matches("fmt: {}").count(), 1, "{}", result.content);
+
+            let result = upsert_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
+            assert!(result.content.contains(ci), "{}", result.content);
+        }
+
+        // Without a value, Vite has no config to change.
+        for source in [
+            "export default ci ? defineConfig({}) : undefined;",
+            "let config;\nif (ci) { config = defineConfig({}); }\nexport default config;",
+            "export default defineConfig(() => { if (ci) return {}; });",
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert_eq!(result.content.matches("fmt: {}").count(), 1, "{}", result.content);
+        }
+
+        // The last value always applies.
+        for load in [
+            "function load() { if (ci) { return CI; } else { return CI; } }",
+            "function load() { switch (mode) { case 'a': default: return CI; } }",
+            "function load() { try { return CI; } catch (error) { throw error; } }",
+            "function load() { if (!ci) throw new Error(); return CI; }",
+        ] {
+            let source =
+                format!("{load}\nexport default mergeConfig(ROOT, load());\n").replace("CI", ci);
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
+            assert!(!result.content.contains(ci), "{}", result.content);
+        }
+
+        // Nothing always applies.
+        let source = "export default mergeConfig(load(), ci ? defineConfig({}) : undefined);";
+        assert!(!merge_json_config_content(source, "{}", "fmt").unwrap().updated);
+    }
+
+    #[test]
+    fn test_merge_json_config_content_follows_wrapper_functions() {
+        let root = "defineConfig({ base: '/' })";
+        for wrapper in [
+            "const wrap = (config) => ({ ...config, test: {} });",
+            "const wrap = config => mergeConfig(config, { test: {} });",
+            "function wrap(config: UserConfig) { const next = { ...config }; return next; }",
+            "function wrap(config) { config.test = {}; return config; }",
+            "const add = (config) => ({ ...config }); const wrap = (config) => add(config);",
+            "import { wrap } from 'package';",
+        ] {
+            for export in [
+                "wrap(ROOT)",
+                "wrap(wrap(ROOT))",
+                "defineConfig(() => wrap(ROOT))",
+                "mode ? wrap(ROOT) : wrap(ROOT)",
+                "wrap(mergeConfig(base, ROOT))",
+            ] {
+                let source = format!("{wrapper}\nexport default {export};\n").replace("ROOT", root);
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert!(result.updated, "{source}");
+                assert!(!result.content.contains(root), "{}", result.content);
+            }
+        }
+
+        // The function calls its argument.
+        for wrapper in [
+            "const wrap = (create) => async (env) => mergeConfig({ base: '/' }, await create(env));",
+            "function wrap(create) { return (env) => { const config = create(env); return { ...config }; }; }",
+        ] {
+            let source = format!(
+                "{wrapper}\nexport default wrap(defineConfig(() => ({{ base: '/a' }})));\n"
+            );
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.content.ends_with("({\n  fmt: {},\n  base: '/a'\n})));\n"), "{source}");
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Never, "{source}");
+        }
+
+        // The file uses the function two times.
+        for statements in [
+            "const base = wrap(ROOT);\nexport default wrap(base);",
+            "let config = ROOT;\nconfig = wrap(config);\nconfig = wrap(config);\nexport default config;",
+        ] {
+            let source =
+                format!("const wrap = (config) => mergeConfig(config, {{}});\n{statements}")
+                    .replace("ROOT", root);
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert_eq!(result.content.matches("fmt: {}").count(), 1, "{}", result.content);
+            assert_eq!(key_override(&source, "fmt"), KeyOverride::Never, "{source}");
+        }
+
+        // The function gets the config in an option.
+        for source in [
+            "export default wrap({ name: 'app', vite: defineConfig({ base: '/' }) });",
+            "const wrap = ({ vite }) => mergeConfig({}, vite);\nexport default wrap({ vite: defineConfig(() => ({ base: '/' })) });",
+            "const wrap = (options) => mergeConfig({}, options.vite);\nexport default wrap({ vite: defineConfig({ base: '/' }) });",
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert!(
+                result.content.contains("({\n  fmt: {},\n  base: '/'\n})"),
+                "{}",
+                result.content
+            );
+            assert_eq!(key_override(source, "fmt"), KeyOverride::Possible, "{source}");
+        }
+
+        // The function does not use its argument.
+        let source =
+            "const wrap = (config) => ({ base: '/' });\nexport default wrap(defineConfig({}));";
+        assert!(!merge_json_config_content(source, "{}", "fmt").unwrap().updated);
+        // Either argument can be a Vitest project.
+        let source = "const unit = defineConfig({ test: {} });\nexport default withUnit(defineConfig({}), unit);";
+        let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+        assert_eq!(result.content.matches("fmt: {}").count(), 2, "{}", result.content);
+    }
+
+    #[test]
+    fn test_has_config_key_ignores_projects() {
+        for (projects, test) in [
+            ("", "{ projects: [unit, defineConfig({ fmt: {} })] }"),
+            ("const projects = [unit];", "{ projects }"),
+            ("", "{ workspace: [unit] }"),
+        ] {
+            let source = format!(
+                "const unit = defineConfig({{ fmt: {{}} }});\n{projects}\nexport default defineConfig({{ test: {test} }});"
+            );
+            assert!(!has_config_key(&source, "fmt").unwrap(), "{source}");
+        }
     }
 
     #[test]
