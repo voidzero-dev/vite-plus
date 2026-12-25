@@ -35,7 +35,7 @@ reject unsupported --latest without updating dependencies
 **Exit code:** 1
 
 ```
-npm does not support --latest.
+npm does not support --latest. Run `vp add <pkg>@latest` instead.
 ```
 
 ## `vpt print-file package.json`
