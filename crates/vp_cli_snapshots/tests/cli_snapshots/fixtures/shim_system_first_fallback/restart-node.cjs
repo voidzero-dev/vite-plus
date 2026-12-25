@@ -1,13 +1,19 @@
-// Report this Node.js, then restart the script through the Vite+ shim. The
-// restart keeps the process, the arguments, and the directory, as in a script
-// with `#!/usr/bin/env node` that replaces itself.
+// Report this Node.js, then start the script again through the Vite+ shim with
+// the same arguments and directory. `execve` also keeps the process, as in a
+// script with `#!/usr/bin/env node` that replaces itself.
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
+const mode = process.argv[2];
 const directory = path.basename(path.dirname(process.execPath));
 console.log(`${process.env.RESTARTED ? 'restart' : 'start'}: Node.js in ${directory}`);
 if (!process.env.RESTARTED) {
-  process.execve(path.join(process.env.VP_HOME, 'bin', 'node'), ['node', path.basename(__filename)], {
-    ...process.env,
-    RESTARTED: 'yes',
-  });
+  const node = process.platform === 'win32' ? 'node.exe' : 'node';
+  const shim = path.join(process.env.VP_HOME, 'bin', node);
+  const script = path.relative('.', __filename).replaceAll(path.sep, '/');
+  const env = { ...process.env, RESTARTED: 'yes' };
+  if (mode === 'execve') {
+    process.execve(shim, ['node', script, mode], env);
+  }
+  spawnSync(shim, [script, mode], { env, stdio: 'inherit' });
 }

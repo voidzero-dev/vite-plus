@@ -1062,6 +1062,10 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         return 1;
     }
 
+    if let Some(exit_code) = super::bypass::answer_query(tool, args) {
+        return exit_code;
+    }
+
     // Preserve an already selected managed executable, including direct calls to a shim from its children.
     // External manager shims must not be re-entered here: they may have fallen back to us.
     let inherited_tool =

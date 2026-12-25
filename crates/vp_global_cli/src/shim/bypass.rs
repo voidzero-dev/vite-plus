@@ -7,14 +7,13 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    fs::File,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Read,
+    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
-use vp_shared::{ToolPathEnv, env_vars};
+use vp_shared::{ToolPathEnv, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{dispatch::find_external_tool_on_path_in, exec};
@@ -26,19 +25,25 @@ const MAX_DEPTH: u32 = 50;
 /// again, so a server can restart itself without a limit.
 const MAX_PAUSE_SECONDS: u64 = 10;
 
+/// The arguments that ask a `node` for the path of its executable.
+const QUERY: [&str; 2] = ["-p", "process.execPath"];
+
+/// The answer of the shim to a [`QUERY`], which is not the path of a Node.js.
+const SHIM_ANSWER: &str = "vite-plus-shim";
+
 /// The system tool that the previous shim ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Handoff {
     pid: u32,
     /// See [`call_id`].
     call: u64,
-    /// The resolved directory used to detect a manager that came back.
+    /// The path of the tool.
+    tool: String,
+    /// The resolved directory of the tool, which identifies a manager to skip.
     directory: String,
     /// The entry that `VP_BYPASS` matches, if it differs from the resolved directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     path_entry: Option<String>,
-    /// See [`is_node_executable`].
-    is_node: bool,
     /// Directories that the shim skipped, because their tool came back to it.
     skipped: Vec<String>,
     depth: u32,
@@ -51,19 +56,28 @@ impl Handoff {
         serde_json::from_str(&std::env::var(env_vars::VP_BYPASS_HANDOFF).ok()?).ok()
     }
 
-    /// The directories to skip in the process `pid`.
+    /// The directories to skip for `call` in the process `pid`.
     ///
-    /// The same call in the same process means that the tool was a manager that
-    /// came back with `exec`, or a Node.js program that replaced itself. Any
-    /// other call searches all of PATH: it comes from a program that ran, and a
-    /// manager can select a version for it.
-    fn skipped_for(&self, pid: u32, call: u64) -> Vec<String> {
-        if self.pid != pid || self.call != call {
+    /// The same call means that the tool is a manager without a version, or that
+    /// a program ran and started itself again. `came_back` tells them apart. Any
+    /// other call comes from a program that ran, and searches all of PATH, because
+    /// a manager can select a version for it.
+    fn skipped_for(
+        &self,
+        pid: u32,
+        call: u64,
+        came_back: impl FnOnce(&Self) -> bool,
+    ) -> Vec<String> {
+        if self.call != call {
             return Vec::new();
         }
         let mut skipped = self.skipped.clone();
-        if !self.is_node {
+        if came_back(self) {
             skipped.push(self.directory.clone());
+        } else if self.pid != pid {
+            // The program can set a variable that selects a version in a skipped
+            // manager. In the same process, such a manager can report a loop.
+            skipped.clear();
         }
         skipped
     }
@@ -89,9 +103,8 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     let mut skipped = Vec::new();
     if let Some(previous) = Handoff::from_env() {
         depth = previous.depth_at(time);
-        skipped = previous.skipped_for(pid, call);
-        // A manager that starts a new process to come back looks like a program
-        // that calls the tool. Only the depth tells them apart.
+        // A manager that changes the call to come back looks like a program that
+        // calls the tool. Only the depth tells them apart.
         if depth >= MAX_DEPTH {
             let entry = previous.path_entry.unwrap_or(previous.directory);
             eprintln!(
@@ -106,6 +119,15 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
             }
             return 1;
         }
+        skipped = previous.skipped_for(pid, call, |previous| {
+            if tool == "node" {
+                runs_the_shim(&previous.tool, &cwd, &env)
+            } else {
+                // Only `node` can answer the question. A program behind another
+                // tool rarely replaces itself with the same call.
+                previous.pid == pid
+            }
+        });
     }
 
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -122,7 +144,7 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
         call,
         path_entry: entry.into_string().ok().filter(|entry| entry != &directory),
         directory,
-        is_node: is_node_executable(&system_path),
+        tool: system_path.as_path().to_string_lossy().into_owned(),
         skipped,
         depth: depth + 1,
         time,
@@ -130,6 +152,44 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     let handoff = serde_json::to_string(&handoff).ok();
     let handoff = handoff.map(|handoff| (env_vars::VP_BYPASS_HANDOFF, handoff));
     exec::exec_tool_with_var(&system_path, args, env, handoff)
+}
+
+/// Whether `node` is a version manager that runs the Vite+ shim in `cwd`.
+///
+/// The file does not show this: a manager can be a script, a link, or a copy, and
+/// a script can also start a fixed Node.js. A `node` that selects a version prints
+/// a path, and one that comes back prints the answer of the shim.
+fn runs_the_shim(node: &str, cwd: &AbsolutePath, env: &ToolPathEnv) -> bool {
+    Command::new(node)
+        .args(QUERY)
+        .current_dir(cwd.as_path())
+        .envs(env.clone().into_envs())
+        // User preloads belong to the actual command, not to this question.
+        .env_remove("NODE_OPTIONS")
+        .env(env_vars::VP_SYSTEM_NODE_QUERY, "1")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| is_shim_answer(&output.stdout))
+}
+
+/// A manager can print other lines before it runs the shim.
+fn is_shim_answer(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout).trim().lines().last() == Some(SHIM_ANSWER)
+}
+
+/// Answer a [`QUERY`], because a version manager runs the shim. Returns `None` if
+/// this run is not a part of such a question.
+pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
+    if !is_query(tool, args) {
+        return None;
+    }
+    output::print_and_flush(&mut std::io::stdout(), &format!("{SHIM_ANSWER}\n"));
+    Some(0)
+}
+
+/// A manager can also start other Node.js programs, which inherit the variable.
+fn is_query(tool: &str, args: &[String]) -> bool {
+    tool == "node" && args == QUERY && std::env::var_os(env_vars::VP_SYSTEM_NODE_QUERY).is_some()
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
@@ -157,26 +217,6 @@ fn next_system_tool(
     })
 }
 
-/// Whether `path` is Node.js itself. The shim of a manager is a script or a link
-/// to an executable with another name. proto copies its executable to each shim,
-/// and has a `registry.json` beside them. Linux distributions can link `node` to
-/// a name with a version, such as `node-22`.
-fn is_node_executable(path: &AbsolutePath) -> bool {
-    let Ok(target) = path.as_path().canonicalize() else {
-        return false;
-    };
-    let version = target
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix("node"))
-        .map(|version| version.trim_start_matches('-'));
-    let mut start = [0; 2];
-    version.is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        && !target.with_file_name("registry.json").is_file()
-        && File::open(&target).and_then(|mut file| file.read_exact(&mut start)).is_ok()
-        && start != *b"#!"
-}
-
 fn directory_of(tool_path: &AbsolutePath) -> String {
     let directory = tool_path.parent().unwrap_or(tool_path);
     directory.as_path().to_string_lossy().into_owned()
@@ -190,9 +230,9 @@ mod tests {
         Handoff {
             pid: 1,
             call: 7,
+            tool: "/manager/node".into(),
             directory: "/manager".into(),
             path_entry: None,
-            is_node: false,
             skipped: vec!["/other".into()],
             depth: 5,
             time: 100,
@@ -200,41 +240,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_same_call_in_the_same_process_skips_a_manager() {
-        assert_eq!(handoff().skipped_for(1, 7), ["/other", "/manager"]);
-        // A selected Node.js replaced itself with another script, as local `vpx` does.
-        assert!(handoff().skipped_for(1, 8).is_empty());
-        // A program started itself again with the same arguments.
-        assert!(handoff().skipped_for(2, 7).is_empty());
-        // A Node.js program replaced itself with the same arguments.
-        let handoff = Handoff { is_node: true, ..handoff() };
-        assert_eq!(handoff.skipped_for(1, 7), ["/other"]);
+    fn only_a_manager_that_comes_back_with_the_same_call_is_skipped() {
+        for pid in [1, 2] {
+            assert_eq!(handoff().skipped_for(pid, 7, |_| true), ["/other", "/manager"]);
+            // A selected Node.js runs another script, as local `vpx` does.
+            assert!(handoff().skipped_for(pid, 8, |_| unreachable!()).is_empty());
+        }
+        // A program replaced itself, or started itself again in a new process.
+        assert_eq!(handoff().skipped_for(1, 7, |_| false), ["/other"]);
+        assert!(handoff().skipped_for(2, 7, |_| false).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn manager_shims_are_not_node_executables() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
-        for directory in ["node/bin", "brew", "fedora", "script", "link", "proto/shims"] {
-            std::fs::create_dir_all(root.join(directory)).unwrap();
-        }
-        std::fs::write(root.join("node/bin/node"), b"\x7fELF").unwrap();
-        std::fs::write(root.join("fedora/node-22"), b"\x7fELF").unwrap();
-        std::fs::write(root.join("manager"), b"\x7fELF").unwrap();
-        std::fs::write(root.join("proto/shims/node"), b"\x7fELF").unwrap();
-        std::fs::write(root.join("proto/shims/registry.json"), "{}").unwrap();
-        std::fs::write(root.join("script/node"), "#!/bin/sh\n").unwrap();
-        std::os::unix::fs::symlink(root.join("node/bin/node"), root.join("brew/node")).unwrap();
-        std::os::unix::fs::symlink("node-22", root.join("fedora/node")).unwrap();
-        std::os::unix::fs::symlink(root.join("manager"), root.join("link/node")).unwrap();
+    fn only_the_last_line_answers_the_question() {
+        assert!(is_shim_answer(b"vite-plus-shim\n"));
+        assert!(is_shim_answer(b"manager: no version\r\nvite-plus-shim\r\n"));
+        assert!(!is_shim_answer(b"/usr/bin/node\n"));
+        assert!(!is_shim_answer(b"vite-plus-shim\n/usr/bin/node\n"));
+        assert!(!is_shim_answer(b""));
+    }
 
-        assert!(is_node_executable(&root.join("node/bin/node")));
-        assert!(is_node_executable(&root.join("brew/node")));
-        assert!(is_node_executable(&root.join("fedora/node")));
-        assert!(!is_node_executable(&root.join("script/node")));
-        assert!(!is_node_executable(&root.join("link/node")));
-        assert!(!is_node_executable(&root.join("proto/shims/node")));
+    #[test]
+    fn only_the_question_itself_gets_an_answer() {
+        let query = QUERY.map(str::to_owned);
+        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, Some("1"), || {
+            assert!(is_query("node", &query));
+            assert!(!is_query("npm", &query));
+            assert!(!is_query("node", &["script.js".to_owned()]));
+        });
+        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, None::<&str>, || {
+            assert!(!is_query("node", &query));
+        });
     }
 
     #[test]
