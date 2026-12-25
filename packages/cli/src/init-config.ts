@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { hasConfigKey, isConfigKeyOverridden, mergeJsonConfig } from '../binding/index.js';
+import { configKeyOverride, hasConfigKey, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
@@ -117,7 +117,8 @@ function resolveInitSpec(command: string | undefined, args: Array<string>): Init
 
 function setsConfigKey(viteConfigPath: string, configKey: string): boolean {
   return (
-    hasConfigKey(viteConfigPath, configKey) || isConfigKeyOverridden(viteConfigPath, configKey)
+    hasConfigKey(viteConfigPath, configKey) ||
+    configKeyOverride(viteConfigPath, configKey) === 'always'
   );
 }
 
