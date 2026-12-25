@@ -62,10 +62,13 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--check",
         dedup_flag: "--check",
     }],
+    // Oxfmt has no such option, so `vp fmt` would format files marked `@noformat` or `@noprettier`.
+    kept_flags: &["--check-ignore-pragma"],
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
-/// and convert `--list-different`/`-l` → `--check`.
+/// and convert `--list-different`/`-l` → `--check`. A command with `--check-ignore-pragma`
+/// stays on Prettier.
 pub fn rewrite_prettier_script(script: &str) -> String {
     rewrite_script(script, &PRETTIER_CONFIG)
 }
@@ -328,8 +331,50 @@ mod tests {
             rewrite_prettier_script("prettier --write --vue-indent-script-and-style src/"),
             "vp fmt src/"
         );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_explicit_boolean_values() {
+        // Prettier accepts `=true` and `=false` on boolean flags
         assert_eq!(
-            rewrite_prettier_script("prettier --write --check-ignore-pragma src/"),
+            rewrite_prettier_script("prettier --check --experimental-ternaries=false src/"),
+            "vp fmt --check src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --experimental-ternaries=true src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --single-quote=true --cache=false --write ."),
+            "vp fmt ."
+        );
+        // Other values are not boolean forms, so they are left for Oxfmt to report
+        assert_eq!(
+            rewrite_prettier_script("prettier --check --single-quote=yes ."),
+            "vp fmt --check --single-quote=yes ."
+        );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_keeps_check_ignore_pragma_commands() {
+        // Oxfmt has no `--check-ignore-pragma`, so `vp fmt` would format files
+        // marked `@noformat` or `@noprettier`. Leave those commands to Prettier.
+        for script in [
+            "prettier --write --check-ignore-pragma src/",
+            "prettier --check-ignore-pragma=true --check .",
+            "cross-env CI=1 prettier --check-ignore-pragma --write .",
+            "bunx --bun prettier --check-ignore-pragma --write .",
+        ] {
+            assert_eq!(rewrite_prettier_script(script), script);
+        }
+        // Only the segment that needs Prettier is kept
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --check-ignore-pragma src/ && prettier -c ."),
+            "prettier --write --check-ignore-pragma src/ && vp fmt --check ."
+        );
+        // `=false` turns the check off, which is what Oxfmt does
+        assert_eq!(
+            rewrite_prettier_script("prettier --check-ignore-pragma=false --write src/"),
             "vp fmt src/"
         );
     }
