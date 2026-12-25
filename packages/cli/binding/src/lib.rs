@@ -139,6 +139,9 @@ pub struct InProcessCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
+    /// Whether pipe writes queue instead of block. Only servers use this: a
+    /// command that exits after it reports an error would lose queued output.
+    pub queue_output: bool,
     /// Diagnostic to print before starting the tool.
     pub note: Option<String>,
 }
@@ -149,6 +152,7 @@ impl From<cli::InProcessCommand> for InProcessCommand {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            queue_output: command.queue_output,
             note: command.note.map(|note| note.to_string()),
             env: command
                 .env

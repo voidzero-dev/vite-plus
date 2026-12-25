@@ -65,6 +65,7 @@ fn in_process_command(
         args: args.to_vec(),
         cwd: cwd.clone(),
         env,
+        queue_output: false,
         note: None,
     })
 }
@@ -93,6 +94,7 @@ pub(super) async fn resolve_and_execute(
         && let Ok(resolved) = &resolved
         && let Some(mut command) = in_process_command(resolved, cwd)
     {
+        command.queue_output = is_vite_server;
         command.note = note;
         return Ok(Outcome::InProcess(command));
     }

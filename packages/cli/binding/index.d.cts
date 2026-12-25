@@ -4525,6 +4525,11 @@ export interface InProcessCommand {
   cwd: string;
   /** Environment variables that differ from the launcher's environment. */
   env: Record<string, string>;
+  /**
+   * Whether pipe writes queue instead of block. Only servers use this: a
+   * command that exits after it reports an error would lose queued output.
+   */
+  queueOutput: boolean;
   /** Diagnostic to print before starting the tool. */
   note?: string;
 }

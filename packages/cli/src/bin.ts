@@ -20,7 +20,7 @@ import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-conf
 import { doc } from './resolve-doc.ts';
 import { fmt } from './resolve-fmt.ts';
 import { lint } from './resolve-lint.ts';
-import { pack, PACK_BIN } from './resolve-pack.ts';
+import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
@@ -83,11 +83,10 @@ async function runInProcess(command: InProcessCommand): Promise<void> {
   // Change the array in place. Vitest's parser keeps the array that it finds at
   // import, and `resolve-test.ts` can import the parser before this call.
   process.argv.splice(0, process.argv.length, process.execPath, command.entry, ...command.args);
-  // The tool writes through this process's stdio, where pipe writes block. Vite
-  // and Vitest queue them in their own processes, so a slow reader cannot stall
-  // the tool. The pack entry keeps blocking writes there: it exits right after
-  // it reports an error, and the exit would drop a queued report.
-  if (process.platform !== 'win32' && path.basename(command.entry) !== PACK_BIN) {
+  // The tool writes through this process's stdio, where pipe writes block. Let
+  // them queue for a server, so a slow reader cannot stall it. The other tools
+  // exit right after they report an error, and the exit would drop a queued report.
+  if (process.platform !== 'win32' && command.queueOutput) {
     for (const stream of [stdout, stderr]) {
       if (!stream.isTTY) {
         setBlocking(stream, false);

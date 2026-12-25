@@ -2,7 +2,25 @@
 name = "pack_backpressure_failed_build"
 vp = "local"
 skip-platforms = ["windows"]
-comment = "A failed vp pack writes its whole report before it exits, when a slow reader keeps the stdout pipe full."
+comment = "A failed vp pack writes its whole report and the error before it exits, when a slow reader keeps the pipe full."
 steps = [
-  { argv = ["vpt", "backpressure-run", "--digest", "4,2", "--", "vp", "pack"], tty = false, timeout = 60000 },
+  { argv = ["vpt", "backpressure-run", "--merge-stderr", "--digest", "4,6", "--", "vp", "pack"], tty = false, timeout = 60000 },
+]
+
+[[case]]
+name = "pack_backpressure_failed_vite_build"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "A failed vp build writes its whole report and the error before it exits, when a slow reader keeps the pipe full."
+steps = [
+  { argv = ["vpt", "backpressure-run", "--merge-stderr", "--digest", "4,6", "--", "vp", "build"], tty = false, timeout = 60000 },
+]
+
+[[case]]
+name = "pack_backpressure_failed_test_startup"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "A vp test run that cannot start writes its whole report and the error before it exits, when a slow reader keeps the pipe full."
+steps = [
+  { argv = ["vpt", "backpressure-run", "--merge-stderr", "--digest", "4,6", "--", "vp", "test", "run"], tty = false, timeout = 60000 },
 ]

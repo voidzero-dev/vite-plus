@@ -235,6 +235,9 @@ pub struct InProcessCommand {
     pub cwd: AbsolutePathBuf,
     /// Environment variables that differ from the launcher's environment.
     pub env: Vec<(Str, Str)>,
+    /// Let pipe writes queue, so that a slow reader cannot stall a server. A
+    /// command that exits after it reports an error would lose queued output.
+    pub queue_output: bool,
     pub note: Option<Str>,
 }
 
