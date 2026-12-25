@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "isolatedDeclarations": true,
+    "module": "esnext",
+    "moduleResolution": "bundler"
+  }
+}

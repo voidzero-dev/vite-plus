@@ -122,7 +122,7 @@ impl SubcommandResolver {
         match subcommand {
             SynthesizableSubcommand::Lint { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.lint)(cwd, &args).await?;
+                let resolved = (cli_options.lint)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -143,7 +143,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Fmt { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.fmt)(cwd, &args).await?;
+                let resolved = (cli_options.fmt)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -160,7 +160,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Build { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.vite)(cwd, &args).await?;
+                let resolved = (cli_options.vite)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -180,7 +180,7 @@ impl SubcommandResolver {
                 let cli_options = self.cli_options()?;
                 let prepend_run = should_prepend_vitest_run(&args);
                 let resolved =
-                    (cli_options.test)(cwd, if prepend_run { &args } else { &[] }).await?;
+                    (cli_options.test)(cwd, if prepend_run { &args } else { &[] }, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -200,7 +200,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Pack { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.pack)(cwd, &args).await?;
+                let resolved = (cli_options.pack)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -217,7 +217,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Dev { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.vite)(cwd, &args).await?;
+                let resolved = (cli_options.vite)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -235,7 +235,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Preview { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.vite)(cwd, &args).await?;
+                let resolved = (cli_options.vite)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -253,7 +253,7 @@ impl SubcommandResolver {
             }
             SynthesizableSubcommand::Doc { args } => {
                 let cli_options = self.cli_options()?;
-                let resolved = (cli_options.doc)(cwd, &args).await?;
+                let resolved = (cli_options.doc)(cwd, &args, envs).await?;
                 let js_path = resolved.bin_path;
                 let js_path_str = js_path
                     .to_str()
@@ -510,7 +510,7 @@ pub(super) mod tests {
     }
 
     fn tool_resolver() -> BoxedResolverFn {
-        Box::new(|_, _| {
+        Box::new(|_, _, _| {
             Box::pin(async {
                 Ok(ResolveCommandResult {
                     bin_path: Arc::from(OsStr::new("tool.js")),

@@ -1,15 +1,16 @@
 # CLI Package Build Architecture
 
-This document explains how `vite-plus` is built and how it re-exports from `@voidzero-dev/vite-plus-core` (bundled vite/rolldown/tsdown) and from upstream `vitest` to serve as a drop-in replacement for `vite`.
+This document explains how `vite-plus` is built and how it re-exports from `@voidzero-dev/vite-plus-core` (bundled vite and rolldown) and from upstream `vitest` to serve as a drop-in replacement for `vite`.
 
 ## Overview
 
-The CLI package uses a **4-step build process**:
+The CLI package uses a **5-step build process**:
 
-1. **tsdown Build** - Bundle all CLI entry points via tsdown
-2. **NAPI Binding Build** - Compile Rust code to native Node.js bindings
-3. **Core Package Export Sync** - Re-export `@voidzero-dev/vite-plus-core` under `./client`, `./types/*`, etc.
-4. **Test Package Export Sync** - Re-export upstream `vitest` under `./test/*`
+1. **tsdown Bundle** - Bundle tsdown and its extensions for `vp pack`
+2. **tsdown Build** - Bundle all CLI entry points via tsdown
+3. **NAPI Binding Build** - Compile Rust code to native Node.js bindings
+4. **Core Package Export Sync** - Re-export `@voidzero-dev/vite-plus-core` under `./client`, `./types/*`, etc.
+5. **Test Package Export Sync** - Re-export upstream `vitest` under `./test/*`
 
 This architecture allows users to import everything from a single package (`vite-plus`) as a drop-in replacement for `vite`, without needing to know about the separate `@voidzero-dev/vite-plus-core` bundle or `vitest`.
 
@@ -26,8 +27,9 @@ that the core version matches the exact alias in the CLI manifest. The core
 version encodes the bundled Vite version, so it differs from the CLI version
 (see [Core Version](../core/BUNDLING.md#core-version)). It also checks any Vite
 dependency declared by the command's target project. An incidental hoisted peer
-does not trigger project validation. These checks run before Vite or packaging
-commands start. Keep the canonical name in release metadata and alias targets
+does not trigger project validation. These checks run before Vite commands
+start. `vp pack` accepts another Vite that supplies Rolldown, as described in
+[Rolldown for `vp pack`](#rolldown-for-vp-pack). Keep the canonical name in release metadata and alias targets
 to identify the published package.
 
 For npm projects without overrides, pin a declared `vite` alias to the exact
@@ -42,7 +44,60 @@ exact alias, a tagged alias, and no project alias.
 
 ## Build Steps
 
-### Step 1: tsdown Build (`buildWithTsdown`)
+### Step 1: Bundle tsdown (`bundleTsdown`)
+
+`build/bundle-tsdown.ts` bundles tsdown, its `@tsdown/exe` and `@tsdown/css` extensions, and the declaration plugin into `dist/tsdown/`. The `imports` field of `package.json` maps `#tsdown` and `#tsdown/internal` to this directory, so `src/` and `dist/` use the same specifier.
+
+1. Bundle `run.mjs`, `index.mjs`, `internal.mjs`, and the two extensions with Rolldown
+2. Find the CommonJS packages that the bundle loads, and bundle each one to `npm_entry_*.cjs`
+3. Apply the `vp pack` branding and connect tsdown to the bundled extensions
+4. Bundle the type declarations with `rolldown-plugin-dts`
+
+The bundle resolves the optional peers of tsdown, the declaration plugin, and `@tsdown/css` from `vite-plus`. The build writes them to `peerDependencies` with the range `*`: npm rejects an install when the range of an optional peer does not match, and it applies this check only to a direct dependency such as `vite-plus`. `tsdown.config.ts` bundles these packages into the CLI entries, because a user project does not install optional peers.
+
+**Input**: `node_modules/tsdown/dist/`
+**Output**: `dist/tsdown/`, `dist/esm-shims.js`
+
+#### Rolldown for `vp pack`
+
+The bundle contains no Rolldown. The modules in `src/pack-rolldown/` replace the `rolldown` imports of tsdown and load the Rolldown of the active `vite` at run time:
+
+- Core exports its Rolldown as `vite/rolldown`.
+- Upstream Vite has a `rolldown` dependency. This case applies when an override replaces every `vite` package, as [vite-ecosystem-ci](https://github.com/vitejs/vite-ecosystem-ci) does.
+
+Rolldown accepts a built-in plugin only from its own instance, and `vite` exports such plugins. With one instance, `pack.plugins` accepts them. For the same reason, the declarations of `vite-plus/pack` import the Rolldown types from `vite`. The `Rolldown` export is an exception: `vite` exports this namespace without values, so its type comes from `vite/rolldown`. Upstream Vite has no such entry, and there `Rolldown` has the type `any`.
+
+The build fails when tsdown imports a name that the host modules do not export. `vp pack` prints a warning when a replacement brings a Rolldown outside the range that tsdown declares, because vite-ecosystem-ci tests newer versions. It stops with an error when the active `vite` has no Rolldown, as with Vite 7.
+
+The host loads Rolldown with a synchronous `require`, so that `require('vite-plus/pack')` works. `src/pack.ts` imports `vite` first. Otherwise, Node.js rejects the `require` while a parallel `import('vite')` loads the same module (`ERR_REQUIRE_ESM_RACE_CONDITION`). The `vp pack` command does not need this import, and it would load all of Vite for each build.
+
+#### CJS dependencies
+
+Tsdown uses `createRequire()` to load some CommonJS dependencies. The build finds and bundles them separately.
+
+`build/find-create-require.ts` uses `oxc-parser` to find patterns like:
+
+```javascript
+// Pattern 1: Static import
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+require('some-cjs-package');
+
+// Pattern 2: Global module
+const require = globalThis.process.getBuiltinModule('module').createRequire(import.meta.url);
+require('some-cjs-package');
+```
+
+`build/build-cjs-deps.ts` creates CJS entry files and bundles them with Rolldown:
+
+```typescript
+// Creates: npm_entry_some_cjs_package.cjs
+module.exports = require('some-cjs-package');
+```
+
+The original `require("some-cjs-package")` calls are rewritten to `require("./npm_entry_some_cjs_package.cjs")`.
+
+### Step 2: tsdown Build (`buildWithTsdown`)
 
 Bundles all CLI entry points using tsdown (configured in `tsdown.config.ts`). The config defines two builds:
 
@@ -69,7 +124,7 @@ uses the default export condition so tools can resolve the project's copy with
 **Input**: `src/**/*.ts`, `src/**/*.cts`
 **Output**: `dist/*.js`, `dist/*.cjs`, `dist/*.d.ts`, `dist/*-<hash>.js` (shared chunks)
 
-### Step 2: NAPI Binding Build (`buildNapiBinding`)
+### Step 3: NAPI Binding Build (`buildNapiBinding`)
 
 Builds native Rust bindings using `@napi-rs/cli`:
 
@@ -89,11 +144,11 @@ await cli.build({
 
 The build generates platform-specific native binaries and formats the generated JavaScript wrapper with `oxfmt`.
 
-### Step 3: Core Package Export Sync (`syncCorePackageExports`)
+### Step 4: Core Package Export Sync (`syncCorePackageExports`)
 
 Creates shim files that re-export from `@voidzero-dev/vite-plus-core`, enabling this package to be a drop-in replacement for upstream `vite`. This is critical for compatibility with existing Vite plugins and configurations.
 
-**Prerequisites**: The core package must be built first (its `dist/vite/` directory must exist). See [Core Package Bundling](../core/BUNDLING.md) for details on how the core package bundles vite, rolldown, and tsdown.
+**Prerequisites**: The core package must be built first (its `dist/vite/` directory must exist). See [Core Package Bundling](../core/BUNDLING.md) for details on how the core package bundles vite and rolldown.
 
 **Export paths created**:
 
@@ -105,6 +160,7 @@ Creates shim files that re-export from `@voidzero-dev/vite-plus-core`, enabling 
 | `./dist/client/*`    | JS         | Client runtime files (`.mjs`, `.cjs`)                                                   |
 | `./types/*`          | Types only | Type-only re-exports using `export type *`                                              |
 | `./types/internal/*` | Blocked    | Set to `null` to prevent access to internal types                                       |
+| `./pack/client`      | Types only | Triple-slash reference to the client types in `dist/tsdown/`                            |
 
 **Shim file examples**:
 
@@ -121,7 +177,7 @@ export type * from 'vite/types/importMeta.d.ts';
 
 **Note on export ordering**: In `package.json`, the `./types/internal/*` export (set to `null`) must appear before `./types/*` for correct precedence. More specific patterns must precede wildcards.
 
-### Step 4: Test Package Export Sync (`syncTestPackageExports`)
+### Step 5: Test Package Export Sync (`syncTestPackageExports`)
 
 Reads Vitest's exports plus the Playwright and Preview provider packages and creates re-export shims under `./test/*`.
 
@@ -193,7 +249,7 @@ packages/cli/
 │   ├── define-config.d.ts
 │   ├── fmt.js                # Re-exports oxfmt
 │   ├── lint.js               # Re-exports oxlint types
-│   ├── pack.js               # Re-exports vite-plus-core/pack
+│   ├── pack.js               # Re-exports the bundled tsdown
 │   ├── pack-bin.js           # tsdown CLI for `vp pack`
 │   ├── create.js             # Global command: vp create
 │   ├── migrate.js            # Global command: vp migrate
@@ -208,6 +264,7 @@ packages/cli/
 │   ├── module-runner.js      # ./module-runner shim
 │   ├── internal.js           # ./internal shim
 │   ├── client/               # Synced client runtime files
+│   ├── tsdown/               # Bundled tsdown and its extensions
 │   ├── types/                # Synced type definitions
 │   └── test/                 # Synced test exports
 ├── binding/
@@ -437,7 +494,7 @@ The CLI package creates thin shim files that re-export from `@voidzero-dev/vite-
 3. **Reduces duplication** - No file copying, just re-exports
 4. **Preserves module resolution** - Node.js resolves to the actual core package
 
-**Note**: The `@voidzero-dev/vite-plus-core` package itself bundles multiple upstream projects (vite, rolldown, tsdown). See [Core Package Bundling](../core/BUNDLING.md) for details.
+**Note**: The `@voidzero-dev/vite-plus-core` package itself bundles multiple upstream projects (vite, rolldown). See [Core Package Bundling](../core/BUNDLING.md) for details.
 
 ### Export Mapping (Core)
 
@@ -593,11 +650,21 @@ Note: Type shims include a side-effect import to preserve module augmentations (
 
 ## Build Dependencies
 
-| Package        | Purpose                          |
-| -------------- | -------------------------------- |
-| `@napi-rs/cli` | NAPI build toolchain for Rust    |
-| `oxfmt`        | Code formatting for generated JS |
-| `tsdown`       | TypeScript bundling              |
+| Package               | Purpose                                                |
+| --------------------- | ------------------------------------------------------ |
+| `@napi-rs/cli`        | NAPI build toolchain for Rust                          |
+| `oxc-parser`          | Search for `require` calls in tsdown                   |
+| `oxfmt`               | Code formatting for generated JS                       |
+| `rolldown`            | Bundler for tsdown                                     |
+| `rolldown-plugin-dts` | Declaration bundler for tsdown                         |
+| `tsdown`              | TypeScript bundling, and the bundled tool of `vp pack` |
+
+### Updating tsdown
+
+1. Update `tsdown`, `@tsdown/css`, and `@tsdown/exe` in the catalog of `pnpm-workspace.yaml`
+2. Run `pnpm install`, then `node .github/scripts/upgrade-deps.ts --sync-bundled-deps`. If the sync changes a manifest, run `pnpm install` again
+3. Run `pnpm -C packages/cli build`. If tsdown imports a new Rolldown export, add it to `src/pack-rolldown/`
+4. Test with `pnpm test`
 
 ---
 
@@ -657,15 +724,19 @@ See `package.json` for the complete list of exports.
 ### Build Flow
 
 ```
-1. buildWithTsdown()         tsdown bundle -> dist/*.js, dist/*.d.ts
-2. buildNapiBinding()        Rust -> binding/*.node (per platform)
-3. syncCorePackageExports()  Read core pkg dist -> dist/client/, dist/types/
+1. bundleTsdown()            tsdown -> dist/tsdown/
+   ├── buildCjsDeps()            Bundle the CommonJS packages that tsdown loads
+   ├── brandTsdown()             Replace tsdown names in messages
+   └── wireBundledExtensions()   Load the bundled @tsdown/exe and @tsdown/css
+2. buildWithTsdown()         tsdown bundle -> dist/*.js, dist/*.d.ts
+3. buildNapiBinding()        Rust -> binding/*.node (per platform)
+4. syncCorePackageExports()  Read core pkg dist -> dist/client/, dist/types/
    ├── createClientShim()        Triple-slash reference for ./client
    ├── createModuleRunnerShim()  JS + types for ./module-runner
    ├── createInternalShim()      JS + types for ./internal
    ├── syncClientDir()           Shims for ./dist/client/*
    └── syncTypesDir()            Type-only shims for ./types/*
-4. syncTestPackageExports()  Read test pkg exports -> dist/test/*
+5. syncTestPackageExports()  Read test pkg exports -> dist/test/*
    ├── createShimForExport()     Generate shim files
    ├── createConditionalShim()   Handle import/require conditions
    └── updateCliPackageJson()    Update exports in package.json

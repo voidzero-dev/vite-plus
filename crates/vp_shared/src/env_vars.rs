@@ -114,6 +114,15 @@ pub const VP_SETUP_SKIP_INSTALL_LOCKFILE: &str = "VP_SETUP_SKIP_INSTALL_LOCKFILE
 /// Load the Vite config through Vite instead of reading it statically when set to `1`.
 pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
 
+/// Let `vp dev`, `vp build`, and `vp preview` run upstream Vite when set to `1`.
+///
+/// Ecosystem CI overrides every `vite` dependency with upstream Vite. The
+/// resolver in `packages/cli/src/resolve-vite.ts` accepts the replacement only
+/// if the project resolves the same `vite` package as the CLI, or none. The
+/// installed package already decides which Vite runs, so the value does not
+/// affect the cache key of a task.
+pub const VP_USE_PROJECT_VITE: &str = "VP_USE_PROJECT_VITE";
+
 /// Runtime settings passed from vp check to its formatter and linter.
 pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 

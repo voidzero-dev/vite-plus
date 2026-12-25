@@ -1,17 +1,18 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 
-import { cac } from 'cac';
 import type {
   InlineConfig,
   ResolvedConfig,
   TsdownHandle,
   UserConfig,
   UserConfigFnContext,
-} from 'vite/pack';
-import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
-import { camelizeFlags, createConcurrencyExecutor } from 'vite/pack/internal';
+} from '#tsdown';
+import { buildWithConfigs, enableDebug, globalLogger, resolveUserConfig, Rolldown } from '#tsdown';
+import { camelizeFlags, createConcurrencyExecutor } from '#tsdown/internal';
+import { cac } from 'cac';
 
 import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig, resolvePackFunction } from './pack-config.ts';
@@ -24,8 +25,10 @@ import {
 } from './pack-dts.ts';
 import { addRunnerEnvsPlugin } from './pack-env.ts';
 import { mergeFlags } from './pack-flags.ts';
+import { describeRolldownMismatch } from './pack-rolldown-range.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
@@ -308,6 +311,14 @@ cli
       return build.handle;
     }
 
+    const viteManifest = module.createRequire(import.meta.url).resolve('vite/package.json');
+    const mismatch = describeRolldownMismatch(
+      parseJsonObject(readFileSync(viteManifest, 'utf8')),
+      Rolldown.VERSION,
+    );
+    if (mismatch) {
+      globalLogger.warn(mismatch);
+    }
     await runBuild();
   });
 

@@ -33,7 +33,8 @@ peer dependencies must not change these versions.
 
 Package managers cannot show the full toolchain:
 
-- `@voidzero-dev/vite-plus-core` bundles Vite, Rolldown, and tsdown.
+- `@voidzero-dev/vite-plus-core` bundles Vite and Rolldown.
+- `vite-plus` bundles tsdown.
 - Vite+ compiles Rolldown's native binding into its native addon.
 - Oxc and other Rust engines may have no installed npm package.
 - `pnpm why`, `npm explain`, Yarn, and Bun describe the installed package graph.
@@ -142,7 +143,7 @@ The global binary sends the full command to the selected local Vite+ package.
 It reads the global manifest only when no local package exists. It also reads
 the global manifest when the user passes `--global`.
 
-The project lockfile cannot describe code bundled into core. It also cannot
+The project lockfile cannot describe code bundled into core or `vite-plus`. It also cannot
 describe crates compiled into the native addon. The lockfile can contain
 unrelated copies of Vite, Rolldown, or Oxc. Thus, the command does not use the
 lockfile as release version information.
@@ -158,10 +159,10 @@ vite-plus@0.2.4
 ├── depends on @voidzero-dev/vite-plus-core@0.2.4
 │   ├── bundles vite@8.1.3
 │   │   └── uses rolldown@1.1.4
-│   ├── bundles rolldown@1.1.4
-│   │   ├── compiles oxc@0.138.0
-│   │   └── compiles oxc-resolver@11.22.0
-│   └── bundles tsdown@0.22.3
+│   └── bundles rolldown@1.1.4
+│       ├── compiles oxc@0.138.0
+│       └── compiles oxc-resolver@11.22.0
+├── bundles tsdown@0.22.3
 ├── depends on vitest@4.1.10
 ├── depends on oxlint@1.72.0
 ├── depends on tsrs@7.1.0-beta.tsrs2
@@ -448,8 +449,9 @@ Change `packages/cli/build.ts`. The versions-export step first generates the
 toolchain graph. It then creates `versions.js` and its type declaration from the
 graph.
 
-Core generates `bundledVersions` while it builds Vite, Rolldown, and tsdown.
-The CLI generator combines these versions with npm package data and Cargo data.
+Core generates `bundledVersions` while it builds Vite and Rolldown. The CLI
+generator combines these versions with npm package data, such as the version of
+the bundled tsdown, and Cargo data.
 
 ### Command implementation
 

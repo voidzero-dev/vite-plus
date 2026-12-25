@@ -155,6 +155,28 @@ Cloudflare installs dependencies automatically before the build. To use [`vp ins
 vp install --frozen-lockfile && vp run build
 ```
 
+## Testing with Upstream Vite
+
+Projects such as [vite-ecosystem-ci](https://github.com/vitejs/vite-ecosystem-ci) test unreleased Vite versions by replacing `vite` in downstream repositories. To run a Vite+ project on upstream Vite, declare `vite` in the project and override all `vite` dependencies. For example, with pnpm:
+
+```yaml [pnpm-workspace.yaml]
+overrides:
+  vite: 8.4.6
+```
+
+Then set `VP_USE_PROJECT_VITE=1` for the commands that start Vite:
+
+```bash
+vp install
+VP_USE_PROJECT_VITE=1 vp build
+vp test run
+vp pack
+```
+
+`vp dev`, `vp build`, and `vp preview` run the CLI of the replacement. The override must reach the `vite` dependency inside `vite-plus`, so that your plugins and Vite+ share one Vite package. Vite+ rejects a partial override. Bun does not apply overrides to that dependency.
+
+`vp pack` needs no variable. It runs the bundled tsdown with the Rolldown of the replacement, so `pack.plugins` accepts the built-in plugins that you import from `vite`. The replacement must be Vite 8 or later, because older versions do not depend on Rolldown. A warning names a Rolldown version that the bundled tsdown does not support. Use the output of such an install for tests only, and do not publish it.
+
 ## Automatic Version Updates
 
 Dependabot and Renovate can update exact versions in GitHub Actions workflows.

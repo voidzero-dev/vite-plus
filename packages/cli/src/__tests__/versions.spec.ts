@@ -83,15 +83,18 @@ describe('versions export', () => {
       }
     });
 
-    it.each(['vitest', 'tsrs'] as const)('should match the installed %s version', async (name) => {
-      const pkgPath = require.resolve(`${name}/package.json`);
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      const mod = await import('../../dist/versions.js');
-      const versions = mod.versions as Record<string, string>;
-      expect(versions[name], `versions.${name} should match installed ${name} version`).toBe(
-        pkg.version,
-      );
-    });
+    it.each(['vitest', 'tsrs', 'tsdown'] as const)(
+      'should match the installed %s version',
+      async (name) => {
+        const pkgPath = require.resolve(`${name}/package.json`);
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const mod = await import('../../dist/versions.js');
+        const versions = mod.versions as Record<string, string>;
+        expect(versions[name], `versions.${name} should match installed ${name} version`).toBe(
+          pkg.version,
+        );
+      },
+    );
   });
 
   describe('type declarations', () => {

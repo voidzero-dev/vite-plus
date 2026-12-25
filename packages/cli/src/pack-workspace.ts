@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { InlineConfig, UserConfig, UserConfigFnContext } from 'vite/pack';
-import { mergeConfig } from 'vite/pack';
-import { resolveWorkspace } from 'vite/pack/internal';
+import type { InlineConfig, UserConfig, UserConfigFnContext } from '#tsdown';
+import { mergeConfig } from '#tsdown';
+import { resolveWorkspace } from '#tsdown/internal';
 
 import { mergeFlags } from './pack-flags.ts';
 

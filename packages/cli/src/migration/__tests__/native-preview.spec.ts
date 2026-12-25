@@ -409,6 +409,32 @@ describe('native-preview declaration migration', () => {
     expect(readJsonFile(library)).toEqual({ name: 'library', devDependencies });
   });
 
+  it('reads the compiler of a CLI that contains tsdown', () => {
+    const manifest = write('package.json', { devDependencies: { typescript: '5.9.3' } });
+    write('packages/library/package.json', {
+      name: 'library',
+      devDependencies: { 'vite-plus': '^1.6.0', ...preview },
+    });
+    write('packages/library/vite.config.ts', nativeConfig);
+    installHoistedCompiler('5.9.3');
+    write('node_modules/vite-plus/package.json', {
+      name: 'vite-plus',
+      version: '1.12.0',
+      imports: { '#tsdown': './dist/tsdown/index.js' },
+    });
+    // The CLI resolves the root TypeScript. The private copy of core is not used.
+    write('node_modules/vite/node_modules/typescript/package.json', {
+      name: 'typescript',
+      version: upgraded.replace(/^\D+/, ''),
+    });
+
+    expect(migrateBeforeInstall(PackageManager.npm, 'library')).toEqual({
+      changed: true,
+      warnings: [],
+    });
+    expect(readJsonFile(manifest)).toEqual({ devDependencies: { typescript: upgraded } });
+  });
+
   it.each(['package.json', 'packages/library/package.json'])(
     'checks TypeDoc in %s when it loads the hoisted compiler',
     (file) => {
