@@ -1076,7 +1076,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     // Check bypass mode (explicit environment variable)
     if std::env::var(env_vars::VP_BYPASS).is_ok() {
         tracing::debug!("bypass mode enabled");
-        return bypass_to_system(tool, args, env);
+        return super::bypass::bypass_to_system(tool, args, env);
     }
 
     // Package binaries use their install-time Node.js version; core shims use
@@ -1342,17 +1342,6 @@ pub(crate) fn locate_package_binary(
     }
 
     Ok(binary_path)
-}
-
-/// Bypass shim and use system tool.
-fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
-    match find_system_tool(tool) {
-        Some(system_path) => exec::exec_tool(&system_path, args, env),
-        None => {
-            eprintln!("vp: VP_BYPASS is set but no system '{tool}' found in PATH");
-            1
-        }
-    }
 }
 
 /// The error for the shim of `tool` under `VP_ENV_FORBIDDEN=1`, which never
@@ -1713,7 +1702,7 @@ fn find_external_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathB
 }
 
 /// Like `find_external_tool_in`, but searches `path` instead of the process PATH.
-fn find_external_tool_on_path_in(
+pub(super) fn find_external_tool_on_path_in(
     tool: &str,
     path: &std::ffi::OsStr,
     cwd: &AbsolutePath,

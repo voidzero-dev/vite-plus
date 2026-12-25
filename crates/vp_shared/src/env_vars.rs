@@ -184,6 +184,13 @@ pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 /// Value is a `PATH`-style list of directories to bypass.
 pub const VP_BYPASS: &str = "VP_BYPASS";
 
+/// The system tool that the last shim ran under `VP_BYPASS`, as JSON.
+///
+/// The next shim reads it to detect a version manager that ran the shim again.
+/// It describes one chain of processes, so `vp run` must not pass it to cached
+/// tasks.
+pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
+
 /// Comma-separated tools whose real binary directories have been injected into PATH.
 pub const VP_PATH_INJECTED_TOOLS: &str = "VP_PATH_INJECTED_TOOLS";
 

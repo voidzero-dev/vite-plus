@@ -50,6 +50,30 @@ steps = [
 ]
 
 [[case]]
+name = "bypass_skips_a_manager_that_falls_back"
+vp = "global"
+comment = "Managed shims stay first on PATH, so an external manager without a selected version runs the shim that VP_BYPASS started it from. The shim must then try the next system Node.js."
+# The shim recognizes the manager by its process ID, which only `exec` keeps.
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "setup-system-node.cjs"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The shim skips the manager for the parent. The child runs where the manager selects a version, so it asks the manager again." },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager"], ["VP_BYPASS", "1"]], comment = "Without a system Node.js, the shim fails and names the skipped directory.", continue-on-failure = true },
+]
+
+[[case]]
+name = "bypass_stops_a_manager_that_starts_new_processes"
+vp = "global"
+comment = "A manager that starts a new process to run the shim again looks like a program that calls node. The shim stops such a chain at a fixed depth."
+steps = [
+  { argv = ["node", "setup-system-node.cjs"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The error names the directory to add to VP_BYPASS.", continue-on-failure = true },
+  { argv = ["node", "-p", "process.execPath.includes('system-bin')"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "${workspace}/spawn-manager"]], comment = "With the directory in VP_BYPASS, the shim runs the next system Node.js." },
+]
+
+[[case]]
 name = "split_layout_preserves_foreign_tools"
 vp = "global"
 # Windows resolves config through OS known folders, which HOME/APPDATA overrides do not isolate.

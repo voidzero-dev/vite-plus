@@ -563,6 +563,22 @@ existing `PrependOptions` policy.
 It prevents loops between multiple installations in system-first mode and is
 preserved through `vp env exec`.
 
+Under `VP_BYPASS`, the managed shims can come before another version manager on
+PATH. A manager without a selected version runs the next tool on PATH, which is
+the Vite+ shim again. Each shim therefore records the system tool that it runs
+in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
+
+- If the process ID, tool, arguments, and working directory are the same, the
+  manager came back with `exec`. The shim skips its directory and searches on.
+  It keeps the directory if the file there is Node.js itself, because a program
+  can replace itself with `process.execve`.
+- Any other call searches PATH from the start, because a program ran, and a
+  manager can select a version for its children in another directory.
+- A manager that starts a new process to run the shim looks like such a program.
+  This is always the case on Windows. After 50 nested tools, each within 10
+  seconds of the previous one, the shim fails and names the directory to add to
+  `VP_BYPASS`.
+
 ## Design Decisions
 
 ### 1. Single Binary with argv[0] Detection
@@ -1749,6 +1765,7 @@ With a project integrity hash, new installs use `p-<key>` instead. The key inclu
 | `VP_LOG`                 | Log level: debug, info, warn, error                                                             | `warn`  |
 | `VP_DEBUG_SHIM`          | Enable extra shim diagnostics                                                                   | unset   |
 | `VP_BYPASS`              | PATH-style list of bin dirs to skip when finding system tools; set `=1` to bypass shim entirely | unset   |
+| `VP_BYPASS_HANDOFF`      | **Internal**: Records the last system tool that a shim ran under `VP_BYPASS`                    | unset   |
 | `VP_PATH_INJECTED_TOOLS` | **Internal**: Records tools with real binary directories injected into PATH                     | unset   |
 | `VP_ENV_USE_EVAL_ENABLE` | **Internal**: Set by shell wrappers to signal that `vp env use` output will be eval'd           | unset   |
 
