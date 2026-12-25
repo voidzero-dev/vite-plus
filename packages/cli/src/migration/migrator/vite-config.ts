@@ -71,6 +71,7 @@ import {
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
   hasDirectVitePlusInstallEntry,
+  hasMergedConfigMarker,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
   rewriteViteConfigArgs,
@@ -5004,7 +5005,12 @@ function inspectExistingOxcConfigPreserve(
   if (configKey === 'fmt' && hasMergedOxfmtConfig(fullViteConfigPath, fullJsonConfigPath)) {
     return { reason: 'migrated' };
   }
-  if (tryReadInjectedDefaults(fullViteConfigPath, configKey)) {
+  // A new config replaces the default block. The merged settings of a kept config can look the same,
+  // but another merge would apply later edits of that config without a question.
+  if (
+    !hasMergedConfigMarker(viteConfigSource, fullJsonConfigPath, projectPath) &&
+    tryReadInjectedDefaults(fullViteConfigPath, configKey)
+  ) {
     return undefined;
   }
   return { reason: 'existing-config' };

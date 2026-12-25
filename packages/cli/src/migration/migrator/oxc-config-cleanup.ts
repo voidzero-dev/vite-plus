@@ -10,6 +10,7 @@ import { OXFMT_JSON_CONFIG_FILES, OXLINT_JSON_CONFIG_FILES } from '../detector.t
 import type { MigrationReport } from '../report.ts';
 import {
   configPathInRealDirectory,
+  oxfmtMigrationMarker,
   oxlintGraphPaths,
   oxlintMigrationMarker,
   removeMigratedOxlintConfigs,
@@ -339,10 +340,12 @@ export function cleanUpMergedOxcConfigs(
     }
   }
   for (const [file, viteConfig] of merged) {
-    if (viteConfig && OXLINT_CONFIG_NAME.test(path.basename(file)) && fs.existsSync(file)) {
-      // Later runs use the marker to see that the Vite config already has these rules. A workspace
-      // merge has already added it.
-      const marker = oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir);
+    if (viteConfig && fs.existsSync(file)) {
+      // Later runs use the marker to see that this is not a new config. A workspace merge has already
+      // added the one for Oxlint.
+      const marker = OXLINT_CONFIG_NAME.test(path.basename(file))
+        ? oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir)
+        : oxfmtMigrationMarker(file, rootDir);
       const source = fs.readFileSync(viteConfig, 'utf8');
       if (!source.includes(marker)) {
         fs.writeFileSync(viteConfig, prependConfigLines(viteConfig, source, [marker]));

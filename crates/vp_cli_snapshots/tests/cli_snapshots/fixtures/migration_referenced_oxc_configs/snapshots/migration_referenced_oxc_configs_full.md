@@ -42,6 +42,7 @@ VITE+ - The Unified Toolchain for the Web
 ## `vpt print-file vite.config.ts`
 
 ```
+// vp migrate: merged .oxfmtrc.json.
 // vp migrate: merged .oxlintrc.json (909786d3a515c2c1fd40291aa4e18aa5).
 import { defineConfig } from 'vite-plus'
 

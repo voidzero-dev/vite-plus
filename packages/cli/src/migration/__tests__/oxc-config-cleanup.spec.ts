@@ -651,6 +651,41 @@ describe('cleanup of merged Oxc configs', () => {
     expect(exists('.oxlintrc.json')).toBe(false);
   });
 
+  // The merged settings can look like the default block, which a new config replaces.
+  it.each(
+    [
+      { config: '.oxlintrc.json', key: 'lint', command: 'vp lint src' },
+      { config: '.oxfmtrc.json', key: 'fmt', command: 'vp fmt --check src' },
+    ].flatMap((row) => [
+      { ...row, first: 'the first migration', run: () => migrate(), isUsed: true },
+      { ...row, first: 'a full run', run: () => migrateFullAgain(), isUsed: true },
+      { ...row, first: 'a full run', run: () => migrateFullAgain(), isUsed: false },
+    ]),
+  )(
+    'needs a manual merge when an empty $config changes after $first kept it (still used: $isUsed)',
+    ({ config, key, command, run, isUsed }) => {
+      const workflow = '.github/workflows/ci.yml';
+      write('.oxlintrc.json', '{}\n');
+      write('.oxfmtrc.json', '{}\n');
+      write(workflow, 'run: npx oxlint -c .oxlintrc.json && npx oxfmt -c .oxfmtrc.json --check\n');
+      expect(run().warnings).toEqual([
+        expect.stringContaining('Kept .oxlintrc.json, .oxfmtrc.json, still in use by'),
+      ]);
+      expect(rerunFull()).toEqual(NO_UPDATE);
+
+      write(config, key === 'lint' ? { rules: { 'no-console': 'error' } } : { semi: false });
+      if (!isUsed) {
+        write(workflow, `run: ${command}\n`);
+      }
+
+      expect(rerunFull()).toEqual({
+        ...NO_UPDATE,
+        warnings: [expect.stringContaining(`already has a ${key} config. Merge it manually.`)],
+        isActionable: true,
+      });
+    },
+  );
+
   describe('an .oxfmtrc.json that an earlier full run merged', () => {
     const workflow = '.github/workflows/ci.yml';
 

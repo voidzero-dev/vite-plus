@@ -151,6 +151,28 @@ export function oxlintGraphPaths({ configs }: PreparedOxlintConfigs): ReadonlySe
   );
 }
 
+function mergedConfigComment(filename: string, workspaceRoot: string): string {
+  const relative = path.relative(workspaceRoot, filename).split(path.sep).join('/');
+  return `// vp migrate: merged ${encodeURIComponent(relative)}`;
+}
+
+/** Whether an earlier run merged the config, even if the config has other settings now. */
+export function hasMergedConfigMarker(
+  viteConfigSource: string,
+  filename: string,
+  workspaceRoot: string,
+): boolean {
+  const comment = mergedConfigComment(filename, workspaceRoot);
+  return viteConfigSource
+    .split('\n')
+    .some((line) => line.trim() === `${comment}.` || line.trim().startsWith(`${comment} (`));
+}
+
+/** Identify a completed merge of an Oxfmt config. Later runs compare its settings directly. */
+export function oxfmtMigrationMarker(filename: string, workspaceRoot: string): string {
+  return `${mergedConfigComment(filename, workspaceRoot)}.`;
+}
+
 /** Identify a completed merge by its original workspace path and JSON graph. */
 export function oxlintMigrationMarker(
   filename: string,
@@ -179,7 +201,7 @@ export function oxlintMigrationMarker(
     return value;
   });
   const digest = createHash('sha256').update(serialized).digest('hex').slice(0, 32);
-  return `// vp migrate: merged ${encodeURIComponent(relative(filename))} (${digest}).`;
+  return `${mergedConfigComment(filename, workspaceRoot)} (${digest}).`;
 }
 
 export function configPathInRealDirectory(filename: string): string {
