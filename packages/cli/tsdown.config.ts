@@ -247,5 +247,8 @@ export default defineConfig([
     dts: false,
     clean: false,
     deps: { alwaysBundle },
+    // Vitest cannot resolve an `import()` of a package in a CommonJS file in the pools
+    // `vmThreads` and `vmForks`. It gives Node.js the path of the file, not its URL.
+    outputOptions: { dynamicImportInCjs: false },
   },
 ]);
