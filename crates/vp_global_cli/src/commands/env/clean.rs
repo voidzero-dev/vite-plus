@@ -104,8 +104,8 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
         for version in BinConfig::node_versions().await? {
             push_unique_version(&mut versions, version);
         }
-        if let Some(runtime) = JsExecutor::new(None).cached_cli_runtime().await {
-            push_unique_version(&mut versions, runtime.version().to_string());
+        if let Some(version) = JsExecutor::new(None).offline_cli_node_version().await {
+            push_unique_version(&mut versions, version.to_string());
         }
     }
 

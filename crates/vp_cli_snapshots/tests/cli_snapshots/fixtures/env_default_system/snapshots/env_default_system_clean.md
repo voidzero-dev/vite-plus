@@ -7,10 +7,18 @@ The default `system` is not a version that `vp env clean` can keep. It keeps the
 
 ## `vpt write-file $VP_HOME/js_runtime/node/22.23.4/bin/node `
 
-The global CLI runs on an installed version that it supports. The file has another name on Windows.
+The global CLI supports this version and the next one. The file has another name on Windows.
 
 
 ## `vpt write-file $VP_HOME/js_runtime/node/22.23.4/node.exe `
+
+
+## `vpt write-file $VP_HOME/js_runtime/node/24.24.0/bin/node `
+
+Without a release index, the global CLI runs on the highest version.
+
+
+## `vpt write-file $VP_HOME/js_runtime/node/24.24.0/node.exe `
 
 
 ## `vpt write-file $VP_HOME/bins/tool.json '{ "name": "tool", "package": "tool", "version": "1.0.0", "nodeVersion": "18.20.8" }'`
@@ -28,16 +36,17 @@ The pinned version stays.
 ```
 VITE+ - The Unified Toolchain for the Web
 
-✓ Removed 1 Node.js runtime
+✓ Removed 2 Node.js runtimes
 ```
 
-## `vpt stat-file $VP_HOME/js_runtime/node/18.20.8 $VP_HOME/js_runtime/node/20.20.2 $VP_HOME/js_runtime/node/21.7.3 $VP_HOME/js_runtime/node/22.23.4`
+## `vpt stat-file $VP_HOME/js_runtime/node/18.20.8 $VP_HOME/js_runtime/node/20.20.2 $VP_HOME/js_runtime/node/21.7.3 $VP_HOME/js_runtime/node/22.23.4 $VP_HOME/js_runtime/node/24.24.0`
 
-Only the unused version, the third one, is gone.
+Only the unused versions, the third one and the fourth one, are gone.
 
 ```
 <home>/.vite-plus/js_runtime/node/<version>: dir
 <home>/.vite-plus/js_runtime/node/<version>: dir
+<home>/.vite-plus/js_runtime/node/<version>: missing
 <home>/.vite-plus/js_runtime/node/<version>: missing
 <home>/.vite-plus/js_runtime/node/<version>: dir
 ```
@@ -52,7 +61,7 @@ VITE+ - The Unified Toolchain for the Web
 ✓ Removed 1 Node.js runtime
 ```
 
-## `vpt stat-file $VP_HOME/js_runtime/node/18.20.8 $VP_HOME/js_runtime/node/20.20.2 $VP_HOME/js_runtime/node/22.23.4`
+## `vpt stat-file $VP_HOME/js_runtime/node/18.20.8 $VP_HOME/js_runtime/node/20.20.2 $VP_HOME/js_runtime/node/24.24.0`
 
 The global package and the global CLI keep their versions.
 

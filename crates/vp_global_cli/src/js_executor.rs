@@ -11,6 +11,7 @@ use vp_js_runtime::{
 };
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
+use vt_str::Str;
 
 use crate::{
     commands::{
@@ -163,16 +164,25 @@ impl JsExecutor {
             .ok_or(Error::JsScriptsDirNotFound)
     }
 
-    /// Identify the CLI's installed runtime without fetching Node.js or its index.
-    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+    /// The Node.js range that the CLI's package.json supports.
+    async fn cli_node_range(&self) -> Option<Str> {
         let cli_dir = self.get_cli_package_dir().ok()?;
         let selected = config::resolve_project_version_source(&cli_dir, false).await.ok()??;
         // Install resolves aliases such as latest and lts/* from the release index.
-        if NodeProvider::is_version_alias(&selected.version) {
-            return None;
-        }
-        let version = NodeProvider::new().find_cached_version_offline(&selected.version).await?;
+        (!NodeProvider::is_version_alias(&selected.version)).then_some(selected.version)
+    }
+
+    /// Identify the CLI's installed runtime without fetching Node.js or its index.
+    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+        let range = self.cli_node_range().await?;
+        let version = NodeProvider::new().find_cached_version_offline(&range).await?;
         Some(JsRuntime::managed(JsRuntimeType::Node, &version))
+    }
+
+    /// The installed Node.js version that the CLI can run on without a network.
+    pub(crate) async fn offline_cli_node_version(&self) -> Option<Str> {
+        let range = self.cli_node_range().await?;
+        NodeProvider::new().find_offline_install(&range).await
     }
 
     /// Ensure the CLI runtime is downloaded and cached.
