@@ -580,8 +580,8 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
   prints a fixed answer, and the first shim skips the manager. A path means that
   a Node.js ran.
 - The manager can also run other commands while the shim asks it, such as
-  `node --version`. A shim does not ask again there, because the questions could
-  start each other without end. It skips the directory of the asked manager.
+  `node --version`. The shims of these commands skip the directory of the manager
+  and do not ask it again, or the questions could start each other without end.
 - If they are the same for another tool, such as `npm`, or if the manager gives
   no answer, the shim skips the directory only in the same process.
 - After 50 nested tools, each within 10 seconds of the previous one, the shim
