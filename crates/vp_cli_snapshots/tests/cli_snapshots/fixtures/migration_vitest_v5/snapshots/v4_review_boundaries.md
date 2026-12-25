@@ -32,6 +32,6 @@ package.json
     Docs: https://vitest.dev/guide/migration/#testnamepattern-matches-the-joined-full-name
 
 vite.config.ts
-  17:35 REVIEW [test-name-pattern] Review test-name patterns across suite boundaries; full names now use > separators.
+  17:33 REVIEW [test-name-pattern] Review test-name patterns across suite boundaries; full names now use > separators.
     Docs: https://vitest.dev/guide/migration/#testnamepattern-matches-the-joined-full-name
 ```

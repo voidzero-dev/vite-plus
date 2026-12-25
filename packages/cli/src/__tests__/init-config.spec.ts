@@ -314,18 +314,13 @@ export default defineConfig({
     expect(fs.existsSync(path.join(projectPath, '.oxlintrc.json'))).toBe(false);
   });
 
-  it('detects existing init key before running native init', () => {
+  it.each([
+    'export default defineConfig({ fmt: {} });',
+    'const shared = { fmt: {} };\nexport default defineConfig({ ...shared });',
+  ])('detects existing init key before running native init: %s', (config) => {
     const projectPath = createTempDir();
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
-    fs.writeFileSync(
-      viteConfigPath,
-      `import { defineConfig } from 'vite-plus';
-
-export default defineConfig({
-  fmt: {},
-});
-`,
-    );
+    fs.writeFileSync(viteConfigPath, `import { defineConfig } from 'vite-plus';\n\n${config}\n`);
     const inspection = inspectInitCommand('fmt', ['--init'], projectPath);
     expect(inspection).toMatchObject({
       handled: true,

@@ -4534,6 +4534,12 @@ export interface InProcessCommand {
   note?: string;
 }
 
+/**
+ * Whether a later spread or a returned variable always replaces the `config_key` block that
+ * `mergeJsonConfig` adds. Only variables of the same file count.
+ */
+export declare function isConfigKeyOverridden(viteConfigPath: string, configKey: string): boolean;
+
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
 
@@ -4587,6 +4593,8 @@ export interface LiteralCommandToken {
  * * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
  * * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
  * * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
+ * * `allow_override` - Merge even if `isConfigKeyOverridden`, for a caller that moves the block
+ *   afterwards. Otherwise, such a merge reports `updated: false`.
  *
  * # Returns
  *
@@ -4607,6 +4615,7 @@ export declare function mergeJsonConfig(
   viteConfigPath: string,
   jsonConfigPath: string,
   configKey: string,
+  allowOverride?: boolean | undefined | null,
 ): MergeJsonConfigResult;
 
 /** Result of merging JSON config into vite config */

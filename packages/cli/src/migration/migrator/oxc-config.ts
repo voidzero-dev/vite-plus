@@ -110,7 +110,7 @@ function planOxcConfig(
       return undefined;
     }
     if (hasConfigKey(viteConfigPath, tool.configKey)) {
-      defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
+      defaults = readInjectedDefaults(viteConfigPath, tool.configKey, { allowOverride: true });
       if (!defaults) {
         return {
           problem: `Preserved ${displayRelative(file)} because ${viteConfig} already has a ${tool.configKey} config. Merge it manually.`,
@@ -401,6 +401,8 @@ function connectOxcConfig(
       : name;
   const result = mergeConfigExpression(projectPath, viteConfigPath, block, tool.configKey, {
     replace: defaults !== undefined,
+    // `moveAfterSpreads` puts the block last.
+    allowOverride: true,
   });
   let content: string | undefined;
   try {

@@ -44,7 +44,7 @@ export default {
     ]
   },
   plugins: lazyPlugins(() => [react()]),
-}
+};
 ```
 
 ## `vpt stat-file .oxlintrc.json --assert-not file`

@@ -66,7 +66,6 @@ import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   fmt: oxfmtConfig,
-
 })
 import { defineConfig } from 'oxlint'
 

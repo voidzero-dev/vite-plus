@@ -22,6 +22,7 @@ import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
   hasConfigKey,
+  isConfigKeyOverridden,
   mergeJsonConfig,
   mergeTsdownConfig,
   migrateTaskCacheConfig,
@@ -6571,12 +6572,17 @@ function parseConfigObject(source: string): ObjectExpression | undefined {
 /**
  * Only Vite+ defaults can be replaced during a later tool migration.
  * Keep the generated route tree paths so the new settings can inherit them.
+ * If a later spread sets the key too, settings in the block have no effect.
  */
 export function readInjectedDefaults(
   viteConfigPath: string,
   configKey: string,
+  { allowOverride = false } = {},
 ): { ignorePatterns: Array<string> } | undefined {
   if (configKey !== 'fmt' && configKey !== 'lint') {
+    return undefined;
+  }
+  if (!allowOverride && isConfigKeyOverridden(viteConfigPath, configKey)) {
     return undefined;
   }
   const value = existingConfigValue(viteConfigPath, configKey);
@@ -6815,13 +6821,15 @@ export function mergeConfigExpression(
   viteConfigPath: string,
   expression: string,
   configKey: string,
-  { replace }: { replace: boolean },
+  { replace, allowOverride }: { replace: boolean; allowOverride?: boolean },
 ): ReturnType<typeof mergeJsonConfig> {
   const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
   try {
     const tempConfig = path.join(tempDir, 'config.json');
     fs.writeFileSync(tempConfig, expression);
-    return (replace ? upsertJsonConfig : mergeJsonConfig)(viteConfigPath, tempConfig, configKey);
+    return replace
+      ? upsertJsonConfig(viteConfigPath, tempConfig, configKey)
+      : mergeJsonConfig(viteConfigPath, tempConfig, configKey, allowOverride);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -6851,7 +6859,8 @@ function mergeAndRemoveJsonConfig(
   // create-fate's vite.config.ts + .oxfmtrc.jsonc) ends up with two of them.
   // AST-based check ignores comments, string-literal occurrences, and nested
   // keys (e.g. `plugins: [{ fmt: ... }]`).
-  const keyExists = hasConfigKey(fullViteConfigPath, configKey);
+  const overridden = isConfigKeyOverridden(fullViteConfigPath, configKey);
+  const keyExists = overridden || hasConfigKey(fullViteConfigPath, configKey);
   // A block of injected defaults is not a second copy of the JSON config. The
   // first `vp migrate` writes one even when ESLint stays, so a later `--full`
   // run must replace it with the converted config instead. Prettier takes the
@@ -6884,7 +6893,7 @@ function mergeAndRemoveJsonConfig(
       }
       return false;
     }
-    if (preserveExisting) {
+    if (preserveExisting || overridden) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,

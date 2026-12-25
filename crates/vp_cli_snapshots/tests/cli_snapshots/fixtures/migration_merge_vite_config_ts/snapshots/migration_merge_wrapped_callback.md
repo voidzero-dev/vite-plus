@@ -40,61 +40,61 @@ import { defineConfig, type UserConfigFn, lazyPlugins } from 'vite-plus';
 
 export default defineConfig(<UserConfigFn>(((() => {
   return {
-    staged: {
-      "*": "vp check --fix"
+  staged: {
+    "*": "vp check --fix"
+  },
+  fmt: {
+    "printWidth": 100,
+    "tabWidth": 2,
+    "semi": true,
+    "singleQuote": true,
+    "trailingComma": "es5"
+  },
+  lint: {
+    "rules": {
+      "no-unused-vars": "error",
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
-    fmt: {
-      "printWidth": 100,
-      "tabWidth": 2,
-      "semi": true,
-      "singleQuote": true,
-      "trailingComma": "es5"
+    "options": {
+      "typeAware": true,
+      "typeCheck": true
     },
-    lint: {
-      "rules": {
-        "no-unused-vars": "error",
-        "vite-plus/prefer-vite-plus-imports": "error",
-        "vite-plus/vitest-matcher-types": "error"
-      },
-      "options": {
-        "typeAware": true,
-        "typeCheck": true
-      },
-      "jsPlugins": [
-        {
-          "name": "vite-plus",
-          "specifier": "vite-plus/oxlint-plugin"
-        }
-      ]
+    "jsPlugins": [
+      {
+        "name": "vite-plus",
+        "specifier": "vite-plus/oxlint-plugin"
+      }
+    ]
+  },
+  plugins: lazyPlugins(() => [react()]),
+  test: {
+    dir: join(import.meta.dirname, 'test'),
+    browser: {
+      enabled: true,
+      provider: playwright(),
+      headless: true,
+      screenshotFailures: false,
+      instances: [{ browser: 'chromium' }],
     },
-    plugins: lazyPlugins(() => [react()]),
-    test: {
-      dir: join(import.meta.dirname, 'test'),
-      browser: {
-        enabled: true,
-        provider: playwright(),
-        headless: true,
-        screenshotFailures: false,
-        instances: [{ browser: 'chromium' }],
-      },
-    },
-    build: {
-      rolldownOptions: {
-        output: {
-          codeSplitting: {
-            groups: [
-              {
-                name(id) {
-                  const c = id.includes('node_modules') ? 'vendor' : null;
-                  return c;
-                },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name(id) {
+                const c = id.includes('node_modules') ? 'vendor' : null;
+                return c;
               },
-            ],
-          },
+            },
+          ],
         },
       },
     },
-  }
+  },
+  };
 }) as UserConfigFn) satisfies UserConfigFn)!);
 ```
 
