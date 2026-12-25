@@ -27,6 +27,14 @@ import {
   warnMigration,
 } from './shared.ts';
 
+/** What decides the module format that the Vite+ loader gives a script. */
+export interface ScriptLoad {
+  /** `require()` loads the script, so neither a tsconfig nor package.json makes it an ES module. */
+  required?: boolean;
+  /** The tsconfig the command selects for every file, relative to its working directory. */
+  tsconfig?: string;
+}
+
 /** Runner-specific behavior; parsing, file edits, and dependency retention are shared. */
 export interface ScriptRunnerMigration {
   name: string;
@@ -49,7 +57,11 @@ export interface ScriptRunnerMigration {
   optionsWithValue?: ReadonlySet<string>;
   testWithoutFilesReason: string;
   envKeepReason: (assignments: ReadonlyArray<string>) => string | undefined;
-  scriptKeepReason?: (cwd: string | undefined, script: string) => string | undefined;
+  scriptKeepReason?: (
+    cwd: string | undefined,
+    script: string,
+    load: ScriptLoad,
+  ) => string | undefined;
   isLoader?: (option: string, value: string) => boolean;
   /** Loader imports that can keep Node.js and use the public registration entry. */
   isRegister?: (option: string, value: string) => boolean;
@@ -252,19 +264,26 @@ function rewriteSegment(
     environment.keepReason ??= inheritedOptionsKeepReason(runner);
   }
   environment.keepReason ??= runner.registerEnvKeepReason?.(assignments);
-  environment.keepReason ??= environment.preloads
-    .map((script) => runner.scriptKeepReason?.(rewrite.cwd, script))
-    .find((reason) => reason !== undefined);
   const editStart = rewrite.edits.length;
   const keptStart = rewrite.kept.length;
   const start = first + getCommandStartIndex(values.slice(first));
+  const directRunner =
+    values[start] === runner.name || runner.aliases?.includes(values[start]) === true;
+  environment.keepReason ??= scriptsKeepReason(
+    runner,
+    rewrite.cwd,
+    environment.preloads,
+    [],
+    (directRunner ? scanRunner(runner, tokens, start).tsconfig : undefined) ??
+      environmentTsconfig(assignments),
+  );
   // Nested wrappers can reveal another environment command whose assignments
   // and options were not inspected above.
   if (['env', 'cross-env', 'cross-env-shell'].includes(values[start])) {
     environment.keepReason ??= inheritedOptionsKeepReason(runner);
   }
   const launcher = COMMAND_LAUNCHERS.get(values[start]);
-  if (values[start] === runner.name || runner.aliases?.includes(values[start])) {
+  if (directRunner) {
     // Inherited startup hooks also matter when no register import needs replacing.
     rewriteRunner(
       runner,
@@ -428,7 +447,7 @@ function literalEdit(command: string, token: LiteralCommandToken, value: string)
 
 interface EnvironmentOptions {
   replacements: Array<{ index: number; value: string }>;
-  preloads: Array<string>;
+  preloads: Array<Preload>;
   args?: Array<string>;
   keepReason?: string;
 }
@@ -491,6 +510,41 @@ function removal(tokens: Array<LiteralCommandToken>, index: number): Edit {
   return { start: tokens[index - 1]?.end ?? tokens[index].start, end: tokens[index].end, text: '' };
 }
 
+// The variables that select a tsconfig for the Vite+ loader, in its order.
+const TSCONFIG_VARIABLES = [
+  'VP_SCRIPT_TSCONFIG',
+  'TSX_TSCONFIG_PATH',
+  'TS_NODE_PROJECT',
+  'OXC_TSCONFIG_PATH',
+];
+
+/** The tsconfig that literal assignments select, where the last value of a name applies. */
+function environmentTsconfig(assignments: ReadonlyArray<string>): string | undefined {
+  return TSCONFIG_VARIABLES.map((name) =>
+    assignments.findLast((assignment) => assignment.startsWith(`${name}=`))?.slice(name.length + 1),
+  ).find(Boolean);
+}
+
+/** Why the Vite+ loader cannot run the preloads or the scripts after them. */
+function scriptsKeepReason(
+  runner: ScriptRunnerMigration,
+  cwd: string | undefined,
+  preloads: ReadonlyArray<Preload>,
+  scripts: ReadonlyArray<string>,
+  tsconfig: string | undefined,
+): string | undefined {
+  for (const { script, required } of [
+    ...preloads,
+    ...scripts.map((script) => ({ script, required: false })),
+  ]) {
+    const reason = runner.scriptKeepReason?.(cwd, script, { required, tsconfig });
+    if (reason) {
+      return reason;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Why `vpx` cannot run an invocation: `positionals` are the entry
  * and its arguments, or with `--test`, the test files; `preloads` are local `--require`
@@ -501,7 +555,8 @@ function runKeepReason(
   cwd: string | undefined,
   test: boolean,
   positionals: ReadonlyArray<string>,
-  preloads: ReadonlyArray<string>,
+  preloads: ReadonlyArray<Preload>,
+  tsconfig: string | undefined,
 ): string | undefined {
   const [entry] = positionals;
   if (entry === undefined) {
@@ -512,13 +567,7 @@ function runKeepReason(
     return `\`${entry}\` has no file extension, which \`vpx\` needs to run it as a script`;
   }
   const scripts = test ? positionals.filter((value) => !value.startsWith('-')) : [entry];
-  for (const script of [...preloads, ...scripts]) {
-    const reason = runner.scriptKeepReason?.(cwd, script);
-    if (reason) {
-      return reason;
-    }
-  }
-  return undefined;
+  return scriptsKeepReason(runner, cwd, preloads, scripts, tsconfig);
 }
 
 function rewriteRunner(
@@ -540,13 +589,10 @@ function rewriteRunner(
     return;
   }
   tokens = prepared.tokens;
-  let index = start + 1;
-  const watch = runner.watchSubcommand !== false && tokens[index]?.value === 'watch';
-  if (watch) {
-    index++;
-  }
-  const scanned = scanOptions(runner, tokens, index, true);
-  const reason = runReason(runner, rewrite.cwd, tokens, scanned, watch);
+  const watch = usesWatchSubcommand(runner, tokens, start);
+  const index = start + (watch ? 2 : 1);
+  const scanned = scanRunner(runner, tokens, start);
+  const reason = runReason(runner, rewrite.cwd, tokens, scanned, watch, environment);
   if (reason) {
     rewrite.kept.push(reason);
     return;
@@ -597,9 +643,13 @@ function rewriteNodeLoader(
       const name = scanned.entryIndex < prepared.tokens.length ? undefined : scanned.runScript;
       reason = taskKeepReason(runner, rewrite, name, environment, false);
     }
-    reason ??= [...scanned.preloads, ...(scanned.test ? scripts : scripts.slice(0, 1))]
-      .map((script) => runner.scriptKeepReason?.(rewrite.cwd, script))
-      .find((reason) => reason !== undefined);
+    reason ??= scriptsKeepReason(
+      runner,
+      rewrite.cwd,
+      scanned.preloads,
+      scanned.test ? scripts : scripts.slice(0, 1),
+      environmentTsconfig(environment),
+    );
     if (reason) {
       rewrite.kept.push(reason);
     } else {
@@ -637,7 +687,7 @@ function rewriteNodeLoader(
     }
     return;
   }
-  const reason = keepReason ?? runReason(runner, rewrite.cwd, tokens, scanned, false);
+  const reason = keepReason ?? runReason(runner, rewrite.cwd, tokens, scanned, false, environment);
   if (reason) {
     rewrite.kept.push(reason);
     return;
@@ -730,6 +780,12 @@ function quoteArgument(value: string): string | undefined {
   return /^[\w./:=@+ -]+$/.test(value) ? `"${value}"` : undefined;
 }
 
+/** A local module that `--require` or `--import` loads before the scripts. */
+interface Preload {
+  script: string;
+  required: boolean;
+}
+
 /** The options before the script entry. */
 interface ScannedOptions {
   /** Where the entry, or with `--test` the test files, start. */
@@ -742,8 +798,9 @@ interface ScannedOptions {
   registerKeepReason?: string;
   inlineCode: boolean;
   runScript?: string;
-  /** Local `--require` and `--import` modules, which load before the scripts. */
-  preloads: Array<string>;
+  preloads: Array<Preload>;
+  /** The value of the runner's `--tsconfig`. */
+  tsconfig?: string;
   keepReason?: string;
   test: boolean;
   watch: boolean;
@@ -824,7 +881,10 @@ function scanOptions(
           scanned.keepReason ??= reason;
         }
         if (loader.startsWith('.') || path.isAbsolute(loader)) {
-          scanned.preloads.push(loader);
+          scanned.preloads.push({
+            script: loader,
+            required: name === '--require' || name === '-r',
+          });
         }
       }
       if (!inline) {
@@ -848,6 +908,9 @@ function scanOptions(
     if (name === '--run') {
       scanned.runScript = argument ?? '';
     }
+    if (directRunner && name === '--tsconfig') {
+      scanned.tsconfig = argument;
+    }
     if (
       !inline &&
       (NODE_OPTIONS_WITH_VALUE.has(name) || (directRunner && runner.optionsWithValue?.has(name)))
@@ -858,6 +921,24 @@ function scanOptions(
   return scanned;
 }
 
+function usesWatchSubcommand(
+  runner: ScriptRunnerMigration,
+  tokens: ReadonlyArray<LiteralCommandToken>,
+  start: number,
+): boolean {
+  return runner.watchSubcommand !== false && tokens[start + 1]?.value === 'watch';
+}
+
+/** The options of a direct runner command such as `tsx watch --tsconfig x.json a.ts`. */
+function scanRunner(
+  runner: ScriptRunnerMigration,
+  tokens: Array<LiteralCommandToken>,
+  start: number,
+): ScannedOptions {
+  const index = start + (usesWatchSubcommand(runner, tokens, start) ? 2 : 1);
+  return scanOptions(runner, tokens, index, true);
+}
+
 /** Why `vpx` cannot run what the scanned options and the scripts after them run. */
 function runReason(
   runner: ScriptRunnerMigration,
@@ -865,6 +946,7 @@ function runReason(
   tokens: Array<LiteralCommandToken>,
   scanned: ScannedOptions,
   watch: boolean,
+  environment: ReadonlyArray<string>,
 ): string | undefined {
   if (scanned.keepReason) {
     return scanned.keepReason;
@@ -878,6 +960,7 @@ function runReason(
     scanned.test,
     tokens.slice(scanned.entryIndex).map(({ value }) => value),
     scanned.preloads,
+    scanned.tsconfig ?? environmentTsconfig(environment),
   );
 }
 
@@ -1068,18 +1151,17 @@ function rewriteRunnerShebang(
   const directRunner =
     executable === runner.name ||
     (executable !== undefined && runner.aliases?.includes(executable) === true);
-  const optionsStart =
-    directRunner && runner.watchSubcommand !== false && tokens?.[1]?.value === 'watch' ? 2 : 1;
-  const preloads =
-    tokens && (executable === 'node' || directRunner)
-      ? scanOptions(runner, tokens, optionsStart, directRunner).preloads
-      : [];
+  let scanned: ScannedOptions | undefined;
+  if (tokens && directRunner) {
+    scanned = scanRunner(runner, tokens, 0);
+  } else if (tokens && executable === 'node') {
+    scanned = scanOptions(runner, tokens, 1, false);
+  }
+  const tsconfig = scanned?.tsconfig && path.resolve(packageDir, scanned.tsconfig);
   const reason =
     result.kept[0] ??
-    preloads
-      .map((script) => runner.scriptKeepReason?.(packageDir, script))
-      .find((reason) => reason !== undefined) ??
-    runner.scriptKeepReason?.(path.dirname(file), `./${path.basename(file)}`);
+    scriptsKeepReason(runner, packageDir, scanned?.preloads ?? [], [], tsconfig) ??
+    scriptsKeepReason(runner, path.dirname(file), [], [`./${path.basename(file)}`], tsconfig);
   if (reason) {
     return { reason };
   }

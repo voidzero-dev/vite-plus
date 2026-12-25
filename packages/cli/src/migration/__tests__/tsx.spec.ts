@@ -274,6 +274,11 @@ describe('rewriteTsxCommand', () => {
 
   describe('with the scripts it runs', () => {
     let dir: string;
+    const tsconfig = (name: string, config: JsonObject) => {
+      const file = path.join(dir, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(config));
+    };
 
     beforeEach(() => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-test-tsx-scripts-'));
@@ -488,6 +493,259 @@ describe('rewriteTsxCommand', () => {
       // `"type": "module"` already ran it as an ES module under tsx.
       expect(rewriteTsxCommand('tsx dirname.ts', dir).command).toBe('vpx dirname.ts');
     });
+
+    describe('with a tsconfig `module`', () => {
+      const ES_MODULE = 'its tsconfig `module` makes `vpx` run it as an ES module';
+
+      beforeEach(() => {
+        for (const [file, source] of [
+          ['globals.ts', "console.log(require('./helper.js').x);\n"],
+          ['globals.tsx', 'console.log(__dirname);\n'],
+          ['globals.cts', 'console.log(__dirname);\n'],
+          ['globals.js', 'console.log(__dirname);\n'],
+          ['equals.ts', "import fs = require('node:fs');\nfs.readdirSync('.');\n"],
+          ['no-globals.ts', "console.log('ok');\n"],
+          // A comment marker in a regular expression, a cast, and an ambient declaration.
+          ['regexp.ts', "'x'.replace(/^file:\\/\\//, '') || __dirname;\n"],
+          ['cast.ts', '(module as any).exports = 1;\n'],
+          ['ambient.ts', "declare const require: any;\nrequire('node:fs');\n"],
+          // Local names and types are not the CommonJS globals.
+          [
+            'local.ts',
+            [
+              "for (const module of ['a']) console.log(module.length);",
+              "['a'].map((exports) => exports.length);",
+              'function load() { const __dirname = "."; return __dirname; }',
+              'const options = { require: 1, module: load.name };',
+              'let r: typeof require | undefined;',
+              'interface A { module: string }',
+              '',
+            ].join('\n'),
+          ],
+        ]) {
+          fs.writeFileSync(path.join(dir, file), source);
+        }
+        tsconfig('es.json', { compilerOptions: { module: 'esnext' }, include: ['src'] });
+        tsconfig('cjs.json', { compilerOptions: { module: 'commonjs' } });
+      });
+
+      it.each(['es6', 'ES2015', 'es2020', 'es2022', 'ESNext'])(
+        'keeps CommonJS globals in TypeScript with %s',
+        (module) => {
+          tsconfig('tsconfig.json', { compilerOptions: { module } });
+          for (const type of [undefined, 'commonjs']) {
+            fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type }));
+            for (const command of [
+              'tsx globals.ts',
+              'tsx watch globals.tsx',
+              'tsx equals.ts',
+              'tsx regexp.ts',
+              'tsx cast.ts',
+              'tsx ambient.ts',
+              'tsx --test plain.ts globals.ts',
+              'node --import tsx ./globals.ts',
+              'node --import tsx --import ./globals.ts ./plain.ts',
+              'NODE_OPTIONS="--import tsx --import ./globals.ts" node ./plain.ts',
+            ]) {
+              expect(rewriteTsxCommand(command, dir)).toEqual({
+                command,
+                kept: [expect.stringContaining(ES_MODULE)],
+              });
+            }
+          }
+        },
+      );
+
+      it.each([
+        ['tsx globals.cts', 'vpx globals.cts'],
+        ['tsx globals.js', 'vpx globals.js'],
+        ['tsx no-globals.ts', 'vpx no-globals.ts'],
+        ['tsx local.ts', 'vpx local.ts'],
+        // `require()` loads the preload as CommonJS.
+        ['tsx --require ./globals.ts plain.ts', 'vpx --require ./globals.ts plain.ts'],
+        ['tsx -r=./globals.ts plain.ts', 'vpx -r=./globals.ts plain.ts'],
+        ['tsx --tsconfig cjs.json globals.ts', 'vpx --tsconfig cjs.json globals.ts'],
+        ['TSX_TSCONFIG_PATH=cjs.json tsx globals.ts', 'TSX_TSCONFIG_PATH=cjs.json vpx globals.ts'],
+        [
+          'NODE_OPTIONS="--import ./globals.ts" tsx --tsconfig cjs.json plain.ts',
+          'NODE_OPTIONS="--import ./globals.ts" vpx --tsconfig cjs.json plain.ts',
+        ],
+      ])('rewrites %s with esnext', (command, expected) => {
+        tsconfig('tsconfig.json', { compilerOptions: { module: 'esnext' } });
+        expect(rewriteTsxCommand(command, dir)).toEqual({ command: expected, kept: [] });
+      });
+
+      it.each([undefined, 'commonjs', 'node16', 'nodenext', 'preserve'])(
+        'rewrites CommonJS globals with %s',
+        (module) => {
+          tsconfig('tsconfig.json', { compilerOptions: { module } });
+          expect(rewriteTsxCommand('tsx globals.ts', dir).command).toBe('vpx globals.ts');
+        },
+      );
+
+      it('does not suggest .cts for a .tsx script', () => {
+        tsconfig('tsconfig.json', { compilerOptions: { module: 'esnext' } });
+        expect(rewriteTsxCommand('tsx globals.ts', dir).kept[0]).toContain('rename it to .cts');
+        expect(rewriteTsxCommand('tsx globals.tsx', dir).kept[0]).not.toContain('.cts');
+      });
+
+      it('uses the tsconfig of the package behind a symbolic link', () => {
+        tsconfig('packages/tool/tsconfig.json', { compilerOptions: { module: 'esnext' } });
+        fs.writeFileSync(path.join(dir, 'packages/tool/cli.ts'), 'console.log(__dirname);\n');
+        fs.mkdirSync(path.join(dir, 'node_modules'));
+        fs.symlinkSync(
+          path.join(dir, 'packages/tool'),
+          path.join(dir, 'node_modules/tool'),
+          'junction',
+        );
+        expect(rewriteTsxCommand('tsx node_modules/tool/cli.ts', dir).kept).toEqual([
+          expect.stringContaining(ES_MODULE),
+        ]);
+      });
+
+      it('uses the tsconfig that owns the script', () => {
+        tsconfig('tsconfig.json', { compilerOptions: { module: 'esnext' }, include: ['src'] });
+        expect(rewriteTsxCommand('tsx globals.ts', dir).command).toBe('vpx globals.ts');
+        tsconfig('app/base.json', { compilerOptions: { module: 'esnext' } });
+        fs.writeFileSync(path.join(dir, 'app/globals.ts'), 'console.log(__dirname);\n');
+        tsconfig('app/tsconfig.json', { extends: './base.json' });
+        expect(rewriteTsxCommand('tsx app/globals.ts', dir).kept).toEqual([
+          expect.stringContaining(ES_MODULE),
+        ]);
+      });
+
+      it.each([
+        'tsx --tsconfig es.json globals.ts',
+        'tsx --tsconfig=es.json globals.ts',
+        'tsx --tsconfig=es.json --import ./globals.ts plain.ts',
+        'TSX_TSCONFIG_PATH=es.json tsx globals.ts',
+        'cross-env TSX_TSCONFIG_PATH=es.json tsx globals.ts',
+        'TSX_TSCONFIG_PATH=es.json node --import tsx ./globals.ts',
+        'TSX_TSCONFIG_PATH=cjs.json tsx --tsconfig es.json globals.ts',
+        'NODE_OPTIONS="--import ./globals.ts" tsx watch --tsconfig es.json plain.ts',
+      ])('applies the selected tsconfig to a script it does not include in %s', (command) => {
+        expect(rewriteTsxCommand(command, dir)).toEqual({
+          command,
+          kept: [expect.stringContaining(ES_MODULE)],
+        });
+      });
+    });
+
+    describe('with the files a script requires', () => {
+      beforeEach(() => {
+        fs.mkdirSync(path.join(dir, 'lib'));
+        for (const [file, source] of [
+          ['esm.cts', 'export const answer = 42;\n'],
+          ['cjs.cts', 'exports.answer = 42;\n'],
+          ['compiled.cts', 'export const answer = 42;\n'],
+          ['compiled.cjs', 'exports.answer = 42;\n'],
+          ['esm.ts', 'export const answer = 42;\n'],
+          ['mixed.ts', "import fs from 'node:fs';\nexport const a = fs.statSync(__dirname);\n"],
+          ['view.tsx', "import fs from 'node:fs';\nexport const a = fs.statSync(__dirname);\n"],
+          ['nested.ts', "exports.answer = require('./esm.cjs').answer;\n"],
+          ['cycle.ts', "exports.a = 1;\nrequire('./cycle.js');\nrequire('../cycle.cjs');\n"],
+          ['output.cjs', 'export const answer = 42;\n'],
+          ['chain.cjs', "module.exports = require('./esm.cts');\n"],
+          ['mixed-js.js', "import fs from 'node:fs';\nexport const a = fs.statSync(__dirname);\n"],
+          ['types.cts', "import type { Stats } from 'node:fs';\nexport = {} as Stats;\n"],
+          ['param.ts', 'export const f = (l: string[]) => l.map((module) => module.length);\n'],
+          ['folder.tsx', "import fs from 'node:fs';\nexport const a = fs.statSync(__dirname);\n"],
+          ['folder.ts/index.txt', ''],
+        ]) {
+          fs.mkdirSync(path.dirname(path.join(dir, 'lib', file)), { recursive: true });
+          fs.writeFileSync(path.join(dir, 'lib', file), source);
+        }
+      });
+
+      it.each([
+        ['./lib/esm.cjs', '`lib/esm.cts`, which `main.cts` requires, uses import or export'],
+        ['./lib/esm.cts', '`lib/esm.cts`, which `main.cts` requires, uses import or export'],
+        // The loader takes the source before the compiled output next to it.
+        [
+          './lib/compiled.cjs',
+          '`lib/compiled.cts`, which `main.cts` requires, uses import or export',
+        ],
+        [
+          './lib/mixed.js',
+          '`lib/mixed.ts`, which `main.cts` requires, mixes import or export with CommonJS globals',
+        ],
+        [
+          './lib/view.jsx',
+          '`lib/view.tsx`, which `main.cts` requires, mixes import or export with CommonJS globals',
+        ],
+        ['./lib/nested.js', '`esm.cts`, which `nested.ts` requires, uses import or export'],
+        ['./lib/chain.cjs', '`esm.cts`, which `chain.cjs` requires, uses import or export'],
+        ['./lib/output.cjs', '`lib/output.cjs`, which `main.cts` requires, uses import or export'],
+        [
+          './lib/mixed-js.js',
+          '`lib/mixed-js.js`, which `main.cts` requires, mixes import or export with CommonJS globals',
+        ],
+        // A directory is not the source of the required file.
+        [
+          './lib/folder.js',
+          '`lib/folder.tsx`, which `main.cts` requires, mixes import or export with CommonJS globals',
+        ],
+      ])('keeps a script that requires %s', (request, reason) => {
+        for (const type of [undefined, 'commonjs', 'module']) {
+          fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type }));
+          for (const source of [
+            `console.log(require('${request}').answer);\n`,
+            `import lib = require("${request}");\nconsole.log(lib);\n`,
+            `const name = 'a/'.replace(/\\/*$/, '');\nmodule.require('${request}'); /** End. */\n`,
+          ]) {
+            fs.writeFileSync(path.join(dir, 'main.cts'), source);
+            for (const command of ['tsx main.cts', 'node --import tsx main.cts']) {
+              expect(rewriteTsxCommand(command, dir)).toEqual({
+                command,
+                kept: [expect.stringContaining(reason)],
+              });
+            }
+          }
+        }
+      });
+
+      it.each([
+        ['main.cts', "require('./lib/cjs.cjs');"],
+        ['main.cts', "require('./lib/esm.js');"],
+        ['main.cts', "require('./lib/missing.cjs');"],
+        ['main.cts', "require('./lib/cycle.js');"],
+        ['main.cts', "require('./lib/types.cjs');"],
+        ['main.cts', "require('./lib/param.js');"],
+        ['main.cts', "// require('./lib/esm.cjs');"],
+        ['main.cts', "loader.require('./lib/esm.cjs');"],
+        // A JavaScript file gets the compiled output that it names.
+        ['main.js', "require('./lib/compiled.cjs');"],
+      ])('rewrites %s with %s', (file, source) => {
+        fs.writeFileSync(path.join(dir, 'cycle.cts'), "require('./lib/cycle.js');\n");
+        fs.writeFileSync(path.join(dir, file), `${source}\n`);
+        expect(rewriteTsxCommand(`tsx ${file}`, dir)).toEqual({
+          command: `vpx ${file}`,
+          kept: [],
+        });
+      });
+    });
+
+    it('keeps a type import in a required CommonJS file of an ES module package', () => {
+      fs.writeFileSync(path.join(dir, 'main.cts'), "require('./types.js');\n");
+      fs.writeFileSync(
+        path.join(dir, 'types.ts'),
+        "import type { Stats } from 'node:fs';\nmodule.exports = {} as Stats;\n",
+      );
+      expect(rewriteTsxCommand('tsx main.cts', dir).command).toBe('vpx main.cts');
+      fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }\n');
+      expect(rewriteTsxCommand('tsx main.cts', dir).kept).toEqual([
+        expect.stringContaining('`types.ts`, which `main.cts` requires, mixes import or export'),
+      ]);
+    });
+
+    it.each(['{{name}}', '', '[]', '\uFEFF{ "type": "module" }'])(
+      'rewrites a script next to the package.json %j',
+      (content) => {
+        fs.writeFileSync(path.join(dir, 'tools/package.json'), content);
+        expect(rewriteTsxCommand('tsx tools/plain.ts', dir).command).toBe('vpx tools/plain.ts');
+        expect(rewriteTsxCommand('tsx tools/only.ts', dir).kept).toHaveLength(1);
+      },
+    );
 
     it('checks a script under the home directory', () => {
       vi.spyOn(os, 'homedir').mockReturnValue(dir);
