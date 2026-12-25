@@ -752,6 +752,7 @@ export function rewriteMonorepoProject(
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
+      projectPath,
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);

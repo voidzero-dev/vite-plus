@@ -21,8 +21,8 @@ check root eslint removed and scripts rewritten
 {
   "name": "migration-eslint-monorepo",
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "vp -C . dev",
+    "build": "vp -C . build",
     "lint": "vp lint .",
     "prepare": "vp config"
   },

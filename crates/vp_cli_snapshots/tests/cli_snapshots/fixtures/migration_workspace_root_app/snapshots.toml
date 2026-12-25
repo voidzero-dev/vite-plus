@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_workspace_root_app"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "migrate a workspace whose root is an app", timeout = 120000 },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the script names the root" },
+  { argv = ["vp", "run", "build"], comment = "the root app still builds", snapshot = false },
+  { argv = ["vpt", "stat-file", "dist", "--assert", "dir"] },
+]

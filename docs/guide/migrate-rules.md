@@ -485,6 +485,8 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
 
+In a workspace root, `vp dev`, `vp build`, and `vp preview` without arguments run there only if the root has an `index.html`, or if its Vite config directly declares `root`, `build`, `input`, `environments`, or `appType`. Otherwise they [run another package](/guide/monorepo#running-at-the-workspace-root) or, in CI, stop with an error, even if a plugin such as SvelteKit's makes the root an app. For such a root, migration turns `vite` into `vp -C . dev` and `vite build` into `vp -C . build`. It leaves existing `vp` commands alone: if the root is your app, change `vp build` to `vp -C . build` yourself.
+
 `vp pack` has no `--config` option. When a `tsdown` command names the default config file, `tsdown.config.*`, the first migration of a project removes `-c` or `--config` and uses `vp pack`. Every `package.json` script command that still has the option keeps running `tsdown`, even when another command in the same script moves to `vp pack`, and the package keeps its `tsdown` devDependency. This happens when a command names another config file, is inside a quoted string, or runs behind `env`, `pnpm exec`, or `npx`.
 
 For commands launched through `bunx`, migration preserves `bunx` and its `--bun` flag (keeping the user's chosen runtime) and rewrites only the managed command. tsx is the exception: `bunx tsx` becomes `vpx`, and `bunx --bun tsx` keeps tsx (see [tsx to `vpx`](#tsx-to-vpx)). This also works when `bunx` follows a command-launcher delimiter such as `run` or `--`:

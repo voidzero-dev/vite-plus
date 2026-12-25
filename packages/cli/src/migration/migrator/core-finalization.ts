@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
+  canPickAnotherPackage,
   hasConfigKey,
   parseLiteralCommands,
   rewriteScripts,
@@ -110,19 +111,31 @@ const RUNTIME_TOOL_SCRIPT_RULES = [
   ['oxfmt', 'id: replace-oxfmt'],
 ] as const;
 
+/**
+ * `projectPath` is the directory of the scripts. In a workspace root that does not look like an app,
+ * a bare `vp build` picks another package, so the rules for `vite` name the directory.
+ */
 export function scriptRulesYamlForPackage(
-  pkg: DependencyBag,
+  pkg: PackageManifestWithScripts,
   skipStagedMigration?: boolean,
+  projectPath?: string,
 ): string {
   const yaml = getScriptRulesYaml(skipStagedMigration);
   const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
     declaresRuntimeDependency(pkg, name) ? [rule] : [],
   );
-  if (keptRules.length === 0) {
+  const runsVite = Object.values(pkg.scripts ?? {}).some((script) => /\bvite\b/.test(script));
+  const namesDirectory = runsVite && projectPath && canPickAnotherPackage(projectPath);
+  if (keptRules.length === 0 && !namesDirectory) {
     return yaml;
   }
   return splitRuleDocuments(yaml)
     .filter((document) => !keptRules.some((rule) => document.includes(rule)))
+    .map((document) =>
+      namesDirectory && /^id: replace-vite(-subcommand)?$/m.test(document)
+        ? document.replace(/^fix: vp/m, 'fix: vp -C .')
+        : document,
+    )
     .join('\n');
 }
 
@@ -157,11 +170,12 @@ export type CoreMigrationFinalizationResult = {
 
 function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  projectPath: string,
 ): Record<string, string> | undefined {
   return (
     pkg.scripts &&
     rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true, projectPath)),
     )
   );
 }
@@ -232,7 +246,7 @@ function hasCorePackageScriptRewrites(projectPath: string): boolean {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
-  return rewriteCoreScriptsObject(pkg) !== undefined;
+  return rewriteCoreScriptsObject(pkg, projectPath) !== undefined;
 }
 
 function rewriteCorePackageScripts(projectPath: string): boolean {
@@ -243,7 +257,7 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
   let changed = false;
   editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
-    const updated = rewriteCoreScriptsObject(pkg);
+    const updated = rewriteCoreScriptsObject(pkg, projectPath);
     if (!updated) {
       return undefined;
     }
@@ -5213,7 +5227,7 @@ function rewriteTsdownPackageScripts(
     return false;
   }
   const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
+  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true, projectPath);
   let rulesWithoutTsdown: string | undefined;
   const getRulesWithoutTsdown = () => {
     rulesWithoutTsdown ??= splitRuleDocuments(fullRulesYaml)

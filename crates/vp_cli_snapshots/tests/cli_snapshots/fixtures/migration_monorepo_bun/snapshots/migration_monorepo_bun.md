@@ -82,8 +82,8 @@ check package.json preserves workspaces object form
     }
   },
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "vp -C . dev",
+    "build": "vp -C . build",
     "test": "vp test",
     "lint": "vp lint",
     "fmt": "vp fmt",
