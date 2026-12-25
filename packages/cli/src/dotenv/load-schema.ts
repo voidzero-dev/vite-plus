@@ -20,7 +20,6 @@ import {
   appliedGraph,
   currentLoadRequest,
   forgetAppliedGraph,
-  hasLoadedText,
   isLoadedValue,
   isTakenAway,
   keepCopies,
@@ -28,7 +27,7 @@ import {
   recordAppliedGraph,
   requestLoad,
 } from './load-request.ts';
-import { ownEnvironment } from './own-env.ts';
+import { isSetByScript, ownEnvironment } from './own-env.ts';
 import {
   forgetSchema,
   loadedSchema,
@@ -66,44 +65,23 @@ export interface LoadOptions {
 /**
  * The variables that vite.config.ts, a plugin, or a script set since varlock
  * wrote its values into `process.env`. A variable that the last load got is
- * `undefined` when one of them deleted it. `previous` has what that load got.
- * varlock writes nothing for a load that fails. The process then still has what
- * the load got, unless `previous` hides it.
+ * `undefined` when one of them deleted it.
  *
  * For the loaded schema, only its items count. `isOtherSchema` gives all
  * variables, because only varlock knows the items of the next schema.
  */
 function variablesSetSince(
-  { integration, userEnv }: VarlockModules,
-  previous: LoadRequest | undefined,
+  varlock: VarlockModules,
   { isOtherSchema }: { isOtherSchema: boolean },
 ): NodeJS.ProcessEnv {
-  const requested = previous?.variables ?? {};
-  const given = { ...userEnv(), ...requested };
+  const given = { ...varlock.userEnv(), ...currentLoadRequest()?.variables };
   const names = isOtherSchema
     ? Object.keys({ ...given, ...process.env }).filter((name) => !VARLOCK_VARIABLE.test(name))
     : loadedNames();
-  // The next load must not get the value of the failed one again.
-  const isFailedValue = (name: string) =>
-    loadFailed(integration) && !Object.hasOwn(previous?.hiddenVariables ?? {}, name);
-  const variables: NodeJS.ProcessEnv = {};
-  for (const name of names) {
-    const value = process.env[name];
-    if (value === given[name]) {
-      continue;
-    }
-    if (value === undefined) {
-      if (!isTakenAway(name) || (requested[name] && isFailedValue(name))) {
-        variables[name] = undefined;
-      }
-    } else if (
-      !hasLoadedText(name, value) ||
-      (requested[name] !== undefined && isFailedValue(name))
-    ) {
-      variables[name] = value;
-    }
-  }
-  return variables;
+  const changed = names.filter(
+    (name) => process.env[name] !== given[name] && isSetByScript(varlock, name),
+  );
+  return Object.fromEntries(changed.map((name) => [name, process.env[name]]));
 }
 
 /**
@@ -126,7 +104,7 @@ function variablesUntilNow(varlock: VarlockModules): NodeJS.ProcessEnv {
     ...last?.variables,
     ...hiddenVariables(last),
     // The last command can have loaded another schema.
-    ...variablesSetSince(varlock, last, { isOtherSchema: true }),
+    ...variablesSetSince(varlock, { isOtherSchema: true }),
   };
 }
 
@@ -148,7 +126,7 @@ function setVariable(environment: NodeJS.ProcessEnv, name: string, value?: strin
  */
 function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
   const own = ownEnvironment(varlock);
-  const copies = keepCopies();
+  const copies = keepCopies(own);
   try {
     load();
   } finally {
@@ -298,7 +276,7 @@ function resolveEnv(varlock: VarlockModules, schemaRoot: string, options: LoadOp
   const { mode, isProvisional = false, testEnv } = options;
   const previous = currentLoadRequest();
   const isOtherSchema = previous !== undefined && loadedSchemaRoot() !== schemaRoot;
-  const added = variablesSetSince(varlock, previous, { isOtherSchema });
+  const added = variablesSetSince(varlock, { isOtherSchema });
   const hidden = hiddenVariables(previous);
   if (
     previous !== undefined &&
@@ -372,14 +350,10 @@ function hideReplacedVariables({ integration }: VarlockModules): void {
   if (request === undefined || !loadFailed(integration)) {
     return;
   }
-  const replaced = Object.entries(request.variables).filter(
-    ([name, value]) => process.env[name] !== value,
-  );
-  requestLoad({
-    ...request,
-    // The build that runs can hide a later value.
-    hiddenVariables: { ...Object.fromEntries(replaced), ...request.hiddenVariables },
-  });
+  // The build that runs can hide a later value.
+  const variables = { ...request.variables, ...request.hiddenVariables };
+  const hidden = Object.entries(variables).filter(([name, value]) => process.env[name] !== value);
+  requestLoad({ ...request, hiddenVariables: Object.fromEntries(hidden) });
 }
 
 /** Load the schema in `schemaRoot` into this process. */
@@ -398,7 +372,7 @@ export function loadSchema(
  * that a script set since the last load.
  */
 export function keepSetVariables(varlock: VarlockModules, action: () => void): void {
-  const added = variablesSetSince(varlock, currentLoadRequest(), { isOtherSchema: true });
+  const added = variablesSetSince(varlock, { isOtherSchema: true });
   action();
   for (const [name, value] of Object.entries(added)) {
     setVariable(process.env, name, value);

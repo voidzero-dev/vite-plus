@@ -10,11 +10,12 @@ import { loadEnv as viteLoadEnv } from 'vite';
 import { realPath } from '../utils/path.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { injectedText, TEST_ENV_MARK } from './integration.ts';
+import { injectedText, loadFailed, TEST_ENV_MARK } from './integration.ts';
 import {
   currentLoadRequest,
   forgetAppliedGraph,
   isLoadedValue,
+  isTextOfUser,
   loadedNames,
 } from './load-request.ts';
 import type { TestProjects } from './process-schema.ts';
@@ -32,12 +33,56 @@ import type { VarlockModules } from './varlock-modules.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 import type { ClientEnvConfig } from './vite5.ts';
 
+/** The env of the tests in a worker of `vp test`, when they have a schema. */
+function testGraph(): LoadedEnvGraph | undefined {
+  const { __VARLOCK_ENV: graph = '', [TEST_ENV_MARK]: mark } = startEnvironment();
+  return mark !== undefined && isTestWorker() ? parseEnvGraph(graph) : undefined;
+}
+
+/**
+ * Whether the user gave the variable `name` the value `text` before: for a load, or
+ * before the first one. A worker starts with the values of the tests, and a test can
+ * change one before its first command.
+ */
+function hadTextOfUser({ userEnv }: VarlockModules, name: string, text: string): boolean {
+  const graph = testGraph();
+  const item = graph?.config[name];
+  const first = item === undefined ? userEnv()[name] : injectedText(item, graph?.settings);
+  return text === first || isTextOfUser(name, text);
+}
+
+/**
+ * Whether a config, a plugin, or a script changed the variable `name`, so that it
+ * has no value of varlock and no copy.
+ *
+ * varlock writes nothing for a load that fails. The process then still has what the
+ * load got, unless the request hides it. So a script can set the variable to a text
+ * of an earlier load, as `vi.unstubAllEnvs()` does after a test that deletes it.
+ * Server code can write a value of the failed load, so a variable that this load did
+ * not get counts only when it has a value of the user again.
+ */
+export function isSetByScript(varlock: VarlockModules, name: string): boolean {
+  const value = process.env[name];
+  if (!isLoadedValue(name, value)) {
+    return true;
+  }
+  const { variables = {}, hiddenVariables = {} } = currentLoadRequest() ?? {};
+  if (!loadFailed(varlock.integration) || Object.hasOwn(hiddenVariables, name)) {
+    return false;
+  }
+  const given = variables[name];
+  if (value === undefined) {
+    return Boolean(given);
+  }
+  return value !== given && (given !== undefined || hadTextOfUser(varlock, name, value));
+}
+
 /** The environment of this process without the values of varlock and the copies of its env files. */
-export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
+export function ownEnvironment(varlock: VarlockModules): NodeJS.ProcessEnv {
   const environment = { ...process.env };
   const { variables, hiddenVariables } = currentLoadRequest() ?? {};
   // The config that loaded the schema can have set variables too.
-  const before = { ...userEnv(), ...variables, ...hiddenVariables };
+  const before = { ...varlock.userEnv(), ...variables, ...hiddenVariables };
   const restore = (key: string) => {
     if (before[key] === undefined) {
       delete environment[key];
@@ -47,19 +92,13 @@ export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   };
   for (const key of loadedNames()) {
     // The config file can have set another value after the load.
-    if (isLoadedValue(key, environment[key])) {
+    if (!isSetByScript(varlock, key)) {
       restore(key);
     }
   }
   // The whole graph.
   restore('__VARLOCK_ENV');
   return environment;
-}
-
-/** The env of the tests in a worker of `vp test`, when they have a schema. */
-function testGraph(): LoadedEnvGraph | undefined {
-  const { __VARLOCK_ENV: graph = '', [TEST_ENV_MARK]: mark } = startEnvironment();
-  return mark !== undefined && isTestWorker() ? parseEnvGraph(graph) : undefined;
 }
 
 /**

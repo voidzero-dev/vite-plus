@@ -60,6 +60,8 @@ interface ProcessState {
    * a copy of the values or of the env files has.
    */
   loadedTexts: Map<string, Set<string>>;
+  /** The texts that the user gave each item in all loads, also in those that failed. */
+  textsOfUser?: Map<string, Set<string>>;
   /** What each graph added to `loadedTexts`. An env that comes back has the texts of its load. */
   textsOfGraphs?: WeakMap<LoadedEnvGraph, ReadonlyMap<string, ReadonlySet<string>>>;
   /** The copies that the process had with a graph whose values varlock does not write. */

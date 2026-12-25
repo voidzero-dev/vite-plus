@@ -276,6 +276,52 @@ describe('loadSchema', () => {
     expect(varlock.loads).toHaveLength(4);
   });
 
+  it.each(['of the shell', 'of the script'])(
+    'gives varlock a variable that a script sets back after a load that failed without it: %s',
+    (value) => {
+      userEnv = { TITLE: 'of the shell' };
+      for (const title of ['of the shell', value, undefined, value]) {
+        vi.stubEnv('TITLE', title);
+        varlock.graph = { config: { TITLE: { value: title } }, overrideKeys: ['TITLE'] };
+        varlock.error = title === undefined ? 'TITLE is required' : undefined;
+        load('production');
+      }
+      expect(varlock.loads.slice(-2).map(({ variables }) => variables)).toStrictEqual([
+        { TITLE: undefined },
+        { TITLE: value },
+      ]);
+    },
+  );
+
+  it('takes the value of a file in place of a deleted variable after a load that failed', () => {
+    varlock.injectsEnv = true;
+    varlock.graph = { config: { TITLE: { value: 'of a file' } } };
+    load('test');
+    vi.stubEnv('TITLE', undefined);
+    varlock.error = 'invalid';
+    load('production');
+    // As `vi.unstubAllEnvs()` does.
+    vi.stubEnv('TITLE', 'of a file');
+    varlock.error = undefined;
+    load('production');
+    expect(varlock.loads.at(-1)).toEqual({ root, environment: 'production' });
+  });
+
+  it('gives varlock all variables in the last case of a test suite for invalid envs', () => {
+    varlock.injectsEnv = true;
+    const cases = [{ TITLE: 'title' }, { GONE: 'gone' }, { TITLE: 'title', GONE: 'gone' }];
+    load('test');
+    for (const env of cases) {
+      vi.stubEnv('TITLE', env.TITLE);
+      vi.stubEnv('GONE', env.GONE);
+      const config = { TITLE: { value: env.TITLE }, GONE: { value: env.GONE } };
+      varlock.graph = { config, overrideKeys: Object.keys(env) };
+      varlock.error = Object.keys(env).length < 2 ? 'invalid' : undefined;
+      load('production');
+    }
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'title', GONE: 'gone' });
+  });
+
   it('gives varlock the variables of `test.env`, for the tests only', () => {
     const test = { root, environment: 'test' };
     varlock.graph = { config: { STAGE: { value: 'one' }, PORT: { value: 1 } } };
@@ -691,6 +737,30 @@ describe('a variable that changes while several builds run in a test process', (
     expect(process.env.TITLE).toBe('test');
   });
 
+  it('has its old value when a test sets it back after a build that failed without it', () => {
+    start(true);
+    run([undefined, 'broken']);
+    vi.stubEnv('TITLE', 'test');
+    // The next app does not declare it.
+    run(['cms']);
+    expect(process.env.TITLE).toBe('test');
+    endCommand(tests);
+    expect(process.env.TITLE).toBe('test');
+  });
+
+  it('stays away when a test sets it back and deletes it between two invalid loads', () => {
+    start(true);
+    const cli = path.join(root, 'cli');
+    load('cli', { root: cli });
+    const env = keepEnv(cli);
+    run(['broken']);
+    vi.stubEnv('TITLE', 'test');
+    run(['broken', undefined]);
+    env?.ensure();
+    endCommand(tests);
+    expect(process.env).not.toHaveProperty('TITLE');
+  });
+
   it('stays away when a test deletes it', () => {
     start(true);
     const web = path.join(root, 'web');
@@ -828,6 +898,22 @@ describe('a copy of the env files that a plugin makes after the load', () => {
       // Such as for another build that ends at the same time.
       endCommand(tests);
       expect(process.env.TITLE).toBe('test');
+    });
+
+    it('is not the variable of a script that a load which failed got', () => {
+      userEnv = { TITLE: 'of the shell' };
+      vi.stubEnv('TITLE', 'of the shell');
+      const app = graphWith({ value: 'of the shell' });
+      varlock.graphs = { test: { config: {}, settings }, broken: app, production: app };
+      load('test', { root: directory });
+      const tests = keepEnv(directory);
+      varlock.error = 'invalid';
+      load('broken', { root: directory });
+      varlock.error = undefined;
+      load('production', { root: directory });
+      vi.stubEnv('TITLE', undefined);
+      endCommand(tests);
+      expect(process.env).not.toHaveProperty('TITLE');
     });
 
     it('is not the `NODE_ENV` that Vite sets for a build', () => {
