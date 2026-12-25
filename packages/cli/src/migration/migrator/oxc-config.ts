@@ -45,6 +45,7 @@ import {
   ensureViteConfig,
   mergeConfigExpression,
   prependConfigLines,
+  readIgnorePatterns,
   readInjectedDefaults,
   tryConfigImports,
 } from '../migrator.ts';
@@ -428,7 +429,9 @@ function connectOxcConfig(
     defaultFmtIgnorePatterns(dependencies).forEach((pattern) => ignorePatterns.add(pattern));
   }
   if (ignorePatterns.size) {
-    appendRouteTreeIgnores(viteConfigPath, tool.configKey, [...ignorePatterns]);
+    appendRouteTreeIgnores(viteConfigPath, tool.configKey, [...ignorePatterns], {
+      sharedPatterns: readIgnorePatterns(file),
+    });
   }
   if (report) {
     report.mergedConfigCount++;

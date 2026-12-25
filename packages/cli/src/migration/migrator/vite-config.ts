@@ -65,6 +65,7 @@ import {
   parseSource,
   propertyName,
   sameStaticValue,
+  unwrapTypeExpression,
 } from '../ast-utils.ts';
 import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
@@ -6730,6 +6731,42 @@ interface SharedConfig {
   ignorePatterns: string;
 }
 
+/** The texts in the `ignorePatterns` of a config module, without those that it imports. */
+export function readIgnorePatterns(file: string): Array<string> {
+  const patterns: Array<string> = [];
+  try {
+    const editor = new SourceEditor(file, fs.readFileSync(file, 'utf8'));
+    editor.visit({
+      // The config can be the argument of a call, or a constant.
+      Property(node) {
+        if (propertyName(node.key) === 'ignorePatterns') {
+          patterns.push(...readTexts(editor, node.value));
+        }
+      },
+    });
+  } catch {
+    // The config may use syntax the static parser does not support.
+  }
+  return patterns;
+}
+
+function readTexts(editor: SourceEditor, node: Node): Array<string> {
+  const binding = editor.binding(node);
+  const value =
+    binding?.constant && binding.declaration.type === 'VariableDeclarator'
+      ? binding.declaration.init
+      : node;
+  const list = value && unwrapTypeExpression(value);
+  return list?.type === 'ArrayExpression'
+    ? list.elements.flatMap((entry) => {
+        if (entry?.type === 'SpreadElement') {
+          return readTexts(editor, entry.argument);
+        }
+        return isString(entry) ? [entry.value] : [];
+      })
+    : [];
+}
+
 /** The names that hold `oxlint.config.ts` or `oxfmt.config.ts` in a Vite config. */
 function sharedConfigs(file: string, source: string, configKey: ToolKey): Array<SharedConfig> {
   const [tool, type] = configKey === 'lint' ? ['oxlint', 'OxlintConfig'] : ['oxfmt', 'OxfmtConfig'];
@@ -6751,18 +6788,34 @@ function sharedConfigs(file: string, source: string, configKey: ToolKey): Array<
   return configs;
 }
 
-/** `replacesDefaults` says that the object in `text` replaces a block of Vite+ with `routes`. */
+const printTexts = (texts: ReadonlyArray<string>) => texts.map((text) => JSON.stringify(text));
+
+interface IgnoreOptions {
+  /** Whether the object replaces a block of Vite+ that has the same patterns. */
+  replacesDefaults?: boolean;
+  /** The known patterns of the shared config, when it replaces such a block. */
+  sharedPatterns?: ReadonlyArray<string>;
+}
+
 function withRouteTreeIgnores(
   text: string,
   routes: ReadonlyArray<string>,
   {
     shared = [],
     replacesDefaults = false,
-  }: { shared?: ReadonlyArray<SharedConfig>; replacesDefaults?: boolean } = {},
+    sharedPatterns = [],
+  }: IgnoreOptions & { shared?: ReadonlyArray<SharedConfig> } = {},
 ): string | undefined {
+  // A shared pattern such as `!**/*.d.ts` brings these files back.
+  const included = routes.filter(
+    (route) =>
+      sharedPatterns.some((pattern) => matchesRouteTree(route, pattern)) &&
+      needsIgnore(route, sharedPatterns),
+  );
   const printIgnores = ({ ignorePatterns }: SharedConfig) => {
-    const list = routes.map((route) => JSON.stringify(route)).join(', ');
-    return `ignorePatterns: [${list}, ...(${ignorePatterns} ?? [])]`;
+    const others = routes.filter((route) => !included.includes(route));
+    const list = [...printTexts(others), `...(${ignorePatterns} ?? [])`, ...printTexts(included)];
+    return `ignorePatterns: [${list.join(', ')}]`;
   };
   const whole = shared.find(({ name }) => name === text);
   if (whole) {
@@ -6842,7 +6895,7 @@ export function appendRouteTreeIgnores(
   viteConfigPath: string,
   configKey: ToolKey,
   routes: ReadonlyArray<string>,
-  replacesDefaults = false,
+  options: IgnoreOptions = {},
 ): boolean {
   const existing = existingConfigValue(viteConfigPath, configKey);
   if (!existing) {
@@ -6850,7 +6903,7 @@ export function appendRouteTreeIgnores(
   }
   const { source, start, text } = existing;
   const shared = sharedConfigs(viteConfigPath, source, configKey);
-  const updated = withRouteTreeIgnores(text, routes, { shared, replacesDefaults });
+  const updated = withRouteTreeIgnores(text, routes, { ...options, shared });
   if (updated === undefined) {
     return false;
   }
