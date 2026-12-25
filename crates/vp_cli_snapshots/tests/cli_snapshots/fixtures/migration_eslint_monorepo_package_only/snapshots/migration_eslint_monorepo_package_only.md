@@ -21,8 +21,8 @@ check root package.json
 {
   "name": "migration-eslint-monorepo-package-only",
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "vp -C . dev",
+    "build": "vp -C . build",
     "prepare": "vp config"
   },
   "devDependencies": {

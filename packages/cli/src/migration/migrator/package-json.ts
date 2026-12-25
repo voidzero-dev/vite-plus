@@ -54,6 +54,7 @@ interface PackageJsonRewriteOptions {
   retainedBundledPackages?: ReadonlySet<string>;
   // A workspace package without its own tsdown runs the one in the root.
   keepTsdown?: boolean;
+  projectPath?: string;
 }
 
 export function rewritePackageJson(
@@ -75,11 +76,12 @@ export function rewritePackageJson(
     catalogAdditions = new Set(),
     retainedBundledPackages,
     keepTsdown = false,
+    projectPath,
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration, projectPath)),
     );
     if (updated) {
       pkg.scripts = updated;

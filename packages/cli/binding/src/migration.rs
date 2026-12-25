@@ -381,6 +381,14 @@ pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bo
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
 }
 
+/// Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+/// this directory, where Vite runs in place.
+#[napi]
+pub fn can_pick_another_package(directory: String) -> bool {
+    vt_path::AbsolutePathBuf::new(directory.into())
+        .is_some_and(|directory| vp_app_target::can_pick_another_package(&directory))
+}
+
 /// Remove a top-level key from a recognized Vite config object.
 #[napi]
 pub fn remove_config_key(

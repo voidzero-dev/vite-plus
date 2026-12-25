@@ -86,8 +86,8 @@ check package.json
   "name": "migration-monorepo-pnpm",
   "version": "1.0.0",
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "vp -C . dev",
+    "build": "vp -C . build",
     "test:run": "vp test run",
     "test:ui": "vp test --ui",
     "test:coverage": "vp test run --coverage",

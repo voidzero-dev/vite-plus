@@ -83,8 +83,8 @@ check package.json
     "packages/*"
   ],
   "scripts": {
-    "dev": "vp dev",
-    "build": "vp build",
+    "dev": "vp -C . dev",
+    "build": "vp -C . build",
     "test:run": "vp test run",
     "test:ui": "vp test --ui",
     "test:coverage": "vp test run --coverage",

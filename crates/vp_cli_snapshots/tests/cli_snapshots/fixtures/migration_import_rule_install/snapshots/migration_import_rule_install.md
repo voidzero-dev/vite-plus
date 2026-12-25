@@ -103,7 +103,7 @@ test("application", () => {});
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vp build"
+    "build": "vp -C . build"
   },
   "devDependencies": {
     "lint-policy": "file:./lint-policy",

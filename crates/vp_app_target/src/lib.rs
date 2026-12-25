@@ -200,6 +200,24 @@ pub fn needs_elicitation(command: &str, cwd: &AbsolutePath) -> bool {
     !matches!(classify(command, cwd), Classification::RunInPlace(_))
 }
 
+/// Whether a bare `vp dev`, `vp build`, or `vp preview` can pick another package than the one in
+/// `cwd`, where Vite runs in place.
+pub fn can_pick_another_package(cwd: &AbsolutePath) -> bool {
+    let is_member = vt_workspace::find_workspace_root(cwd)
+        .is_ok_and(|(_, rel_from_root)| !rel_from_root.as_str().is_empty());
+    if is_member {
+        return false;
+    }
+    ["dev", "build", "preview"].iter().any(|command| match classify(command, cwd) {
+        Classification::RunInPlace(_) => false,
+        Classification::DefaultPackage { .. } => true,
+        Classification::WorkspaceRoot(workspace_root) => {
+            vt_workspace::load_package_graph(&workspace_root)
+                .map_or(true, |graph| graph.node_count() > 1)
+        }
+    })
+}
+
 /// Outcome of classifying a bare app command.
 enum Classification {
     /// Run in `cwd` unchanged. Carries the workspace root found for `cwd`
