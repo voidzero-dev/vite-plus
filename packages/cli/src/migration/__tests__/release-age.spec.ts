@@ -319,7 +319,7 @@ describe('release-age list of pnpm', () => {
   const allYaml = `minimumReleaseAgeExclude: ${JSON.stringify(managed)}\n`;
 
   it.each(['store-dir=${MISSING_PNPM_ENV}\n', 'store-dir-${MISSING_PNPM_ENV}=store\n'])(
-    'does not write to a project rc ignored by the YAML age gate: %s',
+    'prints the exemptions when pnpm drops the project rc containing %s',
     (line) => {
       vi.stubEnv('MISSING_PNPM_ENV', undefined);
       const npmrc = own + line;
@@ -328,7 +328,12 @@ describe('release-age list of pnpm', () => {
         npmrc,
         warnings: [expect.stringContaining(managed.join(', '))],
       });
-      expect(exemptPnpm('10.33.0', { npmrc: gate + npmrc }).changed).toBe(true);
+      writeUserFile('home/.npmrc', gate);
+      expect(exemptPnpm('10.33.0', { npmrc })).toMatchObject({
+        changed: false,
+        npmrc,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
     },
   );
 
@@ -375,43 +380,84 @@ describe('release-age list of pnpm', () => {
     });
   });
 
-  it.each([
-    ['.pnpmfile.cjs', '', ''],
-    ['.pnpmfile.mjs', 'pnpmfile: ["other.cjs"]\n', ''],
-    ['hooks/pnpmfile.cjs', 'pnpmfile: ["hooks/pnpmfile.cjs"]\n', ''],
-    ['hooks/pnpmfile.cjs', '', 'pnpmfile=hooks/pnpmfile.cjs\n'],
-    [
-      'node_modules/.pnpm-config/pnpm-plugin-test/pnpmfile.mjs',
-      'configDependencies: { pnpm-plugin-test: 1.0.0 }\n',
-      '',
-    ],
-  ])('prints instead of writing when %s contains minimumReleaseAgeExclude', (file, yaml, npmrc) => {
+  it.each(['.pnpmfile.cjs', '.pnpmfile.mjs'])('prints when %s mentions the list', (file) => {
     const hook = path.join(project, file);
-    fs.mkdirSync(path.dirname(hook), { recursive: true });
     fs.writeFileSync(hook, 'throw new Error("minimumReleaseAgeExclude");\n');
 
-    expect(exemptPnpm('10.33.0', { yaml: yamlGate + yaml, npmrc })).toMatchObject({
-      changed: false,
-      warnings: [expect.stringContaining(managed.join(', '))],
-    });
-    expect(exemptPnpm('10.33.0', { yaml: yamlGate + ownYaml + yaml, npmrc }).changed).toBe(true);
+    for (const yaml of [yamlGate, yamlGate + ownYaml]) {
+      expect(exemptPnpm('10.33.0', { yaml })).toMatchObject({
+        changed: false,
+        yaml,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
+    }
     fs.writeFileSync(hook, 'module.exports = {};\n');
-    expect(exemptPnpm('10.33.0', { yaml: yamlGate + yaml, npmrc }).changed).toBe(true);
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate }).changed).toBe(true);
   });
 
-  it.each(['10.33.0', '12.30.1'])('prints for a global pnpmfile on %s', (version) => {
-    const hook = path.join(home, 'global.cjs');
-    fs.writeFileSync(hook, '// minimumReleaseAgeExclude\n');
-    if (version.startsWith('10.')) {
-      writeUserFile('home/.npmrc', `global-pnpmfile=${hook}\n`);
-    } else {
-      writeUserFile('config/pnpm/config.yaml', `globalPnpmfile: ${JSON.stringify(hook)}\n`);
+  it.each<[string, PnpmFiles]>([
+    ['12.30.1', { yaml: 'globalPnpmfile: missing.mjs\n' }],
+    ['10.33.0', { npmrc: 'pnpmfile=missing.cjs\n' }],
+    ['12.30.1', { yaml: 'configDependencies: {}\n' }],
+  ])('prints for a configured source on pnpm %s with %j', (version, { yaml = '', npmrc }) => {
+    for (const list of ['', ownYaml]) {
+      const workspace = yamlGate + list + yaml;
+      expect(exemptPnpm(version, { yaml: workspace, npmrc })).toMatchObject({
+        changed: false,
+        yaml: workspace,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
     }
+  });
+
+  it('prints for include before writing a first list', () => {
+    const yaml = yamlGate + 'include: [{ from: other.yaml }]\n';
+    expect(exemptPnpm('12.30.1', { yaml })).toMatchObject({
+      changed: false,
+      yaml,
+      warnings: [expect.stringContaining(managed.join(', '))],
+    });
+    expect(exemptPnpm('12.30.1', { yaml: yaml + ownYaml }).changed).toBe(true);
+  });
+
+  it('ignores a pnpmfile key inside a workspace YAML table', () => {
+    const yaml = yamlGate + 'auditConfig: { pnpmfile: data }\n';
+    expect(exemptPnpm('12.30.1', { yaml }).changed).toBe(true);
+  });
+
+  it.each([
+    ['10.33.0', 'home/.npmrc', 'global-pnpmfile=missing.cjs\n'],
+    ['10.33.0', 'config/pnpm/rc', 'pnpmfile=missing.cjs\n'],
+    ['12.30.1', 'config/pnpm/config.yaml', 'globalPnpmfile: missing.mjs\n'],
+  ])('prints for a configured source on pnpm %s in %s', (version, file, content) => {
+    writeUserFile(file, content);
     expect(exemptPnpm(version, { yaml: yamlGate })).toMatchObject({
       changed: false,
       warnings: [expect.stringContaining(managed.join(', '))],
     });
   });
+
+  it.each(['pnpm_config_global_pnpmfile', 'NPM_CONFIG_PNPMFILE'])(
+    'prints when %s is set to an empty value',
+    (key) => {
+      vi.stubEnv(key, '');
+      expect(exemptPnpm('12.30.1', { yaml: yamlGate })).toMatchObject({
+        changed: false,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
+    },
+  );
+
+  it.each(['vite-plus@1.11.0', '!vite-plus', '@acme/widget'])(
+    'checks a complete inherited list with %s before the managed names',
+    (name) => {
+      writeUserFile('config/pnpm/rc', `minimum-release-age-exclude[]=${name}\n` + allRc);
+      const { changed, warnings } = exemptPnpm('10.33.0', { yaml: yamlGate });
+      const advice = expect.stringContaining(managed.join(', '));
+      expect(changed).toBe(false);
+      expect(warnings).toEqual(name === '@acme/widget' ? [] : [advice]);
+    },
+  );
 
   it('exempts exact Vitest packages when the project pins an unmanaged Vitest package', () => {
     const pin = '@vitest/eslint-plugin@1.6.11';
