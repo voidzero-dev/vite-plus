@@ -146,6 +146,17 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
     child.wait().await.map_err(|e| Error::Anyhow(e.into()))
 }
 
+/// Replace this process with the command, which keeps the process ID.
+///
+/// Returns only when the replacement fails. On success no destructor runs, and a
+/// child that this process started becomes a child of the new program.
+#[cfg(unix)]
+pub fn exec_in_place(mut cmd: Command) -> Error {
+    use std::os::unix::process::CommandExt;
+
+    Error::Anyhow(cmd.as_std_mut().exec().into())
+}
+
 /// Build a `tokio::process::Command` for shell execution.
 /// Uses `/bin/sh -c` on Unix, `cmd.exe /C` on Windows.
 #[must_use]
@@ -472,6 +483,19 @@ mod tests {
         let mut permissions = fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_in_place_returns_the_error_of_a_missing_program() {
+        let temp_dir = create_temp_dir();
+        let error = exec_in_place(Command::new(temp_dir.path().join("missing")));
+        assert!(matches!(
+            error,
+            Error::Anyhow(error)
+                if error.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+                    == Some(std::io::ErrorKind::NotFound)
+        ));
     }
 
     #[cfg(unix)]

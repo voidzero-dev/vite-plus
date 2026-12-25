@@ -1619,7 +1619,13 @@ fn run_case<'a>(
                         let status =
                             result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         let output = output.lock().unwrap().clone();
-                        (TerminationState::Exited(i64::from(status.exit_code())), output)
+                        // The PTY library reports 1 for every signal. Report
+                        // Ctrl+C as a shell does.
+                        let exit_code = match status.signal() {
+                            Some(signal) if signal.starts_with("Interrupt") => 130,
+                            _ => status.exit_code(),
+                        };
+                        (TerminationState::Exited(i64::from(exit_code)), output)
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let _ = killer.kill();

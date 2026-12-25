@@ -5,14 +5,16 @@ import { connect } from 'node:net';
 
 import { STEP_DEADLINE_MS, failAndStopGroup, linesWithin, parseListening } from './helpers.mjs';
 
-// A process manager signals only the launcher PID, so nothing else in the
+// A process manager signals only the launch PID, so nothing else in the
 // process group gets the signal.
-const args = ['preview', '--outDir', 'preview-output', '--host', '127.0.0.1', '--port', '0'];
+const commandArgs = { dev: [], preview: ['--outDir', 'preview-output'] };
 const signals = [
   // Vite closes the server on SIGTERM and exits by itself.
   { name: 'SIGTERM', status: [143, null] },
-  // Vite does not close the server on SIGINT. The signal ends the process.
+  // Vite does not close the server on these signals. They end the process.
   { name: 'SIGINT', status: [null, 'SIGINT'] },
+  { name: 'SIGHUP', status: [null, 'SIGHUP'] },
+  { name: 'SIGKILL', status: [null, 'SIGKILL'] },
 ];
 
 async function listenerInfo(stdout) {
@@ -25,18 +27,22 @@ async function listenerInfo(stdout) {
   assert.fail('Vite did not start listening');
 }
 
-async function run({ name, status }) {
+/** Start the server on `port`, stop it with the signal, and return the port that it used. */
+async function run(command, { name, status }, port) {
+  const args = [command, ...commandArgs[command], '--host', '127.0.0.1'];
+  args.push('--port', String(port), '--strictPort');
   const child = spawn('vp', args, { stdio: ['ignore', 'pipe', 'inherit'] });
-  const { port, pid } = await listenerInfo(child.stdout);
-  const response = await fetch(`http://127.0.0.1:${port}/`, {
+  const listener = await listenerInfo(child.stdout);
+  assert.equal(listener.pid, child.pid, 'the launch PID is the server');
+  const response = await fetch(`http://127.0.0.1:${listener.port}/`, {
     signal: AbortSignal.timeout(STEP_DEADLINE_MS),
   });
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /Project-local Vite preview/);
+  assert.match(await response.text(), /Project-local Vite/);
 
   child.kill(name);
   const exit = await once(child, 'exit', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) });
-  const socket = connect(port, '127.0.0.1');
+  const socket = connect(listener.port, '127.0.0.1');
   try {
     await assert.rejects(
       once(socket, 'connect', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) }),
@@ -46,14 +52,18 @@ async function run({ name, status }) {
   } finally {
     socket.destroy();
   }
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `Vite ended after ${name}`);
   assert.deepEqual(exit, status);
-  console.log(`${name} to the launch PID closed the port and left no Vite process`);
+  console.log(`vp ${command}: ${name} to the launch PID stopped the server`);
+  return listener.port;
 }
 
 try {
-  for (const signal of signals) {
-    await run(signal);
+  for (const command of process.argv.slice(2)) {
+    let port = 0;
+    for (const signal of signals) {
+      // Each later server binds the port that the previous one released.
+      port = await run(command, signal, port);
+    }
   }
 } catch (error) {
   failAndStopGroup(error);

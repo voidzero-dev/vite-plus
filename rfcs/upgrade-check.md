@@ -177,6 +177,7 @@ The cached notice is not displayed after:
 - `vp upgrade` (already handles version checking)
 - `vp implode` (removing the tool)
 - `vp lint` / `vp fmt` (too fast to benefit from a background check)
+- `vp dev` / `vp preview` on Unix (the server replaces the `vp` process, so `vp` cannot print a notice after it or reap the worker)
 - `vp --version` / `vp -V` (version display, keep it fast)
 - Any command with quiet/machine-readable flags (`--silent`, `-s`, `--json`, `--parseable`, `--format json/list`)
 - Shim invocations (`node`, `npm`, `npx` via vp)

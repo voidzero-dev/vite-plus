@@ -412,6 +412,10 @@ impl JsExecutor {
         args: &[String],
     ) -> Result<ExitStatus, Error> {
         let cmd = self.prepare_js_entry(project_path, node_binary, path_env, args)?;
+        #[cfg(unix)]
+        if replaces_launcher(args, std::process::id()) {
+            return Err(vp_command::exec_in_place(cmd).into());
+        }
         Ok(vp_command::execute_with_terminal_guard(cmd).await?)
     }
 
@@ -429,6 +433,19 @@ impl JsExecutor {
         }
         self.get_scripts_dir()
     }
+}
+
+/// Whether the JS entry point replaces this process instead of running as its child.
+///
+/// A process manager stops `vp dev` or `vp preview` through the process ID that it
+/// started, so that process must be the server. Windows has no equivalent.
+///
+/// As PID 1, such as in `docker run -it <image> vp dev`, this process stays the
+/// parent. Ctrl+C ends Vite through the default action of SIGINT, and the kernel
+/// discards that signal for PID 1.
+#[cfg(unix)]
+fn replaces_launcher(args: &[String], pid: u32) -> bool {
+    pid != 1 && matches!(args.first().map(String::as_str), Some("dev" | "preview"))
 }
 
 /// Resolve the version of the project-local `vite-plus`, if one is installed.
@@ -551,6 +568,18 @@ mod tests {
         let dir = std::env::temp_dir().join("vp-node-runtime-tests-vp-home");
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_server_command_outside_pid_1_replaces_the_launcher() {
+        let args = |command: &str| vec![command.to_owned(), "--port".to_owned()];
+        assert!(replaces_launcher(&args("dev"), 100));
+        assert!(replaces_launcher(&args("preview"), 100));
+        assert!(!replaces_launcher(&args("dev"), 1));
+        assert!(!replaces_launcher(&args("preview"), 1));
+        assert!(!replaces_launcher(&args("build"), 100));
+        assert!(!replaces_launcher(&[], 100));
     }
 
     #[test]

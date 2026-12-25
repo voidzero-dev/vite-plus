@@ -26,8 +26,8 @@ steps = [{ argv = ["node", "probe-in-process.mjs"], tty = false, timeout = 60000
 name = "command_preview_local_signal"
 vp = "local"
 skip-platforms = ["windows"]
-comment = "SIGTERM or SIGINT to the PID of project-local vp preview stops the server and leaves no process."
-steps = [{ argv = ["node", "probe-preview.mjs"], tty = false, timeout = 60000 }]
+comment = "A signal to the PID of project-local vp preview stops the server."
+steps = [{ argv = ["node", "probe-signals.mjs", "preview"], tty = false, timeout = 60000 }]
 
 # The watch probes start the launcher in its own process group, which the runner
 # does not stop. Each step timeout is longer than all deadlines of the probe, so
@@ -52,3 +52,10 @@ vp = "local"
 skip-platforms = ["windows"]
 comment = "SIGTERM or SIGINT to the PID of project-local vp pack --watch leaves no process."
 steps = [{ argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_dev_preview_global_signal"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "Global vp dev and vp preview hand their PID to the server, so a signal to that PID stops it and frees the port."
+steps = [{ argv = ["node", "probe-signals.mjs", "dev", "preview"], tty = false, timeout = 90000 }]
