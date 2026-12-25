@@ -237,13 +237,15 @@ pub fn rewrite_scripts(scripts_json: String, rules_yaml: String) -> Result<Optio
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `staged` - Whether lint-staged runs the commands
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_eslint(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_eslint(scripts_json: String, staged: Option<bool>) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_eslint(&scripts_json, staged.unwrap_or_default())
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 
@@ -255,13 +257,15 @@ pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
 /// # Arguments
 ///
 /// * `scripts_json` - The scripts section as a JSON string
+/// * `staged` - Whether lint-staged runs the commands
 ///
 /// # Returns
 ///
 /// * `updated` - The updated scripts JSON string, or `null` if no changes were made
 #[napi]
-pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
-    let updated = vp_migration::rewrite_prettier(&scripts_json).map_err(anyhow::Error::from)?;
+pub fn rewrite_prettier(scripts_json: String, staged: Option<bool>) -> Result<Option<String>> {
+    let updated = vp_migration::rewrite_prettier(&scripts_json, staged.unwrap_or_default())
+        .map_err(anyhow::Error::from)?;
     Ok(updated)
 }
 

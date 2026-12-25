@@ -1,4 +1,6 @@
-use crate::script_rewrite::{FlagConversion, ScriptRewriteConfig, rewrite_script};
+use crate::script_rewrite::{
+    FlagConversion, NO_UNMATCHED_ERROR_FLAG, ScriptRewriteConfig, rewrite_script,
+};
 
 const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
     source_command: "eslint",
@@ -32,14 +34,20 @@ const ESLINT_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
     // ESLint only warns about ignored files, but Oxlint fails when they leave nothing to lint.
     flag_conversions: &[FlagConversion {
         source_flags: &["--no-warn-ignored"],
-        target_flag: "--no-error-on-unmatched-pattern",
-        dedup_flag: "--no-error-on-unmatched-pattern",
+        target_flag: NO_UNMATCHED_ERROR_FLAG,
+        dedup_flag: NO_UNMATCHED_ERROR_FLAG,
     }],
+    staged: false,
 };
 
 /// Rewrite a single script: rename `eslint` → `vp lint` and strip ESLint-only flags.
 pub fn rewrite_eslint_script(script: &str) -> String {
     rewrite_script(script, &ESLINT_CONFIG)
+}
+
+/// The same for a command that lint-staged runs.
+pub fn rewrite_staged_eslint_script(script: &str) -> String {
+    rewrite_script(script, &ScriptRewriteConfig { staged: true, ..ESLINT_CONFIG })
 }
 
 #[cfg(test)]
@@ -290,5 +298,29 @@ mod tests {
             rewrite_eslint_script("bunx --bun eslint-plugin-foo"),
             "bunx --bun eslint-plugin-foo"
         );
+    }
+
+    #[test]
+    fn test_rewrite_staged_eslint_script() {
+        for (input, expected) in [
+            ("eslint --cache --fix", "vp lint --no-error-on-unmatched-pattern --fix"),
+            ("eslint", "vp lint --no-error-on-unmatched-pattern"),
+            (
+                "eslint --fix --no-error-on-unmatched-pattern",
+                "vp lint --fix --no-error-on-unmatched-pattern",
+            ),
+            (
+                "eslint '--no-error-on-unmatched-pattern'",
+                "vp lint '--no-error-on-unmatched-pattern'",
+            ),
+            ("eslint --no-warn-ignored --fix", "vp lint --no-error-on-unmatched-pattern --fix"),
+            (
+                "cross-env NODE_ENV=test eslint --fix",
+                "cross-env NODE_ENV=test vp lint --no-error-on-unmatched-pattern --fix",
+            ),
+            ("stylelint --fix", "stylelint --fix"),
+        ] {
+            assert_eq!(rewrite_staged_eslint_script(input), expected);
+        }
     }
 }

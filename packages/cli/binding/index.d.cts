@@ -4752,12 +4752,16 @@ export interface RetainedOxcImports {
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `staged` - Whether lint-staged runs the commands
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewriteEslint(scriptsJson: string): string | null;
+export declare function rewriteEslint(
+  scriptsJson: string,
+  staged?: boolean | undefined | null,
+): string | null;
 
 /**
  * Rewrite imports in all TypeScript/JavaScript files under a directory
@@ -4817,12 +4821,16 @@ export declare function rewriteNativePreviewPackConfigToTsc(
  * # Arguments
  *
  * * `scripts_json` - The scripts section as a JSON string
+ * * `staged` - Whether lint-staged runs the commands
  *
  * # Returns
  *
  * * `updated` - The updated scripts JSON string, or `null` if no changes were made
  */
-export declare function rewritePrettier(scriptsJson: string): string | null;
+export declare function rewritePrettier(
+  scriptsJson: string,
+  staged?: boolean | undefined | null,
+): string | null;
 
 /**
  * Rewrite scripts json content using rules from rules_yaml

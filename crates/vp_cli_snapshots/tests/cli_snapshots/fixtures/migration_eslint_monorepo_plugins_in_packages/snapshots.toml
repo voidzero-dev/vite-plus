@@ -7,5 +7,5 @@ steps = [
   { argv = ["vpt", "print-file", "packages/app/package.json"], comment = "workspace: eslint, eslint-plugin-vue, @typescript-eslint/parser removed; @typescript-eslint/utils preserved (reusable AST lib)", continue-on-failure = true },
   { argv = ["vpt", "print-file", "packages/lint-config/package.json"], comment = "the shared lint config keeps its plugin dependencies and ESLint peer", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "packages/app/eslint.config.mjs", "--assert-not", "file"], comment = "workspace eslint config is deleted", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "packages/app/.lintstagedrc.json"], comment = "workspace lint-staged rewritten (eslint --fix → vp lint --fix)", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "packages/app/.lintstagedrc.json"], comment = "workspace lint-staged rewritten to vp lint", continue-on-failure = true },
 ]

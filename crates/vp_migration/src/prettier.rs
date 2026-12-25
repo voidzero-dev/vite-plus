@@ -56,12 +56,18 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--check",
         dedup_flag: "--check",
     }],
+    staged: false,
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
 /// and convert `--list-different`/`-l` → `--check`.
 pub fn rewrite_prettier_script(script: &str) -> String {
     rewrite_script(script, &PRETTIER_CONFIG)
+}
+
+/// The same for a command that lint-staged runs.
+pub fn rewrite_staged_prettier_script(script: &str) -> String {
+    rewrite_script(script, &ScriptRewriteConfig { staged: true, ..PRETTIER_CONFIG })
 }
 
 #[cfg(test)]
@@ -291,5 +297,21 @@ mod tests {
 
         // --parser flag
         assert_eq!(rewrite_prettier_script("prettier --parser typescript --write ."), "vp fmt .");
+    }
+
+    #[test]
+    fn test_rewrite_staged_prettier_script() {
+        for (input, expected) in [
+            ("prettier --write", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier --ignore-unknown --write", "vp fmt --no-error-on-unmatched-pattern"),
+            ("prettier --check", "vp fmt --no-error-on-unmatched-pattern --check"),
+            (
+                "prettier --write --no-error-on-unmatched-pattern",
+                "vp fmt --no-error-on-unmatched-pattern",
+            ),
+            ("git add", "git add"),
+        ] {
+            assert_eq!(rewrite_staged_prettier_script(input), expected);
+        }
     }
 }
