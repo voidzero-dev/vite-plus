@@ -313,7 +313,7 @@ describe('rewriteTsxCommand', () => {
         "import fs from 'node:fs';\nfs.readdirSync(__dirname);\n",
       );
       fs.writeFileSync(path.join(dir, 'tools/plain.ts'), 'export {};\n');
-      // tsx resolves `require('./helper.js')` to `helper.ts`; `vpx` does not.
+      // `vpx` resolves `require('./helper.js')` to `helper.ts`, as tsx does.
       fs.writeFileSync(path.join(dir, 'helper.ts'), 'exports.x = 1;\n');
       fs.writeFileSync(path.join(dir, 'require-js.cts'), "const { x } = require('./helper.js');\n");
       fs.writeFileSync(path.join(dir, 'require-bare.cts'), "const { x } = require('./helper');\n");
@@ -428,14 +428,12 @@ describe('rewriteTsxCommand', () => {
         'tsx module-filename.ts',
         '`module-filename.ts` mixes import or export with CommonJS globals',
       ],
-      ['tsx template-require.cts', 'requires `./helper.js`, which only tsx resolves'],
       [
-        'node --require tsx/cjs --require ./require-js.cts ./builtin.cts',
-        '`./require-js.cts` requires `./helper.js`',
+        'node --require tsx/cjs --require ./esm.cts ./builtin.cts',
+        '`./esm.cts` uses import or export',
       ],
       ['generate && tsx generated.ts', '`generated.ts` does not exist yet'],
       ['tsx inner.ts', '`inner.ts` mixes import or export with CommonJS globals'],
-      ['tsx require-js.cts', 'requires `./helper.js`, which only tsx resolves to `./helper.ts`'],
     ])('keeps %s', (command, reason) => {
       expect(rewriteTsxCommand(command, dir)).toEqual({
         command,
@@ -459,6 +457,8 @@ describe('rewriteTsxCommand', () => {
       ['tsx esm-idioms.ts', 'vpx esm-idioms.ts'],
       ['tsx comment-only.ts', 'vpx comment-only.ts'],
       ['tsx require-bare.cts', 'vpx require-bare.cts'],
+      ['tsx require-js.cts', 'vpx require-js.cts'],
+      ['tsx template-require.cts', 'vpx template-require.cts'],
       ['tsx builtin.cts', 'vpx builtin.cts'],
       ['tsx node-module.ts', 'vpx node-module.ts'],
       ['tsx import-equals.cts', 'vpx import-equals.cts'],

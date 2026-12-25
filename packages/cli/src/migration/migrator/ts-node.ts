@@ -166,7 +166,7 @@ const TS_NODE_RUNNER: ScriptRunnerMigration = {
   },
   prepareRun: (args, context) => prepareTsNodeRun(args, context),
   scriptKeepReason(cwd, script) {
-    const reason = typescriptScriptKeepReason(cwd, script, 'ts-node');
+    const reason = typescriptScriptKeepReason(cwd, script);
     if (reason) {
       return reason;
     }

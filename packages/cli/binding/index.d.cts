@@ -5112,4 +5112,13 @@ export declare namespace oxcNode {
     sourceMap?: string;
   }
   export function transformsDep(path: string): boolean;
+  /**
+   * The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that
+   * apply to `parent`, for the CommonJS resolver.
+   */
+  export function tsconfigPathCandidates(
+    cwd: string,
+    parent: string,
+    specifier: string,
+  ): Array<string>;
 }

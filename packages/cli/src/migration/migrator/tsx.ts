@@ -22,7 +22,7 @@ import {
   rewriteScriptRunnerCommand,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import { lookupSetting, MODULE_REFERENCE_START } from './shared.ts';
+import { MODULE_REFERENCE_START } from './shared.ts';
 
 // tsx in command position: `tsx a.ts`, `npx tsx`, `--import tsx`, `--import=tsx`,
 // `-r tsx/cjs`, `node_modules\.bin\tsx.cmd`, or inside a quoted command, in any case, as
@@ -122,15 +122,6 @@ const COMMONJS_GLOBALS = [
 ] as const;
 // TypeScript's `export =`, which compiles to `module.exports`.
 const EXPORT_ASSIGNMENT = /(?:^|;)\s*export\s*=/m;
-// A relative `require()` of a JavaScript path, which tsx also resolves to TypeScript.
-const RELATIVE_REQUIRE =
-  /(?<![.\w$])require\s*\(\s*['"`](\.{1,2}\/[^'"`]+?)\.(js|cjs|mjs|jsx)['"`]/g;
-const TYPESCRIPT_EXTENSIONS = {
-  js: ['ts', 'tsx'],
-  cjs: ['cts'],
-  mjs: ['mts'],
-  jsx: ['tsx'],
-};
 const TSX_RUNNER: ScriptRunnerMigration = {
   name: 'tsx',
   dependencies: ['tsx'],
@@ -148,7 +139,7 @@ const TSX_RUNNER: ScriptRunnerMigration = {
   optionsWithValue: new Set([...WATCH_OPTIONS_WITH_VALUE, '--tsconfig']),
   testWithoutFilesReason: KEEP_TEST_GLOBS,
   envKeepReason,
-  scriptKeepReason: (cwd, script) => typescriptScriptKeepReason(cwd, script, 'tsx'),
+  scriptKeepReason: typescriptScriptKeepReason,
 };
 
 export type TsxCommandRewrite = ScriptRunnerCommandRewrite;
@@ -191,16 +182,14 @@ function envKeepReason(assignments: ReadonlyArray<string>): string | undefined {
 }
 
 /**
- * Why `vpx` would fail on a script that tsx runs, judged from its source. tsx resolves
- * `require('./a.js')` to `a.ts`, and compiles ES module syntax to CommonJS in a `.cts`
- * file and in a package without `"type": "module"`. `vpx` resolves `require()` as
- * Node.js does, rejects ES module syntax in a `.cts` file, and runs the other files as ES
- * modules, so `__dirname`, `__filename`, and `require` are not defined.
+ * Why `vpx` would fail on a script that tsx runs, judged from its source. tsx compiles ES
+ * module syntax to CommonJS in a `.cts` file and in a package without `"type": "module"`.
+ * `vpx` rejects ES module syntax in a `.cts` file, and runs the other files as ES modules,
+ * so `__dirname`, `__filename`, and `require` are not defined.
  */
 export function typescriptScriptKeepReason(
   cwd: string | undefined,
   script: string,
-  runner: string,
 ): string | undefined {
   // A glob is not checked: its files can differ when the command runs.
   if (
@@ -221,19 +210,6 @@ export function typescriptScriptKeepReason(
     return errorCode(error) === 'ENOENT'
       ? `\`${script}\` does not exist yet, so vp migrate cannot check it`
       : undefined;
-  }
-  if (runner === 'tsx') {
-    for (const [, base, extension] of source.matchAll(RELATIVE_REQUIRE)) {
-      const resolve = (ext: string) => path.resolve(path.dirname(file), `${base}.${ext}`);
-      const typescript = fs.existsSync(resolve(extension))
-        ? undefined
-        : lookupSetting(TYPESCRIPT_EXTENSIONS, extension)?.find((ext) =>
-            fs.existsSync(resolve(ext)),
-          );
-      if (typescript) {
-        return `\`${script}\` requires \`${base}.${extension}\`, which only ${runner} resolves to \`${base}.${typescript}\`; write the TypeScript extension`;
-      }
-    }
   }
   // A comment can start a line before ES module syntax, as in `/* banner */ import ...`.
   const code = stripComments(source);

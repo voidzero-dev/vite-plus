@@ -4,8 +4,9 @@
  * The CLIs pass `--require <dist/script-preload.cjs> --import <dist/script-register.js>`.
  * This preload runs first, before any user `--require` or `--import`, so a
  * `--require ./setup.ts` preload works too. It checks the Node.js version, installs the
- * CommonJS hook, and registers the in-thread ESM hooks where `canRegisterSyncHooks`
- * allows; elsewhere `script-register.js` registers off-thread ESM hooks instead.
+ * CommonJS resolver and hook, and registers the in-thread ESM hooks where
+ * `canRegisterSyncHooks` allows; elsewhere `script-register.js` registers off-thread ESM
+ * hooks instead.
  *
  * It uses the oxc-node hooks compiled into the Vite+ native binding (exported as
  * `oxcNode`). Adapted from oxc-node's `packages/core/register.mjs`; keep them in sync
@@ -19,9 +20,12 @@ import { isMainThread } from 'node:worker_threads';
 
 import { addHook } from 'pirates';
 
+import type { ResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
+import { createResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
 import {
   canRegisterSyncHooks,
+  createHelperResolver,
   flush,
   HELPER_MODULE_NAME,
   isCommonJsRequire,
@@ -29,7 +33,6 @@ import {
   loadOxcNode,
   rejectLostFieldName,
   resolveWithOxcNode,
-  routeHelperRequires,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
   threadWatchSink,
@@ -72,9 +75,27 @@ oxcNode.initializeLoader(tsconfig.path, tsconfig.source);
 oxcNode.setTransformDeps('typescript');
 
 setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
-// Node exposes this resolver on Module at runtime, but omits it from its public declarations.
-// @ts-expect-error _resolveFilename is Node's internal CommonJS resolver.
-routeHelperRequires(Module);
+
+// `require()` never reaches the `module.register()` hooks, and `registerHooks()` hands it
+// to Node.js' CommonJS resolution. Both call `Module._resolveFilename`, so oxc-node's
+// resolver wraps it, as upstream's `register.mjs` does. A `require()`, also one that
+// oxc-node compiled from an `import`, then finds what the import finds: `./lib.js` that
+// names `lib.ts`, a source before the output next to it, and tsconfig `paths`.
+// @ts-expect-error Node.js has `_resolveFilename` at runtime, but its declarations omit it.
+const CommonJsModule: { _resolveFilename: ResolveFilename } = Module;
+/* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
+const resolveFilename = CommonJsModule._resolveFilename;
+CommonJsModule._resolveFilename = createResolveFilename(resolveFilename, {
+  // Only oxc-node's own binding takes options before the specifier.
+  createResolve: (_options, specifier, context, nextResolve) =>
+    oxcNode.createResolve(specifier, context, nextResolve),
+  resolveHelper: createHelperResolver(resolveFilename),
+  takeWatchDependencies: oxcNode.takeWatchDependencies,
+  transformsDep: oxcNode.transformsDep,
+  tsconfigPathCandidates: oxcNode.tsconfigPathCandidates,
+  watch,
+});
+/* oxlint-enable no-underscore-dangle */
 
 const EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts', '.es6', '.es'];
 const NODE_MODULES = `${path.sep}node_modules${path.sep}`;

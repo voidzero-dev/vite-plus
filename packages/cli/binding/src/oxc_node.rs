@@ -65,6 +65,18 @@ pub fn take_watch_dependencies() -> Vec<String> {
     ::oxc_node::take_watch_dependencies()
 }
 
+/// The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that
+/// apply to `parent`, for the CommonJS resolver.
+#[napi(namespace = "oxcNode")]
+pub fn tsconfig_path_candidates(
+    env: Env,
+    cwd: String,
+    parent: String,
+    specifier: String,
+) -> Result<Vec<String>> {
+    ::oxc_node::tsconfig_path_candidates(env, cwd, parent, specifier)
+}
+
 /// The `import.meta.glob` calls expanded since the last call, while the report is on.
 #[napi(namespace = "oxcNode")]
 pub fn take_watch_globs() -> Vec<WatchGlob> {

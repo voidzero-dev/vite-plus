@@ -114,6 +114,13 @@ SCENARIOS['pinned-config'] = {
   ],
 };
 
+// The same file, which `require('./later.js')` looked for.
+SCENARIOS['created-required'] = {
+  ...SCENARIOS.created,
+  entry: './require.cts',
+  done: 'restarted after the file a require() looked for was created',
+};
+
 // The same change, for a glob in a file that a worker thread loads with require().
 SCENARIOS['glob-required'] = {
   ...SCENARIOS['glob-added'],
