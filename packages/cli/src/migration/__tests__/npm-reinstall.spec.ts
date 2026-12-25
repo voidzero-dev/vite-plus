@@ -159,6 +159,30 @@ describe('prepareNpmReinstall', () => {
     expect(Object.keys(packages)).toEqual(moved ? ['node_modules/vitepress'] : Object.keys(locked));
   });
 
+  it('restores a Vite install inside a Vue plugin that was moved aside too', () => {
+    const rootDir = createTempDir();
+    const pluginInstall = path.join(rootDir, 'node_modules', '@vitejs', 'plugin-vue');
+    const nestedVite = path.join(pluginInstall, 'node_modules', 'vite');
+    writePackage(pluginInstall, '@vitejs/plugin-vue');
+    writePackage(nestedVite, 'vite');
+    fs.writeFileSync(path.join(rootDir, 'package.json'), JSON.stringify(vueRule));
+    fs.writeFileSync(
+      path.join(rootDir, 'package-lock.json'),
+      JSON.stringify({
+        packages: {
+          'node_modules/@vitejs/plugin-vue': { version: '5.2.4' },
+          'node_modules/@vitejs/plugin-vue/node_modules/vite': { version: '5.4.21' },
+        },
+      }),
+    );
+
+    const preparation = prepareNpmReinstall(rootDir);
+    expect(fs.existsSync(pluginInstall)).toBe(false);
+
+    preparation.restore();
+    expect(fs.existsSync(path.join(nestedVite, 'package.json'))).toBe(true);
+  });
+
   it('does not throw on a malformed package-lock.json and still prunes install trees', () => {
     const rootDir = createTempDir();
     const workspaceDir = path.join(rootDir, 'packages', 'app');

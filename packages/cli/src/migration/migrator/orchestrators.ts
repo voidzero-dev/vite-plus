@@ -76,6 +76,7 @@ import {
   workspaceUsesWebdriverio,
   workspaceSupportsCatalog,
   workspaceUsesWebdriverioProvider,
+  yarnScriptsNeedVitePlus,
   yarnSupportsPreapprovedPackages,
   wrapLazyPluginsInViteConfig,
 } from '../migrator.ts';
@@ -754,6 +755,16 @@ export function rewriteMonorepoProject(
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);
+    }
+    if (
+      packageManager === PackageManager.yarn &&
+      yarnScriptsNeedVitePlus(pkg, packageManagerVersion, yarnHoisting?.limit)
+    ) {
+      const canonicalSpec =
+        supportCatalog && !VITE_PLUS_VERSION.startsWith('file:')
+          ? (catalogDependencyResolver?.preferredCatalogSpec ?? 'catalog:')
+          : VITE_PLUS_VERSION;
+      pkg.devDependencies = { ...pkg.devDependencies, [VITE_PLUS_NAME]: canonicalSpec };
     }
     // If this SUB-workspace now depends on `vite-plus` and Yarn isolates its
     // hoisting (via the root `nmHoistingLimits` OR the workspace's own

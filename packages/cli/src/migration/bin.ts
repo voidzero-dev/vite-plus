@@ -52,6 +52,7 @@ import type {
 } from './migrator.ts';
 import {
   addFrameworkShim,
+  addVitePlusForYarnScripts,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
   checkElectronViteVersion,
@@ -1890,6 +1891,18 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       (await reconcileBootstrap(retainedImportDependencies))
     ) {
       didMigrate = true;
+      needsInstall = true;
+    }
+    if (
+      didMigrate &&
+      packageManager === PackageManager.yarn &&
+      packageManagerVersion !== UNKNOWN_PACKAGE_MANAGER_VERSION &&
+      addVitePlusForYarnScripts(
+        workspaceInfoOptional.rootDir,
+        workspaceInfoOptional.packages,
+        packageManagerVersion,
+      )
+    ) {
       needsInstall = true;
     }
 

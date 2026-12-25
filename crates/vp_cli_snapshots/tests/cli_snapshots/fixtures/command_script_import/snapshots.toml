@@ -269,6 +269,19 @@ comment = "Node also accepts an absolute POSIX path for the public preload."
 steps = [["node", "resolved-import.mjs", "path"]]
 
 [[case]]
+name = "script_import_standard_decorators"
+vp = ["local", "global"]
+cwd = "standard-decorators"
+env = { VP_NODE_VERSION = "22.18.0" }
+comment = "Without experimentalDecorators, the public preload runs standard decorators and accessor fields. Node.js 22.18.0 uses the asynchronous hooks, and 24.22.1 uses the synchronous hooks."
+steps = [
+  { argv = ["node", "--import", "vite-plus/register", "./main.ts"], comment = "An ES module" },
+  { argv = ["node", "--import", "vite-plus/register", "./main.cts"], comment = "CommonJS" },
+  { argv = ["node", "--import", "vite-plus/register", "./main.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["node", "--import", "vite-plus/register", "./main.cts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+]
+
+[[case]]
 name = "script_import_native_watch"
 vp = "global"
 comment = "A public preload preserves Node.js native watch mode."
