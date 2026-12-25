@@ -566,14 +566,14 @@ describe('a variable that changes while several builds run in a test process', (
   /**
    * Do `steps`: the name of an app is the load of its build, and then each hook of
    * it. The env of `broken` is not valid. `test` is a module of the tests that
-   * Vitest transforms. Another text is a new value.
+   * Vitest transforms. Another text is a new value, and `undefined` deletes it.
    */
-  function run(steps: Array<string>): void {
+  function run(steps: Array<string | undefined>): void {
     const envs = new Map<string, KeptEnv | undefined>();
     for (const step of steps) {
       if (step === 'test') {
         tests?.run(() => {});
-      } else if (!apps.has(step)) {
+      } else if (step === undefined || !apps.has(step)) {
         vi.stubEnv('TITLE', step);
       } else if (envs.has(step)) {
         envs.get(step)?.ensure();
@@ -631,6 +631,23 @@ describe('a variable that changes while several builds run in a test process', (
       environment: 'docs',
       variables: { TITLE: 'new' },
     });
+  });
+
+  it.each([
+    ['api', undefined],
+    ['cms', undefined],
+    ['api', 'old'],
+    ['cms', 'old'],
+  ])('is as before when a test sets it back next to `%s`: %s', (app, before) => {
+    // Only the apps declare it.
+    varlock.graphs.test = { config: {} };
+    start(false);
+    userEnv = { ...userEnv, TITLE: before };
+    vi.stubEnv('TITLE', before);
+    // `web` gets the new value, and the process has the env of `app` when the old one comes back.
+    run([app, 'new', 'web', app, before, 'web']);
+    endCommand(tests);
+    expect(process.env.TITLE).toBe(before);
   });
 
   it.each(['web', 'cli'])('has its old value after an invalid env, next to `%s`', (app) => {
