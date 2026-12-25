@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import type {
   InlineConfig,
+  Logger,
   ResolvedConfig,
   TsdownHandle,
   UserConfig,
@@ -90,6 +91,22 @@ function externalDtsTypeOnlyPlugin() {
   };
 }
 
+function isQuiet({ level }: Logger): boolean {
+  return level === 'error' || level === 'silent';
+}
+
+/**
+ * Warn through the loggers of the configs, so that `failOnWarn`, `suppressWarnings`,
+ * and `logLevel` apply. `warnOnce` also records a warning that `logLevel` hides, so
+ * quiet loggers come last.
+ */
+function warnOnceForConfigs(configs: Array<ResolvedConfig>, message: string): void {
+  const loggers = new Set(configs.map((config) => config.logger));
+  for (const logger of [...loggers].toSorted((a, b) => Number(isQuiet(a)) - Number(isQuiet(b)))) {
+    logger.warnOnce(message);
+  }
+}
+
 const cli = cac('vp pack');
 cli.help();
 
@@ -157,6 +174,12 @@ cli
     if (input.length > 0) {
       flags.entry = input;
     }
+
+    const viteManifest = module.createRequire(import.meta.url).resolve('vite/package.json');
+    const rolldownMismatch = describeRolldownMismatch(
+      parseJsonObject(readFileSync(viteManifest, 'utf8')),
+      Rolldown.VERSION,
+    );
 
     async function runBuild(): Promise<TsdownHandle> {
       // The context that tsdown passes to a config function. `watch` acts on this build.
@@ -299,6 +322,9 @@ cli
       if (flags.concurrency !== undefined && configs.some((config) => config.watch)) {
         globalLogger.warn('`--concurrency` is not supported in watch mode and will be ignored.');
       }
+      if (rolldownMismatch) {
+        warnOnceForConfigs(configs, rolldownMismatch);
+      }
       if (tsrsNotice) {
         tsrsNotice.config.logger.info(tsrsNotice.message());
       } else if (typescriptPath && cli.options.debug) {
@@ -311,14 +337,6 @@ cli
       return build.handle;
     }
 
-    const viteManifest = module.createRequire(import.meta.url).resolve('vite/package.json');
-    const mismatch = describeRolldownMismatch(
-      parseJsonObject(readFileSync(viteManifest, 'utf8')),
-      Rolldown.VERSION,
-    );
-    if (mismatch) {
-      globalLogger.warn(mismatch);
-    }
     await runBuild();
   });
 

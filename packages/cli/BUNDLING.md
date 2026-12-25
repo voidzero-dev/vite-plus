@@ -67,7 +67,7 @@ The bundle contains no Rolldown. The modules in `src/pack-rolldown/` replace the
 
 Rolldown accepts a built-in plugin only from the same Rolldown version (before Rolldown 1.4, only from the same instance), and `vite` exports such plugins. With the Rolldown of the active `vite`, `pack.plugins` accepts them. The declarations of `vite-plus/pack` import the Rolldown types from `vite`, so the types of these plugins also match. `Rolldown` and the options of `dts.oxc` are exceptions: their types come from `vite/rolldown` and `vite/rolldown/experimental`. Upstream Vite has no such entries, and there TypeScript does not check these two.
 
-The build fails when tsdown imports a name that the host modules do not export. `vp pack` prints a warning when a replacement brings a Rolldown outside the range that tsdown declares, because vite-ecosystem-ci tests newer versions. It stops with an error when the active `vite` has no Rolldown, as with Vite 7.
+The build fails when tsdown imports a name that the host modules do not export. `vp pack` prints a warning when a replacement brings a Rolldown outside the range that tsdown declares, because vite-ecosystem-ci tests newer versions. The logger of each pack config reports it, so `failOnWarn` makes the build fail. It stops with an error when the active `vite` has no Rolldown, as with Vite 7.
 
 The host loads Rolldown with a synchronous `require`, so that `require('vite-plus/pack')` works. `src/pack.ts` imports `vite` first. Otherwise, Node.js rejects the `require` while a parallel `import('vite')` loads the same module (`ERR_REQUIRE_ESM_RACE_CONDITION`). The `vp pack` command does not need this import, and it would load all of Vite for each build.
 

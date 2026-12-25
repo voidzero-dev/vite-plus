@@ -56,8 +56,48 @@ Build runs upstream Vite 8.4.6: true
 ```
 VITE+ - The Unified Toolchain for the Web
 
-$ node nested-build.mjs
+$ node run-command.mjs vp build --logLevel error
 Build runs upstream Vite 8.4.6: true
+```
+
+## `vp run nested-build`
+
+Without the variable, `vp run` does not restore the cached build.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+$ node run-command.mjs vp build --logLevel error ○ cache miss: env 'VP_USE_PROJECT_VITE' removed, executing
+error: Failed to resolve vite command: GenericFailure, Expected @voidzero-dev/vite-plus-core@<version>, but found vite@8.4.6 at <workspace>/node_modules/.pnpm/vite@8.4.6/node_modules/vite/package.json. Run `vp migrate` to align the Vite alias, then run `vp install`. To run this Vite, set `VP_USE_PROJECT_VITE=1`.
+```
+
+## `VP_USE_PROJECT_VITE=1 vp run nested-run`
+
+The variable also reaches the tasks of a nested `vp run`.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+$ node run-command.mjs vp run nested-build
+$ node run-command.mjs vp build --logLevel error ◉ cache hit, replaying
+Build runs upstream Vite 8.4.6: true
+
+---
+vp run: cache hit, <duration> saved.
+```
+
+## `vp run nested-run`
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+$ node run-command.mjs vp run nested-build ○ cache miss: env 'VP_USE_PROJECT_VITE' removed, executing
+$ node run-command.mjs vp build --logLevel error ○ cache miss: env 'VP_USE_PROJECT_VITE' removed, executing
+error: Failed to resolve vite command: GenericFailure, Expected @voidzero-dev/vite-plus-core@<version>, but found vite@8.4.6 at <workspace>/node_modules/.pnpm/vite@8.4.6/node_modules/vite/package.json. Run `vp migrate` to align the Vite alias, then run `vp install`. To run this Vite, set `VP_USE_PROJECT_VITE=1`.
 ```
 
 ## `vp test run`

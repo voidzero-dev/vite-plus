@@ -25,6 +25,9 @@
 //! - **Leave it out** if it carries secrets, controls the task runner itself
 //!   (`VP_REMOTE_CACHE*`, `VP_RUN*`), or is a one-shot handoff marker meant only
 //!   for the next process (`VP_RAW_SUBCOMMAND`, `VP_DUMP_DIRS`).
+//! - **Leave it out and request it** if it changes the result of a task, such as
+//!   `VP_USE_PROJECT_VITE`. A `vp` process in the task reads it with `getEnv` from
+//!   `@voidzero-dev/vite-task-client`, and the runner adds it to the cache key.
 
 // ── Config: read once at startup via EnvConfig ──────────────────────────
 
@@ -118,9 +121,9 @@ pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
 ///
 /// Ecosystem CI overrides every `vite` dependency with upstream Vite. The
 /// resolver in `packages/cli/src/resolve-vite.ts` accepts the replacement only
-/// if the project resolves the same `vite` package as the CLI, or none. The
-/// installed package already decides which Vite runs, so the value does not
-/// affect the cache key of a task.
+/// if the project resolves the same `vite` package as the CLI, or none. A cached
+/// result from upstream Vite is not valid without the variable, so
+/// `packages/cli/src/bin.ts` requests it from `vp run` in a cached task.
 pub const VP_USE_PROJECT_VITE: &str = "VP_USE_PROJECT_VITE";
 
 /// Runtime settings passed from vp check to its formatter and linter.

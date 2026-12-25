@@ -20,7 +20,8 @@ export default defineConfig({
   ],
   run: {
     tasks: {
-      'nested-build': { command: 'node nested-build.mjs' },
+      'nested-build': { command: 'node run-command.mjs vp build --logLevel error' },
+      'nested-run': { command: 'node run-command.mjs vp run nested-build' },
     },
   },
 });
