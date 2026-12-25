@@ -13,14 +13,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
-import type { ViteCommand } from '../binding/index.js';
+import type { InProcessCommand } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
 import { doc } from './resolve-doc.ts';
 import { fmt } from './resolve-fmt.ts';
 import { lint } from './resolve-lint.ts';
-import { pack } from './resolve-pack.ts';
+import { pack, PACK_BIN } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
 import { errorMessage } from './utils/error.ts';
@@ -72,17 +72,22 @@ async function loadCliConfig(
 }
 
 /**
- * Run the dev or preview server command in this process, as `vite` would run.
- * The launcher's process ID is then the server's, so a signal to it reaches
- * Vite, and Node.js options such as `--inspect` or `--cpu-prof` cover Vite.
+ * Run Vite, Vitest, or the pack entry in this process, as its own command
+ * would run. The launcher's process ID is then the tool's, so a signal to it
+ * reaches the tool, and Node.js options such as `--inspect` or `--cpu-prof`
+ * cover the tool.
  */
-async function runInProcess(command: ViteCommand): Promise<void> {
+async function runInProcess(command: InProcessCommand): Promise<void> {
   Object.assign(process.env, command.env);
   process.chdir(command.cwd);
-  process.argv = [process.execPath, command.entry, ...command.args];
-  // Vite writes through this process's stdio. Let pipe writes queue, as they
-  // do when Vite opens its own stdio, so a slow reader cannot stall the server.
-  if (process.platform !== 'win32') {
+  // Change the array in place. Vitest's parser keeps the array that it finds at
+  // import, and `resolve-test.ts` can import the parser before this call.
+  process.argv.splice(0, process.argv.length, process.execPath, command.entry, ...command.args);
+  // The tool writes through this process's stdio, where pipe writes block. Vite
+  // and Vitest queue them in their own processes, so a slow reader cannot stall
+  // the tool. The pack entry keeps blocking writes there: it exits right after
+  // it reports an error, and the exit would drop a queued report.
+  if (process.platform !== 'win32' && path.basename(command.entry) !== PACK_BIN) {
     for (const stream of [stdout, stderr]) {
       if (!stream.isTTY) {
         setBlocking(stream, false);
@@ -194,6 +199,7 @@ if (maybePrintCommandHelp(args)) {
   await import('./staged/bin.js');
 } else {
   // All other commands — delegate to Rust core via NAPI binding
+  let inProcessCommand: InProcessCommand | undefined;
   try {
     const initInspection = inspectInitCommand(command, args.slice(1));
     if (initInspection.handled && initInspection.viteConfigPathWithExistingKey) {
@@ -203,7 +209,7 @@ if (maybePrintCommandHelp(args)) {
       process.exit(0);
     }
 
-    const { exitCode, viteCommand } = await run({
+    const result = await run({
       nodeExecPath: process.execPath,
       lint: checkTool(lint),
       pack,
@@ -218,24 +224,25 @@ if (maybePrintCommandHelp(args)) {
       nodeVersion: process.version,
       explicitChdir,
       invocationDir,
-      // A Worker cannot change the working directory, so it keeps Vite in a
+      // A Worker cannot change the working directory, so it keeps the tool in a
       // child process. Rust decides which command can run in this process.
-      viteInProcess: isMainThread,
+      inProcess: isMainThread,
       args: rustCliArgs,
     });
 
-    let finalExitCode = exitCode;
-    if (exitCode === 0) {
+    inProcessCommand = result.inProcessCommand;
+    let finalExitCode = result.exitCode;
+    if (finalExitCode === 0) {
       try {
-        const result = await applyToolInitConfigToViteConfig(initInspection);
-        if (result.action === 'added') {
+        const init = await applyToolInitConfigToViteConfig(initInspection);
+        if (init.action === 'added') {
           log(
-            `Added '${accent(result.configKey)}' to '${accent(path.basename(result.viteConfigPath))}'.`,
+            `Added '${accent(init.configKey)}' to '${accent(path.basename(init.viteConfigPath))}'.`,
           );
         }
-        if (result.action === 'skipped-existing') {
+        if (init.action === 'skipped-existing') {
           log(
-            `Skipped initialization: '${accent(result.configKey)}' already exists in '${accent(path.basename(result.viteConfigPath))}'.`,
+            `Skipped initialization: '${accent(init.configKey)}' already exists in '${accent(path.basename(init.viteConfigPath))}'.`,
           );
         }
       } catch (error) {
@@ -244,14 +251,14 @@ if (maybePrintCommandHelp(args)) {
       }
     }
 
-    if (viteCommand) {
-      // Vite keeps this process running and exits by itself.
-      await runInProcess(viteCommand);
-    } else {
+    if (!inProcessCommand) {
       process.exit(finalExitCode);
     }
   } catch (error) {
     errorMsg(errorMessage(error));
     process.exit(1);
   }
+  // The tool exits by itself, with its own exit code. Do not catch its errors:
+  // Node.js then reports them as it does when the tool runs directly.
+  await runInProcess(inProcessCommand);
 }

@@ -6,7 +6,7 @@ import type { JsCommandContext, JsCommandResolvedResult } from '../binding/index
 import { resolveCore } from './resolve-core.ts';
 import { DEFAULT_ENVS } from './utils/constants.ts';
 
-const PACK_BIN = 'pack-bin.js';
+export const PACK_BIN = 'pack-bin.js';
 
 /**
  * Returns the pack entry of the `vite-plus` installation that resolves from
