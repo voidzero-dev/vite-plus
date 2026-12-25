@@ -8,7 +8,8 @@
 use std::{
     ffi::{OsStr, OsString},
     hash::{DefaultHasher, Hash, Hasher},
-    process::{Command, Stdio},
+    path::Path,
+    process::{Command, Output, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -100,7 +101,9 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     let call = call_id(tool, args, &cwd);
     let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
     let mut depth = 0;
-    let mut skipped = Vec::new();
+    let asked = asked_directories();
+    let is_question = asked.is_some();
+    let mut skipped = asked.unwrap_or_default();
     if let Some(previous) = Handoff::from_env() {
         depth = previous.depth_at(time);
         // A manager that changes the call to come back looks like a program that
@@ -119,15 +122,17 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
             }
             return 1;
         }
-        skipped = previous.skipped_for(pid, call, |previous| {
-            if tool == "node" {
-                runs_the_shim(&previous.tool, &cwd, &env)
-            } else {
-                // Only `node` can answer the question. A program behind another
-                // tool rarely replaces itself with the same call.
-                previous.pid == pid
-            }
-        });
+        skipped.extend(previous.skipped_for(pid, call, |previous| {
+            let came_back = match tool {
+                // A question must not start another one, or they never end.
+                "node" if is_question => Some(true),
+                "node" => ask(previous, &cwd, &env),
+                _ => None,
+            };
+            // Without an answer, a manager that uses `exec` is more likely than a
+            // program that replaces itself with the same call.
+            came_back.unwrap_or(previous.pid == pid)
+        }));
     }
 
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -154,42 +159,62 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     exec::exec_tool_with_var(&system_path, args, env, handoff)
 }
 
-/// Whether `node` is a version manager that runs the Vite+ shim in `cwd`.
+/// Ask the `node` of `previous` whether it is a version manager that runs the
+/// Vite+ shim in `cwd`. See [`came_back`] for the result.
 ///
 /// The file does not show this: a manager can be a script, a link, or a copy, and
-/// a script can also start a fixed Node.js. A `node` that selects a version prints
-/// a path, and one that comes back prints the answer of the shim.
-fn runs_the_shim(node: &str, cwd: &AbsolutePath, env: &ToolPathEnv) -> bool {
-    Command::new(node)
+/// a script can also start a fixed Node.js.
+fn ask(previous: &Handoff, cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
+    let mut asked = previous.skipped.clone();
+    asked.push(previous.directory.clone());
+    let output = Command::new(&previous.tool)
         .args(QUERY)
         .current_dir(cwd.as_path())
         .envs(env.clone().into_envs())
         // User preloads belong to the actual command, not to this question.
         .env_remove("NODE_OPTIONS")
-        .env(env_vars::VP_SYSTEM_NODE_QUERY, "1")
+        .env(env_vars::VP_SYSTEM_NODE_QUERY, serde_json::to_string(&asked).ok()?)
         .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|output| is_shim_answer(&output.stdout))
+        .stderr(Stdio::null())
+        .output();
+    came_back(&output.ok()?)
 }
 
-/// A manager can print other lines before it runs the shim.
-fn is_shim_answer(stdout: &[u8]) -> bool {
-    String::from_utf8_lossy(stdout).trim().lines().last() == Some(SHIM_ANSWER)
+/// Read the output of a `node` that ran a [`QUERY`]: `Some(true)` if it ran the
+/// shim, `Some(false)` if it ran a Node.js, `None` if it gave no answer, for
+/// example because it failed.
+fn came_back(output: &Output) -> Option<bool> {
+    // A manager can print other lines.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last_line = stdout.trim().lines().last()?;
+    if output.status.success() && Path::new(last_line).is_absolute() {
+        return Some(false);
+    }
+    stdout.lines().any(|line| line == SHIM_ANSWER).then_some(true)
+}
+
+/// The directories to skip if this process is a part of a question. They contain
+/// the manager that is asked, which can run the shim for other commands too.
+fn asked_directories() -> Option<Vec<String>> {
+    let asked = std::env::var(env_vars::VP_SYSTEM_NODE_QUERY).ok()?;
+    Some(serde_json::from_str(&asked).unwrap_or_default())
 }
 
 /// Answer a [`QUERY`], because a version manager runs the shim. Returns `None` if
-/// this run is not a part of such a question.
+/// this run is not such a question.
 pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
-    if !is_query(tool, args) {
+    if !is_query(tool, args) || asked_directories().is_none() {
         return None;
     }
-    output::print_and_flush(&mut std::io::stdout(), &format!("{SHIM_ANSWER}\n"));
+    // The manager can leave an unfinished line.
+    output::print_and_flush(&mut std::io::stdout(), &format!("\n{SHIM_ANSWER}\n"));
     Some(0)
 }
 
-/// A manager can also start other Node.js programs, which inherit the variable.
+/// A manager can add options to the question.
 fn is_query(tool: &str, args: &[String]) -> bool {
-    tool == "node" && args == QUERY && std::env::var_os(env_vars::VP_SYSTEM_NODE_QUERY).is_some()
+    let mut options = args.windows(2).take_while(|pair| pair[0].starts_with('-'));
+    tool == "node" && options.any(|pair| pair == QUERY)
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
@@ -252,25 +277,40 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_line_answers_the_question() {
-        assert!(is_shim_answer(b"vite-plus-shim\n"));
-        assert!(is_shim_answer(b"manager: no version\r\nvite-plus-shim\r\n"));
-        assert!(!is_shim_answer(b"/usr/bin/node\n"));
-        assert!(!is_shim_answer(b"vite-plus-shim\n/usr/bin/node\n"));
-        assert!(!is_shim_answer(b""));
+    fn an_answer_is_the_reply_of_the_shim_or_a_path() {
+        let output = |success: bool, stdout: &str| {
+            let command = if success { "exit 0" } else { "exit 3" };
+            let shell = if cfg!(windows) { ["cmd", "/c"] } else { ["sh", "-c"] };
+            let status = Command::new(shell[0]).args([shell[1], command]).status().unwrap();
+            Output { status, stdout: stdout.into(), stderr: Vec::new() }
+        };
+        let node = std::env::temp_dir().join("node");
+        let node = node.display();
+        for (success, stdout, expected) in [
+            (true, "\nvite-plus-shim\n".to_owned(), Some(true)),
+            (true, "using system node: \r\nvite-plus-shim\r\n\x1b[0m".to_owned(), Some(true)),
+            (false, "\nvite-plus-shim\n".to_owned(), Some(true)),
+            (true, format!("{node}\n"), Some(false)),
+            (true, format!("using node 22\n{node}\n"), Some(false)),
+            (false, format!("{node}\n"), None),
+            (false, String::new(), None),
+            (true, "using node 22\n".to_owned(), None),
+        ] {
+            assert_eq!(came_back(&output(success, &stdout)), expected, "{stdout:?}");
+        }
     }
 
     #[test]
-    fn only_the_question_itself_gets_an_answer() {
-        let query = QUERY.map(str::to_owned);
-        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, Some("1"), || {
-            assert!(is_query("node", &query));
-            assert!(!is_query("npm", &query));
-            assert!(!is_query("node", &["script.js".to_owned()]));
-        });
-        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, None::<&str>, || {
-            assert!(!is_query("node", &query));
-        });
+    fn a_question_can_have_more_options() {
+        let is_query = |tool, args: &[&str]| {
+            is_query(tool, &args.iter().map(|&a| a.into()).collect::<Vec<_>>())
+        };
+        assert!(is_query("node", &QUERY));
+        assert!(is_query("node", &["--no-warnings", "-p", "process.execPath", "--verbose"]));
+        // A manager can pass the arguments to its own script.
+        assert!(!is_query("node", &["select.js", "-p", "process.execPath"]));
+        assert!(!is_query("node", &["-p"]));
+        assert!(!is_query("npm", &QUERY));
     }
 
     #[test]
