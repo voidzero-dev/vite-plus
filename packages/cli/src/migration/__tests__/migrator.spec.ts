@@ -15667,17 +15667,20 @@ export default { ...options };
       expect(hasStandaloneOxcConfigs(workspaceInfo)).toBe(true);
       expect(hasStandaloneOxcConfigs(workspaceInfo, { includeConflicts: true })).toBe(true);
 
+      const report = createMigrationReport();
       const result = finalizeExistingVitePlusFullConfigs(workspaceInfo, {
         eslintMigrated: false,
         prettierMigrated: false,
         tsupMigrated: false,
         mergeStandaloneOxc: true,
-        report: createMigrationReport(),
+        report,
       });
 
       expect(result).toEqual({ changed: true, needsInstall: false });
-      expect(fs.existsSync(oxlintPath)).toBe(false);
       expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain('"no-console": "warn"');
+      // As in a first migration, any mention of the file keeps it on disk after the merge.
+      expect(report.warnings).toEqual([expect.stringContaining('Kept .oxlintrc.json')]);
+      expect(fs.readFileSync(oxlintPath, 'utf8')).toBe(oxlintContent);
     }
   });
 

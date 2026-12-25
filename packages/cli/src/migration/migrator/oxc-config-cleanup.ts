@@ -6,6 +6,7 @@ import type { WorkspacePackage } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
+import { OXFMT_JSON_CONFIG_FILES, OXLINT_JSON_CONFIG_FILES } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
 import {
   configPathInRealDirectory,
@@ -142,14 +143,37 @@ function namedOxcConfigs(
 }
 
 /**
+ * Get the project configs that this run did not merge, such as the ones in workspace packages when
+ * `vp migrate --full` merges only the root. A script that selects one does not use a merged config,
+ * even though both have the same file name. A symlink to a merged config still counts as that config.
+ */
+function findUnmergedConfigs(
+  projects: ReadonlyArray<string>,
+  configs: Array<string>,
+): MergedOxcConfigs {
+  const targets = new Set(configs.map((config) => fs.realpathSync(config)));
+  const unmerged: MergedOxcConfigs = new Map();
+  for (const directory of projects) {
+    for (const name of [...OXLINT_JSON_CONFIG_FILES, ...OXFMT_JSON_CONFIG_FILES]) {
+      const file = path.join(directory, name);
+      if (fs.existsSync(file) && !targets.has(fs.realpathSync(file))) {
+        unmerged.set(file, path.join(directory, 'vite.config.ts'));
+      }
+    }
+  }
+  return unmerged;
+}
+
+/**
  * Find the files that name a merged config, apart from the scripts that the migration can update.
- * `inherited` holds the matches in `graph`, whose files the migration can still remove.
+ * `selected` maps the configs whose flags the search drops from the scripts. `inherited` holds the
+ * matches in `graph`, whose files the migration can still remove.
  */
 function findOxcConfigReferences(
   rootDir: string,
   projects: ReadonlyArray<string>,
   configs: Array<string>,
-  merged: MergedOxcConfigs,
+  selected: MergedOxcConfigs,
   graph: ReadonlySet<string>,
 ): Record<'references' | 'inherited', Map<string, Set<string>>> {
   const references = new Map<string, Set<string>>();
@@ -184,7 +208,7 @@ function findOxcConfigReferences(
   for (const packageJsonPath of projectPackages) {
     const directory = path.dirname(packageJsonPath);
     const pkg: { scripts?: JsonObject } = readJsonFile(packageJsonPath);
-    const scripts = rewriteScripts(pkg.scripts, directory, merged);
+    const scripts = rewriteScripts(pkg.scripts, directory, selected);
     collect(stringifyLines({ ...pkg, scripts }), packageJsonPath);
     // The scan does not reach a file outside the project or in a gitignored directory.
     for (const [word] of stringifyLines(scripts).matchAll(/[\w@.~\\/-]+/g)) {
@@ -241,11 +265,13 @@ export function cleanUpMergedOxcConfigs(
   mergedBefore: Iterable<string> = [],
 ): boolean {
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
+  const configs = [...merged.keys(), ...mergedBefore];
+  const unmerged = findUnmergedConfigs(configs.length > 0 ? projects : [], configs);
   const { references, inherited } = findOxcConfigReferences(
     rootDir,
     projects,
-    [...merged.keys(), ...mergedBefore],
-    merged,
+    configs,
+    new Map([...unmerged, ...merged]),
     oxlintGraphPaths(prepared),
   );
   const unused = new Map([...merged].filter(([config]) => !references.has(config)));
@@ -257,7 +283,7 @@ export function cleanUpMergedOxcConfigs(
     editJsonFile<{ scripts?: JsonObject }>(packageJsonPath, (pkg) => {
       const scripts = rewriteScripts(pkg.scripts, directory, unused);
       for (const config of namedOxcConfigs(
-        stringifyLines(scripts),
+        stringifyLines(rewriteScripts(scripts, directory, unmerged)),
         [...references.keys()],
         [rootDir, directory],
         false,

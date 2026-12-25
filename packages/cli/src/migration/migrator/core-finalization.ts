@@ -18,6 +18,7 @@ import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  cleanUpMergedOxcConfigs,
   dropDeadOxlintPluginsDependency,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
@@ -27,12 +28,11 @@ import {
   mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
   prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
   rewriteAllImports,
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag } from './shared.ts';
+import type { DependencyBag, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   SHELL_STATE_COMMANDS,
@@ -5396,28 +5396,29 @@ export function finalizeExistingVitePlusFullConfigs(
   } = options;
   const rootDir = workspaceInfo.rootDir;
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  const beforeOxcFiles = collectStandaloneOxcConfigFiles(workspaceInfo);
   const toolMigrated = eslintMigrated || prettierMigrated || tsupMigrated;
-  const hasStandaloneOxc = mergeStandaloneOxc && beforeOxcFiles.length > 0;
+  const hasStandaloneOxc =
+    mergeStandaloneOxc && collectStandaloneOxcConfigFiles(workspaceInfo).length > 0;
   if (!toolMigrated && !hasStandaloneOxc) {
     return { changed: false, needsInstall: false };
   }
 
   let oxcConfigChanged = false;
   if (eslintMigrated || prettierMigrated || hasStandaloneOxc) {
-    const beforeConfigCount =
-      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
+    const createdBefore = report?.createdViteConfigCount ?? 0;
     // Full setup only merges the root here; untouched workspace packages still
     // need their JSON dependencies, so prepareOxlintConfigs still inspects the
     // full workspace graph to preserve shared root JSON files.
     const usePreparedOxlint =
       workspaceInfo.isMonorepo === true || (workspaceInfo.packages?.length ?? 0) > 0;
     const oxlintConfigs = usePreparedOxlint ? prepareOxlintConfigs(projectPaths) : undefined;
+    const merged: MergedOxcConfigs = new Map();
     const mergeOptions = {
       preserveExistingLint: !eslintMigrated,
       preserveExistingFmt: true,
       eslintMigrated,
       workspacePatterns: workspaceInfo.workspacePatterns,
+      merged,
     };
     mergeViteConfigFiles(
       rootDir,
@@ -5428,20 +5429,9 @@ export function finalizeExistingVitePlusFullConfigs(
       oxlintConfigs,
       mergeOptions,
     );
-    const removedOxlintConfigs = oxlintConfigs ? removeMigratedOxlintConfigs(oxlintConfigs) : false;
-    const migratedPreparedOxlint = oxlintConfigs
-      ? Array.from(oxlintConfigs.configs.values()).some(
-          (entry) => !(entry instanceof Error) && entry.migrated === true,
-        )
-      : false;
-
-    const afterConfigCount =
-      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
-    oxcConfigChanged =
-      afterConfigCount > beforeConfigCount ||
-      removedOxlintConfigs ||
-      migratedPreparedOxlint ||
-      beforeOxcFiles.some((filePath) => !fs.existsSync(filePath));
+    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, oxlintConfigs);
+    // A merged config can stay on disk, so a missing file does not show each merge.
+    oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }
 
   if (tsupMigrated) {

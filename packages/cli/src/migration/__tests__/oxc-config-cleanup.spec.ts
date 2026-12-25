@@ -10,6 +10,7 @@ import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import {
+  finalizeExistingVitePlusFullConfigs,
   retryPreservedOxlintConfigs,
   rewriteMergedConfigFlags,
   rewriteMonorepo,
@@ -31,10 +32,9 @@ describe('cleanup of merged Oxc configs', () => {
     return fs.existsSync(path.join(project, filename));
   }
 
-  function migrate(packages: Array<string> = []) {
-    const report = createMigrationReport();
+  function workspace(packages: Array<string> = []): WorkspaceInfo {
     const isMonorepo = packages.length > 0;
-    const workspaceInfo: WorkspaceInfo = {
+    return {
       rootDir: project,
       isMonorepo,
       monorepoScope: '',
@@ -52,12 +52,30 @@ describe('cleanup of merged Oxc configs', () => {
       },
       packages: packages.map((name) => ({ name, path: `packages/${name}` })),
     };
-    if (isMonorepo) {
+  }
+
+  function migrate(packages: Array<string> = []) {
+    const report = createMigrationReport();
+    const workspaceInfo = workspace(packages);
+    if (workspaceInfo.isMonorepo) {
       rewriteMonorepo(workspaceInfo, true, true, report);
     } else {
       rewriteStandaloneProject(project, workspaceInfo, true, true, report);
     }
     return report;
+  }
+
+  /** The config step of `vp migrate --full` in a project that already uses Vite+. */
+  function migrateFullAgain(packages: Array<string> = [], eslintMigrated = false) {
+    const report = createMigrationReport();
+    const { changed } = finalizeExistingVitePlusFullConfigs(workspace(packages), {
+      eslintMigrated,
+      prettierMigrated: false,
+      tsupMigrated: false,
+      mergeStandaloneOxc: true,
+      report,
+    });
+    return { changed, warnings: report.warnings };
   }
 
   beforeEach(() => {
@@ -332,6 +350,138 @@ describe('cleanup of merged Oxc configs', () => {
     });
     expect(exists('.oxlintrc.json')).toBe(true);
     expect(exists('.oxfmtrc.json')).toBe(true);
+  });
+
+  it.each<[string, string, string, string | JsonObject]>([
+    [
+      '.oxfmtrc.json',
+      'a CI workflow',
+      '.github/workflows/ci.yml',
+      'run: npx oxfmt -c .oxfmtrc.json --check\n',
+    ],
+    [
+      '.oxfmtrc.json',
+      'an editor setting',
+      '.vscode/settings.json',
+      { 'oxc.fmt.configPath': '.oxfmtrc.json' },
+    ],
+    [
+      '.oxlintrc.json',
+      'a CI workflow',
+      '.github/workflows/ci.yml',
+      'run: npx oxlint -c .oxlintrc.json src\n',
+    ],
+    [
+      '.oxlintrc.json',
+      'an editor setting',
+      '.vscode/settings.json',
+      { 'oxc.configPath': '.oxlintrc.json' },
+    ],
+  ])('keeps a new %s for %s in a full run', (config, _, filename, content) => {
+    const configs = ['.oxlintrc.json', '.oxfmtrc.json'];
+    const contents = configs.map((name) => fs.readFileSync(path.join(project, name), 'utf8'));
+    for (const name of configs) {
+      fs.rmSync(path.join(project, name));
+    }
+    write(filename, content);
+    expect(migrate().warnings).toEqual([]);
+    for (const [index, name] of configs.entries()) {
+      write(name, contents[index]);
+    }
+
+    expect(migrateFullAgain()).toEqual({
+      changed: true,
+      warnings: [expect.stringContaining(`Kept ${config}, still in use by ${filename}.`)],
+    });
+
+    const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('"no-debugger": "error"');
+    expect(viteConfig).toMatch(/"singleQuote":\s*true/);
+    expect(configs.filter(exists)).toEqual([config]);
+
+    expect(migrateFullAgain().changed).toBe(false);
+    expect(fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(path.join(project, config), 'utf8')).toBe(
+      contents[configs.indexOf(config)],
+    );
+  });
+
+  it.each<[string, string, Array<string>]>([
+    [
+      'keeps',
+      'run: npx oxlint -c .oxlintrc.json && npx oxfmt -c .oxfmtrc.json\n',
+      ['Kept .oxlintrc.json, .oxfmtrc.json, still in use by .github/workflows/ci.yml'],
+    ],
+    ['removes', 'run: npm run lint\n', []],
+  ])('%s the root configs of a workspace in a full run', (action, workflow, expected) => {
+    const isKept = action === 'keeps';
+    const packages = ['a'];
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    // A full run does not merge the package configs, so these scripts select files that stay.
+    const scripts = { lint: 'vp lint -c .oxlintrc.json', fmt: 'vp fmt -c ./.oxfmtrc.json' };
+    write('packages/a/package.json', { name: 'a', scripts });
+    write('packages/a/.oxlintrc.json', { rules: { 'no-console': 'error' } });
+    write('packages/a/.oxfmtrc.json', { semi: false });
+    write('.github/workflows/ci.yml', workflow);
+
+    const { changed, warnings } = migrateFullAgain(packages);
+
+    expect(changed).toBe(true);
+    expect(warnings.map((warning) => warning.split('. ')[0])).toEqual(expected);
+    const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain('"no-debugger": "error"');
+    expect(viteConfig).toMatch(/"singleQuote":\s*true/);
+
+    const report = createMigrationReport();
+    expect(retryPreservedOxlintConfigs(project, true, report, workspace(packages).packages)).toBe(
+      false,
+    );
+    expect(report.warnings).toEqual([]);
+    expect(migrateFullAgain(packages).changed).toBe(false);
+
+    expect(fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(exists('.oxlintrc.json')).toBe(isKept);
+    expect(exists('.oxfmtrc.json')).toBe(isKept);
+    expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual(scripts);
+    expect(readJsonFile(path.join(project, 'packages/a/.oxlintrc.json'))).toEqual({
+      rules: { 'no-console': 'error' },
+    });
+    expect(readJsonFile(path.join(project, 'packages/a/.oxfmtrc.json'))).toEqual({ semi: false });
+    expect(exists('packages/a/vite.config.ts')).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the root config behind the symlink of an unmerged package config',
+    () => {
+      write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+      // A runtime dependency keeps the config of this package out of the merge.
+      write('packages/a/package.json', {
+        name: 'a',
+        scripts: { fmt: 'vp fmt -c .oxfmtrc.json' },
+        dependencies: { oxfmt: '^0.84.0' },
+      });
+      fs.symlinkSync('../../.oxfmtrc.json', path.join(project, 'packages/a/.oxfmtrc.json'));
+
+      expect(migrate(['a']).warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by packages/a/package.json.'),
+      ]);
+
+      expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
+    },
+  );
+
+  it('updates the scripts that select a converted ESLint config in a full run', () => {
+    write('package.json', {
+      name: 'cleanup-test',
+      scripts: { lint: 'vp lint -c .oxlintrc.json src' },
+    });
+
+    expect(migrateFullAgain([], true)).toEqual({ changed: true, warnings: [] });
+
+    expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({
+      lint: 'vp lint src',
+    });
+    expect(exists('.oxlintrc.json')).toBe(false);
   });
 
   it('keeps only the workspace config that a path leads to', () => {
