@@ -134,8 +134,9 @@ export default defineConfig({
     ],
   },
   test: {
-    // The macOS CI runners can pause all processes for about 6 s, longer than
-    // Vitest's 5 s default. Slow runners need more than 5 s for some tests too.
+    // The root disk of a macOS CI runner can stop for about 6 s, and tests that
+    // write files wait for it. Vitest's 5 s default is also too short for some
+    // tests on slow runners.
     testTimeout: 15_000,
     exclude: [
       './ecosystem-ci/**',
