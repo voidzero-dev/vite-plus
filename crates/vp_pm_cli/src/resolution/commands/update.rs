@@ -129,6 +129,17 @@ impl Resolve<UpdateArgs> for Yarn {
 
 impl Yarn {
     fn resolve_berry_update(&self, args: &UpdateArgs) -> CommandResolution {
+        // `yarn up --interactive` prompts only for packages that match a pattern, and it fails on
+        // `catalog:` references. `upgrade-interactive` handles both.
+        if args.interactive && args.packages.is_empty() && args.pass_through_args.is_empty() {
+            let mut cmd = CommandBuilder::new("yarn");
+            if self.supports_v4_commands() {
+                cmd.arg("upgrade-interactive");
+            } else {
+                cmd.arg("up").arg("--interactive").arg("**");
+            }
+            return cmd.into();
+        }
         // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
         // dependency within its range, as `-r` does.
         let update_all = args.packages.is_empty()
@@ -485,13 +496,18 @@ mod tests {
     }
 
     #[test]
-    fn test_yarn_v4_update_interactive() {
-        let options = UpdateArgs { interactive: true, ..Default::default() };
-        let resolution = resolve(&yarn("4.0.0"), options);
-        let command = expect_run(resolution.outcome);
+    fn test_yarn_berry_update_interactive() {
+        for (version, expected) in [
+            ("2.4.3", vec!["up", "--interactive", "**"]),
+            ("3.8.7", vec!["up", "--interactive", "**"]),
+            ("4.0.0", vec!["upgrade-interactive"]),
+        ] {
+            let options = UpdateArgs { interactive: true, ..Default::default() };
+            let command = expect_run(resolve(&yarn(version), options).outcome);
 
-        assert_eq!(command.program, "yarn");
-        assert_eq!(command.args, vec!["up", "--interactive"]);
+            assert_eq!(command.program, "yarn");
+            assert_eq!(command.args, expected);
+        }
     }
 
     #[test]
@@ -588,7 +604,6 @@ mod tests {
                 (vec![], vec!["up", "--recursive", "**"]),
                 (vec!["react"], vec!["up", "react"]),
                 (vec!["--", "react"], vec!["up", "react"]),
-                (vec!["--interactive"], vec!["up", "--interactive"]),
             ] {
                 let args = parse_args::<UpdateArgs>(argv).unwrap();
                 let resolution = resolve(&yarn(version), args);

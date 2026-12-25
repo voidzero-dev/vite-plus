@@ -35,7 +35,7 @@ The commands below describe project operations. Global mode is described under [
 - **npm:** `npm update`.
 - **pnpm:** `pnpm update`.
 - **Yarn Classic:** `yarn upgrade` or `yarn upgrade-interactive`.
-- **Yarn Modern:** `yarn up`.
+- **Yarn Modern:** `yarn up`, or `yarn upgrade-interactive` for `vp update -i` without package names on Yarn 4 and later.
 - **Bun:** `bun update`.
 
 | Option                      | npm              | pnpm | Yarn Classic | Yarn Modern                  | Bun          | Notes |
