@@ -40,3 +40,15 @@ steps = [
   { argv = ["vpt", "print-file", "apps/web/vite.config.ts"], comment = "Repairing the app's baseUrl enables its local lint settings." },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The root fmt exclusion leaves the app's lint settings active." },
 ]
+
+[[case]]
+name = "migration_full_oxc_config_baseurl"
+vp = "local"
+env = { VP_CLI_BIN = "./fix-baseurl.mjs" }
+steps = [
+  { argv = ["vpt", "chmod", "+x", "fix-baseurl.mjs"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"vite-plus":"^0.1.21"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "oxlint.config.ts", "export default { rules: { eqeqeq: 'error' } };\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "The full setup removes baseUrl before it imports oxlint.config.ts, so nothing blocks the type checks." },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+]

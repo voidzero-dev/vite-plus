@@ -11,8 +11,10 @@ export interface ConfigFiles {
   vitestConfig?: string;
   tsdownConfig?: string;
   tsupConfig?: string;
-  oxlintConfig?: string;
-  oxfmtConfig?: string;
+  oxlintConfig?: string; // JSON only, see `oxlintModuleConfig`
+  oxlintModuleConfig?: string;
+  oxfmtConfig?: string; // JSON only, see `oxfmtModuleConfig`
+  oxfmtModuleConfig?: string;
   eslintConfig?: string;
   eslintLegacyConfig?: string;
   prettierConfig?: string; // e.g. '.prettierrc.json', 'prettier.config.js', PRETTIER_PACKAGE_JSON_CONFIG
@@ -61,6 +63,13 @@ export const PRETTIER_CONFIG_FILES = [
   'prettier.config.cts',
   'prettier.config.mts',
 ] as const;
+
+// https://oxc.rs/docs/guide/usage/linter/config.html
+export const OXLINT_JSON_CONFIG_FILES = ['.oxlintrc.json', '.oxlintrc.jsonc'] as const;
+export const OXLINT_MODULE_CONFIG_FILES = ['oxlint.config.ts', 'oxlint.config.mts'] as const;
+// https://oxc.rs/docs/guide/usage/formatter/config.html
+export const OXFMT_JSON_CONFIG_FILES = ['.oxfmtrc.json', '.oxfmtrc.jsonc'] as const;
+export const OXFMT_MODULE_CONFIG_FILES = ['oxfmt.config.ts', 'oxfmt.config.mts'] as const;
 
 const CONFIG_SCRIPT_EXTENSIONS = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'] as const;
 
@@ -274,9 +283,7 @@ export function detectMigrationWarnings(
 
 // https://oxc.rs/docs/guide/usage/linter/config.html#configuration-file-format
 export function detectOxlintConfig(projectPath: string): string | undefined {
-  return ['.oxlintrc.json', '.oxlintrc.jsonc'].find((config) =>
-    fs.existsSync(path.join(projectPath, config)),
-  );
+  return OXLINT_JSON_CONFIG_FILES.find((config) => fs.existsSync(path.join(projectPath, config)));
 }
 
 export function detectConfigs(projectPath: string): ConfigFiles {
@@ -342,14 +349,18 @@ export function detectConfigs(projectPath: string): ConfigFiles {
     configs.oxlintConfig = oxlintConfig;
   }
 
-  // Check for oxfmt configs
-  // https://oxc.rs/docs/guide/usage/formatter.html#configuration-file
-  const oxfmtConfigs = ['.oxfmtrc.json', '.oxfmtrc.jsonc'];
-  for (const config of oxfmtConfigs) {
-    if (fs.existsSync(path.join(projectPath, config))) {
-      configs.oxfmtConfig = config;
-      break;
-    }
+  const exists = (config: string) => fs.existsSync(path.join(projectPath, config));
+  const oxfmtConfig = OXFMT_JSON_CONFIG_FILES.find(exists);
+  if (oxfmtConfig) {
+    configs.oxfmtConfig = oxfmtConfig;
+  }
+  const oxlintModuleConfig = OXLINT_MODULE_CONFIG_FILES.find(exists);
+  if (oxlintModuleConfig) {
+    configs.oxlintModuleConfig = oxlintModuleConfig;
+  }
+  const oxfmtModuleConfig = OXFMT_MODULE_CONFIG_FILES.find(exists);
+  if (oxfmtModuleConfig) {
+    configs.oxfmtModuleConfig = oxfmtModuleConfig;
   }
 
   // Check for eslint configs (flat config only)

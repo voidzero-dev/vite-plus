@@ -7,4 +7,5 @@ steps = [
   { argv = ["vpx", "./import-cjs.ts"], comment = "An imported CommonJS module can require() other files" },
   { argv = ["vpx", "./import-both.ts"], comment = "A .cts with ES module syntax fails with the same error on the in-thread path" },
   { argv = ["vpx", "./deco.ts"], cwd = "cjs", comment = "CommonJS output require()s runtime helpers that the project cannot resolve itself" },
+  { argv = ["vpx", "./quoted-field.ts"], cwd = "commonjs", comment = "ES module syntax compiled to CommonJS: a decorated field with a quoted name fails here too", continue-on-failure = true },
 ]

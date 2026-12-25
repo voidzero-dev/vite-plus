@@ -129,12 +129,18 @@ impl Resolve<UpdateArgs> for Yarn {
 
 impl Yarn {
     fn resolve_berry_update(&self, args: &UpdateArgs) -> CommandResolution {
+        // Raw arguments may contain package patterns, so don't widen their selection.
+        let selects_nothing = args.packages.is_empty() && args.pass_through_args.is_empty();
+        // `yarn up` without a pattern only installs, and `yarn up '*'` rewrites `catalog:` references.
+        if args.latest && !args.interactive && selects_nothing {
+            return CommandResolution::InvalidArgument(
+                "yarn >= 2 requires package names with --latest, such as `vp update react --latest`."
+                    .into(),
+            );
+        }
         // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
         // dependency within its range, as `-r` does.
-        let update_all = args.packages.is_empty()
-            && args.pass_through_args.is_empty()
-            && !args.interactive
-            && self.supports_v3_commands();
+        let update_all = selects_nothing && !args.interactive && self.supports_v3_commands();
         let recursive = !args.latest && (args.recursive || update_all);
         let mut cmd = CommandBuilder::new("yarn");
         cmd.arg("up")
@@ -142,11 +148,7 @@ impl Yarn {
             .arg_if("--interactive", args.interactive)
             .extend(args.pass_through_args.iter())
             .extend(args.packages.iter());
-        // Raw arguments may contain package patterns, so don't widen their selection.
-        if (args.recursive || recursive)
-            && args.packages.is_empty()
-            && args.pass_through_args.is_empty()
-        {
+        if (args.recursive || recursive) && selects_nothing {
             // Recursive mode needs ** to match scoped names; ordinary up treats * as all.
             cmd.arg(if args.latest { "*" } else { "**" });
         }
@@ -495,6 +497,19 @@ mod tests {
     }
 
     #[test]
+    fn test_yarn_berry_latest_requires_package_names() {
+        for argv in [vec!["--latest"], vec!["-r", "--latest"]] {
+            let args = parse_args::<UpdateArgs>(argv).unwrap();
+            expect_unsupported(
+                resolve(&yarn("4.0.0"), args),
+                &[
+                    "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.",
+                ],
+            );
+        }
+    }
+
+    #[test]
     fn test_yarn_berry_update_rejects_filter() {
         let mut options = update_args(&["react"]);
         options.filter = vec!["app".to_string()];
@@ -531,7 +546,7 @@ mod tests {
         for version in ["2.4.2", "3.0.0", "3.6.0", "4.0.0", "4.16.0"] {
             for (argv, expected) in [
                 (vec!["-r", "--latest", "react"], vec!["up", "react"]),
-                (vec!["-r", "--latest"], vec!["up", "*"]),
+                (vec!["-r", "--latest", "--interactive"], vec!["up", "--interactive", "*"]),
                 (
                     vec!["-r", "--latest", "--interactive", "react"],
                     vec!["up", "--interactive", "react"],
