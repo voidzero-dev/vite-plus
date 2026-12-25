@@ -12,6 +12,7 @@ import {
   loadedEnvironment,
   loadedText,
   loadFailed,
+  TEST_ENV_MARK,
   VARLOCK_VARIABLE,
 } from './integration.ts';
 import type { LoadRequest } from './load-request.ts';
@@ -22,6 +23,7 @@ import {
   hasLoadedText,
   isLoadedValue,
   isTakenAway,
+  keepCopies,
   loadedNames,
   recordAppliedGraph,
   requestLoad,
@@ -137,17 +139,20 @@ function setVariable(environment: NodeJS.ProcessEnv, name: string, value?: strin
  * loaded schema. Before varlock writes its values, it sets a variable back to the
  * value that it had before the first load. The config or a script can have
  * changed it since, such as the `NODE_ENV` of the next build, or the address of
- * a container that only the last schema declares.
+ * a container that only the last schema declares. A copy of a value or of an env
+ * file stays with the env of its config.
  */
 function keepOtherVariables(varlock: VarlockModules, load: () => void): void {
   const own = ownEnvironment(varlock);
+  const copies = keepCopies();
   try {
     load();
   } finally {
     const items = injectedItems(appliedGraph());
-    for (const name of Object.keys({ ...own, ...process.env })) {
+    const others = { ...copies(), ...own };
+    for (const name of Object.keys({ ...others, ...process.env })) {
       if (!Object.hasOwn(items, name) && !VARLOCK_VARIABLE.test(name)) {
-        setVariable(process.env, name, own[name]);
+        setVariable(process.env, name, others[name]);
       }
     }
   }
@@ -492,10 +497,11 @@ export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): Kept
  * its graph, unless this process loaded a schema itself.
  */
 export function recordInheritedEnv(): LoadedEnvGraph | undefined {
-  const { __VARLOCK_ENV: inherited = '' } = process.env;
+  // `varlock run` knows no Vite mode.
+  const { __VARLOCK_ENV: inherited = '', [TEST_ENV_MARK]: mode = '' } = process.env;
   const graph = currentLoadRequest() === undefined ? parseEnvGraph(inherited) : undefined;
   if (graph !== undefined) {
-    recordAppliedGraph(graph);
+    recordAppliedGraph(graph, mode);
   }
   return graph;
 }
@@ -506,13 +512,16 @@ export function keepInheritedEnv(
   schemaRoot: string,
   graph: LoadedEnvGraph,
 ): KeptEnv | undefined {
+  // This process can have started with a copy of an empty line, `KEY=`, which varlock
+  // took away.
+  const withoutValue = loadedNames().filter((name) => isTakenAway(name));
   // Before the import, a request would make the integration run varlock then.
   requestLoad({
     environment: loadedEnvironment(graph) ?? '',
     varlockDirectory: varlock.directory,
     allowsMissingBootValues: false,
     isProvisional: false,
-    variables: {},
+    variables: Object.fromEntries(withoutValue.map((name) => [name, undefined])),
   });
   return keepLoadedEnv(varlock, schemaRoot);
 }
@@ -579,6 +588,8 @@ export function loadSetupVariables(
   );
   if (names.length > 0) {
     const variables = { ...known, ...Object.fromEntries(names.map((name) => [name, added[name]])) };
+    // The copies of its values go over to the next env.
+    tests.load();
     keepOtherVariables(varlock, () => {
       requestLoad({ ...tests.request, variables });
       varlock.integration.refreshVarlockEnv(schemaRoot);

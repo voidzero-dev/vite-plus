@@ -125,7 +125,7 @@ async function applyNow(
   const root = configRoot(context, config, env);
   // Before the modules of varlock copy `process.env`.
   const copies = removeCopiedVariables(directory, env.mode);
-  const varlock = await importVarlock(root, directory);
+  const varlock = await importVarlock(root, directory, env.mode);
   if (inherited !== undefined) {
     keepWorkerEnv(varlock, configSchema, inherited);
   }

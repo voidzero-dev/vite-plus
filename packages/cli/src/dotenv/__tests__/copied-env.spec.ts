@@ -30,7 +30,7 @@ let root: string;
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-copied-')));
-  recordAppliedGraph({ config: {} });
+  recordAppliedGraph({ config: {} }, 'production');
   resetProcessState();
   runner.env = {};
 });
@@ -119,7 +119,8 @@ it('does not take the values of `varlock/auto-load` for copies', () => {
 it('lets the file decide when a script changes a variable to its text', () => {
   write(FILES);
   // A script builds one brand after the other. The first one was `Globex`.
-  recordAppliedGraph({ config: { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Globex' } } });
+  const config = { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Globex' } };
+  recordAppliedGraph({ config }, 'production');
   recordLoadedSchema(root, {
     integration: createFakeVarlock().integration,
     userEnv: () => ({ VP_TITLE: 'Globex' }),
@@ -151,10 +152,18 @@ it('gives a copy the value that varlock set before it', () => {
   const graph: LoadedEnvGraph = {
     config: { VP_HOST: { value: 'api.test' }, VP_TITLE: { value: 'Other' }, VP_KEY: {} },
   };
-  recordAppliedGraph(graph);
+  recordAppliedGraph(graph, 'production');
   set(loadEnv('production', root, ''));
   // The next config can use the same env. Then varlock writes nothing.
   expect(variablesLeft()).toEqual({ VP_HOST: 'api.test', VP_TITLE: 'Other' });
+});
+
+it('takes no text that varlock wrote for a copy of a placeholder', () => {
+  write({ '.env.production': 'VP_KEY=\n' });
+  const settings = { injectUndefinedAsEmpty: true };
+  recordAppliedGraph({ config: { VP_KEY: {} }, settings }, 'production');
+  set({ VP_KEY: '' });
+  expect(variablesLeft()).toEqual({ VP_KEY: '' });
 });
 
 it('keeps the `NODE_ENV` that Vite sets', () => {

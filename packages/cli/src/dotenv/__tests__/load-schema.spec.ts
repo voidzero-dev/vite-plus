@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { loadEnv } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LoadedEnvGraph, LoadedEnvItem } from '../integration.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import {
   keepLoadedEnv,
@@ -224,19 +226,6 @@ describe('loadSchema', () => {
     }
     // None of them counts as a variable that the config set.
     expect(varlock.loads).toEqual(varlock.loads.map(() => ({ root, environment: 'development' })));
-  });
-
-  it('keeps a value that a script exports itself with `@disableProcessEnvInjection`', () => {
-    varlock.injectsEnv = true;
-    vi.stubEnv('TITLE', undefined);
-    const settings = { disableProcessEnvInjection: true };
-    varlock.graph = { config: { TITLE: { value: 'first' } }, settings };
-    load('production');
-    // As in `process.env.TITLE = ENV.TITLE`.
-    vi.stubEnv('TITLE', 'first');
-    varlock.graph = { config: { OTHER: { value: 'x' } } };
-    load('production', { root: path.join(root, 'app') });
-    expect(process.env.TITLE).toBe('first');
   });
 
   it('gives varlock the empty text that a script sets, and not its own one', () => {
@@ -696,6 +685,123 @@ describe('a variable that changes while several builds run in a test process', (
     expect(process.env.TITLE).toBe('web');
     endCommand(tests);
     expect(process.env).not.toHaveProperty('TITLE');
+  });
+});
+
+describe('a copy of the env files that a plugin makes after the load', () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-copies-'));
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', undefined);
+  });
+
+  afterEach(() => {
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const graphWith = (
+    title: LoadedEnvItem,
+    settings?: LoadedEnvGraph['settings'],
+  ): LoadedEnvGraph => ({ basePath: directory, config: { TITLE: title }, settings });
+
+  /**
+   * As `Object.assign(process.env, loadEnv(mode, root, ''))` in the `config` hook of
+   * React Router.
+   */
+  const copyEnvFiles = (mode: string) =>
+    void vi.stubEnv('TITLE', loadEnv(mode, directory, '').TITLE);
+
+  it.each([
+    ['an empty text', 'TITLE=\n', ''],
+    ['a reference to a variable without a value', 'TITLE=$NOTHING\n', ''],
+    ['a function without a result', 'TITLE=get("title")\n', 'get("title")'],
+  ])('is no variable of a script: %s', (_name, file, copy) => {
+    fs.writeFileSync(path.join(directory, '.env.production'), file);
+    varlock.graphs = { production: graphWith({}), staging: graphWith({ value: 'staging' }) };
+    load('production', { root: directory });
+    copyEnvFiles('production');
+    expect(process.env.TITLE).toBe(copy);
+    load('staging', { root: directory });
+    expect(varlock.loads.at(-1)).toEqual({ root: directory, environment: 'staging' });
+    expect(process.env.TITLE).toBe('staging');
+  });
+
+  it.each([
+    ['of a file with a lower precedence', 'base'],
+    ['that turns the value off', ''],
+  ])('is not the text %s, which a script sets for an item with a value', (_name, text) => {
+    fs.writeFileSync(path.join(directory, '.env'), `TITLE=${text}\n`);
+    fs.writeFileSync(path.join(directory, '.env.production'), 'TITLE=live\n');
+    varlock.graphs.production = graphWith({ value: 'live' });
+    load('production', { root: directory });
+    vi.stubEnv('TITLE', text);
+    load('staging', { root: directory });
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: text });
+  });
+
+  describe('with `@disableProcessEnvInjection`', () => {
+    const settings = { disableProcessEnvInjection: true };
+
+    it.each([
+      ['a copy of an env file', 'TITLE=live\n', () => copyEnvFiles('production')],
+      [
+        'a value of `ENV`, as in `process.env.TITLE = ENV.TITLE`',
+        '',
+        () => vi.stubEnv('TITLE', 'live'),
+      ],
+    ])('belongs to the env of its config: %s', (_name, file, copy) => {
+      fs.writeFileSync(path.join(directory, '.env.production'), file);
+      varlock.graphs = {
+        production: graphWith({ value: 'live' }, settings),
+        staging: graphWith({ value: 'staging' }, settings),
+      };
+      load('production', { root: directory });
+      const production = keepEnv(directory);
+      copy();
+      // The next config of the build.
+      load('production', { root: directory });
+      expect(process.env.TITLE).toBe('live');
+      load('staging', { root: directory });
+      expect(process.env).not.toHaveProperty('TITLE');
+      production?.load();
+      expect(process.env.TITLE).toBe('live');
+      expect(varlock.loads).toEqual([
+        { root: directory, environment: 'production' },
+        { root: directory, environment: 'staging' },
+      ]);
+    });
+
+    it('is not the value that a global setup sets again while two builds run', () => {
+      const overrideKeys = ['TITLE'];
+      varlock.graphs = {
+        production: { ...graphWith({ value: 'one' }, settings), overrideKeys },
+        staging: { ...graphWith({ value: 'two' }, settings), overrideKeys },
+      };
+      load('test', { root: directory });
+      recordTestEnv({ ensure() {}, run: (action) => action() });
+      vi.stubEnv('TITLE', 'one');
+      load('production', { root: directory });
+      const production = keepEnv(directory);
+      vi.stubEnv('TITLE', 'two');
+      load('staging', { root: directory });
+      const staging = keepEnv(directory);
+      production?.ensure();
+      expect(process.env.TITLE).toBe('two');
+      vi.stubEnv('TITLE', 'one');
+      staging?.ensure();
+      expect(process.env.TITLE).toBe('one');
+    });
+
+    it('is not the `NODE_ENV` that Vite sets for a build', () => {
+      const config = { NODE_ENV: { value: 'production' } };
+      varlock.graphs = { production: { config, settings }, staging: { config: {}, settings } };
+      load('production', { root: directory });
+      vi.stubEnv('NODE_ENV', 'production');
+      load('staging', { root: directory });
+      expect(process.env.NODE_ENV).toBe('production');
+    });
   });
 });
 

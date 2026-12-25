@@ -1,6 +1,7 @@
 // The state between Vite+ and `varlock-exec.ts`: what the varlock integration
 // loads next, and what it loaded last.
 
+import { copiedTexts } from './env-file-texts.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { injectedItems, injectedText } from './integration.ts';
 import { processState } from './process-state.ts';
@@ -48,16 +49,32 @@ export interface LoadRequest {
   knownGraph?: LoadedEnvGraph;
 }
 
-function addTexts(graph: LoadedEnvGraph): void {
-  const { loadedTexts } = processState();
-  for (const name of Object.keys(graph.config)) {
-    loadedTexts.set(name, loadedTexts.get(name) ?? new Set());
-  }
+/**
+ * The texts that each item of `graph` can have in `process.env` when no config or
+ * script set the variable: what varlock writes, and what a copy has. A framework
+ * can copy the env files after the load, as React Router does in its `config` hook
+ * with `Object.assign(process.env, loadEnv(mode, root, ''))`.
+ */
+function textsOf(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, ReadonlySet<string>> {
+  const { testEnv = {} } = processState().request ?? {};
+  const setNames = graph.overrideKeys?.filter((name) => testEnv[name] === undefined);
+  const texts = copiedTexts(graph, mode, new Set(setNames));
   for (const [name, item] of Object.entries(injectedItems(graph))) {
     const text = injectedText(item, graph.settings);
     if (text !== undefined) {
-      loadedTexts.get(name)?.add(text);
+      texts.get(name)?.add(text);
     }
+  }
+  return texts;
+}
+
+function addTexts(graph: LoadedEnvGraph, mode: string): void {
+  const state = processState();
+  state.textsOfGraphs ??= new WeakMap();
+  const texts = state.textsOfGraphs.get(graph) ?? textsOf(graph, mode);
+  state.textsOfGraphs.set(graph, texts);
+  for (const [name, own] of texts) {
+    state.loadedTexts.set(name, new Set([...(state.loadedTexts.get(name) ?? []), ...own]));
   }
 }
 
@@ -71,12 +88,16 @@ export function currentLoadRequest(): LoadRequest | undefined {
   return processState().request;
 }
 
-/** Record the graph whose values varlock writes into `process.env`. */
-export function recordAppliedGraph(graph: LoadedEnvGraph): void {
+/**
+ * Record the graph whose values varlock writes into `process.env`. `mode` is the
+ * Vite mode of the config that has this env. `@currentEnv` can select another
+ * name, also one that Vite refuses, such as `local`.
+ */
+export function recordAppliedGraph(graph: LoadedEnvGraph, mode: string): void {
   const state = processState();
   state.appliedGraph = graph;
   state.loadedTexts.clear();
-  addTexts(graph);
+  addTexts(graph, mode);
 }
 
 /** Forget the last graph, whose values are no longer in `process.env`. */
@@ -91,8 +112,8 @@ export function forgetAppliedGraph(): void {
  * then, but the next server module of `vp dev` that sets up `ENV` writes the
  * values of this graph.
  */
-export function recordFailedGraph(graph: LoadedEnvGraph): void {
-  addTexts(graph);
+export function recordFailedGraph(graph: LoadedEnvGraph, mode: string): void {
+  addTexts(graph, mode);
 }
 
 /** The names of the items in the last loads. */
@@ -100,7 +121,10 @@ export function loadedNames(): Array<string> {
   return [...processState().loadedTexts.keys()];
 }
 
-/** Whether varlock can have written `text` for the item `name`, so that no config or script set it. */
+/**
+ * Whether the item `name` can have `text` in `process.env` from varlock or from a
+ * copy, so that no config or script set another value.
+ */
 export function hasLoadedText(name: string, text: string): boolean {
   return processState().loadedTexts.get(name)?.has(text) === true;
 }
@@ -112,9 +136,37 @@ export function isTakenAway(name: string): boolean {
   return Object.hasOwn(items, name) && injectedText(items[name], graph?.settings) === undefined;
 }
 
-/** Whether `process.env` can have `value` for the item `name` from varlock. */
+/** Whether `process.env` can have `value` for the item `name` from varlock, or from a copy. */
 export function isLoadedValue(name: string, value: string | undefined): boolean {
   return value === undefined ? isTakenAway(name) : hasLoadedText(name, value);
+}
+
+/**
+ * Keep the copies that the process has with the last graph. With
+ * `@disableProcessEnvInjection`, varlock does not write the values, so the copies
+ * are the only ones there. Call the result after the next load. It returns the
+ * copies for the env that the process has then: those that it had with it before,
+ * and those of now whose text a copy of that env has too.
+ */
+export function keepCopies(): () => NodeJS.ProcessEnv {
+  const state = processState();
+  const last = state.appliedGraph;
+  const names = last?.settings?.disableProcessEnvInjection === true ? loadedNames() : [];
+  const copies = Object.fromEntries(
+    names.flatMap((name) => {
+      const text = process.env[name];
+      return text !== undefined && hasLoadedText(name, text) ? [[name, text]] : [];
+    }),
+  );
+  state.copies ??= new WeakMap();
+  if (last !== undefined) {
+    state.copies.set(last, copies);
+  }
+  return () => {
+    const same = Object.entries(copies).filter(([name, text]) => hasLoadedText(name, text));
+    const known = state.appliedGraph && state.copies?.get(state.appliedGraph);
+    return { ...Object.fromEntries(same), ...known };
+  };
 }
 
 /** The last graph that varlock wrote into `process.env`. A load that fails changes nothing there. */

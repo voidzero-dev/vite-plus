@@ -47,7 +47,7 @@ afterEach(() => {
 function loadSchemaWith(values: Record<string, string>, userEnv: NodeJS.ProcessEnv = {}): void {
   const config = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value }]));
   varlock.integration.varlockLoadedEnv = { config };
-  recordAppliedGraph({ config });
+  recordAppliedGraph({ config }, 'production');
   for (const [key, value] of Object.entries({ ...values, __VARLOCK_ENV: 'the graph' })) {
     vi.stubEnv(key, value);
   }
@@ -260,7 +260,7 @@ describe('loadEnv', () => {
     loadSchemaWith({ VITE_API: 'schema', VITE_KEY: 'schema' });
     const failed = { config: { VITE_API: { value: 'invalid' }, VITE_KEY: { value: 'other' } } };
     varlock.integration.varlockLoadedEnv = failed;
-    recordFailedGraph(failed);
+    recordFailedGraph(failed, 'production');
     // Server code of `vp dev` wrote it.
     vi.stubEnv('VITE_KEY', 'other');
     expect(loadEnv('production', root)).toEqual({ VITE_API: 'own', VITE_KEY: 'own' });
@@ -278,14 +278,12 @@ describe('loadEnv', () => {
     expect(loadEnv('production', root)).toEqual({ VITE_VERSION: '1.2.3' });
   });
 
-  it('has a value that the earlier config exports with `@disableProcessEnvInjection`', () => {
+  it('has no value that the earlier config exports with `@disableProcessEnvInjection`', () => {
     loadSchemaWith({ VITE_API: 'schema' });
-    recordAppliedGraph({
-      config: { VITE_API: { value: 'schema' } },
-      settings: { disableProcessEnvInjection: true },
-    });
+    const config = { VITE_API: { value: 'schema' } };
+    recordAppliedGraph({ config, settings: { disableProcessEnvInjection: true } }, 'production');
     // As in `process.env.VITE_API = ENV.VITE_API`.
-    expect(loadEnv('production', root)).toEqual({ VITE_API: 'schema' });
+    expect(loadEnv('production', root)).toEqual({});
   });
 
   it('sets the variables that Vite reads later', () => {

@@ -32,7 +32,7 @@ import type { VarlockModules } from './varlock-modules.ts';
 import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 import type { ClientEnvConfig } from './vite5.ts';
 
-/** The environment of this process without the values that `varlock` added. */
+/** The environment of this process without the values of varlock and the copies of its env files. */
 export function ownEnvironment({ userEnv }: VarlockModules): NodeJS.ProcessEnv {
   const environment = { ...process.env };
   const { variables, hiddenVariables } = currentLoadRequest() ?? {};
