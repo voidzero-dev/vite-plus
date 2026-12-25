@@ -39,7 +39,13 @@
   "types": "./dist/index.d.ts",
   "imports": {
     "#tsdown": "./dist/tsdown/index.js",
-    "#tsdown/internal": "./dist/tsdown/internal.js"
+    "#tsdown/internal": "./dist/tsdown/internal.js",
+    "#rolldown-types": {
+      "types": [
+        "vite/rolldown",
+        "./dist/tsdown/upstream-types.d.cts"
+      ]
+    }
   },
   "exports": {
     ".": {

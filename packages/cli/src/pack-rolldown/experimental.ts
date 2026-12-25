@@ -1,3 +1,5 @@
+import type { Rolldown } from 'vite';
+
 import type { RolldownEntries } from './load.ts';
 import { loadRolldown } from './load.ts';
 
@@ -10,4 +12,7 @@ export const importGlobPlugin: Experimental['importGlobPlugin'] = experimental.i
 export const isolatedDeclarationSync: Experimental['isolatedDeclarationSync'] =
   experimental.isolatedDeclarationSync;
 
-export type { IsolatedDeclarationsOptions } from 'vite/rolldown/experimental';
+// Upstream Vite does not export this type by name.
+export type IsolatedDeclarationsOptions = NonNullable<
+  NonNullable<Rolldown.TransformOptions['typescript']>['declaration']
+>;

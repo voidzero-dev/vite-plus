@@ -16,6 +16,7 @@ steps = [
   { argv = ["vp", "run", "nested-run"], envs = [["VP_USE_PROJECT_VITE", "1"]], comment = "The variable also reaches the tasks of a nested `vp run`." },
   { argv = ["vp", "run", "nested-run"], continue-on-failure = true },
   ["vp", "test", "run"],
+  { argv = ["vp", "lint", "--type-aware", "--type-check", "pack-types.ts"], continue-on-failure = true, comment = "The declarations of `vite-plus/pack` find the Rolldown types of upstream Vite, so TypeScript rejects the two wrong values." },
   { argv = ["vpt", "json-edit", "node_modules/vite/package.json", "name", "@voidzero-dev/vite-plus-core"], snapshot = false },
   { argv = ["vp", "build"], envs = [["VP_USE_PROJECT_VITE", "1"]], comment = "The variable does not accept a stale core." },
 ]

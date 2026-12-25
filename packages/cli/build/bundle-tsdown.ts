@@ -155,11 +155,12 @@ export async function bundleTsdown(): Promise<Array<string>> {
       format: 'esm',
       dir: tsdownDistDir,
     },
-    external: isExternal,
+    external: (id) => id === '#rolldown-types' || isExternal(id),
     plugins: [
       // The `Rolldown` namespace that `vite` exports has no values. Core also
-      // exports the module itself, so `Rolldown.build` keeps its type.
-      rolldownHostPlugin('import * as $1 from "vite/rolldown";'),
+      // exports the module itself, so `Rolldown.build` keeps its type. TypeScript
+      // reads the namespace from `vite` when that entry is missing.
+      rolldownHostPlugin('import * as $1 from "#rolldown-types";'),
       dts({
         generator: 'oxc',
         dtsOnly: true,
@@ -180,6 +181,11 @@ export async function bundleTsdown(): Promise<Array<string>> {
     };
     await writeFile(join(sbomDir, 'cli-copies.chunks.json'), JSON.stringify(copies));
   }
+
+  await copyFile(
+    join(rolldownHostDir, 'upstream-types.d.cts'),
+    join(tsdownDistDir, 'upstream-types.d.cts'),
+  );
 
   // `vite-plus/pack/client` refers to this file, which is `tsdown/client`.
   await copyFile(join(tsdownSourceDir, 'client.d.ts'), join(tsdownDistDir, 'client.d.ts'));

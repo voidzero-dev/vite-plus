@@ -116,6 +116,34 @@ VITE+ - The Unified Toolchain for the Web
    Duration  <duration> (<timing>)
 ```
 
+## `vp lint --type-aware --type-check pack-types.ts`
+
+The declarations of `vite-plus/pack` find the Rolldown types of upstream Vite, so TypeScript rejects the two wrong values.
+
+**Exit code:** 1
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+  × typescript(TS2322): Type 'number' is not assignable to type 'string'.
+   ╭─[pack-types.ts:5:64]
+ 4 │ // values are wrong, so each one must give an error.
+ 5 │ export const chunk: Pick<Rolldown.OutputChunk, 'fileName'> = { fileName: 1 };
+   ·                                                                ────────
+ 6 │ export const config: PackUserConfig = { dts: { oxc: { stripInternal: 'yes' } } };
+   ╰────
+
+  × typescript(TS2322): Type 'string' is not assignable to type 'boolean | undefined'.
+   ╭─[pack-types.ts:6:55]
+ 5 │ export const chunk: Pick<Rolldown.OutputChunk, 'fileName'> = { fileName: 1 };
+ 6 │ export const config: PackUserConfig = { dts: { oxc: { stripInternal: 'yes' } } };
+   ·                                                       ─────────────
+   ╰────
+
+Found 0 warnings and 2 errors.
+Finished in <duration> on 1 file with <n> rules using <n> threads.
+```
+
 ## `vpt json-edit node_modules/vite/package.json name @voidzero-dev/vite-plus-core`
 
 
