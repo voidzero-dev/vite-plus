@@ -580,10 +580,13 @@ the next shim reads the record:
   the shim of a manager can be a script, a link, or a copy. The Vite+ shim
   therefore runs that `node` once with `-p process.execPath` and
   `VP_SYSTEM_NODE_QUERY`. If the manager comes back again, the shim that it runs
-  prints a fixed answer, and the first shim skips the manager. Any other answer
-  means that a Node.js ran.
-- If they are the same for another tool, such as `npm`, the shim skips the
-  directory only in the same process.
+  prints a fixed answer, and the first shim skips the manager. A path means that
+  a Node.js ran.
+- The manager can also run other commands while the shim asks it, such as
+  `node --version`. The shims of these commands skip the directory of the manager
+  and do not ask it again, or the questions could start each other without end.
+- If they are the same for another tool, such as `npm`, or if the manager gives
+  no answer, the shim skips the directory only in the same process.
 - After 50 nested tools, each within 10 seconds of the previous one, the shim
   fails and names the directory. Under `VP_BYPASS`, the user can add it to the
   variable. This stops a manager that changes the arguments, or that starts a new

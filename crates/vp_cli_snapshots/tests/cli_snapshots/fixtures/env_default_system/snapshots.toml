@@ -110,6 +110,21 @@ steps = [
 ]
 
 [[case]]
+name = "env_default_system_skips_a_manager_that_runs_other_commands"
+vp = "global"
+comment = "To find out whether a manager came back, the shim runs it once more. That run can also start the shim with other arguments, and the shim must not ask again there."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["node", "../setup-managers.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], snapshot = false },
+  { argv = ["node", "report-node.cjs", "parent", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "This manager adds an option if the call does not have it.", continue-on-failure = true },
+  { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"]], continue-on-failure = true },
+  { argv = ["node", "report-node.cjs", "parent", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "This manager runs `node --version` before each call.", continue-on-failure = true },
+  { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"]], continue-on-failure = true },
+]
+
+[[case]]
 name = "env_default_system_stops_a_manager_that_changes_the_arguments"
 vp = "global"
 comment = "A manager that comes back with other arguments looks like a program that calls node. The shim stops such a chain at a fixed depth."

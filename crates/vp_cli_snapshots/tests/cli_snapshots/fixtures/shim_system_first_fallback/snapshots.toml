@@ -64,6 +64,17 @@ steps = [
 ]
 
 [[case]]
+name = "bypass_skips_a_manager_that_runs_other_commands"
+vp = "global"
+comment = "To find out whether a manager came back, the shim runs it once more. That run can also start the shim with other arguments, and the shim must not ask again there."
+steps = [
+  { argv = ["node", "setup-system-node.cjs"], snapshot = false },
+  { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager adds an option if the call does not have it.", continue-on-failure = true },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager runs `node --version` before each call.", continue-on-failure = true },
+]
+
+[[case]]
 name = "bypass_keeps_node_that_restarts_itself"
 vp = "global"
 comment = "A Node.js program can replace itself with the same call in the same process, as a version manager does to come back. The shim must run the same Node.js again."

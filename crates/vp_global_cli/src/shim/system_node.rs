@@ -37,7 +37,7 @@ pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Opti
 /// when that is the latest LTS.
 pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut skipped = Vec::new();
+    let mut skipped = bypass::asked_directories().unwrap_or_default();
     while let Some((node, _)) =
         bypass::next_system_tool("node", &path, &skipped, cwd, is_outside_vite_plus)
     {
@@ -45,12 +45,13 @@ pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf
         if cfg!(unix) && is_installation(&node) {
             return Ok(Some(link_target(node)));
         }
-        let question = bypass::question(node.as_path(), cwd);
+        skipped.push(bypass::directory_of(&node));
+        let question = bypass::question(node.as_path(), &skipped, cwd);
         let output = tokio::process::Command::from(question).output().await;
         match output.map_err(|error| error.to_string()).and_then(|output| parse_answer(&output)) {
             Ok(Some(executable)) => return Ok(Some(executable)),
             // A manager without a version runs the next `node` on PATH.
-            Ok(None) => skipped.push(bypass::directory_of(&node)),
+            Ok(None) => {}
             Err(error) => {
                 let node = node.as_path().display();
                 return Err(Error::Other(
@@ -71,7 +72,9 @@ fn is_installation(node: &AbsolutePath) -> bool {
     };
     let headers = target.ancestors().nth(2).map(|prefix| prefix.join("include/node"));
     let mut start = [0; 2];
-    target.file_name().is_some_and(|name| name == "node")
+    // Linux distributions can link `node` to a name with a version, as `node-22`.
+    let version = target.file_name().and_then(|name| name.to_str()?.strip_prefix("node"));
+    version.is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || "-.".contains(c)))
         && headers.is_some_and(|headers| headers.join("node_version.h").is_file())
         && File::open(&target).and_then(|mut file| file.read_exact(&mut start)).is_ok()
         && start != *b"#!"
@@ -80,15 +83,15 @@ fn is_installation(node: &AbsolutePath) -> bool {
 /// Read the answer of a `node` to [`bypass::question`]. `None` means that it is a
 /// manager that runs the shim again.
 fn parse_answer(output: &Output) -> Result<Option<AbsolutePathBuf>, String> {
+    if bypass::came_back(output) == Some(true) {
+        return Ok(None);
+    }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(match stderr.trim() {
             "" => output.status.to_string(),
             stderr => stderr.to_owned(),
         });
-    }
-    if bypass::is_shim_answer(&output.stdout) {
-        return Ok(None);
     }
     // A wrapper can print other lines before it runs Node.js.
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -220,8 +223,10 @@ mod tests {
         std::fs::write(root.join("script/bin/node"), "#!/bin/sh\n").unwrap();
         std::os::unix::fs::symlink("manager", root.join("manager/bin/node")).unwrap();
         std::os::unix::fs::symlink("node/bin/node", root.join("node-link")).unwrap();
+        std::fs::copy(root.join("node/bin/node"), root.join("node/bin/node-22")).unwrap();
 
         assert!(is_installation(&root.join("node/bin/node")));
+        assert!(is_installation(&root.join("node/bin/node-22")));
         assert!(is_installation(&root.join("node-link")));
         assert!(!is_installation(&root.join("script/bin/node")));
         assert!(!is_installation(&root.join("manager/bin/node")));
@@ -239,7 +244,8 @@ mod tests {
         };
         let node = AbsolutePathBuf::new("/usr/bin/node".into()).unwrap();
         assert_eq!(answer(0, "Now using node v22\n/usr/bin/node\n", ""), Ok(Some(node)));
-        assert_eq!(answer(0, "vite-plus-shim\n", ""), Ok(None));
+        assert_eq!(answer(0, "\nvite-plus-shim\n", ""), Ok(None));
+        assert_eq!(answer(3, "\nvite-plus-shim\n", ""), Ok(None));
         assert!(answer(0, "", "").is_err());
         assert!(answer(0, "Now using node v22\n", "").is_err());
         assert_eq!(
