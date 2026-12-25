@@ -5,17 +5,23 @@ import path from 'node:path';
 import { loadEnv } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { removeCopiedVariables } from '../copied-env.ts';
 import type { LoadedEnvGraph, LoadedEnvItem } from '../integration.ts';
+import { TEST_ENV_MARK } from '../integration.ts';
+import { requestLoad } from '../load-request.ts';
 import type { KeptEnv, LoadOptions } from '../load-schema.ts';
 import {
   keepInheritedEnv,
   keepLoadedEnv,
+  loadBeforeConfig,
   loadSchema,
   loadSetupVariables,
+  recordInheritedEnv,
   requestVariables,
   returnToTests,
 } from '../load-schema.ts';
 import { unloadSchema } from '../own-env.ts';
+import { startEnvironment } from '../process-schema.ts';
 import { recordTestEnv } from '../test-env-setup.ts';
 import type { FakeVarlock } from './fake-integration.ts';
 import { createFakeVarlock, resetProcessState } from './fake-integration.ts';
@@ -27,6 +33,8 @@ type Load = (mode: string, options?: Omit<LoadOptions, 'mode'> & { root?: string
 let varlock: FakeVarlock;
 let userEnv: NodeJS.ProcessEnv;
 let load: Load;
+/** Load the env as a restart of `vp dev` does after a file changed. */
+let restart: (error?: string, directory?: string) => void;
 let keepEnv: (directory?: string) => KeptEnv | undefined;
 let keepEnvOfWorker: (graph: LoadedEnvGraph) => KeptEnv | undefined;
 /** What the end of a command in a test file does. */
@@ -46,6 +54,13 @@ beforeEach(() => {
   };
   load = (mode, { root: schemaRoot = root, ...options } = {}) =>
     loadSchema(modules, schemaRoot, { mode, ...options });
+  restart = (error, directory = root) => {
+    varlock.error = error;
+    varlock.hasChangedFile = true;
+    loadBeforeConfig(modules, directory);
+    removeCopiedVariables(directory, 'development');
+    load('development', { root: directory });
+  };
   keepEnv = (directory = root) => keepLoadedEnv(modules, directory);
   keepEnvOfWorker = (graph) => keepInheritedEnv(modules, root, graph);
   endCommand = (tests) => tests && returnToTests(modules, tests);
@@ -67,6 +82,13 @@ afterEach(() => {
 /** Some variables of this process. */
 const variables = () =>
   Object.fromEntries(['TITLE', 'GONE', 'OTHER', 'ADDED'].map((name) => [name, process.env[name]]));
+
+function titleGraph(value: LoadedEnvItem['value'], overrideKeys: Array<string> = []) {
+  return { config: { TITLE: { value } }, overrideKeys };
+}
+
+/** The variable `TITLE` in the request of each load. */
+const textsInLoads = () => varlock.loads.map(({ variables: { TITLE } = {} }) => TITLE);
 
 describe('loadSchema', () => {
   it('loads again only for another mode or another schema', () => {
@@ -388,6 +410,232 @@ describe('loadSchema', () => {
     expect(varlock.loads).toHaveLength(4);
   });
 
+  describe('gives varlock the text of a variable, and not the value that it had', () => {
+    beforeEach(() => {
+      varlock.injectsEnv = true;
+      // `@type=duration(output=seconds)`: varlock would take the value as milliseconds.
+      vi.stubEnv('TITLE', '5m');
+      userEnv = { ...process.env };
+      varlock.graph = titleGraph(300, ['TITLE']);
+      load('development');
+    });
+
+    it('after an invalid env', () => {
+      restart('another item is invalid');
+      restart();
+      expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+      expect(varlock.loads.length).toBeGreaterThan(2);
+    });
+
+    it('after an invalid env, when a script set the variable', () => {
+      vi.stubEnv('TITLE', '10m');
+      varlock.graph = titleGraph(600, ['TITLE']);
+      load('development');
+      restart('another item is invalid');
+      restart();
+      expect(textsInLoads()).toEqual([undefined, ...varlock.loads.slice(1).map(() => '10m')]);
+      expect(varlock.loads.length).toBeGreaterThan(3);
+    });
+
+    it.each([undefined, '10m'])(
+      'after server code wrote the value of an invalid env: %s',
+      (set) => {
+        if (set !== undefined) {
+          vi.stubEnv('TITLE', set);
+        }
+        // The user changes the type too.
+        varlock.graph = titleGraph(600_000, ['TITLE']);
+        varlock.error = 'another item is invalid';
+        varlock.hasChangedFile = true;
+        load('development');
+        vi.stubEnv('TITLE', '600000');
+        restart('another item is invalid');
+        restart();
+        expect(textsInLoads()).toEqual([undefined, ...varlock.loads.slice(1).map(() => set)]);
+      },
+    );
+  });
+
+  it('gives varlock the text of a variable after a first env that is invalid', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', '5m');
+    userEnv = { ...process.env };
+    varlock.graph = titleGraph(300_000, ['TITLE']);
+    varlock.error = 'another item is invalid';
+    load('development');
+    // The user repairs the env, and sets `output=seconds`.
+    varlock.graph = titleGraph(300, ['TITLE']);
+    restart();
+    expect(process.env.TITLE).toBe('300');
+    varlock.printsGraph = false;
+    restart('a plugin of the schema ended varlock');
+    restart();
+    expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+  });
+
+  it.each([undefined, 'of a file'])(
+    'takes the next value of a file after an invalid env, when a script deleted: %s',
+    (first) => {
+      varlock.injectsEnv = true;
+      vi.stubEnv('TITLE', first);
+      userEnv = { ...process.env };
+      varlock.graph = titleGraph('of a file', first ? ['TITLE'] : []);
+      load('development');
+      vi.stubEnv('TITLE', undefined);
+      varlock.graph = titleGraph('of a file');
+      load('development');
+      restart('another item is invalid');
+      restart();
+      varlock.graph = titleGraph('new');
+      restart();
+      expect(process.env.TITLE).toBe('new');
+      expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+    },
+  );
+
+  it('keeps a variable that a script sets back while the env is invalid', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.graph = titleGraph('of the shell', ['TITLE']);
+    load('development');
+    vi.stubEnv('TITLE', undefined);
+    varlock.graph = titleGraph('of a file');
+    restart('another item is invalid');
+    vi.stubEnv('TITLE', 'of the shell');
+    restart('another item is invalid');
+    restart();
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the shell' });
+  });
+
+  it.each([
+    { texts: ['of the shell'] },
+    { texts: ['of the shell', 'of the shell'] },
+    { texts: ['of the shell', 'another'] },
+    { texts: ['another', 'of the shell'] },
+  ])(
+    'takes the next value of a file after server code ran with an invalid env: $texts',
+    ({ texts }) => {
+      varlock.injectsEnv = true;
+      vi.stubEnv('TITLE', 'of the shell');
+      userEnv = { ...process.env };
+      varlock.graph = titleGraph('of the shell', ['TITLE']);
+      load('development');
+      vi.stubEnv('TITLE', undefined);
+      varlock.graph = titleGraph('of a file');
+      load('development');
+      for (const text of texts) {
+        varlock.graph = titleGraph(text);
+        restart('another item is invalid');
+        // Server code writes the values of that env.
+        vi.stubEnv('TITLE', text);
+      }
+      varlock.graph = titleGraph('new');
+      restart();
+      expect(process.env.TITLE).toBe('new');
+      expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+    },
+  );
+
+  it('gives varlock the value that a test sets after a failed build, while another one runs', () => {
+    varlock.graph = titleGraph('1');
+    load('production');
+    vi.stubEnv('TITLE', '0');
+    // As after the end of a build for another mode.
+    const ofTests = { TITLE: '0' };
+    requestLoad({
+      environment: 'production',
+      varlockDirectory: root,
+      allowsMissingBootValues: false,
+      isProvisional: false,
+      variables: ofTests,
+      hiddenVariables: ofTests,
+    });
+    varlock.hasChangedFile = true;
+    varlock.graph = titleGraph('0');
+    varlock.error = 'PORT is invalid';
+    load('production');
+    vi.stubEnv('TITLE', '1');
+    varlock.error = undefined;
+    load('production');
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: '1' });
+  });
+
+  it('gives varlock the empty text that a test sets back after an invalid text', () => {
+    varlock.injectsEnv = true;
+    const settings = { injectUndefinedAsEmpty: true };
+    varlock.graph = { ...titleGraph(undefined), settings };
+    load('development');
+    expect(process.env.TITLE).toBe('');
+    vi.stubEnv('TITLE', 'invalid');
+    varlock.graph = { ...titleGraph(undefined, ['TITLE']), settings };
+    varlock.error = 'TITLE is invalid';
+    load('development');
+    vi.stubEnv('TITLE', '');
+    varlock.error = undefined;
+    load('development');
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: '' });
+  });
+
+  it('takes the next value of a file after server code ran while varlock printed no graph', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.graph = titleGraph('of the shell', ['TITLE']);
+    load('development');
+    vi.stubEnv('TITLE', undefined);
+    varlock.graph = titleGraph('of a file');
+    load('development');
+    varlock.graph = titleGraph('of the shell');
+    restart('another item is invalid');
+    varlock.printsGraph = false;
+    restart('a plugin of the schema ended varlock');
+    // Server code writes the values of the last graph that varlock printed.
+    vi.stubEnv('TITLE', 'of the shell');
+    restart('a plugin of the schema ended varlock');
+    varlock.graph = titleGraph('new');
+    restart();
+    expect(process.env.TITLE).toBe('new');
+    expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+  });
+
+  it('keeps a variable that a script sets back to the text of an invalid env', () => {
+    varlock.injectsEnv = true;
+    vi.stubEnv('TITLE', 'same');
+    userEnv = { ...process.env };
+    varlock.graph = titleGraph('same', ['TITLE']);
+    load('development');
+    // A test deletes it for one build. The env file has the same text.
+    vi.stubEnv('TITLE', undefined);
+    varlock.graph = titleGraph('same');
+    varlock.error = 'another item is invalid';
+    load('development');
+    vi.stubEnv('TITLE', 'same');
+    varlock.error = undefined;
+    load('development');
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'same' });
+  });
+
+  it.each([undefined, 'of a test'])(
+    'keeps a variable that a script sets back after varlock stopped with no graph, for the value: %s',
+    (stub) => {
+      varlock.injectsEnv = true;
+      vi.stubEnv('TITLE', 'of the shell');
+      userEnv = { ...process.env };
+      varlock.graph = titleGraph('of the shell', ['TITLE']);
+      load('development');
+      // A test deletes or changes it for one build.
+      vi.stubEnv('TITLE', stub);
+      varlock.printsGraph = false;
+      varlock.error = 'a plugin of the schema ended varlock';
+      load('development');
+      vi.stubEnv('TITLE', 'of the shell');
+      varlock.error = undefined;
+      load('development');
+      expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the shell' });
+    },
+  );
+
   it.each(['3000', 'abc'])(
     'loads the value that vite.config.ts repairs, after a start with %s',
     (first) => {
@@ -603,6 +851,18 @@ describe('a variable that a test sets before its first build', () => {
       value,
     ]);
     expect(varlock.loads.at(-1)?.variables).toHaveProperty('TITLE');
+  });
+});
+
+describe('recordInheritedEnv', () => {
+  it('has the graph of the tests also when `varlock/auto-load` encrypted it later', () => {
+    const graph = titleGraph('of the tests');
+    vi.stubEnv(TEST_ENV_MARK, 'test');
+    vi.stubEnv('__VARLOCK_ENV', JSON.stringify(graph));
+    startEnvironment();
+    // The code under test imports it.
+    vi.stubEnv('__VARLOCK_ENV', 'varlock:v1:encrypted');
+    expect(recordInheritedEnv()).toEqual(graph);
   });
 });
 
@@ -829,6 +1089,83 @@ describe('a copy of the env files that a plugin makes after the load', () => {
   const copyEnvFiles = (mode: string) =>
     void vi.stubEnv('TITLE', loadEnv(mode, directory, '').TITLE);
 
+  const editFile = (text: string, settings?: LoadedEnvGraph['settings']) => {
+    fs.writeFileSync(path.join(directory, '.env'), `TITLE=${text}\n`);
+    varlock.graph = graphWith({ value: text }, settings);
+  };
+
+  it.each([
+    { name: 'an invalid text', item: {}, settings: {} },
+    { name: 'an invalid text', item: {}, settings: { injectUndefinedAsEmpty: true } },
+    { name: 'an invalid text', item: {}, settings: { disableProcessEnvInjection: true } },
+    { name: 'a text that varlock keeps', item: { value: 'invalid' }, settings: {} },
+  ])(
+    'is not the text of the file that a test sets back after $name, with $settings',
+    ({ item, settings }) => {
+      editFile('8080', settings);
+      load('development', { root: directory });
+      vi.stubEnv('TITLE', 'invalid');
+      varlock.graph = { ...graphWith(item, settings), overrideKeys: ['TITLE'] };
+      varlock.error = 'TITLE is invalid';
+      load('development', { root: directory });
+      vi.stubEnv('TITLE', '8080');
+      varlock.error = undefined;
+      load('development', { root: directory });
+      expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: '8080' });
+    },
+  );
+
+  it.each(['development', 'staging'])(
+    'gives varlock a variable that a test sets back after two failed builds, in %s',
+    (mode) => {
+      const build = (next: string, error?: string) => {
+        varlock.error = error;
+        // The config copies the env files.
+        vi.stubEnv('TITLE', process.env.TITLE ?? 'of the file');
+        removeCopiedVariables(directory, next);
+        load(next, { root: directory });
+      };
+      vi.stubEnv('TITLE', 'of the shell');
+      userEnv = { ...process.env };
+      editFile('of the file');
+      varlock.graph = { ...graphWith({ value: 'of the shell' }, {}), overrideKeys: ['TITLE'] };
+      build('development');
+      varlock.graph = graphWith({ value: 'of the file' }, {});
+      for (const error of ['PORT is invalid', 'PORT is still invalid']) {
+        vi.stubEnv('TITLE', undefined);
+        build('development', error);
+        expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: undefined });
+        vi.stubEnv('TITLE', 'of the shell');
+      }
+      build(mode);
+      expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the shell' });
+    },
+  );
+
+  it('keeps the last valid value for the server when the config copies an invalid env', () => {
+    varlock.injectsEnv = true;
+    editFile('of a file');
+    load('development', { root: directory });
+    editFile('of the next file');
+    varlock.hasChangedFile = true;
+    varlock.error = 'PORT is invalid';
+    load('development', { root: directory });
+    vi.stubEnv('TITLE', 'of the next file');
+    removeCopiedVariables(directory, 'development');
+    expect(process.env.TITLE).toBe('of a file');
+  });
+
+  /** A script builds, deletes the variable of the shell, and builds with `text` in the file. */
+  const loadWithoutShell = (text: string, settings?: LoadedEnvGraph['settings']) => {
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.graph = titleGraph('of the shell', ['TITLE']);
+    load('development', { root: directory });
+    vi.stubEnv('TITLE', undefined);
+    editFile(text, settings);
+    load('development', { root: directory });
+  };
+
   it.each([
     ['an empty text', 'TITLE=\n', ''],
     ['a reference to a variable without a value', 'TITLE=$NOTHING\n', ''],
@@ -845,16 +1182,59 @@ describe('a copy of the env files that a plugin makes after the load', () => {
   });
 
   it.each([
-    ['of a file with a lower precedence', 'base'],
-    ['that turns the value off', ''],
-  ])('is not the text %s, which a script sets for an item with a value', (_name, text) => {
-    fs.writeFileSync(path.join(directory, '.env'), `TITLE=${text}\n`);
-    fs.writeFileSync(path.join(directory, '.env.production'), 'TITLE=live\n');
-    varlock.graphs.production = graphWith({ value: 'live' });
+    ['of a file with a lower precedence', 'base', 'base', 'live'],
+    ['that turns the value off', '', '', 'live'],
+    ['that turns the value off, next to a placeholder', '', 'live', ''],
+  ])(
+    'is not the text %s, which a script sets for an item with a value',
+    (_name, text, ...files) => {
+      fs.writeFileSync(path.join(directory, '.env'), `TITLE=${files[0]}\n`);
+      fs.writeFileSync(path.join(directory, '.env.production'), `TITLE=${files[1]}\n`);
+      varlock.graphs.production = graphWith({ value: 'live' });
+      load('production', { root: directory });
+      vi.stubEnv('TITLE', text);
+      load('staging', { root: directory });
+      expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: text });
+    },
+  );
+
+  it('is not the text of the last file, which a script sets in place of the shell', () => {
+    fs.writeFileSync(path.join(directory, '.env.production'), 'TITLE=of the file\n');
+    vi.stubEnv('TITLE', 'of the shell');
+    userEnv = { ...process.env };
+    varlock.graphs.production = {
+      ...graphWith({ value: 'of the shell' }),
+      overrideKeys: ['TITLE'],
+    };
     load('production', { root: directory });
-    vi.stubEnv('TITLE', text);
+    vi.stubEnv('TITLE', 'of the file');
     load('staging', { root: directory });
-    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: text });
+    expect(varlock.loads.at(-1)?.variables).toEqual({ TITLE: 'of the file' });
+  });
+
+  it('has the next text of the file after server code ran between two invalid envs', () => {
+    loadWithoutShell('of the shell');
+    editFile('invalid');
+    restart('another item is invalid', directory);
+    vi.stubEnv('TITLE', 'invalid');
+    restart('another item is invalid', directory);
+    editFile('new');
+    restart(undefined, directory);
+    expect(process.env.TITLE).toBe('new');
+    expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
+  });
+
+  it('is no variable of a script after two invalid envs, with `@disableProcessEnvInjection`', () => {
+    const settings = { disableProcessEnvInjection: true };
+    loadWithoutShell('of a file', settings);
+    // `loadEnv` of Vite+ gives a plugin the text of the file.
+    vi.stubEnv('TITLE', 'of a file');
+    editFile('of the shell', settings);
+    for (const error of ['another item is invalid', 'it is still invalid', undefined]) {
+      restart(error, directory);
+      vi.stubEnv('TITLE', 'of the shell');
+    }
+    expect(textsInLoads()).toEqual(varlock.loads.map(() => undefined));
   });
 
   describe('with `@disableProcessEnvInjection`', () => {
@@ -887,6 +1267,39 @@ describe('a copy of the env files that a plugin makes after the load', () => {
         { root: directory, environment: 'production' },
         { root: directory, environment: 'staging' },
       ]);
+    });
+
+    it.each([
+      ['1', true],
+      ['TRUE', true],
+      ['030', 30],
+      ['https://${HOST_OF_SCHEMA}/a', 'https://app.example/a'],
+    ])('belongs to the env of its config when varlock converts the text: %s', (text, value) => {
+      fs.writeFileSync(path.join(directory, '.env.production'), `TITLE=${text}\n`);
+      varlock.graphs = {
+        production: graphWith({ value }, settings),
+        staging: graphWith({ value: 'staging' }, settings),
+      };
+      load('production', { root: directory });
+      copyEnvFiles('production');
+      load('staging', { root: directory });
+      expect(varlock.loads.at(-1)).toEqual({ root: directory, environment: 'staging' });
+      expect(process.env).not.toHaveProperty('TITLE');
+    });
+
+    it('belongs to the env of its config in a process that started with the variable', () => {
+      resetProcessState();
+      vi.stubEnv('TITLE', 'of the tests');
+      userEnv = { ...process.env };
+      fs.writeFileSync(path.join(directory, '.env.production'), 'TITLE=1\n');
+      varlock.graphs = {
+        production: graphWith({ value: true }, settings),
+        staging: graphWith({ value: false }, settings),
+      };
+      load('production', { root: directory });
+      vi.stubEnv('TITLE', '1');
+      load('staging', { root: directory });
+      expect(varlock.loads.at(-1)).toEqual({ root: directory, environment: 'staging' });
     });
 
     it('is not the value that a global setup sets again while two builds run', () => {

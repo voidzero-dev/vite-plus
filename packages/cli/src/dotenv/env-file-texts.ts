@@ -46,9 +46,11 @@ export function textsInFiles(directory: string, mode: string): Map<string, FileT
  * `process.env.KEY = ENV.KEY`, or the text of an env file of `mode`. The value of
  * an item in `setNames` is no copy: the user set the variable.
  *
- * A text of a file that changes what the app gets counts as set on purpose. But an
- * item without a value has the text of an empty line, `KEY=`, or one that varlock
- * did not take. And only varlock can resolve a function or a reference.
+ * A text of an earlier file changes what the app gets, so it counts as set on
+ * purpose, also an empty one. The text of the last file is a copy: varlock can have
+ * converted it, such as `1` for a boolean. An item without a value has the text of an
+ * empty line, `KEY=`, or one that varlock did not take. And only varlock can resolve a
+ * function or a reference.
  */
 export function copiedTexts(
   graph: LoadedEnvGraph,
@@ -67,12 +69,16 @@ export function copiedTexts(
       continue;
     }
     const value = loadedText(item);
-    if (value !== undefined && !setNames.has(name)) {
+    const isSet = setNames.has(name);
+    if (value !== undefined && !isSet) {
       known.add(value);
     }
     for (const { files, expanded } of textsOfFiles.flatMap((texts) => texts.get(name) ?? [])) {
+      const converted = isSet ? [] : [expanded, files.at(-1)?.text].filter(Boolean);
       for (const text of [expanded, ...files.map((file) => file.text)]) {
-        if (text !== undefined && (value === undefined || UNRESOLVED_TEXT.test(text))) {
+        const isCopy = (candidate: string) =>
+          value === undefined || UNRESOLVED_TEXT.test(candidate) || converted.includes(candidate);
+        if (text !== undefined && isCopy(text)) {
           known.add(text);
         }
       }

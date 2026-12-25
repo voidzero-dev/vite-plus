@@ -42,7 +42,7 @@ import {
 } from './process-schema.ts';
 import { processState } from './process-state.ts';
 import { hiddenVariable } from './task-env.ts';
-import { hasTestEnv, runWithTestEnv, SERVER_INIT_CODE, startCommandEnv } from './test-env-setup.ts';
+import { hasTestEnv, runWithTestEnv, serverInitCode, startCommandEnv } from './test-env-setup.ts';
 import {
   endCommandEnv,
   endEnvAfterBuild,
@@ -224,7 +224,8 @@ async function applyNow(
     serverInitHasSecrets: outputHasSecrets,
     serverInitNeedsKey,
     // A server with the resolved secrets has its own env.
-    serverInitCode: (isVitest || isInTests) && !outputHasSecrets ? SERVER_INIT_CODE : undefined,
+    serverInitCode:
+      (isVitest || isInTests) && !outputHasSecrets ? serverInitCode(isVitest) : undefined,
     isBuild,
     withOwnEnv,
   });

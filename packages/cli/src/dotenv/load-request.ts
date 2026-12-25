@@ -3,7 +3,7 @@
 
 import { copiedTexts } from './env-file-texts.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { injectedItems, injectedText } from './integration.ts';
+import { injectedItems, injectedText, loadedText } from './integration.ts';
 import { processState } from './process-state.ts';
 
 /** What the varlock integration loads next. */
@@ -38,8 +38,7 @@ export interface LoadRequest {
   /**
    * In a test process, the variables that a global setup or a test set while
    * builds run, and that the values of this load replace. The tests get them
-   * back when the build ends. For a load that failed, the variables that the
-   * values of an earlier load replace.
+   * back when the build ends.
    */
   hiddenVariables?: Readonly<NodeJS.ProcessEnv>;
   /**
@@ -72,7 +71,8 @@ function textsOf(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, Reado
   return texts;
 }
 
-function addTexts(graph: LoadedEnvGraph, mode: string): void {
+/** Record the texts of `graph`, and return them. */
+function addTexts(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, ReadonlySet<string>> {
   const state = processState();
   state.textsOfGraphs ??= new WeakMap();
   const texts = state.textsOfGraphs.get(graph) ?? textsOf(graph, mode);
@@ -87,6 +87,18 @@ function addTexts(graph: LoadedEnvGraph, mode: string): void {
       state.textsOfUser.set(name, new Set([...(state.textsOfUser.get(name) ?? []), text]));
     }
   }
+  return texts;
+}
+
+/**
+ * The text that varlock writes for each item of `graph` that the user set. With
+ * `@injectUndefinedAsEmpty`, varlock writes an empty text for a value that it
+ * refuses. That is not in the result: a test can set the variable back to it.
+ */
+function overridesOf(graph: LoadedEnvGraph): ReadonlyMap<string, string | undefined> {
+  const items = injectedItems(graph);
+  const names = graph.overrideKeys ?? [];
+  return new Map(names.map((name) => [name, items[name] && loadedText(items[name])]));
 }
 
 /** Allow the varlock integration to load the schema, as `next` says. */
@@ -107,6 +119,7 @@ export function currentLoadRequest(): LoadRequest | undefined {
 export function recordAppliedGraph(graph: LoadedEnvGraph, mode: string): void {
   const state = processState();
   state.appliedGraph = graph;
+  state.failedLoad = undefined;
   state.loadedTexts.clear();
   addTexts(graph, mode);
 }
@@ -119,12 +132,61 @@ export function forgetAppliedGraph(): void {
 }
 
 /**
- * Record the graph of a load that failed. varlock leaves `process.env` as it is
- * then, but the next server module of `vp dev` that sets up `ENV` writes the
- * values of this graph.
+ * Record a load that failed, and its graph, if any. varlock leaves `process.env` as
+ * it is then, but the next server module of `vp dev` that sets up `ENV` writes the
+ * values of the last graph that varlock printed.
  */
-export function recordFailedGraph(graph: LoadedEnvGraph, mode: string): void {
-  addTexts(graph, mode);
+export function recordFailedLoad(graph: LoadedEnvGraph | undefined, mode: string): void {
+  const state = processState();
+  const environment = { ...(state.failedLoad?.environment ?? process.env) };
+  // Since an earlier load that failed, server code can have written its values, and a
+  // script can have changed a variable. The next request gets only the second one.
+  for (const [name, value] of Object.entries(process.env)) {
+    if (hasFailedValue(name, value)) {
+      environment[name] = value;
+    }
+  }
+  const texts = graph === undefined ? state.failedLoad?.texts : addTexts(graph, mode);
+  state.failedLoad = { environment, texts, overrides: graph && overridesOf(graph) };
+}
+
+/** Record that the last load, which failed, got all variables that a script set until now. */
+export function recordFailedEnvironment(): void {
+  const state = processState();
+  state.failedLoad = { ...state.failedLoad, environment: { ...process.env } };
+}
+
+/** Record that Vite+ itself set the variable `name`, so that it is no change of a script. */
+export function recordOwnValue(name: string, value: string): void {
+  const state = processState();
+  if (state.failedLoad !== undefined) {
+    const environment = { ...state.failedLoad.environment, [name]: value };
+    state.failedLoad = { ...state.failedLoad, environment };
+  }
+}
+
+/**
+ * Whether the variable `name` has `value` since the last load, which failed: from
+ * before it, from server code, which writes the values of that load, or from a copy
+ * of its env files.
+ */
+export function hasFailedValue(name: string, value: string | undefined): boolean {
+  const { failedLoad, request } = processState();
+  if (failedLoad === undefined) {
+    return false;
+  }
+  const { environment, texts, overrides } = failedLoad;
+  if (value === environment[name] || value === undefined) {
+    return value === environment[name];
+  }
+  if (overrides?.has(name)) {
+    // varlock can have converted the text of the user.
+    return value === overrides.get(name);
+  }
+  // When the variable had the text that this load got, a test can set it back now to a
+  // text that the env file has too.
+  const isSameText = environment[name] === request?.variables?.[name];
+  return !isSameText && texts?.get(name)?.has(value) === true;
 }
 
 /** The names of the items in the last loads. */

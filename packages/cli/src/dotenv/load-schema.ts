@@ -25,9 +25,10 @@ import {
   keepCopies,
   loadedNames,
   recordAppliedGraph,
+  recordFailedEnvironment,
   requestLoad,
 } from './load-request.ts';
-import { isSetByScript, ownEnvironment } from './own-env.ts';
+import { isSetByScript, ownEnvironment, testGraph } from './own-env.ts';
 import {
   forgetSchema,
   loadedSchema,
@@ -340,22 +341,6 @@ export function loadBeforeConfig(varlock: VarlockModules, schemaRoot: string): v
   });
 }
 
-/**
- * After a load that failed, the process still has the values of an earlier one,
- * such as those of a build that runs. The variables of the request that they
- * replace are hidden ones: nobody set them to these values.
- */
-function hideReplacedVariables({ integration }: VarlockModules): void {
-  const request = currentLoadRequest();
-  if (request === undefined || !loadFailed(integration)) {
-    return;
-  }
-  // The build that runs can hide a later value.
-  const variables = { ...request.variables, ...request.hiddenVariables };
-  const hidden = Object.entries(variables).filter(([name, value]) => process.env[name] !== value);
-  requestLoad({ ...request, hiddenVariables: Object.fromEntries(hidden) });
-}
-
 /** Load the schema in `schemaRoot` into this process. */
 export function loadSchema(
   varlock: VarlockModules,
@@ -363,7 +348,9 @@ export function loadSchema(
   options: LoadOptions,
 ): void {
   resolveEnv(varlock, schemaRoot, options);
-  hideReplacedVariables(varlock);
+  if (loadFailed(varlock.integration)) {
+    recordFailedEnvironment();
+  }
   recordLoad(varlock, schemaRoot, options.outputHasSecrets === true);
 }
 
@@ -477,7 +464,8 @@ export function keepLoadedEnv(varlock: VarlockModules, schemaRoot: string): Kept
 export function recordInheritedEnv(): LoadedEnvGraph | undefined {
   // `varlock run` knows no Vite mode.
   const { __VARLOCK_ENV: inherited = '', [TEST_ENV_MARK]: mode = '' } = process.env;
-  const graph = currentLoadRequest() === undefined ? parseEnvGraph(inherited) : undefined;
+  const graph =
+    currentLoadRequest() === undefined ? (parseEnvGraph(inherited) ?? testGraph()) : undefined;
   if (graph !== undefined) {
     recordAppliedGraph(graph, mode);
   }
