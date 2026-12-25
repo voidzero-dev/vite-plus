@@ -1,0 +1,262 @@
+diff --git a/src/client.ts b/src/client.ts
+index a1b7174..67beea2 100644
+--- a/src/client.ts
++++ b/src/client.ts
+@@ -712,14 +712,16 @@ export class SQLocal {
+ 						this.bypassMutationLock = true;
+ 						await beforeUnlock();
+ 					}
++				} finally {
++					this.bypassMutationLock = false;
+ 
++					// The other clients closed their connections, so they
++					// must reconnect even if the operation failed.
+ 					this.broadcast({
+ 						type: 'reinit',
+ 						clientKey: this.clientKey,
+ 						reason: 'overwrite',
+ 					});
+-				} finally {
+-					this.bypassMutationLock = false;
+ 				}
+ 			}
+ 		);
+@@ -755,14 +757,16 @@ export class SQLocal {
+ 						this.bypassMutationLock = true;
+ 						await beforeUnlock();
+ 					}
++				} finally {
++					this.bypassMutationLock = false;
+ 
++					// The other clients closed their connections, so they
++					// must reconnect even if the operation failed.
+ 					this.broadcast({
+ 						type: 'reinit',
+ 						clientKey: this.clientKey,
+ 						reason: 'delete',
+ 					});
+-				} finally {
+-					this.bypassMutationLock = false;
+ 				}
+ 			}
+ 		);
+diff --git a/src/drivers/sqlite-opfs-driver.ts b/src/drivers/sqlite-opfs-driver.ts
+index 1606ea0..b09ce59 100644
+--- a/src/drivers/sqlite-opfs-driver.ts
++++ b/src/drivers/sqlite-opfs-driver.ts
+@@ -6,6 +6,7 @@ import type {
+ } from '../types.js';
+ import { normalizeDatabaseFile } from '../lib/normalize-database-file.js';
+ import { parseDatabasePath } from '../lib/parse-database-path.js';
++import { retryWhileLocked } from '../lib/retry-while-locked.js';
+ import { SQLiteMemoryDriver } from './sqlite-memory-driver.js';
+ 
+ /**
+@@ -69,8 +70,10 @@ export class SQLiteOpfsDriver
+ 
+ 		await this.destroy();
+ 
++		const { importDb } = this.sqlite3.oo1.OpfsDb;
++		const { databasePath } = this.config;
+ 		const data = await normalizeDatabaseFile(database, 'callback');
+-		await this.sqlite3.oo1.OpfsDb.importDb(this.config.databasePath, data);
++		await retryWhileLocked(() => importDb(databasePath, data));
+ 	}
+ 
+ 	override async export(): Promise<{
+@@ -113,11 +116,15 @@ export class SQLiteOpfsDriver
+ 
+ 		await Promise.all(
+ 			fileNames.map(async (name) => {
+-				return dirHandle.removeEntry(name).catch((err) => {
+-					if (!(err instanceof DOMException && err.name === 'NotFoundError')) {
+-						throw err;
++				return retryWhileLocked(() => dirHandle.removeEntry(name)).catch(
++					(err) => {
++						if (!(
++							err instanceof DOMException && err.name === 'NotFoundError'
++						)) {
++							throw err;
++						}
+ 					}
+-				});
++				);
+ 			})
+ 		);
+ 	}
+diff --git a/src/lib/retry-while-locked.ts b/src/lib/retry-while-locked.ts
+new file mode 100644
+index 0000000..f6d976e
+--- /dev/null
++++ b/src/lib/retry-while-locked.ts
+@@ -0,0 +1,25 @@
++/**
++ * Other clients close their OPFS access handles asynchronously, and
++ * a file cannot be removed or replaced while one is open. Wait for
++ * the file to become available, up to a time limit.
++ */
++export async function retryWhileLocked<T>(
++	operation: () => Promise<T>,
++	timeoutMs: number = 3000
++): Promise<T> {
++	const deadline = Date.now() + timeoutMs;
++
++	while (true) {
++		try {
++			return await operation();
++		} catch (err) {
++			const isLocked =
++				err instanceof DOMException &&
++				err.name === 'NoModificationAllowedError';
++
++			if (!isLocked || Date.now() >= deadline) throw err;
++
++			await new Promise((resolve) => setTimeout(resolve, 25));
++		}
++	}
++}
+diff --git a/src/processor.ts b/src/processor.ts
+index 1a5cad1..6ca4146 100644
+--- a/src/processor.ts
++++ b/src/processor.ts
+@@ -47,6 +47,8 @@ export class SQLocalProcessor {
+ 	protected dirtyTables: Set<string> = new Set();
+ 	protected effectsChannel?: BroadcastChannel;
+ 	protected reinitChannel?: BroadcastChannel;
++	protected peerMessages: Promise<void> = Promise.resolve();
++	protected closedByPeer: boolean = false;
+ 
+ 	/**
+ 	 * After an `InputMessage` has been processed, the resulting
+@@ -67,6 +69,18 @@ export class SQLocalProcessor {
+ 		if (!this.config.databasePath || !this.config.clientKey) return;
+ 
+ 		await this.initMutex.lock();
++		await this.connect(reason);
++	};
++
++	/**
++	 * Open the database connection. The caller must hold `initMutex`,
++	 * and this method releases it.
++	 */
++	protected connect = async (reason: ConnectReason): Promise<void> => {
++		if (!this.config.databasePath || !this.config.clientKey) {
++			await this.initMutex.unlock();
++			return;
++		}
+ 
+ 		try {
+ 			try {
+@@ -85,22 +99,22 @@ export class SQLocalProcessor {
+ 				this.config.clientKey
+ 			);
+ 
+-			this.reinitChannel = new BroadcastChannel(`_sqlocal_reinit_(${dbKey})`);
+-			this.reinitChannel.onmessage = (
+-				event: MessageEvent<BroadcastMessage>
+-			) => {
+-				const message = event.data;
+-				if (this.config.clientKey === message.clientKey) return;
+-
+-				switch (message.type) {
+-					case 'reinit':
+-						this.init(message.reason);
+-						break;
+-					case 'close':
+-						this.driver.destroy();
+-						break;
+-				}
+-			};
++			const reinitChannelName = `_sqlocal_reinit_(${dbKey})`;
++
++			if (this.reinitChannel?.name !== reinitChannelName) {
++				this.reinitChannel?.close();
++				this.reinitChannel = new BroadcastChannel(reinitChannelName);
++				this.reinitChannel.onmessage = (
++					event: MessageEvent<BroadcastMessage>
++				) => {
++					const message = event.data;
++					if (this.config.clientKey === message.clientKey) return;
++
++					this.peerMessages = this.peerMessages
++						.catch(() => {})
++						.then(() => this.handlePeerMessage(message));
++				};
++			}
+ 
+ 			if (this.config.reactive) {
+ 				this.effectsChannel = new BroadcastChannel(
+@@ -134,6 +148,30 @@ export class SQLocalProcessor {
+ 		}
+ 	};
+ 
++	/**
++	 * Another client closes this connection before it deletes or overwrites
++	 * the database. Keep `initMutex` locked until that client is done, so that
++	 * messages wait for the new connection instead of failing without one.
++	 */
++	protected handlePeerMessage = async (
++		message: BroadcastMessage
++	): Promise<void> => {
++		if (!this.closedByPeer) {
++			await this.initMutex.lock();
++			this.closedByPeer = true;
++		}
++
++		switch (message.type) {
++			case 'close':
++				await this.driver.destroy();
++				break;
++			case 'reinit':
++				this.closedByPeer = false;
++				await this.connect(message.reason);
++				break;
++		}
++	};
++
+ 	/**
+ 	 * To interact with a database, an `InputMessage` is passed to
+ 	 * `postMessage` for processing.
+diff --git a/test/delete-database-file.test.ts b/test/delete-database-file.test.ts
+index 355d349..2844c42 100644
+--- a/test/delete-database-file.test.ts
++++ b/test/delete-database-file.test.ts
+@@ -118,7 +118,7 @@ describe.each(testVariation('delete-db'))(
+ 					await tx.sql`INSERT INTO nums (num) VALUES (3)`;
+ 				}),
+ 				(async () => {
+-					await sleep(50);
++					await vi.waitUntil(() => order.length === 1);
+ 					order.push(2);
+ 					await deleteDatabaseFile();
+ 					await createTable();
+diff --git a/test/overwrite-database-file.test.ts b/test/overwrite-database-file.test.ts
+index b91a214..44a7e76 100644
+--- a/test/overwrite-database-file.test.ts
++++ b/test/overwrite-database-file.test.ts
+@@ -193,7 +193,7 @@ describe.each(testVariation('overwrite-db'))(
+ 					await tx.sql`INSERT INTO nums (num) VALUES (3)`;
+ 				}),
+ 				(async () => {
+-					await sleep(50);
++					await vi.waitUntil(() => order.length === 1);
+ 					order.push(2);
+ 					await overwriteDatabaseFile(dbFile);
+ 					await sql`INSERT INTO nums (num) VALUES (2)`;
+diff --git a/test/reactive-query.test.ts b/test/reactive-query.test.ts
+index ffe6adf..c343e53 100644
+--- a/test/reactive-query.test.ts
++++ b/test/reactive-query.test.ts
+@@ -441,9 +441,9 @@ describe.each(testVariation('reactive-query'))(
+ 				const { unsubscribe } = db1
+ 					.reactiveQuery(() => ({ sql: testStatement, params: [] }))
+ 					.subscribe(callback, (err) => errors.push(err));
+-				await sleep(100);
+-
+-				expect(errors.length).toBe(testStatements.indexOf(testStatement) + 1);
++				await vi.waitFor(() => {
++					expect(errors.length).toBe(testStatements.indexOf(testStatement) + 1);
++				});
+ 				unsubscribe();
+ 			}
+ 

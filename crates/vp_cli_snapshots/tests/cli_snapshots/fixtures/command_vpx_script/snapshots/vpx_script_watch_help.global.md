@@ -23,11 +23,13 @@ Options:
   -h, --help               Show this help
 
 Node.js options go before <entry> (use --flag=value); everything after <entry> goes to the script.
-Globs are relative to the current folder. node_modules is not watched unless --include names it.
+Globs are relative to the current folder. node_modules is not watched unless --include or a glob
+call names it.
 
 Watched: every file the app imports or requires (worker threads on Node 24+), the tsconfig files
-oxc-node read (with "extends"), files the resolver looked for and did not find, --env-file files,
-Node.js config files (--experimental-config-file).
+oxc-node read (with "extends"), files the resolver looked for and did not find, files an
+import.meta.glob call matches (when created or gone), --env-file files, Node.js config files
+(--experimental-config-file).
 
 Keys:  Return        rerun now (press again while stopping to force kill)
        Ctrl+C        stop (press again to force kill)

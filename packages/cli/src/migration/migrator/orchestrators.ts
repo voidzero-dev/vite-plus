@@ -18,6 +18,7 @@ import {
   collectRetainedImportDependencies,
   collectProviderSourceModes,
   collectVitestEcosystemInstallDependencyNames,
+  connectOxcConfigs,
   createCatalogDependencyResolver,
   createPackageSourceScanCache,
   dropDeadOxlintPluginsDependency,
@@ -58,6 +59,7 @@ import {
   rewriteAllImports,
   rewriteBunCatalog,
   rewriteLintStagedConfigFile,
+  rewriteOxcConfigArgs,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
   rewriteReleaseAgeExclusions,
@@ -99,6 +101,9 @@ export function rewriteStandaloneProject(
     return;
   }
 
+  // A connected config no longer needs the standalone tool, so this comes before the reads of
+  // the source tree below.
+  connectOxcConfigs([projectPath], silent, report);
   dropDefaultTsdownConfigFlags([projectPath]);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
@@ -127,6 +132,8 @@ export function rewriteStandaloneProject(
   const retainedImportDependencies = collectRetainedImportDependencies(
     { rootDir: projectPath },
     importRuleConfig,
+    report,
+    { keepsLintStaged: !!skipStagedMigration },
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -134,7 +141,7 @@ export function rewriteStandaloneProject(
   const catalogAdditions = collectCatalogAdditions(
     projectPath,
     undefined,
-    retainedImportDependencies.browser,
+    retainedImportDependencies.bundled,
     sourceScans,
   );
   const pnpmMajorVersion = pnpmMajor(workspaceInfo.downloadPackageManager.version);
@@ -277,7 +284,7 @@ export function rewriteStandaloneProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
-      retainedBrowserPackages: retainedImportDependencies.browser.get(projectPath),
+      retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -394,6 +401,7 @@ export function rewriteStandaloneProject(
     }),
   });
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
+  rewriteOxcConfigArgs([projectPath], report);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportPeerDependencyRuleRemoval();
@@ -410,7 +418,11 @@ export function rewriteMonorepo(
   report?: MigrationReport,
   importRuleConfig?: string,
 ): void {
-  dropDefaultTsdownConfigFlags(getWorkspaceProjectPaths(workspaceInfo));
+  const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  // A connected config no longer needs the standalone tool, so this comes before the reads of
+  // the source tree below.
+  connectOxcConfigs(projectPaths, silent, report);
+  dropDefaultTsdownConfigFlags(projectPaths);
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -453,6 +465,8 @@ export function rewriteMonorepo(
   const retainedImportDependencies = collectRetainedImportDependencies(
     workspaceInfo,
     importRuleConfig,
+    report,
+    { keepsLintStaged: !!skipStagedMigration },
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -468,7 +482,7 @@ export function rewriteMonorepo(
   const catalogAdditions = collectCatalogAdditions(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
-    retainedImportDependencies.browser,
+    retainedImportDependencies.bundled,
     sourceScans,
   );
   // Catalog support: pnpm >= 9.5.0, Yarn >= 4.10.0, bun per `bunSupportsCatalog`.
@@ -483,7 +497,7 @@ export function rewriteMonorepo(
     retainedImportDependencies,
     rootDir: workspaceInfo.rootDir,
     packages: workspaceInfo.packages,
-    oxlintConfigs: { ...prepareOxlintConfigs(getWorkspaceProjectPaths(workspaceInfo)), merged },
+    oxlintConfigs: { ...prepareOxlintConfigs(projectPaths), merged },
   };
   // rewrite root workspace
   if (workspaceInfo.packageManager === PackageManager.yarn) {
@@ -611,13 +625,14 @@ export function rewriteMonorepo(
   rewriteAllImports(workspaceInfo.rootDir, silent, report, {
     oxlintOwnerDirs,
     importRuleConfig,
-    projectPaths: getWorkspaceProjectPaths(workspaceInfo),
+    projectPaths,
   });
   dropDeadOxlintPluginsDependency(
     workspaceInfo.rootDir,
     workspaceInfo.packages,
     originalDependencies,
   );
+  rewriteOxcConfigArgs(projectPaths, report);
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
   for (const pkg of workspaceInfo.packages) {
@@ -662,6 +677,11 @@ export function rewriteMonorepoProject(
     catalogAdditions = new Set(),
   }: MonorepoProjectOptions = {},
 ): void {
+  // `vp create` calls this for one package, without the scan of the whole workspace.
+  const isSinglePackage = !workspaceContext?.retainedImportDependencies;
+  if (isSinglePackage) {
+    connectOxcConfigs([projectPath], silent, report);
+  }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
   rewriteTsconfigTypes(projectPath, silent, report);
   mergeViteConfigFiles(
@@ -688,6 +708,11 @@ export function rewriteMonorepoProject(
       ? findYarnWorkspaceHoisting(workspaceContext?.rootDir ?? projectPath)
       : undefined;
 
+  const retainedImportDependencies =
+    workspaceContext?.retainedImportDependencies ??
+    collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
+      keepsLintStaged: !!skipStagedMigration,
+    });
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{
     devDependencies?: Record<string, string>;
@@ -704,7 +729,7 @@ export function rewriteMonorepoProject(
     const sourceScans = createPackageSourceScanCache();
     const browserMode = usesVitestBrowserMode(projectPath, sourceScans);
     const retainedVitestModule =
-      workspaceContext?.retainedImportDependencies?.vitest.has(projectPath) ||
+      retainedImportDependencies.vitest.has(projectPath) ||
       sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
     // Later Oxlint merges must see the dependencies left by this rewrite.
     const counts = workspaceContext?.oxlintConfigs?.installedPackageCounts;
@@ -723,10 +748,9 @@ export function rewriteMonorepoProject(
       retainedVitestModule,
       requiredVitestPeer,
       catalogAdditions,
+      retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
-      retainedBrowserPackages:
-        workspaceContext?.retainedImportDependencies?.browser.get(projectPath),
     });
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);
@@ -759,6 +783,9 @@ export function rewriteMonorepoProject(
     if (mergeStagedConfigToViteConfig(projectPath, extractedStagedConfig, silent, report)) {
       removeLintStagedFromPackageJson(packageJsonPath);
     }
+  }
+  if (isSinglePackage) {
+    rewriteOxcConfigArgs([projectPath], report);
   }
 
   if (!deferLazyPluginWrapping) {
