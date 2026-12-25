@@ -586,7 +586,13 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
   no answer, the shim skips the directory only in the same process.
 - After 50 nested tools, each within 10 seconds of the previous one, the shim
   fails and names the directory to add to `VP_BYPASS`. This stops a manager that
-  changes the arguments, or that starts a new process for a tool such as `npm`.
+  adds an argument to every call, or that starts a new process for a tool such as
+  `npm`.
+
+The limit counts nested runs. A manager without a version that runs several
+different `node` commands for each call can therefore still start many processes.
+The shim cannot stop a manager that clears the environment, because the record is
+lost.
 
 ## Design Decisions
 

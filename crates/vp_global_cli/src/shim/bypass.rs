@@ -124,7 +124,9 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
         }
         skipped.extend(previous.skipped_for(pid, call, |previous| {
             let came_back = match tool {
-                // A question must not start another one, or they never end.
+                // The asked manager is in `skipped`. Another tool that comes back
+                // during the question has no version either. Do not ask it here, or
+                // the questions could start each other without end.
                 "node" if is_question => Some(true),
                 "node" => ask(previous, &cwd, &env),
                 _ => None,
@@ -211,10 +213,11 @@ pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
     Some(0)
 }
 
-/// A manager can add options to the question.
+/// A manager can add options to the question, also with a value, as `-r hook.js`.
 fn is_query(tool: &str, args: &[String]) -> bool {
-    let mut options = args.windows(2).take_while(|pair| pair[0].starts_with('-'));
-    tool == "node" && options.any(|pair| pair == QUERY)
+    tool == "node"
+        && args.first().is_some_and(|arg| arg.starts_with('-'))
+        && args.windows(2).any(|pair| pair == QUERY)
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
@@ -278,11 +281,15 @@ mod tests {
 
     #[test]
     fn an_answer_is_the_reply_of_the_shim_or_a_path() {
-        let output = |success: bool, stdout: &str| {
-            let command = if success { "exit 0" } else { "exit 3" };
-            let shell = if cfg!(windows) { ["cmd", "/c"] } else { ["sh", "-c"] };
-            let status = Command::new(shell[0]).args([shell[1], command]).status().unwrap();
-            Output { status, stdout: stdout.into(), stderr: Vec::new() }
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let output = |success: bool, stdout: &str| Output {
+            status: std::process::ExitStatus::from_raw(if success { 0 } else { 256 }),
+            stdout: stdout.into(),
+            stderr: Vec::new(),
         };
         let node = std::env::temp_dir().join("node");
         let node = node.display();
@@ -307,6 +314,7 @@ mod tests {
         };
         assert!(is_query("node", &QUERY));
         assert!(is_query("node", &["--no-warnings", "-p", "process.execPath", "--verbose"]));
+        assert!(is_query("node", &["-r", "hook.js", "-p", "process.execPath"]));
         // A manager can pass the arguments to its own script.
         assert!(!is_query("node", &["select.js", "-p", "process.execPath"]));
         assert!(!is_query("node", &["-p"]));
