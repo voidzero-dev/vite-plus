@@ -1,4 +1,4 @@
-import type { ResolveHookSync } from 'node:module';
+import type { ModuleHooks, ResolveHookSync } from 'node:module';
 import nodeModule from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -105,6 +105,19 @@ function keepChangedVariables(): void {
 }
 
 /**
+ * Resolve the imports of `varlock` to the package in `root`. Bun has no
+ * `registerHooks`, and it throws in a test file of the Vitest pools `vmThreads` and
+ * `vmForks`. There, vite-plus must reach varlock itself.
+ */
+function registerResolver(root: string): ModuleHooks | undefined {
+  try {
+    return nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Import the runtime of `varlock`, and the varlock Vite integration, which
  * Vite+ bundles. The import loads no env: `varlock-exec.ts` defers that until
  * `loadSchema`.
@@ -117,8 +130,7 @@ async function importFrom(
   { root, directory }: VarlockPackage,
   mode: string,
 ): Promise<VarlockModules> {
-  // Bun has no `registerHooks`. There, vite-plus must reach varlock itself.
-  const hooks = nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
+  const hooks = registerResolver(root);
   // This process can have an env already, from `vp dotenv exec`, or from
   // `varlock/auto-load` in vite.config.ts. Then each import applies that env
   // again, and so undoes what Vite and the config changed after it. For example,

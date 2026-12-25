@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import nodeModule from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -188,6 +189,18 @@ describe('importVarlock', () => {
       initVarlockEnv() {},
     }));
     expect((await importVarlock('/app', '/env', 'production')).userEnv()).toEqual({});
+  });
+
+  it('imports varlock without `registerHooks`, as in a vm pool of Vitest', async () => {
+    vi.spyOn(nodeModule, 'registerHooks').mockImplementation(() => {
+      throw new Error('"registerHooks" is not available when running in Vitest.');
+    });
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => ({ A: '1' }),
+      initVarlockEnv() {},
+    }));
+    const { userEnv } = await importVarlock('/app', '/env', 'production');
+    expect(userEnv()).toEqual({ A: '1' });
   });
 
   it('imports varlock once in a process, also for another copy of Vite+', async () => {
