@@ -115,7 +115,8 @@ impl Resolve<UpdateArgs> for Npm {
 
 impl Resolve<UpdateArgs> for Yarn {
     fn resolve(&self, args: &UpdateArgs, _diag: &mut Diagnostics) -> CommandResolution {
-        let recursive_resolutions = self.is_berry() && args.recursive && !args.latest;
+        let recursive_resolutions =
+            self.is_berry() && args.recursive && !args.latest && !args.interactive;
         if args.no_save && !recursive_resolutions {
             return CommandResolution::InvalidArgument("yarn does not support --no-save.".into());
         }
@@ -589,11 +590,16 @@ mod tests {
     #[test]
     fn test_yarn_recursive_latest_rejects_no_save() {
         for version in ["3.0.0", "4.16.0"] {
-            let args = parse_args::<UpdateArgs>(["-r", "--latest", "--no-save", "react"]).unwrap();
-            expect_unsupported(
-                resolve(&yarn(version), args),
-                &["yarn does not support --no-save."],
-            );
+            for argv in [
+                vec!["-r", "--latest", "--no-save", "react"],
+                vec!["-r", "--interactive", "--no-save"],
+            ] {
+                let args = parse_args::<UpdateArgs>(argv).unwrap();
+                expect_unsupported(
+                    resolve(&yarn(version), args),
+                    &["yarn does not support --no-save."],
+                );
+            }
         }
     }
 
