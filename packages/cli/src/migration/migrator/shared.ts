@@ -26,7 +26,8 @@ import { addManualStep, addMigrationWarning } from '../report.ts';
 
 // Package-name patterns the migrator exempts from the package manager's release-age
 // gate. Vite+ pins its toolchain to exact, sometimes freshly published, versions, so
-// the gate would otherwise quarantine them and break `vp install`.
+// the gate would otherwise quarantine them and break `vp install`. `@oxc-project/*`
+// has the runtime helpers and types that Vite+ depends on.
 // Shared between the writers and the pending checks so they cannot drift.
 export const RELEASE_AGE_EXEMPT_PACKAGES = [
   'vite-plus',
@@ -37,6 +38,7 @@ export const RELEASE_AGE_EXEMPT_PACKAGES = [
   '@tsrs/*',
   'oxfmt',
   '@oxfmt/*',
+  '@oxc-project/*',
   'vitest',
   '@vitest/*',
 ] as const;

@@ -1,0 +1,49 @@
+# `mock-publish-times.json` makes every version of `yuku` too new. Vite+ core pins an exact
+# version of it, and the migration does not exempt it from a release-age policy.
+
+[[case]]
+name = "migration_release_age_blocked"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+# npm prints the path of its debug log. A cache inside the workspace gives the same path on every platform.
+env = { npm_config_cache = ".npm-cache" }
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "npm supplies only a date, so the advice is to check the version and the settings", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".npmrc"], comment = "keeps the policy and exempts the packages of the toolchain" },
+]
+
+[[case]]
+name = "migration_release_age_fixed_date"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { npm_config_cache = ".npm-cache" }
+steps = [
+  { argv = ["vpt", "write-file", ".npmrc", "before=2098-01-01\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "a fixed cutoff never advances, so the advice is not to wait", continue-on-failure = true },
+  { argv = ["vpt", "print-file", ".npmrc"], comment = "the migration adds exemptions for min-release-age only" },
+]
+
+[[case]]
+name = "migration_release_age_missing_version"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+env = { npm_config_cache = ".npm-cache" }
+steps = [
+  { argv = ["vpt", "write-file", ".npmrc", "min-release-age=7\nmin-release-age-exclude[]=yuku\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "dependencies", "{\"testnpm2\":\"99.0.0\"}"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "npm reports a version that does not exist in the same way", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_release_age_blocked_pnpm"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL", "PNPM_CONFIG_MINIMUM_RELEASE_AGE", "pnpm_config_minimum_release_age"]
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@11.24.0"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "minimumReleaseAge: 10080\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the cutoff of pnpm moves with the time by default, so the advice is to wait", continue-on-failure = true },
+]
