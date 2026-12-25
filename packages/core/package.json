@@ -1,6 +1,6 @@
 {
   "name": "@voidzero-dev/vite-plus-core",
-  "version": "8.4.6000",
+  "version": "8.5.0-beta.0.vp.0",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -149,8 +149,8 @@
     "jiti": ">=1.21.0",
     "less": "^4.0.0",
     "publint": "^0.3.8",
-    "sass": "^1.70.0",
-    "sass-embedded": "^1.70.0",
+    "sass": "^1.70.0 || ^2.0.0",
+    "sass-embedded": "^1.70.0 || ^2.0.0",
     "stylus": ">=0.54.8",
     "sugarss": "^5.0.0",
     "terser": "^5.16.0",
@@ -231,7 +231,7 @@
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
   },
   "bundledVersions": {
-    "vite": "8.4.6",
+    "vite": "8.5.0-beta.0",
     "rolldown": "1.6.0",
     "tsdown": "0.23.12"
   },
