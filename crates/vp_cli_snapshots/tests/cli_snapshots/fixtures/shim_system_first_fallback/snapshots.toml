@@ -71,6 +71,8 @@ steps = [
   { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
   { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The error names the directory to add to VP_BYPASS.", continue-on-failure = true },
   { argv = ["node", "-p", "process.execPath.includes('system-bin')"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "${workspace}/spawn-manager"]], comment = "With the directory in VP_BYPASS, the shim runs the next system Node.js." },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "For a relative PATH entry, the error must show the relative name that VP_BYPASS matches.", continue-on-failure = true },
+  { argv = ["node", "-p", "process.execPath.includes('system-bin')"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "spawn-manager"]], comment = "Retrying with the suggested entry skips the manager." },
 ]
 
 [[case]]

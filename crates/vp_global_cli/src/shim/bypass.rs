@@ -6,7 +6,7 @@
 //! therefore leaves a [`Handoff`] in the environment for the next shim.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::File,
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
@@ -32,8 +32,11 @@ struct Handoff {
     pid: u32,
     /// See [`call_id`].
     call: u64,
-    /// The directory that supplied the tool.
+    /// The resolved directory used to detect a manager that came back.
     directory: String,
+    /// The entry that `VP_BYPASS` matches, if it differs from the resolved directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path_entry: Option<String>,
     /// See [`is_node_executable`].
     is_node: bool,
     /// Directories that the shim skipped, because their tool came back to it.
@@ -90,29 +93,35 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
         // A manager that starts a new process to come back looks like a program
         // that calls the tool. Only the depth tells them apart.
         if depth >= MAX_DEPTH {
-            let directory = previous.directory;
+            let entry = previous.path_entry.unwrap_or(previous.directory);
             eprintln!(
                 "vp: VP_BYPASS stopped after {MAX_DEPTH} nested tools, because a version manager can run the Vite+ shim in a loop"
             );
-            eprintln!(
-                "vp: If {directory} belongs to a version manager, add it to VP_BYPASS to skip it"
-            );
+            if entry.is_empty() {
+                eprintln!("vp: Set VP_BYPASS to an empty string to skip the empty PATH entry");
+            } else {
+                eprintln!(
+                    "vp: If {entry} belongs to a version manager, add it to VP_BYPASS to skip it"
+                );
+            }
             return 1;
         }
     }
 
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let Some(system_path) = next_system_tool(tool, &path, &skipped, &cwd) else {
+    let Some((system_path, entry)) = next_system_tool(tool, &path, &skipped, &cwd) else {
         eprintln!("vp: VP_BYPASS is set but no system '{tool}' found in PATH");
         for directory in &skipped {
             eprintln!("vp: Skipped {directory}: its '{tool}' runs the Vite+ shim again");
         }
         return 1;
     };
+    let directory = directory_of(&system_path);
     let handoff = Handoff {
         pid,
         call,
-        directory: directory_of(&system_path),
+        path_entry: entry.into_string().ok().filter(|entry| entry != &directory),
+        directory,
         is_node: is_node_executable(&system_path),
         skipped,
         depth: depth + 1,
@@ -133,20 +142,21 @@ fn call_id(tool: &str, args: &[String], cwd: &AbsolutePath) -> u64 {
     hasher.finish()
 }
 
-/// The first `tool` on `path` that is not a Vite+ shim or in a `skipped` directory.
+/// The first external tool outside `skipped` and the PATH entry that supplied it.
 ///
-/// Each PATH entry is searched alone. An entry can be relative or start with
-/// `~`, so it cannot be compared with a directory from an earlier search.
+/// Compare resolved directories for loop detection, but keep the original entry
+/// for `VP_BYPASS`, which matches before relative paths and `~` are expanded.
 fn next_system_tool(
     tool: &str,
     path: &OsStr,
     skipped: &[String],
     cwd: &AbsolutePath,
-) -> Option<AbsolutePathBuf> {
-    std::env::split_paths(path)
-        .filter_map(|entry| std::env::join_paths([entry]).ok())
-        .filter_map(|entry| find_external_tool_on_path_in(tool, &entry, cwd))
-        .find(|candidate| !skipped.contains(&directory_of(candidate)))
+) -> Option<(AbsolutePathBuf, OsString)> {
+    std::env::split_paths(path).find_map(|entry| {
+        let entry = std::env::join_paths([entry]).ok()?;
+        let candidate = find_external_tool_on_path_in(tool, &entry, cwd)?;
+        (!skipped.contains(&directory_of(&candidate))).then_some((candidate, entry))
+    })
 }
 
 /// Whether `path` is Node.js itself. The shim of a manager is a script or a link
@@ -175,6 +185,7 @@ mod tests {
             pid: 1,
             call: 7,
             directory: "/manager".into(),
+            path_entry: None,
             is_node: false,
             skipped: vec!["/other".into()],
             depth: 5,
@@ -255,7 +266,8 @@ mod tests {
                 write_tool(&cwd.join(directory));
             }
             for directory in ["manager", "system"] {
-                let found = next_system_tool("mytool", &path, &skipped, &cwd).unwrap();
+                let (found, entry) = next_system_tool("mytool", &path, &skipped, &cwd).unwrap();
+                assert_eq!(entry, directory);
                 assert_eq!(found.parent(), Some(cwd.join(directory).as_absolute_path()));
                 skipped.push(directory_of(&found));
             }
