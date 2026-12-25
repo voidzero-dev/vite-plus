@@ -30,22 +30,24 @@ import {
   appendRouteTreeIgnores,
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
+  createEsmViteConfig,
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   readInjectedDefaults,
+  removeEslintPeers,
   rewriteToolLintStagedConfigFiles,
   sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
+  PRETTIER_ESLINT_PLUGIN,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
   warnMigration,
 } from './shared.ts';
 
-const PRETTIER_ESLINT_PLUGIN = 'eslint-plugin-prettier';
 const PRETTIER_RULE_DISABLE_RE =
   /\b(?:eslint|oxlint)-disable(?:(?!--|\*\/)[^\n])*?[\s,]prettier\/prettier\b/;
 
@@ -237,6 +239,8 @@ export async function migratePrettierToOxfmt(
       }
     }
 
+    // `vp fmt --migrate` creates `vite.config.ts`.
+    createEsmViteConfig(projectPath, true, options?.report);
     try {
       spinner.start('Migrating Prettier config to Oxfmt...');
       const result = await runPrettierMigrateStep(
@@ -310,10 +314,11 @@ export async function migratePrettierToOxfmt(
     rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, imported.get(dir));
   }
 
-  if (
-    !eslintUsesPrettier &&
-    collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)
-  ) {
+  if (!collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)) {
+    if (options?.report) {
+      removeEslintPeers(PRETTIER_ESLINT_PLUGIN, options.report);
+    }
+  } else if (!eslintUsesPrettier) {
     warnMigration(
       `${PRETTIER_ESLINT_PLUGIN} is still installed. If a lint config turns on its prettier/prettier rule, turn it off, because the rule no longer finds the project's Prettier config.`,
       options?.report,
@@ -462,7 +467,7 @@ function hasOtherLintConfig(projectPath: string, packages?: Array<WorkspacePacka
   return collectWorkspaceDirs(rootDir, { packages }).some((start) => {
     for (let dir = path.resolve(start); !seen.has(dir); dir = path.dirname(dir)) {
       seen.add(dir);
-      if (dir !== rootDir && detectOxlintConfig(dir)) {
+      if ((dir !== rootDir && detectOxlintConfig(dir)) || detectConfigs(dir).oxlintModuleConfig) {
         return true;
       }
       const file = findViteConfig(dir);

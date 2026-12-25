@@ -192,6 +192,7 @@
         "futures",
         "glob",
         "globstar",
+        "globstar-walk",
         "heck",
         "idna_adapter",
         "indexmap",

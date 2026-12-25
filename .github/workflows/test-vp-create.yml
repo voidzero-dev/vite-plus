@@ -17,7 +17,11 @@ on:
     types: [opened, synchronize, labeled]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  # Other labels skip this workflow and must not cancel a run in progress.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{
+      github.event.action == 'labeled' && github.event.label.name != 'test: create-e2e' &&
+      'unrelated-label' || 'test' }}
   cancel-in-progress: ${{ github.ref_name != 'main' }}
 
 defaults:
@@ -29,6 +33,9 @@ env:
 
 jobs:
   detect-changes:
+    if: >-
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'test: create-e2e'
     runs-on: namespace-profile-linux-x64-default
     permissions:
       contents: read
@@ -196,9 +203,9 @@ jobs:
       VP_FORCE_MIGRATE: '1'
       # yarn 4 quarantines packages published within `npmMinimalAgeGate`
       # (default 1440 min / 24h). When an oxlint bump landed <24h ago, the
-      # migration step's `vp dlx @oxlint/migrate@<bundled oxlint>` fails with
-      # `YN0016 ... are quarantined`. The migrate tool is version-pinned to the
-      # bundled oxlint, so disable the gate for this test (no-op for npm/pnpm/bun).
+      # migration step selects an older `@oxlint/migrate` than the bundled
+      # oxlint. Disable the gate so this test covers the newest release
+      # (no-op for npm/pnpm/bun).
       YARN_NPM_MINIMAL_AGE_GATE: '0'
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2

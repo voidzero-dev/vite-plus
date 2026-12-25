@@ -10,6 +10,7 @@ import {
   canRegisterSyncHooks,
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
+  rejectLostFieldName,
   routeHelperRequires,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
@@ -366,6 +367,48 @@ describe('script hooks', () => {
       'original:@oxc-node/core/helpers/defineProperty',
     );
     /* oxlint-enable no-underscore-dangle */
+  });
+
+  it('rejects a decorated field whose name the transform loses', () => {
+    const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
+    const compile = (element: string) =>
+      transformer.transform(
+        '/project/user.ts',
+        `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
+      ).source;
+    const file = 'file:///project/user.ts';
+
+    for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
+      expect(() => rejectLostFieldName(file, compile(field))).toThrow(
+        "Failed to transform file:///project/user.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.",
+      );
+    }
+    for (const element of [
+      "@column ['first-name'] = 1;",
+      '@column name = 1;',
+      '@column null = 1;',
+      '@column [null] = 1;',
+      '@column [key] = 1;',
+      '@column 1 = 1;',
+      '@column #name = 1;',
+      "@column static 'first-name' = 1;",
+      "@column accessor 'first-name' = 1;",
+      "@column 'first-name'() {}",
+      "'first-name' = 1;",
+    ]) {
+      expect(() => rejectLostFieldName(file, compile(element))).not.toThrow();
+    }
+    // An ES module compiled to CommonJS calls the helper under another name.
+    expect(() =>
+      rejectLostFieldName(
+        file,
+        `const a = await __vite_ssr_import__("${HELPER_MODULE_NAME}/helpers/decorateElement"); (0, a.default)(_init2, 5, null, _member_dec, User);`,
+      ),
+    ).toThrow('Failed to transform');
+    // Text in a file without decorators is not a match.
+    expect(() =>
+      rejectLostFieldName(file, "const text = '_decorateElement(_init, 5, null, a, b)';"),
+    ).not.toThrow();
   });
 
   it("gives require() of a module with top-level await Node.js' error code", () => {

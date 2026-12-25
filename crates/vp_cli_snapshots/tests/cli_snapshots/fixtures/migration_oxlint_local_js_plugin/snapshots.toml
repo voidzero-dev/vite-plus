@@ -17,6 +17,111 @@ unset-env = ["VP_SKIP_INSTALL"]
 steps = [
   { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"local/no-foo":"error","no-debugger":"error"}}'], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
-  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Without a local plugin, the unknown local/no-foo rule is stripped while no-debugger stays" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "Without a local plugin, the unknown local/no-foo rule is stripped with a warning while no-debugger stays" },
   { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "No violation is reported when no local plugin is configured" },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_names"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", '{"@acme/eslint-plugin":"file:./tools/acme-plugin","oxlint":"1.88.0"}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"jsPlugins":["@acme/eslint-plugin"],"rules":{"acme/no-bar":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint/template-plugin.mjs"],"rules":{"template/no-foo":"error"}},{"files":["**/*.test.js"],"rules":{"template/no-foo":"off"}}]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The specifiers do not show the plugin names `acme` and `template`, but all their rules are kept" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js", "src/index.test.js"], comment = "Both plugins report, and the second override still disables template/no-foo in the test file", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_missing_package"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"jsPlugins":["eslint-plugin-local"],"rules":{"local/no-foo":"warn","perf/prefer-date-now":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint/local-plugin.mjs"],"rules":{"local/no-foo":"error"}}]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The missing eslint-plugin-local and the perf rule are removed, but both severities of local/no-foo stay because the local file provides it" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "The local plugin reports the violation as an error", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_eslint_alias"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "cp", "lint/template-plugin.mjs", "lint/index.js"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"custom/no-foo":"error"},"overrides":[{"files":["src/**"],"jsPlugins":["./lint"],"rules":{"template/no-foo":"error"}}]}'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "`@oxlint/migrate` keeps the ESLint alias `custom` of the template plugin, which Oxlint does not know, so the migration removes custom/no-foo" },
+  { argv = ["vp", "lint", "--threads=1", "vite.config.ts"], comment = "Lint starts and passes for a file without a violation" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "template/no-foo still reports the violation", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_before_install"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"type":"module","packageManager":"npm@11.11.1","workspaces":["tools/*"],"imports":{"#lint":"@acme/eslint-plugin"},"devDependencies":{"vite-plus":"^0.1.20"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "base.json", '{"jsPlugins":["#lint"],"rules":{"acme/no-bar":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"extends":["./base.json"]}'], snapshot = false },
+  { argv = ["vpt", "stat-file", "node_modules"], comment = "An existing Vite+ project merges its configs before it installs dependencies" },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "base.ts"], comment = "The inherited `#lint` entry, which names a workspace package, and its rule are kept" },
+  { argv = ["vp", "lint", "--threads=1", "vite.config.ts"], comment = "Lint starts and passes for a file without a violation" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.test.js"], comment = "The inherited plugin reports the violation", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_eslint_merge"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"type":"module","packageManager":"npm@11.11.1","devDependencies":{"@acme/eslint-plugin":"file:./tools/acme-plugin","eslint":"^9.0.0","vite-plus":"^0.1.20"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "eslint.config.js", 'import template from "./lint/template-plugin.mjs"; export default [{ plugins: { template }, rules: { "template/no-foo": "error" } }];'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"jsPlugins":["./lint/template-plugin.mjs","@acme/eslint-plugin"],"rules":{"template/no-foo":"error","acme/no-bar":"error"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "`@oxlint/migrate` removes the local plugin from the existing config and keeps its rule, so the migration restores the plugin" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js", "src/index.test.js"], comment = "Both plugins report their violations", continue-on-failure = true },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_eslint_extends"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"type":"module","packageManager":"npm@11.11.1","devDependencies":{"@acme/eslint-plugin":"file:./tools/acme-plugin","eslint":"^9.0.0","vite-plus":"^0.1.20"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", "eslint.config.js", 'export default [{ rules: { "no-debugger": "error" } }];'], snapshot = false },
+  { argv = ["vpt", "write-file", "lint/index.mjs", 'export { default } from "./template-plugin.mjs";'], snapshot = false },
+  { argv = ["vpt", "write-file", "base.json", '{"jsPlugins":["./lint/index.mjs"],"rules":{"no-alert":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"extends":["./base.json"],"jsPlugins":["@acme/eslint-plugin"],"rules":{"no-alert":"off","template/no-foo":"error"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "`@oxlint/migrate` removes `extends`, so the migration names the lost files and rules" },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "template/no-foo needs the plugin that a file of base.json re-exports, so it is removed" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.js"], comment = "Lint starts" },
+]
+
+[[case]]
+name = "migration_oxlint_js_plugin_eslint_reexport"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "json-edit", "tools/acme-plugin/package.json", "name", "eslint-plugin-acme"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"name":"root","private":true,"type":"module","packageManager":"npm@11.11.1","devDependencies":{"eslint":"^9.0.0","eslint-plugin-acme":"file:./tools/acme-plugin","vite-plus":"^0.1.20"}}'], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "node_modules"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "tools/acme-plugin", "node_modules/eslint-plugin-acme"], snapshot = false },
+  { argv = ["vpt", "write-file", "lint/acme.mjs", 'export { default } from "eslint-plugin-acme";'], snapshot = false },
+  { argv = ["vpt", "write-file", "eslint.config.js", 'import acme from "./lint/acme.mjs"; export default [{ plugins: { acme }, rules: { "acme/no-bar": "error" } }];'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"jsPlugins":["./lint/acme.mjs"],"rules":{"acme/no-bar":"error"}}'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "`@oxlint/migrate` writes eslint-plugin-acme, but lint/acme.mjs already loads this plugin, so only the local entry stays" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "lint/acme.mjs still needs the package" },
+  { argv = ["vp", "lint", "--threads=1", "vite.config.ts"], comment = "Lint starts and passes for a file without a violation" },
+  { argv = ["vp", "lint", "--threads=1", "src/index.test.js"], comment = "The plugin reports the violation once", continue-on-failure = true },
 ]

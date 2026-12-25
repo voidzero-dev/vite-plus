@@ -13,10 +13,13 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
+#[cfg(feature = "fspy")]
 use bitflags::bitflags;
 use tokio::process::Command;
 use vp_error::Error;
-use vt_path::{AbsolutePath, AbsolutePathBuf, RelativePathBuf};
+#[cfg(feature = "fspy")]
+use vt_path::RelativePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 mod external_tool;
 mod ps1_shim;
@@ -27,6 +30,7 @@ pub use external_tool::{
 };
 pub use ps1_shim::{is_in_node_modules_bin, rewrite_cmd_to_powershell};
 
+#[cfg(feature = "fspy")]
 bitflags! {
     /// File-system operations observed for one path.
     ///
@@ -41,6 +45,7 @@ bitflags! {
 }
 
 /// Result of running a command with fspy tracking.
+#[cfg(feature = "fspy")]
 #[derive(Debug)]
 pub struct FspyCommandResult {
     /// The termination status of the command.
@@ -228,6 +233,7 @@ where
 /// # Returns
 ///
 /// Returns a `FspyCommandResult` containing the exit status and path accesses.
+#[cfg(feature = "fspy")]
 pub async fn run_command_with_fspy<I, S>(
     bin_name: &str,
     args: I,
@@ -629,6 +635,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "fspy")]
     mod run_command_with_fspy_tests {
         use vp_shared::EnvConfig;
 
