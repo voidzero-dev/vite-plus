@@ -63,6 +63,18 @@ steps = [
 ]
 
 [[case]]
+name = "bypass_keeps_node_that_restarts_itself"
+vp = "global"
+comment = "A Node.js program can replace itself with the same call in the same process, as a version manager does to come back. The shim must run the same Node.js again. The copy in system-bin has no headers beside it, as in Linux distributions that package them separately."
+# Windows has no `process.execve`.
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "setup-system-node.cjs", "later-bin"], envs = [["VP_NODE_VERSION", "22.23.4"]], snapshot = false, comment = "Node.js 20 has no `process.execve`." },
+  { argv = ["node", "restart-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The only system Node.js runs both times.", continue-on-failure = true },
+  { argv = ["node", "restart-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "The restart does not switch to a later Node.js on PATH." },
+]
+
+[[case]]
 name = "bypass_stops_a_manager_that_starts_new_processes"
 vp = "global"
 comment = "A manager that starts a new process to run the shim again looks like a program that calls node. The shim stops such a chain at a fixed depth."
