@@ -61,6 +61,26 @@ should to absolute latest version
 ➤ YN0000: · Done in <duration>
 ```
 
+## `vp update --latest`
+
+reject --latest without package names instead of updating nothing
+
+**Exit code:** 1
+
+```
+yarn >= 2 requires package names with --latest, such as `vp update react --latest`.
+```
+
+## `vp update --interactive`
+
+reject --interactive without package names, because Yarn shows no prompt
+
+**Exit code:** 1
+
+```
+yarn >= 2 requires package names with --interactive, such as `vp update react --interactive`.
+```
+
 ## `vp update testnpm2 --latest`
 
 ```

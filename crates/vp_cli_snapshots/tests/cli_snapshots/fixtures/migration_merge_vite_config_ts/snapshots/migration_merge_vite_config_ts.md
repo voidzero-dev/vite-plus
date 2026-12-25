@@ -125,6 +125,7 @@ check package.json
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
+    "build:staging": "vp build --mode staging",
     "test:run": "vp test run",
     "test:ui": "vp test --ui",
     "test:coverage": "vp test run --coverage",

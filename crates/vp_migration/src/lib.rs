@@ -20,6 +20,7 @@ mod script_rewrite;
 mod shell_command;
 mod source_analysis;
 mod task_cache;
+mod vite_command;
 mod vite_config;
 
 pub use create_template::append_create_template;
