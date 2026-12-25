@@ -144,6 +144,7 @@ function findPnpmrcSetting(source: string, setting: string) {
   const lines = Array.from(settings.matchAll(line), (match) => ({
     end: match.index + match[0].length,
     isList: match[1] !== undefined,
+    raw: match[2].trim(),
     value: match[2].replaceAll(/["']|[#;].*/g, '').trim(),
   }));
   // A line replaces the one before it, until a line with `[]` turns the value into a list.
@@ -182,89 +183,137 @@ function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   return rangesIntersect(allowed, parseRange(range));
 }
 
-/** The names that pnpm 10 reads from an exemption setting in `.npmrc`. */
-function readPnpmrcNames(
-  { isList, lines }: { isList: boolean; lines: ReadonlyArray<{ value: string }> },
-  pnpmVersion: string | undefined,
-): Array<string> {
-  if (isList || pnpmCanBeIn(pnpmVersion, '<10.19.0-0')) {
-    return lines.map(({ value }) => value);
-  }
-  // Without `[]`, pnpm 10.19 and later compare each letter of the value with the package name. A
-  // `*`, a `!` or a variable can exempt every package. Other values do nothing.
-  return /[*!$]/.test(lines[0]?.value ?? '') ? [...RELEASE_AGE_EXEMPT_PACKAGES] : [];
+/** An exemption setting outside the project. */
+interface UserExclusions {
+  names: Array<string>;
+  /** Whether the names are a list. pnpm reads other values in many ways. */
+  isList: boolean;
 }
 
-/** The names in the `.npmrc` files outside the project, or `undefined` when npm cannot tell. */
-function readInheritedPnpmrcNames(
+/** The exemption setting in an `.npmrc` file, as far as the text shows it. */
+function readPnpmrcExclusions(file: string): Array<UserExclusions> {
+  const { isList, lines } = findPnpmrcSetting(readFileIfExists(file), PNPMRC_EXCLUSIONS);
+  const isSet = lines.some(({ raw }) => !/^(?:$|""$|''$|[#;])/.test(raw));
+  return isSet ? [{ isList, names: lines.map(({ value }) => value) }] : [];
+}
+
+/** The setting in the `.npmrc` files outside the project, or `undefined` when npm cannot tell. */
+function readInheritedPnpmrcExclusions(
   projectPath: string,
   npm: string,
-  pnpmVersion: string | undefined,
-): Array<string> | undefined {
+): Array<UserExclusions> | undefined {
   try {
     // Only the JSON shows whether the value is a list.
     const settings = parseJsonValue(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
     const value = isJsonObject(settings) ? settings[PNPMRC_EXCLUSIONS] : undefined;
-    const names = [value].flat().filter((name) => typeof name === 'string');
-    const lines = names.map((name) => ({ value: name }));
-    return readPnpmrcNames({ isList: Array.isArray(value), lines }, pnpmVersion);
+    const names = [value]
+      .flat()
+      .filter((name) => typeof name === 'string')
+      .filter((name) => name !== '');
+    return names.length > 0 ? [{ isList: Array.isArray(value), names }] : [];
   } catch {
     return undefined;
   }
 }
 
-/** The names in the exemption list of a `config.yaml`, the user's own settings for pnpm 11 and later. */
-function readPnpmYamlExclusions(file: string): Array<string> {
+/** The setting in a `config.yaml`, the file with the user's own settings for pnpm 11 and later. */
+function readPnpmYamlExclusions(file: string): Array<UserExclusions> {
   try {
     // pnpm also ends a line at a carriage return alone.
     const source = readFileIfExists(file).replaceAll(/\r\n?/g, '\n');
     const settings: unknown = parseYaml(source, { merge: true });
     const list: unknown = isYamlMapping(settings) ? settings.minimumReleaseAgeExclude : undefined;
     // pnpm 12 reads a number or `true` as a name.
-    return [list]
+    const names = [list]
       .flat()
-      .filter((name) => ['string', 'number', 'boolean'].includes(typeof name))
+      .filter((name) => ['string', 'number', 'boolean'].includes(typeof name) && name !== '')
       .map(String);
+    return names.length > 0 ? [{ isList: Array.isArray(list), names }] : [];
   } catch {
     // pnpm stops at an invalid file.
     return [];
   }
 }
 
-/** The names in the lists that the user has outside the project. */
+/** The setting in the environment, a JSON array or a name, which hides the one in `config.yaml`. */
+function readPnpmVariable(): Array<UserExclusions> {
+  const { pnpm_config_minimum_release_age_exclude, PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE } =
+    process.env;
+  const value = pnpm_config_minimum_release_age_exclude ?? PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE;
+  if (value === undefined) {
+    return [];
+  }
+  const names = value.split(/[\s"',[\]]+/).filter((name) => name !== '');
+  return [{ isList: value.trimStart().startsWith('['), names }];
+}
+
+/** The settings that the user has outside the project. pnpm uses one of them. */
 function readPnpmUserExclusions(
   projectPath: string,
   npm: string,
   pnpmVersion: string | undefined,
-): Array<string> {
+): Array<UserExclusions> {
   const configDir = getPnpmConfigDir();
-  const names: Array<string> = [];
+  const found: Array<UserExclusions> = [];
   if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
     // pnpm 10 reads the same `.npmrc` files as npm, and one of its own.
-    const readRc = (file: string) =>
-      readPnpmrcNames(findPnpmrcSetting(readFileIfExists(file), PNPMRC_EXCLUSIONS), pnpmVersion);
-    names.push(
-      ...(readInheritedPnpmrcNames(projectPath, npm, pnpmVersion) ??
-        readRc(path.join(os.homedir(), '.npmrc'))),
-      ...readRc(path.join(configDir, 'rc')),
+    found.push(
+      ...(readInheritedPnpmrcExclusions(projectPath, npm) ??
+        readPnpmrcExclusions(path.join(os.homedir(), '.npmrc'))),
+      ...readPnpmrcExclusions(path.join(configDir, 'rc')),
     );
   }
   if (pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')) {
     const { PNPM_CONFIG_HOME } = process.env;
     if (PNPM_CONFIG_HOME && pnpmCanBeIn(pnpmVersion, '>=12.23.0-0')) {
-      names.push(...readPnpmYamlExclusions(path.join(PNPM_CONFIG_HOME, 'config.yaml')));
+      found.push(...readPnpmYamlExclusions(path.join(PNPM_CONFIG_HOME, 'config.yaml')));
     }
     if (!PNPM_CONFIG_HOME || pnpmCanBeIn(pnpmVersion, '>=11.0.0-0 <12.23.0-0')) {
-      names.push(...readPnpmYamlExclusions(path.join(configDir, 'config.yaml')));
+      found.push(...readPnpmYamlExclusions(path.join(configDir, 'config.yaml')));
     }
-    const { pnpm_config_minimum_release_age_exclude, PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE } =
-      process.env;
-    const list =
-      pnpm_config_minimum_release_age_exclude ?? PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE ?? '';
-    // The value is a name or a JSON array.
-    names.push(...list.split(/[\s"',[\]]+/));
+    found.push(...readPnpmVariable());
   }
-  return names.filter((name) => name !== '');
+  return found;
+}
+
+/** The packages that the settings of the user may not exempt. */
+function findMissingUserExemptions(
+  settings: ReadonlyArray<UserExclusions>,
+  pnpmVersion: string | undefined,
+): Array<string> {
+  const [{ isList, names } = { isList: false, names: [] }] = settings;
+  // Only a single list without `!` says for sure what pnpm exempts.
+  if (settings.length > 1 || !isList || names.some((name) => name.startsWith('!'))) {
+    return [...RELEASE_AGE_EXEMPT_PACKAGES];
+  }
+  // pnpm 10.16 does not know patterns.
+  return names.includes('*') && pnpmCanBeIn(pnpmVersion, '>=10.17.0-0')
+    ? []
+    : RELEASE_AGE_EXEMPT_PACKAGES.filter((name) => !names.includes(name));
+}
+
+/**
+ * The names that pnpm 10 reads from the `.npmrc` of the project, or `undefined` when the text does
+ * not say for sure what it exempts.
+ */
+function readProjectPnpmrcNames(
+  { isList, lines }: ReturnType<typeof findPnpmrcSetting>,
+  pnpmVersion: string | undefined,
+): Array<string> | undefined {
+  const names = lines.map(({ value }) => value);
+  if (isList || names.length === 0) {
+    return names;
+  }
+  const [{ raw }] = lines;
+  // Without `[]`, pnpm 10.19 and later compare each letter of the value with the package name. A
+  // `*` or a `!` exempts every package. Other values do nothing. Older versions read one name.
+  if (pnpmCanBeIn(pnpmVersion, '<10.19.0-0')) {
+    return /^[\w@/.-]*$/.test(raw) ? names : undefined;
+  }
+  if (!/^[\w@/.,*!\s-]*$/.test(raw)) {
+    return undefined;
+  }
+  return /[*!]/.test(raw) ? [...RELEASE_AGE_EXEMPT_PACKAGES] : [];
 }
 
 /** Exempt the packages from the pnpm gate that the project sets. */
@@ -317,26 +366,25 @@ function rewritePnpmExclusions(
 
   const npmrcList = findPnpmrcSetting(source, PNPMRC_EXCLUSIONS);
   const usesNpmrcList = yamlList === undefined && npmrcList.isList;
-  const names: Array<unknown> =
-    yamlList === undefined ? readPnpmrcNames(npmrcList, pnpmVersion) : [yamlList ?? []].flat();
+  const npmrcNames = yamlList === undefined ? readProjectPnpmrcNames(npmrcList, pnpmVersion) : [];
   // pnpm reads one list only, so a first list in the project hides the one of the user. Before
   // pnpm 12, an empty key does that too.
   const isFirstList =
     npmrcList.lines.length === 0 &&
     (yamlList === undefined || (yamlList === null && pnpmCanBeIn(pnpmVersion, '>=12.0.0-0')));
-  const userNames = isFirstList ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : [];
-  const missing = RELEASE_AGE_EXEMPT_PACKAGES.filter(
-    (name) => !names.includes(name) && !userNames.includes(name),
-  );
-  if (userNames.length > 0) {
-    if (!dryRun && missing.length > 0 && !userNames.includes('*')) {
+  const hidden = isFirstList ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : [];
+  if (npmrcNames === undefined || hidden.length > 0) {
+    const names = findMissingUserExemptions(hidden, pnpmVersion);
+    if (!dryRun && names.length > 0) {
       warnMigration(
-        `Migration did not add \`minimumReleaseAgeExclude\` to pnpm-workspace.yaml, because pnpm reads only one list, and one here would hide your own. To let new Vite+ versions through, add these packages to your own list: ${missing.join(', ')}`,
+        `Migration did not add \`minimumReleaseAgeExclude\` to pnpm-workspace.yaml, because pnpm reads only one list, and one here would hide your own. To let new Vite+ versions through, add these packages to your own list: ${names.join(', ')}`,
         report,
       );
     }
     return false;
   }
+  const names: Array<unknown> = [yamlList ?? npmrcNames].flat();
+  const missing = RELEASE_AGE_EXEMPT_PACKAGES.filter((name) => !names.includes(name));
   if (dryRun || missing.length === 0) {
     return missing.length > 0;
   }

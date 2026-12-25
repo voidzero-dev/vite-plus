@@ -288,7 +288,6 @@ describe('release-age list of pnpm', () => {
     // There are no names to keep.
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [""]\n'],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=\n'],
-    ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=@acme/foo\n'],
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', '# minimumReleaseAgeExclude:\n'],
     ['11.25.0', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude:\n'],
     // pnpm reads the list only from this key at the top level.
@@ -340,10 +339,11 @@ describe('release-age list of pnpm', () => {
 
   it.each([
     ['10.18.3', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
-    // Without brackets, a `*` exempts every package since pnpm 10.19.
-    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*', 0],
+    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
     ['11.28.8', 'PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE', '["@acme/*"]', 1],
     ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '["*"]', 0],
+    // pnpm 12 ignores a value that is not an array.
+    ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '*', 1],
   ])('keeps the list in a variable for pnpm %s: %s=%s', (version, name, value, count) => {
     writeUserFile('home/.npmrc', '');
     vi.stubEnv(name, value);
@@ -381,6 +381,53 @@ publicHoistPattern: ["*", vitest]
     writeUserFile(file, content);
 
     const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
+
+    expect(changed).toBe(false);
+    expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
+  });
+
+  it.each([
+    // Patterns work since pnpm 10.17.
+    ['10.16.1', '[]=*', 1],
+    ['10.17.0', '[]=*', 0],
+    ['10.17.0', '[]=*\nminimum-release-age-exclude[]=!vite', 1],
+    // Only pnpm knows what a value without brackets exempts.
+    ['10.33.0', '=@acme/*', 1],
+    ['10.33.0', '=${UNSET?}*', 1],
+    ['10.33.0', '="#*"', 1],
+  ])('does not hide a list of the user for pnpm %s: %s', (version, value, count) => {
+    const list = `minimum-release-age-exclude${value}\n`;
+    for (const file of ['home/.npmrc', 'config/pnpm/rc']) {
+      writeUserFile(file, list);
+      const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
+
+      expect(changed).toBe(false);
+      expect(warnings).toHaveLength(count);
+      fs.rmSync(path.join(path.dirname(project), file));
+    }
+  });
+
+  it.each([
+    ['10.33.0', own, 'config/pnpm/rc', 'minimum-release-age-exclude[]=*\n'],
+    ['12.30.1', '', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: ["*"]\n'],
+  ])('warns when the user has two lists for pnpm %s', (version, npmrc, file, content) => {
+    writeUserFile('home/.npmrc', npmrc);
+    writeUserFile(file, content);
+    vi.stubEnv('pnpm_config_minimum_release_age_exclude', '[]');
+
+    const { changed, warnings } = exemptPnpm(version, { yaml: yamlGate });
+
+    expect(changed).toBe(false);
+    expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
+  });
+
+  it.each([
+    ['10.16.1', '@acme/foo,react'],
+    ['10.33.0', '${EXCLUDE}'],
+    ['10.33.0', '"#*"'],
+  ])('does not hide an unclear value of the project for pnpm %s: %s', (version, value) => {
+    const npmrc = `minimum-release-age-exclude=${value}\n`;
+    const { changed, warnings } = exemptPnpm(version, { npmrc, yaml: yamlGate });
 
     expect(changed).toBe(false);
     expect(warnings).toEqual([expect.stringContaining(managed.join(', '))]);
@@ -503,7 +550,6 @@ minimumReleaseAgeExclude: # Before
     // These values can exempt every package.
     ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=react,@acme/*\n` }],
     ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=!react\n` }],
-    ['10.33.0', { npmrc: `${gate}minimum-release-age-exclude=\${EXCLUDE}\n` }],
     // The age in pnpm-workspace.yaml wins.
     ['10.33.0', { npmrc: gate, yaml: 'minimumReleaseAge: 0\n' }],
     // These versions do not know the setting.
