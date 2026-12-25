@@ -49,6 +49,12 @@ export interface LoadRequest {
   knownGraph?: LoadedEnvGraph;
 }
 
+/** The names of the items of `graph` that the user set. Vitest sets those of `test.env`. */
+function namesOfUser({ config, overrideKeys = [] }: LoadedEnvGraph): Array<string> {
+  const { testEnv = {} } = processState().request ?? {};
+  return overrideKeys.filter((name) => Object.hasOwn(config, name) && testEnv[name] === undefined);
+}
+
 /**
  * The texts that each item of `graph` can have in `process.env` when no config or
  * script set the variable: what varlock writes, and what a copy has. A framework
@@ -56,9 +62,7 @@ export interface LoadRequest {
  * with `Object.assign(process.env, loadEnv(mode, root, ''))`.
  */
 function textsOf(graph: LoadedEnvGraph, mode: string): ReadonlyMap<string, ReadonlySet<string>> {
-  const { testEnv = {} } = processState().request ?? {};
-  const setNames = graph.overrideKeys?.filter((name) => testEnv[name] === undefined);
-  const texts = copiedTexts(graph, mode, new Set(setNames));
+  const texts = copiedTexts(graph, mode, new Set(namesOfUser(graph)));
   for (const [name, item] of Object.entries(injectedItems(graph))) {
     const text = injectedText(item, graph.settings);
     if (text !== undefined) {
@@ -75,6 +79,13 @@ function addTexts(graph: LoadedEnvGraph, mode: string): void {
   state.textsOfGraphs.set(graph, texts);
   for (const [name, own] of texts) {
     state.loadedTexts.set(name, new Set([...(state.loadedTexts.get(name) ?? []), ...own]));
+  }
+  state.textsOfUser ??= new Map();
+  for (const name of namesOfUser(graph)) {
+    const text = injectedText(graph.config[name], graph.settings);
+    if (text !== undefined) {
+      state.textsOfUser.set(name, new Set([...(state.textsOfUser.get(name) ?? []), text]));
+    }
   }
 }
 
@@ -129,6 +140,11 @@ export function hasLoadedText(name: string, text: string): boolean {
   return processState().loadedTexts.get(name)?.has(text) === true;
 }
 
+/** Whether the user gave the item `name` the value `text` in a load of this process. */
+export function isTextOfUser(name: string, text: string): boolean {
+  return processState().textsOfUser?.get(name)?.has(text) === true;
+}
+
 /** Whether varlock took the variable `name` out of `process.env`, because its item has no value. */
 export function isTakenAway(name: string): boolean {
   const graph = appliedGraph();
@@ -144,18 +160,19 @@ export function isLoadedValue(name: string, value: string | undefined): boolean 
 /**
  * Keep the copies that the process has with the last graph. With
  * `@disableProcessEnvInjection`, varlock does not write the values, so the copies
- * are the only ones there. Call the result after the next load. It returns the
- * copies for the env that the process has then: those that it had with it before,
- * and those of now whose text a copy of that env has too.
+ * are the only ones there. `own` is the environment without them. Call the result
+ * after the next load. It returns the copies for the env that the process has then:
+ * those that it had with it before, and those of now whose text a copy of that env
+ * has too.
  */
-export function keepCopies(): () => NodeJS.ProcessEnv {
+export function keepCopies(own: Readonly<NodeJS.ProcessEnv>): () => NodeJS.ProcessEnv {
   const state = processState();
   const last = state.appliedGraph;
   const names = last?.settings?.disableProcessEnvInjection === true ? loadedNames() : [];
   const copies = Object.fromEntries(
     names.flatMap((name) => {
       const text = process.env[name];
-      return text !== undefined && hasLoadedText(name, text) ? [[name, text]] : [];
+      return text !== undefined && text !== own[name] ? [[name, text]] : [];
     }),
   );
   state.copies ??= new WeakMap();

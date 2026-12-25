@@ -266,6 +266,19 @@ describe('loadEnv', () => {
     expect(loadEnv('production', root)).toEqual({ VITE_API: 'own', VITE_KEY: 'own' });
   });
 
+  it('has a variable that a script sets back after a load that failed without it', () => {
+    loadSchemaWith({ VITE_API: 'shell' }, { VITE_API: 'shell' });
+    requestLoad({
+      environment: 'production',
+      varlockDirectory: root,
+      allowsMissingBootValues: false,
+      isProvisional: false,
+      variables: { VITE_API: undefined },
+    });
+    varlock.integration.varlockLastError = 'VITE_API is required';
+    expect(loadEnv('production', root)).toEqual({ VITE_API: 'shell' });
+  });
+
   it('has the variables that the earlier config set', () => {
     loadSchemaWith({ VITE_VERSION: '1.2.3', VITE_API: 'schema' });
     requestLoad({
