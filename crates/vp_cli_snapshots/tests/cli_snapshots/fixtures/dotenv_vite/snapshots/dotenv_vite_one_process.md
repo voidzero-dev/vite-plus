@@ -151,3 +151,55 @@ docs/dist/index.js: found "docs: https://docs.example.com"
 ```
 docs/dist/index.html: found "<title>https://docs.example.com</title>"
 ```
+
+## `vpt write-file shop/package.json '{ "name": "shop", "private": true }
+'`
+
+
+## `vpt write-file shop/vite.config.ts 'import { defineConfig } from '\''vite-plus'\'';
+
+export default defineConfig({});
+'`
+
+
+## `vpt write-file shop/.env.schema '# @defaultSensitive=false
+# ---
+VITE_SHOP_URL=https://shop.example.com
+'`
+
+
+## `vpt write-file shop/index.html '<title>%VITE_SHOP_URL%</title>
+'`
+
+
+## `vpt write-file src/shop.test.ts 'import { build } from '\''vite-plus'\'';
+import { test } from '\''vite-plus/test'\'';
+
+test('\''builds the shop'\'', async () => {
+  await build({ root: '\''shop'\'', logLevel: '\''warn'\'' });
+});
+'`
+
+
+## `vp test run src/shop.test.ts --pool vmForks`
+
+a test in this pool builds a CommonJS package with a schema
+
+```
+
+ RUN  <version> <workspace>
+
+ ✓ src/shop.test.ts (1 test) <duration>
+   ✓ builds the shop <duration>
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  <time>
+   Duration  <duration> (<timing>)
+```
+
+## `vpt grep-file shop/dist/index.html <title>https://shop.example.com</title>`
+
+```
+shop/dist/index.html: found "<title>https://shop.example.com</title>"
+```

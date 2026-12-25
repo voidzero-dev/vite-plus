@@ -106,6 +106,13 @@ steps = [
   { argv = ["vpt", "grep-file", "dist/production/index.html", "<title>https://prod.example.com</title>"] },
   { argv = ["vpt", "grep-file", "docs/dist/index.js", "docs: https://docs.example.com"], comment = "the config of this package loads the CommonJS build of Vite+" },
   { argv = ["vpt", "grep-file", "docs/dist/index.html", "<title>https://docs.example.com</title>"] },
+  { argv = ["vpt", "write-file", "shop/package.json", "{ \"name\": \"shop\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "shop/vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "shop/.env.schema", "# @defaultSensitive=false\n# ---\nVITE_SHOP_URL=https://shop.example.com\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "shop/index.html", "<title>%VITE_SHOP_URL%</title>\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/shop.test.ts", "import { build } from 'vite-plus';\nimport { test } from 'vite-plus/test';\n\ntest('builds the shop', async () => {\n  await build({ root: 'shop', logLevel: 'warn' });\n});\n"], snapshot = false },
+  { argv = ["vp", "test", "run", "src/shop.test.ts", "--pool", "vmForks"], comment = "a test in this pool builds a CommonJS package with a schema" },
+  { argv = ["vpt", "grep-file", "shop/dist/index.html", "<title>https://shop.example.com</title>"] },
 ]
 
 [[case]]

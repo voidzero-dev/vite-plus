@@ -102,7 +102,7 @@ Until now, Vite+ had no `.env` support of its own. Vite, tsdown, and Node.js rea
 ### 1. Distribution
 
 - `packages/cli/package.json` lists `varlock` as an optional peer dependency, with the peer range of the bundled integration. `varlock`, `@varlock/vite-integration`, and `@varlock/ci-env-info` are dev dependencies at exact catalog versions.
-- tsdown bundles the last two, and leaves the imports of `varlock` and `varlock/*` external. A resolve hook of Node.js points them to the varlock of the app, also in a workspace with `vite-plus` in the root and `varlock` in one package, and for a CommonJS config.
+- tsdown bundles the last two, and leaves the imports of `varlock` and `varlock/*` external. A resolve hook of Node.js points them to the varlock of the app, also in a workspace with `vite-plus` in the root and `varlock` in one package, and for a CommonJS config. The CommonJS build loads varlock with `require()`: in the Vitest pools `vmThreads` and `vmForks`, an `import()` of a package in a CommonJS file fails.
 - The integration loads the env as soon as it is imported, in the working directory, before Vite+ knows the root and the mode. The bundle therefore has a Vite+ version of one module, `varlock/exec-sync-varlock`, which runs the CLI. It refuses the load at import. To the later ones, it adds `--env <mode>`, the variables that the config set, those of `test.env` in a test run, and `--defer-boot-required` in a build. It gives the integration only the JSON of varlock, because a plugin of the schema can print to stdout too. The build of `vite-plus` fails when the integration no longer imports that module.
 - `vp dotenv` runs the CLI script of the project's varlock with the current Node.js.
 - Without varlock, a command fails and prints the `vp add` command, with `-w` at the root of a pnpm or Yarn 1 workspace. A version outside the peer range gives a warning with the same command.
@@ -327,6 +327,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 - With `NODE_ENV=development` in an env file, such as `.env.staging`, `vp build` makes a development build, as Vite does. `ENV.NODE_ENV` is `production` there: Vite sets the variable before the config runs, and takes the text of the file after the `config` hooks.
 - When a plugin changes `root` or `envDir` after the `config` hook of Vite+, and the new directory has a schema, `vp build` fails with a hint to set the option in the config.
 - `vp test --watch` and `vp build --watch` do not load a changed env file.
+- Vitest has no resolve hooks in the pools `vmThreads` and `vmForks`. A test there can build an app with a schema only when `vite-plus` reaches a varlock from its own directory. When `vite.config.ts` loads as CommonJS, the test also needs Node.js 24.9 or later, with or without a schema.
 
 **Client code**
 
@@ -337,6 +338,7 @@ This phase crosses the NAPI boundary and changes the format of the fingerprint, 
 **Server code**
 
 - The check for the key of `@encryptInjectedEnv` does not see a key that `varlock/auto-load` creates after the first config of the process loaded a schema, such as in the second build of a script. The server reports the missing key when it starts.
+- When the env is invalid at the start of `vp dev`, a hook in vite.config.ts that reads `ENV` throws `varlock ENV not initialized`, and the server ends. The terminal shows the errors of the env before that.
 
 **Activation**
 
