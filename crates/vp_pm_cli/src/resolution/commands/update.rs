@@ -115,8 +115,7 @@ impl Resolve<UpdateArgs> for Npm {
 
 impl Resolve<UpdateArgs> for Yarn {
     fn resolve(&self, args: &UpdateArgs, _diag: &mut Diagnostics) -> CommandResolution {
-        let recursive_resolutions =
-            self.is_berry() && args.recursive && !args.latest && !args.interactive;
+        let recursive_resolutions = self.is_berry() && args.recursive && !args.latest;
         if args.no_save && !recursive_resolutions {
             return CommandResolution::InvalidArgument("yarn does not support --no-save.".into());
         }
@@ -132,22 +131,14 @@ impl Yarn {
     fn resolve_berry_update(&self, args: &UpdateArgs) -> CommandResolution {
         // Raw arguments may contain package patterns, so don't widen their selection.
         let selects_nothing = args.packages.is_empty() && args.pass_through_args.is_empty();
-        // `yarn up --interactive` prompts only for packages that match a pattern, and it fails on
-        // `catalog:` references. `upgrade-interactive` handles both.
-        if args.interactive && selects_nothing {
-            let mut cmd = CommandBuilder::new("yarn");
-            if self.supports_v4_commands() {
-                cmd.arg("upgrade-interactive");
-            } else {
-                cmd.arg("up").arg("--interactive").arg("**");
-            }
-            return cmd.into();
-        }
         // `yarn up` without a pattern only installs, and `yarn up '*'` rewrites `catalog:` references.
-        if args.latest && selects_nothing {
+        if (args.latest || args.interactive) && selects_nothing {
+            let option = if args.interactive { "--interactive" } else { "--latest" };
             return CommandResolution::InvalidArgument(
-                "yarn >= 2 requires package names with --latest, such as `vp update react --latest`."
-                    .into(),
+                vt_str::format!(
+                    "yarn >= 2 requires package names with {option}, such as `vp update react {option}`."
+                )
+                .to_string(),
             );
         }
         // `yarn up` without a pattern only installs, so a plain `vp update` re-resolves every
@@ -499,32 +490,29 @@ mod tests {
     }
 
     #[test]
-    fn test_yarn_berry_update_interactive() {
-        for (version, expected) in [
-            ("2.4.3", vec!["up", "--interactive", "**"]),
-            ("3.8.7", vec!["up", "--interactive", "**"]),
-            ("4.0.0", vec!["upgrade-interactive"]),
-        ] {
-            for argv in [vec!["-i"], vec!["-r", "-i", "--latest"]] {
-                let args = parse_args::<UpdateArgs>(argv).unwrap();
-                let command = expect_run(resolve(&yarn(version), args).outcome);
+    fn test_yarn_v4_update_interactive() {
+        let options = UpdateArgs { interactive: true, ..update_args(&["react"]) };
+        let resolution = resolve(&yarn("4.0.0"), options);
+        let command = expect_run(resolution.outcome);
 
-                assert_eq!(command.program, "yarn");
-                assert_eq!(command.args, expected);
-            }
-        }
+        assert_eq!(command.program, "yarn");
+        assert_eq!(command.args, vec!["up", "--interactive", "react"]);
     }
 
     #[test]
-    fn test_yarn_berry_latest_requires_package_names() {
-        for argv in [vec!["--latest"], vec!["-r", "--latest"]] {
+    fn test_yarn_berry_requires_package_names() {
+        let latest =
+            "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.";
+        let interactive = "yarn >= 2 requires package names with --interactive, such as `vp update react --interactive`.";
+        for (argv, expected) in [
+            (vec!["--latest"], latest),
+            (vec!["-r", "--latest"], latest),
+            (vec!["-i"], interactive),
+            (vec!["-r", "-i"], interactive),
+            (vec!["-i", "--latest"], interactive),
+        ] {
             let args = parse_args::<UpdateArgs>(argv).unwrap();
-            expect_unsupported(
-                resolve(&yarn("4.0.0"), args),
-                &[
-                    "yarn >= 2 requires package names with --latest, such as `vp update react --latest`.",
-                ],
-            );
+            expect_unsupported(resolve(&yarn("4.0.0"), args), &[expected]);
         }
     }
 
@@ -606,16 +594,11 @@ mod tests {
     #[test]
     fn test_yarn_recursive_latest_rejects_no_save() {
         for version in ["3.0.0", "4.16.0"] {
-            for argv in [
-                vec!["-r", "--latest", "--no-save", "react"],
-                vec!["-r", "--interactive", "--no-save"],
-            ] {
-                let args = parse_args::<UpdateArgs>(argv).unwrap();
-                expect_unsupported(
-                    resolve(&yarn(version), args),
-                    &["yarn does not support --no-save."],
-                );
-            }
+            let args = parse_args::<UpdateArgs>(["-r", "--latest", "--no-save", "react"]).unwrap();
+            expect_unsupported(
+                resolve(&yarn(version), args),
+                &["yarn does not support --no-save."],
+            );
         }
     }
 

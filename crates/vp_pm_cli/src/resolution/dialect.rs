@@ -164,11 +164,6 @@ impl Yarn {
         self.version >= Version::new(3, 0, 0)
     }
 
-    /// `upgrade-interactive` is built in since Yarn 4.0.0.
-    pub(crate) fn supports_v4_commands(&self) -> bool {
-        self.version >= Version::new(4, 0, 0)
-    }
-
     /// `npm publish --staged` and `npm stage list/approve/reject` landed in Yarn 4.16.0.
     pub(crate) fn supports_v4_16_commands(&self) -> bool {
         self.version >= Version::new(4, 16, 0)
