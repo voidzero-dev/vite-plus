@@ -20,6 +20,8 @@ import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from '.
 const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
 // Also matches `install.minimumReleaseAgeExcludes` and an inline `install` table.
 const BUN_EXCLUSIONS_START_RE = /^[^#\n]*\bminimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
+// The rest of the line and the indented lines, in `.npmrc` and in YAML.
+const PNPM_EXCLUSION_RE = /minimum-?release-?age-?exclude(.*(?:\r?\n(?:[ \t-].*)?)*)/gi;
 
 function readNpmExclusions(source: string): Set<string> {
   return new Set(
@@ -105,20 +107,27 @@ function addBunExclusions(source: string): string {
   return source.slice(0, start) + added + source.slice(start);
 }
 
-/** The list that npm reads for a project without its own, or `undefined` when npm cannot tell. */
-function readInheritedNpmExclusions(projectPath: string, npm: string): Set<string> | undefined {
-  // npm knows every place that a config can come from. Without `--no-workspaces`,
-  // it refuses in a project that sets `workspaces=true`.
+/** What npm reads for a setting in a project, or `undefined` when npm cannot tell. */
+function readNpmConfig(projectPath: string, npm: string, setting: string): string | undefined {
+  // npm knows every place that a config can come from. Without `--no-workspaces`, it refuses in a
+  // project that sets `workspaces=true`, and without `--force` in one whose `devEngines` it
+  // does not match.
   const { status, stdout } = spawn.sync(
     npm,
-    ['config', 'get', 'min-release-age-exclude', '--no-workspaces'],
+    ['config', 'get', setting, '--no-workspaces', '--force'],
     { cwd: projectPath, encoding: 'utf8', timeout: 10_000 },
   );
   if (status !== 0) {
     return undefined;
   }
   const value = stdout.trim();
-  return new Set(['', 'undefined', 'null'].includes(value) ? [] : value.split(/[\s,]+/));
+  return ['undefined', 'null'].includes(value) ? '' : value;
+}
+
+/** The list that npm reads for a project without its own, or `undefined` when npm cannot tell. */
+function readInheritedNpmExclusions(projectPath: string, npm: string): Set<string> | undefined {
+  const value = readNpmConfig(projectPath, npm, 'min-release-age-exclude');
+  return value === undefined ? undefined : new Set(value ? value.split(/[\s,]+/) : []);
 }
 
 function readInheritedBunExclusions(): Set<string> {
@@ -147,6 +156,27 @@ function findPnpmrcSetting(source: string, setting: string) {
   };
 }
 
+/** The folder of the user's own pnpm config, as pnpm finds it. */
+function getPnpmConfigDir(): string {
+  const { LOCALAPPDATA, XDG_CONFIG_HOME } = process.env;
+  if (XDG_CONFIG_HOME) {
+    return path.join(XDG_CONFIG_HOME, 'pnpm');
+  }
+  if (process.platform === 'win32' && LOCALAPPDATA) {
+    return path.join(LOCALAPPDATA, 'pnpm', 'config');
+  }
+  const parent = process.platform === 'darwin' ? 'Library/Preferences' : '.config';
+  return path.join(os.homedir(), parent, 'pnpm');
+}
+
+function readFileIfExists(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
 function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   // Without a version, or with a tag such as `latest`, the newest pnpm installs the project.
@@ -154,57 +184,122 @@ function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   return rangesIntersect(allowed, parseRange(range));
 }
 
-/**
- * Exempt the packages from a pnpm gate other than `minimumReleaseAge` in
- * `pnpm-workspace.yaml`, which the writer of that file handles.
- */
+/** The names that an exemption list in `.npmrc` has. */
+function readPnpmrcNames({ isList, lines }: ReturnType<typeof findPnpmrcSetting>): Array<string> {
+  if (isList) {
+    return lines.map(({ value }) => value);
+  }
+  // Without `[]`, pnpm 10 compares each letter of the value with the package name. A `*`, a `!`
+  // or a variable can exempt every package. Other values do nothing.
+  return /[*!$]/.test(lines[0]?.value ?? '') ? [...RELEASE_AGE_EXEMPT_PACKAGES] : [];
+}
+
+/** The names in the user's own list. pnpm accepts more ways to write one than this needs to know. */
+function readPnpmUserExclusions(
+  projectPath: string,
+  npm: string,
+  pnpmVersion: string | undefined,
+): Array<string> {
+  const configDir = getPnpmConfigDir();
+  const sources = [];
+  if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
+    // pnpm 10 reads the same `.npmrc` files as npm, and one of its own.
+    const setting = 'minimum-release-age-exclude';
+    const list = readNpmConfig(projectPath, npm, setting);
+    sources.push(
+      list === undefined
+        ? readFileIfExists(path.join(os.homedir(), '.npmrc'))
+        : `${setting}=${list}`,
+      readFileIfExists(path.join(configDir, 'rc')),
+    );
+  }
+  if (pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')) {
+    // Only newer versions read `PNPM_CONFIG_HOME`.
+    for (const dir of [configDir, process.env.PNPM_CONFIG_HOME]) {
+      sources.push(dir ? readFileIfExists(path.join(dir, 'config.yaml')) : '');
+    }
+    const { pnpm_config_minimum_release_age_exclude, PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE } =
+      process.env;
+    const list =
+      pnpm_config_minimum_release_age_exclude ?? PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE ?? '';
+    sources.push(`minimumReleaseAgeExclude: ${list}`);
+  }
+  const settings = sources.join('\n').replaceAll(/(?<=^|\s)[#;].*/gm, '');
+  return Array.from(settings.matchAll(PNPM_EXCLUSION_RE), ([, list]) =>
+    list.split(/[\s"',:=[\]{}]+/).filter((name) => name !== '' && name !== '-'),
+  ).flat();
+}
+
+/** Exempt the packages from the pnpm gate that the project sets. */
 function rewritePnpmExclusions(
   projectPath: string,
-  pnpmVersion: string | undefined,
-  dryRun: boolean,
+  {
+    dryRun,
+    report,
+    npm,
+    pnpmVersion,
+  }: {
+    dryRun: boolean;
+    report: MigrationReport | undefined;
+    npm: string;
+    pnpmVersion: string | undefined;
+  },
 ): boolean {
   const workspaceYaml = path.join(projectPath, 'pnpm-workspace.yaml');
   const settings = fs.existsSync(workspaceYaml) ? (readYamlFile(workspaceYaml) ?? {}) : {};
+  const yamlAge = settings.minimumReleaseAge ?? undefined;
   const yamlList: unknown = settings.minimumReleaseAgeExclude;
   if (
-    (settings.minimumReleaseAge ?? undefined) !== undefined ||
+    (yamlAge !== undefined && !releaseAgeEnabled(yamlAge)) ||
     (yamlList && !Array.isArray(yamlList))
   ) {
     return false;
   }
-  // pnpm 11 and later use one day by default. `pnpm install` accepts newer versions if
-  // it must, but fails with `minimumReleaseAgeStrict`.
-  const strict =
-    String(settings.minimumReleaseAgeStrict) === 'true' && pnpmCanBeIn(pnpmVersion, '>=11.0.0-0');
-  // pnpm 10 reads each setting that `pnpm-workspace.yaml` does not set from `.npmrc`. Versions
-  // before 10.19 reject the aliased `vite` even with an exemption.
+  // pnpm 10 reads each setting that `pnpm-workspace.yaml` does not set from `.npmrc`.
   const npmrc = path.join(projectPath, '.npmrc');
-  const source =
-    pnpmCanBeIn(pnpmVersion, '>=10.19.0 <11.0.0-0') &&
-    fs.statSync(npmrc, { throwIfNoEntry: false })?.isFile()
-      ? fs.readFileSync(npmrc, 'utf8')
-      : '';
-  const age = findPnpmrcSetting(source, 'minimum-release-age');
-  if (!strict && !age.lines.some(({ value }) => Number(value) > 0 || value.includes('${'))) {
-    return false;
+  const source = pnpmCanBeIn(pnpmVersion, '>=10.16.0 <11.0.0-0') ? readFileIfExists(npmrc) : '';
+  if (yamlAge !== undefined) {
+    if (!pnpmCanBeIn(pnpmVersion, '>=10.16.0')) {
+      return false;
+    }
+  } else {
+    // pnpm 11 and later use one day by default. `pnpm install` accepts newer versions if
+    // it must, but fails with `minimumReleaseAgeStrict`.
+    const strict =
+      String(settings.minimumReleaseAgeStrict) === 'true' && pnpmCanBeIn(pnpmVersion, '>=11.0.0-0');
+    // Versions before 10.19 reject the aliased `vite` even with an exemption.
+    const npmrcAge =
+      pnpmCanBeIn(pnpmVersion, '>=10.19.0 <11.0.0-0') &&
+      findPnpmrcSetting(source, 'minimum-release-age').lines.some(
+        ({ value }) => Number(value) > 0 || value.includes('${'),
+      );
+    if (!strict && !npmrcAge) {
+      return false;
+    }
   }
 
   const npmrcList = findPnpmrcSetting(source, 'minimum-release-age-exclude');
   const usesNpmrcList = yamlList === undefined && npmrcList.isList;
-  // Without `[]`, pnpm 10 compares each letter of the value with the package name. A `*`, a `!`
-  // or a variable can exempt every package. Other values do nothing, so a list can replace them.
-  if (
-    yamlList === undefined &&
-    !npmrcList.isList &&
-    /[*!$]/.test(npmrcList.lines[0]?.value ?? '')
-  ) {
+  const names: Array<unknown> =
+    yamlList === undefined ? readPnpmrcNames(npmrcList) : [yamlList ?? []].flat();
+  // pnpm reads one list only, so a first list in the project hides the one of the user. Before
+  // pnpm 12, an empty key does that too.
+  const isFirstList =
+    npmrcList.lines.length === 0 &&
+    (yamlList === undefined || (yamlList === null && pnpmCanBeIn(pnpmVersion, '>=12.0.0-0')));
+  const userNames = isFirstList ? readPnpmUserExclusions(projectPath, npm, pnpmVersion) : [];
+  const missing = RELEASE_AGE_EXEMPT_PACKAGES.filter(
+    (name) => !names.includes(name) && !userNames.includes(name),
+  );
+  if (userNames.length > 0) {
+    if (!dryRun && missing.length > 0 && !userNames.includes('*')) {
+      warnMigration(
+        `Migration did not add \`minimumReleaseAgeExclude\` to pnpm-workspace.yaml, because pnpm reads only one list, and one here would hide your own. To let new Vite+ versions through, add these packages to your own list: ${missing.join(', ')}`,
+        report,
+      );
+    }
     return false;
   }
-
-  const names: Array<unknown> = usesNpmrcList
-    ? npmrcList.lines.map(({ value }) => value)
-    : [yamlList ?? []].flat();
-  const missing = RELEASE_AGE_EXEMPT_PACKAGES.filter((name) => !names.includes(name));
   if (dryRun || missing.length === 0) {
     return missing.length > 0;
   }
@@ -242,8 +337,7 @@ function rewritePnpmExclusions(
 /**
  * Exempt the Vite+-managed packages from the release-age gate that the project sets.
  * Returns whether a file changed, or would change with `dryRun`. `npm` is the
- * executable that installs the project. The writers of `pnpm-workspace.yaml` and
- * `.yarnrc.yml` handle the age that those files set.
+ * executable that installs the project. The writer of `.yarnrc.yml` handles its own list.
  */
 export function rewriteReleaseAgeExclusions(
   projectPath: string,
@@ -261,7 +355,7 @@ export function rewriteReleaseAgeExclusions(
   } = {},
 ): boolean {
   if (packageManager === PackageManager.pnpm) {
-    return rewritePnpmExclusions(projectPath, pnpmVersion, dryRun);
+    return rewritePnpmExclusions(projectPath, { dryRun, report, npm, pnpmVersion });
   }
   if (packageManager !== PackageManager.npm && packageManager !== PackageManager.bun) {
     return false;
