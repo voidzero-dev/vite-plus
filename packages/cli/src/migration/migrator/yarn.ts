@@ -10,7 +10,7 @@ import type { WorkspacePackage } from '../../types/index.ts';
 import { PackageManager } from '../../types/index.ts';
 import { createCatalogDependencyResolverFromCatalogs } from '../../utils/catalog.ts';
 import { VITE_PLUS_NAME, VITE_PLUS_VERSION } from '../../utils/constants.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { readJsonFile, writeJsonFile } from '../../utils/json.ts';
 import { editYamlFile, readYamlFile, scalarString } from '../../utils/yaml.ts';
 import type { PackageSourceScanCache } from '../migrator.ts';
 import { overridesSatisfyVitePlus, rewriteCatalog, usesWebdriverioProvider } from '../migrator.ts';
@@ -346,6 +346,64 @@ export function applyYarnWorkspaceHoistingFix(
       report,
     );
   }
+}
+
+/**
+ * Whether the scripts of a workspace package use `vp` but only the root installs it.
+ *
+ * Yarn 2 and later do not offer a script the commands of the root. The other package
+ * managers do. A package that Yarn isolates is left out, because migration can end the
+ * isolation of a package with `vite-plus`.
+ */
+export function yarnScriptsNeedVitePlus(
+  pkg: DependencyBag & {
+    scripts?: Record<string, string>;
+    installConfig?: { hoistingLimits?: string };
+  },
+  packageManagerVersion: string | undefined,
+  rootHoistingLimit: string | undefined,
+): boolean {
+  return (
+    // A name such as `latest` stands for a modern release.
+    (coerce(packageManagerVersion ?? '')?.major ?? 2) >= 2 &&
+    [rootHoistingLimit, pkg.installConfig?.hoistingLimits].every(
+      (limit) => (limit ?? 'none') === 'none',
+    ) &&
+    [pkg.devDependencies, pkg.dependencies, pkg.optionalDependencies].every(
+      (dependencies) => dependencies?.[VITE_PLUS_NAME] === undefined,
+    ) &&
+    Object.values(pkg.scripts ?? {}).some((script) =>
+      /(?:^|[\s;&|("'`])vp[rx]?(?:[\s;&|)"'`]|$)/.test(script),
+    )
+  );
+}
+
+/** Add `vite-plus` to the packages that `yarnScriptsNeedVitePlus` finds, with the spec of the root. */
+export function addVitePlusForYarnScripts(
+  rootDir: string,
+  packages: Array<WorkspacePackage> | undefined,
+  packageManagerVersion: string,
+): boolean {
+  const rootPkg = readPackageJsonIfExists(path.join(rootDir, 'package.json'));
+  const spec = rootPkg && findDeclaredSpec(rootPkg, VITE_PLUS_NAME);
+  // A relative path means another file in the folder of a package.
+  if (!spec || /^(?:file|link):(?!\/)/.test(spec)) {
+    return false;
+  }
+  const limit = findYarnWorkspaceHoisting(rootDir)?.limit;
+  let changed = false;
+  for (const { path: packagePath } of packages ?? []) {
+    const packageJsonPath = path.join(rootDir, packagePath, 'package.json');
+    const pkg = readPackageJsonIfExists(packageJsonPath);
+    if (pkg && yarnScriptsNeedVitePlus(pkg, packageManagerVersion, limit)) {
+      writeJsonFile(packageJsonPath, {
+        ...pkg,
+        devDependencies: { ...pkg.devDependencies, [VITE_PLUS_NAME]: spec },
+      });
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export function rewriteYarnrcYml(

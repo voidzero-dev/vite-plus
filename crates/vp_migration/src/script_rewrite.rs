@@ -81,7 +81,7 @@ fn rewrite_direct_script(script: &str, config: &ScriptRewriteConfig) -> String {
     rewrite_simple_commands(script, |cmd| rewrite_in_simple_command(cmd, config))
 }
 
-fn parse_program(script: &str) -> Option<ast::Program> {
+pub(crate) fn parse_program(script: &str) -> Option<ast::Program> {
     brush_parser::Parser::new(script.as_bytes(), &brush_parser::ParserOptions::default())
         .parse_program()
         .ok()
@@ -102,7 +102,7 @@ fn rewrite_simple_commands(
     collapse_newlines(&normalize_pipe_spacing(&program.to_string()))
 }
 
-fn visit_simple_commands(
+pub(crate) fn visit_simple_commands(
     program: &mut ast::Program,
     visitor: &mut impl FnMut(&mut ast::SimpleCommand) -> bool,
 ) -> bool {
