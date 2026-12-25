@@ -187,8 +187,6 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use vp_shared::env_vars;
-
     use super::*;
 
     #[test]
@@ -270,7 +268,7 @@ mod tests {
         let linked = root.join("linked");
         std::os::unix::fs::symlink(&system, &linked).unwrap();
         vp_shared::EnvConfig::with_vars(
-            [(env_vars::VP_HOME, Some(root.join("home").as_path().as_os_str()))],
+            [(vp_shared::env_vars::VP_HOME, Some(root.join("home").as_path().as_os_str()))],
             |_| {
                 let mut env = ToolPathEnv::new("/usr/bin".into(), "");
                 prepend(&mut env, &node).unwrap();
