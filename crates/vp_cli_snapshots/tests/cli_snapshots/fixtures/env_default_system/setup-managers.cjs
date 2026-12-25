@@ -22,20 +22,24 @@ const managers = {
   'option-manager': [`${shim} --no-warnings ${args}`],
   // Adds an option only if the call does not have it.
   'once-manager': windows
-    ? [`if "%~1"=="--no-warnings" (${shim} %*) else (${shim} --no-warnings %*)`]
-    : ['[ "$1" = --no-warnings ] || set -- --no-warnings "$@"', `${shim} "$@"`],
+    ? [`if "%~1"=="--conditions" (${shim} %*) else (${shim} --conditions development %*)`]
+    : ['[ "$1" = --conditions ] || set -- --conditions development "$@"', `${shim} "$@"`],
   // Runs another command with the next `node` before the call.
-  'helper-manager': [`${shim} --version > ${windows ? 'nul' : '/dev/null'}`, `${shim} ${args}`],
+  'helper-manager': windows
+    ? [`${shim} --version >nul || exit /b 1`, `${shim} %*`]
+    : [`${shim} --version > /dev/null || exit 1`, `${shim} "$@"`],
 };
 
 for (const [directory, fallback] of Object.entries(managers)) {
   mkdirSync(directory);
-  // If the shim does not stop a loop, MANAGER_RUNS stops it.
+  // Stop a loop that the shim does not stop. The runs can double on each level, so
+  // the limit is low, except for `option-manager`, where the shim stops at 50.
+  const limit = directory === 'option-manager' ? 60 : 6;
   if (windows) {
     const lines = [
       '@echo off',
-      'set /a MANAGER_RUNS+=1 >nul',
-      'if %MANAGER_RUNS% gtr 200 exit /b 1',
+      'set /a MANAGER_DEPTH+=1 >nul',
+      `if %MANAGER_DEPTH% gtr ${limit} exit /b 1`,
       'if exist .manager-version (',
       '  set MANAGER_SELECTED=yes',
       `  "${system}" %*`,
@@ -48,8 +52,8 @@ for (const [directory, fallback] of Object.entries(managers)) {
   } else {
     const lines = [
       '#!/bin/sh',
-      'export MANAGER_RUNS=$((MANAGER_RUNS + 1))',
-      '[ "$MANAGER_RUNS" -gt 200 ] && exit 1',
+      'export MANAGER_DEPTH=$((MANAGER_DEPTH + 1))',
+      `[ "$MANAGER_DEPTH" -gt ${limit} ] && exit 1`,
       'if [ -f .manager-version ]; then',
       '  export MANAGER_SELECTED=yes',
       `  ${directory === 'exec-manager' ? exec : ''}"${system}" "$@"`,
