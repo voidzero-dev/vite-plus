@@ -390,7 +390,13 @@ describe('release-age list of pnpm', () => {
       '.pnpmfile.cjs',
       'module.exports = { hooks: { updateConfig(config) { config.minimumReleaseAgeExclude ??= []; return config; } } };',
     ],
+    [
+      '10.33.0',
+      '.pnpmfile.cjs',
+      'const { readFileSync } = require("node:fs"); module.exports = { hooks: { updateConfig(config) { return { ...JSON.parse(readFileSync("policy.json", "utf8")), ...config }; } } };',
+    ],
     ['10.33.0', '.pnpmfile.cjs', 'module.exports = require("./policy.cjs");'],
+    ['10.33.0', '.pnpmfile.cjs', String.raw`module.exports = \u0072equire("./policy.cjs");`],
     ['10.33.0', '.pnpmfile.cjs', 'module.exports = require /* policy */ ("./policy.cjs");'],
     ['10.33.0', '.pnpmfile.cjs', 'module.exports = require(/* policy */ "./policy.cjs");'],
     ['10.33.0', '.pnpmfile.cjs', 'module.exports = require(policyPath);'],
@@ -400,12 +406,17 @@ describe('release-age list of pnpm', () => {
     ['10.33.0', '.pnpmfile.cjs', 'const { createRequire } = require("node:module");'],
     ['10.33.0', '.pnpmfile.cjs', 'const = ;'],
     ['10.33.0', '.pnpmfile.cjs', 'const x = 1; const x = 2;'],
-    ['11.28.8', '.pnpmfile.mjs', 'export const { hooks } = await import("./policy.mjs");'],
-    ['11.28.8', '.pnpmfile.mjs', 'await import /* policy */ ("./policy.mjs");'],
-    ['11.28.8', '.pnpmfile.mjs', 'await import(/* policy */ `./policy.mjs`);'],
-    ['11.28.8', '.pnpmfile.mjs', 'await import("node:fs".slice(5));'],
-    ['11.28.8', '.pnpmfile.mjs', 'import "./policy.mjs";'],
-    ['11.28.8', '.pnpmfile.mjs', 'export { hooks } from /* policy */ "./policy.mjs";'],
+    [
+      '11.22.0',
+      '.pnpmfile.mjs',
+      'import { createReadStream } from "node:fs"; export const hooks = { async updateConfig(config) { let text = ""; for await (const chunk of createReadStream("policy.json", "utf8")) text += chunk; return { ...JSON.parse(text), ...config }; } };',
+    ],
+    ['11.22.0', '.pnpmfile.mjs', 'export const { hooks } = await import("./policy.mjs");'],
+    ['11.22.0', '.pnpmfile.mjs', 'await import /* policy */ ("./policy.mjs");'],
+    ['11.22.0', '.pnpmfile.mjs', 'await import(/* policy */ `./policy.mjs`);'],
+    ['11.22.0', '.pnpmfile.mjs', 'await import("node:path".slice(5));'],
+    ['11.22.0', '.pnpmfile.mjs', 'import "./policy.mjs";'],
+    ['11.22.0', '.pnpmfile.mjs', 'export { hooks } from /* policy */ "./policy.mjs";'],
   ])(
     'prints the exemption names for a new list or a pinned entry on pnpm %s when %s contains %s',
     (version, file, source) => {
@@ -427,10 +438,13 @@ describe('release-age list of pnpm', () => {
 
   it.each([
     ['.pnpmfile.cjs', 'module.exports = { hooks: { updateConfig(config) { return config; } } };'],
-    ['.pnpmfile.cjs', 'const fs = require /* minimumReleaseAgeExclude */ ("node:fs");'],
-    ['.pnpmfile.mjs', 'await import( "node:fs");'],
-    ['.pnpmfile.mjs', 'import fs from "node:fs";'],
-    ['.pnpmfile.mjs', 'import "node:fs";'],
+    [
+      '.pnpmfile.cjs',
+      'const { existsSync } = require /* minimumReleaseAgeExclude */ ("node:fs"); module.exports = { hooks: { updateConfig(config) { return existsSync(".npmrc") ? { ...config, ignoreScripts: true } : config; } } };',
+    ],
+    ['.pnpmfile.mjs', 'await import( "node:path");'],
+    ['.pnpmfile.mjs', 'import path from "node:path";'],
+    ['.pnpmfile.mjs', 'export const hooks = { readPackage(pkg) { return pkg; } };'],
     ['.pnpmfile.cjs', '// require("./policy.cjs") sets minimumReleaseAgeExclude'],
   ])('writes a first list when %s contains %s', (file, source) => {
     fs.writeFileSync(path.join(project, file), source + '\n');
@@ -481,9 +495,9 @@ describe('release-age list of pnpm', () => {
   it.each([
     ['10.33.0', 'home/.npmrc', 'global-pnpmfile=missing.cjs\n'],
     ['10.33.0', 'config/pnpm/rc', 'pnpmfile=missing.cjs\n'],
-    ['12.30.1', 'config/pnpm/config.yaml', 'globalPnpmfile: missing.mjs\n'],
-    ['12.30.1', 'config/pnpm/config.yaml', 'include: { "./other.yaml": "*" }\n'],
-    ['11.28.8', 'config/pnpm/config.yaml', '"${RELEASE_AGE_TEST_HOOK}": missing.cjs\n'],
+    ['11.22.0', 'config/pnpm/config.yaml', 'globalPnpmfile: missing.mjs\n'],
+    ['11.22.0', 'config/pnpm/config.yaml', 'include: { "./other.yaml": "*" }\n'],
+    ['11.22.0', 'config/pnpm/config.yaml', '"${RELEASE_AGE_TEST_HOOK}": missing.cjs\n'],
   ])('prints for a configured source on pnpm %s in %s with %j', (version, file, content) => {
     writeUserFile(file, content);
     for (const yaml of [yamlGate, yamlGate + pinYaml]) {
@@ -612,19 +626,11 @@ describe('release-age list of pnpm', () => {
     const foreign = 'foreign@1.0.0';
     const names = [foreign, pin, ...tail];
     const expected = [foreign, early, pin, ...tail, ...managed.filter((name) => name !== early)];
-    const layouts = [
-      {
-        files: { yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(names)}\n` },
-        list: expected,
-        npmrc: '',
-      },
-      {
-        files: { npmrc: gate + pnpmrcExclusions(names) },
-        list: undefined,
-        npmrc: gate + pnpmrcExclusions(expected),
-      },
+    const layouts: Array<[PnpmFiles, Array<string> | undefined, string]> = [
+      [{ yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(names)}\n` }, expected, ''],
+      [{ npmrc: gate + pnpmrcExclusions(names) }, undefined, gate + pnpmrcExclusions(expected)],
     ];
-    for (const { files, list, npmrc } of layouts) {
+    for (const [files, list, npmrc] of layouts) {
       expect(exemptPnpm('10.17.0', files)).toMatchObject({ list, npmrc, warnings: [] });
     }
   });
@@ -902,16 +908,37 @@ publicHoistPattern: ["*", vitest]
     }
   });
 
-  it.each(['10.19.0', '10.33.0', '11.1.1', '11.28.8', '12.30.1'])(
-    'puts the Vite+ names before version-specific exclusions on pnpm %s',
-    (version) => {
+  it.each<[string, boolean, boolean?]>([
+    ['10.19.0', true],
+    ['10.33.0', true],
+    ['11.1.1', true],
+    ['11.22.0', true],
+    ['11.23.0', false],
+    ['12.30.1', false],
+    ['11.23.0', false, true],
+    ['12.30.1', false, true],
+  ])(
+    'orders Vite+ exemptions on pnpm %s (before the pins %s, hook %s)',
+    (version, beforePin, hook) => {
+      if (hook) {
+        fs.writeFileSync(
+          path.join(project, '.pnpmfile.cjs'),
+          'module.exports = require("./policy.cjs");\n',
+        );
+      }
       const pinned = ['vite-plus@1.11.0', '@voidzero-dev/vite-plus-core@8.4.5000'];
-      const { list, warnings } = exemptPnpm(version, {
-        yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(pinned)}\n`,
-      });
-
-      expect(list).toEqual(['vite-plus', '@voidzero-dev/*', ...pinned, ...managed.slice(2)]);
-      expect(warnings).toEqual([]);
+      for (const names of [pinned, [...pinned, 'vite-plus']]) {
+        expect(
+          exemptPnpm(version, {
+            yaml: `${yamlGate}minimumReleaseAgeExclude: ${JSON.stringify(names)}\n`,
+          }),
+        ).toMatchObject({
+          list: beforePin
+            ? ['vite-plus', '@voidzero-dev/*', ...names, ...managed.slice(2)]
+            : [...names, ...managed.filter((name) => !names.includes(name))],
+          warnings: [],
+        });
+      }
     },
   );
 

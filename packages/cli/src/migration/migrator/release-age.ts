@@ -224,9 +224,11 @@ function readFileIfExists(file: string): string {
 
 const isPnpmConfigSource = (key: string) =>
   /^(?:pnpmfile|global[-_]?pnpmfile|config[-_]?dependencies|include)$/i.test(key);
-// A pnpmfile that sets the list, or loads a module that can.
-const PNPMFILE_LIST_RE =
-  /minimumReleaseAgeExclude|\bcreateRequire\b|\brequire\b(?!\s*\(\s*["']node:[\w/-]+["']\s*,?\s*\))|\bimport\s*\((?!\s*["']node:[\w/-]+["']\s*[),])|\b(?:import|from)\s*["'](?!node:)/;
+const PNPMFILE_IGNORED_MODULE = `["']node:(?:path|url|os|process|fs(?:/promises)?|module)["']`;
+// A pnpmfile can set the list directly, load it from another module, or read it from a file.
+const PNPMFILE_LIST_RE = new RegExp(
+  String.raw`minimumReleaseAgeExclude|\\u|\b(?:createRequire|openAsBlob)\b|\b(?:create)?[Rr]ead(?!Package\b)|\brequire\b(?!\s*\(\s*${PNPMFILE_IGNORED_MODULE}\s*,?\s*\))|\bimport\s*\((?!\s*${PNPMFILE_IGNORED_MODULE}\s*[),])|\b(?:import|from)\s*(?!${PNPMFILE_IGNORED_MODULE})["']`,
+);
 
 function pnpmfileUsesExclusions(file: string): boolean {
   const source = readFileIfExists(file);
@@ -401,14 +403,18 @@ function rewritePnpmExclusions(
         ),
         ...(pnpmCanBeIn(pnpmVersion, '<10.19.0-0') ? ['vite'] : []),
       ];
+  // Before 11.23.0, pnpm stops at the first exclusion that matches the package name.
+  const firstMatchWins = pnpmCanBeIn(pnpmVersion, '<11.23.0-0');
+  const hasEarlierPin = (name: string, index = pins.length) =>
+    firstMatchWins && pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
   const missing = packages.filter((name) => {
     const index = names.indexOf(name);
-    return index === -1 || pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
+    return index === -1 || hasEarlierPin(name, index);
   });
   if (!unclearList && missing.length === 0) {
     return false;
   }
-  const beforePin = missing.filter((name) => pins.some((pin) => pin && minimatch(pin, name)));
+  const beforePin = missing.filter((name) => hasEarlierPin(name));
   const index = pins.findIndex((pin) => pin && beforePin.some((name) => minimatch(pin, name)));
   const appended = missing.filter((name) => !beforePin.includes(name));
   const withPins = names.toSpliced(index, 0, ...beforePin);
