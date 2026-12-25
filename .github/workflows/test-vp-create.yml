@@ -17,7 +17,11 @@ on:
     types: [opened, synchronize, labeled]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  # Other labels skip this workflow and must not cancel a run in progress.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}-${{
+      github.event.action == 'labeled' && github.event.label.name != 'test: create-e2e' &&
+      'unrelated-label' || 'test' }}
   cancel-in-progress: ${{ github.ref_name != 'main' }}
 
 defaults:
@@ -29,6 +33,9 @@ env:
 
 jobs:
   detect-changes:
+    if: >-
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'test: create-e2e'
     runs-on: namespace-profile-linux-x64-default
     permissions:
       contents: read
