@@ -18,6 +18,11 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--jsx-single-quote",
         "--bracket-same-line",
         "--use-tabs",
+        "--experimental-ternaries",
+        "--no-experimental-ternaries",
+        "--single-attribute-per-line",
+        "--vue-indent-script-and-style",
+        "--check-ignore-pragma",
         "--debug-check",
         "--debug-print-doc",
         "--debug-benchmark",
@@ -49,7 +54,8 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--html-whitespace-sensitivity",
         "--quote-props",
         "--embedded-language-formatting",
-        "--experimental-ternaries",
+        "--object-wrap",
+        "--experimental-operator-position",
     ],
     flag_conversions: &[FlagConversion {
         source_flags: &["--list-different", "-l", "-c"],
@@ -291,5 +297,40 @@ mod tests {
 
         // --parser flag
         assert_eq!(rewrite_prettier_script("prettier --parser typescript --write ."), "vp fmt .");
+
+        // Newer Prettier value flags that Oxfmt rejects
+        assert_eq!(
+            rewrite_prettier_script("prettier --object-wrap collapse --write src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --experimental-operator-position=start --write src/"),
+            "vp fmt src/"
+        );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_boolean_style_flags_keep_paths() {
+        // Boolean flags must not consume the path that follows them
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --experimental-ternaries src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --check --no-experimental-ternaries src/"),
+            "vp fmt --check src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --single-attribute-per-line src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --vue-indent-script-and-style src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --check-ignore-pragma src/"),
+            "vp fmt src/"
+        );
     }
 }
