@@ -10,13 +10,14 @@ import { isAlias, isScalar, isSeq, parse as parseYaml } from 'yaml';
 
 import { PackageManager } from '../../types/index.ts';
 import { VITE_PLUS_CORE_NAME, resolveBundled } from '../../utils/constants.ts';
-import { readJsonFile } from '../../utils/json.ts';
+import { isJsonObject, parseJsonValue, readJsonFile } from '../../utils/json.ts';
 import { VITEST_EXACT_VERSION_PACKAGES } from '../../utils/vitest-ecosystem.ts';
 import { editYamlFile, isYamlMapping, readYamlFile, scalarString } from '../../utils/yaml.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import { RELEASE_AGE_EXEMPT_PACKAGES, releaseAgeEnabled, warnMigration } from './shared.ts';
 
+const PNPMRC_EXCLUSIONS = 'minimum-release-age-exclude';
 const NPM_EXCLUSION_RE = /^[ \t]*min-release-age-exclude(?:\[\])?[ \t]*=(.*)$/gm;
 // Also matches `install.minimumReleaseAgeExcludes` and an inline `install` table.
 const BUN_EXCLUSIONS_START_RE = /^[^#\n]*\bminimumReleaseAgeExcludes["']?[ \t]*=[ \t]*\[/m;
@@ -105,27 +106,26 @@ function addBunExclusions(source: string): string {
   return source.slice(0, start) + added + source.slice(start);
 }
 
-/** What npm reads for a setting in a project, or `undefined` when npm cannot tell. */
-function readNpmConfig(projectPath: string, npm: string, setting: string): string | undefined {
+/** What `npm config` prints in a project, or `undefined` when npm fails. */
+function runNpmConfig(projectPath: string, npm: string, args: Array<string>): string | undefined {
   // npm knows every place that a config can come from. Without `--no-workspaces`, it refuses in a
   // project that sets `workspaces=true`, and without `--force` in one whose `devEngines` it
   // does not match.
-  const { status, stdout } = spawn.sync(
-    npm,
-    ['config', 'get', setting, '--no-workspaces', '--force'],
-    { cwd: projectPath, encoding: 'utf8', timeout: 10_000 },
-  );
-  if (status !== 0) {
-    return undefined;
-  }
-  const value = stdout.trim();
-  return ['undefined', 'null'].includes(value) ? '' : value;
+  const { status, stdout } = spawn.sync(npm, ['config', ...args, '--no-workspaces', '--force'], {
+    cwd: projectPath,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  return status === 0 ? stdout.trim() : undefined;
 }
 
 /** The list that npm reads for a project without its own, or `undefined` when npm cannot tell. */
 function readInheritedNpmExclusions(projectPath: string, npm: string): Set<string> | undefined {
-  const value = readNpmConfig(projectPath, npm, 'min-release-age-exclude');
-  return value === undefined ? undefined : new Set(value ? value.split(/[\s,]+/) : []);
+  const value = runNpmConfig(projectPath, npm, ['get', 'min-release-age-exclude']);
+  if (value === undefined) {
+    return undefined;
+  }
+  return new Set(['', 'undefined', 'null'].includes(value) ? [] : value.split(/[\s,]+/));
 }
 
 function readInheritedBunExclusions(): Set<string> {
@@ -182,22 +182,49 @@ function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   return rangesIntersect(allowed, parseRange(range));
 }
 
-/** The names that an exemption list in `.npmrc` has. */
-function readPnpmrcNames({ isList, lines }: ReturnType<typeof findPnpmrcSetting>): Array<string> {
-  if (isList) {
+/** The names that pnpm 10 reads from an exemption setting in `.npmrc`. */
+function readPnpmrcNames(
+  { isList, lines }: { isList: boolean; lines: ReadonlyArray<{ value: string }> },
+  pnpmVersion: string | undefined,
+): Array<string> {
+  if (isList || pnpmCanBeIn(pnpmVersion, '<10.19.0-0')) {
     return lines.map(({ value }) => value);
   }
-  // Without `[]`, pnpm 10 compares each letter of the value with the package name. A `*`, a `!`
-  // or a variable can exempt every package. Other values do nothing.
+  // Without `[]`, pnpm 10.19 and later compare each letter of the value with the package name. A
+  // `*`, a `!` or a variable can exempt every package. Other values do nothing.
   return /[*!$]/.test(lines[0]?.value ?? '') ? [...RELEASE_AGE_EXEMPT_PACKAGES] : [];
+}
+
+/** The names in the `.npmrc` files outside the project, or `undefined` when npm cannot tell. */
+function readInheritedPnpmrcNames(
+  projectPath: string,
+  npm: string,
+  pnpmVersion: string | undefined,
+): Array<string> | undefined {
+  try {
+    // Only the JSON shows whether the value is a list.
+    const settings = parseJsonValue(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
+    const value = isJsonObject(settings) ? settings[PNPMRC_EXCLUSIONS] : undefined;
+    const names = [value].flat().filter((name) => typeof name === 'string');
+    const lines = names.map((name) => ({ value: name }));
+    return readPnpmrcNames({ isList: Array.isArray(value), lines }, pnpmVersion);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The names in the exemption list of a `config.yaml`, the user's own settings for pnpm 11 and later. */
 function readPnpmYamlExclusions(file: string): Array<string> {
   try {
-    const settings: unknown = parseYaml(readFileIfExists(file), { merge: true });
+    // pnpm also ends a line at a carriage return alone.
+    const source = readFileIfExists(file).replaceAll(/\r\n?/g, '\n');
+    const settings: unknown = parseYaml(source, { merge: true });
     const list: unknown = isYamlMapping(settings) ? settings.minimumReleaseAgeExclude : undefined;
-    return [list].flat().filter((name) => typeof name === 'string');
+    // pnpm 12 reads a number or `true` as a name.
+    return [list]
+      .flat()
+      .filter((name) => ['string', 'number', 'boolean'].includes(typeof name))
+      .map(String);
   } catch {
     // pnpm stops at an invalid file.
     return [];
@@ -214,11 +241,10 @@ function readPnpmUserExclusions(
   const names: Array<string> = [];
   if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
     // pnpm 10 reads the same `.npmrc` files as npm, and one of its own.
-    const setting = 'minimum-release-age-exclude';
     const readRc = (file: string) =>
-      readPnpmrcNames(findPnpmrcSetting(readFileIfExists(file), setting));
+      readPnpmrcNames(findPnpmrcSetting(readFileIfExists(file), PNPMRC_EXCLUSIONS), pnpmVersion);
     names.push(
-      ...(readNpmConfig(projectPath, npm, setting)?.split(/[\s,]+/) ??
+      ...(readInheritedPnpmrcNames(projectPath, npm, pnpmVersion) ??
         readRc(path.join(os.homedir(), '.npmrc'))),
       ...readRc(path.join(configDir, 'rc')),
     );
@@ -289,10 +315,10 @@ function rewritePnpmExclusions(
     }
   }
 
-  const npmrcList = findPnpmrcSetting(source, 'minimum-release-age-exclude');
+  const npmrcList = findPnpmrcSetting(source, PNPMRC_EXCLUSIONS);
   const usesNpmrcList = yamlList === undefined && npmrcList.isList;
   const names: Array<unknown> =
-    yamlList === undefined ? readPnpmrcNames(npmrcList) : [yamlList ?? []].flat();
+    yamlList === undefined ? readPnpmrcNames(npmrcList, pnpmVersion) : [yamlList ?? []].flat();
   // pnpm reads one list only, so a first list in the project hides the one of the user. Before
   // pnpm 12, an empty key does that too.
   const isFirstList =

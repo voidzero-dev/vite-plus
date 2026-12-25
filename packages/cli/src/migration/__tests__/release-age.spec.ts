@@ -288,6 +288,7 @@ describe('release-age list of pnpm', () => {
     // There are no names to keep.
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [""]\n'],
     ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=\n'],
+    ['10.33.0', { yaml: yamlGate }, 'home/.npmrc', 'minimum-release-age-exclude=@acme/foo\n'],
     ['12.30.1', { yaml: yamlGate }, 'config/pnpm/config.yaml', '# minimumReleaseAgeExclude:\n'],
     ['11.25.0', { yaml: yamlGate }, 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude:\n'],
     // pnpm reads the list only from this key at the top level.
@@ -338,7 +339,9 @@ describe('release-age list of pnpm', () => {
   });
 
   it.each([
-    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
+    ['10.18.3', 'npm_config_minimum_release_age_exclude', '@acme/*', 1],
+    // Without brackets, a `*` exempts every package since pnpm 10.19.
+    ['10.33.0', 'npm_config_minimum_release_age_exclude', '@acme/*', 0],
     ['11.28.8', 'PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE', '["@acme/*"]', 1],
     ['12.30.1', 'pnpm_config_minimum_release_age_exclude', '["*"]', 0],
   ])('keeps the list in a variable for pnpm %s: %s=%s', (version, name, value, count) => {
@@ -366,6 +369,13 @@ describe('release-age list of pnpm', () => {
   - "@acme/*"
 publicHoistPattern: ["*", vitest]
 `,
+    ],
+    ['10.18.3', 'home/.npmrc', 'minimum-release-age-exclude=@acme/foo\n'],
+    ['12.30.1', 'config/pnpm/config.yaml', 'minimumReleaseAgeExclude: [123]\n'],
+    [
+      '12.30.1',
+      'config/pnpm/config.yaml',
+      'minimumReleaseAge: 60\rminimumReleaseAgeExclude: ["@acme/*"]\r',
     ],
   ])('reads only the list of the user for pnpm %s in %s', (version, file, content) => {
     writeUserFile(file, content);
