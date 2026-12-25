@@ -380,25 +380,44 @@ describe('release-age list of pnpm', () => {
     });
   });
 
-  it.each(['.pnpmfile.cjs', '.pnpmfile.mjs'])('prints when %s mentions the list', (file) => {
-    const hook = path.join(project, file);
-    fs.writeFileSync(hook, 'throw new Error("minimumReleaseAgeExclude");\n');
+  it.each([
+    [
+      '10.33.0',
+      '.pnpmfile.cjs',
+      'module.exports = { hooks: { updateConfig(config) { return config; } } };',
+    ],
+    ['10.33.0', '.pnpmfile.cjs', 'module.exports = require("./policy.cjs");'],
+    ['11.28.8', '.pnpmfile.mjs', 'export const { hooks } = await import("./policy.mjs");'],
+    ['11.28.8', '.pnpmfile.mjs', 'export { hooks } from "./policy.mjs";'],
+  ])('prints on pnpm %s when %s contains %s', (version, file, source) => {
+    fs.writeFileSync(path.join(project, file), source + '\n');
 
     for (const yaml of [yamlGate, yamlGate + ownYaml]) {
-      expect(exemptPnpm('10.33.0', { yaml })).toMatchObject({
+      expect(exemptPnpm(version, { yaml })).toMatchObject({
         changed: false,
         yaml,
         warnings: [expect.stringContaining(managed.join(', '))],
       });
     }
-    fs.writeFileSync(hook, 'module.exports = {};\n');
-    expect(exemptPnpm('10.33.0', { yaml: yamlGate }).changed).toBe(true);
+  });
+
+  it('adds to the list when the default pnpmfile only has a readPackage hook', () => {
+    fs.writeFileSync(
+      path.join(project, '.pnpmfile.cjs'),
+      'module.exports = { hooks: { readPackage(pkg) { return pkg; } } };\n',
+    );
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate + ownYaml })).toMatchObject({
+      changed: true,
+      warnings: [],
+    });
   });
 
   it.each<[string, PnpmFiles]>([
     ['12.30.1', { yaml: 'globalPnpmfile: missing.mjs\n' }],
     ['10.33.0', { npmrc: 'pnpmfile=missing.cjs\n' }],
     ['12.30.1', { yaml: 'configDependencies: {}\n' }],
+    ['12.30.1', { yaml: 'include: { "./other.yaml": "*" }\n' }],
+    ['11.28.8', { yaml: '"${RELEASE_AGE_TEST_HOOK}": missing.cjs\n' }],
   ])('prints for a configured source on pnpm %s with %j', (version, { yaml = '', npmrc }) => {
     for (const list of ['', ownYaml]) {
       const workspace = yamlGate + list + yaml;
@@ -410,16 +429,6 @@ describe('release-age list of pnpm', () => {
     }
   });
 
-  it('prints for include before writing a first list', () => {
-    const yaml = yamlGate + 'include: [{ from: other.yaml }]\n';
-    expect(exemptPnpm('12.30.1', { yaml })).toMatchObject({
-      changed: false,
-      yaml,
-      warnings: [expect.stringContaining(managed.join(', '))],
-    });
-    expect(exemptPnpm('12.30.1', { yaml: yaml + ownYaml }).changed).toBe(true);
-  });
-
   it('ignores a pnpmfile key inside a workspace YAML table', () => {
     const yaml = yamlGate + 'auditConfig: { pnpmfile: data }\n';
     expect(exemptPnpm('12.30.1', { yaml }).changed).toBe(true);
@@ -429,13 +438,48 @@ describe('release-age list of pnpm', () => {
     ['10.33.0', 'home/.npmrc', 'global-pnpmfile=missing.cjs\n'],
     ['10.33.0', 'config/pnpm/rc', 'pnpmfile=missing.cjs\n'],
     ['12.30.1', 'config/pnpm/config.yaml', 'globalPnpmfile: missing.mjs\n'],
-  ])('prints for a configured source on pnpm %s in %s', (version, file, content) => {
+    ['12.30.1', 'config/pnpm/config.yaml', 'include: { "./other.yaml": "*" }\n'],
+    ['11.28.8', 'config/pnpm/config.yaml', '"${RELEASE_AGE_TEST_HOOK}": missing.cjs\n'],
+  ])('prints for a configured source on pnpm %s in %s with %j', (version, file, content) => {
     writeUserFile(file, content);
-    expect(exemptPnpm(version, { yaml: yamlGate })).toMatchObject({
-      changed: false,
-      warnings: [expect.stringContaining(managed.join(', '))],
-    });
+    for (const yaml of [yamlGate, yamlGate + ownYaml]) {
+      expect(exemptPnpm(version, { yaml })).toMatchObject({
+        changed: false,
+        yaml,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
+    }
   });
+
+  it.each(['NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG'])(
+    'prints for an interpolated hook key in %s',
+    (setting) => {
+      vi.stubEnv('RELEASE_AGE_TEST_HOOK', undefined);
+      vi.stubEnv(setting, path.join(home, 'policy.npmrc'));
+      writeUserFile('home/policy.npmrc', '${RELEASE_AGE_TEST_HOOK:-global-pnpmfile}=missing.cjs\n');
+
+      const yaml = yamlGate + ownYaml;
+      expect(exemptPnpm('10.33.0', { yaml })).toMatchObject({
+        changed: false,
+        yaml,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
+    },
+  );
+
+  it.each(['NPM_CONFIG_USERCONFIG', 'NPM_CONFIG_GLOBALCONFIG'])(
+    'prints for an interpolated path in %s',
+    (setting) => {
+      vi.stubEnv(setting, path.join(home, '${RELEASE_AGE_TEST_RC:-policy.npmrc}'));
+
+      const yaml = yamlGate + ownYaml;
+      expect(exemptPnpm('10.33.0', { yaml })).toMatchObject({
+        changed: false,
+        yaml,
+        warnings: [expect.stringContaining(managed.join(', '))],
+      });
+    },
+  );
 
   it.each(['pnpm_config_global_pnpmfile', 'NPM_CONFIG_PNPMFILE'])(
     'prints when %s is set to an empty value',
