@@ -21,3 +21,10 @@ skip-platforms = ["windows"]
 env = { NODE_OPTIONS = "--use-openssl-ca" }
 comment = "Node.js options, a preload, --debug, and an IPC channel of the launcher apply once, to Vite in the launcher process."
 steps = [{ argv = ["node", "probe-in-process.mjs"], tty = false, timeout = 60000 }]
+
+[[case]]
+name = "command_preview_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp preview stops the server and leaves no process."
+steps = [{ argv = ["node", "probe-preview.mjs"], tty = false, timeout = 60000 }]
