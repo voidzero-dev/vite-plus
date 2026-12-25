@@ -51,7 +51,15 @@ const VSCODE_EXTENSIONS = {
 } satisfies JsonObject;
 
 // Vite+ defaults for languages that oxc-zed supports with Oxlint.
-const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+const ZED_OXLINT_LANGUAGES = new Set([
+  'Astro',
+  'JavaScript',
+  'JSX',
+  'Svelte',
+  'TypeScript',
+  'TSX',
+  'Vue.js',
+]);
 const ZED_FIX_ALL = 'source.fixAll.oxc';
 const ZED_OXFMT_ONLY = [{ language_server: { name: 'oxfmt' } }];
 const ZED_LEGACY_FORMATTER = [...ZED_OXFMT_ONLY, { code_action: ZED_FIX_ALL }];
@@ -88,8 +96,12 @@ const ZED_SETTINGS = {
       },
     },
   },
+  // The names in https://github.com/oxc-project/oxc-zed/blob/main/extension.toml, which Zed
+  // matches exactly.
   languages: Object.fromEntries(
     [
+      'Angular',
+      'Astro',
       'CSS',
       'GraphQL',
       'Handlebars',
@@ -99,10 +111,12 @@ const ZED_SETTINGS = {
       'JSON',
       'JSON5',
       'JSONC',
-      'Less',
+      'LESS',
       'Markdown',
       'MDX',
       'SCSS',
+      'Svelte',
+      'TOML',
       'TypeScript',
       'TSX',
       'Vue.js',
