@@ -1,8 +1,8 @@
 use brush_parser::ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand};
 
 use crate::script_rewrite::{
-    FlagConversion, ScriptRewriteConfig, bunx_target, collect_launched_command_words,
-    parse_program, rewrite_script, visit_simple_commands,
+    FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, visit_simple_commands,
+    words_of_command,
 };
 
 const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
@@ -80,15 +80,14 @@ fn prints_formatted_code(script: &str) -> bool {
         return false;
     };
     visit_simple_commands(&mut program, &mut |cmd, is_piped| {
-        let words = collect_launched_command_words(cmd);
-        let start = bunx_target(&words, 0).unwrap_or(0);
-        words.get(start).is_some_and(|command| command.value == "prettier")
-            && (is_piped || redirects_stdin_or_stdout(cmd))
-            && !words.iter().any(|word| {
-                matches!(
-                    word.value.as_str(),
-                    "--write" | "-w" | "--check" | "-c" | "--list-different" | "-l"
-                ) || word.value.starts_with("--stdin-filepath")
+        (is_piped || redirects_stdin_or_stdout(cmd))
+            && words_of_command(cmd, "prettier").is_some_and(|words| {
+                !words.iter().any(|word| {
+                    matches!(
+                        word.as_str(),
+                        "--write" | "-w" | "--check" | "-c" | "--list-different" | "-l"
+                    ) || word.starts_with("--stdin-filepath")
+                })
             })
     })
 }
@@ -218,6 +217,7 @@ mod tests {
             "prettier src/a.json | pbcopy",
             "cross-env A=1 prettier src/a.json > dist/a.json",
             "json2ts a.json | bunx --bun prettier --parser typescript",
+            "dotenv -e .env -- bunx prettier src/a.json > dist/a.json",
             "prettier --write . && prettier src/a.json > dist/a.json",
         ] {
             assert_eq!(rewrite_prettier_script(script), script);

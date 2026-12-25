@@ -230,10 +230,10 @@ enum CommandWordPosition {
     Suffix(usize),
 }
 
-pub(crate) struct CommandWord {
+struct CommandWord {
     position: CommandWordPosition,
     ordinal: usize,
-    pub(crate) value: String,
+    value: String,
 }
 
 struct BunxInvocation {
@@ -246,7 +246,7 @@ fn cross_env_command_index(suffix: &ast::CommandSuffix) -> Option<usize> {
     )
 }
 
-pub(crate) fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
+fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<CommandWord> {
     let mut words = Vec::new();
     let Some(name) = &cmd.word_or_name else {
         return words;
@@ -278,7 +278,7 @@ pub(crate) fn collect_launched_command_words(cmd: &ast::SimpleCommand) -> Vec<Co
     words
 }
 
-pub(crate) fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
+fn bunx_target(words: &[CommandWord], start: usize) -> Option<usize> {
     let contiguous = |left: usize, right: usize| {
         words.get(left).zip(words.get(right)).is_some_and(|(a, b)| b.ordinal == a.ordinal + 1)
     };
@@ -362,6 +362,19 @@ fn parse_single_simple_command(script: &str) -> Option<ast::SimpleCommand> {
         ast::Command::Simple(command) if command.prefix.is_none() => Some(command),
         _ => None,
     }
+}
+
+/// The words of a command that runs `program`, also through `cross-env` or `bunx`.
+pub(crate) fn words_of_command(cmd: &ast::SimpleCommand, program: &str) -> Option<Vec<String>> {
+    let words = collect_launched_command_words(cmd);
+    let runs_program = words.first().is_some_and(|word| word.value == program)
+        || find_bunx_invocations(cmd).iter().any(|invocation| {
+            words.iter().any(|word| {
+                matches!(word.position, CommandWordPosition::Suffix(index) if index == invocation.target_suffix_index)
+                    && word.value == program
+            })
+        });
+    runs_program.then(|| words.into_iter().map(|word| word.value).collect())
 }
 
 fn rewrite_bunx_in_simple_command(
