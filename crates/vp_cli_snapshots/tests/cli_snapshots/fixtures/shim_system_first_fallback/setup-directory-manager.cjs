@@ -1,8 +1,8 @@
 // External version managers that select Node.js per directory. In a directory
 // with `.manager-version`, a manager runs system-bin/node and sets
 // MANAGER_SELECTED. Elsewhere it runs the Vite+ shim, the next `node` on PATH, and
-// keeps its own directory on PATH. On Unix, `exec` keeps the process ID. A Windows
-// batch file always starts a new process.
+// keeps its own directory on PATH, except for `leaving-manager`. On Unix, `exec`
+// keeps the process ID. A Windows batch file always starts a new process.
 const { mkdirSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
@@ -11,10 +11,15 @@ const system = path.resolve('system-bin', windows ? 'node.exe' : 'node');
 const shim = windows ? '"%VP_HOME%\\bin\\node.exe"' : '"$VP_HOME/bin/node"';
 const args = windows ? '%*' : '"$@"';
 const exec = windows ? '' : 'exec ';
+const runs = path.resolve('leaving-manager', 'runs.txt');
 
 const managers = {
   'exec-manager': [`${exec}${shim} ${args}`],
   'spawn-manager': [`${shim} ${args}`],
+  // Removes its directory from PATH, and records each run.
+  'leaving-manager': windows
+    ? [`>>"${runs}" echo run`, `set "PATH=%VP_HOME%\\bin;${path.dirname(system)}"`, `${shim} %*`]
+    : [`echo run >> "${runs}"`, `export PATH="$VP_HOME/bin:${path.dirname(system)}"`, `${shim} "$@"`],
   // Adds an option to each call.
   'option-manager': [`${shim} --no-warnings ${args}`],
   // Adds an option only if the call does not have it.
