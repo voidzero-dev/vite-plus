@@ -140,7 +140,19 @@ pub async fn execute(
     let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
     let uses_project_environment = specs.node.is_none() && specs.package_manager.is_none();
     let provider = vp_js_runtime::NodeProvider::new();
-    let node = if scope.includes_node() {
+    // The default `system` names no version for the session, so remove the override.
+    let uses_system_default = scope.includes_node()
+        && specs.node.is_none()
+        // A pinned project does not need the config.
+        && match config::load_config().await {
+            Ok(config) => config::files_use_system_default(&config, &cwd).await?,
+            Err(_) => false,
+        };
+    if uses_system_default {
+        // Warn about an invalid version in a project file.
+        config::resolve_project_version_source(config::pin_directory(&cwd).await, true).await?;
+    }
+    let node = if scope.includes_node() && !uses_system_default {
         let (version, source) = if let Some(selector) = specs.node.as_deref() {
             (config::resolve_version_alias(selector, &provider).await?, selector.to_string())
         } else {
@@ -193,6 +205,11 @@ pub async fn execute(
                 .as_deref()
                     == Some(version)
             }
+            None if uses_system_default => current_override(
+                config::read_session_version().await,
+                vp_shared::EnvConfig::get().node_version.clone(),
+            )
+            .is_none(),
             None => true,
         };
         let package_manager_unchanged = match &package_manager {
@@ -249,6 +266,12 @@ pub async fn execute(
                 "{}",
                 format_export(&shell, VERSION_ENV_VAR, version)
             ));
+        } else if uses_system_default {
+            config::delete_session_version().await?;
+            vp_shared::output::print_stdout_line(format_args!(
+                "{}",
+                format_unset(&shell, VERSION_ENV_VAR)
+            ));
         }
         if let Some((kind, version, _, hash)) = &package_manager {
             config::delete_session_package_manager(*kind).await?;
@@ -276,6 +299,8 @@ pub async fn execute(
         // No eval wrapper (CI or direct invocation) — write session file so shims can read it
         if let Some((version, _)) = &node {
             config::write_session_version(version).await?;
+        } else if uses_system_default {
+            config::delete_session_version().await?;
         }
         if let Some((kind, version, _, hash)) = &package_manager {
             config::write_session_package_manager(
@@ -292,6 +317,8 @@ pub async fn execute(
 
     if let Some((version, source)) = node {
         eprintln!("Using Node.js v{version} (resolved from {source})");
+    } else if uses_system_default {
+        eprintln!("Using the default Node.js: system");
     }
     if let Some((kind, version, source, _)) = package_manager {
         eprintln!("Using {kind} v{version} (resolved from {source})");

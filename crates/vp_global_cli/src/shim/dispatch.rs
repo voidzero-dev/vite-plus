@@ -955,13 +955,22 @@ async fn select_core_tool(
         .then(|| find_system_tool("node"))
         .flatten();
     let node_is_inherited = inherited_node.is_some();
+    // For `node`, dispatch already ran the system Node.js of the default `system`.
+    let mut default_system_node = None;
     let system_node = if node_is_inherited {
         inherited_node
     } else if PackageManagerType::from_tool(tool).is_some() {
         let config = config::load_config()
             .await
             .map_err(|error| vec![format!("Failed to load Node.js shim mode: {error}")])?;
-        (config.node_shim_mode == ShimMode::SystemFirst).then(|| find_system_tool("node")).flatten()
+        if config.node_shim_mode == ShimMode::SystemFirst {
+            find_system_tool("node")
+        } else {
+            default_system_node = config::select_default_system_node(&config, cwd)
+                .await
+                .map_err(|error| vec![error.to_string()])?;
+            default_system_node.clone()
+        }
     } else {
         None
     };
@@ -986,13 +995,25 @@ async fn select_core_tool(
 
     // Package managers use a matching project pin or their family-specific
     // fallback. Node and bundled npm tools come from the selected Node.js runtime.
+    let mut uses_bundled_tool = false;
     let tool_path = match resolve_package_manager_tool(project_dir, tool).await {
         Ok(Some(path)) => path,
         Ok(None) => {
-            let (runtime_path, tool_path) =
-                resolve_bundled_tool(node_path, tool, resolution.is_none())
-                    .map_err(|error| vec![format!("Tool '{tool}' not found: {error}")])?;
+            // The path of a default system Node.js is an executable, not the shim of a manager.
+            let external_node = resolution.is_none() && default_system_node.is_none();
+            let (runtime_path, tool_path) = resolve_bundled_tool(node_path, tool, external_node)
+                .map_err(|error| {
+                    let mut lines = vec![format!("Tool '{tool}' not found: {error}")];
+                    if default_system_node.is_some() {
+                        lines.push(
+                            "The system Node.js has no npm. Run 'vp env default npm@latest' to use a managed npm"
+                                .to_string(),
+                        );
+                    }
+                    lines
+                })?;
             node_path = runtime_path;
+            uses_bundled_tool = true;
             tool_path
         }
         Err(e) => return Err(vec![format!("Failed to resolve package manager for '{tool}': {e}")]),
@@ -1005,13 +1026,21 @@ async fn select_core_tool(
     let mut child_env = if node_is_inherited {
         // Adding a missing tool must retain the parent's Node and npm precedence.
         env
+    } else if let Some(node) = &default_system_node {
+        let mut env = env;
+        super::system_node::prepend(&mut env, node)
+            .map_err(|error| vec![format!("Failed to prepare child process PATH: {error}")])?;
+        env
     } else {
         let managed_version = resolution.as_ref().map(|resolution| resolution.version.as_str());
         prepare_js_child_path(cwd, node_bin_dir, managed_version, env)
             .await
             .map_err(|error| vec![format!("Failed to prepare child process PATH: {error}")])?
     };
-    if let Some(kind) = PackageManagerType::from_tool(tool)
+    // The npm of a system Node.js can be in a directory with unrelated tools, such as
+    // `/usr/bin`. A nested npm goes through the shim, which finds it again.
+    if !(uses_bundled_tool && default_system_node.is_some())
+        && let Some(kind) = PackageManagerType::from_tool(tool)
         && let Some(bin_dir) = tool_path.parent()
     {
         child_env
@@ -1062,6 +1091,12 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         return 1;
     }
 
+    if tool == "node"
+        && let Some(exit_code) = super::system_node::answer_query(args, &env)
+    {
+        return exit_code;
+    }
+
     // Preserve an already selected managed executable, including direct calls to a shim from its children.
     // External manager shims must not be re-entered here: they may have fallen back to us.
     let inherited_tool =
@@ -1093,6 +1128,24 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
             return 1;
         }
     };
+
+    // The selection below reports a config that it cannot read.
+    if tool == "node"
+        && let Ok(config) = config::load_config().await
+    {
+        match config::uses_system_default(&config, &cwd).await {
+            Ok(true) => {
+                if let Some(exit_code) = super::system_node::run(args, &cwd, env.clone()) {
+                    return exit_code;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("vp: Failed to resolve Node version: {error}");
+                return 1;
+            }
+        }
+    }
 
     // The flags of a pnpm command decide which pnpm version runs it, and
     // `--dir` names the project that declares the version. The child keeps the
@@ -1437,7 +1490,9 @@ async fn cached_project_source_still_current(
     entry: &ResolveCacheEntry,
 ) -> Result<bool, String> {
     let Some(current) =
-        config::resolve_project_version_source(cwd, false).await.map_err(|e| format!("{e}"))?
+        config::resolve_project_version_source(config::pin_directory(cwd).await, false)
+            .await
+            .map_err(|e| format!("{e}"))?
     else {
         return Ok(!matches!(
             entry.source.as_str(),
@@ -1483,7 +1538,7 @@ pub(crate) async fn ensure_installed(version: &str) -> Result<AbsolutePathBuf, S
 }
 
 /// Resolve the runtime and its bundled tool, including Node launched through external shims.
-fn resolve_bundled_tool(
+pub(crate) fn resolve_bundled_tool(
     mut node_path: AbsolutePathBuf,
     tool: &str,
     external_node: bool,
@@ -1556,7 +1611,7 @@ pub(crate) fn find_tool_outside_vite_plus(tool: &str) -> Option<AbsolutePathBuf>
     find_system_tool(tool).filter(|path| is_outside_vite_plus(path))
 }
 
-fn is_outside_vite_plus(path: &AbsolutePath) -> bool {
+pub(super) fn is_outside_vite_plus(path: &AbsolutePath) -> bool {
     !vp_command::is_managed_install(path.as_path())
         && !vp_command::is_global_package(path.as_path())
 }

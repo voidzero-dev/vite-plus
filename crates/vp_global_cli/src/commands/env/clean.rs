@@ -93,9 +93,9 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
     let mut versions = Vec::new();
     push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
 
-    if let Some(default_version) = config::load_config().await?.default_node_version {
+    if let Some(default_version) = config::default_managed_version(&config::load_config().await?) {
         let provider = vp_js_runtime::NodeProvider::new();
-        match config::resolve_version_alias(&default_version, &provider).await {
+        match config::resolve_version_alias(default_version, &provider).await {
             Ok(version) => push_unique_version(&mut versions, version),
             Err(error) => {
                 output::warn(&format!(

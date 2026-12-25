@@ -284,8 +284,7 @@ async fn resolve_node_bin_dir(
     cwd: &vt_path::AbsolutePath,
     config: &config::Config,
 ) -> Result<AbsolutePathBuf, Error> {
-    if config.node_shim_mode == config::ShimMode::SystemFirst
-        && let Some(path) = crate::shim::dispatch::find_system_tool("node")
+    if let Some(path) = config::select_system_node(config, cwd).await?
         && let Some(bin_dir) = path.parent()
     {
         return Ok(bin_dir.to_absolute_path_buf());

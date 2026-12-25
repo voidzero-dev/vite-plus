@@ -19,7 +19,7 @@ Global packages belong to no project, so Vite+ ignores the Node.js and npm versi
 
 1. `--node`, which only `install` and `add` accept
 2. The version set with `vp env use`
-3. The version set with `vp env default`
+3. The version set with `vp env default`, except `system`
 4. The latest LTS
 
 These commands run npm to look up and install packages. They use the first of these npm versions:

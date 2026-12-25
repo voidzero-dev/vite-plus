@@ -1,0 +1,121 @@
+[[case]]
+name = "env_default_system"
+vp = "global"
+comment = "`vp env default system` uses the system Node.js outside pinned projects, while the managed shims stay first on PATH. The unreachable mirror fails every download."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Setting the default downloads nothing." },
+  { argv = ["node", "report-node.cjs", "parent", "pinned", "project", "project/packages/lib", "project/node_modules/dependency"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin, the shim runs the system Node.js. Children select Node.js again: a pin selects managed Node.js, and the `engines.node` of a dependency is no pin." },
+  { argv = ["node", "../report-node.cjs"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The pin wins over the default." },
+  { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["VP_NODE_VERSION", "20.20.2"]], comment = "The session version wins over the default." },
+  { argv = ["npm", "project", "project/packages/lib", "project/node_modules/dependency"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin or a default for npm, npm comes with the system Node.js. Its scripts keep that Node.js." },
+  { argv = ["vp", "exec", "node", "../report-node.cjs"], cwd = "project", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "vp exec runs on the system Node.js." },
+  { argv = ["vp", "exec", "node", "../report-node.cjs"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "In a pinned project it runs on managed Node.js." },
+  { argv = ["vp", "env", "exec", "npm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "vp env exec selects npm as the shim does." },
+  { argv = ["node", "report-commands.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The inspection commands agree with the shim." },
+  { argv = ["node", "../report-commands.cjs"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "They report the pin in a pinned project." },
+]
+
+[[case]]
+name = "env_default_system_output"
+vp = "global"
+comment = "The output of the commands that read the default `system`."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "node@System"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The value is not case-sensitive." },
+  { argv = ["vpt", "print-file", "$VP_HOME/config.json"], comment = "The config stores the value, not a version." },
+  { argv = ["vp", "env", "default", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The default shows the Node.js that it selects." },
+  { argv = ["vp", "env", "current", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The source is PATH, and the mode stays managed." },
+  { argv = ["vp", "env", "which", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The path of node." },
+  { argv = ["vp", "env", "which", "npm"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The path of the npm that comes with it." },
+  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false, comment = "source the env file so the output has no platform-specific IDE guidance" },
+  { argv = ["vp", "env", "doctor", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"], ["NVM_DIR", "/nvm"]], comment = "The doctor checks the system Node.js. It does not warn about nvm, because the default can use its Node.js.", continue-on-failure = true },
+  { argv = ["vp", "env", "pin"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "An unpinned directory shows the default." },
+  { argv = ["vp", "env", "off", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "System-first mode uses the system Node.js in pinned projects too." },
+  { argv = ["vp", "env", "default", "--unset", "node"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The default is removed as any other." },
+]
+
+[[case]]
+name = "env_default_system_session"
+vp = "global"
+comment = "`vp env use` without a version returns to the project or to the default. The default `system` needs no session version."
+# Windows writes the session file only in CI.
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1", CI = "true" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
+  { argv = ["vp", "env", "use", "20.20.2"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A session version applies to all directories." },
+  { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim uses the session version." },
+  { argv = ["vp", "env", "use"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "Without a pin, the command removes the session version." },
+  { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim uses the system Node.js again." },
+]
+
+[[case]]
+name = "env_default_system_dlx"
+vp = "global"
+local-registry = true
+skip-platforms = ["windows"]
+comment = "`vp dlx` also uses the system Node.js in a directory without package.json."
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
+  { argv = ["vp", "dlx", "-s", "-p", "vp-test-echo", "-c", "node report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shell command runs on the system Node.js." },
+]
+
+[[case]]
+name = "env_default_system_without_system_node"
+vp = "global"
+comment = "Without a system Node.js, the default `system` selects the latest LTS."
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin"]], comment = "The command reports the fallback." },
+  { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin"]], comment = "The shim runs the latest LTS." },
+  { argv = ["node", "../../../report-node.cjs"], cwd = "project/node_modules/dependency", envs = [["PATH", "${VP_HOME}/bin"]], comment = "The `engines.node` of a dependency is no pin here too." },
+  { argv = ["vp", "env", "default", "node"], envs = [["PATH", "${VP_HOME}/bin"]], comment = "The default shows the fallback." },
+]
+
+[[case]]
+name = "env_default_system_skips_a_manager_that_falls_back"
+vp = "global"
+comment = "A version manager without a selected version runs the next node on PATH, which is the managed shim. The shim must then try the next system Node.js."
+# The shim recognizes the manager by its process ID, which only `exec` keeps.
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["node", "../setup-managers.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager"]], comment = "The manager has no version and no other Node.js. The previous default does not answer for it." },
+  { argv = ["vp", "env", "default", "node"], cwd = "pinned", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../exec-manager${PATH_SEPARATOR}${workspace}/../system-bin"]], comment = "The default does not depend on the pin of the directory." },
+  { argv = ["node", "report-node.cjs", "parent", "selected", "pinned"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The manager selects Node.js only for the child that runs where it has a version. A pin wins over the manager." },
+  { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "npm runs on the Node.js that the manager falls back to." },
+  { argv = ["node", "report-commands.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The inspection commands report the Node.js that runs, not the manager." },
+  { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager"]], comment = "Without another system Node.js, the shim runs the latest LTS." },
+]
+
+[[case]]
+name = "env_default_system_stops_a_manager_that_starts_new_processes"
+vp = "global"
+comment = "A manager that starts a new process to run the shim again looks like a program that calls node. The shim stops such a chain at a fixed depth."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["node", "../setup-managers.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], snapshot = false },
+  { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The error names the directory of the manager.", continue-on-failure = true },
+]
+
+[[case]]
+name = "env_default_system_clean"
+vp = "global"
+comment = "The default `system` protects no managed version, and `vp env clean` does not try to resolve it."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+seed-runtime = false
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2"], snapshot = false },
+  { argv = ["vp", "env", "default", "system"], snapshot = false },
+  { argv = ["vp", "env", "clean", "node"], cwd = "pinned", comment = "The pinned version stays." },
+  { argv = ["vpt", "stat-file", "$VP_HOME/js_runtime/node/18.20.8", "$VP_HOME/js_runtime/node/20.20.2"], comment = "Only the unused version is gone." },
+]

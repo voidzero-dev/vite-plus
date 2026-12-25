@@ -203,7 +203,7 @@ impl JsExecutor {
     /// 2. Session override (file from `vp env use`)
     /// 3. Project sources (.node-version, devEngines.runtime, engines.node, .nvmrc) —
     ///    delegates to `download_runtime_for_project()` for cache-aware resolution
-    /// 4. User default from config.json
+    /// 4. User default from config.json, which can be the system Node.js
     /// 5. Latest LTS
     pub async fn ensure_project_runtime(
         &mut self,
@@ -214,6 +214,13 @@ impl JsExecutor {
 
             if let Some(system_runtime) = find_system_node_runtime().await {
                 return Ok(self.project_runtime.insert(system_runtime));
+            }
+            if let Ok(config) = config::load_config().await
+                && let Some(node) =
+                    config::select_default_system_node(&config, project_path).await?
+            {
+                let runtime = JsRuntime::from_system(JsRuntimeType::Node, node);
+                return Ok(self.project_runtime.insert(runtime));
             }
 
             // 1–2. Session overrides: env var (from `vp env use`), then file
@@ -226,13 +233,14 @@ impl JsExecutor {
             //    download_runtime_for_project falls to LTS when every source
             //    is missing or invalid, and would skip the user's configured
             //    default, so check before routing to it.
-            let has_valid_project_source = has_valid_version_source(project_path).await?;
+            let pin_directory = config::pin_directory(project_path).await;
+            let has_valid_project_source = has_valid_version_source(pin_directory).await?;
 
             let runtime = if has_valid_project_source {
                 // At least one valid project source exists — delegate to
                 // download_runtime_for_project for cache-aware range resolution
                 // and intra-project fallback chain
-                download_runtime_for_project(project_path).await?
+                download_runtime_for_project(pin_directory).await?
             } else {
                 // No valid project source, fall back to user default from config, then LTS
                 let resolution = config::resolve_version(project_path).await?;
@@ -520,10 +528,17 @@ async fn prepare_child_path(
 ) -> Result<ToolPathEnv, Error> {
     let mut env = ToolPathEnv::from_env();
     // As in `find_system_node_runtime`, an unreadable config selects no system tool.
+    let config = config::load_config().await.ok();
+    if runtime.is_system()
+        && config.as_ref().is_some_and(|config| config.node_shim_mode == ShimMode::Managed)
+    {
+        shim::system_node::prepend(&mut env, &runtime.get_binary_path())?;
+        return Ok(env);
+    }
     let system_npm = if runtime.is_system() {
         None
     } else {
-        config::load_config().await.ok().and_then(|config| {
+        config.and_then(|config| {
             shim::dispatch::find_system_first_npm(&config, env.path(), project_path)
         })
     };

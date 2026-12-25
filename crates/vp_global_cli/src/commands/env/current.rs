@@ -68,8 +68,7 @@ pub async fn execute(
     let config = config::load_config().await?;
 
     let node = if scope.includes_node()
-        && config.node_shim_mode == ShimMode::SystemFirst
-        && let Some(bin_path) = crate::shim::dispatch::find_system_tool("node")
+        && let Some(bin_path) = config::select_system_node(&config, &cwd).await?
     {
         Some(NodeInfo {
             version: read_tool_version(&bin_path).await.unwrap_or_else(|| "unknown".into()),
@@ -238,9 +237,7 @@ async fn resolve_package_manager_info(
     };
     let Some(resolution) = resolution else {
         // A detected npm project without a version pin runs Node's bundled npm.
-        let bin_dir = if config.node_shim_mode == ShimMode::SystemFirst
-            && let Some(node_path) = crate::shim::dispatch::find_system_tool("node")
-        {
+        let bin_dir = if let Some(node_path) = config::select_system_node(config, cwd).await? {
             let node_path = crate::shim::dispatch::resolve_external_node_executable(node_path)
                 .map_err(|error| Error::Other(error.into()))?;
             node_path

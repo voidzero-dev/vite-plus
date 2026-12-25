@@ -184,12 +184,20 @@ pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 /// Value is a `PATH`-style list of directories to bypass.
 pub const VP_BYPASS: &str = "VP_BYPASS";
 
-/// The system tool that the last shim ran under `VP_BYPASS`, as JSON.
+/// The system tool that the last shim ran under `VP_BYPASS` or for
+/// `vp env default system`, as JSON.
 ///
 /// The next shim reads it to detect a version manager that ran the shim again.
 /// It describes one chain of processes, so `vp run` must not pass it to cached
 /// tasks.
 pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
+
+/// Set when Vite+ asks the system Node.js for the path of its executable.
+///
+/// The value is `<process ID of the query>:<directory of the asked node>`. If the
+/// asked `node` is a version manager that starts the `node` shim, the shim runs
+/// the next system Node.js, or prints nothing. Only that one query sets it.
+pub const VP_SYSTEM_NODE_QUERY: &str = "VP_SYSTEM_NODE_QUERY";
 
 /// Comma-separated tools whose real binary directories have been injected into PATH.
 pub const VP_PATH_INJECTED_TOOLS: &str = "VP_PATH_INJECTED_TOOLS";

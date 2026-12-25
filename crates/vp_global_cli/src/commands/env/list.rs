@@ -55,7 +55,7 @@ pub async fn execute(
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
     let config = config::load_config().await?;
     let current_node = if scope.includes_node() {
-        config::resolve_version(&cwd).await.ok().map(|resolution| resolution.version)
+        config::resolve_managed_version(&config, &cwd).await
     } else {
         None
     };

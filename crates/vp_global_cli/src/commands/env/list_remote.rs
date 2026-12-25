@@ -94,7 +94,7 @@ pub async fn execute(
 
     let config = config::load_config().await?;
     let current_node = if scope.includes_node() {
-        config::resolve_version(&cwd).await.ok().map(|resolution| resolution.version)
+        config::resolve_managed_version(&config, &cwd).await
     } else {
         None
     };
@@ -107,7 +107,7 @@ pub async fn execute(
         None
     };
     let default_node = if scope.includes_node() {
-        match config.default_node_version.as_deref() {
+        match config::default_managed_version(&config) {
             Some(selector) => Some(config::resolve_version_alias(selector, &provider).await?),
             None => None,
         }

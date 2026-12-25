@@ -13,6 +13,7 @@ mod cache;
 pub(crate) mod dispatch;
 pub(crate) mod exec;
 mod npm_launcher;
+pub(crate) mod system_node;
 
 use std::fs;
 

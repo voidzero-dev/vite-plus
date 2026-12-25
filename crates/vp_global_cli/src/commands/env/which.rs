@@ -209,12 +209,16 @@ async fn execute_package_manager_tool(
 
 /// Execute which for a core tool (node, npm, npx).
 async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatus, Error> {
+    let config = super::config::load_config().await?;
     if matches!(tool, "npm" | "npx")
-        && super::config::load_config().await?.node_shim_mode == ShimMode::SystemFirst
+        && config.node_shim_mode == ShimMode::SystemFirst
         && let Some(path) = shim::dispatch::find_system_tool(tool)
     {
         vp_shared::output::print_stdout_line(format_args!("{}", path.as_path().display()));
         return Ok(ExitStatus::default());
+    }
+    if let Some(node) = super::config::select_default_system_node(&config, &cwd).await? {
+        return execute_default_system_tool(node, tool).await;
     }
 
     // Resolve version for current directory
@@ -239,23 +243,47 @@ async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatu
         return Ok(exit_status(1));
     }
 
+    let source_display = format_source(&resolution.source, resolution.source_path.as_deref());
+    print_core_tool(&tool_path, &resolution.version, &source_display);
+    Ok(ExitStatus::default())
+}
+
+/// Execute which for a core tool of the Node.js that the default `system` selects.
+async fn execute_default_system_tool(
+    node: AbsolutePathBuf,
+    tool: &str,
+) -> Result<ExitStatus, Error> {
+    let version = super::read_tool_version(&node).await.unwrap_or_else(|| "unknown".into());
+    let tool_path = if tool == "node" {
+        node
+    } else {
+        match shim::dispatch::resolve_bundled_tool(node, tool, false) {
+            Ok((_, tool_path)) => tool_path,
+            Err(error) => {
+                output::error(&error);
+                return Ok(exit_status(1));
+            }
+        }
+    };
+    print_core_tool(&tool_path, &version, "system PATH");
+    Ok(ExitStatus::default())
+}
+
+fn print_core_tool(tool_path: &AbsolutePath, version: &str, source: &str) {
     // Print binary path (first line, uncolored, pipe-friendly)
     vp_shared::output::print_stdout_line(format_args!("{}", tool_path.as_path().display()));
 
     // Print metadata
-    let source_display = format_source(&resolution.source, resolution.source_path.as_deref());
     vp_shared::output::print_stdout_line(format_args!(
         "  {:<LABEL_WIDTH$}  {}",
         style("Version:").dim(),
-        style(&resolution.version).green().bright()
+        style(version).green().bright()
     ));
     vp_shared::output::print_stdout_line(format_args!(
         "  {:<LABEL_WIDTH$}  {}",
         style("Source:").dim(),
-        style(&source_display).dim()
+        style(source).dim()
     ));
-
-    Ok(ExitStatus::default())
 }
 
 /// Format the resolution source for human-friendly display.
