@@ -928,7 +928,11 @@ export function rewriteEslintPackageJson(
     if (changed && Object.keys(pkg.devDependencies ?? {}).length === 0) {
       delete pkg.devDependencies;
     }
-    const scriptsChanged = rewritePackageScriptFields(pkg, rewriteEslint);
+    const scriptsChanged = rewritePackageScriptFields(
+      pkg,
+      (scripts) => rewriteEslint(scripts, false),
+      rewriteStagedEslint,
+    );
     return changed || scriptsChanged ? pkg : undefined;
   });
 }
@@ -972,8 +976,10 @@ export function rewriteToolLintStagedConfigFiles(
 }
 
 function rewriteEslintLintStagedConfigFiles(projectPath: string, report?: MigrationReport): void {
-  rewriteToolLintStagedConfigFiles(projectPath, rewriteEslint, 'eslint', report);
+  rewriteToolLintStagedConfigFiles(projectPath, rewriteStagedEslint, 'eslint', report);
 }
+
+const rewriteStagedEslint = (rules: string) => rewriteEslint(rules, true);
 
 /**
  * Best-effort: derive the Oxlint rule-namespace a JS plugin package

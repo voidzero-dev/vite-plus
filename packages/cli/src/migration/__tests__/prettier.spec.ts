@@ -751,13 +751,13 @@ describe('Prettier migration', () => {
       name: 'fixture',
       scripts: { format: 'vp fmt .' },
       devDependencies: {},
-      'lint-staged': { '*.ts': 'vp fmt' },
+      'lint-staged': { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
     });
     expect(report.prettierMigrated).toBe(true);
   });
 
   it.each([
-    ['rewrites the rules', 'prettier --write', 'vp fmt', []],
+    ['rewrites the rules', 'prettier --write', 'vp fmt --no-error-on-unmatched-pattern', []],
     [
       'keeps Prettier for the rules',
       'prettier --write --check-ignore-pragma',
@@ -832,8 +832,8 @@ describe('Prettier migration', () => {
 
       expect(commands).toEqual([
         { format: 'vp fmt src' },
-        { '*.ts': ['eslint', 'vp fmt src'] },
-        { '*.ts': 'vp fmt src' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern src'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern src' },
       ]);
       expect(readDevDependencies()).toEqual([]);
       expect(report.warnings).toEqual([]);
@@ -896,11 +896,12 @@ describe('Prettier migration', () => {
       const command = `prettier --write --parser ${parser} ${files}`;
       const { commands, report } = await migrateCommand(command, {}, pattern);
 
-      const expected = `vp fmt ${files.replace('--log-level warn ', '')}`;
+      const expectedFiles = files.replace('--log-level warn ', '');
+      const staged = `vp fmt --no-error-on-unmatched-pattern ${expectedFiles}`;
       expect(commands).toEqual([
-        { format: expected },
-        { [pattern]: ['eslint', expected] },
-        { [pattern]: expected },
+        { format: `vp fmt ${expectedFiles}` },
+        { [pattern]: ['eslint', staged] },
+        { [pattern]: staged },
       ]);
       expect(readDevDependencies()).toEqual([]);
       expect(report.warnings).toEqual([]);
@@ -938,8 +939,8 @@ describe('Prettier migration', () => {
       const { commands } = await migrateCommand('prettier --write --parser typescript', {});
       expect(commands).toEqual([
         { format: 'prettier --write --parser typescript' },
-        { '*.ts': ['eslint', 'vp fmt'] },
-        { '*.ts': 'vp fmt' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
       ]);
     });
 
@@ -949,8 +950,8 @@ describe('Prettier migration', () => {
       // lint-staged always adds the files.
       expect(commands).toEqual([
         { format: 'prettier --write --list-different' },
-        { '*.ts': ['eslint', 'vp fmt'] },
-        { '*.ts': 'vp fmt' },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern'] },
+        { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
       ]);
       expect(readDevDependencies()).toEqual(['prettier']);
       expect(report.warnings).toEqual([
@@ -964,7 +965,7 @@ describe('Prettier migration', () => {
 
       expect(commands).toEqual([
         { format: 'vp fmt src' },
-        { '*.ts': ['eslint', 'vp fmt src'] },
+        { '*.ts': ['eslint', 'vp fmt --no-error-on-unmatched-pattern src'] },
         { '*.ts': 'prettier --write src' },
       ]);
       expect(readDevDependencies()).toEqual(['prettier']);
@@ -1034,7 +1035,7 @@ describe('Prettier migration', () => {
         format: 'prettier --write --check-ignore-pragma src/',
         'format:check': 'vp fmt --check .',
       },
-      'lint-staged': { '*.ts': 'vp fmt' },
+      'lint-staged': { '*.ts': 'vp fmt --no-error-on-unmatched-pattern' },
     });
     expect(report.warnings).toEqual([
       'Kept prettier and its config for package.json scripts "format", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
