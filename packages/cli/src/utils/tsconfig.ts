@@ -4,14 +4,8 @@ import path from 'node:path';
 import { styleText } from 'node:util';
 
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import type { Edit, ParseError } from 'jsonc-parser';
-import {
-  applyEdits,
-  findNodeAtLocation,
-  modify,
-  parse as parseJsonc,
-  parseTree,
-} from 'jsonc-parser';
+import type { ParseError } from 'jsonc-parser';
+import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
 import { minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
@@ -348,14 +342,13 @@ export async function fixBaseUrlInTsconfig(
       if (!options?.silent) {
         log.info(`Running vp dlx ${BASEURL_TSCONFIG_FIX_PACKAGE} ${fixArgs.join(' ')}`);
       }
-      const command = getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]);
-      const inputs = moveCommasForFixer(projectPath, files);
-      let result: Awaited<ReturnType<typeof runCommandSilently>>;
-      try {
-        result = await runCommandSilently({ ...command, cwd: projectPath, envs: process.env });
-      } finally {
-        cleanUpAfterFixer(inputs);
-      }
+      const configs = readFixerConfigs(projectPath, files);
+      const result = await runCommandSilently({
+        ...getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]),
+        cwd: projectPath,
+        envs: process.env,
+      });
+      repairFixerConfigs(configs);
 
       if (result.exitCode !== 0) {
         if (!options?.silent) {
@@ -388,18 +381,11 @@ export async function fixBaseUrlInTsconfig(
   return 'fixed';
 }
 
-/** The text of a config before and after `moveCommasForFixer`. */
-interface FixerInput {
-  original: string;
-  text: string;
-}
-
 /**
- * ts5to6 1.1.1 can add an option inside or directly after a comment that comes before a trailing
- * comma. Puts these commas directly after the property, in all configs that it can change: the
- * ones that it finds in the package, and the ones that they extend or reference.
+ * The text of the valid configs that ts5to6 can change: the ones that it finds in the package, and
+ * the ones that they extend or reference.
  */
-function moveCommasForFixer(projectPath: string, projects: Array<string>): Map<string, FixerInput> {
+function readFixerConfigs(projectPath: string, projects: Array<string>): Map<string, string> {
   const root = findFixerRoot(projectPath);
   const files = new Set(projects);
   for (const file of fs.globSync('**/tsconfig*.json', {
@@ -408,25 +394,15 @@ function moveCommasForFixer(projectPath: string, projects: Array<string>): Map<s
   })) {
     files.add(path.join(root, file));
   }
-  const inputs = new Map<string, FixerInput>();
+  const configs = new Map<string, string>();
   for (const file of files) {
     try {
-      const bytes = fs.readFileSync(file);
-      const original = bytes.toString();
-      const config = parseTsconfig(original);
+      const text = fs.readFileSync(file, 'utf8');
+      const config = parseTsconfig(text);
       if (!config) {
         continue;
       }
-      if (
-        !fs.realpathSync(file).split(path.sep).includes('node_modules') &&
-        Buffer.from(original).equals(bytes)
-      ) {
-        const text = applyEdits(original, findCommaEditsForFixer(original));
-        if (text !== original) {
-          fs.writeFileSync(file, text);
-        }
-        inputs.set(file, { original, text });
-      }
+      configs.set(file, text);
       for (const target of referencedConfigs(config, file)) {
         files.add(target);
       }
@@ -440,31 +416,15 @@ function moveCommasForFixer(projectPath: string, projects: Array<string>): Map<s
       // ts5to6 reports a file that it needs and cannot read.
     }
   }
-  return inputs;
+  return configs;
 }
 
-function findCommaEditsForFixer(text: string): Array<Edit> {
-  const root = parseTree(text, [], { allowTrailingComma: true });
-  const edits: Array<Edit> = [];
-  for (const property of [[], ['compilerOptions'], ['compilerOptions', 'paths']]) {
-    const last = root && findNodeAtLocation(root, property)?.children?.at(-1);
-    if (last) {
-      const end = last.offset + last.length;
-      const [comment] = /^(?:\s|\/\/.*|\/\*[^]*?\*\/)*/.exec(text.slice(end)) ?? [''];
-      if (comment.trim() !== '' && text[end + comment.length] === ',') {
-        edits.push({ offset: end, length: comment.length + 1, content: `,${comment}` });
-      }
-    }
-  }
-  return edits;
-}
-
-/** Restores the configs that did not change, and removes the extra commas from the others. */
-function cleanUpAfterFixer(inputs: Map<string, FixerInput>): void {
-  for (const [file, input] of inputs) {
+/** ts5to6 1.1.1 can leave `,,` or `{,` when it removes `baseUrl`. */
+function repairFixerConfigs(configs: Map<string, string>): void {
+  for (const [file, original] of configs) {
     try {
       const text = fs.readFileSync(file, 'utf8');
-      const cleaned = text === input.text ? input.original : removeExtraCommas(text);
+      const cleaned = parseTsconfig(text) ? text : removeExtraCommas(text, original);
       if (cleaned !== text) {
         fs.writeFileSync(file, cleaned);
       }
@@ -474,23 +434,22 @@ function cleanUpAfterFixer(inputs: Map<string, FixerInput>): void {
   }
 }
 
-/** ts5to6 can leave `,,` or `{,` when it removes `baseUrl`. */
-function removeExtraCommas(text: string): string {
-  if (parseTsconfig(text)) {
-    return text;
-  }
+function removeExtraCommas(text: string, original: string): string {
   let previous = '';
+  let hasNewComment = false;
   const tokens = /"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\/|\S/g;
   const cleaned = text.replaceAll(tokens, (token) => {
-    if (token === ',' && (previous === ',' || previous === '{')) {
-      return '';
+    if (/^\/[/*]/.test(token)) {
+      hasNewComment ||= !original.includes(token);
+      return token;
     }
-    if (!/^\/[/*]/.test(token)) {
-      previous = token;
-    }
-    return token;
+    const isExtra = token === ',' && (previous === ',' || previous === '{');
+    previous = token;
+    return isExtra ? '' : token;
   });
-  return parseTsconfig(cleaned) ? cleaned : text;
+  // ts5to6 can also write an option into a comment. An invalid config is then better than one
+  // that lost the option.
+  return !hasNewComment && parseTsconfig(cleaned) ? cleaned : text;
 }
 
 /** The folder in which ts5to6 looks for configs. */

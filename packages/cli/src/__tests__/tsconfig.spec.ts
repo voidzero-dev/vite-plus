@@ -43,7 +43,7 @@ function readFiles(dir: string, files: Record<string, string>) {
   );
 }
 
-/** Use a fixer that copies `repo` to `input`, writes `output`, and then runs `script`. */
+/** Use a fixer that writes `output` to `repo`, and then runs `script`. */
 function useFixer(dir: string, output: Record<string, string>, script = '') {
   const fixerPath = path.join(dir, 'fixer.mjs');
   fs.writeFileSync(
@@ -53,7 +53,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const repo = ${JSON.stringify(path.join(dir, 'repo'))};
-fs.cpSync(repo, ${JSON.stringify(path.join(dir, 'input'))}, { recursive: true });
 for (const [name, text] of Object.entries(${JSON.stringify(output)})) {
   fs.writeFileSync(path.join(repo, name), text);
 }
@@ -205,58 +204,11 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     expect(hasBaseUrlInTsconfig(projectPath)).toBe(false);
   });
 
-  it('lets the fixer find the commas at the end of objects', async () => {
-    const dir = createTempDir();
-    const repo = path.join(dir, 'repo');
-    const text =
-      '{ "compilerOptions": { "baseUrl": "." /* a */, "paths": { "a": ["b"] // b, c\n, }, "strict": true /* d */ , } /* e */, }';
-    const files = { 'app/tsconfig.json': text, 'tsconfig.other.json': text };
-    const output = { 'app/tsconfig.json': '{ "compilerOptions": {} }' };
-    writeFiles(repo, { 'package.json': '{}', ...files });
-    useFixer(dir, output);
-
-    await expect(fixBaseUrlInTsconfig(path.join(repo, 'app'), { silent: true })).resolves.toBe(
-      'fixed',
-    );
-
-    const input =
-      '{ "compilerOptions": { "baseUrl": "." /* a */, "paths": { "a": ["b"], // b, c\n }, "strict": true, /* d */  }, /* e */ }';
-    expect(readFiles(path.join(dir, 'input'), files)).toEqual({
-      'app/tsconfig.json': input,
-      'tsconfig.other.json': input,
-    });
-    expect(readFiles(repo, files)).toEqual({ ...files, ...output });
-  });
-
-  it('does not write a config if the fixer finds its commas', async () => {
-    const dir = createTempDir();
-    const files = {
-      'tsconfig.json':
-        '{ "compilerOptions": { "strict": true /* a */, "lib": [] , "baseUrl": "." /* b */ } }',
-      'tsconfig.trailing.json':
-        '{ "compilerOptions": { "strict": true /* a */, "lib": [], /* b */ } , }',
-      'tsconfig.invalid.json': '{ "compilerOptions": { "lib": [] /* a */, } } }',
-      'node_modules/dep/tsconfig.json': '{ "compilerOptions": { "lib": [] /* a */, } }',
-    };
-    const repo = path.join(dir, 'repo');
-    writeFiles(repo, { 'package.json': '{}', ...files });
-    const latin1 = Buffer.from('{ "compilerOptions": { "lib": [] /* \u00E9 */, } }', 'latin1');
-    fs.writeFileSync(path.join(repo, 'tsconfig.latin1.json'), latin1);
-    fs.writeFileSync(
-      path.join(repo, 'tsconfig.extends.json'),
-      '{ "extends": "dep/tsconfig.json" }',
-    );
-    useFixer(dir, { 'tsconfig.json': '{}' });
-
-    await expect(fixBaseUrlInTsconfig(repo, { silent: true })).resolves.toBe('fixed');
-
-    expect(readFiles(path.join(dir, 'input'), files)).toEqual(files);
-    expect(fs.readFileSync(path.join(dir, 'input/tsconfig.latin1.json'))).toEqual(latin1);
-  });
-
   it.each([
     {
       name: 'after another option',
+      input: String.raw`{ "compilerOptions": { "outDir": "a\",,", /* b, */ "baseUrl": ".", // c,,
+        "lib": [",", ","] } }`,
       output: String.raw`{ "compilerOptions": { "outDir": "a\",,", /* b, */ , // c,,
         "lib": [",", ","] } }`,
       expected: String.raw`{ "compilerOptions": { "outDir": "a\",,", /* b, */  // c,,
@@ -264,12 +216,13 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     },
     {
       name: 'before the first option',
+      input: '\uFEFF{ "compilerOptions": { "baseUrl": "." /* a */, } }',
       output: '\uFEFF{ "compilerOptions": { /* a */, "paths": {}, } }',
       expected: '\uFEFF{ "compilerOptions": { /* a */ "paths": {}, } }',
     },
-  ])('removes the extra comma that the fixer leaves $name', async ({ output, expected }) => {
+  ])('removes the extra comma that the fixer leaves $name', async ({ input, output, expected }) => {
     const dir = createTempDir();
-    const files = { 'tsconfig.json': '{ "compilerOptions": { "baseUrl": "." } }' };
+    const files = { 'tsconfig.json': input };
     writeFiles(path.join(dir, 'repo'), files);
     useFixer(dir, { 'tsconfig.json': output });
 
@@ -280,6 +233,24 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     expect(readFiles(path.join(dir, 'repo'), files)).toEqual({ 'tsconfig.json': expected });
   });
 
+  it('leaves a config invalid if the fixer wrote an option into a comment', async () => {
+    const dir = createTempDir();
+    const files = {
+      'tsconfig.json':
+        '{ "extends": "./base.json", "compilerOptions": { "baseUrl": "./src" /* a */, "lib": []\n/* b, c */, } }',
+    };
+    const output = {
+      'tsconfig.json':
+        '{ "extends": "./base.json", "compilerOptions": {, "lib": []\n/* b, "paths": {}, c */, } }',
+    };
+    writeFiles(path.join(dir, 'repo'), files);
+    useFixer(dir, output);
+
+    await fixBaseUrlInTsconfig(path.join(dir, 'repo'), { silent: true });
+
+    expect(readFiles(path.join(dir, 'repo'), files)).toEqual(output);
+  });
+
   it.each<{ status: string; output: Record<string, string>; script: string }>([
     { status: 'fixed', output: { 'tsconfig.json': '{}' }, script: '' },
     { status: 'failed', output: {}, script: 'process.exit(1);' },
@@ -288,55 +259,44 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     async ({ status, output, script }) => {
       const dir = createTempDir();
       const repo = path.join(dir, 'repo');
-      writeFiles(repo, {
+      const other = {
+        'packages/a/tsconfig.json': '{ "compilerOptions": { "strict": false /* a */, } }',
+        // An invalid config is not changed.
+        'packages/b/tsconfig.json': '{ "compilerOptions": { , "strict": false } }',
+      };
+      const files = {
         'package.json': '{}',
         'tsconfig.json': '{ "compilerOptions": { "baseUrl": "." } }',
-        'tsconfig.deleted.json': '{ "compilerOptions": { "lib": [] /* a */, } }',
-        'packages/a/tsconfig.json': '{ "compilerOptions": { "strict": false /* a */, } }',
-        'packages/b/tsconfig.json': '{ "compilerOptions": { "baseUrl": "." } }',
-        'packages/c/tsconfig.json': '{ "compilerOptions": { "strict": false /* a */, } }',
-      });
-      const edits = {
-        'packages/a/tsconfig.json': '{ "compilerOptions": { "strict": true /* a, b */, } }',
-        'packages/b/tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "lib": [] } }',
-        'packages/c/tsconfig.json': '{ "compilerOptions": { "strict": true, /* a */ "lib": ',
+        'tsconfig.deleted.json': '{}',
+        'packages/c/tsconfig.json': '{ "compilerOptions": { "strict": false } }',
+        'packages/d/tsconfig.json': '{ "compilerOptions": { "strict": false } }',
       };
+      const edits = {
+        'packages/c/tsconfig.json': '{ "compilerOptions": { "strict": true } }',
+        'packages/d/tsconfig.json': '{ "compilerOptions": { "strict": true, "lib": ',
+      };
+      writeFiles(repo, { ...files, ...other });
       useFixer(
         dir,
         { ...output, ...edits },
-        `fs.rmSync(path.join(repo, 'tsconfig.deleted.json'), { force: true }); ${script}`,
+        `fs.rmSync(path.join(repo, 'tsconfig.deleted.json')); ${script}`,
       );
 
       await expect(fixBaseUrlInTsconfig(repo, { silent: true })).resolves.toBe(status);
 
-      expect(readFiles(repo, edits)).toEqual(edits);
+      expect(readFiles(repo, { ...other, ...edits })).toEqual({ ...other, ...edits });
     },
   );
 
-  it('puts back the commas if the fixer cannot start', async () => {
-    const dir = createTempDir();
-    const files = {
-      'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "lib": [] /* a */, } }',
-    };
-    writeFiles(path.join(dir, 'repo'), files);
-    process.env.VP_CLI_BIN = path.join(dir, 'missing');
-
-    await expect(fixBaseUrlInTsconfig(path.join(dir, 'repo'), { silent: true })).resolves.toBe(
-      'failed',
-    );
-
-    expect(readFiles(path.join(dir, 'repo'), files)).toEqual(files);
-  });
-
-  it('finds all configs that the fixer can change', async () => {
+  it('repairs all configs that the fixer can change', async () => {
     const dir = createTempDir();
     const repo = path.join(dir, 'repo');
-    const options = '"compilerOptions": { "lib": [] /* a */, }';
+    const options = '"compilerOptions": { "lib": [] }';
     const files = {
       'app/tsconfig.json': `{
         "extends": ["../base/tsconfig", "self/base/own", "#config", "..", "dep/tsconfig"],
         "references": [{ "path": "./lib/config.json" }, { "path": "..\\\\win" }],
-        "compilerOptions": { "baseUrl": ".", "strict": true /* a */, }
+        "compilerOptions": { "baseUrl": "." }
       }`,
       'app/base/own.json': `{ ${options} }`,
       'app/base/imports.json': `{ ${options} }`,
@@ -349,7 +309,7 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
       'base/dep.json': `{ "extends": "../lib/strict", ${options} }`,
       'lib/strict.json': `{ "extends": ".", ${options} }`,
       'lib/tsconfig.json': `{ ${options} }`,
-      'app/TSConfig.upper.json': '{ "compilerOptions": { "baseUrl": ".", "lib": [] /* a */, } }',
+      'app/TSConfig.upper.json': '{ "compilerOptions": { "baseUrl": "." } }',
       'tsconfig.json': `{ ${options} }`,
     };
     writeFiles(repo, {
@@ -365,16 +325,20 @@ fs.writeFileSync(tsconfigPath, text.replace(/\\n\\s*"baseUrl": "\\.",?/, ''));
     fs.writeFileSync(`${repo}.json`, '{}');
     fs.symlinkSync(repo, path.join(repo, 'app/repo'));
     fs.symlinkSync('base/own.json', path.join(repo, 'app/tsconfig.link.json'));
-    useFixer(dir, {}, 'process.exit(1);');
+    const broken = Object.entries(files).map(([name, text]) => [
+      name,
+      text.replace('"compilerOptions": {', '$& ,'),
+    ]);
+    useFixer(dir, Object.fromEntries(broken), 'process.exit(1);');
 
     await expect(fixBaseUrlInTsconfig(path.join(repo, 'app'), { silent: true })).resolves.toBe(
       'failed',
     );
 
-    const input = readFiles(path.join(dir, 'input'), files);
-    for (const [name, text] of Object.entries(files)) {
-      expect(input[name], name).toBe(text.replace(' /* a */,', ', /* a */'));
-    }
-    expect(readFiles(repo, files)).toEqual(files);
+    const expected = Object.entries(files).map(([name, text]) => [
+      name,
+      text.replace('"compilerOptions": {', '$& '),
+    ]);
+    expect(readFiles(repo, files)).toEqual(Object.fromEntries(expected));
   });
 });
