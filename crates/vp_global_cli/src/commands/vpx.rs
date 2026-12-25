@@ -378,8 +378,10 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
 
         #[cfg(not(windows))]
         {
+            // An absolute `cmd` replaces `bin_dir` here and can be a package directory,
+            // which `vp dlx` runs.
             let bin_path = bin_dir.join(cmd);
-            if bin_path.as_path().exists() {
+            if bin_path.as_path().is_file() {
                 return Some(bin_path);
             }
         }
@@ -387,7 +389,7 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
         #[cfg(windows)]
         {
             let cmd_path = bin_dir.join(format!("{cmd}.cmd"));
-            if cmd_path.as_path().exists() {
+            if cmd_path.as_path().is_file() {
                 return Some(cmd_path);
             }
         }
@@ -779,6 +781,19 @@ mod tests {
         let result = find_local_binary(&nested_abs, "eslint");
         assert!(result.is_some());
         assert_eq!(result.unwrap().as_path(), eslint_path.as_path());
+    }
+
+    #[test]
+    fn test_find_local_binary_ignores_absolute_package_directory() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let package_dir = temp_path.join("tools@2");
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(package_dir.join("package.json"), "{}").unwrap();
+
+        let token = package_dir.as_path().to_str().unwrap();
+        assert!(!has_version_spec(token));
+        assert!(find_local_binary(&temp_path, &extract_command_name(token)).is_none());
     }
 
     #[test]
