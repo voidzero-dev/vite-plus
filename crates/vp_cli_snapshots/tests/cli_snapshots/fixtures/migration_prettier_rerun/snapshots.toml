@@ -8,3 +8,14 @@ steps = [
   { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert-not", "file"], comment = "check prettier config is removed", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "check oxfmt config merged into vite.config.ts", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_prettier_rerun_config_function"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus'; export default defineConfig(() => ({ server: { port: 3000 } }));"], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "A config function without parameters accepts the Prettier options" },
+  { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert-not", "file"] },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The function keeps its shape and gets the fmt block" },
+]

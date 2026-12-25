@@ -1417,7 +1417,8 @@ fn strip_import_comments(input: &str) -> String {
 
 /// Rules for prepending a property to these Vite config shapes:
 /// 1. For object literal: `defineConfig({ ... })`
-/// 2. For arrow function with direct return: `defineConfig((env) => ({ ... }))`
+/// 2. For arrow function with direct return: `defineConfig((env) => ({ ... }))`, also `async`
+///    and with any parameters
 /// 3. For return object literal inside defineConfig callback: `return { ... }`
 /// 4. For return variable inside defineConfig callback: `return configObj` -> `return { ..., ...configObj }`
 /// 5. For plain object export: `export default { ... }`
@@ -1442,14 +1443,20 @@ id: merge-json-config-function
 language: TypeScript
 rule:
   pattern: |
-    defineConfig(($PARAMS) => ({
+    ({
       $$$CONFIG
-    }))
+    })
+  inside:
+    kind: arrow_function
+    inside:
+      kind: arguments
+      inside:
+        pattern: defineConfig($$$ARGS)
 fix: |-
-  defineConfig(($PARAMS) => ({
+  ({
     __PROPERTY__,
     $$$CONFIG
-  }))
+  })
 ---
 id: merge-json-config-return
 language: TypeScript
@@ -2026,6 +2033,84 @@ export default defineConfig((env) => ({
         // Verify the function callback structure is preserved
         assert!(result.content.contains("(env) =>"));
         println!("result: {}", result.content);
+    }
+
+    #[test]
+    fn test_merge_json_config_content_arrow_function_parameters() {
+        for callback in [
+            "() =>",
+            "env =>",
+            "(env) =>",
+            "({ mode }) =>",
+            "(env: ConfigEnv) =>",
+            "(): UserConfig =>",
+            "async () =>",
+            "async env =>",
+            "async ({ mode }) =>",
+        ] {
+            let vite_config = format!(
+                r#"import {{ defineConfig }} from 'vite-plus';
+
+export default defineConfig({callback} ({{
+  server: {{ port: 3000 }},
+}}));"#
+            );
+
+            let result =
+                merge_json_config_content(&vite_config, "{\n  semi: false,\n}", "fmt").unwrap();
+            assert!(result.updated, "{vite_config}");
+            assert_eq!(
+                result.content,
+                format!(
+                    r#"import {{ defineConfig }} from 'vite-plus';
+
+export default defineConfig({callback} ({{
+  fmt: {{
+    semi: false,
+  }},
+  server: {{ port: 3000 }},
+}}));"#
+                )
+            );
+            // A later run must find the block, or it adds a second one.
+            assert!(has_config_key(&result.content, "fmt").unwrap(), "{}", result.content);
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_single_line_arrow_function() {
+        let vite_config = "export default defineConfig(() => ({ server: { port: 3000 } }));";
+
+        let result = merge_json_config_content(vite_config, "{ semi: false }", "fmt").unwrap();
+        assert!(result.updated);
+        assert_eq!(
+            result.content,
+            r#"export default defineConfig(() => ({
+  fmt: { semi: false },
+  server: { port: 3000 }
+}));"#
+        );
+    }
+
+    #[test]
+    fn test_merge_json_config_content_ignores_other_arrow_functions() {
+        for argument in [
+            "{ plugins: [{ name: 'a', config: () => ({ base: '/' }) }] }",
+            "() => ({ plugins: [{ name: 'a', config: () => ({ base: '/' }) }] })",
+        ] {
+            let source = format!("export default defineConfig({argument});");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
+            assert!(result.content.contains("config: () => ({ base: '/' })"), "{}", result.content);
+            assert_eq!(result.content.matches("fmt:").count(), 1, "{}", result.content);
+        }
+
+        for argument in ["wrap(() => ({ base: '/' }))", "() => wrap({ base: '/' })"] {
+            let source = format!("export default defineConfig({argument});");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(!result.updated, "{}", result.content);
+            assert_eq!(result.content, source);
+        }
     }
 
     #[test]
