@@ -65,10 +65,20 @@ describe('resolveRolldown', () => {
 
   it('names a Vite that has no Rolldown', () => {
     writeCore(vite, 'vite', '7.3.8');
+    // Vite 7 does not use the copy that another package installs.
+    writeRolldown(join(cli, 'node_modules', 'rolldown'));
 
-    expect(resolveError(modulePath)).toContain(
+    expect(() => resolveRolldown('rolldown', modulePath)).toThrow(
       '`vp pack` uses the Rolldown of Vite 8 or later, but vite@7.3.8 at',
     );
+  });
+
+  it('reports a missing Rolldown dependency of an upstream Vite', () => {
+    writeCore(vite, 'vite', '8.4.6');
+
+    const error = resolveError(modulePath);
+    expect(error).toContain('Could not resolve `rolldown` from vite@8.4.6 at');
+    expect(error).toContain('Run `vp install`.');
   });
 
   it('reports a missing Vite', () => {

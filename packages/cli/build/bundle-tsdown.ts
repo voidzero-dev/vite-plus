@@ -49,21 +49,23 @@ function toPosixPath(nativePath: string): string {
 
 /**
  * Resolve `rolldown` and its subpaths to the modules that load Rolldown from the
- * active `vite`. A named import that those modules do not export fails the build.
+ * active `vite`. An import that those modules do not provide fails the build.
  */
 function rolldownHostPlugin(namespaceImport: string): Plugin {
   return {
     name: 'vite-plus-rolldown-host',
     resolveId: {
       order: 'pre',
-      handler(id, importer) {
+      async handler(id, importer) {
         const match = /^rolldown(?:\/(.+))?$/.exec(id);
+        if (!match) {
+          return undefined;
+        }
         // The declaration plugin maps the source file to its generated types.
-        return match
-          ? this.resolve(join(rolldownHostDir, `${match[1] ?? 'index'}.ts`), importer, {
-              skipSelf: true,
-            })
-          : undefined;
+        const host = join(rolldownHostDir, `${match[1] ?? 'index'}.ts`);
+        const resolved = await this.resolve(host, importer, { skipSelf: true });
+        // Without a host module, the bundle would contain a second Rolldown.
+        return resolved ?? this.error(`${importer} imports ${id}. Add ${host}.`);
       },
     },
     transform: {

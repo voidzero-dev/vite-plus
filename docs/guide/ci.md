@@ -173,7 +173,7 @@ vp test run
 vp pack
 ```
 
-`vp dev`, `vp build`, and `vp preview` run the CLI of the replacement. The override must reach the `vite` dependency inside `vite-plus`, so that your plugins and Vite+ share one Vite package. Vite+ rejects a partial override. Bun does not apply overrides to that dependency.
+`vp dev`, `vp build`, and `vp preview` run the CLI of the replacement. The override must reach the `vite` dependency inside `vite-plus`, so that your plugins and Vite+ share one Vite package. These three commands reject a partial override. `vp pack` and `vp test` do not check for it: `vp pack` then uses the Rolldown of Vite+, and `vp test` can use either Vite. Bun does not apply overrides to that dependency.
 
 `vp pack` needs no variable. It runs the bundled tsdown with the Rolldown of the replacement, so `pack.plugins` accepts the built-in plugins that you import from `vite`. The replacement must be Vite 8 or later, because older versions do not depend on Rolldown. A warning names a Rolldown version that the bundled tsdown does not support. Use the output of such an install for tests only, and do not publish it.
 

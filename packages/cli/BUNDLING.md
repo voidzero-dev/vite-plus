@@ -65,7 +65,7 @@ The bundle contains no Rolldown. The modules in `src/pack-rolldown/` replace the
 - Core exports its Rolldown as `vite/rolldown`.
 - Upstream Vite has a `rolldown` dependency. This case applies when an override replaces every `vite` package, as [vite-ecosystem-ci](https://github.com/vitejs/vite-ecosystem-ci) does.
 
-Rolldown accepts a built-in plugin only from its own instance, and `vite` exports such plugins. With one instance, `pack.plugins` accepts them. For the same reason, the declarations of `vite-plus/pack` import the Rolldown types from `vite`. The `Rolldown` export is an exception: `vite` exports this namespace without values, so its type comes from `vite/rolldown`. Upstream Vite has no such entry, and there `Rolldown` has the type `any`.
+Rolldown accepts a built-in plugin only from the same Rolldown version (before Rolldown 1.4, only from the same instance), and `vite` exports such plugins. With the Rolldown of the active `vite`, `pack.plugins` accepts them. The declarations of `vite-plus/pack` import the Rolldown types from `vite`, so the types of these plugins also match. `Rolldown` and the options of `dts.oxc` are exceptions: their types come from `vite/rolldown` and `vite/rolldown/experimental`. Upstream Vite has no such entries, and there TypeScript does not check these two.
 
 The build fails when tsdown imports a name that the host modules do not export. `vp pack` prints a warning when a replacement brings a Rolldown outside the range that tsdown declares, because vite-ecosystem-ci tests newer versions. It stops with an error when the active `vite` has no Rolldown, as with Vite 7.
 

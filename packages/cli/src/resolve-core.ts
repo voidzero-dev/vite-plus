@@ -7,6 +7,7 @@ import { VITE_PLUS_CORE_NAME, coreAliasVersion } from './utils/constants.ts';
 import { isObjectValue } from './utils/json-value.ts';
 import { readJsonFile } from './utils/json.ts';
 import { readNearestPackageJson } from './utils/package.ts';
+import { isSamePath } from './utils/path.ts';
 
 /**
  * Check that a resolved `vite` is the core package, at `expectedVersion` when
@@ -105,7 +106,7 @@ export function findSharedUpstreamVite(
     return undefined;
   }
   const projectVite = findProjectVite(cwd) ?? packageJsonPath;
-  return projectVite === packageJsonPath && readJsonFile(packageJsonPath).name === 'vite'
+  return isSamePath(projectVite, packageJsonPath) && readJsonFile(packageJsonPath).name === 'vite'
     ? packageJsonPath
     : undefined;
 }

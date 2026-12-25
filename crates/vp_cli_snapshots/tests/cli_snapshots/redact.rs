@@ -313,7 +313,7 @@ static NPM_BEFORE_DATE_RE: LazyLock<regex::Regex> =
 static PNPM_CUTOFF_DATE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(within the minimumReleaseAge cutoff \()[^)\n]+").unwrap()
 });
-// Vite+ core pins `yuku`, so an upgrade changes its version.
+// `vite-plus` pins `yuku`, so an upgrade changes its version.
 static YUKU_VERSION_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\b(yuku@=?)\d+\.\d+\.\d+").unwrap());
 // A live spinner's captured frame is whichever glyph was on screen when the

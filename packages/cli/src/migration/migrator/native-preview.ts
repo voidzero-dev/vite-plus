@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { getMajor, isRangeSubset, normalizeRange, satisfies } from 'verkit';
+import { coerce, getMajor, isRangeSubset, normalizeRange, satisfies } from 'verkit';
 
 import {
   classifyNativePreviewPackConfig,
@@ -391,8 +391,8 @@ function classicCompilerReason(
 
 // `vp migrate` in Vite+ 1.10 and 1.11 pinned these TypeScript prereleases and
 // removed the preview dependency, so `migrateNativePreviewPack` skips the package.
-// A project that adopts Vite+ can also pin them. Core did not accept them as peers
-// up to Vite+ 1.12.0: with a direct `vite` alias to core, npm rejected every later
+// A project that adopts Vite+ can also pin them. The core of Vite+ 1.12.0 did not
+// accept them as peers: with a direct `vite` alias to core, npm rejected every later
 // install without `--force`. The target version is the stable release of the same
 // TypeScript 7.1 line.
 const TYPESCRIPT_PRERELEASE_PINS: ReadonlySet<string> = new Set(['7.1.0-beta', '7.1.1-rc']);
@@ -473,6 +473,10 @@ export function migrateNativePreviewPack(
     return { changed, warnings, deferred: true };
   }
   const rootTypeScript = typeScriptSpec(root);
+  const suppliesDeclaredPeers =
+    workspace.packageManager === PackageManager.pnpm ||
+    (workspace.packageManager === PackageManager.yarn &&
+      coerce(workspace.packageManagerVersion)?.major !== 1);
   // Each compiler under review, and the first config that put it under review.
   const reviewCompiler = new Map<Project, string>();
   const retainPreview = new Set<Project>();
@@ -486,15 +490,15 @@ export function migrateNativePreviewPack(
   let unresolvedCompiler = false;
 
   for (const { project, pack, owner } of packs) {
-    // pnpm gives the CLI the TypeScript of the package that declares `vite-plus`,
-    // with each of its linkers. With npm, Yarn and Bun, the CLI loads the TypeScript
-    // that Node finds from its directory: the root TypeScript, unless a nearer one
-    // exists. A member's CLI has no directory before the install, so that
-    // decision waits.
+    // pnpm and modern Yarn give the CLI the TypeScript of the package that declares
+    // `vite-plus`, with each of their linkers. An older CLI on disk does not show
+    // this, because it had no `typescript` peer. With npm, Bun and Yarn 1, the CLI
+    // loads the TypeScript that Node finds from its directory: the root TypeScript,
+    // unless a nearer one exists. A member's CLI has no directory before the install,
+    // so that decision waits.
     const cliProvider: Project = installField(project.pkg, 'vite-plus') ? project : root;
-    const pnpm = workspace.packageManager === PackageManager.pnpm;
-    const installed = pnpm ? undefined : installedCompiler(project.dir, root);
-    unresolvedCompiler ||= !installed && cliProvider !== root && !pnpm;
+    const installed = suppliesDeclaredPeers ? undefined : installedCompiler(project.dir, root);
+    unresolvedCompiler ||= !installed && cliProvider !== root && !suppliesDeclaredPeers;
     const compiler: Project = installed?.fromRoot ? root : cliProvider;
     if (pack.kind === 'classic') {
       if (!classicPacks.has(compiler)) {

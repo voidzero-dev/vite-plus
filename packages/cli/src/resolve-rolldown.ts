@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 import { errorCode } from './utils/error.ts';
-import { parseJsonObject } from './utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
 
 /**
  * Resolve an entry of the Rolldown that the CLI's `vite` uses, such as
@@ -36,18 +36,23 @@ export function resolveRolldown(entry: string, modulePath: string): string {
       throw error;
     }
   }
+  // A parent `node_modules` can contain a Rolldown that this Vite does not use.
+  const { name, version, dependencies } = parseJsonObject(readFileSync(manifestPath, 'utf8'));
+  const label = `${[name, version].filter((part) => typeof part === 'string').join('@')} at ${manifestPath}`;
+  if (!isObjectValue(dependencies) || !('rolldown' in dependencies)) {
+    throw new Error(
+      `\`vp pack\` uses the Rolldown of Vite 8 or later, but ${label} does not depend on \`rolldown\`. ` +
+        'Update the override of `vite`, then run `vp install`.',
+    );
+  }
   try {
     return createRequire(manifestPath).resolve(entry);
   } catch (error) {
     if (errorCode(error) !== 'MODULE_NOT_FOUND') {
       throw error;
     }
-    const { name, version } = parseJsonObject(readFileSync(manifestPath, 'utf8'));
-    const label = [name, version].filter((part) => typeof part === 'string').join('@');
-    throw new Error(
-      `\`vp pack\` uses the Rolldown of Vite 8 or later, but ${label} at ${manifestPath} does not depend on \`rolldown\`. ` +
-        'Update the override of `vite`, then run `vp install`.',
-      { cause: error },
-    );
+    throw new Error(`Could not resolve \`${entry}\` from ${label}. Run \`vp install\`.`, {
+      cause: error,
+    });
   }
 }

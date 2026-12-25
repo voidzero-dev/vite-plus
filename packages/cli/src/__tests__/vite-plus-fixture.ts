@@ -14,7 +14,10 @@ export function writePackageJson(directory: string, manifest: JsonObject): void 
   writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
 }
 
-/** Write core, or with another `name`, a Vite that does not export Rolldown. */
+/**
+ * Write core, or with another `name`, an upstream Vite. Vite 8 and later depend
+ * on Rolldown and do not export it.
+ */
 export function writeCore(
   directory: string,
   name = '@voidzero-dev/vite-plus-core',
@@ -23,6 +26,8 @@ export function writeCore(
   writePackageJson(directory, {
     name,
     version,
+    dependencies:
+      name === 'vite' && Number.parseInt(version, 10) >= 8 ? { rolldown: '~1.6.0' } : {},
     exports: {
       '.': './index.js',
       ...(name === '@voidzero-dev/vite-plus-core' && {

@@ -29,7 +29,7 @@ vp = "global"
 local-registry = true
 unset-env = ["CI", "VP_SKIP_INSTALL"]
 env = { npm_config_audit = "false", npm_config_fund = "false" }
-comment = "Vite+ 1.10 migration pinned typescript@7.1.0-beta, which core up to Vite+ 1.12.0 did not accept as a peer. The root also pins it in overrides, which npm requires to match the direct dependency. Migration upgrades both, so the next install without --force succeeds."
+comment = "Vite+ 1.10 migration pinned typescript@7.1.0-beta, which the core of Vite+ 1.12.0 did not accept as a peer. The root also pins it in overrides, which npm requires to match the direct dependency. Migration upgrades both, so the next install without --force succeeds."
 steps = [
   { argv = ["npm", "install", "--ignore-scripts", "--force"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks"],
@@ -43,7 +43,7 @@ vp = "global"
 local-registry = true
 unset-env = ["CI", "VP_SKIP_INSTALL"]
 env = { npm_config_audit = "false", npm_config_fund = "false" }
-comment = "A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that core up to Vite+ 1.12.0 rejected. The workspace member has its own typescript@7.1.0-beta install, which a clean install must replace with the upgraded compiler. A second migration then changes nothing."
+comment = "A first migration replaces the direct vite dependency with the core alias, so it must also upgrade the typescript@7.1.1-rc pin that the core of Vite+ 1.12.0 rejected. The workspace member has its own typescript@7.1.0-beta install, which a clean install must replace with the upgraded compiler. A second migration then changes nothing."
 steps = [
   { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
   ["vp", "migrate", "--no-interactive", "--no-hooks"],
