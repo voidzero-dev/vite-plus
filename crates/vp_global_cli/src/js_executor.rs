@@ -413,8 +413,14 @@ impl JsExecutor {
     ) -> Result<ExitStatus, Error> {
         let cmd = self.prepare_js_entry(project_path, node_binary, path_env, args)?;
         #[cfg(unix)]
-        if replaces_launcher(args, std::process::id()) {
-            return Err(vp_command::exec_in_place(cmd).into());
+        {
+            let pid = std::process::id();
+            if replaces_launcher(args, pid) {
+                return Err(vp_command::exec_in_place(cmd).into());
+            }
+            if pid == 1 {
+                return Ok(vp_command::execute_forwarding_sigterm(cmd).await?);
+            }
         }
         Ok(vp_command::execute_with_terminal_guard(cmd).await?)
     }

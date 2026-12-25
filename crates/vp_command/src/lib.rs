@@ -146,6 +146,35 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
     child.wait().await.map_err(|e| Error::Anyhow(e.into()))
 }
 
+/// Execute a command as [`execute_with_terminal_guard`] does, and forward SIGTERM to it.
+///
+/// For a process that is PID 1. The kernel discards a signal that PID 1 does not
+/// handle, so `docker stop` would wait for its timeout and then kill the container.
+#[cfg(unix)]
+pub async fn execute_forwarding_sigterm(mut cmd: Command) -> Result<ExitStatus, Error> {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let _guard = TerminalStateGuard::save(nix::libc::STDIN_FILENO);
+    // Listen before the spawn, so that no signal is lost.
+    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| Error::Anyhow(e.into()))?;
+    let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    loop {
+        tokio::select! {
+            status = child.wait() => return status.map_err(|e| Error::Anyhow(e.into())),
+            _ = sigterm.recv() => {
+                if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+                    // This fails only if the child is gone, and then `wait` returns.
+                    let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+                }
+            }
+        }
+    }
+}
+
 /// Replace this process with the command, which keeps the process ID.
 ///
 /// Returns only when the replacement fails. On success no destructor runs, and a
@@ -483,6 +512,38 @@ mod tests {
         let mut permissions = fs::metadata(path).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_forwarding_sigterm_passes_the_signal_to_the_child() {
+        use std::time::Duration;
+
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::getpid,
+        };
+
+        let temp_dir = create_temp_dir();
+        let ready = temp_dir.path().join("ready");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("trap 'exit 7' TERM; touch \"$0\"; while :; do sleep 0.05; done")
+            .arg(&ready)
+            .kill_on_drop(true);
+        let signal_when_ready = async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The child exists, so this process already handles SIGTERM.
+            kill(getpid(), Signal::SIGTERM).unwrap();
+        };
+        let (status, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(execute_forwarding_sigterm(cmd), signal_when_ready)
+        })
+        .await
+        .expect("the child must end on the forwarded SIGTERM");
+        assert_eq!(vp_shared::exit_code_from_status(status.unwrap()), 7);
     }
 
     #[cfg(unix)]
