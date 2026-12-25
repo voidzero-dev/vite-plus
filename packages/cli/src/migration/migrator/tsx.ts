@@ -147,7 +147,8 @@ const TSX_RUNNER: ScriptRunnerMigration = {
   optionsWithValue: new Set([...WATCH_OPTIONS_WITH_VALUE, '--tsconfig']),
   testWithoutFilesReason: KEEP_TEST_GLOBS,
   envKeepReason,
-  scriptKeepReason: typescriptScriptKeepReason,
+  scriptKeepReason: (cwd, script, load) =>
+    typescriptScriptKeepReason(cwd, script, { ...load, wrapsExports: true }),
 };
 
 export type TsxCommandRewrite = ScriptRunnerCommandRewrite;
@@ -189,6 +190,11 @@ function envKeepReason(assignments: ReadonlyArray<string>): string | undefined {
   return undefined;
 }
 
+interface ScriptCheck extends ScriptLoad {
+  /** Whether the runner defines `module` and `exports` in an ES module, as tsx does through esbuild. */
+  wrapsExports?: boolean;
+}
+
 /**
  * Why `vpx` would fail on a script that tsx runs, judged from its source and from the files
  * that it loads with a relative `require()`. tsx compiles ES module syntax to CommonJS in a
@@ -196,11 +202,12 @@ function envKeepReason(assignments: ReadonlyArray<string>): string | undefined {
  * syntax in `.cts` and `.cjs` files, and runs the other files as ES modules, so `__dirname`,
  * `__filename`, and `require` are not defined. A tsconfig `module` such as `esnext` makes
  * `vpx` run every `.ts` and `.tsx` script as an ES module; tsx does not read that option.
+ * In an ES module, such as an `.mts` file, only tsx defines `module` and `exports`.
  */
 export function typescriptScriptKeepReason(
   cwd: string | undefined,
   script: string,
-  { required, tsconfig }: ScriptLoad,
+  { required, tsconfig, wrapsExports }: ScriptCheck,
 ): string | undefined {
   // A glob is not checked: its files can differ when the command runs.
   if (
@@ -220,6 +227,7 @@ export function typescriptScriptKeepReason(
   return fileKeepReason(file, `\`${script}\``, new Set(), {
     required,
     tsconfig: tsconfig && path.resolve(cwd, tsconfig),
+    wrapsExports,
   });
 }
 
@@ -228,7 +236,7 @@ function fileKeepReason(
   file: string,
   name: string,
   checked: Set<string>,
-  { required, tsconfig }: ScriptLoad,
+  { required, tsconfig, wrapsExports }: ScriptCheck,
 ): string | undefined {
   let syntax: ModuleSyntax;
   try {
@@ -252,20 +260,28 @@ function fileKeepReason(
     }
     return `${name} uses import or export, which \`vpx\` does not compile to CommonJS; ${fix}`;
   }
-  // tsx runs the other files as CommonJS, except an `.mts` script and a script in an ES
-  // module package. It compiles every file that `require()` loads.
-  if (
-    syntax.commonjs &&
-    (required ? /\.(?:m?[jt]s|[jt]sx)$/ : /\.[jt]sx?$/).test(file) &&
-    (required || !inEsModulePackage(file))
-  ) {
-    if (syntax.esm || (required && syntax.esmTypes && inEsModulePackage(file))) {
+  const isEsModule = /\.m[jt]s$/.test(file) || inEsModulePackage(file);
+  const fix =
+    /\.m?ts$/.test(file) && !syntax.esm
+      ? 'rename it to .cts, or use import and export'
+      : 'use import and export';
+  if (!required && isEsModule) {
+    // esbuild wraps a file that uses `module` or `exports` in a function that defines them,
+    // unless the file has ES module exports. tsx does not pass it `.js` and `.mjs` files here.
+    if (
+      wrapsExports &&
+      syntax.commonjsExports &&
+      !syntax.esmOnly &&
+      /\.(?:m?ts|[jt]sx)$/.test(file)
+    ) {
+      return `${name} uses module, exports, or \`export =\`, and \`vpx\` runs it as an ES module; ${fix}`;
+    }
+  } else if (syntax.commonjs && !/\.c[jt]s$/.test(file)) {
+    // tsx runs the other scripts as CommonJS. It compiles every file that `require()` loads.
+    if (syntax.esm || (required && syntax.esmTypes && isEsModule)) {
       return `${name} mixes import or export with CommonJS globals such as __dirname, require, or module.exports, and \`vpx\` runs it as an ES module; use import.meta.dirname, import.meta.filename, createRequire(), or export`;
     }
     if (!required && /\.tsx?$/.test(file) && emitsEsModules(file, tsconfig)) {
-      const fix = file.endsWith('.ts')
-        ? 'rename it to .cts, or use import and export'
-        : 'use import and export';
       return `${name} uses CommonJS globals such as __dirname, require, or module.exports, and its tsconfig \`module\` makes \`vpx\` run it as an ES module; ${fix}`;
     }
   }
@@ -326,18 +342,29 @@ function emitsEsModules(file: string, selected: string | undefined): boolean {
 interface ModuleSyntax {
   /** `import`, `export`, or `import.meta`, except for types and `import x = require()`. */
   esm: boolean;
-  /** `import type` or `export type`, which makes a required file in an ES module package one. */
+  /** `import type` or `export type`: `vpx` then loads a required ES module file as one. */
   esmTypes: boolean;
+  /** `export`, also of a type, or `import.meta`, with which esbuild does not wrap the file. */
+  esmOnly: boolean;
   /** A CommonJS global that the file does not declare, `export =`, or `import x = require()`. */
   commonjs: boolean;
+  /** `module` or `exports` that the file does not declare, or `export =`. */
+  commonjsExports: boolean;
   /** The relative files that `require()` calls name. */
   requests: Array<string>;
 }
 
 function moduleSyntax(file: string, source: string): ModuleSyntax {
   const { program, bindings } = parseSource(file, source);
-  const syntax: ModuleSyntax = { esm: false, esmTypes: false, commonjs: false, requests: [] };
-  const globals: Array<number> = [];
+  const syntax: ModuleSyntax = {
+    esm: false,
+    esmTypes: false,
+    esmOnly: false,
+    commonjs: false,
+    commonjsExports: false,
+    requests: [],
+  };
+  const globals: Array<{ name: string; start: number }> = [];
   // `declare const require: any` describes the global.
   const ambient = new Set<number>();
   // A stack, because a long chain of operators nests too deep for recursion.
@@ -363,8 +390,12 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
       continue;
     }
     switch (node.type) {
+      case 'TSIndexSignature':
       case 'TSInterfaceDeclaration':
       case 'TSTypeAliasDeclaration':
+        continue;
+      case 'TSQualifiedName':
+        pending.push(node.left);
         continue;
       case 'TSImportEqualsDeclaration':
         if (node.importKind === 'type') {
@@ -377,18 +408,32 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
       case 'ExportNamedDeclaration':
       case 'ExportAllDeclaration':
         syntax[node.exportKind === 'type' ? 'esmTypes' : 'esm'] = true;
+        syntax.esmOnly = true;
         if (node.source) {
           continue;
         }
         break;
       case 'ExportDefaultDeclaration':
         syntax.esm = true;
+        syntax.esmOnly = true;
         break;
+      case 'TSModuleBlock':
+        // `export` in a namespace adds a property to it.
+        for (const statement of node.body) {
+          pending.push(
+            statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement,
+          );
+        }
+        continue;
       case 'MetaProperty':
-        syntax.esm ||= node.meta.name === 'import';
+        if (node.meta.name === 'import') {
+          syntax.esm = true;
+          syntax.esmOnly = true;
+        }
         break;
       case 'TSExportAssignment':
         syntax.commonjs = true;
+        syntax.commonjsExports = true;
         break;
       case 'CallExpression':
         if (isRequire(node.callee)) {
@@ -401,7 +446,7 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
         break;
       case 'Identifier':
         if (COMMONJS_GLOBALS.has(node.name)) {
-          globals.push(node.start);
+          globals.push(node);
         }
         break;
       default:
@@ -426,7 +471,12 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
       references.forEach((reference) => declared.add(reference));
     }
   }
-  syntax.commonjs ||= globals.some((start) => !declared.has(start));
+  for (const { name, start } of globals) {
+    if (!declared.has(start)) {
+      syntax.commonjs = true;
+      syntax.commonjsExports ||= name === 'module' || name === 'exports';
+    }
+  }
   return syntax;
 }
 

@@ -85,6 +85,15 @@ describe('ts-node migration', () => {
     );
   });
 
+  it('rewrites an ES module that uses `module`, as ts-node does not compile it to CommonJS', () => {
+    write('tsconfig.json', { compilerOptions: { target: 'ES2022', module: 'NodeNext' } });
+    write('scripts/a.ts', "if (typeof module !== 'undefined') module.exports = 1;\n");
+    expect(rewriteTsNodeCommand('ts-node -T scripts/a.ts', root)).toEqual({
+      command: 'vpx --tsconfig=tsconfig.json scripts/a.ts',
+      kept: [],
+    });
+  });
+
   describe('CommonJS interop', () => {
     beforeEach(() => {
       write('package.json', {

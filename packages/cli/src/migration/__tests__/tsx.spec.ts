@@ -274,6 +274,7 @@ describe('rewriteTsxCommand', () => {
 
   describe('with the scripts it runs', () => {
     let dir: string;
+    const write = (file: string, source: string) => fs.writeFileSync(path.join(dir, file), source);
     const tsconfig = (name: string, config: JsonObject) => {
       const file = path.join(dir, name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -492,6 +493,108 @@ describe('rewriteTsxCommand', () => {
       fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }\n');
       // `"type": "module"` already ran it as an ES module under tsx.
       expect(rewriteTsxCommand('tsx dirname.ts', dir).command).toBe('vpx dirname.ts');
+    });
+
+    describe('with an ES module that uses `module` or `exports`', () => {
+      const wrapped = [
+        'module.exports = 1;',
+        "exports['a'] = 1;",
+        '(module.exports as any).a = 1;',
+        'export = 1;',
+        "if (typeof module !== 'undefined') console.log(module.filename);",
+        "import fs from 'node:fs';\nmodule.exports = fs;",
+        "import { type Stats } from 'node:fs';\nmodule.exports = {} as Stats;",
+        'namespace N { export const a = 1; }\nmodule.exports = N;',
+      ];
+
+      // tsx compiles such a file to CommonJS, also where Node.js loads it as an ES module.
+      it.each(wrapped)('keeps %j', (source) => {
+        for (const [type, files] of [
+          ['module', ['main.ts', 'main.tsx', 'main.mts']],
+          ['commonjs', ['main.mts']],
+          [undefined, ['main.mts']],
+        ] as const) {
+          write('package.json', JSON.stringify({ type }));
+          for (const file of files) {
+            write(file, source);
+            for (const command of [
+              `tsx ${file}`,
+              `tsx watch ${file}`,
+              `node --import tsx ./${file}`,
+              `tsx --import ./${file} plain.ts`,
+            ]) {
+              expect(rewriteTsxCommand(command, dir)).toEqual({
+                command,
+                kept: [expect.stringContaining('uses module, exports, or `export =`')],
+              });
+            }
+          }
+        }
+      });
+
+      it('keeps a .jsx script', () => {
+        write('package.json', '{ "type": "module" }');
+        write('main.jsx', 'module.exports = 1;');
+        expect(rewriteTsxCommand('tsx main.jsx', dir).kept).toHaveLength(1);
+      });
+
+      // Both run these as ES modules.
+      it.each([
+        ['main.ts', 'export const a = 1;\nif (require.main === module) console.log(a);'],
+        ['main.ts', 'export {};\nmodule.exports = 1;'],
+        ['main.ts', 'export interface A { a: 1 }\nmodule.exports = 1;'],
+        ['main.ts', "export type { Stats } from 'node:fs';\nmodule.exports = 1;"],
+        ['main.ts', "import.meta.url;\nif (typeof module !== 'undefined') module.exports = 1;"],
+        ['main.mts', 'export const a = 1;\nif (require.main === module) console.log(a);'],
+        ['main.js', 'module.exports = 1;'],
+        ['main.mjs', 'module.exports = 1;'],
+        // Not the globals.
+        ['main.ts', "import module from 'node:module';\nmodule.builtinModules;"],
+        ['main.ts', 'const { exports } = { exports: 1 };\nconsole.log(exports);'],
+        ['main.ts', 'class Registry { [module: string]: unknown }\nnew Registry();'],
+        ['main.ts', 'namespace N { export const module = 1; }\nimport m = N.module;\nm;'],
+        ['main.ts', '// module.exports = 1;'],
+        // Not defined under tsx either.
+        ['main.ts', "require('node:fs');"],
+        ['main.ts', "import fs = require('node:fs');\nfs.existsSync('.');"],
+        // CommonJS in both.
+        ['main.cts', 'module.exports = 1;'],
+      ])('rewrites %s with %j', (file, source) => {
+        write('package.json', '{ "type": "module" }');
+        write(file, source);
+        expect(rewriteTsxCommand(`tsx ${file}`, dir)).toEqual({
+          command: `vpx ${file}`,
+          kept: [],
+        });
+      });
+
+      it('suggests .cts only where vpx can run the renamed file', () => {
+        write('package.json', '{ "type": "module" }');
+        for (const [file, source, suggested] of [
+          ['main.ts', 'module.exports = 1;', true],
+          ['main.mts', 'module.exports = 1;', true],
+          ['main.tsx', 'module.exports = 1;', false],
+          ['main.ts', "import fs from 'node:fs';\nmodule.exports = fs;", false],
+        ] as const) {
+          write(file, source);
+          expect(rewriteTsxCommand(`tsx ${file}`, dir).kept[0].includes('.cts')).toBe(suggested);
+        }
+      });
+    });
+
+    it('does not read the exports of a namespace as ES module syntax', () => {
+      for (const file of ['namespace.cts', 'namespace.ts']) {
+        write(
+          file,
+          [
+            "import fs = require('node:fs');",
+            'namespace A.B { export const a = 1; export namespace C { export const c = 1; } }',
+            'namespace D { export import exists = fs.existsSync; }',
+            'console.log(A.B.C.c, D.exists(__filename));',
+          ].join('\n'),
+        );
+        expect(rewriteTsxCommand(`tsx ${file}`, dir).command).toBe(`vpx ${file}`);
+      }
     });
 
     describe('with a tsconfig `module`', () => {
@@ -725,12 +828,14 @@ describe('rewriteTsxCommand', () => {
       });
     });
 
-    it('keeps a type import in a required CommonJS file of an ES module package', () => {
-      fs.writeFileSync(path.join(dir, 'main.cts'), "require('./types.js');\n");
-      fs.writeFileSync(
-        path.join(dir, 'types.ts'),
-        "import type { Stats } from 'node:fs';\nmodule.exports = {} as Stats;\n",
-      );
+    it('keeps a type import in a required CommonJS file that Node.js takes for an ES module', () => {
+      const source = "import type { Stats } from 'node:fs';\nmodule.exports = {} as Stats;\n";
+      write('types.mts', source);
+      expect(rewriteTsxCommand('tsx --require ./types.mts plain.ts', dir).kept).toEqual([
+        expect.stringContaining('`./types.mts` mixes import or export'),
+      ]);
+      write('main.cts', "require('./types.js');\n");
+      write('types.ts', source);
       expect(rewriteTsxCommand('tsx main.cts', dir).command).toBe('vpx main.cts');
       fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }\n');
       expect(rewriteTsxCommand('tsx main.cts', dir).kept).toEqual([
