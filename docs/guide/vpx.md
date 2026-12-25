@@ -210,9 +210,11 @@ vpx --watch --include "./config/*.json" --exclude "src/**/*.test.ts" ./src/serve
 vpx --watch --inspect --clear-screen=false ./src/index.ts
 ```
 
-It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. Imported files in `node_modules` are not watched unless `--include` names them.
+It watches every file the script imports or requires (in worker threads too), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. Imported files in `node_modules` are not watched unless `--include` names them.
 
 It also reruns the script when a file that matches an [`import.meta.glob`](#glob-imports) pattern is added, removed, or renamed, also in `node_modules`. An edit of a matching file reruns the script only when the script imported that file. For files that the script reads itself, add `--include` with a pattern relative to the working directory, such as `--include "./src/sql/*.sql"`. If each run creates or deletes files that the script's own pattern matches, add `--exclude` for these files. Otherwise, each run can start the next one.
+
+A worker that starts from a string (`eval: true`) or with its own `execArgv` or `env` can go unwatched; name the files it loads with `--include`. A file that the script creates, imports, and deletes can rerun it in a loop; name that one with `--exclude`.
 
 Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
 

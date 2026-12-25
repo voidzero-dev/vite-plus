@@ -189,6 +189,32 @@ SCENARIOS['pinned-config'] = {
   ],
 };
 
+// A worker thread imports the .ts file, which is valid or does not compile at first.
+SCENARIOS.worker = {
+  ...SCENARIOS.dependency,
+  cwd: 'indirect',
+  entry: './worker.ts',
+  first: 'worker first',
+  second: 'worker second',
+  done: 'restarted after a file that a worker imports changed',
+};
+SCENARIOS['broken-worker'] = {
+  ...SCENARIOS['broken-ts'],
+  cwd: 'indirect',
+  entry: './worker.ts',
+  second: 'worker second',
+  done: 'restarted after a file that a worker imports and that did not compile was corrected',
+};
+
+// A `require()`d ES module imports the .ts file that does not compile.
+SCENARIOS['broken-required'] = {
+  ...SCENARIOS['broken-ts'],
+  cwd: 'indirect',
+  entry: './required.cts',
+  second: 'required second',
+  done: 'restarted after a file that a required ES module imports and that did not compile was corrected',
+};
+
 // The same change, for a glob in a file that a worker thread loads with require().
 SCENARIOS['glob-required'] = {
   ...SCENARIOS['glob-added'],

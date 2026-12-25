@@ -12,7 +12,6 @@ import {
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
   rejectLostFieldName,
-  reportsImportBeforeLoad,
   routeHelperRequires,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
@@ -344,15 +343,6 @@ describe('script hooks', () => {
     expect(canRegisterSyncHooks('24.11.1')).toBe(true);
     expect(canRegisterSyncHooks('24.12.0')).toBe(true);
     expect(canRegisterSyncHooks('26.0.0')).toBe(true);
-  });
-
-  it('knows which Node.js releases report an imported file before they load it', () => {
-    expect(reportsImportBeforeLoad('22.23.4')).toBe(false);
-    expect(reportsImportBeforeLoad('24.11.1')).toBe(false);
-    expect(reportsImportBeforeLoad('24.13.0')).toBe(false);
-    expect(reportsImportBeforeLoad('24.13.1')).toBe(true);
-    expect(reportsImportBeforeLoad('24.14.0')).toBe(true);
-    expect(reportsImportBeforeLoad('26.0.0')).toBe(true);
   });
 
   it('maps oxc-node runtime helpers to @oxc-project/runtime', () => {

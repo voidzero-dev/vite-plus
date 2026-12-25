@@ -28,13 +28,13 @@ import {
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
-  reportsImportBeforeLoad,
+  reportLoads,
   resolveWithOxcNode,
   routeHelperRequires,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
-  threadWatchSink,
   unsupportedNodeHint,
+  watchSink,
   withFlush,
   withRequireAsyncModuleCode,
 } from './script-hooks.ts';
@@ -59,7 +59,7 @@ const oxcNode = loadOxcNode();
 // Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read,
 // the paths a failed resolve looked for, and the globs a transform expanded. Turned on
 // before the first transform or resolve, which is when tsconfig files are read.
-const watch = threadWatchSink();
+const watch = watchSink();
 if (watch) {
   oxcNode.enableWatchReport();
 }
@@ -116,16 +116,10 @@ addHook(
 const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);
 
-// Where Node.js reports an imported file too late, `vpx --watch` would never learn of a file
-// with an error, and correcting it would not rerun the script. Elsewhere a second report of
-// each file only fills the IPC pipe, which loses what does not fit when the script crashes.
-const watchImport = reportsImportBeforeLoad(process.versions.node) ? null : watch;
-
 const load: LoadHookSync = (url, context, nextLoad) => {
   if (isCommonJsRequire(context)) {
     return nextLoad(url, context);
   }
-  watchImport?.({ 'watch:import': [url] });
   const result = oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
   rejectLostFieldName(url, result.source);
   // oxc-node returns no source for a CommonJS file it leaves to the CommonJS loader,
@@ -147,12 +141,18 @@ const load: LoadHookSync = (url, context, nextLoad) => {
 
 if (canRegisterSyncHooks(process.versions.node)) {
   // Each hook reports what it read or looked for, even when it throws. Only a load
-  // expands globs.
+  // expands globs. It also reports the file before it loads it: Node.js can miss one with
+  // an error or one that a worker thread loads.
   registerHooks(
     watch
       ? {
           resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
-          load: withFlush(load, watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
+          load: withFlush(
+            reportLoads(load, watch),
+            watch,
+            oxcNode.takeWatchDependencies,
+            oxcNode.takeWatchGlobs,
+          ),
         }
       : { resolve, load },
   );
