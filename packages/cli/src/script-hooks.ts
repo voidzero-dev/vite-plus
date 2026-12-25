@@ -141,6 +141,19 @@ export function canRegisterSyncHooks(version: string): boolean {
 }
 
 /**
+ * Whether Node.js reports an imported file to the watcher before it loads the file, so the
+ * report arrives even when the file has an error (nodejs/node#61232, in 24.13.1 and 26.0,
+ * not in 22.x). Earlier releases report it only after it loaded and compiled.
+ */
+export function reportsImportBeforeLoad(version: string): boolean {
+  const [major = 0, minor = 0, patch = 0] = version.split('.').map(Number);
+  if (major === 24) {
+    return minor > 13 || (minor === 13 && patch >= 1);
+  }
+  return major >= 26;
+}
+
+/**
  * The module name oxc-node gives the runtime helpers it injects, passed to its transformer
  * and load hook. Only these hooks emit it, so they redirect only their own helper imports,
  * not `@oxc-node/core/helpers/*` imports that another oxc-node copy produced.

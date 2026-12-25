@@ -301,6 +301,20 @@ comment = "On the in-thread module.registerHooks() path, the hooks report the ts
 steps = [["node", "verify-watch.mjs", "tsconfig", "--watch"]]
 
 [[case]]
+name = "vpx_script_watch_broken_import"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+# Before 24.13.1, and in all of 22.x, Node.js reports an imported file only after it loaded
+# (nodejs/node#61232).
+env = { VP_NODE_VERSION = "22.23.4" }
+comment = "vpx --watch reruns the script when an imported file that stopped it with an error is corrected: a file the load hook cannot transform, and one that Node.js cannot parse after the hook."
+steps = [
+  ["node", "verify-watch.mjs", "broken-ts", "--watch"],
+  ["node", "verify-watch.mjs", "broken-json", "--watch"],
+]
+
+[[case]]
 name = "vpx_script_watch_help"
 vp = ["local", "global"]
 comment = "vpx --watch is the watcher: its help and errors use the vpx --watch name, and --watch-path, which would start Node.js' watch mode, is an error."

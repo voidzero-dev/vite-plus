@@ -58,6 +58,28 @@ const SCENARIOS = {
     second: 'later found',
     done: 'restarted after the file an import looked for was created',
   },
+  // An imported .ts file does not compile when the script starts, and is corrected.
+  'broken-ts': {
+    cwd: '.',
+    setup: () => writeFile('dep.ts', 'export const value: string = ;\n'),
+    first: 'waiting for changes',
+    file: 'dep.ts',
+    edit: "export const value: string = 'second';\n",
+    restore: "export const value: string = 'first';\n",
+    second: 'value second',
+    done: 'restarted after an imported .ts file that did not compile was corrected',
+  },
+  // The same with a JSON file, which Node.js parses after the load hook returned it.
+  'broken-json': {
+    cwd: 'json',
+    setup: () => writeFile('data.json', '{ "value": }\n'),
+    first: 'waiting for changes',
+    file: 'data.json',
+    edit: '{ "value": "second" }\n',
+    restore: '{ "value": "first" }\n',
+    second: 'data second',
+    done: 'restarted after an imported JSON file with a syntax error was corrected',
+  },
   // A file that matches `import.meta.glob('./routes/**/*.ts')` appears.
   'glob-added': {
     cwd: 'glob',
