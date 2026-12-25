@@ -114,7 +114,11 @@ function withoutGit<T>(run: () => T): T {
   return withOnlyPath(() => {}, run);
 }
 
-describe('install', () => {
+// macOS CI runners can stall these tests for several seconds: git runs hook
+// stubs that install() has just written, macOS checks each new executable on
+// its first run, and those checks queue behind other new executables on the
+// machine.
+describe('install', { timeout: 15_000 }, () => {
   it.skipIf(process.platform === 'win32')(
     'should create _/pre-commit but not pre-commit in hooks dir root',
     () => {
