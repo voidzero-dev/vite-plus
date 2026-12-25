@@ -7,6 +7,9 @@
 //! 3. System PATH (excluding vite-plus bin directory)
 //! 4. Remote download via `vp dlx`
 //!
+//! An explicit path (`vpx ./tools/deploy.sh`) names its own program, so it skips the
+//! lookups by name: a file runs, and a package directory goes to `vp dlx`.
+//!
 //! A script file (`vpx ./seed.ts`) or leading Node.js options run Node.js with
 //! the script loader instead; see [`super::vpx_script`].
 
@@ -150,8 +153,12 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
             return 1;
         }
 
+        // A path joined to `node_modules/.bin` can reach another program, so steps 1 and
+        // 2 are only for names.
+        let is_path = vpx_script::is_explicit_path(cmd_spec);
+
         // 1. Try local node_modules/.bin
-        if let Some(local_bin) = find_local_binary(cwd, &cmd_name) {
+        if !is_path && let Some(local_bin) = find_local_binary(cwd, &cmd_name) {
             tracing::debug!("vpx: found local binary at {}", local_bin.as_path().display());
             let child_env = match tool_env(cwd) {
                 Ok(env) => env,
@@ -165,7 +172,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
         }
 
         // 2. Try global vp packages
-        if let Some(global_bin) = find_global_binary(&cmd_name).await {
+        if !is_path && let Some(global_bin) = find_global_binary(&cmd_name).await {
             tracing::debug!("vpx: found global binary at {}", global_bin.path.as_path().display());
             return execute_global_binary(global_bin, &positional[1..], cwd).await;
         }
@@ -181,6 +188,7 @@ pub async fn execute_vpx(args: &[String], cwd: &AbsolutePath) -> i32 {
                 output::error(&format!("vpx: {e}"));
                 return 1;
             }
+            None if is_path => find_explicit_program(cmd_spec, cwd),
             None => find_on_path(&cmd_name),
         };
         if let Some(path_bin) = &path_bin
@@ -296,6 +304,18 @@ async fn execute_global_binary(bin: GlobalBinary, args: &[String], cwd: &Absolut
     }
 }
 
+/// Find the program that an explicit path names, relative to `cwd`.
+///
+/// A package directory names no program: `vp dlx` runs it. It is checked first because
+/// on Windows the `PATHEXT` lookup, which finds `tool.cmd` for `./tool`, would also find
+/// a `tool.cmd` next to a `tool` directory.
+fn find_explicit_program(path: &str, cwd: &AbsolutePath) -> Option<AbsolutePathBuf> {
+    if cwd.join(path).as_path().is_dir() {
+        return None;
+    }
+    vp_command::resolve_bin(path, None, cwd).ok()
+}
+
 /// Find a command on system PATH, excluding the vite-plus bin directory.
 ///
 /// This prevents vpx from finding itself (or other vite-plus shims) on PATH.
@@ -378,10 +398,8 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
 
         #[cfg(not(windows))]
         {
-            // An absolute `cmd` replaces `bin_dir` here and can be a package directory,
-            // which `vp dlx` runs.
             let bin_path = bin_dir.join(cmd);
-            if bin_path.as_path().is_file() {
+            if bin_path.as_path().exists() {
                 return Some(bin_path);
             }
         }
@@ -389,7 +407,7 @@ pub fn find_local_binary(cwd: &AbsolutePath, cmd: &str) -> Option<AbsolutePathBu
         #[cfg(windows)]
         {
             let cmd_path = bin_dir.join(format!("{cmd}.cmd"));
-            if cmd_path.as_path().is_file() {
+            if cmd_path.as_path().exists() {
                 return Some(cmd_path);
             }
         }
@@ -784,19 +802,6 @@ mod tests {
     }
 
     #[test]
-    fn test_find_local_binary_ignores_absolute_package_directory() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        let package_dir = temp_path.join("tools@2");
-        std::fs::create_dir_all(&package_dir).unwrap();
-        std::fs::write(package_dir.join("package.json"), "{}").unwrap();
-
-        let token = package_dir.as_path().to_str().unwrap();
-        assert!(!has_version_spec(token));
-        assert!(find_local_binary(&temp_path, &extract_command_name(token)).is_none());
-    }
-
-    #[test]
     fn test_find_local_binary_not_found() {
         let temp_dir = tempfile::tempdir().unwrap();
         let temp_path = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
@@ -869,6 +874,57 @@ mod tests {
     }
 
     // =========================================================================
+    // find_explicit_program tests
+    // =========================================================================
+
+    /// Write a program at `path`; on Windows, the `.cmd` that `PATHEXT` finds for it.
+    fn write_program(path: &AbsolutePath) -> AbsolutePathBuf {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        #[cfg(windows)]
+        let path = AbsolutePathBuf::new(path.as_path().with_extension("cmd")).unwrap();
+        std::fs::write(path.as_path(), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path.as_path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        path.to_absolute_path_buf()
+    }
+
+    #[test]
+    fn test_find_explicit_program_runs_the_named_version() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let app = root.join("apps").join("web");
+        let root_tool = write_program(&root.join("node_modules/@acme/tool/bin/tool"));
+        let app_tool = write_program(&app.join("node_modules/@acme/tool/bin/tool"));
+
+        let find = |path: &str| {
+            let found = find_explicit_program(path, &app).unwrap();
+            std::fs::canonicalize(found.as_path()).unwrap()
+        };
+        let canonical = |path: &AbsolutePath| std::fs::canonicalize(path.as_path()).unwrap();
+        assert_eq!(find("../../node_modules/@acme/tool/bin/tool"), canonical(&root_tool));
+        assert_eq!(find("./node_modules/@acme/tool/bin/tool"), canonical(&app_tool));
+    }
+
+    #[test]
+    fn test_find_explicit_program_ignores_package_directory() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
+        let package_dir = root.join("tool");
+        std::fs::create_dir_all(&package_dir).unwrap();
+        std::fs::write(package_dir.join("package.json"), "{}").unwrap();
+        // The sibling that the `PATHEXT` lookup finds for `./tool`.
+        #[cfg(windows)]
+        write_program(&package_dir);
+
+        assert!(find_explicit_program("./tool", &root).is_none());
+        assert!(find_explicit_program(package_dir.as_path().to_str().unwrap(), &root).is_none());
+    }
+
+    // =========================================================================
     // find_global_binary tests
     // =========================================================================
 
@@ -887,8 +943,8 @@ mod tests {
     fn create_fake_executable(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(path.as_path(), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path.as_path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 
