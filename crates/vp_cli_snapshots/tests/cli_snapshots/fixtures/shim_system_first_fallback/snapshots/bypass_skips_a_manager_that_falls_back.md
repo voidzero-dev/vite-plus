@@ -61,6 +61,15 @@ start: Node.js in system-bin
 restart: Node.js in system-bin
 ```
 
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin RESTART_PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin VP_BYPASS=1 node restart-node.cjs spawn`
+
+This program puts a manager without a version first on PATH, and starts itself again. The shim skips only the manager.
+
+```
+start: Node.js in system-bin
+restart: Node.js in system-bin
+```
+
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/exec-manager VP_BYPASS=1 node --version`
 
 Without a system Node.js, the shim fails and names the skipped directories.

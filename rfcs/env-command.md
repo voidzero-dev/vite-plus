@@ -582,8 +582,9 @@ the next shim reads the record:
   `VP_SYSTEM_NODE_QUERY`. If the manager comes back again, the shim that it runs
   prints a fixed answer, and the first shim skips the manager. A path means that
   a Node.js ran.
-- The shim does not ask if each answer leads to the same next `node`. Volta, for
-  example, removes its directory from PATH before it comes back.
+- If that `node` is no longer on PATH, and both answers lead to the same next
+  `node`, the shim does not run this check. Volta, for example, removes its
+  directory from PATH before it comes back.
 - The manager can also run other commands while the shim asks it, such as
   `node --version`. The shims of these commands skip the directory of the manager
   and do not ask it again, or the questions could start each other without end.

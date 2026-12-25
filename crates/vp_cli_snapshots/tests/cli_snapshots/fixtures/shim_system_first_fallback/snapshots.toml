@@ -62,6 +62,7 @@ steps = [
   { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/leaving-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager removes its directory from PATH before it comes back, as Volta does." },
   { argv = ["vpt", "print-file", "leaving-manager/runs.txt"], comment = "The shim finds the next Node.js without a question, so the manager runs once." },
   { argv = ["node", "../restart-node.cjs", "spawn"], cwd = "selected", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../spawn-manager${PATH_SEPARATOR}${workspace}/../later-bin"], ["VP_BYPASS", "1"]], comment = "A program that starts itself again with the same call is no manager. It keeps the Node.js that the manager selects." },
+  { argv = ["node", "restart-node.cjs", "spawn"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["RESTART_PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This program puts a manager without a version first on PATH, and starts itself again. The shim skips only the manager.", continue-on-failure = true },
   { argv = ["node", "--version"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/spawn-manager${PATH_SEPARATOR}${workspace}/exec-manager"], ["VP_BYPASS", "1"]], comment = "Without a system Node.js, the shim fails and names the skipped directories.", continue-on-failure = true },
 ]
 
