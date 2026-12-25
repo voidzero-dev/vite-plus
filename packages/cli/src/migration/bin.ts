@@ -62,6 +62,7 @@ import {
   collectRetainedImportDependencies,
   collectToolchainVersionChanges,
   confirmEsbuildMinifierMigration,
+  connectOxcConfigs,
   confirmPrettierMigration,
   confirmTsxMigration,
   confirmOxnodeMigration,
@@ -82,6 +83,7 @@ import {
   dropDeadOxlintPluginsDependency,
   ensureVitePlusBootstrap,
   finalizeCoreMigrationForExistingVitePlus,
+  findOxcConfigConflicts,
   finalizeExistingVitePlusFullConfigs,
   finishVitestV5Migration,
   formatVitestV5Findings,
@@ -109,6 +111,7 @@ import {
   reportEsbuildMinifiers,
   resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
+  rewriteOxcConfigArgs,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -443,6 +446,23 @@ function addFrameworkShimsForWorkspace(
     }
   }
   return changed;
+}
+
+function cancelOnOxcConfigConflicts(projectPaths: Array<string>): void {
+  const conflicts = findOxcConfigConflicts(projectPaths);
+  if (conflicts.length === 0) {
+    return;
+  }
+  const directories = conflicts.map(
+    ({ projectPath, files }) => `  - ${displayRelative(projectPath) || '.'}: ${files.join(', ')}`,
+  );
+  promptLog.error(
+    `Found more than one config for the same tool in a directory:\n${directories.join('\n')}`,
+  );
+  cancelAndExit(
+    'Keep one config in each directory, then re-run `vp migrate`. No project files were changed.',
+    1,
+  );
 }
 
 function hasEnabledOption(value: string | Array<string> | false | undefined): boolean {
@@ -1242,7 +1262,14 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
   }
   const alreadyUsesVitePlus = hasVitePlusDependency(rootPkg);
   const fullSetup = !alreadyUsesVitePlus || options.full === true;
-  if (alreadyUsesVitePlus && !isForceOverrideMode()) {
+  const isUpgrade = alreadyUsesVitePlus && !isForceOverrideMode();
+  // An upgrade leaves these configs alone, and `--full` moves only the root ones.
+  if (!isUpgrade || fullSetup) {
+    cancelOnOxcConfigConflicts(
+      isUpgrade ? [workspaceInfoOptional.rootDir] : getWorkspaceProjectPaths(workspaceInfoOptional),
+    );
+  }
+  if (isUpgrade) {
     // An up-to-date project must not need a Yarn launcher. Ask it for the `yarnPath`
     // release here only if the release decides on Plug'n'Play, the default since
     // Yarn 2, or if the project files change next.
@@ -1303,11 +1330,33 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       }
     };
 
+    // The type checks in the lint block depend on `baseUrl`, so repair it before a config is
+    // connected.
+    const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
+    const baseUrlFixes = hasBaseUrl
+      ? await fixBaseUrlForWorkspace(
+          workspaceInfoOptional,
+          await confirmBaseUrlFix(options.interactive),
+          updateMigrationProgress,
+          report,
+        )
+      : [];
+    didMigrate ||= baseUrlFixes.length > 0;
+    // A connected config no longer needs the standalone tool, so this comes before the scan for
+    // preserved imports.
+    if (fullSetup && connectOxcConfigs([workspaceInfoOptional.rootDir], true, report)) {
+      didMigrate = true;
+    }
+    // A cancelled prompt must not leave a repaired project without these defaults.
+    for (const projectPath of baseUrlFixes) {
+      injectLintTypeCheckDefaults(projectPath, true, report);
+    }
+
     updateMigrationProgress('Reading lint configuration');
     // Find the packages that supply preserved imports before bootstrap changes their
     // manifests. If the config needs missing dependencies, retry after the normal install.
     const importRuleConfig = await tryResolveImportRuleConfig(workspaceInfoOptional.rootDir);
-    const retainedImportDependencies = collectRetainedImportDependencies(
+    let retainedImportDependencies = collectRetainedImportDependencies(
       workspaceInfoOptional,
       importRuleConfig,
       report,
@@ -1467,7 +1516,6 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
 
     // Route trees can be the only pending change. A baseUrl repair already
     // prevents the early return and can create root or package lint settings.
-    const hasBaseUrl = fullSetup && hasBaseUrlInWorkspace(workspaceInfoOptional);
     if (!hasBaseUrl) {
       updateRouteTreeIgnores();
     }
@@ -1498,6 +1546,13 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         includeKeptUses: false,
       });
 
+    const configArgs = createMigrationReport();
+    if (fullSetup) {
+      // An earlier run that stopped can have connected a config and left these arguments.
+      const projectPaths = getWorkspaceProjectPaths(workspaceInfoOptional);
+      didMigrate = rewriteOxcConfigArgs(projectPaths, configArgs) || didMigrate;
+    }
+
     const alreadyUpToDate =
       !didMigrate &&
       importRuleConfig !== null &&
@@ -1508,7 +1563,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       !(fullSetup
         ? hasExistingVitePlusMigrationCandidates(workspaceInfoOptional, options)
         : hasExplicitExistingVitePlusSetupRequest(options));
-    report.warnings.push(...migrationWarnings, ...nativePreview.warnings);
+    report.warnings.push(...migrationWarnings, ...nativePreview.warnings, ...configArgs.warnings);
     for (const warning of coreMigrationResult.manualWarnings) {
       addMigrationWarning(report, warning);
     }
@@ -1518,7 +1573,11 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         addMigrationWarning(report, vitestV5Preflight);
         promptLog.warn(vitestV5Preflight);
       }
-      for (const warning of [...coreMigrationResult.manualWarnings, ...nativePreview.warnings]) {
+      for (const warning of [
+        ...coreMigrationResult.manualWarnings,
+        ...nativePreview.warnings,
+        ...configArgs.warnings,
+      ]) {
         promptLog.warn(warning);
       }
       if (skippedSetupCandidates) {
@@ -1566,26 +1625,6 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     }
 
     if (hasBaseUrl) {
-      // Interactive only: stop the "Configuring package manager" spinner so it
-      // does not animate beneath the confirm prompt; the next progress update
-      // restarts it. Non-interactive shows no prompt, so its output is unchanged.
-      if (options.interactive) {
-        clearMigrationProgress();
-      }
-      const fixBaseUrl = await confirmBaseUrlFix(options.interactive);
-      const fixedProjects = await fixBaseUrlForWorkspace(
-        workspaceInfoOptional,
-        fixBaseUrl,
-        updateMigrationProgress,
-        report,
-      );
-      if (fixedProjects.length > 0) {
-        updateMigrationProgress('Updating lint defaults');
-        for (const projectPath of fixedProjects) {
-          injectLintTypeCheckDefaults(projectPath, true, report);
-        }
-        didMigrate = true;
-      }
       updateRouteTreeIgnores();
     }
     clearMigrationProgress();
@@ -1828,6 +1867,15 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       ) {
         didMigrate = true;
         needsInstall = true;
+        // Only the lint-staged commands that moved to `vp staged` can have needed a tool.
+        retainedImportDependencies = collectRetainedImportDependencies(
+          workspaceInfoOptional,
+          importRuleConfig,
+          report,
+        );
+        if (bootstrapPending(retainedImportDependencies)) {
+          await reconcileBootstrap(retainedImportDependencies);
+        }
       }
     }
 
