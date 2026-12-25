@@ -1,5 +1,7 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -18,6 +20,9 @@ import {
   rewriteStandaloneProject,
 } from '../migrator.ts';
 import { createMigrationReport } from '../report.ts';
+
+const require = createRequire(import.meta.url);
+const CLI_BIN = path.resolve(import.meta.dirname, '../../../node_modules/.bin');
 
 describe('cleanup of merged Oxc configs', () => {
   let directory: string;
@@ -96,6 +101,19 @@ describe('cleanup of merged Oxc configs', () => {
     const result = migrateFullAgain(packages);
     expect(read()).toEqual(contents);
     return { ...result, isActionable };
+  }
+
+  function lintStaged(...args: Array<string>) {
+    const { status, stdout, stderr } = spawnSync(
+      process.execPath,
+      [require.resolve('lint-staged/bin'), ...args],
+      {
+        cwd: project,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${CLI_BIN}${path.delimiter}${process.env.PATH}` },
+      },
+    );
+    return { status, output: stdout + stderr };
   }
 
   const NO_UPDATE = { changed: false, updates: 0, warnings: [], isActionable: false };
@@ -525,21 +543,6 @@ describe('cleanup of merged Oxc configs', () => {
       expect(exists('packages/a/.oxfmtrc.json')).toBe(true);
     });
 
-    it('removes the root configs when lint-staged selects the package configs', () => {
-      const manifest = writeManifest('packages/a', {
-        'lint-staged': {
-          '*.js': ['npx oxlint -c .oxlintrc.json', 'npx oxfmt -c .oxfmtrc.json'],
-          '*.json': 'vp fmt -c .oxfmtrc.json',
-        },
-      });
-
-      expect(migrateFullAgain(['a'])).toEqual({ changed: true, updates: 2, warnings: [] });
-
-      expect(readJsonFile(path.join(project, 'packages/a/package.json'))).toEqual(manifest);
-      expect(exists('.oxlintrc.json')).toBe(false);
-      expect(exists('.oxfmtrc.json')).toBe(false);
-    });
-
     // The merge check cannot resolve some of these commands, so the text scan must protect the file.
     it.each<[string, string]>([
       ['packages/a', 'pnpm exec vp fmt -c ../../.oxfmtrc.json --check src'],
@@ -579,6 +582,47 @@ describe('cleanup of merged Oxc configs', () => {
         });
       },
     );
+  });
+
+  // lint-staged runs the tasks of a single config in the directory where it starts.
+  describe('a lint-staged config in only one package', () => {
+    const TASKS = { '*.js': 'oxlint -c .oxlintrc.json' };
+
+    beforeEach(() => {
+      write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+      write('packages/a/package.json', { name: 'a', 'lint-staged': TASKS });
+      write('packages/a/src/index.js', "console.log('a');\n");
+    });
+
+    it('keeps the root config that its tasks can read in a full run', () => {
+      write('packages/a/.oxlintrc.json', { rules: { 'no-console': 'error' } });
+
+      expect(migrateFullAgain(['a']).warnings).toEqual([
+        expect.stringContaining('Kept .oxlintrc.json, still in use by packages/a/package.json.'),
+      ]);
+
+      expect(readJsonFile(path.join(project, 'packages/a/package.json'))).toEqual({
+        name: 'a',
+        'lint-staged': TASKS,
+      });
+      expect(exists('.oxlintrc.json')).toBe(true);
+    });
+
+    it('runs its tasks from the root and from the package after a later migration', () => {
+      migrate(['a']);
+      write('packages/a/.oxlintrc.json', { rules: { 'no-console': 'error' } });
+      const { packages } = workspace(['a']);
+      retryPreservedOxlintConfigs(project, true, createMigrationReport(), packages);
+      execFileSync('git', ['init'], { cwd: project, stdio: 'ignore' });
+      execFileSync('git', ['add', '.'], { cwd: project, stdio: 'ignore' });
+
+      expect(lintStaged()).toMatchObject({ status: 0 });
+      // Only the package config has the `no-console` rule.
+      expect(lintStaged('--cwd', 'packages/a')).toEqual({
+        status: 1,
+        output: expect.stringContaining('no-console'),
+      });
+    });
   });
 
   it('recognizes the .oxlintrc.json that the first migration merged and kept', () => {
@@ -639,6 +683,56 @@ describe('cleanup of merged Oxc configs', () => {
       // The file no longer has a user, but its settings are still in the Vite config.
       write(workflow, 'run: vp fmt --check src\n');
       expect(rerunFull()).toEqual(NO_UPDATE);
+    });
+
+    describe('into several returned configs', () => {
+      const results = [
+        "if (command === 'serve') return { server: { port: 3000 } };",
+        'if (isPreview) return shared;',
+        'return { build: { sourcemap: true } };',
+      ];
+
+      beforeEach(() => {
+        write(
+          'vite.config.ts',
+          `const shared = {};\nexport default defineConfig(({ command, isPreview }) => {\n${results.join('\n')}\n});\n`,
+        );
+      });
+
+      it.each([
+        '{}\n',
+        '{ "semi": false }\n',
+        '{ "ignorePatterns": ["dist/**"], "tabWidth": 4 }\n',
+      ])('stays without a warning when it has %s', (content) => {
+        mergeOnce(content);
+
+        expect(rerunFull()).toEqual(NO_UPDATE);
+        write(workflow, 'run: vp fmt --check src\n');
+        expect(rerunFull()).toEqual(NO_UPDATE);
+      });
+
+      it.each(
+        [0, 1, 2].flatMap((index) => [
+          { index, change: 'changes', block: 'fmt: { semi: true },' },
+          { index, change: 'removes', block: '' },
+        ]),
+      )('needs a manual merge when the user $change block $index', ({ index, block }) => {
+        mergeOnce('{ "semi": false }\n');
+        const config = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+        const blocks = [...config.matchAll(/fmt: \{[^}]*\},/g)];
+        expect(blocks).toHaveLength(results.length);
+        const { 0: merged, index: start } = blocks[index];
+        write(
+          'vite.config.ts',
+          config.slice(0, start) + block + config.slice(start + merged.length),
+        );
+
+        expect(rerunFull()).toEqual({
+          ...NO_UPDATE,
+          warnings: [expect.stringContaining('already has a fmt config. Merge it manually.')],
+          isActionable: true,
+        });
+      });
     });
 
     it('stays without a warning after `vp fmt` and a new route tree change the block', () => {

@@ -4844,27 +4844,32 @@ function withoutSchema(config: ObjectExpression): ObjectExpression {
 }
 
 /**
- * Whether the `fmt` block has exactly the settings of the Oxfmt JSON config. An earlier run can have
- * merged the file and kept it for a CI workflow or an editor. The block can have more route trees than
- * the file, because Vite+ also adds them after a merge.
+ * Whether each `fmt` block has exactly the settings of the Oxfmt JSON config. An earlier run can have
+ * merged the file and kept it for a CI workflow or an editor. A config function has one block for each
+ * `return`. A block can have more route trees than the file, because Vite+ also adds them after a merge.
  */
 function hasMergedOxfmtConfig(viteConfigPath: string, jsonConfigPath: string): boolean {
   try {
-    const value = existingConfigValue(viteConfigPath, 'fmt');
-    const block = value && parseConfigObject(`(${value.text}\n)`);
-    if (!block) {
-      return false;
-    }
-    const patterns = objectProperty(block, 'ignorePatterns')?.value;
-    const routes =
-      patterns?.type === 'ArrayExpression'
-        ? patterns.elements.flatMap((entry) =>
-            isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
-          )
-        : [];
+    const values = existingConfigValues(viteConfigPath, 'fmt')?.values ?? [];
     const json = fs.readFileSync(jsonConfigPath, 'utf8');
-    const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
-    return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
+    return (
+      values.length > 0 &&
+      values.every(({ text }) => {
+        const block = parseConfigObject(`(${text}\n)`);
+        if (!block) {
+          return false;
+        }
+        const patterns = objectProperty(block, 'ignorePatterns')?.value;
+        const routes =
+          patterns?.type === 'ArrayExpression'
+            ? patterns.elements.flatMap((entry) =>
+                isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
+              )
+            : [];
+        const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
+        return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
+      })
+    );
   } catch {
     return false;
   }
@@ -6774,12 +6779,12 @@ export function readInjectedDefaults(
   }
 }
 
-/** The source text of the existing `configKey` value and where it starts in the file. */
-function existingConfigValue(
+/** The source text of each existing `configKey` value and where it starts in the file. */
+function existingConfigValues(
   viteConfigPath: string,
   configKey: string,
-): { source: string; start: number; text: string } | undefined {
-  // Use the native writer to locate exactly the value it would replace.
+): { source: string; values: Array<{ start: number; text: string }> } | undefined {
+  // Use the native writer to locate exactly the values it would replace.
   const placeholder = `"${randomUUID()}"`;
   const placeholderPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.json`);
   fs.writeFileSync(placeholderPath, placeholder);
@@ -6792,22 +6797,34 @@ function existingConfigValue(
     fs.rmSync(placeholderPath, { force: true });
   }
   const source = fs.readFileSync(viteConfigPath, 'utf8');
-  const [before, after] = marked;
-  // Several config objects, an inserted key, or a shorthand property do not
-  // yield one replaced value.
-  if (
-    marked.length !== 2 ||
-    before.length + after.length > source.length ||
-    !source.startsWith(before) ||
-    !source.endsWith(after)
-  ) {
+  const [before, ...rest] = marked;
+  if (rest.length === 0 || !source.startsWith(before)) {
     return undefined;
   }
-  return {
-    source,
-    start: before.length,
-    text: source.slice(before.length, source.length - after.length),
-  };
+  const values: Array<{ start: number; text: string }> = [];
+  let start = before.length;
+  for (const [index, after] of rest.entries()) {
+    const isLast = index === rest.length - 1;
+    const end = isLast ? source.length - after.length : source.indexOf(after, start);
+    // An inserted key or a shorthand property changes more than the value.
+    if (end < start || !source.startsWith(after, end)) {
+      return undefined;
+    }
+    values.push({ start, text: source.slice(start, end) });
+    start = end + after.length;
+  }
+  return { source, values };
+}
+
+/** The `configKey` value of a Vite config that has only one. */
+function existingConfigValue(
+  viteConfigPath: string,
+  configKey: string,
+): { source: string; start: number; text: string } | undefined {
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return existing?.values.length === 1
+    ? { source: existing.source, ...existing.values[0] }
+    : undefined;
 }
 
 // Both an exclusion and an explicit exception take precedence over our defaults.

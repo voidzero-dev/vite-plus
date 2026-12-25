@@ -3,8 +3,6 @@ import path from 'node:path';
 
 import { parseLiteralCommands } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
-import type { JsonValue } from '../../utils/json-value.ts';
-import { isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -82,45 +80,41 @@ export function rewriteMergedConfigFlags(
   return result;
 }
 
+function mapScripts(
+  scripts: JsonObject | undefined,
+  update: (script: string) => string,
+): JsonObject {
+  return Object.fromEntries(
+    Object.entries(scripts ?? {}).map(([name, script]) => [
+      name,
+      typeof script === 'string' ? update(script) : script,
+    ]),
+  );
+}
+
 function rewriteScripts(
   scripts: JsonObject | undefined,
   directory: string,
   merged: MergedOxcConfigs,
 ): JsonObject {
-  return Object.fromEntries(
-    Object.entries(scripts ?? {}).map(([name, script]) => [
-      name,
-      typeof script === 'string' ? rewriteMergedConfigFlags(script, directory, merged) : script,
-    ]),
-  );
+  return mapScripts(scripts, (script) => rewriteMergedConfigFlags(script, directory, merged));
 }
 
 /** Drop each path that selects one of `configs`, so the search for other configs does not see it. */
 function dropSelectedConfigs(
-  commands: JsonValue = null,
+  scripts: JsonObject,
   directory: string,
   configs: ReadonlySet<string>,
-): JsonValue {
-  if (typeof commands === 'string') {
-    let result = commands;
-    for (const { file, start, end } of findSelectedOxcConfigs(commands, directory).toReversed()) {
+): JsonObject {
+  return mapScripts(scripts, (script) => {
+    let result = script;
+    for (const { file, start, end } of findSelectedOxcConfigs(script, directory).toReversed()) {
       if (configs.has(file)) {
         result = result.slice(0, start) + result.slice(end);
       }
     }
     return result;
-  }
-  if (Array.isArray(commands)) {
-    return commands.map((command) => dropSelectedConfigs(command, directory, configs));
-  }
-  return isObjectValue(commands)
-    ? Object.fromEntries(
-        Object.entries(commands).map(([name, command]) => [
-          name,
-          dropSelectedConfigs(command, directory, configs),
-        ]),
-      )
-    : commands;
+  });
 }
 
 /** Put each script on its own line, without an escape such as `\t` right before a file name. */
@@ -196,8 +190,9 @@ function findUnmergedConfigs(projects: ReadonlyArray<string>, configs: Array<str
 
 /**
  * Find the files that name a merged config, apart from the scripts that the migration can update.
- * The search skips the commands in a `package.json` that select a config in `unmerged`. `inherited`
- * holds the matches in `graph`, whose files the migration can still remove.
+ * The search skips the scripts in a `package.json` that select a config in `unmerged`. It does not
+ * skip `lint-staged` tasks, because they can run in the root. `inherited` holds the matches in
+ * `graph`, whose files the migration can still remove.
  */
 function findOxcConfigReferences(
   rootDir: string,
@@ -238,14 +233,13 @@ function findOxcConfigReferences(
   );
   for (const packageJsonPath of projectPackages) {
     const directory = path.dirname(packageJsonPath);
-    const pkg: { scripts?: JsonObject; 'lint-staged'?: JsonValue } = readJsonFile(packageJsonPath);
+    const pkg: { scripts?: JsonObject } = readJsonFile(packageJsonPath);
     const scripts = dropSelectedConfigs(
       rewriteScripts(pkg.scripts, directory, merged),
       directory,
       unmerged,
     );
-    const lintStaged = dropSelectedConfigs(pkg['lint-staged'], directory, unmerged);
-    collect(stringifyLines({ ...pkg, scripts, 'lint-staged': lintStaged }), packageJsonPath);
+    collect(stringifyLines({ ...pkg, scripts }), packageJsonPath);
     // The scan does not reach a file outside the project or in a gitignored directory.
     for (const [word] of stringifyLines(scripts).matchAll(/[\w@.~\\/-]+/g)) {
       // On Windows, a word that starts with two separators is a network path, such as in a URL.
