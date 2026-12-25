@@ -7,8 +7,9 @@ import { displayRelative, realPath } from '../utils/path.ts';
 import { textsInFiles, UNRESOLVED_TEXT } from './env-file-texts.ts';
 import type { LoadedEnvGraph } from './integration.ts';
 import { autoLoadedGraph, injectedText, loadedEnvironment } from './integration.ts';
-import { appliedGraph, currentLoadRequest } from './load-request.ts';
+import { appliedGraph, currentLoadRequest, recordOwnValue } from './load-request.ts';
 import { envFileDirectories, loadedSchema, startEnvironment } from './process-schema.ts';
+import { processState } from './process-state.ts';
 import { hiddenVariable } from './task-env.ts';
 import { warnOnce } from './warn-once.ts';
 
@@ -55,11 +56,14 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
         continue;
       }
       // varlock writes nothing when this config uses the env that is loaded.
-      // When the last load got another text from a script, it has to load again.
-      if (loaded === undefined || given[name] !== undefined) {
+      // When the last load got another text from a script, or failed after a script
+      // took the variable away, it has to load again.
+      const isWithout = name in given && processState().failedLoad !== undefined;
+      if (loaded === undefined || given[name] !== undefined || isWithout) {
         delete process.env[name];
       } else {
         process.env[name] = loaded;
+        recordOwnValue(name, loaded);
       }
       const last = files.at(-1);
       if (copied && last && value !== expanded && value !== last.text) {

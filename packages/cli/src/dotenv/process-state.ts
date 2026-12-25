@@ -16,8 +16,23 @@ import type { ConfigEnv } from 'vite';
 
 import type { JsonObject } from '../utils/json-value.ts';
 import type { LoadedEnvGraph } from './integration.ts';
+import { autoLoadedGraph } from './integration.ts';
 import type { LoadRequest } from './load-request.ts';
+import { startTestFile } from './test-env-setup.ts';
 import type { VarlockModules } from './varlock-modules.ts';
+
+/** The last load, when it failed. */
+export interface FailedLoad {
+  /** The environment after it. varlock wrote only the graph. */
+  environment: Readonly<NodeJS.ProcessEnv>;
+  /**
+   * The texts that each item can get from server code or from a copy. varlock prints
+   * no graph when a plugin of the schema ends it. Server code then has the last one.
+   */
+  texts?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The text that varlock writes for each item whose value the user set. */
+  overrides?: ReadonlyMap<string, string | undefined>;
+}
 
 /** The schema that this process has. */
 export interface ProcessSchema {
@@ -39,6 +54,8 @@ export interface RootConfig {
 interface ProcessState {
   /** The environment before vite.config.ts changed it. */
   startEnvironment: Readonly<NodeJS.ProcessEnv>;
+  /** The env that `varlock/auto-load` loaded before that, if any. */
+  startGraph?: LoadedEnvGraph;
   /** The variables that Vite+ added, because a cached `vp run` task hides them. */
   addedVariables: Set<string>;
   /** The modules of varlock. A second integration would keep an env of its own. */
@@ -62,6 +79,7 @@ interface ProcessState {
   loadedTexts: Map<string, Set<string>>;
   /** The texts that the user gave each item in all loads, also in those that failed. */
   textsOfUser?: Map<string, Set<string>>;
+  failedLoad?: FailedLoad;
   /** What each graph added to `loadedTexts`. An env that comes back has the texts of its load. */
   textsOfGraphs?: WeakMap<LoadedEnvGraph, ReadonlyMap<string, ReadonlySet<string>>>;
   /** The copies that the process had with a graph whose values varlock does not write. */
@@ -81,8 +99,10 @@ const PROCESS_STATE = Symbol.for('vite-plus:dotenv-process-state');
 /** The state of this process. The first call records the environment. */
 export function processState(): ProcessState {
   const holder: typeof globalThis & { [PROCESS_STATE]?: ProcessState } = globalThis;
+  startTestFile();
   return (holder[PROCESS_STATE] ??= {
     startEnvironment: { ...process.env },
+    startGraph: autoLoadedGraph(),
     addedVariables: new Set(),
     resolutions: new WeakSet(),
     lastCall: Promise.resolve(),

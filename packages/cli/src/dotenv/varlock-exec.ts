@@ -14,15 +14,17 @@ import { execSyncVarlock as execSync, VarlockExecError } from 'varlock/exec-sync
 import { errorMessage } from '../utils/error.ts';
 import { parseEnvGraph } from './env-graph.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { VARLOCK_VARIABLE } from './integration.ts';
+import { injectedItems, VARLOCK_VARIABLE } from './integration.ts';
 import {
   currentLoadRequest,
   recordAppliedGraph,
-  recordFailedGraph,
+  recordFailedLoad,
   requestLoad,
 } from './load-request.ts';
+import { testGraph } from './own-env.ts';
 import { isParentValue } from './parent-env.ts';
 import { hiddenVariable, variablesHiddenFrom } from './task-env.ts';
+import { firstEnvironment } from './test-env-setup.ts';
 import { withVarlockDefaults } from './varlock.ts';
 import { VITE_KEYS } from './vite-env-files.ts';
 
@@ -63,6 +65,31 @@ function withoutViteKeys(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     Object.entries(env).filter(
       ([name, value]) => !VITE_KEYS.has(name) || (name === 'BASE_URL' && value !== '/'),
     ),
+  );
+}
+
+/**
+ * `variables` of a request for a load with `env`. When a test takes its own value of
+ * such a key back, the key has the one of Vitest again. Its name stays, because
+ * varlock can have copied `env` while the test had its value. An item of the tests
+ * never has the value of Vitest, because varlock replaces it.
+ */
+function withoutKeysOfVitest(
+  variables: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  if (env.VITEST_WORKER_ID === undefined) {
+    return variables;
+  }
+  const ofVitest: NodeJS.ProcessEnv = { ...firstEnvironment(), BASE_URL: '/' };
+  const items = injectedItems(testGraph());
+  return Object.fromEntries(
+    Object.entries(variables).map(([name, value]) => [
+      name,
+      VITE_KEYS.has(name) && !Object.hasOwn(items, name) && value === ofVitest[name]
+        ? undefined
+        : value,
+    ]),
   );
 }
 
@@ -162,9 +189,10 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     recordAppliedGraph(knownGraph, environment);
     return { stdout: JSON.stringify(knownGraph), stderr: '' };
   }
+  const start = options.env ?? process.env;
   const env = withVarlockDefaults({
-    ...withoutViteKeys(options.env ?? process.env),
-    ...request.variables,
+    ...withoutViteKeys(start),
+    ...withoutKeysOfVitest(request.variables, start),
     ...request.testEnv,
   });
   // The keys of varlock are in this directory. Only varlock gets it, so the
@@ -192,10 +220,7 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
       error instanceof VarlockExecError
         ? error
         : new VarlockExecError(errorMessage(error), '', '', 1);
-    const graph = parseEnvGraph(failure.stdout);
-    if (graph !== undefined) {
-      recordFailedGraph(graph, environment);
-    }
+    recordFailedLoad(parseEnvGraph(failure.stdout), environment);
     // The integration prints nothing for an error without a text.
     throw request.isProvisional ? new VarlockExecError('', failure.stdout, '', 1) : failure;
   }

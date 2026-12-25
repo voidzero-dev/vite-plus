@@ -6,12 +6,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseEnvGraph } from '../env-graph.ts';
+import { TEST_ENV_MARK } from '../integration.ts';
 import type {
   appliedGraph as AppliedGraph,
   hasLoadedText as HasLoadedText,
   LoadRequest,
   requestLoad as RequestLoad,
 } from '../load-request.ts';
+import { startTestFile } from '../test-env-setup.ts';
 import type { execSyncVarlock as ExecSyncVarlock } from '../varlock-exec.ts';
 import { resetProcessState } from './fake-integration.ts';
 
@@ -194,6 +196,63 @@ describe('execSyncVarlock', () => {
     ]);
     expect(cli.runs[1].options.env).not.toHaveProperty('OTHER');
   });
+
+  it('leaves the env file to varlock when a test takes its own value of a Vite key back', () => {
+    const ofVitest = { BASE_URL: '/', MODE: 'test', PROD: '', DEV: '1' };
+    for (const [name, value] of Object.entries(ofVitest)) {
+      vi.stubEnv(name, value);
+    }
+    // Vite+ records what Vitest wrote.
+    resetProcessState();
+    request({ variables: { ...ofVitest, TITLE: 'test' } });
+    // varlock made its copy while the test had other values.
+    const env = { VITEST_WORKER_ID: '1', BASE_URL: 'http://localhost:4000', MODE: 'staging' };
+    load(env);
+    const names = Object.fromEntries(Object.keys(ofVitest).map((name) => [name, undefined]));
+    expect(cli.runs[0].options.env).toMatchObject({ ...names, TITLE: 'test' });
+    request({ variables: { BASE_URL: 'http://localhost:5000', MODE: 'staging' } });
+    load(env);
+    expect(cli.runs[1].options.env).toMatchObject({
+      BASE_URL: 'http://localhost:5000',
+      MODE: 'staging',
+    });
+    // Another process sets them itself.
+    request({ variables: ofVitest });
+    load();
+    expect(cli.runs[2].options.env).toMatchObject(ofVitest);
+  });
+
+  it('gives varlock a Vite key that a setup file sets before the first command', () => {
+    vi.stubEnv('MODE', 'test');
+    resetProcessState();
+    startTestFile();
+    vi.stubEnv('MODE', 'staging');
+    request({ variables: { MODE: 'staging' } });
+    load({ VITEST_WORKER_ID: '1', MODE: 'staging' });
+    expect(cli.runs[0].options.env).toMatchObject({ MODE: 'staging' });
+  });
+
+  it('gives varlock the address that a setup file and a test set', () => {
+    vi.stubEnv('BASE_URL', 'http://localhost:4000');
+    resetProcessState();
+    // Without a schema of the tests, this is after the setup file.
+    startTestFile();
+    request({ variables: { BASE_URL: 'http://localhost:4000' } });
+    load({ VITEST_WORKER_ID: '1', BASE_URL: 'http://localhost:5000' });
+    expect(cli.runs[0].options.env).toMatchObject({ BASE_URL: 'http://localhost:4000' });
+  });
+
+  it.each([{ value: '/app/' }, {}])(
+    'gives varlock the `/` that a test sets, for the item of the tests: %j',
+    (item) => {
+      vi.stubEnv(TEST_ENV_MARK, 'test');
+      vi.stubEnv('__VARLOCK_ENV', JSON.stringify({ config: { BASE_URL: item } }));
+      resetProcessState();
+      request({ variables: { BASE_URL: '/' } });
+      load({ VITEST_WORKER_ID: '1' });
+      expect(cli.runs[0].options.env).toMatchObject({ BASE_URL: '/' });
+    },
+  );
 
   it('loads until no env file names another hidden variable', () => {
     request();

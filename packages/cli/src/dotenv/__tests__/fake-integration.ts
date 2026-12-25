@@ -8,7 +8,7 @@ import { BUILD_PHASE, loadedText, loadFailed } from '../integration.ts';
 import {
   currentLoadRequest,
   recordAppliedGraph,
-  recordFailedGraph,
+  recordFailedLoad,
   requestLoad,
 } from '../load-request.ts';
 
@@ -49,6 +49,8 @@ export interface FakeVarlock {
    */
   injectsEnv: boolean;
   error: string | undefined;
+  /** Whether a load that fails prints a graph. It does not when a schema plugin ends the process. */
+  printsGraph: boolean;
   loads: Array<FakeLoad>;
   /** The environment of each load that got a graph of an earlier one. */
   restored: Array<string>;
@@ -124,6 +126,11 @@ export function createFakeVarlock(): FakeVarlock {
     });
     const environment = request?.environment ?? '';
     const graph = fake.graphs[environment] ?? fake.graph;
+    if (fake.error !== undefined && !fake.printsGraph) {
+      fake.integration.varlockLastError = fake.error;
+      recordFailedLoad(undefined, environment);
+      return;
+    }
     if (fake.injectsEnv) {
       setVariable('__VARLOCK_ENV', JSON.stringify(graph));
     }
@@ -133,7 +140,7 @@ export function createFakeVarlock(): FakeVarlock {
       recordAppliedGraph(graph, environment);
       inject(graph);
     } else {
-      recordFailedGraph(graph, environment);
+      recordFailedLoad(graph, environment);
     }
   };
   const varlockVitePlugin = (options?: VarlockPluginOptions) => {
@@ -196,6 +203,7 @@ export function createFakeVarlock(): FakeVarlock {
     graphs: {},
     injectsEnv: false,
     error: undefined,
+    printsGraph: true,
     loads: [],
     restored: [],
     configured: [],
@@ -211,4 +219,6 @@ export function createFakeVarlock(): FakeVarlock {
 export function resetProcessState(): void {
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-process-state'));
   Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-test-env'));
+  Reflect.deleteProperty(globalThis, Symbol.for('vite-plus:dotenv-first-env'));
+  Reflect.deleteProperty(process, Symbol.for('vite-plus:dotenv-first-env'));
 }

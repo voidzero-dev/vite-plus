@@ -14,6 +14,7 @@ import { injectedText, loadFailed, TEST_ENV_MARK } from './integration.ts';
 import {
   currentLoadRequest,
   forgetAppliedGraph,
+  hasFailedValue,
   isLoadedValue,
   isTextOfUser,
   loadedNames,
@@ -34,9 +35,13 @@ import { envPrefixes, isClientKey, withEnvironment } from './vite-env-files.ts';
 import type { ClientEnvConfig } from './vite5.ts';
 
 /** The env of the tests in a worker of `vp test`, when they have a schema. */
-function testGraph(): LoadedEnvGraph | undefined {
+export function testGraph(): LoadedEnvGraph | undefined {
   const { __VARLOCK_ENV: graph = '', [TEST_ENV_MARK]: mark } = startEnvironment();
-  return mark !== undefined && isTestWorker() ? parseEnvGraph(graph) : undefined;
+  if (mark === undefined || !isTestWorker()) {
+    return undefined;
+  }
+  // Code under test can import `varlock/auto-load`, which can encrypt the graph.
+  return parseEnvGraph(graph) ?? processState().startGraph;
 }
 
 /**
@@ -55,25 +60,23 @@ function hadTextOfUser({ userEnv }: VarlockModules, name: string, text: string):
  * Whether a config, a plugin, or a script changed the variable `name`, so that it
  * has no value of varlock and no copy.
  *
- * varlock writes nothing for a load that fails. The process then still has what the
- * load got, unless the request hides it. So a script can set the variable to a text
- * of an earlier load, as `vi.unstubAllEnvs()` does after a test that deletes it.
- * Server code can write a value of the failed load, so a variable that this load did
- * not get counts only when it has a value of the user again.
+ * varlock writes nothing for a load that fails. So after it, a script can set the
+ * variable to a text of an earlier load, as `vi.unstubAllEnvs()` does after a test
+ * that deletes it. But server code can write the values of the failed load.
  */
 export function isSetByScript(varlock: VarlockModules, name: string): boolean {
   const value = process.env[name];
   if (!isLoadedValue(name, value)) {
     return true;
   }
-  const { variables = {}, hiddenVariables = {} } = currentLoadRequest() ?? {};
-  if (!loadFailed(varlock.integration) || Object.hasOwn(hiddenVariables, name)) {
+  if (!loadFailed(varlock.integration) || hasFailedValue(name, value)) {
     return false;
   }
-  const given = variables[name];
+  const given = currentLoadRequest()?.variables[name];
   if (value === undefined) {
     return Boolean(given);
   }
+  // A variable that the load did not get counts only when it has a value of the user.
   return value !== given && (given !== undefined || hadTextOfUser(varlock, name, value));
 }
 

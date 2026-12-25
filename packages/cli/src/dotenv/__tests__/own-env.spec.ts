@@ -12,7 +12,7 @@ import { TEST_ENV_MARK } from '../integration.ts';
 import {
   appliedGraph,
   recordAppliedGraph,
-  recordFailedGraph,
+  recordFailedLoad,
   requestLoad,
 } from '../load-request.ts';
 import { loadEnv, restoreClientEnv, unloadUnusedSchema } from '../own-env.ts';
@@ -38,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   resetProcessState();
   fs.rmSync(root, { recursive: true, force: true });
@@ -141,6 +142,19 @@ describe('in a test file, whose process has the env of the tests', () => {
     expect(loadEnv('production', root)).toEqual({ ...own, VITE_PIN: 'by the test' });
     // The test reads them.
     expect(process.env).toMatchObject({ VITE_API: 'tests', TOKEN: 'tests' });
+  });
+
+  it('`loadEnv` has no value of the tests when `varlock/auto-load` encrypted their graph', () => {
+    vi.stubEnv('__VARLOCK_ENV', 'varlock:v1:encrypted');
+    // The code under test imported it before the first command.
+    vi.stubGlobal('__varlockLoadedEnv', graph);
+    startEnvironment();
+    const env = loadEnv('production', root, '');
+    expect(env).toMatchObject({ VITE_API: 'own', TOKEN: 'own', VITE_SHELL: 'shell' });
+    expect(env).not.toHaveProperty('VITE_PIN');
+    // The integration replaces the graph when an app loads its schema.
+    vi.stubGlobal('__varlockLoadedEnv', { config: { VITE_API: { value: 'app' } } });
+    expect(loadEnv('production', root, '')).toEqual(env);
   });
 
   it('`loadEnv` has the env of the tests for their mode and directory', () => {
@@ -260,7 +274,7 @@ describe('loadEnv', () => {
     loadSchemaWith({ VITE_API: 'schema', VITE_KEY: 'schema' });
     const failed = { config: { VITE_API: { value: 'invalid' }, VITE_KEY: { value: 'other' } } };
     varlock.integration.varlockLoadedEnv = failed;
-    recordFailedGraph(failed, 'production');
+    recordFailedLoad(failed, 'production');
     // Server code of `vp dev` wrote it.
     vi.stubEnv('VITE_KEY', 'other');
     expect(loadEnv('production', root)).toEqual({ VITE_API: 'own', VITE_KEY: 'own' });
@@ -276,7 +290,21 @@ describe('loadEnv', () => {
       variables: { VITE_API: undefined },
     });
     varlock.integration.varlockLastError = 'VITE_API is required';
+    vi.stubEnv('VITE_API', undefined);
+    recordFailedLoad({ config: { VITE_API: {} } }, 'production');
+    vi.stubEnv('VITE_API', 'shell');
     expect(loadEnv('production', root)).toEqual({ VITE_API: 'shell' });
+  });
+
+  it('has the text of the shell after a load that failed, and not the value', () => {
+    vi.stubEnv('VITE_FLAG', '1');
+    const graph = { config: { VITE_FLAG: { value: true } }, overrideKeys: ['VITE_FLAG'] };
+    loadSchemaWith({ VITE_FLAG: 'true' }, { VITE_FLAG: '1' });
+    recordAppliedGraph(graph, 'production');
+    varlock.integration.varlockLoadedEnv = graph;
+    varlock.integration.varlockLastError = 'another item is invalid';
+    recordFailedLoad(graph, 'production');
+    expect(loadEnv('production', root)).toEqual({ VITE_FLAG: '1' });
   });
 
   it('has the variables that the earlier config set', () => {
