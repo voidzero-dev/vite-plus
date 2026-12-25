@@ -382,6 +382,33 @@ describe('cleanup of merged Oxc configs', () => {
     expect(warning?.includes('packages/a')).toBe(exists('packages/a/.oxlintrc.jsonc'));
   });
 
+  it('keeps a config that a connected TypeScript config imports', () => {
+    write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+    write('packages/a/package.json', {
+      name: 'a',
+      type: 'module',
+      scripts: { lint: 'oxlint -c oxlint.config.ts && oxfmt -c .oxfmtrc.json' },
+    });
+    write('packages/a/.oxfmtrc.json', { semi: false });
+    write(
+      'packages/a/oxlint.config.ts',
+      "import base from '../../.oxlintrc.json' with { type: 'json' };\n\nexport default { extends: [base] };\n",
+    );
+
+    expect(migrate(['a']).warnings).toEqual([
+      expect.stringContaining('Kept .oxlintrc.json, still in use by packages/a/oxlint.config.ts.'),
+    ]);
+
+    expect(exists('.oxlintrc.json')).toBe(true);
+    expect(exists('packages/a/.oxfmtrc.json')).toBe(false);
+    expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual({
+      lint: 'vp lint -c vite.config.ts && vp fmt',
+    });
+    expect(fs.readFileSync(path.join(project, 'packages/a/vite.config.ts'), 'utf8')).toContain(
+      "import oxlintConfig from './oxlint.config.js';",
+    );
+  });
+
   it('updates the scripts of a workspace', () => {
     write('package.json', {
       name: 'root',

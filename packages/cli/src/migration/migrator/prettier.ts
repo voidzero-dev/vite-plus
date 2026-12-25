@@ -30,6 +30,7 @@ import {
   appendRouteTreeIgnores,
   collectInstalledPackageCounts,
   collectWorkspaceDirs,
+  createEsmViteConfig,
   getWorkspaceProjectPaths,
   keepImportedDevDependencies,
   readInjectedDefaults,
@@ -238,6 +239,8 @@ export async function migratePrettierToOxfmt(
       }
     }
 
+    // `vp fmt --migrate` creates `vite.config.ts`.
+    createEsmViteConfig(projectPath, true, options?.report);
     try {
       spinner.start('Migrating Prettier config to Oxfmt...');
       const result = await runPrettierMigrateStep(
@@ -464,7 +467,7 @@ function hasOtherLintConfig(projectPath: string, packages?: Array<WorkspacePacka
   return collectWorkspaceDirs(rootDir, { packages }).some((start) => {
     for (let dir = path.resolve(start); !seen.has(dir); dir = path.dirname(dir)) {
       seen.add(dir);
-      if (dir !== rootDir && detectOxlintConfig(dir)) {
+      if ((dir !== rootDir && detectOxlintConfig(dir)) || detectConfigs(dir).oxlintModuleConfig) {
         return true;
       }
       const file = findViteConfig(dir);
