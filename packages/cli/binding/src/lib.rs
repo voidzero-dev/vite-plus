@@ -100,9 +100,9 @@ pub struct CliOptions {
     pub explicit_chdir: Option<bool>,
     /// Original shell directory for dev suggestions.
     pub invocation_dir: Option<String>,
-    /// Return the `vp dev` command in `RunResult.devCommand` instead of
-    /// starting it, so that the launcher runs Vite in its own process.
-    pub dev_in_process: Option<bool>,
+    /// Return the `vp dev` or `vp preview` command in `RunResult.viteCommand`
+    /// instead of starting it, so that the launcher runs Vite in its own process.
+    pub vite_in_process: Option<bool>,
     /// CLI arguments (should be process.argv.slice(2) from JavaScript)
     pub args: Option<Vec<String>>,
     /// Host Node.js version (`process.version`), used for the package-manager
@@ -121,15 +121,15 @@ pub struct CliOptions {
 /// The result of [`run`].
 #[napi(object, object_from_js = false)]
 pub struct RunResult {
-    /// The exit code. It is 0 when `devCommand` is set.
+    /// The exit code. It is 0 when `viteCommand` is set.
     pub exit_code: i32,
-    /// The `vp dev` command for the launcher to run in its own process.
-    pub dev_command: Option<DevCommand>,
+    /// The Vite command for the launcher to run in its own process.
+    pub vite_command: Option<ViteCommand>,
 }
 
 /// A `node <entry> ...` command that the launcher runs in its own process.
 #[napi(object, object_from_js = false)]
-pub struct DevCommand {
+pub struct ViteCommand {
     /// The JavaScript entry point to import.
     pub entry: String,
     /// The arguments after the entry point.
@@ -142,7 +142,7 @@ pub struct DevCommand {
     pub note: Option<String>,
 }
 
-impl From<cli::InProcessCommand> for DevCommand {
+impl From<cli::InProcessCommand> for ViteCommand {
     fn from(command: cli::InProcessCommand) -> Self {
         Self {
             entry: command.entry.to_string(),
@@ -279,7 +279,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let args = options.args;
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
-    let in_process_dev = options.dev_in_process.unwrap_or(false);
+    let in_process_vite = options.vite_in_process.unwrap_or(false);
     let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
@@ -308,7 +308,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
                 resolve_universal_vite_config_tsf,
             ),
             node_version,
-            in_process_dev,
+            in_process_vite,
             invocation_dir,
         };
 
@@ -335,10 +335,10 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
 
     match result {
         Ok(cli::Outcome::Exit(status)) => {
-            Ok(RunResult { exit_code: status.0.into(), dev_command: None })
+            Ok(RunResult { exit_code: status.0.into(), vite_command: None })
         }
         Ok(cli::Outcome::InProcess(command)) => {
-            Ok(RunResult { exit_code: 0, dev_command: Some(command.into()) })
+            Ok(RunResult { exit_code: 0, vite_command: Some(command.into()) })
         }
         Err(e) => {
             tracing::error!("Rust error: {:?}", e);

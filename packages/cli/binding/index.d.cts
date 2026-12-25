@@ -4291,10 +4291,10 @@ export interface CliOptions {
   /** Original shell directory for dev suggestions. */
   invocationDir?: string;
   /**
-   * Return the `vp dev` command in `RunResult.devCommand` instead of
-   * starting it, so that the launcher runs Vite in its own process.
+   * Return the `vp dev` or `vp preview` command in `RunResult.viteCommand`
+   * instead of starting it, so that the launcher runs Vite in its own process.
    */
-  devInProcess?: boolean;
+  viteInProcess?: boolean;
   /** CLI arguments (should be process.argv.slice(2) from JavaScript) */
   args?: Array<string>;
   /**
@@ -4376,20 +4376,6 @@ export interface DetectWorkspaceResult {
   packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
-}
-
-/** A `node <entry> ...` command that the launcher runs in its own process. */
-export interface DevCommand {
-  /** The JavaScript entry point to import. */
-  entry: string;
-  /** The arguments after the entry point. */
-  args: Array<string>;
-  /** The working directory. */
-  cwd: string;
-  /** Environment variables that differ from the launcher's environment. */
-  env: Record<string, string>;
-  /** Diagnostic to print before starting Vite. */
-  note?: string;
 }
 
 /** Build documentation links with the same compiled origin as the native CLI. */
@@ -4926,10 +4912,10 @@ export interface RunCommandResult {
 
 /** The result of [`run`]. */
 export interface RunResult {
-  /** The exit code. It is 0 when `devCommand` is set. */
+  /** The exit code. It is 0 when `viteCommand` is set. */
   exitCode: number;
-  /** The `vp dev` command for the launcher to run in its own process. */
-  devCommand?: DevCommand;
+  /** The Vite command for the launcher to run in its own process. */
+  viteCommand?: ViteCommand;
 }
 
 /**
@@ -5025,6 +5011,20 @@ export declare function upsertJsonConfig(
   jsonConfigPath: string,
   configKey: string,
 ): MergeJsonConfigResult;
+
+/** A `node <entry> ...` command that the launcher runs in its own process. */
+export interface ViteCommand {
+  /** The JavaScript entry point to import. */
+  entry: string;
+  /** The arguments after the entry point. */
+  args: Array<string>;
+  /** The working directory. */
+  cwd: string;
+  /** Environment variables that differ from the launcher's environment. */
+  env: Record<string, string>;
+  /** Diagnostic to print before starting Vite. */
+  note?: string;
+}
 
 /** Render the Vite+ header using the Rust implementation. */
 export declare function vitePlusHeader(): string;

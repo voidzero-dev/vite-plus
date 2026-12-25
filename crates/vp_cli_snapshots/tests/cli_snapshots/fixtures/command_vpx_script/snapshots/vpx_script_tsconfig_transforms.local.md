@@ -47,6 +47,114 @@ first-name Ada Ada! Ada!
 [ 'first-name' ] false false
 ```
 
+## `cd plain && vpx ./decorator-order.ts`
+
+Decorators and initializers on a class and on its static and instance elements run in the TC39 order, as with tsx
+
+```
+evaluate outer class
+evaluate inner class
+evaluate field
+evaluate accessor
+evaluate outer method
+evaluate inner method
+evaluate getter
+evaluate static field
+evaluate static accessor
+evaluate static method
+call static accessor
+call static method
+call accessor
+call inner method
+call outer method
+call getter
+call static field
+call field
+call inner class
+call outer class
+addInitializer static method
+value of static field
+init static field
+addInitializer static field
+value of static accessor
+init static accessor
+addInitializer static accessor
+static block
+addInitializer inner class
+addInitializer outer class
+--- new Example()
+addInitializer inner method
+addInitializer outer method
+addInitializer getter
+value of field
+init field
+addInitializer field
+value of accessor
+init accessor
+addInitializer accessor
+constructor body
+[
+  'field, decorated',
+  'accessor, decorated',
+  'static field, decorated',
+  'static accessor, decorated'
+]
+```
+
+## `cd plain && VP_NODE_VERSION=22.18.0 vpx ./decorator-order.ts`
+
+The off-thread hooks give the same order
+
+```
+evaluate outer class
+evaluate inner class
+evaluate field
+evaluate accessor
+evaluate outer method
+evaluate inner method
+evaluate getter
+evaluate static field
+evaluate static accessor
+evaluate static method
+call static accessor
+call static method
+call accessor
+call inner method
+call outer method
+call getter
+call static field
+call field
+call inner class
+call outer class
+addInitializer static method
+value of static field
+init static field
+addInitializer static field
+value of static accessor
+init static accessor
+addInitializer static accessor
+static block
+addInitializer inner class
+addInitializer outer class
+--- new Example()
+addInitializer inner method
+addInitializer outer method
+addInitializer getter
+value of field
+init field
+addInitializer field
+value of accessor
+init accessor
+addInitializer accessor
+constructor body
+[
+  'field, decorated',
+  'accessor, decorated',
+  'static field, decorated',
+  'static accessor, decorated'
+]
+```
+
 ## `cd plain && vpx ./quoted-field.ts`
 
 An instance field with a quoted name fails, because Oxc 0.164 loses the name

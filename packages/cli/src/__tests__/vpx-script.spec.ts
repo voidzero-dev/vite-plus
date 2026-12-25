@@ -290,6 +290,17 @@ describe('packageInvocation', () => {
     });
     expect(runPackage(['./tools'], dir)).toEqual({ command: 'dlx', args: ['./tools'] });
   });
+
+  it('does not take an `@` in an explicit path for a version', () => {
+    const dir = project({ '@scope/deploy.sh': '', 'tools@2/package.json': '{}' });
+    chmodSync(path.join(dir, '@scope/deploy.sh'), 0o755);
+    expect(runPackage(['./@scope/deploy.sh', 'x'], dir)).toEqual({
+      command: 'run',
+      file: path.join(dir, '@scope/deploy.sh'),
+      args: ['x'],
+    });
+    expect(runPackage(['./tools@2'], dir)).toEqual({ command: 'dlx', args: ['./tools@2'] });
+  });
 });
 
 describe('script hooks', () => {

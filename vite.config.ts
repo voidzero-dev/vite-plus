@@ -134,6 +134,10 @@ export default defineConfig({
     ],
   },
   test: {
+    // The root disk of a macOS CI runner can stop for about 6 s, and tests that
+    // write files wait for it. Vitest's 5 s default is also too short for some
+    // tests on slow runners.
+    testTimeout: 15_000,
     exclude: [
       './ecosystem-ci/**',
       './vite/**',

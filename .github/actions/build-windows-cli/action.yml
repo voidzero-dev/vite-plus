@@ -66,6 +66,7 @@ runs:
       with:
         save-cache: ${{ inputs.save-cache }}
         cache-key: windows-cli-cross-${{ inputs.profile }}
+        reuse-rolldown-crates: 'true'
 
     - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
       if: steps.binaries-cache.outputs.cache-hit != 'true'
@@ -73,10 +74,12 @@ runs:
     # --skip-format: formatting the generated index.cjs/index.d.cts needs the
     # repo vite config, which imports the not-yet-built vite-plus dist; this
     # action skips the TS builds on purpose.
+    # --binary-only: the artifact holds only the binaries, and type generation
+    # makes Cargo rebuild the cached Rolldown crates.
     - name: Build NAPI binding
       if: steps.binaries-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -x --skip-format
+      run: pnpm --filter=vite-plus build-native --profile "$INPUTS_PROFILE" --target x86_64-pc-windows-msvc -x --skip-format --binary-only
       env:
         INPUTS_PROFILE: ${{ inputs.profile }}
         DEBUG: 'napi:*'
