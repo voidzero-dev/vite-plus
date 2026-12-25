@@ -107,12 +107,16 @@ function variablesSetSince(
 }
 
 /**
- * The hidden variables of the load for `request` that nobody set since: the
- * process still has the values of the load in their place.
+ * The hidden variables of the load for `request`, as they are now. The process has
+ * the values of the load in place of those that nobody changed since.
  */
 function hiddenVariables(request: LoadRequest | undefined): NodeJS.ProcessEnv {
-  const variables = Object.entries(request?.hiddenVariables ?? {});
-  return Object.fromEntries(variables.filter(([name]) => isLoadedValue(name, process.env[name])));
+  return Object.fromEntries(
+    Object.entries(request?.hiddenVariables ?? {}).map(([name, hidden]) => {
+      const value = process.env[name];
+      return [name, isLoadedValue(name, value) ? hidden : value];
+    }),
+  );
 }
 
 /** All variables that a config, a plugin, or a script set until now, also the hidden ones. */
