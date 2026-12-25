@@ -137,22 +137,34 @@ function readInheritedBunExclusions(): Set<string> {
     : new Set();
 }
 
-function expandPnpmrcKey(key: string): string {
-  return key.replaceAll(/(?<!\\)\$\{([^${}]+)\}/g, (token, expression: string) => {
+const PNPMRC_VARIABLE = /(?<!\\)(\\*)\$\{([^${}]+)\}/g;
+
+function expandPnpmrcKey(key: string, rejectUnset = false): string {
+  return key.replaceAll(PNPMRC_VARIABLE, (token, escapes: string, expression: string) => {
+    if (escapes.length % 2) {
+      return token.slice((escapes.length + 1) / 2);
+    }
     const [, name, colon, fallback] = /([^:-]+)(:?)-(.+)/.exec(expression) ?? ['', expression];
     const value = process.env[name];
-    return (colon && value === '' ? fallback : (value ?? fallback)) ?? token;
+    const expanded = colon && value === '' ? fallback : (value ?? fallback);
+    if (rejectUnset && expanded === undefined) {
+      throw new TypeError('Unresolved pnpm setting');
+    }
+    return expanded === undefined ? token : escapes.slice(escapes.length / 2) + expanded;
   });
 }
 
-function readPnpmrc(
-  source: string,
-): { 'minimum-release-age'?: unknown; [PNPMRC_EXCLUSIONS]?: unknown } | undefined {
+function readPnpmrc(source: string, rejectUnset = false): ReturnType<typeof parseIni> | undefined {
   try {
     // pnpm 10's ini parser treats a section header with trailing space as a bare key.
     const settings = parseIni(source.replaceAll(/^\[[^\]\r\n]*\][^\S\r\n]+$/gm, ''));
     return Object.fromEntries(
-      Object.entries(settings).map(([key, value]) => [expandPnpmrcKey(key), value]),
+      Object.entries(settings).map(([key, value]) => {
+        if (rejectUnset && typeof value === 'string') {
+          expandPnpmrcKey(value, true);
+        }
+        return [expandPnpmrcKey(key, rejectUnset), value];
+      }),
     );
   } catch {
     return undefined;
@@ -200,6 +212,12 @@ function readFileIfExists(file: string): string {
   }
 }
 
+function pnpmfileHasExclusions(root: string, ...files: Array<unknown>): boolean {
+  const mentionsExclusions = (file: string) =>
+    readFileIfExists(path.resolve(root, file)).includes('minimumReleaseAgeExclude');
+  return files.flat().some((file) => typeof file === 'string' && mentionsExclusions(file));
+}
+
 /** Whether `version`, which can also be a range, allows a pnpm version in `range`. */
 function pnpmCanBeIn(version: string | undefined, range: string): boolean {
   // Without a version, or with a tag such as `latest`, the newest pnpm installs the project.
@@ -219,11 +237,23 @@ function toPnpmUserExclusions(value: unknown): PnpmUserExclusions {
 function readInheritedPnpmrcExclusions(
   projectPath: string,
   npm: string,
+  hasRcList: boolean,
 ): PnpmUserExclusions | undefined {
   try {
     const settings = parseJsonValue(runNpmConfig(projectPath, npm, ['list', '--json']) ?? '');
-    const value = isJsonObject(settings) ? settings[PNPMRC_EXCLUSIONS] : null;
-    return value === undefined || value === '' ? undefined : toPnpmUserExclusions(value);
+    if (
+      !isJsonObject(settings) ||
+      [settings.userconfig, settings.globalconfig].some(
+        (file) => typeof file === 'string' && !readPnpmrc(readFileIfExists(file), true),
+      ) ||
+      pnpmfileHasExclusions(projectPath, settings['global-pnpmfile'], settings.globalPnpmfile)
+    ) {
+      return null;
+    }
+    const value = settings[PNPMRC_EXCLUSIONS];
+    return value === undefined || (value === '' && !hasRcList)
+      ? undefined
+      : toPnpmUserExclusions(value);
   } catch {
     return null;
   }
@@ -235,7 +265,17 @@ function readPnpmYamlExclusions(file: string): PnpmUserExclusions | undefined {
     // pnpm also ends a line at a carriage return alone.
     const source = readFileIfExists(file).replaceAll(/\r\n?/g, '\n');
     const settings: unknown = parseYaml(source, { merge: true, maxAliasCount: -1 });
-    const value = isYamlMapping(settings) ? settings.minimumReleaseAgeExclude : undefined;
+    if (!isYamlMapping(settings)) {
+      return undefined;
+    }
+    const {
+      globalPnpmfile,
+      'global-pnpmfile': globalHook,
+      minimumReleaseAgeExclude: value,
+    } = settings;
+    if (pnpmfileHasExclusions(path.dirname(file), globalPnpmfile, globalHook)) {
+      return null;
+    }
     return value === undefined || value === null ? undefined : toPnpmUserExclusions(value);
   } catch {
     // A failed read cannot establish that there is no user list.
@@ -252,10 +292,15 @@ function readPnpmUserExclusions(
   const configDir = getPnpmConfigDir(projectPath);
   const found: Array<PnpmUserExclusions | undefined> = [];
   if (pnpmCanBeIn(pnpmVersion, '<11.0.0-0')) {
-    found.push(readInheritedPnpmrcExclusions(projectPath, npm));
-    const rc = readPnpmrc(readFileIfExists(path.join(configDir, 'rc')));
-    if (!rc || Object.hasOwn(rc, PNPMRC_EXCLUSIONS)) {
+    const rcSource = readFileIfExists(path.join(configDir, 'rc'));
+    const rc = readPnpmrc(rcSource);
+    const value: unknown = rc?.[PNPMRC_EXCLUSIONS];
+    const hasRcList = value !== undefined && value !== '';
+    found.push(readInheritedPnpmrcExclusions(projectPath, npm, hasRcList));
+    if (!rc || pnpmfileHasExclusions(projectPath, rc['global-pnpmfile'], rc.globalPnpmfile)) {
       found.push(null);
+    } else if (hasRcList) {
+      found.push(readPnpmrc(rcSource, true) ? toPnpmUserExclusions(value) : null);
     }
   }
   if (pnpmCanBeIn(pnpmVersion, '>=11.0.0-0')) {
@@ -324,21 +369,37 @@ function rewritePnpmExclusions(
     }
   }
 
-  const rcList = rc?.[PNPMRC_EXCLUSIONS];
+  const rcList: unknown = rc?.[PNPMRC_EXCLUSIONS];
   const useNpmrc = yamlList === undefined && rcList !== undefined && rcList !== '';
-  const packages = pnpmCanBeIn(pnpmVersion, '<10.17.0-0')
-    ? [...collectExactExemptPackages(), 'vite']
-    : [...RELEASE_AGE_EXEMPT_PACKAGES, ...(pnpmCanBeIn(pnpmVersion, '<10.19.0-0') ? ['vite'] : [])];
   const configured = useNpmrc ? rcList : yamlList;
   const names: Array<unknown> = Array.isArray(configured) ? configured : [];
-  const missing = packages.filter((name) => !names.includes(name));
+  const pins = names.map((name) =>
+    typeof name === 'string' ? /^((?:@[^@/\s]+\/)?[^!@/\s]+)@.+/.exec(name)?.[1] : undefined,
+  );
+  const legacy = pnpmCanBeIn(pnpmVersion, '<10.17.0-0');
+  const exact = legacy || pins.some(Boolean) ? [...collectExactExemptPackages(), 'vite'] : [];
+  const packages = legacy
+    ? exact
+    : [
+        ...RELEASE_AGE_EXEMPT_PACKAGES.flatMap((pattern) =>
+          pins.some((pin) => pin && !exact.includes(pin) && minimatch(pin, pattern))
+            ? exact.filter((name) => minimatch(name, pattern))
+            : [pattern],
+        ),
+        ...(pnpmCanBeIn(pnpmVersion, '<10.19.0-0') ? ['vite'] : []),
+      ];
+  const missing = packages.filter((name) => {
+    const index = names.indexOf(name);
+    return index === -1 || pins.slice(0, index).some((pin) => pin && minimatch(pin, name));
+  });
   // Positive entries narrow a list of negations in pnpm 10.17 and 10.18.
   const patterns = useNpmrc ? names.filter(Boolean) : names;
   const onlyNegations =
     patterns.length > 0 &&
     pnpmCanBeIn(pnpmVersion, '>=10.17.0-0 <10.19.0-0') &&
     patterns.every((name) => typeof name === 'string' && name.startsWith('!'));
-  if (missing.length === 0 || onlyNegations) {
+  const dropsProjectRc = yamlAge !== undefined && useNpmrc && !readPnpmrc(source, true);
+  if ((missing.length === 0 || onlyNegations) && !dropsProjectRc) {
     return false;
   }
   const updated =
@@ -347,8 +408,19 @@ function rewritePnpmExclusions(
   const firstList =
     !useNpmrc &&
     (yamlList === undefined || (yamlList === null && pnpmCanBeIn(pnpmVersion, '>=12.0.0-0')));
+  const configDeps = settings?.configDependencies;
+  const pluginFiles = Object.keys(isYamlMapping(configDeps) ? configDeps : {}).flatMap((name) =>
+    ['cjs', 'mjs'].map((ext) => `node_modules/.pnpm-config/${name}/pnpmfile.${ext}`),
+  );
+  const defaults = ['.pnpmfile.cjs', '.pnpmfile.mjs'];
+  const hasProjectHook =
+    firstList &&
+    pnpmfileHasExclusions(projectPath, defaults, settings?.pnpmfile, rc?.pnpmfile, pluginFiles);
   const hidden =
-    (yamlList === undefined && !rc) || (useNpmrc && updated === undefined)
+    dropsProjectRc ||
+    hasProjectHook ||
+    (yamlList === undefined && !rc) ||
+    (useNpmrc && updated === undefined)
       ? [null]
       : firstList
         ? readPnpmUserExclusions(projectPath, npm, pnpmVersion)
