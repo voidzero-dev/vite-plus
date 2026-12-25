@@ -105,7 +105,7 @@ for (const load of Object.values(routes)) {
 `vpx` supports these forms:
 
 - A relative pattern (`./` or `../`), or an array of them. A pattern that starts with `!` removes matches: `'!**/*.test.ts'` removes the test files, and `'!**/__tests__/**'` removes a folder with all its files.
-- `eager: true`, which puts the modules in the object, in place of functions that import them. The modules run before the file's own imports, so set up the environment with `--env-file` or `--import`, not with `import './env.ts'`.
+- `eager: true`, which puts the modules in the object, in place of functions that import them. An eager call becomes static imports, so the modules run before the file's own imports, also when the call is in a branch that never runs. Set up the environment with `--env-file` or `--import`, not with `import './env.ts'`.
 - `import: '<name>'`, which takes one export of each module.
 - `base: './<folder>'`, which starts the patterns and the keys from another folder.
 - `exhaustive: true`, which also matches names that start with `.` and files in `node_modules`, and `caseSensitive: false`.
@@ -129,6 +129,8 @@ const sql = files.map((file) => readFileSync(join(import.meta.dirname, file), 'u
 Each entry loads the file that its key names: `./routes/hello.js` loads `hello.js`, also when `hello.ts` is next to it.
 
 A file that uses `import.meta.glob` is an ES module, like any file that uses `import.meta`. `vpx` replaces each direct call with the object before the file runs. So `typeof import.meta.glob` is `'undefined'`, and a call with a cast, such as `(import.meta as any).glob()`, fails. `vpx` does not replace calls in JavaScript dependencies.
+
+A condition does not stop an eager call. If a script that also runs in Vite has an eager glob of `.vue` files behind `typeof import.meta.glob === 'function'`, Node.js still loads the `.vue` files and stops with a `SyntaxError`. Leave out `eager`, or move the call to its own file and import that file in the branch, for example with `await import('./pages.ts')`.
 
 [`vp pack`](/guide/pack) and [`vp build`](/guide/build) do not support every pattern that `vpx` supports, and print no warning when a pattern matches nothing. If you also bundle the script:
 

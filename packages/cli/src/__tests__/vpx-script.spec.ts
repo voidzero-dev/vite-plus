@@ -459,6 +459,8 @@ describe('glob imports', () => {
 
   it('expands import.meta.glob only after the loader turns it on', () => {
     const dir = project(GLOB_PROJECT);
+    // `OXC_IMPORT_GLOB=1` in the caller's environment turns it on from the start.
+    oxcNode.setImportGlob(false);
     expect(transformServer(dir)).toContain('import.meta.glob(');
     expect(oxcNode.takeWatchGlobs()).toEqual([]);
 

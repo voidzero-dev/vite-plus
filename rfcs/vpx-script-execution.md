@@ -256,7 +256,7 @@ In this section, a **glob call** is a direct call of `import.meta.glob()`, the *
 
 - **Keys** are relative to the importer, or to `base`, and sorted. The importer is not in the map.
 - **Exact files.** An entry loads the file that its key names: `./hello.js` loads `hello.js`, also when `hello.ts` is next to it.
-- **Eager order.** The modules of an `eager` call run before the importer's own imports, as in Vite.
+- **Eager calls.** An `eager` call becomes static imports, as in Vite. The modules run before the importer's own imports, also when the call is in a branch that never runs. A test for `import.meta.glob` around an `eager` call of `.vue` files does not prevent the `SyntaxError` from Node.js.
 - **Module format.** A file with a glob call is an ES module, like any file with `import.meta`. A `.cts` or `.cjs` file is CommonJS, so `import.meta` in it is an error, with or without a glob call.
 - **Scope.** Only a glob call expands, so `typeof import.meta.glob` is `'undefined'`. A call with a cast, such as `(import.meta as any).glob()`, stays as written and throws the `is not a function` error, also in `vp pack`. Vite's dev plugin runs after the TypeScript transform and expands it. A call in a JavaScript dependency also stays as written, because the loader runs dependencies as published.
 
