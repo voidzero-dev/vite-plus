@@ -1,9 +1,9 @@
 // Snapshots redact durations, so check the time here. delay.cjs adds 500 ms to each of the two
 // formatting passes and 3 s to lint.
 //
-// A CI runner can pause for seconds, so a fixed upper limit can fail without a bug. Compare with
-// the total time: lint takes at least 3 s of it, so a formatting time within 3 s of the total
-// includes lint.
+// The disk of a CI runner can stop for seconds, so a fixed upper limit can fail without a bug.
+// Compare with the total time: lint takes at least 3 s of it, so a formatting time within 3 s of
+// the total includes lint.
 import { execSync } from "node:child_process";
 
 const start = performance.now();
