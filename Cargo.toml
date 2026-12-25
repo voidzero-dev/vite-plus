@@ -150,6 +150,15 @@ useless_format = "allow"
 useless_let_if_seq = "allow"
 useless_vec = "allow"
 wrong_self_convention = "allow"
+# TODO: remove these entries when the Rolldown pin includes rolldown/rolldown#12594.
+# Clippy 1.101 reports these lints in Rolldown, and that pull request fixes them.
+deprecated_attributes_without_since = "allow"
+ifs_as_logical_ops = "allow"
+items_after_test_module = "allow"
+needless_borrows_for_generic_args = "allow"
+new_instead_of_clear = "allow"
+try_from_instead_of_from_str = "allow"
+unnecessary_box_pin = "allow"
 
 [workspace.dependencies]
 anyhow = "1.0.103"
