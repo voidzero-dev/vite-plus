@@ -283,7 +283,7 @@ export async function migratePrettierToOxfmt(
         return 'skipped';
       }
       if (viteConfigPath && ignorePatterns?.length) {
-        appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns, true);
+        appendRouteTreeIgnores(viteConfigPath, 'fmt', ignorePatterns, { replacesDefaults: true });
       }
       // The commit hook of an earlier migration that kept Prettier.
       if (
