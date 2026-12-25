@@ -15,6 +15,9 @@ use super::{
 };
 use crate::error::Error;
 
+/// The arguments that ask Node.js for the path of its executable.
+const QUERY: [&str; 2] = ["-p", "process.execPath"];
+
 /// Run the next system `node` on PATH, or return `None` to use the latest LTS.
 pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Option<i32> {
     run_outside(Vec::new(), args, cwd, env)
@@ -26,6 +29,10 @@ pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Opti
 /// The config, a pin, and the tools of a parent process have no effect, because
 /// the query is about the Node.js behind the manager.
 pub(super) fn answer_query(args: &[String], env: &ToolPathEnv) -> Option<i32> {
+    // A manager can also start other Node.js programs, which inherit the variable.
+    if args != QUERY {
+        return None;
+    }
     let query = std::env::var(env_vars::VP_SYSTEM_NODE_QUERY).ok()?;
     let cwd = vt_path::current_dir().ok()?;
     // Without another Node.js, print nothing.
@@ -77,11 +84,11 @@ pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf
         return Ok(None);
     };
     // On Windows, the shim of a manager can also be a `node.exe`.
-    if cfg!(unix) && bypass::is_node_executable(&node) {
+    if cfg!(unix) && is_installation(&node) {
         return Ok(Some(link_target(node)));
     }
     let output = tokio::process::Command::new(node.as_path())
-        .args(["-p", "process.execPath"])
+        .args(QUERY)
         .current_dir(cwd.as_path())
         // User preloads belong to the actual command, not to this query.
         .env_remove("NODE_OPTIONS")
@@ -112,6 +119,16 @@ pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf
     Err(Error::Other(
         format!("The system Node.js at {} does not run: {error}", node.as_path().display()).into(),
     ))
+}
+
+/// Whether `node` is in a Node.js installation with headers. Any other `node` can
+/// be a wrapper without npm beside it, so [`resolve`] asks it for its path.
+fn is_installation(node: &AbsolutePath) -> bool {
+    bypass::is_node_executable(node)
+        && node.as_path().canonicalize().is_ok_and(|node| {
+            let prefix = node.ancestors().nth(2);
+            prefix.is_some_and(|prefix| prefix.join("include/node/node_version.h").is_file())
+        })
 }
 
 /// Read the path that `node -p process.execPath` printed. An empty output means
@@ -182,9 +199,11 @@ mod platform {
 
     /// Create a directory that contains only a link to `node`.
     pub(super) fn node_directory(node: &AbsolutePath) -> io::Result<Option<AbsolutePathBuf>> {
-        // One directory for each `node`, so concurrent commands can share it.
+        // One directory for each `node`, so concurrent commands can share it. Some
+        // managers put a new link to the same Node.js on PATH for each shell.
+        let node = node.as_path().canonicalize()?;
         let mut hash = rustc_hash::FxHasher::default();
-        node.as_path().hash(&mut hash);
+        node.hash(&mut hash);
         let directory = super::links_directory().join(format!("{:016x}", hash.finish()));
         std::fs::create_dir_all(&directory)?;
         match std::os::unix::fs::symlink(node, directory.join("node")) {
@@ -226,6 +245,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_query_itself_gets_an_answer() {
+        temp_env::with_var(env_vars::VP_SYSTEM_NODE_QUERY, Some("1:/manager"), || {
+            let args = ["script.js".to_owned()];
+            assert_eq!(answer_query(&args, &ToolPathEnv::new("".into(), "")), None);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapper_is_no_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = AbsolutePathBuf::new(temp.path().canonicalize().unwrap()).unwrap();
+        for directory in ["node/bin", "node/include/node", "wrapper/bin", "links"] {
+            std::fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        std::fs::write(root.join("node/include/node/node_version.h"), "").unwrap();
+        for node in ["node/bin/node", "wrapper/bin/node"] {
+            std::fs::write(root.join(node), b"\x7fELF").unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("node/bin/node"), root.join("links/node")).unwrap();
+
+        assert!(is_installation(&root.join("node/bin/node")));
+        assert!(is_installation(&root.join("links/node")));
+        assert!(!is_installation(&root.join("wrapper/bin/node")));
+    }
+
+    #[test]
     fn only_an_empty_answer_means_that_path_has_no_other_node() {
         let node = std::env::temp_dir().join("node");
         let answer = format!("Now using node v22\n{}\n", node.display());
@@ -245,13 +291,16 @@ mod tests {
             std::fs::write(system.join(tool), b"\x7fELF").unwrap();
         }
         let node = system.join("node");
+        // Another PATH entry can link to the same Node.js.
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&system, &linked).unwrap();
         vp_shared::EnvConfig::with_vars(
             [(env_vars::VP_HOME, Some(root.join("home").as_path().as_os_str()))],
             |_| {
                 let mut env = ToolPathEnv::new("/usr/bin".into(), "");
                 prepend(&mut env, &node).unwrap();
                 // A second command reuses the link.
-                prepend(&mut env, &node).unwrap();
+                prepend(&mut env, &linked.join("node")).unwrap();
 
                 let directories: Vec<_> = std::env::split_paths(env.path()).collect();
                 assert_eq!(directories.len(), 2);

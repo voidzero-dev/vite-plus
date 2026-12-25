@@ -970,9 +970,9 @@ projects with a version too.
   starts another `node` in a pinned project gets the managed version. If PATH has
   no other `node`, the shim runs the latest LTS.
 - **npm shims and `vp` commands**: These need the path of the executable. If the
-  file on PATH is not Node.js itself, Vite+ runs it once with
-  `-p process.execPath`, because a version manager can select another file for each
-  directory. `VP_SYSTEM_NODE_QUERY` marks this run. A manager that comes back to
+  file on PATH has no Node.js headers beside it, Vite+ runs it once with
+  `-p process.execPath`, because it can be a version manager that selects another
+  file for each directory. `VP_SYSTEM_NODE_QUERY` marks this run. A manager that comes back to
   the shim then gets the next `node` on PATH, whatever the config or a pin
   selects, or no answer. A failure of the manager is an error.
 - **Child PATH**: Scripts of a package manager or a task keep the Node.js of their
