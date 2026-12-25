@@ -219,6 +219,34 @@ describe('Prettier migration', () => {
     expect(report.removedConfigCount).toBe(0);
   });
 
+  it('keeps Prettier when its options cannot be added to the Vite config', async () => {
+    const config = '{"semi":false}';
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);
+    mockRunCommandSilently.mockImplementation(() => {
+      fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), config);
+      return Promise.resolve({
+        exitCode: 1,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from('Error: Failed to merge .oxfmtrc.json into vite.config.ts'),
+      });
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(fs.readFileSync(path.join(projectPath, '.prettierrc.json'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, '.oxfmtrc.json'), 'utf8')).toBe(config);
+    expect(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8')).toBe(
+      JSON.stringify(packageJson),
+    );
+    expect(report.prettierMigrated).toBe(false);
+  });
+
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {
     const config = '{ invalid json }';
     fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), config);

@@ -7,8 +7,8 @@ use crate::{
     MergeResult,
     pack_config::constant_initializer,
     vite_config::{
-        is_define_config_call, is_direct_recognized_config_object,
-        is_direct_return_in_define_config_callback, pair_key_matches,
+        is_define_config_call, is_direct_config_return, is_direct_recognized_config_object,
+        pair_key_matches,
     },
 };
 
@@ -75,9 +75,7 @@ fn config_objects<D: Doc>(value: Node<'_, D>) -> Option<Vec<Node<'_, D>>> {
         {
             if node.kind() == "object" && is_direct_recognized_config_object(&node) {
                 configs.push(node);
-            } else if node.kind() == "return_statement"
-                && is_direct_return_in_define_config_callback(&node)
-            {
+            } else if node.kind() == "return_statement" && is_direct_config_return(&node) {
                 let returned = node.children().find(|c| c.is_named() && c.kind() != "comment")?;
                 if unwrap_expression(returned)?.kind() != "object" {
                     return None;
@@ -88,7 +86,7 @@ fn config_objects<D: Doc>(value: Node<'_, D>) -> Option<Vec<Node<'_, D>>> {
     (!configs.is_empty()).then_some(configs)
 }
 
-fn unwrap_expression<D: Doc>(mut node: Node<'_, D>) -> Option<Node<'_, D>> {
+pub(crate) fn unwrap_expression<D: Doc>(mut node: Node<'_, D>) -> Option<Node<'_, D>> {
     loop {
         let inner = {
             let mut children = node.children().filter(|c| c.is_named() && c.kind() != "comment");
@@ -107,7 +105,7 @@ fn unwrap_expression<D: Doc>(mut node: Node<'_, D>) -> Option<Node<'_, D>> {
 
 /// Only edit a local constant whose declaration and this use account for every
 /// reference. Another consumer or a later mutation could change the result.
-fn isolated_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
+pub(crate) fn isolated_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
     let value = constant_initializer(reference)?;
     if value.parent()?.parent()?.parent()?.kind() == "export_statement" {
         return None;
@@ -135,7 +133,10 @@ fn isolated_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, 
 
 /// Find the effective property in source order. A later spread or computed key
 /// can supply the property itself and makes an earlier value unsafe to edit.
-fn property<'a, D: Doc>(object: &Node<'a, D>, name: &str) -> Result<Option<Node<'a, D>>, ()> {
+pub(crate) fn property<'a, D: Doc>(
+    object: &Node<'a, D>,
+    name: &str,
+) -> Result<Option<Node<'a, D>>, ()> {
     let mut found = Ok(None);
     for field in object.children().filter(|c| c.is_named()) {
         if field.kind() == "spread_element"
