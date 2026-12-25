@@ -164,7 +164,8 @@ export function prepareNpmReinstall(
       }
     },
     restore: () => {
-      for (const { originalPath, backupPath } of moved) {
+      // A backup can sit inside a package that was moved later.
+      for (const { originalPath, backupPath } of moved.toReversed()) {
         try {
           // Whatever a failed install left behind is suspect; prefer the
           // known-good previous install.
