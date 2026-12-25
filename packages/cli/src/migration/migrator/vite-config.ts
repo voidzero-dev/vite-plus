@@ -3238,6 +3238,104 @@ function isHuskyInitSource(values: ReadonlyArray<string>, headIndex: number): bo
   );
 }
 
+const OXC_EXECUTABLE = /^ox(?:lint|fmt)(?:@.+)?$/;
+// These accept a flag for the working directory of the command. For npm, `--prefix` sets only the
+// location of the packages, so `npm --prefix a exec` still runs in the current directory.
+const CWD_RUNNERS = new Set(['pnpm', 'yarn', 'bun', 'vp']);
+const OTHER_RUNNERS = new Set(['npm', 'npx', 'pnpx', 'bunx', 'vpx']);
+
+interface SelectedOxcConfig {
+  file: string;
+  /** The range of the path in the script. */
+  start: number;
+  end: number;
+}
+
+/** Find the arguments of the Oxlint or Oxfmt command in `values`, and its working directory. */
+function findOxcArguments(
+  values: ReadonlyArray<string>,
+  directory: string,
+): { index: number; cwd: string } | undefined {
+  let cwd: string | undefined = directory;
+  let index = 0;
+  while (index < values.length) {
+    if (values[index] === 'cross-env' || isEnvAssignment(values[index])) {
+      index++;
+      continue;
+    }
+    const name = normalizeCommandName(values[index++]);
+    if (OXC_EXECUTABLE.test(name)) {
+      return cwd === undefined ? undefined : { index, cwd };
+    }
+    if (CWD_RUNNERS.has(name)) {
+      while (['-C', '--dir', '--cwd'].includes(values[index])) {
+        cwd = resolvePmDirArg(values[index + 1], cwd);
+        index += 2;
+      }
+      if (name === 'vp' && ['lint', 'fmt', 'format'].includes(values[index])) {
+        return cwd === undefined ? undefined : { index: index + 1, cwd };
+      }
+      if (name === 'vp' && !['exec', 'dlx'].includes(values[index])) {
+        return undefined;
+      }
+    } else if (!OTHER_RUNNERS.has(name)) {
+      return undefined;
+    }
+    index += getCommandStartIndex(['pnpm', ...values.slice(index)]) - 1;
+  }
+  return undefined;
+}
+
+/**
+ * Find the config paths that the Oxlint and Oxfmt commands in a script select, relative to the working
+ * directory of each command. The result leaves out a command that this function cannot follow, such as
+ * one behind `pnpm --filter`.
+ */
+export function findSelectedOxcConfigs(
+  script: string,
+  directory: string,
+): Array<SelectedOxcConfig> {
+  const selected: Array<SelectedOxcConfig> = [];
+  const commands = parseLiteralCommands(script, true) ?? [];
+  // After `||` or `;`, a command can also run when an earlier `cd` did not.
+  const isChain = commands.every(
+    ([{ start }], index) =>
+      index === 0 || script.slice(commands[index - 1].at(-1)?.end, start).trim() === '&&',
+  );
+  let cwd: string | undefined = directory;
+  for (const tokens of commands) {
+    const values = tokens.map(({ value }) => value);
+    if (values[0] === 'cd' && isChain) {
+      cwd = applyCdDirectory(values.slice(1), cwd);
+    } else if (
+      values.some((value) => value === 'cd' || value === 'chdir') ||
+      (SHELL_STATE_COMMANDS.includes(values[0]) && !NON_CWD_SHELL_STATE_COMMANDS.has(values[0]))
+    ) {
+      cwd = undefined;
+    }
+    if (cwd === undefined) {
+      break;
+    }
+    const command = findOxcArguments(values, cwd);
+    if (!command) {
+      continue;
+    }
+    for (let { index } = command; index < values.length && values[index] !== '--'; index++) {
+      let reference = /^(?:--config=|-c=?)(.+)$/.exec(values[index])?.[1];
+      if (['-c', '--config'].includes(values[index])) {
+        index++;
+        reference = values[index];
+      }
+      if (reference) {
+        const { start, end } = tokens[index];
+        const file = path.resolve(command.cwd, reference.replaceAll('\\', '/'));
+        selected.push({ file, start, end });
+      }
+    }
+  }
+  return selected;
+}
+
 const MAX_OXLINT_EXTENDS_DEPTH = 32;
 const SCRIPT_RUNNER_NAMES = ['pnpm', 'npm', 'yarn', 'bun', 'vpr'] as const;
 
@@ -4736,6 +4834,42 @@ function tryReadInjectedDefaults(
   }
 }
 
+function withoutSchema(config: ObjectExpression): ObjectExpression {
+  return {
+    ...config,
+    properties: config.properties.filter(
+      (property) => property.type !== 'Property' || propertyName(property.key) !== '$schema',
+    ),
+  };
+}
+
+/**
+ * Whether the `fmt` block has exactly the settings of the Oxfmt JSON config. An earlier run can have
+ * merged the file and kept it for a CI workflow or an editor. The block can have more route trees than
+ * the file, because Vite+ also adds them after a merge.
+ */
+function hasMergedOxfmtConfig(viteConfigPath: string, jsonConfigPath: string): boolean {
+  try {
+    const value = existingConfigValue(viteConfigPath, 'fmt');
+    const block = value && parseConfigObject(`(${value.text}\n)`);
+    if (!block) {
+      return false;
+    }
+    const patterns = objectProperty(block, 'ignorePatterns')?.value;
+    const routes =
+      patterns?.type === 'ArrayExpression'
+        ? patterns.elements.flatMap((entry) =>
+            isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
+          )
+        : [];
+    const json = fs.readFileSync(jsonConfigPath, 'utf8');
+    const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
+    return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
+  } catch {
+    return false;
+  }
+}
+
 function inspectExistingOxcConfigPreserve(
   projectPath: string,
   fullViteConfigPath: string | undefined,
@@ -4860,6 +4994,9 @@ function inspectExistingOxcConfigPreserve(
     configKey === 'lint' &&
     hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
   ) {
+    return { reason: 'migrated' };
+  }
+  if (configKey === 'fmt' && hasMergedOxfmtConfig(fullViteConfigPath, fullJsonConfigPath)) {
     return { reason: 'migrated' };
   }
   if (tryReadInjectedDefaults(fullViteConfigPath, configKey)) {

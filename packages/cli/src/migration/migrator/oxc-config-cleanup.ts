@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { parseLiteralCommands } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
+import type { JsonValue } from '../../utils/json-value.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -11,12 +13,15 @@ import type { MigrationReport } from '../report.ts';
 import {
   configPathInRealDirectory,
   oxlintGraphPaths,
+  oxlintMigrationMarker,
   removeMigratedOxlintConfigs,
+  resolveOxlintConfigExtends,
   retainConfigPath,
 } from './oxlint-config.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
+import { findSelectedOxcConfigs, prependConfigLines } from './vite-config.ts';
 
 // The lookbehind starts each match once, which keeps long unbroken lines fast.
 const OXC_CONFIG_PATH = /(?<![\w@.~\\/-])[\w@.~\\/-]*\.ox(?:lint|fmt)rc\.jsonc?(?!\.?\w)/g;
@@ -90,8 +95,36 @@ function rewriteScripts(
   );
 }
 
+/** Drop each path that selects one of `configs`, so the search for other configs does not see it. */
+function dropSelectedConfigs(
+  commands: JsonValue = null,
+  directory: string,
+  configs: ReadonlySet<string>,
+): JsonValue {
+  if (typeof commands === 'string') {
+    let result = commands;
+    for (const { file, start, end } of findSelectedOxcConfigs(commands, directory).toReversed()) {
+      if (configs.has(file)) {
+        result = result.slice(0, start) + result.slice(end);
+      }
+    }
+    return result;
+  }
+  if (Array.isArray(commands)) {
+    return commands.map((command) => dropSelectedConfigs(command, directory, configs));
+  }
+  return isObjectValue(commands)
+    ? Object.fromEntries(
+        Object.entries(commands).map(([name, command]) => [
+          name,
+          dropSelectedConfigs(command, directory, configs),
+        ]),
+      )
+    : commands;
+}
+
 /** Put each script on its own line, without an escape such as `\t` right before a file name. */
-function stringifyLines(value: object): string {
+function stringifyLines(value: unknown): string {
   return JSON.stringify(
     value,
     (_, item: unknown) => (typeof item === 'string' ? item.replaceAll(/\s/g, ' ') : item),
@@ -147,17 +180,14 @@ function namedOxcConfigs(
  * `vp migrate --full` merges only the root. A script that selects one does not use a merged config,
  * even though both have the same file name. A symlink to a merged config still counts as that config.
  */
-function findUnmergedConfigs(
-  projects: ReadonlyArray<string>,
-  configs: Array<string>,
-): MergedOxcConfigs {
+function findUnmergedConfigs(projects: ReadonlyArray<string>, configs: Array<string>): Set<string> {
   const targets = new Set(configs.map((config) => fs.realpathSync(config)));
-  const unmerged: MergedOxcConfigs = new Map();
+  const unmerged = new Set<string>();
   for (const directory of projects) {
     for (const name of [...OXLINT_JSON_CONFIG_FILES, ...OXFMT_JSON_CONFIG_FILES]) {
       const file = path.join(directory, name);
       if (fs.existsSync(file) && !targets.has(fs.realpathSync(file))) {
-        unmerged.set(file, path.join(directory, 'vite.config.ts'));
+        unmerged.add(file);
       }
     }
   }
@@ -166,14 +196,15 @@ function findUnmergedConfigs(
 
 /**
  * Find the files that name a merged config, apart from the scripts that the migration can update.
- * `selected` maps the configs whose flags the search drops from the scripts. `inherited` holds the
- * matches in `graph`, whose files the migration can still remove.
+ * The search skips the commands in a `package.json` that select a config in `unmerged`. `inherited`
+ * holds the matches in `graph`, whose files the migration can still remove.
  */
 function findOxcConfigReferences(
   rootDir: string,
   projects: ReadonlyArray<string>,
   configs: Array<string>,
-  selected: MergedOxcConfigs,
+  merged: MergedOxcConfigs,
+  unmerged: ReadonlySet<string>,
   graph: ReadonlySet<string>,
 ): Record<'references' | 'inherited', Map<string, Set<string>>> {
   const references = new Map<string, Set<string>>();
@@ -207,9 +238,14 @@ function findOxcConfigReferences(
   );
   for (const packageJsonPath of projectPackages) {
     const directory = path.dirname(packageJsonPath);
-    const pkg: { scripts?: JsonObject } = readJsonFile(packageJsonPath);
-    const scripts = rewriteScripts(pkg.scripts, directory, selected);
-    collect(stringifyLines({ ...pkg, scripts }), packageJsonPath);
+    const pkg: { scripts?: JsonObject; 'lint-staged'?: JsonValue } = readJsonFile(packageJsonPath);
+    const scripts = dropSelectedConfigs(
+      rewriteScripts(pkg.scripts, directory, merged),
+      directory,
+      unmerged,
+    );
+    const lintStaged = dropSelectedConfigs(pkg['lint-staged'], directory, unmerged);
+    collect(stringifyLines({ ...pkg, scripts, 'lint-staged': lintStaged }), packageJsonPath);
     // The scan does not reach a file outside the project or in a gitignored directory.
     for (const [word] of stringifyLines(scripts).matchAll(/[\w@.~\\/-]+/g)) {
       // On Windows, a word that starts with two separators is a network path, such as in a URL.
@@ -271,7 +307,8 @@ export function cleanUpMergedOxcConfigs(
     rootDir,
     projects,
     configs,
-    new Map([...unmerged, ...merged]),
+    merged,
+    unmerged,
     oxlintGraphPaths(prepared),
   );
   const unused = new Map([...merged].filter(([config]) => !references.has(config)));
@@ -283,7 +320,7 @@ export function cleanUpMergedOxcConfigs(
     editJsonFile<{ scripts?: JsonObject }>(packageJsonPath, (pkg) => {
       const scripts = rewriteScripts(pkg.scripts, directory, unused);
       for (const config of namedOxcConfigs(
-        stringifyLines(rewriteScripts(scripts, directory, unmerged)),
+        stringifyLines(dropSelectedConfigs(scripts, directory, unmerged)),
         [...references.keys()],
         [rootDir, directory],
         false,
@@ -305,6 +342,17 @@ export function cleanUpMergedOxcConfigs(
     if (!prepared.configs.has(file) && !kept.has(configPathInRealDirectory(file))) {
       // Two workspace paths can lead to the same file.
       fs.rmSync(file, { force: true });
+    }
+  }
+  for (const [file, viteConfig] of merged) {
+    if (viteConfig && OXLINT_CONFIG_NAME.test(path.basename(file)) && fs.existsSync(file)) {
+      // Later runs use the marker to see that the Vite config already has these rules. A workspace
+      // merge has already added it.
+      const marker = oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir);
+      const source = fs.readFileSync(viteConfig, 'utf8');
+      if (!source.includes(marker)) {
+        fs.writeFileSync(viteConfig, prependConfigLines(viteConfig, source, [marker]));
+      }
     }
   }
 

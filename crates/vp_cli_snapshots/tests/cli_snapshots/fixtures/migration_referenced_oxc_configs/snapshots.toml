@@ -59,7 +59,7 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"] },
   { argv = ["vp", "lint", "-c", ".oxlintrc.json", "src"], comment = "The lint command in the CI workflow still works", continue-on-failure = true },
   { argv = ["vp", "fmt", "-c", ".oxfmtrc.json", "--check", "src"], comment = "The format command in the CI workflow still works" },
-  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A second full run changes nothing" },
+  { argv = ["vp", "migrate", "--full", "--strict", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A second full run changes nothing and has no warnings" },
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"] },
 ]

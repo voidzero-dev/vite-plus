@@ -97,18 +97,15 @@ All matched files use the correct format.
 Finished in <duration> on 1 files using <n> threads.
 ```
 
-## `vp migrate --full --no-interactive --no-agent --no-editor --no-hooks`
+## `vp migrate --full --strict --no-interactive --no-agent --no-editor --no-hooks`
 
-A second full run changes nothing
+A second full run changes nothing and has no warnings
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◇ Updated . to Vite+ <version>
-• Node <version>  pnpm
-! Warnings:
-  - Preserved .oxfmtrc.json because vite.config.ts already has a fmt config. Merge it manually.
+This project is already using Vite+! Happy coding!
 ```
 
 ## `vpt stat-file .oxlintrc.json --assert file`
