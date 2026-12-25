@@ -113,7 +113,10 @@ function keepChangedVariables(): void {
  * copy of the project: in a workspace, vite-plus can be in the root and
  * varlock in one package.
  */
-async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockModules> {
+async function importFrom(
+  { root, directory }: VarlockPackage,
+  mode: string,
+): Promise<VarlockModules> {
   // Bun has no `registerHooks`. There, vite-plus must reach varlock itself.
   const hooks = nodeModule.registerHooks?.({ resolve: varlockResolver(root) });
   // This process can have an env already, from `vp dotenv exec`, or from
@@ -138,7 +141,7 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
       resetEnvironment(environment);
     }
     if (integration.varlockLoadedEnv !== undefined) {
-      recordAppliedGraph(integration.varlockLoadedEnv);
+      recordAppliedGraph(integration.varlockLoadedEnv, mode);
     }
     const parent = recordParentValues(
       (name) => userEnv[name] ?? hiddenVariable(name),
@@ -169,9 +172,14 @@ async function importFrom({ root, directory }: VarlockPackage): Promise<VarlockM
 
 /**
  * The modules of varlock, from the package that the app in `root` has, or else
- * the one that `schemaRoot` reaches. They can be in different directories.
+ * the one that `schemaRoot` reaches. They can be in different directories. `mode`
+ * is the Vite mode of the config that needs them.
  */
-export async function importVarlock(root: string, schemaRoot: string): Promise<VarlockModules> {
+export async function importVarlock(
+  root: string,
+  schemaRoot: string,
+  mode: string,
+): Promise<VarlockModules> {
   const varlock = findVarlockPackage(root, schemaRoot);
   if (varlock === undefined) {
     throw hookError(`${missingVarlockMessage(schemaRoot)} Then start the command again.`);
@@ -184,7 +192,7 @@ export async function importVarlock(root: string, schemaRoot: string): Promise<V
       console.warn(versionWarning);
     }
     addHiddenVariables(schemaRoot);
-    state.varlock ??= importFrom(varlock);
+    state.varlock ??= importFrom(varlock, mode);
   }
   try {
     return await state.varlock;

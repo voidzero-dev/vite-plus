@@ -155,11 +155,11 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
     // loads the schema stops.
     throw new Error('Vite+ loads the schema when Vite resolves the config.');
   }
-  const { knownGraph } = request;
+  const { knownGraph, environment } = request;
   if (knownGraph !== undefined) {
     // A later load reads the env files again.
     requestLoad({ ...request, knownGraph: undefined });
-    recordAppliedGraph(knownGraph);
+    recordAppliedGraph(knownGraph, environment);
     return { stdout: JSON.stringify(knownGraph), stderr: '' };
   }
   const env = withVarlockDefaults({
@@ -176,14 +176,14 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
   const deferred = request.allowsMissingBootValues ? ' --defer-boot-required' : '';
   try {
     const result = runWithHiddenVariables(
-      `${command} --env ${request.environment}${deferred}`,
+      `${command} --env ${environment}${deferred}`,
       // varlock looks for its command in the directory of the schema, then here.
       { ...options, callerDir: request.varlockDirectory },
       env,
     );
     const graph = parseEnvGraph(result.stdout);
     if (graph !== undefined) {
-      recordAppliedGraph(graph);
+      recordAppliedGraph(graph, environment);
     }
     return result;
   } catch (error) {
@@ -194,7 +194,7 @@ export function execSyncVarlock(command: string, options: ExecOptions): ExecVarl
         : new VarlockExecError(errorMessage(error), '', '', 1);
     const graph = parseEnvGraph(failure.stdout);
     if (graph !== undefined) {
-      recordFailedGraph(graph);
+      recordFailedGraph(graph, environment);
     }
     // The integration prints nothing for an error without a text.
     throw request.isProvisional ? new VarlockExecError('', failure.stdout, '', 1) : failure;

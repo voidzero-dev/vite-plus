@@ -54,8 +54,16 @@ interface ProcessState {
   request?: LoadRequest;
   /** The last graph that varlock wrote into `process.env`. */
   appliedGraph?: LoadedEnvGraph;
-  /** The texts of each item in the last load that passed, and in the loads that failed after it. */
+  /**
+   * The texts that each item can have in `process.env` from the last load that
+   * passed, and from the loads that failed after it: what varlock wrote, and what
+   * a copy of the values or of the env files has.
+   */
   loadedTexts: Map<string, Set<string>>;
+  /** What each graph added to `loadedTexts`. An env that comes back has the texts of its load. */
+  textsOfGraphs?: WeakMap<LoadedEnvGraph, ReadonlyMap<string, ReadonlySet<string>>>;
+  /** The copies that the process had with a graph whose values varlock does not write. */
+  copies?: WeakMap<LoadedEnvGraph, NodeJS.ProcessEnv>;
   /** The builds in a test process that run now: what gives each one its env. */
   runningBuilds: Set<() => void>;
   /** The keys for `@encryptInjectedEnv` that varlock created for this process only. */

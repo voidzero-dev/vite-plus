@@ -110,7 +110,7 @@ export function createFakeVarlock(): FakeVarlock {
       fake.restored.push(request.environment);
       fake.integration.varlockLoadedEnv = { ...request.knownGraph };
       fake.integration.varlockLastError = undefined;
-      recordAppliedGraph(request.knownGraph);
+      recordAppliedGraph(request.knownGraph, request.environment);
       inject(request.knownGraph);
       return;
     }
@@ -122,17 +122,18 @@ export function createFakeVarlock(): FakeVarlock {
       ...(Object.keys(request?.variables ?? {}).length > 0 && { variables: request?.variables }),
       ...(Object.keys(request?.testEnv ?? {}).length > 0 && { testEnv: request?.testEnv }),
     });
-    const graph = fake.graphs[request?.environment ?? ''] ?? fake.graph;
+    const environment = request?.environment ?? '';
+    const graph = fake.graphs[environment] ?? fake.graph;
     if (fake.injectsEnv) {
       setVariable('__VARLOCK_ENV', JSON.stringify(graph));
     }
     fake.integration.varlockLoadedEnv = { ...graph };
     fake.integration.varlockLastError = fake.error;
     if (fake.error === undefined) {
-      recordAppliedGraph(graph);
+      recordAppliedGraph(graph, environment);
       inject(graph);
     } else {
-      recordFailedGraph(graph);
+      recordFailedGraph(graph, environment);
     }
   };
   const varlockVitePlugin = (options?: VarlockPluginOptions) => {
@@ -189,7 +190,7 @@ export function createFakeVarlock(): FakeVarlock {
     adopt(graph) {
       loadedRoot = graph.basePath;
       fake.integration.varlockLoadedEnv = graph;
-      recordAppliedGraph(graph);
+      recordAppliedGraph(graph, 'production');
     },
     graph: { config: {} },
     graphs: {},

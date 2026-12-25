@@ -117,7 +117,7 @@ describe('@varlock/vite-integration', () => {
 
   it('keeps each variable that changed after its import', async () => {
     const { getPreInjectionProcessEnv, initVarlockEnv } = await import('varlock/env');
-    await importVarlock(pkgRoot, pkgRoot);
+    await importVarlock(pkgRoot, pkgRoot, 'test');
     // The import copied these two from the shell.
     getPreInjectionProcessEnv().VP_TEST_CHANGED = 'of the shell';
     getPreInjectionProcessEnv().VP_TEST_GONE = 'of the shell';
@@ -253,7 +253,7 @@ describe('@varlock/vite-integration', () => {
   // The last case, because the others need the env.
   it('forgets the values of `ENV` and the secrets', async () => {
     const { ENV, getPreInjectionProcessEnv, redactSensitiveConfig } = await import('varlock/env');
-    const { forgetEnv } = await importVarlock(pkgRoot, pkgRoot);
+    const { forgetEnv } = await importVarlock(pkgRoot, pkgRoot, 'test');
     const env: { DB_HOST?: string } = ENV;
     const value = 'db.internal.example.com';
     expect(env.DB_HOST).toBe(value);

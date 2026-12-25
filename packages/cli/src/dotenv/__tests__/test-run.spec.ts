@@ -486,6 +486,37 @@ describe('the env of a test run', () => {
     await vitest.close();
   });
 
+  it('has its value after a build whose plugin copies an empty text', async () => {
+    write('app/.env', 'STAGE=\n');
+    varlock.graphs.production = { basePath: path.join(root, 'app'), config: { STAGE: {} } };
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    buildInSetup();
+    vi.stubEnv('STAGE', loadEnv('production', path.join(root, 'app'), '').STAGE);
+    expect(process.env.STAGE).toBe('');
+    await endSetups();
+    expect(stageAndPhase()).toEqual({ stage: 'test' });
+    expect(varlock.loads).toHaveLength(2);
+    await vitest.close();
+  });
+
+  it('keeps a copy of its value when a global setup sets another variable', async () => {
+    const config = { STAGE: { value: 'test' }, TOKEN: { value: 'token' } };
+    const settings = { disableProcessEnvInjection: true };
+    varlock.graphs.test = { config, settings };
+    vi.stubEnv('TOKEN', undefined);
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    // As in `process.env.TOKEN = ENV.TOKEN`.
+    vi.stubEnv('TOKEN', 'token');
+    vi.stubEnv('STAGE', 'by the setup');
+    buildInSetup();
+    expect(process.env).not.toHaveProperty('TOKEN');
+    varlock.graphs.test = { config: { ...config, STAGE: { value: 'by the setup' } }, settings };
+    await endSetups();
+    expect(process.env).toMatchObject({ STAGE: 'by the setup', TOKEN: 'token' });
+    expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: 'by the setup' });
+    await vitest.close();
+  });
+
   it('stops for an invalid variable of a global setup', async () => {
     const vitest = await startVitest([{ root: 'app' }]);
     vi.stubEnv('STAGE', 'invalid');

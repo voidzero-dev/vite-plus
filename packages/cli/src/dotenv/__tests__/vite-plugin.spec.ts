@@ -95,6 +95,8 @@ async function importOtherCopy(): Promise<void> {
 interface ParentEnv {
   /** The items that the shell set. */
   overrideKeys?: Array<string>;
+  /** The directory that varlock loaded from, and the files that it looked for. */
+  files?: Pick<LoadedEnvGraph, 'basePath' | 'absentSourcePaths'>;
   /** Whether it is the one of `varlock run`, and not the env of the tests. */
   isOfVarlockRun?: boolean;
   /** The key with which the parent process encrypted it. */
@@ -106,12 +108,12 @@ interface ParentEnv {
 /** Go on as in a process that has `items` from its parent, such as a worker of `vp test`. */
 async function inheritEnv(
   items: LoadedEnvGraph['config'],
-  { overrideKeys = [], isOfVarlockRun = false, key, isHidden = false }: ParentEnv = {},
+  { overrideKeys = [], files, isOfVarlockRun = false, key, isHidden = false }: ParentEnv = {},
 ): Promise<void> {
   for (const [name, item] of Object.entries(items)) {
     vi.stubEnv(name, loadedText(item));
   }
-  const graph = JSON.stringify({ config: items, overrideKeys });
+  const graph = JSON.stringify({ ...files, config: items, overrideKeys });
   const env: NodeJS.Dict<string> = {
     __VARLOCK_ENV: key === undefined ? graph : encryptEnvBlobSync(graph, key),
     _VARLOCK_ENV_KEY: key,
@@ -1697,6 +1699,27 @@ describe('a command that a test file calls', () => {
     }
   });
 
+  it('leaves a variable that the test sets before it starts an app with a placeholder', async () => {
+    const other = writeOtherApp();
+    write('other/.env', 'STAGE=\n');
+    const settings = { injectUndefinedAsEmpty: true };
+    varlock.graphs.production = { config: { STAGE: {} }, settings };
+    const starter: Plugin = {
+      name: 'starter',
+      buildStart() {
+        ensureTestEnv();
+        vi.stubEnv('STAGE', 'of the test');
+      },
+      async renderStart() {
+        recordStage();
+        await startServer(defineConfig({ root: other }));
+      },
+    };
+    await runBuild(defineConfig({ root, plugins: [starter] }));
+    recordStage();
+    expect(stages).toEqual(['', 'of the test']);
+  });
+
   it('leaves a variable that one of its plugins sets, as without a schema', async () => {
     const setter: Plugin = {
       name: 'setter',
@@ -1705,6 +1728,47 @@ describe('a command that a test file calls', () => {
     await runBuild(defineConfig({ root, plugins: [setter] }));
     recordStage();
     expect(stages).toEqual(['of a plugin']);
+  });
+
+  it('leaves a variable that one of its plugins copies from an env file', async () => {
+    // A placeholder for the name, without a value.
+    write('.env', 'STAGE=\n');
+    varlock.graphs.production = { basePath: root, config: { STAGE: {} } };
+    const framework: Plugin = {
+      name: 'framework',
+      config: (_, { mode }) => void vi.stubEnv('STAGE', loadEnv(mode, root, '').STAGE),
+    };
+    await runBuild(defineConfig({ root, plugins: [framework, reader] }));
+    recordStage();
+    expect(stages).toEqual(['', 'test']);
+  });
+
+  it('leaves no text for an item of the tests without a value', async () => {
+    await inheritEnv({ STAGE: {} });
+    // A plugin of the tests copied a placeholder, `STAGE=`, in the main process. The first
+    // server module of the test imports varlock, which takes the variable away.
+    vi.stubEnv('STAGE', '');
+    await import('varlock/env');
+    vi.stubEnv('STAGE', undefined);
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    // Each server module of the test does this.
+    ensureTestEnv();
+    recordStage();
+    expect(stages).toEqual(['production', undefined, undefined]);
+  });
+
+  it.each([
+    ['of the tests', false],
+    ['of `varlock run`', true],
+  ])('can run when `@currentEnv` %s selects "local"', async (_name, isOfVarlockRun) => {
+    // Vite refuses a mode with this name.
+    const files = { basePath: root, absentSourcePaths: ['.env.local', '.env.local.local'] };
+    write('.env', 'STAGE=local\n');
+    await inheritEnv({ STAGE: { value: 'local' } }, { files, isOfVarlockRun });
+    await runBuild(defineConfig({ root, plugins: [reader] }));
+    recordStage();
+    expect(stages).toEqual(['production', 'local']);
   });
 
   it('can have another schema than the tests, also after a build of the first one', async () => {

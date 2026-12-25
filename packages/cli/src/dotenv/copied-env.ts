@@ -2,49 +2,15 @@
 // `process.env`, as in `Object.assign(process.env, loadEnv(mode, process.cwd(), ''))`.
 
 import type { ResolvedConfig } from 'vite';
-import { loadEnv } from 'vite';
 
 import { displayRelative, realPath } from '../utils/path.ts';
+import { textsInFiles, UNRESOLVED_TEXT } from './env-file-texts.ts';
 import type { LoadedEnvGraph } from './integration.ts';
-import { autoLoadedGraph, loadedEnvironment, loadedText } from './integration.ts';
+import { autoLoadedGraph, injectedText, loadedEnvironment } from './integration.ts';
 import { appliedGraph, currentLoadRequest } from './load-request.ts';
 import { envFileDirectories, loadedSchema, startEnvironment } from './process-schema.ts';
 import { hiddenVariable } from './task-env.ts';
-import { readViteEnvFiles, withEnvironment } from './vite-env-files.ts';
 import { warnOnce } from './warn-once.ts';
-
-/** A function, such as `exec("…")`, or a reference, such as `$PORT`. */
-const UNRESOLVED_TEXT = /^\w+\(|\$/;
-
-/** The texts that a config can read for a variable in the env files of a directory. */
-interface FileTexts {
-  /** The text in each file that sets it, the one with the lowest precedence first. */
-  files: Array<{ file: string; text: string }>;
-  /** The text that `loadEnv` gives, or `undefined` for a variable of the shell. */
-  expanded: string | undefined;
-}
-
-function textsInFiles(directory: string, mode: string): Map<string, FileTexts> {
-  const texts = new Map<string, FileTexts>();
-  const files = readViteEnvFiles(directory, mode);
-  if (files.length === 0) {
-    return texts;
-  }
-  const start = startEnvironment();
-  // Vite replaces the references in a text, and other readers keep them.
-  const expanded = withEnvironment({ ...start }, () => loadEnv(mode, directory, ''));
-  for (const { file, variables } of files) {
-    for (const [name, text = ''] of Object.entries(variables)) {
-      const known = texts.get(name) ?? {
-        files: [],
-        expanded: name in start ? undefined : expanded[name],
-      };
-      known.files.push({ file, text });
-      texts.set(name, known);
-    }
-  }
-  return texts;
-}
 
 /** A copy of an env file that has no effect, because another file overrides that file. */
 export interface OverriddenCopy {
@@ -67,7 +33,8 @@ export interface OverriddenCopy {
  */
 export function removeCopiedVariables(schemaRoot: string, mode: string): Array<OverriddenCopy> {
   const start = startEnvironment();
-  const applied = (appliedGraph() ?? autoLoadedGraph())?.config ?? {};
+  const graph = appliedGraph() ?? autoLoadedGraph();
+  const applied = graph?.config ?? {};
   const given = { ...loadedSchema()?.varlock.userEnv(), ...currentLoadRequest()?.variables };
   const overridden: Array<OverriddenCopy> = [];
   for (const directory of envFileDirectories(schemaRoot)) {
@@ -83,7 +50,7 @@ export function removeCopiedVariables(schemaRoot: string, mode: string): Array<O
         continue;
       }
       const isFromShell = value === start[name] && !UNRESOLVED_TEXT.test(value);
-      const loaded = name in applied ? loadedText(applied[name]) : undefined;
+      const loaded = name in applied ? injectedText(applied[name], graph?.settings) : undefined;
       if (isFromShell || value === loaded) {
         continue;
       }

@@ -85,7 +85,7 @@ describe('importVarlock', () => {
       process.env.DEBUG = 'on';
       return { varlockVitePlugin: () => [], varlockLoadedEnv: undefined };
     });
-    const { userEnv, directory } = await importVarlock('/app', '/env');
+    const { userEnv, directory } = await importVarlock('/app', '/env', 'production');
     const { NODE_ENV, TITLE, VERSION, PROXY, DEBUG, _VARLOCK_THEME: theme } = process.env;
     expect({ NODE_ENV, TITLE, VERSION, PROXY, DEBUG, theme }).toEqual({
       NODE_ENV: 'production',
@@ -112,7 +112,7 @@ describe('importVarlock', () => {
       getPreInjectionProcessEnv: () => shell,
       initVarlockEnv() {},
     }));
-    await importVarlock('/app', '/env');
+    await importVarlock('/app', '/env', 'production');
     let failure: string | undefined;
     try {
       requireOwnKey();
@@ -120,6 +120,26 @@ describe('importVarlock', () => {
       failure = errorMessage(error);
     }
     expect(failure?.split(/, but |\. /)[1]).toBe(reason);
+  });
+
+  it('knows the copies of the env files after `varlock/auto-load`', async () => {
+    const basePath = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-modules-')));
+    // A placeholder for the name, without a value.
+    fs.writeFileSync(path.join(basePath, '.env.production'), 'TITLE=\n');
+    // `@currentEnv` can select a name that Vite refuses as a mode.
+    const absentSourcePaths = ['.env.local', '.env.local.local'];
+    vi.doMock('varlock/env', () => ({
+      getPreInjectionProcessEnv: () => ({}),
+      initVarlockEnv() {},
+    }));
+    vi.doMock('@varlock/vite-integration', () => ({
+      varlockVitePlugin: () => [],
+      varlockLoadedEnv: { basePath, absentSourcePaths, config: { TITLE: {} } },
+    }));
+    await importVarlock('/app', '/env', 'production');
+    fs.rmSync(basePath, { recursive: true });
+    const { hasLoadedText } = await import('../load-request.ts');
+    expect(hasLoadedText('TITLE', '')).toBe(true);
   });
 
   it.each([
@@ -148,7 +168,7 @@ describe('importVarlock', () => {
       const userEnv = isLoaded ? env : { ...env, __VARLOCK_ENV: blob };
       return { getPreInjectionProcessEnv: () => userEnv, initVarlockEnv() {} };
     });
-    await importVarlock('/app', '/env');
+    await importVarlock('/app', '/env', 'production');
     const { isParentSecret } = await import('../parent-env.ts');
     expect(isParentSecret('TOKEN', 'secret')).toBe(true);
     // With these files as inputs, the task runs again when one of them changes.
@@ -160,14 +180,14 @@ describe('importVarlock', () => {
     vi.doMock('varlock/env', () => {
       throw new Error('no such file');
     });
-    await expect(importVarlock('/app', '/env')).rejects.toThrow(
+    await expect(importVarlock('/app', '/env', 'production')).rejects.toThrow(
       `Could not load varlock ${version} from ${VARLOCK}`,
     );
     vi.doMock('varlock/env', () => ({
       getPreInjectionProcessEnv: () => ({}),
       initVarlockEnv() {},
     }));
-    expect((await importVarlock('/app', '/env')).userEnv()).toEqual({});
+    expect((await importVarlock('/app', '/env', 'production')).userEnv()).toEqual({});
   });
 
   it('imports varlock once in a process, also for another copy of Vite+', async () => {
@@ -175,11 +195,11 @@ describe('importVarlock', () => {
       getPreInjectionProcessEnv: () => ({}),
       initVarlockEnv() {},
     }));
-    const modules = await importVarlock('/app', '/env');
+    const modules = await importVarlock('/app', '/env', 'production');
     vi.resetModules();
     const copy = await import('../varlock-modules.ts');
     expect(copy.importVarlock).not.toBe(importVarlock);
-    expect(await copy.importVarlock('/app', '/env')).toBe(modules);
+    expect(await copy.importVarlock('/app', '/env', 'production')).toBe(modules);
   });
 
   it('warns once about a version that Vite+ does not support', async () => {
@@ -189,8 +209,8 @@ describe('importVarlock', () => {
       initVarlockEnv() {},
     }));
     const warn = vi.spyOn(console, 'warn').mockReturnValue();
-    await importVarlock('/app', '/env');
-    await importVarlock('/app', '/env');
+    await importVarlock('/app', '/env', 'production');
+    await importVarlock('/app', '/env', 'production');
     expect(warn.mock.calls).toEqual([[expect.stringContaining('varlock 0.1.0')]]);
   });
 });
