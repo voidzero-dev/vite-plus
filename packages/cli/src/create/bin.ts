@@ -15,6 +15,7 @@ import {
   hasFrameworkShim,
   injectCreateDefaultTemplate,
   ignoreTanStackRouteTrees,
+  disableLifecycleHooksSetup,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
@@ -1034,9 +1035,14 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Only now, because the target can already have a version file that selects another Node.js.
     const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? projectNode;
-    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
-    if (hooksSetUp) {
+    // Setup can also find a hook tool of the target and skip.
+    const hooksSetUp =
+      shouldSetupHooks &&
+      canSetUpHooks(merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
+    // `skipLifecycleSetup` covers only the install below. The user owns a kept manifest.
+    if (!hooksSetUp && merged?.written.includes('package.json')) {
+      disableLifecycleHooksSetup(fullPath);
     }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(

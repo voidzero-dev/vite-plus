@@ -15,7 +15,11 @@ import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { log } from '../../utils/terminal.ts';
-import { installGitHooks, isViteHooksSetupComplete } from '../migrator.ts';
+import {
+  disableLifecycleHooksSetup,
+  installGitHooks,
+  isViteHooksSetupComplete,
+} from '../migrator.ts';
 import type { MigrationSetupPlan } from '../setup-plan.ts';
 import { collectMigrationSetupPlan } from '../setup-plan.ts';
 
@@ -99,6 +103,13 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
     fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
   }
 
+  function writeGitHook(name: string, mode = 0o755): void {
+    const hookPath = path.join(tmpDir, '.git', 'hooks', name);
+    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
+    fs.writeFileSync(hookPath, '#!/bin/sh\nexit 1\n', { mode });
+    fs.chmodSync(hookPath, mode);
+  }
+
   function setUpFullyConfiguredHooks(): void {
     git(tmpDir, 'init', '-q');
     writePackageJson(tmpDir, { scripts: { prepare: 'vp config' } });
@@ -118,6 +129,75 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       false,
     );
   }
+
+  describe('hooks in the Git hooks directory', () => {
+    beforeEach(() => {
+      git(tmpDir, 'init', '-q');
+    });
+
+    it.each([true, false])('keeps active hooks (interactive=%s)', async (interactive) => {
+      if (interactive) {
+        mockConfirm.mockResolvedValueOnce(true);
+      }
+      writeGitHook('pre-push');
+      writeGitHook('pre-commit');
+
+      const plan = await collect({ interactive });
+
+      expect(plan.shouldSetupHooks).toBe(false);
+      expect(promptLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Detected existing Git hooks (pre-commit, pre-push)'),
+      );
+    });
+
+    it('keeps an active hook that Vite+ does not support', async () => {
+      writeGitHook('reference-transaction');
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(false);
+    });
+
+    it('replaces active hooks with an explicit --hooks', async () => {
+      writeGitHook('pre-commit');
+
+      expect((await collect({ interactive: false, hooks: true })).shouldSetupHooks).toBe(true);
+    });
+
+    it('ignores files that Git does not run', async () => {
+      writeGitHook('pre-commit.sample');
+      if (process.platform !== 'win32') {
+        writeGitHook('pre-commit', 0o644);
+      }
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(true);
+    });
+
+    it('completes setup when the project already has Vite+ hooks', async () => {
+      writeGitHook('pre-commit');
+      writeProjectHooks();
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(true);
+    });
+
+    it('checks the shared hooks directory from a linked worktree', async () => {
+      writeGitHook('pre-commit');
+      git(tmpDir, 'config', 'user.name', 'test');
+      git(tmpDir, 'config', 'user.email', 'test@example.com');
+      git(tmpDir, 'config', 'commit.gpgsign', 'false');
+      git(tmpDir, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'init');
+      const worktree = path.join(tmpDir, 'linked');
+      git(tmpDir, 'worktree', 'add', '-q', worktree);
+      writePackageJson(worktree, {});
+
+      const plan = await collectMigrationSetupPlan(
+        worktree,
+        PackageManager.pnpm,
+        { interactive: false, agent: false, editor: false },
+        [],
+        false,
+      );
+      expect(plan.shouldSetupHooks).toBe(false);
+    });
+  });
 
   describe('fully configured hooks', () => {
     beforeEach(setUpFullyConfiguredHooks);
@@ -357,6 +437,32 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       expect(readPackageJson(tmpDir).scripts).toEqual({
         prepare: expected,
         postinstall: 'node setup.js',
+      });
+    });
+
+    it.each([
+      ['vp config', 'vp config --no-hooks'],
+      ['vp config || true', 'vp config --no-hooks || true'],
+      [
+        'tsc -b && pnpm exec vp config --no-agent && echo ok',
+        'tsc -b && pnpm exec vp config --no-agent --no-hooks && echo ok',
+      ],
+      ['vp config --hooks-dir .config/hooks', 'vp config --hooks-dir .config/hooks --no-hooks'],
+      ['vp config --no-hooks --hooks', 'vp config --no-hooks --hooks --no-hooks'],
+      ['vp config && vp config', 'vp config --no-hooks && vp config --no-hooks'],
+      ['vp config --no-hooks', 'vp config --no-hooks'],
+      ['echo vp config', 'echo vp config'],
+    ])('keeps later installs from setting up hooks: %j', (script, expected) => {
+      writePackageJson(tmpDir, {
+        scripts: { prepare: script, postinstall: script, hooks: script },
+      });
+
+      disableLifecycleHooksSetup(tmpDir);
+
+      expect(readPackageJson(tmpDir).scripts).toEqual({
+        prepare: expected,
+        postinstall: expected,
+        hooks: script,
       });
     });
 

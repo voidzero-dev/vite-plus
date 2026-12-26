@@ -1060,18 +1060,28 @@ async function executeMigrationPlan(
     }
   }
 
+  // Preserve lint-staged and the tools that the hooks run whenever hook setup is
+  // disabled/unsafe or existing project-owned hooks remain authoritative.
+  const skipStagedMigration = shouldSkipStagedMigrationForHooks(
+    workspaceInfo.rootDir,
+    plan.shouldSetupHooks,
+    plan.packageManager,
+    workspaceInfo.packages,
+  );
+
   // 6c. tsx → vpx (before main rewrite so rewritten lint-staged tasks get merged)
+  const runnerOptions = { keepsHooks: skipStagedMigration };
   if (plan.migrateTsx) {
     updateMigrationProgress('Migrating tsx scripts');
-    migrateTsxToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateTsxToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
   if (plan.migrateOxnode) {
     updateMigrationProgress('Migrating oxnode scripts');
-    migrateOxnodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateOxnodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
   if (plan.migrateTsNode) {
     updateMigrationProgress('Migrating ts-node scripts');
-    migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report);
+    migrateTsNodeToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
   }
 
   // Earlier setup and tool migrations can abort or change the preflight inputs.
@@ -1087,15 +1097,6 @@ async function executeMigrationPlan(
     report,
     updateMigrationProgress,
     plan.esbuildMinifiers,
-  );
-
-  // Preserve lint-staged whenever hook setup is disabled/unsafe or existing
-  // project-owned hooks remain authoritative.
-  const skipStagedMigration = shouldSkipStagedMigrationForHooks(
-    workspaceInfo.rootDir,
-    plan.shouldSetupHooks,
-    plan.packageManager,
-    workspaceInfo.packages,
   );
 
   // 7. Rewrite configs
@@ -1717,6 +1718,12 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       }
     }
 
+    const keepsHooks = shouldSkipStagedMigrationForHooks(
+      workspaceInfoOptional.rootDir,
+      plan.shouldSetupHooks,
+      packageManager,
+      workspaceInfoOptional.packages,
+    );
     if (
       fullSetup &&
       detectTsxProject(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages)
@@ -1732,6 +1739,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= tsxResult.changed;
         needsInstall ||= tsxResult.dependencyRemoved;
@@ -1751,6 +1759,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= oxnodeResult.changed;
         needsInstall ||= oxnodeResult.dependencyRemoved;
@@ -1770,6 +1779,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
           workspaceInfoOptional.rootDir,
           workspaceInfoOptional.packages,
           report,
+          { keepsHooks },
         );
         didMigrate ||= tsNodeResult.changed;
         needsInstall ||= tsNodeResult.dependencyRemoved;
@@ -1839,6 +1849,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         prettierMigrated,
         tsupMigrated,
         mergeStandaloneOxc: fullSetup,
+        keepsHooks,
         report,
         importRuleConfig,
         oxlintOwnerDirs,
@@ -1868,7 +1879,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       ) {
         didMigrate = true;
         needsInstall = true;
-        // Only the lint-staged commands that moved to `vp staged` can have needed a tool.
+        // Only the replaced hooks and lint-staged commands can have needed a tool.
         retainedImportDependencies = collectRetainedImportDependencies(
           workspaceInfoOptional,
           importRuleConfig,
