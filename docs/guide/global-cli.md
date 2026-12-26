@@ -325,6 +325,13 @@ These variables configure the installed Vite+ CLI. `VP_HOME` (above) also applie
   VP_PACKAGE_MANAGER=pnpm@10.18.0 vp install
   ```
 
+#### `VP_USE_PROJECT_VITE`
+
+- **Purpose**: Let `vp dev`, `vp build`, and `vp preview` run an upstream Vite that overrides the bundled Vite
+- **Values**: `1`
+- **Default**: None (these commands reject upstream Vite)
+- **Details**: [Testing with Upstream Vite](/guide/ci#testing-with-upstream-vite)
+
 #### `VP_NODE_SKIP_SIGNATURE_VERIFY`
 
 - **Purpose**: Skip PGP signature verification of Node.js downloads

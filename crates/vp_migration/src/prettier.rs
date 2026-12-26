@@ -1,4 +1,9 @@
-use crate::script_rewrite::{FlagConversion, ScriptRewriteConfig, rewrite_script};
+use brush_parser::ast::{CommandPrefixOrSuffixItem, IoFileRedirectKind, IoRedirect, SimpleCommand};
+
+use crate::script_rewrite::{
+    FlagConversion, ScriptRewriteConfig, parse_program, rewrite_script, visit_simple_commands,
+    words_of_command,
+};
 
 const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
     source_command: "prettier",
@@ -18,6 +23,11 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--jsx-single-quote",
         "--bracket-same-line",
         "--use-tabs",
+        "--experimental-ternaries",
+        "--no-experimental-ternaries",
+        "--single-attribute-per-line",
+        "--vue-indent-script-and-style",
+        "--check-ignore-pragma",
         "--debug-check",
         "--debug-print-doc",
         "--debug-benchmark",
@@ -27,6 +37,7 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "-u",
         "--no-color",
         "--no-plugin-search",
+        "--stdin",
     ],
     value_flags: &[
         "--config",
@@ -35,7 +46,6 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--cache-location",
         "--cache-strategy",
         "--log-level",
-        "--stdin-filepath",
         "--cursor-offset",
         "--range-start",
         "--range-end",
@@ -49,19 +59,64 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         "--html-whitespace-sensitivity",
         "--quote-props",
         "--embedded-language-formatting",
-        "--experimental-ternaries",
+        "--object-wrap",
+        "--experimental-operator-position",
     ],
     flag_conversions: &[FlagConversion {
         source_flags: &["--list-different", "-l", "-c"],
         target_flag: "--check",
         dedup_flag: "--check",
     }],
+    keeps_command: needs_prettier,
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
-/// and convert `--list-different`/`-l` → `--check`.
+/// and convert `--list-different`/`-l` → `--check`. Commands that `needs_prettier` matches stay.
 pub fn rewrite_prettier_script(script: &str) -> String {
     rewrite_script(script, &PRETTIER_CONFIG)
+}
+
+/// Whether a script has a command that stays on Prettier.
+pub fn keeps_prettier(script: &str) -> bool {
+    parse_program(script)
+        .is_some_and(|mut program| visit_simple_commands(&mut program, &mut needs_prettier))
+}
+
+/// Whether a command uses Prettier in a way that `vp fmt` does not support.
+fn needs_prettier(cmd: &mut SimpleCommand, is_piped: bool) -> bool {
+    let Some(words) = words_of_command(cmd, "prettier") else {
+        return false;
+    };
+    let has_flag = |flags: &[&str]| words.iter().any(|word| flags.contains(&word.as_str()));
+    let checks = has_flag(&["--check", "-c", "--list-different", "-l"]);
+    // Oxfmt would format files marked `@noformat` or `@noprettier`.
+    has_flag(&["--check-ignore-pragma", "--check-ignore-pragma=true"])
+        || if words.iter().any(|word| word.starts_with("--stdin-filepath")) {
+            // Oxfmt rejects `--stdin-filepath` with `--check`.
+            checks
+        } else {
+            // Prettier prints the code here, but Oxfmt writes to the source files.
+            (is_piped || redirects_stdin_or_stdout(cmd)) && !checks && !has_flag(&["--write", "-w"])
+        }
+}
+
+fn redirects_stdin_or_stdout(cmd: &SimpleCommand) -> bool {
+    let prefix = cmd.prefix.iter().flat_map(|prefix| &prefix.0);
+    let suffix = cmd.suffix.iter().flat_map(|suffix| &suffix.0);
+    prefix.chain(suffix).any(|item| {
+        let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item else {
+            return false;
+        };
+        !matches!(
+            redirect,
+            IoRedirect::File(Some(2..), ..)
+                | IoRedirect::File(
+                    _,
+                    IoFileRedirectKind::DuplicateInput | IoFileRedirectKind::DuplicateOutput,
+                    _
+                )
+        )
+    })
 }
 
 #[cfg(test)]
@@ -141,6 +196,54 @@ mod tests {
             rewrite_prettier_script("prettier --write --no-error-on-unmatched-pattern ."),
             "vp fmt --no-error-on-unmatched-pattern ."
         );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_stdin_filepath() {
+        for (script, expected) in [
+            (
+                "json2ts a.json | prettier --stdin --stdin-filepath a.ts --single-quote > src/a.ts",
+                "json2ts a.json | vp fmt --stdin-filepath a.ts > src/a.ts",
+            ),
+            (
+                "prettier --stdin-filepath=a.ts < a.ts > b.ts",
+                "vp fmt --stdin-filepath=a.ts < a.ts > b.ts",
+            ),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
+    }
+
+    #[test]
+    fn test_keep_prettier_that_uses_stdin_or_stdout() {
+        for script in [
+            "prettier src/a.json > dist/a.json",
+            "prettier src/a.json >> dist/a.json",
+            "prettier --parser json < in.json",
+            "json2ts a.json | prettier --parser typescript > src/a.ts",
+            "prettier src/a.json | pbcopy",
+            "cross-env A=1 prettier src/a.json > dist/a.json",
+            "json2ts a.json | bunx --bun prettier --parser typescript",
+            "dotenv -e .env -- bunx prettier src/a.json > dist/a.json",
+            "git show :a.ts | prettier --check --stdin-filepath a.ts",
+            "prettier -l --stdin-filepath=a.ts < a.ts",
+        ] {
+            assert_eq!(rewrite_prettier_script(script), script);
+            assert!(keeps_prettier(script), "{script}");
+        }
+        assert!(!keeps_prettier("prettier --write . | tee report.txt"));
+        for (script, expected) in [
+            ("prettier --check . > report.txt", "vp fmt --check . > report.txt"),
+            ("prettier -l . | wc -l", "vp fmt --check . | wc -l"),
+            ("prettier . 2> errors.txt", "vp fmt . 2> errors.txt"),
+            ("cat a | grep b && prettier .", "cat a | grep b && vp fmt ."),
+            (
+                "prettier --write . && prettier a.json > b.json",
+                "vp fmt . && prettier a.json > b.json",
+            ),
+        ] {
+            assert_eq!(rewrite_prettier_script(script), expected);
+        }
     }
 
     #[test]
@@ -291,5 +394,82 @@ mod tests {
 
         // --parser flag
         assert_eq!(rewrite_prettier_script("prettier --parser typescript --write ."), "vp fmt .");
+
+        // Newer Prettier value flags that Oxfmt rejects
+        assert_eq!(
+            rewrite_prettier_script("prettier --object-wrap collapse --write src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --experimental-operator-position=start --write src/"),
+            "vp fmt src/"
+        );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_boolean_style_flags_keep_paths() {
+        // Boolean flags must not consume the path that follows them
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --experimental-ternaries src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --check --no-experimental-ternaries src/"),
+            "vp fmt --check src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --single-attribute-per-line src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --vue-indent-script-and-style src/"),
+            "vp fmt src/"
+        );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_explicit_boolean_values() {
+        // Prettier accepts `=true` and `=false` on boolean flags
+        assert_eq!(
+            rewrite_prettier_script("prettier --check --experimental-ternaries=false src/"),
+            "vp fmt --check src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --experimental-ternaries=true src/"),
+            "vp fmt src/"
+        );
+        assert_eq!(
+            rewrite_prettier_script("prettier --single-quote=true --cache=false --write ."),
+            "vp fmt ."
+        );
+        // Other values are not boolean forms, so they are left for Oxfmt to report
+        assert_eq!(
+            rewrite_prettier_script("prettier --check --single-quote=yes ."),
+            "vp fmt --check --single-quote=yes ."
+        );
+    }
+
+    #[test]
+    fn test_rewrite_prettier_keeps_check_ignore_pragma_commands() {
+        // Oxfmt has no `--check-ignore-pragma`, so `vp fmt` would format files
+        // marked `@noformat` or `@noprettier`. Leave those commands to Prettier.
+        for script in [
+            "prettier --write --check-ignore-pragma src/",
+            "prettier --check-ignore-pragma=true --check .",
+            "cross-env CI=1 prettier --check-ignore-pragma --write .",
+            "bunx --bun prettier --check-ignore-pragma --write .",
+        ] {
+            assert_eq!(rewrite_prettier_script(script), script);
+        }
+        // Only the segment that needs Prettier is kept
+        assert_eq!(
+            rewrite_prettier_script("prettier --write --check-ignore-pragma src/ && prettier -c ."),
+            "prettier --write --check-ignore-pragma src/ && vp fmt --check ."
+        );
+        // `=false` turns the check off, which is what Oxfmt does
+        assert_eq!(
+            rewrite_prettier_script("prettier --check-ignore-pragma=false --write src/"),
+            "vp fmt src/"
+        );
     }
 }

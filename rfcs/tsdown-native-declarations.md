@@ -46,7 +46,7 @@ Select `generator: 'tsrs'` only when all of these conditions are true:
 4. The config does not use Vue or other custom languages. Vue and other Volar languages need the classic API, and upstream reports that requirement. Other custom languages need `tsrs.vfs`, which only the user can opt into.
 5. `typescript` does not resolve from the declaration plugin's location.
 
-Condition 5 uses the same lookup as the plugin, from the bundled tsdown in `@voidzero-dev/vite-plus-core`. It does not use the project root. The plugin loads the classic compiler with `createRequire(import.meta.url)` and the native API with `import.meta.resolve('typescript')`. A different origin can disagree with the plugin. [Classic loader](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/require.ts#L5), [native loader](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/tsgo.ts#L30-L42)
+Condition 5 uses the same lookup as the plugin, from the bundled tsdown in `vite-plus`. It does not use the project root. The plugin loads the classic compiler with `createRequire(import.meta.url)` and the native API with `import.meta.resolve('typescript')`. A different origin can disagree with the plugin. [Classic loader](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/require.ts#L5), [native loader](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/tsgo.ts#L30-L42)
 
 If all conditions are true but the config sets `dts.compilerOptions` or `dts.tsconfigRaw`, do not select `tsrs`. Fail with a diagnostic that names the options and two fixes: move them into a tsconfig, or install `typescript`. Native generators do not apply these options to the compiler program. In the probe, `dts.compilerOptions.stripInternal: true` had no effect and gave no warning. The build fails today in this case, so a clear error keeps the current result and does not publish different types.
 
@@ -58,7 +58,7 @@ In every other case, leave the config unchanged. An explicit generator string or
 
 Pass `dts.tsrs.moduleUrl` as the file URL of the CLI's own `tsrs`, from `resolveBundled('tsrs')` in `packages/cli/src/utils/constants.ts`. Do this when Vite+ selects `tsrs`, and also when the user selects `generator: 'tsrs'` without a `moduleUrl`. A user value for `dts.tsrs.moduleUrl` stays as it is.
 
-The plugin loads `tsrs/async` relative to that URL, so lint and pack use the same binary. Without this URL, the plugin falls back to `import.meta.resolve('tsrs')` from core. That lookup works in strict layouts because core also depends on `tsrs`, at the same catalog version (see [Packaging](#packaging)).
+The plugin loads `tsrs/async` relative to that URL, so lint and pack use the same binary. Without this URL, the plugin falls back to `import.meta.resolve('tsrs')` from the bundled tsdown. That lookup works in strict layouts because `vite-plus` contains the bundle and depends on `tsrs` (see [Packaging](#packaging)).
 
 ### `tsrs` generator flow
 
@@ -70,19 +70,19 @@ flowchart TD
   url -- no --> bundled["resolveBundled('tsrs') finds the tsrs<br/>that the vite-plus CLI depends on"]
   bundled --> set["Vite+ sets dts.tsrs.moduleUrl<br/>to the file URL of that tsrs"]
   set --> info["One info line replaces<br/>the plugin's experimental warning"]
-  user --> load["The declaration plugin in core loads<br/>tsrs/async relative to dts.tsrs.moduleUrl"]
+  user --> load["The bundled declaration plugin loads<br/>tsrs/async relative to dts.tsrs.moduleUrl"]
   info --> load
   load --> emit["tsrs reads the tsconfig<br/>and generates the declarations"]
 ```
 
 1. Two paths lead to `tsrs`: the config sets `generator: 'tsrs'`, or the selection rule above selects it. Both paths check `dts.tsrs.moduleUrl` next.
 2. Without `dts.tsrs.moduleUrl`, Vite+ resolves its own `tsrs` with `resolveBundled('tsrs')`, first from the CLI's `dist` directory and then from the working directory. It passes the file URL of that package as `dts.tsrs.moduleUrl`. `vp lint` and `vp check` use the same `tsrs`. A user value for `dts.tsrs.moduleUrl` stays as it is.
-3. The declaration plugin is bundled into core. It loads `tsrs/async` relative to `dts.tsrs.moduleUrl`, so core does not resolve `tsrs` by name.
+3. The declaration plugin is bundled into `vite-plus`. It loads `tsrs/async` relative to `dts.tsrs.moduleUrl`, so it does not resolve `tsrs` by name.
 4. `tsrs` reads compiler options only from the tsconfig file.
 
 ### Hoisting
 
-Condition 5 depends on the install layout. A transitive `typescript` that resolves from core, for example through npm's flat layout or pnpm's hidden hoisting, makes upstream select `tsc` or `tsgo`. That is unchanged upstream behavior, but the generator for one project can change when its dependency tree changes. This pnpm behavior is expected, not tested.
+Condition 5 depends on the install layout. A transitive `typescript` that resolves from `vite-plus`, for example through npm's flat layout or pnpm's hidden hoisting, makes upstream select `tsc` or `tsgo`. That is unchanged upstream behavior, but the generator for one project can change when its dependency tree changes. This pnpm behavior is expected, not tested.
 
 - When Vite+ selects `tsrs`, print one info line per build with the generator, the `tsrs` version, and the reason. When Vite+ supplies `tsrs` to an explicit `generator: 'tsrs'`, print the same line without a reason. When the selected `tsrs` comes from a user `dts.tsrs.moduleUrl`, the line names that option instead of the bundled version.
 - Print the `typescript` path that was found in debug output.
@@ -100,8 +100,8 @@ When Vite+ supplies its own compiler, add the exact warning to `suppressWarnings
 
 The local `vite-plus` package owns this behavior. The global CLI continues to delegate to the project's `vite-plus`, and it does not supply a compiler.
 
-1. `packages/cli` and core both depend on `tsrs` through one catalog entry, so they ship the same version. Do not ship a second `tsrs` version for pack. Production installs of core without `vite-plus`, such as `--prod` installs of a package whose `dependencies.vite` is the core alias, also download `tsrs` (4.3 MB plus a native package of 26 to 39 MB).
-2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)). The core dependency also serves direct core users who select `tsrs` programmatically.
+1. `packages/cli` depends on `tsrs` for lint, check, and pack. Do not ship a second `tsrs` version for pack. Core does not depend on `tsrs`, so a production install of core without `vite-plus` does not download it (4.3 MB plus a native package of 26 to 39 MB).
+2. Do not declare `tsrs` as a core peer. pnpm resolves core's peers from the package that depends on core, so the `tsrs` dependency of `vite-plus` satisfied the peer only for the core under `vite-plus`. A direct `vite` alias to core then resolved a second core variant and a second Vitest instance ([#3742](https://github.com/voidzero-dev/vite-plus/issues/3742)).
 3. Show the declaration plugin version and the TypeScript version that `tsrs` targets in toolchain metadata, next to the existing `tsrs` entry.
 
 ## Compatibility limits
@@ -139,7 +139,7 @@ The experimental release does not need performance or memory benchmarks, parity 
   - `@typescript/native-preview` is no longer supported ([plugin 0.29.0](https://github.com/sxzz/rolldown-plugin-dts/releases/tag/v0.29.0)). #3511 removes its core peer and development dependency. `vp migrate` moves TypeScript 5/6 packages that select it to the TypeScript release in `NATIVE_DTS_TYPESCRIPT_VERSION`, not to `tsrs`. That release is `7.1.0-beta` today, and the dependency upgrade keeps it current. The `command_pack_dts_native_preview` snapshot case becomes `command_pack_dts_typescript_5` and the `migration_pack_native_preview` regression.
   - `tsgo.path` selects an API server executable on TypeScript 7.1. `vp migrate` reports a custom `tsgo.path` for review.
   - The merged `typescript` peer range in `mergePackageJson()` admits the plugin's TypeScript 7.1 prereleases.
-  - The plugin depends on `yuku` instead of `yuku-parser@0.19.0`. Core keeps `yuku@0.28.1` external as a dependency.
+  - The plugin depends on `yuku` instead of `yuku-parser@0.19.0`. The bundle keeps `yuku` external as a dependency.
 - **Upgrade follow-ups.** These upstream changes stay open after #3511:
   - `dts.entry` only filters build entries, and a matching file that is not an entry no longer gets a declaration. Its patterns resolve from tsdown's `cwd`. `dts.emitDtsOnly` and `dts.dtsInput` are deprecated aliases of `dts.dtsOnly`. ([tsdown 0.23.7](https://github.com/rolldown/tsdown/releases/tag/v0.23.7))
   - Top-level `dts.vue`, `build`, `incremental`, `parallel`, `eager`, and `newContext` are deprecated. The plugin moves them under `dts.tsc` at runtime with a warning, so migration only needs to remove warnings. [Plugin deprecations](https://github.com/sxzz/rolldown-plugin-dts/blob/v0.30.2/src/options.ts#L411-L435)

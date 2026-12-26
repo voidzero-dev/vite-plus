@@ -157,6 +157,21 @@ describe.skipIf(process.platform === 'win32')('spinner interrupts', () => {
     expect(result.stdout).toContain('cleanup complete');
   });
 
+  it('ends by SIGINT on Ctrl+C after the first of two spinners stops', async () => {
+    const result = await run(
+      `
+        const first = spinner({ output: output(true) });
+        first.start('First');
+        spinner({ output: output(true) }).start('Second');
+        first.stop('Done');
+        process.send('ready');
+      `,
+      (child) => child.stdin!.write('\u0003'),
+    );
+    expect(result).toMatchObject({ code: null, signal: 'SIGINT', stderr: '' });
+    expect(result.stdout).toContain('Canceled');
+  });
+
   it('ends by SIGINT on Ctrl+C when signal-exit was registered before two spinners', async () => {
     const result = await run(
       `

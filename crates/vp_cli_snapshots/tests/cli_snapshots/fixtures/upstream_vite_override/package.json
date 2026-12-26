@@ -1,0 +1,14 @@
+{
+  "name": "upstream-vite-override",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:upstream": "VP_USE_PROJECT_VITE=1 vp build --logLevel error",
+    "postinstall": "vp pack"
+  },
+  "devDependencies": {
+    "vite": "8.4.6",
+    "vite-plus": "latest"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

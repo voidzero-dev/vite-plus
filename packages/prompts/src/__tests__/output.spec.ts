@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import stringWidth from 'fast-string-width';
 import color from 'picocolors';
+import { cursor } from 'sisteransi';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { box } from '../box.ts';
@@ -12,6 +13,7 @@ import { note } from '../note.ts';
 import { spinner } from '../spinner.ts';
 import { stream } from '../stream.ts';
 import { taskLog } from '../task-log.ts';
+import { tasks } from '../task.ts';
 
 // common.ts selects symbols at module load, before test hooks run.
 vi.mock('is-unicode-supported', () => ({ default: () => true }));
@@ -28,6 +30,12 @@ function capture(columns = 52, isTTY = false) {
     { columns, isTTY },
   );
   return { output, raw: () => content, text: () => stripVTControlCharacters(content) };
+}
+
+function failWrites(output: Writable) {
+  vi.spyOn(output, 'write').mockImplementation(() => {
+    throw new Error('output failed');
+  });
 }
 
 function press(name: string, sequence: string, ctrl = false) {
@@ -234,6 +242,31 @@ describe('spinner', () => {
     expect(process.listenerCount('SIGINT')).toBe(before);
   });
 
+  it.each([1, 3])('stops rendering when frame %i aborts the signal', (abortedFrame) => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const c = capture(52, true);
+    const controller = new AbortController();
+    let frames = 0;
+    const s = spinner({
+      output: c.output,
+      signal: controller.signal,
+      styleFrame: (frame) => {
+        frames++;
+        if (frames === abortedFrame) {
+          controller.abort();
+        }
+        return frame;
+      },
+    });
+    s.start('Building');
+    vi.advanceTimersByTime(800);
+    expect(s.isCancelled).toBe(true);
+    expect(frames).toBe(abortedFrame);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(c.text().endsWith('■ Canceled\n')).toBe(true);
+  });
+
   describe('keys while spinning in a terminal', () => {
     it('interrupts the foreground process group on Ctrl+C instead of exiting with 0', () => {
       const { c, s, kill, exit } = spinInTerminal();
@@ -270,5 +303,100 @@ describe('spinner', () => {
       press('c', '\u0003', true);
       expect(kill).not.toHaveBeenCalled();
     });
+
+    it.each(['first', 'second'])(
+      'keeps handling keys when the %s of two spinners stops',
+      (name) => {
+        const before = process.stdin.listenerCount('keypress');
+        const first = spinInTerminal();
+        const second = spinInTerminal();
+        const [stopped, active] = name === 'first' ? [first, second] : [second, first];
+        stopped.s.stop('Built');
+        expect(process.stdin.listenerCount('keypress')).toBeGreaterThan(before);
+        expect(active.c.raw().endsWith(cursor.show)).toBe(false);
+        press('c', '\u0003', true);
+        expect(active.s.isCancelled).toBe(true);
+        expect(active.kill).toHaveBeenCalledExactlyOnceWith(0, 'SIGINT');
+        expect(process.stdin.listenerCount('keypress')).toBe(before);
+        for (const { c } of [first, second]) {
+          expect(c.raw().split(cursor.show)).toHaveLength(c.raw().split(cursor.hide).length);
+        }
+      },
+    );
+
+    it('keeps handling keys when the output of the first of two spinners throws', () => {
+      const before = process.stdin.listenerCount('keypress');
+      const first = spinInTerminal();
+      const second = spinInTerminal();
+      failWrites(first.c.output);
+      expect(() => first.s.stop('Built')).toThrow('output failed');
+      press('c', '\u0003', true);
+      expect(second.s.isCancelled).toBe(true);
+      expect(second.kill).toHaveBeenCalledExactlyOnceWith(0, 'SIGINT');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
+
+    it('releases the input when the outputs of both spinners throw', () => {
+      const before = process.stdin.listenerCount('keypress');
+      const first = spinInTerminal();
+      const second = spinInTerminal();
+      failWrites(first.c.output);
+      failWrites(second.c.output);
+      expect(() => first.s.stop('Built')).toThrow('output failed');
+      expect(() => second.s.stop('Built')).toThrow('output failed');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
+
+    it('does not hold the input when the output throws as a spinner starts', () => {
+      vi.stubEnv('CI', '');
+      const before = process.stdin.listenerCount('keypress');
+      const { output } = capture(52, true);
+      failWrites(output);
+      expect(() => spinner({ output }).start('Building')).toThrow('output failed');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+      spinInTerminal().s.stop('Built');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
+  });
+});
+
+describe('tasks', () => {
+  it('stops the spinner of a failed task and rethrows its error', async () => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const c = capture(52, true);
+    const error = new Error('offline');
+    const next = vi.fn<() => void>();
+    const before = process.listenerCount('SIGINT');
+    await expect(
+      tasks(
+        [
+          { title: 'Upload', task: () => Promise.reject<string>(error) },
+          { title: 'Notify', task: next },
+        ],
+        { output: c.output },
+      ),
+    ).rejects.toBe(error);
+    expect(next).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(before);
+    expect(c.text()).toContain('▲ Upload\n');
+  });
+
+  it('rethrows the error of a failed task and cleans up when the output throws', async () => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const { output } = capture(52, true);
+    const error = new Error('offline');
+    const signals = process.listenerCount('SIGINT');
+    const keys = process.stdin.listenerCount('keypress');
+    const task = () => {
+      failWrites(output);
+      return Promise.reject<string>(error);
+    };
+    await expect(tasks([{ title: 'Upload', task }], { output })).rejects.toBe(error);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(signals);
+    expect(process.stdin.listenerCount('keypress')).toBe(keys);
   });
 });

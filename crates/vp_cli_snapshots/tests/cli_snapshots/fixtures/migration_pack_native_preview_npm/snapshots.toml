@@ -4,7 +4,7 @@ vp = "global"
 local-registry = true
 unset-env = ["CI", "VP_SKIP_INSTALL"]
 env = { npm_config_audit = "false", npm_config_fund = "false" }
-comment = "The library inherits the root CLI. After `npm ci`, core must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency."
+comment = "The library inherits the root CLI. After `npm ci`, `vp pack` must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency."
 steps = [
   { argv = ["npm", "pack", "./compiler-tool", "--ignore-scripts"], snapshot = false },
   { argv = ["npm", "install", "--ignore-scripts"], snapshot = false },
