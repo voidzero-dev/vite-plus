@@ -606,26 +606,37 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
 }
 
 /**
- * SHA-256 of each file that Husky 9.1.3 to 9.1.7 write to `.husky/_`. These files
- * only call the hooks in `.husky/`, so they hold no checks of the project. The
- * files of other versions need an explicit replacement.
+ * SHA-256 of each file that Husky 9.1.3 to 9.1.7 write to `.husky/_`, by file
+ * name. These files only call the hooks in `.husky/`, so they hold no checks of
+ * the project. The files of other versions need an explicit replacement.
  */
-const GENERATED_HUSKY_FILE_HASHES = new Set([
-  // .gitignore
-  '684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1',
-  // Hook stubs
-  '34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2',
-  // h
-  '70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680',
-  // husky.sh: 9.1.3, 9.1.4 to 9.1.7
-  'ce73c58739f81ba56686a0be0d956abcfde81f63662ee5769581a82d6b9bee91',
-  '21122903fca7209a13c991e5be68780636e28f1b8f0ae7ea07ed0065dfe37268',
+const GENERATED_HUSKY_FILE_HASHES = new Map<string, Array<string>>([
+  ['.gitignore', ['684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1']],
+  ['h', ['70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680']],
+  [
+    'husky.sh',
+    [
+      // 9.1.3
+      'ce73c58739f81ba56686a0be0d956abcfde81f63662ee5769581a82d6b9bee91',
+      // 9.1.4 to 9.1.7
+      '21122903fca7209a13c991e5be68780636e28f1b8f0ae7ea07ed0065dfe37268',
+    ],
+  ],
+  // Husky writes the same stub for each hook.
+  ...SUPPORTED_GIT_HOOK_NAMES.map((name): [string, Array<string>] => [
+    name,
+    ['34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2'],
+  ]),
 ]);
 
-function isGeneratedHuskyFile(path: string): boolean {
+function isGeneratedHuskyFile(directory: string, name: string): boolean {
+  const hashes = GENERATED_HUSKY_FILE_HASHES.get(name);
+  if (!hashes) {
+    return false;
+  }
   try {
-    const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
-    return GENERATED_HUSKY_FILE_HASHES.has(hash);
+    const contents = readFileSync(join(directory, name));
+    return hashes.includes(createHash('sha256').update(contents).digest('hex'));
   } catch {
     // A file that cannot be read is not known to be unchanged.
     return false;
@@ -690,14 +701,13 @@ function getHuskyReplacement(
           hasCustomEntries ||= directory === activeHooksDir;
           continue;
         }
-        const path = join(directory, name);
-        const entry = lstatSync(path);
+        const entry = lstatSync(join(directory, name));
         if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink > 1) {
           return blocked(
             'existing Husky directory contains unsupported links or nested directories',
           );
         }
-        hasCustomEntries ||= directory === huskyDir || !isGeneratedHuskyFile(path);
+        hasCustomEntries ||= directory === huskyDir || !isGeneratedHuskyFile(directory, name);
       }
     }
   } catch {

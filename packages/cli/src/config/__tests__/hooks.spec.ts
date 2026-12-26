@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   statSync,
@@ -479,6 +480,19 @@ describe('install', { timeout: 15_000 }, () => {
       expect(replacement.message).toContain('no longer run');
       expect(getHooksPath()).toBe('.vite-hooks/_');
       expect(readFileSync(join(tmp, file), 'utf8')).toBe(contents);
+    });
+
+    it('require explicit replacement when a hook stub was renamed to disable the hook', () => {
+      const disabled = join(internal, 'pre-commit.disabled');
+      renameSync(join(internal, 'pre-commit'), disabled);
+
+      for (const setup of [install, enable]) {
+        expect(setup().message).toContain('vp hooks enable --replace-husky');
+        expect(getHooksPath()).toBe('.husky/_');
+      }
+      expect(enable(undefined, { replaceHusky: true }).message).toContain('no longer run');
+      expect(getHooksPath()).toBe('.vite-hooks/_');
+      expect(readFileSync(disabled, 'utf8')).toBe(huskyStub);
     });
 
     // Windows has no read bit to remove, and root can read every file.
