@@ -381,6 +381,9 @@ Options:
   --json      Output in JSON format
   -h, --help  Print help
 
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+
 Documentation: https://viteplus.dev/guide/package-management/
 ```
 

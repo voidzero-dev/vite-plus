@@ -101,3 +101,23 @@ Options:
 Environment:
   VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
+
+## `vp pm view --help`
+
+```
+View package information from the registry
+
+Usage: vp pm view [OPTIONS] <PACKAGE> [FIELD] [-- <PASS_THROUGH_ARGS>...]
+
+Arguments:
+  <PACKAGE>               Package name with optional version
+  [FIELD]                 Specific field to view
+  [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
+
+Options:
+      --json  Output in JSON format
+  -h, --help  Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
+```

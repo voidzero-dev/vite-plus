@@ -28,6 +28,7 @@ steps = [
   { argv = ["vp", "-h"], comment = "show help message" },
   { argv = ["vp", "-V"], comment = "show version" },
   { argv = ["vp", "help", "i"], comment = "show the package manager override through the install alias" },
+  ["vp", "pm", "view", "--help"],
 ]
 
 # Check package manager help once per CLI, independently of the package manager version.

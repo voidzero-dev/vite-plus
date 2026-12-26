@@ -25,7 +25,7 @@ use crate::{
 /// `pnpm-lock.yaml`. A locked version is never lower.
 const PNPM_ENV_LOCKFILE_VERSION: &str = "11.0.0";
 
-// `pm list` and `pm rebuild` also appear as top-level commands in the global CLI.
+// Nested `pm` commands with top-level equivalents also use this hint.
 const PACKAGE_MANAGER_HELP: &str = "\
 Environment:
   VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)";
@@ -122,7 +122,7 @@ pub enum PmCommand {
     Licenses(LicensesCommand),
 
     /// View package information from the registry
-    #[command(visible_alias = "info", visible_alias = "show")]
+    #[command(visible_alias = "info", visible_alias = "show", after_help = PACKAGE_MANAGER_HELP)]
     View(ViewArgs),
 
     /// Forward the native package version command
