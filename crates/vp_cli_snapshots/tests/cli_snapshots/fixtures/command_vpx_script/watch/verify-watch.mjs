@@ -58,6 +58,18 @@ const SCENARIOS = {
     second: 'later found',
     done: 'restarted after the file an import looked for was created',
   },
+  // An imported JSON file has a syntax error when the script starts, and is corrected. Node.js
+  // parses it after the load hook returned it.
+  'broken-json': {
+    cwd: 'json',
+    setup: () => writeFile('data.json', '{ "value": }\n'),
+    first: 'waiting for changes',
+    file: 'data.json',
+    edit: '{ "value": "second" }\n',
+    restore: '{ "value": "first" }\n',
+    second: 'data second',
+    done: 'restarted after an imported JSON file with a syntax error was corrected',
+  },
   // A file that matches `import.meta.glob('./routes/**/*.ts')` appears.
   'glob-added': {
     cwd: 'glob',
@@ -172,6 +184,37 @@ SCENARIOS['created-required'] = {
   ...SCENARIOS.created,
   entry: './require.cts',
   done: 'restarted after the file a require() looked for was created',
+};
+
+// The .ts file does not compile when the script starts, and is corrected.
+SCENARIOS['broken-ts'] = {
+  ...SCENARIOS.dependency,
+  setup: () => writeFile('dep.ts', 'export const value: string = ;\n'),
+  first: 'waiting for changes',
+  done: 'restarted after an imported .ts file that did not compile was corrected',
+};
+
+// A worker thread imports the .ts file, which is valid or does not compile at first.
+SCENARIOS.worker = {
+  ...SCENARIOS.dependency,
+  entry: './worker.ts',
+  first: 'worker first',
+  second: 'worker second',
+  done: 'restarted after a file that a worker imports changed',
+};
+SCENARIOS['broken-worker'] = {
+  ...SCENARIOS['broken-ts'],
+  entry: './worker.ts',
+  second: 'worker second',
+  done: 'restarted after a file that a worker imports and that did not compile was corrected',
+};
+
+// A `require()`d ES module imports the .ts file that does not compile.
+SCENARIOS['broken-required'] = {
+  ...SCENARIOS['broken-ts'],
+  entry: './required.cts',
+  second: 'required second',
+  done: 'restarted after a file that a required ES module imports and that did not compile was corrected',
 };
 
 // The same change, for a glob in a file that a worker thread loads with require().
