@@ -97,9 +97,22 @@ export interface ScriptRunnerMigration {
     /** Options to add before the existing arguments, without changing their source ranges. */
     prependArgs?: ReadonlyArray<string>;
   };
-  /** Report unsupported uses even when no command can be converted. */
+  /**
+   * Also detect a project where only source, configuration, or a runtime dependency
+   * uses the runner. Without it, only a command or shebang that is kept counts.
+   */
   detectKeptUses?: boolean;
 }
+
+// How a command runs a program in another package: from another directory, or with a package
+// manager that selects a package or directory.
+const RUNS_ELSEWHERE = new RegExp(
+  [
+    /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+      .source,
+  ].join('|'),
+);
 
 const LOADER_OPTIONS = new Set([
   '--import',
@@ -189,6 +202,10 @@ interface Rewrite {
   checkingScripts: ReadonlySet<string>;
 }
 
+function unknownUseReason(runner: ScriptRunnerMigration): string {
+  return `vp migrate does not rewrite this use of ${runner.name}`;
+}
+
 /**
  * Rewrite supported runner and Node.js loader invocations while preserving shell
  * syntax and arguments. Unsupported forms remain, with their reasons in `kept`.
@@ -220,7 +237,7 @@ export function rewriteScriptRunnerCommand(
   }
   const rewritten = applyEdits(command, rewrite.edits);
   if (!rewrite.kept.length && runner.commandPattern.test(rewritten)) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   }
   return { command: rewritten, kept: rewrite.kept };
 }
@@ -318,7 +335,7 @@ function rewriteSegment(
       );
     }
   } else if (values.slice(start).some((value) => runner.commandPattern.test(value))) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   } else if (environment.replacements.length && runner.registerEnvRequiresNode) {
     rewrite.kept.push(
       `vp migrate only replaces ${runner.name} in NODE_OPTIONS for a literal node command`,
@@ -1050,14 +1067,14 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
 
 export interface ScriptRunnerDetectionOptions {
   /**
-   * Count uses that migration keeps with a warning, when the profile reports them.
+   * Count uses that migration keeps with a warning.
    * Turn it off to ask only whether migration would change something.
    */
   includeKeptUses?: boolean;
 }
 
 /**
- * Detect supported invocations, or retained uses when the profile requests warnings.
+ * Detect uses that migration changes, or that it keeps and reports with a warning.
  */
 export function detectScriptRunnerProject(
   runner: ScriptRunnerMigration,
@@ -1065,10 +1082,20 @@ export function detectScriptRunnerProject(
   packages?: ReadonlyArray<WorkspacePackage>,
   { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
-  const countKeptUses = includeKeptUses && runner.detectKeptUses === true;
-  return packageDirs(rootDir, packages).some((dir) => {
+  const countAllUses = includeKeptUses && runner.detectKeptUses === true;
+  const dirs = packageDirs(rootDir, packages);
+  const isInstalled = dirs.some((dir) => {
+    const devDependencies = readPackageJsonIfExists(
+      path.join(dir, 'package.json'),
+    )?.devDependencies;
+    return runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined);
+  });
+  // These reasons do not prove that the command runs the runner: `esbuild --loader:.js=tsx`.
+  const isReported = (reason: string) =>
+    isInstalled || (reason !== KEEP_SHELL && reason !== unknownUseReason(runner));
+  return dirs.some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!countKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!countAllUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -1076,12 +1103,14 @@ export function detectScriptRunnerProject(
       ...lintStagedJsonFiles(dir).flatMap((file) => recordCommands(readJsonValue(file))),
     ];
     return (
-      commands.some((command) =>
-        countKeptUses
-          ? runner.commandPattern.test(command)
-          : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
-      ) ||
-      (countKeptUses &&
+      commands.some((command) => {
+        if (countAllUses) {
+          return runner.commandPattern.test(command);
+        }
+        const result = rewriteScriptRunnerCommand(runner, command, dir);
+        return result.command !== command || (includeKeptUses && result.kept.some(isReported));
+      }) ||
+      (countAllUses &&
         findRunnerUse(runner, dir, {
           retainUnverified:
             ownsRunnerAtRuntime(runner, pkg) ||
@@ -1094,7 +1123,10 @@ export function detectScriptRunnerProject(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
-          return result !== undefined && 'content' in result;
+          return (
+            result !== undefined &&
+            ('content' in result || (includeKeptUses && isReported(result.reason)))
+          );
         },
         shebangScanOptions(runner),
       )
@@ -1148,6 +1180,10 @@ function rewriteRunnerShebang(
     return undefined;
   }
   const [line, prefix, command] = match;
+  // The pattern also accepts a plain `node`, and the file can have the name of the runner.
+  if (!runner.commandPattern.test(command)) {
+    return undefined;
+  }
   // The kernel runs the shebang's command with the file appended.
   const entry = quoteArgument(`./${path.basename(file)}`);
   if (entry === undefined) {
@@ -1434,6 +1470,40 @@ function jsonUsesRunner(runner: ScriptRunnerMigration, value: unknown, commands:
   );
 }
 
+/** The command of another package that can run the runner in `dir`, or undefined. */
+function findCommandFromElsewhere(
+  runner: ScriptRunnerMigration,
+  dirs: ReadonlyArray<string>,
+  dir: string,
+): string | undefined {
+  const pattern = new RegExp(runner.commandPattern, `${runner.commandPattern.flags}g`);
+  for (const other of dirs) {
+    const packageJsonPath = path.join(other, 'package.json');
+    const pkg = other === dir ? undefined : readPackageJsonIfExists(packageJsonPath);
+    if (!pkg) {
+      continue;
+    }
+    const sources: Array<[string, Array<string>]> = [
+      [packageJsonPath, packageCommands(pkg)],
+      ...lintStagedJsonFiles(other).map((file): [string, Array<string>] => [
+        file,
+        recordCommands(readJsonValue(file)),
+      ]),
+    ];
+    for (const [file, commands] of sources) {
+      const command = commands.find((text) => {
+        const last = [...text.matchAll(pattern)].at(-1);
+        // The arguments after the runner do not select a package.
+        return last !== undefined && RUNS_ELSEWHERE.test(text.slice(0, last.index + 1));
+      });
+      if (command !== undefined) {
+        return `\`${command}\` in ${displayRelative(file)} can run ${runner.name} there`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Rewrite known command surfaces, then remove dependencies with no remaining uses. */
 export function migrateScriptRunnerToVpx(
   runner: ScriptRunnerMigration,
@@ -1443,7 +1513,8 @@ export function migrateScriptRunnerToVpx(
 ) {
   let changed = false;
   const migrated: Array<string> = [];
-  for (const dir of packageDirs(rootDir, packages)) {
+  const dirs = packageDirs(rootDir, packages);
+  for (const dir of dirs) {
     const packageJsonPath = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(packageJsonPath);
     if (!pkg) {
@@ -1503,12 +1574,16 @@ export function migrateScriptRunnerToVpx(
     if (!runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined)) {
       continue;
     }
-    const use = findRunnerUse(runner, dir);
+    const use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
     if (use) {
       warnMigration(
         `Kept the ${runner.dependencies.join(' / ')} devDependency in ${displayRelative(packageJsonPath)}: ${use}.`,
         report,
       );
+      continue;
+    }
+    if (!changed) {
+      // This run only reports the uses that it keeps.
       continue;
     }
     editJsonFile<DependencyBag>(packageJsonPath, (json) => {

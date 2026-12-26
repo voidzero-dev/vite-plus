@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import type { Node } from '@oxc-project/types';
+import type { ImportDeclarationSpecifier, Node, Program } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import { parse as parseCommonjs } from 'cjs-module-lexer';
 
 import type {
   NapiResolveOptions,
@@ -18,7 +19,13 @@ import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { SCRIPT_EXTENSIONS, WATCH_OPTIONS_WITH_VALUE } from '../../vpx-script.ts';
-import { isString, memberName, parseSource, unwrapTypeExpression } from '../ast-utils.ts';
+import {
+  isString,
+  memberName,
+  parseSource,
+  propertyName,
+  unwrapTypeExpression,
+} from '../ast-utils.ts';
 import type {
   ScriptLoad,
   ScriptRunnerCommandRewrite,
@@ -36,9 +43,17 @@ import { MODULE_REFERENCE_START } from './shared.ts';
 
 // tsx in command position: `tsx a.ts`, `npx tsx`, `--import tsx`, `--import=tsx`,
 // `-r tsx/cjs`, `node_modules\.bin\tsx.cmd`, or inside a quoted command, in any case, as
-// Windows finds `TSX`. Not `.tsx` files or packages such as `tsx-foo`.
-const TSX_COMMAND =
-  /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?(?=$|[\s;&|)"'`])/i;
+// Windows finds `TSX`. Not `.tsx` files or packages such as `tsx-foo`, and not a loader of
+// esbuild or tsup, as in `--loader:.js=tsx`, `--loader .js=tsx`, or `esbuild --loader=tsx`.
+const TSX_NAME = /tsx(?<!(?:^|[\s:"'])\.[\w.]+=tsx)(?<!\besbuild\b[^;&|\n]*\s--loader=tsx)/.source;
+const TSX_COMMAND = new RegExp(
+  [
+    /(?:^|[\s;&|("'=/\\`])/.source,
+    TSX_NAME,
+    /(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?(?=$|[\s;&|)"'`])/.source,
+  ].join(''),
+  'i',
+);
 
 const TSX_LOADER = /^tsx(?:\/(?:esm|cjs))?$/;
 const KEEP_EVAL = '`vpx` does not run TypeScript passed to --eval or --print';
@@ -71,8 +86,14 @@ const TSX_ENV_SHEBANG = /^(#!\s*\S*\benv\s+(?:-S\s+)?)(tsx(?=[ \t\r\n]|$)[^\r\n]
 const TSX_SHEBANG = /^#![^\n]*[\s/]tsx(?=\s|$)/;
 // tsx loaded into Node.js by a flag, as in `--import=tsx` or `-r tsx/cjs`, or by Mocha's
 // dashless `node-option` value `import=tsx`.
-const TSX_LOADER_FLAG =
-  /(?:(?:--import|--loader|--experimental-loader|--require|-r)[= \t]+|(?<![\w-])(?:import|loader|experimental-loader|require)=)['"]?tsx(?:\/(?:esm|cjs))?(?![\w./-])/;
+const TSX_LOADER_FLAG = new RegExp(
+  [
+    /(?:(?:--import|--loader|--experimental-loader|--require|-r)[= \t]+|(?<![\w-])(?:import|loader|experimental-loader|require)=)['"]?/
+      .source,
+    TSX_NAME,
+    /(?:\/(?:esm|cjs))?(?![\w./-])/.source,
+  ].join(''),
+);
 // In code: an import of tsx or a subpath such as `tsx/esm/api`, also after a comment as in
 // `import(/* @vite-ignore */ 'tsx/esm/api')`, a string that starts a tsx command, tsx as
 // the program of a process call, as in `spawn('tsx')` or `Bun.spawn(['tsx', ...])`, or a
@@ -100,8 +121,9 @@ const TSX_JSDOC_IMPORT =
 // without arguments, or a loader flag.
 const TSX_TEXT_REFERENCE = new RegExp(
   [
-    /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?['"]?(?:[ \t]+\S|[ \t]*$)/
-      .source,
+    /(?:^|[\s;&|("'=/\\`])/.source +
+      TSX_NAME +
+      /(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?['"]?(?:[ \t]+\S|[ \t]*$)/.source,
     TSX_LOADER_FLAG.source,
   ].join('|'),
   'm',
@@ -109,7 +131,7 @@ const TSX_TEXT_REFERENCE = new RegExp(
 // A config string that runs or loads tsx; see `jsonUsesTsx`.
 const TSX_CONFIG_VALUE = new RegExp(
   [
-    /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?[ \t]+\S/.source,
+    /(?:^|[\s;&|("'=/\\`])/.source + TSX_NAME + /(?:\.(?:cmd|exe|ps1))?[ \t]+\S/.source,
     TSX_LOADER_FLAG.source,
     /^tsx\//.source,
   ].join('|'),
@@ -182,8 +204,10 @@ const TSX_RUNNER: ScriptRunnerMigration = {
   optionsWithValue: new Set([...WATCH_OPTIONS_WITH_VALUE, '--tsconfig']),
   testWithoutFilesReason: KEEP_TEST_GLOBS,
   envKeepReason,
-  scriptKeepReason: (cwd, script, load) =>
-    typescriptScriptKeepReason(cwd, script, { ...load, wrapsExports: true }),
+  scriptKeepReason(cwd, script, load) {
+    const problems = typescriptScriptProblems(cwd, script, { ...load, wrapsExports: true });
+    return problems.format ?? problems.names;
+  },
 };
 
 export type TsxCommandRewrite = ScriptRunnerCommandRewrite;
@@ -246,6 +270,14 @@ interface LoadedFile {
   recent?: boolean;
 }
 
+/** Why `vpx` would fail on a script. */
+export interface ScriptProblems {
+  /** A file cannot run in the module format that `vpx` gives it. */
+  format?: string;
+  /** An ES module imports a name that Node.js does not find. */
+  names?: string;
+}
+
 /**
  * Why `vpx` would fail on a script that tsx runs, judged from its source and from the files
  * of the project that it imports or loads with `require()`. tsx compiles ES module syntax to
@@ -254,16 +286,17 @@ interface LoadedFile {
  * modules, so `__dirname`, `__filename`, and `require` are not defined. A tsconfig `module`
  * such as `esnext` makes `vpx` run every `.ts` and `.tsx` script as an ES module; tsx does
  * not read that option. In an ES module, such as an `.mts` file, only tsx defines `module`
- * and `exports`.
+ * and `exports`. An ES module must also find each name that it imports before it runs, while
+ * a missing name in CommonJS is `undefined`.
  */
-export function typescriptScriptKeepReason(
+export function typescriptScriptProblems(
   cwd: string | undefined,
   script: string,
   { required = false, tsconfig, conditions, wrapsExports }: ScriptCheck,
-): string | undefined {
+): ScriptProblems {
   // A glob is not checked: its files can differ when the command runs.
   if (cwd === undefined || /[*?[{]/.test(script)) {
-    return undefined;
+    return {};
   }
   const resolver = new ScriptResolver(tsconfig && path.resolve(cwd, tsconfig), conditions);
   let entry: string | undefined;
@@ -273,7 +306,7 @@ export function typescriptScriptKeepReason(
       : path.resolve(cwd, script);
     // A file that an earlier command generates cannot be checked yet.
     if (!fs.existsSync(entry)) {
-      return `\`${script}\` does not exist yet, so vp migrate cannot check it`;
+      return { format: `\`${script}\` does not exist yet, so vp migrate cannot check it` };
     }
   } else {
     // A preload such as `./setup`, which `--import` looks up as an ES module does.
@@ -281,7 +314,7 @@ export function typescriptScriptKeepReason(
       conditionNames: resolver.conditions(required ? 'require' : 'import'),
     });
     if (entry === undefined) {
-      return undefined;
+      return {};
     }
   }
   // The loop also visits the files that it adds.
@@ -294,6 +327,8 @@ export function typescriptScriptKeepReason(
   };
   add({ link: entry, load: required ? 'require' : 'entry', compiled: required });
   const checked = new Set<string>();
+  // The loop goes on after a missing name: the imported file can have the cause.
+  let names: string | undefined;
   for (const { link, importer, verb, load, compiled, recent } of pending.values()) {
     let file: string;
     let syntax: ModuleSyntax;
@@ -315,17 +350,18 @@ export function typescriptScriptKeepReason(
       // `vpx` reports a file that it cannot read or parse.
       continue;
     }
-    const isEsModule = isEsModuleFile(file);
+    const isEsModule = resolver.isEsModule(file);
     const compiles = resolver.compilesToCommonjs(file, syntax);
     const shown = NODE_MODULES.test(link) ? file : link;
+    const name = importer
+      ? `\`${relativePath(importer, shown)}\`, which \`${path.basename(importer)}\` ${verb},`
+      : `\`${script}\``;
     const reason =
       // The compiled file has the CommonJS globals.
       recent && compiles
         ? undefined
         : fileKeepReason(file, syntax, {
-            name: importer
-              ? `\`${relativePath(importer, shown)}\`, which \`${path.basename(importer)}\` ${verb},`
-              : `\`${script}\``,
+            name,
             load,
             compiled,
             isEsModule,
@@ -333,7 +369,7 @@ export function typescriptScriptKeepReason(
             resolver,
           });
     if (reason) {
-      return reason;
+      return { format: reason, names };
     }
     for (const request of syntax.requests) {
       if (request.unused && !resolver.keepsUnusedImports(file, syntax)) {
@@ -353,6 +389,10 @@ export function typescriptScriptKeepReason(
       for (const loadedAs of loads) {
         const helper = resolver.findRequest(file, syntax, request, loadedAs);
         if (helper !== undefined) {
+          // tsx fails too when it runs the file as an ES module.
+          if (kind === 'import' && loadedAs === 'import' && (compiled || !isEsModule)) {
+            names ??= importKeepReason(name, file, request, helper, resolver);
+          }
           add({
             link: helper,
             importer: file,
@@ -366,7 +406,7 @@ export function typescriptScriptKeepReason(
       }
     }
   }
-  return undefined;
+  return { names };
 }
 
 /** The path of a file from the directory of `importer`. */
@@ -434,11 +474,83 @@ function fileKeepReason(
   return undefined;
 }
 
+/**
+ * Why `vpx` would not find a name that `request` imports from `target`, when it runs the
+ * importing file as an ES module. Node.js finds the exports of a CommonJS file without a run,
+ * so it misses names such as those of lodash.
+ */
+function importKeepReason(
+  name: string,
+  file: string,
+  request: ScriptRequest,
+  target: string,
+  resolver: ScriptResolver,
+): string | undefined {
+  const { specifier, exported, names = [], unusedNames = [], members = [] } = request;
+  const needed =
+    unusedNames.length > 0 && resolver.compilerOptions(file)?.verbatimModuleSyntax
+      ? [...names, ...unusedNames]
+      : names;
+  if (needed.length === 0 && members.length === 0) {
+    return undefined;
+  }
+  const isMissing = (needs: string) => resolver.hasExport(target, needs) === false;
+  let verb = exported ? 'exports' : 'imports';
+  let missing = needed.find(isMissing);
+  let fix = `import the default export and read \`${missing}\` from it`;
+  if (missing === undefined) {
+    verb = 'reads';
+    missing = members.find(isMissing);
+    fix = `import the default export instead of \`* as ${request.namespace}\``;
+  }
+  const found = resolver.exports(target);
+  // A namespace has no link error: a name that an ES module lacks is `undefined` with tsx too.
+  if (missing === undefined || (verb === 'reads' && !found.commonjs)) {
+    return undefined;
+  }
+  const isReexport = exported || request.reexported?.has(missing);
+  let problem = 'a CommonJS module in which Node.js does not find that name';
+  if (found.types.has(missing)) {
+    problem = 'where it is only a type';
+    fix = `add \`type\` to that ${exported ? 'export' : 'import'}`;
+  } else {
+    if (!found.commonjs) {
+      problem = 'which does not export it';
+      fix = 'use a name that it exports';
+    } else if (found.esm) {
+      problem = `which re-exports ${problem}`;
+      fix = `import the default export of that module and read \`${missing}\` from it`;
+    }
+    if (isReexport) {
+      // The declarations of a package can have the type.
+      fix += ', or add `type` if it is a type';
+    }
+  }
+  return `${name} ${verb} \`${missing}\` from \`${specifier}\`, ${problem}, and \`vpx\` runs the importing file as an ES module; ${fix}`;
+}
+
+/** What an ES module can import from a file. */
+interface FoundExports {
+  names: Set<string>;
+  /** The names that are only types. */
+  types: Set<string>;
+  esm: boolean;
+  /** Whether names come from a CommonJS file. */
+  commonjs: boolean;
+  /** Whether a part of the exports cannot be known. */
+  unknown: boolean;
+  /** The files whose exports it has too, which are read only for a name that is not found yet. */
+  pending: Array<{ file: string; loaded: FileExports; specifier: string }>;
+  visited: Set<string>;
+}
+
 /** Finds files and tsconfigs as the loader does, for one script. */
 class ScriptResolver {
   readonly #selected: string | undefined;
   readonly #conditions: ReadonlyArray<string>;
   readonly #resolvers = new Map<string, ResolverFactory>();
+  readonly #exports = new Map<string, FoundExports>();
+  readonly #packageTypes = new Map<string, JsonValue | undefined>();
 
   /** The command selects the tsconfig for every file, and adds the conditions. */
   constructor(tsconfig: string | undefined, conditions: ReadonlyArray<string> = []) {
@@ -515,15 +627,15 @@ class ScriptResolver {
       !importMeta &&
       /\.[jt]sx?$/.test(file) &&
       COMMONJS_SETTING.test(this.compilerOptions(file)?.module ?? '') &&
-      packageType(file) === 'commonjs'
+      this.#packageType(file) === 'commonjs'
     );
   }
 
   /** The file that a request in `file` loads, except for a module of Node.js. */
   findRequest(
     file: string,
-    { compiled }: ModuleSyntax,
-    { specifier, kind }: ScriptRequest,
+    { compiled }: Pick<ModuleSyntax, 'compiled'>,
+    { specifier, kind }: Pick<ScriptRequest, 'specifier' | 'kind'>,
     loadedAs: 'import' | 'require',
   ): string | undefined {
     const required = kind === 'require';
@@ -576,19 +688,165 @@ class ScriptResolver {
     // The loader looks for a source when Node.js finds nothing.
     return find(directoryRequest, 'node') ?? find(request, 'source');
   }
+
+  /** Whether an ES module can import `name` from `link`, or undefined when that is not known. */
+  hasExport(link: string, name: string): boolean | undefined {
+    const found = this.exports(link);
+    while (!found.names.has(name)) {
+      const next = found.pending.shift();
+      if (next === undefined) {
+        return found.unknown ? undefined : false;
+      }
+      const { file, loaded, specifier } = next;
+      const kind = loaded.esm ? 'import' : 'require';
+      const target = this.findRequest(file, loaded, { specifier, kind }, kind);
+      // From CommonJS, Node.js follows only `.js`, because the loader registers the other
+      // extensions. A file that is not found, such as build output, is unknown.
+      if (loaded.esm || target === undefined || target.endsWith('.js')) {
+        this.#addExports(target, found, kind);
+      }
+    }
+    return true;
+  }
+
+  /** What is known about the exports of `link`. */
+  exports(link: string): FoundExports {
+    let found = this.#exports.get(link);
+    if (found === undefined) {
+      found = {
+        names: new Set(),
+        types: new Set(),
+        esm: false,
+        commonjs: false,
+        unknown: false,
+        pending: [],
+        visited: new Set(),
+      };
+      this.#exports.set(link, found);
+      this.#addExports(link, found);
+    }
+    return found;
+  }
+
+  #addExports(
+    link: string | undefined,
+    found: FoundExports,
+    reexport?: 'import' | 'require',
+  ): void {
+    let file: string;
+    let loaded: FileExports;
+    try {
+      // JSON gets an export for each key, and an addon has only the default export.
+      if (link === undefined || !SCRIPT_EXTENSIONS.includes(path.extname(link))) {
+        found.unknown = true;
+        return;
+      }
+      file = fs.realpathSync(link);
+      if (found.visited.has(file)) {
+        return;
+      }
+      found.visited.add(file);
+      loaded = readExports(file);
+    } catch {
+      // `vpx` reports a file that it cannot read or parse.
+      found.unknown = true;
+      return;
+    }
+    const { names, types, reexports } = loaded.exports;
+    const esm = loaded.esm || (reexport !== 'require' && this.isEsModule(file));
+    if (esm && reexport === 'require') {
+      // Node.js finds no names in an ES module that CommonJS re-exports.
+      return;
+    }
+    found.commonjs ||= !esm;
+    if (reexport === undefined) {
+      found.esm = esm;
+      if (!esm) {
+        found.names.add('default');
+      }
+    }
+    types.forEach((name) => found.types.add(name));
+    if (esm && !loaded.esm) {
+      // `exports` in an ES module exports nothing.
+      return;
+    }
+    for (const name of names) {
+      // `export *` leaves out the default export.
+      if (name !== 'default' || reexport === undefined) {
+        found.names.add(name);
+      }
+    }
+    for (const specifier of reexports) {
+      found.pending.push({ file, loaded, specifier });
+    }
+  }
+
+  /** Whether `.mts`, `.mjs`, or package.json makes a file an ES module. */
+  isEsModule(file: string): boolean {
+    return (
+      /\.m[jt]s$/.test(file) || (!/\.c[jt]s$/.test(file) && this.#packageType(file) === 'module')
+    );
+  }
+
+  /** The `type` in the package.json of a file. */
+  #packageType(file: string): JsonValue | undefined {
+    const directory = path.dirname(file);
+    if (!this.#packageTypes.has(directory)) {
+      let type: JsonValue | undefined;
+      try {
+        type = readNearestPackageJson(directory)?.type;
+      } catch {
+        // A template or a broken package.json must not stop the migration of other scripts.
+      }
+      this.#packageTypes.set(directory, type);
+    }
+    return this.#packageTypes.get(directory);
+  }
 }
 
-/** Whether `.mts`, `.mjs`, or package.json makes a file an ES module. */
-function isEsModuleFile(file: string): boolean {
-  return /\.m[jt]s$/.test(file) || (!/\.c[jt]s$/.test(file) && packageType(file) === 'module');
+type FileExports = Pick<ModuleSyntax, 'esm' | 'compiled' | 'exports'>;
+
+// A package does not change while `vp migrate` reads scripts, and its bundle can be large.
+const PACKAGE_EXPORTS = new Map<string, FileExports>();
+
+function readExports(file: string): FileExports {
+  if (!NODE_MODULES.test(file) || !/\.[cm]?js$/.test(file)) {
+    return readModuleSyntax(file);
+  }
+  let found = PACKAGE_EXPORTS.get(file);
+  if (found === undefined) {
+    const source = fs.readFileSync(file, 'utf8');
+    const exports = commonjsNames(source);
+    found = {
+      esm: false,
+      compiled: COMPILED_MODULE.test(source),
+      exports: { names: [], types: [], reexports: [], ...exports },
+    };
+    if (exports === undefined) {
+      // The list of the exports is much faster than the syntax tree.
+      const { hasModuleSyntax, staticExports } = parseSync(file, source).module;
+      found.esm = hasModuleSyntax;
+      for (const { exportName, moduleRequest } of staticExports.flatMap(({ entries }) => entries)) {
+        const kind: string = exportName.kind;
+        if (kind !== 'None') {
+          found.exports.names.push(exportName.name ?? 'default');
+        } else if (moduleRequest) {
+          found.exports.reexports.push(moduleRequest.value);
+        }
+      }
+    }
+    PACKAGE_EXPORTS.set(file, found);
+  }
+  return found;
 }
 
-/** The `type` in the package.json of a file. */
-function packageType(file: string): JsonValue | undefined {
+/** The exports that Node.js finds in a CommonJS file, or undefined for an ES module. */
+function commonjsNames(source: string): Pick<ExportedNames, 'names' | 'reexports'> | undefined {
   try {
-    return readNearestPackageJson(path.dirname(file))?.type;
+    const { exports: names, reexports } = parseCommonjs(source);
+    return { names, reexports };
   } catch {
-    // A template or a broken package.json must not stop the migration of other scripts.
+    // Node.js finds no names either in a CommonJS file that its lexer cannot read.
     return undefined;
   }
 }
@@ -613,8 +871,18 @@ interface ModuleSyntax {
   compiled: boolean;
   /** Whether the file has a decorator. */
   decorators: boolean;
+  exports: ExportedNames;
   /** What the file imports, or loads with `require()`. */
   requests: Array<ScriptRequest>;
+}
+
+/** What a file exports. */
+interface ExportedNames {
+  names: Array<string>;
+  /** The names that are only types. */
+  types: Array<string>;
+  /** The files whose exports it has too, as with `export *` or `module.exports = require()`. */
+  reexports: Array<string>;
 }
 
 interface ScriptRequest {
@@ -622,6 +890,17 @@ interface ScriptRequest {
   kind: 'import' | 'import()' | 'require';
   /** Whether a TypeScript file imports only names that its code does not use, as for types. */
   unused?: boolean;
+  /** Whether this is `export … from`. */
+  exported?: boolean;
+  /** The names that the file imports or exports, except for types. */
+  names?: Array<string>;
+  /** The names that a TypeScript file imports and does not use in its code. */
+  unusedNames?: Array<string>;
+  /** The imported names whose only use is an `export`. */
+  reexported?: Set<string>;
+  /** The local name of `* as`, and the properties that the code reads from it. */
+  namespace?: string;
+  members?: Array<string>;
 }
 
 // The files read before, because the scripts of a project often require the same ones.
@@ -649,12 +928,19 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
     commonjsExports: false,
     compiled: COMPILED_MODULE.test(source),
     decorators: false,
+    exports: esModuleExports(program),
     requests: [],
   };
   const globals: Array<{ name: string; start: number }> = [];
   // The names in code, not in types, and the import that declares each imported name.
   const used = new Set<number>();
-  const imports = new Map<number, ScriptRequest>();
+  const imports = new Map<
+    number,
+    { request: ScriptRequest; specifier: ImportDeclarationSpecifier }
+  >();
+  // The properties that the code reads from a name, and the names in `export { … }`.
+  const members = new Map<number, Array<string>>();
+  const reexports = new Set<number>();
   let jsx = false;
   // `declare const require: any` describes the global.
   const ambient = new Set<number>();
@@ -714,7 +1000,7 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
             // `import type module` leaves the global of that name in place.
             ambient.add(specifier.local.start);
           } else {
-            imports.set(specifier.local.start, request);
+            imports.set(specifier.local.start, { request, specifier });
           }
         }
         continue;
@@ -731,11 +1017,17 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
         }
         if (node.source) {
           const specifiers = node.type === 'ExportNamedDeclaration' ? node.specifiers : [];
-          if (
-            specifiers.length === 0 ||
-            specifiers.some(({ exportKind }) => exportKind !== 'type')
-          ) {
-            syntax.requests.push({ specifier: node.source.value, kind: 'import' });
+          const names = specifiers
+            .filter(({ exportKind }) => exportKind !== 'type')
+            .map(({ local }) => propertyName(local))
+            .filter((name) => name !== undefined);
+          if (specifiers.length === 0 || names.length > 0) {
+            syntax.requests.push({
+              specifier: node.source.value,
+              kind: 'import',
+              exported: true,
+              names,
+            });
           }
           continue;
         }
@@ -744,6 +1036,7 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
         if (node.exportKind === 'type') {
           continue;
         }
+        reexports.add(node.local.start);
         break;
       case 'ExportDefaultDeclaration':
         syntax[node.declaration.type === 'TSInterfaceDeclaration' ? 'esmTypes' : 'esm'] = true;
@@ -790,6 +1083,30 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
       case 'JSXIdentifier':
         used.add(node.start);
         break;
+      case 'JSXMemberExpression':
+        members.set(node.object.start, [node.property.name]);
+        break;
+      case 'MemberExpression': {
+        const name = memberName(node);
+        if (name !== undefined) {
+          members.set(unwrapTypeExpression(node.object).start, [name]);
+        }
+        break;
+      }
+      case 'VariableDeclarator':
+        if (node.init && node.id.type === 'ObjectPattern') {
+          members.set(
+            unwrapTypeExpression(node.init).start,
+            node.id.properties
+              .map((property) =>
+                property.type === 'Property' && !property.computed
+                  ? propertyName(property.key)
+                  : undefined,
+              )
+              .filter((name) => name !== undefined),
+          );
+        }
+        break;
       case 'Identifier':
         used.add(node.start);
         if (COMMONJS_GLOBALS.has(node.name)) {
@@ -813,10 +1130,14 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
   }
   const declared = new Set<number>();
   for (const { start, references } of bindings) {
-    const request = imports.get(start);
-    // JSX can use an imported factory without its name.
-    if (request && (jsx || references.some((reference) => used.has(reference)))) {
-      request.unused = false;
+    const imported = imports.get(start);
+    if (imported) {
+      const uses = references.filter((reference) => used.has(reference));
+      addImportedName(imported, uses, { isTypeScript, members, reexports });
+      // JSX can use an imported factory without its name.
+      if (jsx || uses.length > 0) {
+        imported.request.unused = false;
+      }
     }
     if (!ambient.has(start)) {
       declared.add(start);
@@ -829,7 +1150,185 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
       syntax.commonjsExports ||= name === 'module' || name === 'exports';
     }
   }
+  if (!syntax.esm) {
+    // CommonJS can still export types.
+    syntax.exports = { ...syntax.exports, names: [], reexports: [], ...commonjsNames(source) };
+  }
   return syntax;
+}
+
+/** Records what a file needs from an import, given the places where its code uses the name. */
+function addImportedName(
+  { request, specifier }: { request: ScriptRequest; specifier: ImportDeclarationSpecifier },
+  uses: ReadonlyArray<number>,
+  {
+    isTypeScript,
+    members,
+    reexports,
+  }: {
+    isTypeScript: boolean;
+    members: ReadonlyMap<number, Array<string>>;
+    reexports: ReadonlySet<number>;
+  },
+): void {
+  if (specifier.type === 'ImportNamespaceSpecifier') {
+    request.namespace = specifier.local.name;
+    request.members = uses.flatMap((use) => members.get(use) ?? []);
+    return;
+  }
+  const name =
+    specifier.type === 'ImportDefaultSpecifier' ? 'default' : propertyName(specifier.imported);
+  if (name === undefined) {
+    return;
+  }
+  if (isTypeScript && uses.length === 0) {
+    (request.unusedNames ??= []).push(name);
+    return;
+  }
+  (request.names ??= []).push(name);
+  if (uses.length > 0 && uses.every((use) => reexports.has(use))) {
+    (request.reexported ??= new Set()).add(name);
+  }
+}
+
+/** What an ES module exports, apart from the types, which the compilers erase. */
+function esModuleExports({ body }: Program): ExportedNames {
+  const exports: ExportedNames = { names: [], types: [], reexports: [] };
+  // The names at the top level. A name can be both, as with `type A` and `const A`.
+  const types = new Set<string>();
+  const values = new Set<string>();
+  // The top-level name of each export.
+  const locals = new Map<string, string>();
+  for (const statement of body) {
+    switch (statement.type) {
+      case 'ExportAllDeclaration':
+        if (statement.exported) {
+          exports[statement.exportKind === 'type' ? 'types' : 'names'].push(
+            propertyName(statement.exported) ?? '',
+          );
+        } else if (statement.exportKind !== 'type') {
+          exports.reexports.push(statement.source.value);
+        }
+        break;
+      case 'ExportDefaultDeclaration':
+        addDeclaredNames(statement.declaration, types, values);
+        if (statement.declaration.type === 'Identifier') {
+          locals.set('default', statement.declaration.name);
+        } else {
+          exports[statement.declaration.type === 'TSInterfaceDeclaration' ? 'types' : 'names'].push(
+            'default',
+          );
+        }
+        break;
+      case 'ExportNamedDeclaration':
+        for (const { exported, local, exportKind } of statement.specifiers) {
+          const name = propertyName(exported) ?? '';
+          if (exportKind === 'type' || statement.exportKind === 'type') {
+            exports.types.push(name);
+          } else if (statement.source) {
+            exports.names.push(name);
+          } else {
+            locals.set(name, propertyName(local) ?? '');
+          }
+        }
+        if (statement.declaration) {
+          for (const name of addDeclaredNames(statement.declaration, types, values)) {
+            locals.set(name, name);
+          }
+        }
+        break;
+      default:
+        addDeclaredNames(statement, types, values);
+    }
+  }
+  for (const [name, local] of locals) {
+    exports[types.has(local) && !values.has(local) ? 'types' : 'names'].push(name);
+  }
+  return exports;
+}
+
+/** Adds the names that a statement declares to `types` or `values`, and returns them. */
+function addDeclaredNames(node: Node, types: Set<string>, values: Set<string>): Array<string> {
+  let names: Array<string> = [];
+  let isType = 'declare' in node && node.declare === true;
+  switch (node.type) {
+    case 'TSInterfaceDeclaration':
+    case 'TSTypeAliasDeclaration':
+      names = [node.id.name];
+      isType = true;
+      break;
+    case 'TSDeclareFunction':
+      // Also an overload, whose implementation follows.
+      names = node.id ? [node.id.name] : [];
+      isType = true;
+      break;
+    case 'TSModuleDeclaration': {
+      // `namespace a.b` declares `a`.
+      let id: Node = node.id;
+      while (id.type === 'TSQualifiedName') {
+        id = id.left;
+      }
+      names = id.type === 'Identifier' ? [id.name] : [];
+      isType = isTypeNamespace(node);
+      break;
+    }
+    case 'TSImportEqualsDeclaration':
+      names = [node.id.name];
+      isType = node.importKind === 'type';
+      break;
+    case 'ImportDeclaration':
+      // An import without `type` counts as a value, also next to a local type with its name.
+      // The check of this file finds a type among these imports.
+      for (const specifier of node.specifiers) {
+        const isTypeImport =
+          node.importKind === 'type' ||
+          (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type');
+        (isTypeImport ? types : values).add(specifier.local.name);
+      }
+      break;
+    case 'ClassDeclaration':
+    case 'FunctionDeclaration':
+    case 'TSEnumDeclaration':
+      names = node.id ? [node.id.name] : [];
+      break;
+    case 'VariableDeclaration':
+      names = node.declarations.flatMap(({ id }) => patternNames(id));
+      break;
+    default:
+      break;
+  }
+  names.forEach((name) => (isType ? types : values).add(name));
+  return names;
+}
+
+/** Whether a namespace has no code, so that compilers erase it. */
+function isTypeNamespace({
+  body,
+  declare,
+}: Extract<Node, { type: 'TSModuleDeclaration' }>): boolean {
+  return (
+    declare ||
+    body?.type !== 'TSModuleBlock' ||
+    body.body.every((statement) => {
+      const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      return (
+        node?.type === 'TSInterfaceDeclaration' ||
+        node?.type === 'TSTypeAliasDeclaration' ||
+        (node?.type === 'TSModuleDeclaration' && isTypeNamespace(node))
+      );
+    })
+  );
+}
+
+/** The names in a pattern, also those of keys and in default values. */
+function patternNames(node: unknown): Array<string> {
+  if (Array.isArray(node)) {
+    return node.flatMap(patternNames);
+  }
+  if (!isNode(node)) {
+    return [];
+  }
+  return node.type === 'Identifier' ? [node.name] : patternNames(Object.values(node));
 }
 
 /** `module`, also in `(module as any)`. */
