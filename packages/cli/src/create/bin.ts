@@ -40,7 +40,7 @@ import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
-import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
+import { isForceOverrideMode } from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
 import { errorMessage } from '../utils/error.ts';
@@ -89,7 +89,12 @@ import {
 import { getRandomProjectName } from './random-name.ts';
 import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
-import { createStagingArea, mergeIntoTarget, relativeStagingDir } from './staging.ts';
+import {
+  createStagingArea,
+  findKeptViteConfig,
+  mergeIntoTarget,
+  relativeStagingDir,
+} from './staging.ts';
 import { showCreateSummary } from './summary.ts';
 import type { ProjectNode } from './template-node.ts';
 import { readProjectNodeVersion, setUpProjectNode } from './template-node.ts';
@@ -910,8 +915,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   };
 
   // Hooks setup adds its config to `vite.config.*`, so it must not edit a kept user file.
-  const canSetUpHooks = (merged: MergeResult | undefined) => {
-    const keptViteConfig = VITE_CONFIG_FILES.find((file) => merged?.skipped.includes(file));
+  const canSetUpHooks = (projectPath: string, merged: MergeResult | undefined) => {
+    const keptViteConfig = merged && findKeptViteConfig(projectPath, merged);
     if (keptViteConfig) {
       pauseCreateProgress();
       promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptViteConfig} unchanged`);
@@ -1034,7 +1039,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Only now, because the target can already have a version file that selects another Node.js.
     const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? projectNode;
-    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
+    const hooksSetUp = shouldSetupHooks && canSetUpHooks(fullPath, merged);
     if (hooksSetUp) {
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
     }
