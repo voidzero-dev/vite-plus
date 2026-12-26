@@ -140,6 +140,23 @@ If another file or script names a merged config, such as a CI workflow, a `preli
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
+### Configs With a Spread
+
+The migration merges settings into the objects that the default export of the Vite config returns. It reads only that file, so it cannot see which keys a spread such as `...shared` sets. The same applies to:
+
+- A function around the config, such as `withPreset(defineConfig({}))`.
+- A computed key, such as `[key]: {}`.
+- A variable that other code can change.
+- `return config` in a function, if `config` has no type. The migration changes it to `return { ...config, fmt: {} }`.
+
+If the config has such code:
+
+- The migration adds the merged `lint`, `fmt`, `pack`, or `staged` block after the last spread, keeps the source config, and prints a warning. Check that the block applies and that you do not need the shared settings that it replaces. Then delete the source if nothing else uses it. The Vite config imports `oxlint.config.ts`, `oxfmt.config.ts`, and `tsdown.config.ts`, so keep these files.
+- It does not add the default `lint`, `fmt`, and `staged` blocks, because they could replace shared settings. A warning lists the settings that you can add. `vp create`, `vp lint --init`, and `vp fmt --init` follow the same rule.
+- Without a `staged` config, it adds no pre-commit hook. Add the config, then run `vp migrate --hooks`.
+
+If the default export has a result that the migration cannot edit, such as an imported config or `createConfig()`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit.
+
 ## Pack Configuration
 
 `vp migrate` updates static `pack` objects in `vite.config.*` and exported objects in `tsdown.config.*` for [tsdown 0.23](https://github.com/rolldown/tsdown/releases/tag/v0.23.0). This also runs on existing Vite+ projects without `--full`, including workspace packages. Arrays and direct objects returned by `defineConfig` callbacks are supported. JSON tsdown configs receive the same updates after they merge into `vite.config.ts`.

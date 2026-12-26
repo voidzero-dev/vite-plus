@@ -498,6 +498,26 @@ describe('warnRemovedToolUses', () => {
     ]);
   });
 
+  it('ignores the lint-staged rules that stay after the removal of lint-staged', () => {
+    const before = { devDependencies: { oxfmt: '1.0.0', 'lint-staged': '16.0.0' } };
+    const files = { 'package.json': before, '.lintstagedrc.json': '{ "*.ts": "oxfmt --write" }' };
+    const pkg = { 'lint-staged': { '*.ts': 'oxfmt --write' } };
+    expect(warnings(files, { 'package.json': pkg })).toEqual([]);
+    const withLintStaged = { ...pkg, devDependencies: { 'lint-staged': '16.0.0' } };
+    expect(warnings(files, { 'package.json': withLintStaged })).toEqual([
+      expect.stringContaining('.lintstagedrc.json, package.json.'),
+    ]);
+    // The migration does not read the rules of a package.
+    const packageFiles = {
+      ...files,
+      'packages/lib/package.json': {},
+      'packages/lib/.lintstagedrc.json': '{ "*.ts": "oxfmt --write" }',
+    };
+    expect(warnings(packageFiles, { 'package.json': pkg }, ['packages/lib'])).toEqual([
+      expect.stringContaining(' use it: packages/lib/.lintstagedrc.json.'),
+    ]);
+  });
+
   it.each([
     ['cross-env CI=1 oxfmt --write', 1],
     ['node_modules/.bin/oxfmt --write', 1],

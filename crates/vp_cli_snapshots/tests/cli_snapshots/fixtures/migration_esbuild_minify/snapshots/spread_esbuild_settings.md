@@ -25,6 +25,7 @@ VITE+ - The Unified Toolchain for the Web
 • Minification switched from esbuild to Oxc
 ! Warnings:
   - vite.config.ts: Oxc does not apply the esbuild minify settings (`esbuild.drop`). Port them to `build.rolldownOptions.output.minify` where Oxc supports them, or set `build.minify: 'esbuild'` again and add `esbuild` to devDependencies. See https://vite.dev/guide/migration#javascript-minification-by-oxc
+  - Skipped the default lint config because other code in vite.config.ts, such as a spread, can also set it. If no code sets it, add `lint: {"options":{"typeAware":true,"typeCheck":true}}` to the config.
 ```
 
 ## `vpt print-file vite.config.ts`
@@ -33,9 +34,7 @@ VITE+ - The Unified Toolchain for the Web
 const shared = { esbuild: { drop: ['console'] } };
 
 export default {
-  fmt: {},
-  lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
   ...shared,
   build: { minify: true },
-}
+};
 ```

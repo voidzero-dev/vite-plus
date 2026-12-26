@@ -67,7 +67,11 @@ export function detectLegacyGitHooksMigrationCandidate(projectPath: string): boo
     scripts?: Record<string, string>;
     'lint-staged'?: unknown;
   };
-  return pkg['lint-staged'] !== undefined;
+  // A completed setup can keep the rules of package.json for a manual check.
+  return (
+    pkg['lint-staged'] !== undefined &&
+    !(hasExistingViteHooksPolicy(projectPath) && hasStagedConfigInViteConfig(projectPath))
+  );
 }
 
 function hasHuskySetup(
@@ -411,7 +415,8 @@ export function installGitHooks(
 
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
-  if (!hasExistingHookPolicy && !hasStagedConfigInViteConfig(projectPath)) {
+  const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
+  if (!hasExistingHookPolicy && !hasStagedConfig) {
     const pkg: DependencyBag & {
       scripts?: Record<string, string>;
       'lint-staged'?: Record<string, string | Array<string>>;
@@ -443,7 +448,11 @@ export function installGitHooks(
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
-      if (!mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report)) {
+      if (
+        !mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report, {
+          source: pkg['lint-staged'] === undefined ? false : 'package.json',
+        })
+      ) {
         return false;
       }
     }
@@ -478,7 +487,10 @@ export function installGitHooks(
   });
 
   if (!hasExistingHookPolicy) {
-    removeLintStagedFromPackageJson(packageJsonPath);
+    // Rules that this run did not merge have no other copy.
+    if (!hasStagedConfig) {
+      removeLintStagedFromPackageJson(packageJsonPath);
+    }
     createPreCommitHook(projectPath, hooksDir);
   }
 

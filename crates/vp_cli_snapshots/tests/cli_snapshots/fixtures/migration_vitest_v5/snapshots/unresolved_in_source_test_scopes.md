@@ -33,7 +33,7 @@ src/add.js
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 
 vite.config.ts
-  10:37 REVIEW [global-api-ownership] Resolve test.includeSource patterns before migrating in-source global APIs. In-source test ownership is not statically known.
+  10:35 REVIEW [global-api-ownership] Resolve test.includeSource patterns before migrating in-source global APIs. In-source test ownership is not statically known.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 ```
 
@@ -57,7 +57,7 @@ VITE+ - The Unified Toolchain for the Web
       Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 
   vite.config.ts
-    10:37 REVIEW [global-api-ownership] Resolve test.includeSource patterns before migrating in-source global APIs. In-source test ownership is not statically known.
+    10:35 REVIEW [global-api-ownership] Resolve test.includeSource patterns before migrating in-source global APIs. In-source test ownership is not statically known.
       Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 This project is already using Vite+! Happy coding!
 ```

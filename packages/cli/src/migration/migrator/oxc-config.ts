@@ -11,7 +11,12 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { hasConfigKey, parseLiteralCommands, ResolverFactory } from '../../../binding/index.js';
+import {
+  hasConfigKey,
+  isPlainViteConfig,
+  parseLiteralCommands,
+  ResolverFactory,
+} from '../../../binding/index.js';
 import {
   createDefaultVitePlusLintConfig,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
@@ -405,15 +410,14 @@ function connectOxcConfig(
   let content: string | undefined;
   try {
     if (result.updated) {
-      const merged = moveAfterSpreads(viteConfigPath, result.content, tool, name);
       const importLine = `import ${module} from '${configSpecifier(file)}';`;
       content = needsType
-        ? bindTypedConfig(editor, merged, { importLine, module, name, typed, tool })
-        : prependConfigLines(viteConfigPath, merged, [importLine]);
+        ? bindTypedConfig(editor, result.content, { importLine, module, name, typed, tool })
+        : prependConfigLines(viteConfigPath, result.content, [importLine]);
       parseSource(viteConfigPath, content);
     }
   } catch {
-    // The merge matches text, and its result can have a syntax error.
+    // The result of the edits can have a syntax error.
     content = undefined;
   }
   if (content === undefined) {
@@ -422,6 +426,12 @@ function connectOxcConfig(
   }
   fs.writeFileSync(viteConfigPath, content);
   fs.writeFileSync(file, config.content);
+  if (!isPlainViteConfig(viteConfigPath)) {
+    warnMigration(
+      `Other code in ${viteConfig}, such as a spread, can also set \`${tool.configKey}\`. Check that \`vp ${tool.configKey}\` uses the settings of ${path.basename(file)}.`,
+      report,
+    );
+  }
   const ignorePatterns = new Set(defaults?.ignorePatterns);
   if (tool.configKey === 'fmt') {
     const dependencies = collectProjectDependencyNames(projectPath).get(projectPath);
@@ -468,22 +478,6 @@ function printLintBlock(
     );
   }
   return `{\n${fields.map((field) => `  ${field},`).join('\n')}\n}`;
-}
-
-/** Move the new block after the last spread, such as a shared config with its own block. */
-function moveAfterSpreads(file: string, source: string, tool: OxcTool, name: string): string {
-  const editor = new SourceEditor(file, source);
-  editor.visit({
-    ObjectExpression: (object) => {
-      const block = objectProperty(object, tool.configKey);
-      const spread = object.properties.findLast(({ type }) => type === 'SpreadElement');
-      if (block && spread && spread.start > block.start && editor.text(block).includes(name)) {
-        editor.remove(object, block);
-        editor.edit(spread.end, spread.end, `, ${editor.text(block)}`);
-      }
-    },
-  });
-  return editor.finish().content;
 }
 
 /**

@@ -43,6 +43,25 @@ steps = [
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
 ]
 
+# `vp create` cannot convert the lint-staged config, so it sets up no Vite+ hook.
+[[case]]
+name = "create_keep_existing_skipped_hook"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "hook-repo/lint-staged.config.mjs", "export default {};\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "hook-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "hook-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "hook-repo", snapshot = false },
+  { argv = ["vpt", "write-file", "hook-repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "hook-repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "hook-repo", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "hook-repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "hook-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+]
+
 # After `vp env off npm`, the existing `.node-version` selects npm 10.9.9 for the install.
 # The `engines.node` of the template alone would select a newer Node.js and npm.
 [[case]]

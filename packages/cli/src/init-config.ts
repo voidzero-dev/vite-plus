@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
+import { hasConfigKey, isPlainViteConfig, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
@@ -37,6 +37,8 @@ export type InitCommandInspection =
   | {
       handled: true;
       configKey: 'lint' | 'fmt';
+      /** Whether the command converts the settings of another formatter. */
+      isMigration: boolean;
       projectPath: string;
       viteConfigPathWithExistingKey?: string;
       configPathsAbsentBeforeRun: Array<string>;
@@ -47,7 +49,7 @@ export type ApplyToolInitResult =
   | { handled: true; action: 'no-generated-config'; configKey: 'lint' | 'fmt' }
   | {
       handled: true;
-      action: 'added' | 'skipped-existing';
+      action: 'added' | 'skipped-existing' | 'skipped-conflict';
       configKey: 'lint' | 'fmt';
       viteConfigPath: string;
     };
@@ -129,6 +131,7 @@ export function inspectInitCommand(
   return {
     handled: true,
     configKey: spec.configKey,
+    isMigration: hasTriggerFlag(args, ['--migrate']),
     projectPath,
     viteConfigPathWithExistingKey:
       viteConfigPath && hasConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
@@ -145,7 +148,7 @@ export async function applyToolInitConfigToViteConfig(
   if (!inspection.handled) {
     return { handled: false };
   }
-  const { configKey, projectPath, configPathsAbsentBeforeRun } = inspection;
+  const { configKey, isMigration, projectPath, configPathsAbsentBeforeRun } = inspection;
   const generatedConfigPath = configPathsAbsentBeforeRun.find((file) =>
     fs.lstatSync(file, { throwIfNoEntry: false })?.isFile(),
   );
@@ -157,6 +160,13 @@ export async function applyToolInitConfigToViteConfig(
   if (hasConfigKey(viteConfigPath, configKey)) {
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
+  }
+
+  const isPlain = isPlainViteConfig(viteConfigPath);
+  if (!isPlain && !isMigration) {
+    // The default settings must not replace the ones of a shared config.
+    fs.rmSync(generatedConfigPath, { force: true });
+    return { handled: true, action: 'skipped-conflict', configKey, viteConfigPath };
   }
 
   if (configKey === 'lint') {
@@ -184,7 +194,13 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   fs.writeFileSync(viteConfigPath, mergeResult.content);
-  fs.rmSync(generatedConfigPath, { force: true });
+  if (isPlain) {
+    fs.rmSync(generatedConfigPath, { force: true });
+  } else {
+    warnMsg(
+      `Kept ${path.basename(generatedConfigPath)} because other code in ${path.basename(viteConfigPath)}, such as a spread, can also set \`${configKey}\`. Check that the merged config applies, then delete the file if nothing else uses it.`,
+    );
+  }
   await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));
   return {
     handled: true,

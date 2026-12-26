@@ -72,7 +72,6 @@ export default defineConfig({
       "typeCheck": true
     }
   },
-
 });
 ```
 

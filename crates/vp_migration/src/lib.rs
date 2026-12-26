@@ -40,6 +40,6 @@ pub use shell_command::{LiteralCommandToken, list_shell_commands, parse_literal_
 pub use source_analysis::analyze_migration_source;
 pub use task_cache::{TaskCacheMigrationResult, migrate_task_cache_config};
 pub use vite_config::{
-    MergeResult, has_config_key, merge_json_config, merge_tsdown_config, remove_config_key,
-    upsert_json_config, wrap_lazy_plugins,
+    MergeResult, has_config_key, is_plain_vite_config, merge_json_config, merge_tsdown_config,
+    remove_config_key, upsert_json_config, wrap_lazy_plugins,
 };

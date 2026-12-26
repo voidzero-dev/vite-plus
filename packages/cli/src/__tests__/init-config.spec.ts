@@ -333,4 +333,81 @@ export default defineConfig({
       viteConfigPathWithExistingKey: viteConfigPath,
     });
   });
+
+  it.each([
+    ['fmt', '.oxfmtrc.json'],
+    ['lint', '.oxlintrc.json'],
+  ])('adds no default %s config next to a spread', async (command, file) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    const viteConfig = `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared }));\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const inspection = inspectInitCommand(command, ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, file), '{}');
+
+    expect(await applyToolInitConfigToViteConfig(inspection)).toEqual({
+      handled: true,
+      action: 'skipped-conflict',
+      configKey: command,
+      viteConfigPath,
+    });
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(projectPath, file))).toBe(false);
+  });
+
+  it.each([
+    ['export default createConfig();\n', 'skipped-conflict'],
+    ['export default mergeConfig(config, { base: "/" });\n', 'skipped-conflict'],
+    [
+      'const config = defineConfig({});\nexport default mergeConfig(config, ci);\n',
+      'skipped-conflict',
+    ],
+    [
+      'const config = defineConfig({ fmt: {} });\nexport default mergeConfig(config, ci);\n',
+      'skipped-existing',
+    ],
+    ['const config = { fmt: {} };\nexport default defineConfig(config);\n', 'skipped-existing'],
+  ])('does not fail for a config that it cannot edit: %s', async (viteConfig, action) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const inspection = inspectInitCommand('fmt', ['--init'], projectPath);
+    const hasKey = action === 'skipped-existing';
+    expect(inspection).toMatchObject({
+      viteConfigPathWithExistingKey: hasKey ? viteConfigPath : undefined,
+    });
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{}');
+
+    expect(await applyToolInitConfigToViteConfig(inspection)).toMatchObject({ action });
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+  });
+
+  it('adds the Prettier settings after a spread and keeps the generated file', async () => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(
+      viteConfigPath,
+      `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig({ ...shared, base: '/' });\n`,
+    );
+    const inspection = inspectInitCommand('fmt', ['--migrate=prettier'], projectPath);
+    const generated = path.join(projectPath, '.oxfmtrc.json');
+    fs.writeFileSync(generated, '{ "semi": false }');
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await applyToolInitConfigToViteConfig(inspection);
+
+    const warning = warn.mock.calls.flat().join(' ');
+    warn.mockRestore();
+    expect(result.action).toBe('added');
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toMatch(
+      /\.\.\.shared,\s*fmt: \{ semi: false \},\s*base/,
+    );
+    expect(fs.existsSync(generated)).toBe(true);
+    expect(warning).toContain(
+      'Check that the merged config applies, then delete the file if nothing else uses it.',
+    );
+  });
 });

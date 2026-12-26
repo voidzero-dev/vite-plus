@@ -1,17 +1,13 @@
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    path::Path,
-    sync::LazyLock,
-};
+use std::{borrow::Cow, ops::Range, path::Path, sync::LazyLock};
 
-use ast_grep_core::{AstGrep, Doc, Node, replacer::Replacer, tree_sitter::StrDoc};
+use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
 use regex::Regex;
 use vp_error::Error;
 
-use crate::ast_grep;
+mod config_objects;
+
+use config_objects::ConfigObjects;
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -59,7 +55,6 @@ pub struct MergeResult {
 ///     Path::new("vite.config.ts"),
 ///     Path::new(".oxfmtrc.json"),
 ///     "fmt",
-///     "format",
 /// )?;
 ///
 /// if result.updated {
@@ -82,68 +77,128 @@ pub fn merge_json_config(
     merge_json_config_content(&vite_config_content, &js_config, config_key)
 }
 
-/// Prepend the JSON config under `config_key` in each supported Vite config object.
+/// Add the JSON config under `config_key` to each supported Vite config object.
 fn merge_json_config_content(
     vite_config_content: &str,
     ts_config: &str,
     config_key: &str,
 ) -> Result<MergeResult, Error> {
-    // A branch the merge rules cannot rewrite would silently lose the merged config.
-    if has_unsupported_direct_return(vite_config_content) {
+    let mut config = strip_schema_property(ts_config);
+    let trimmed = config.trim_end();
+    let value_end = value_end_before_line_comments(trimmed).unwrap_or(trimmed.len());
+    config.to_mut().insert(value_end, ',');
+
+    let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
+    let objects = ConfigObjects::find(&grep.root());
+    // A result that the merge cannot edit would silently lose the merged config.
+    if !objects.is_complete {
         return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
     }
+    let content = insert_config_property(vite_config_content, &objects, config_key, &config);
+    Ok(MergeResult { content, updated: true })
+}
 
-    // The rules insert a shorthand property on its own line. Choose a name absent
-    // from the source so only properties inserted by the rules are expanded.
-    let mut placeholder = String::from("__VITE_PLUS_CONFIG__");
-    while vite_config_content.contains(&placeholder) {
-        placeholder.push('_');
+/// Add `config_key` to each config object, after its last spread, so that the spread cannot replace
+/// it. `value` ends with the comma of the property and can have a line comment after it.
+///
+/// The insertion keeps the source text of the other properties.
+fn insert_config_property<D: Doc>(
+    vite_config_content: &str,
+    config: &ConfigObjects<'_, D>,
+    config_key: &str,
+    value: &str,
+) -> String {
+    let mut edits: Vec<_> = config
+        .objects
+        .iter()
+        .flat_map(|object| property_insertion(vite_config_content, object, config_key, value))
+        .collect();
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut content = vite_config_content.to_owned();
+    for (range, replacement) in edits {
+        content.replace_range(range, &replacement);
     }
-    let rules = MERGE_CONFIG_RULES.replace("__PROPERTY__", &placeholder);
-    let (content, updated) = ast_grep::apply_rules(vite_config_content, &rules)?;
-    if !updated {
-        return Ok(MergeResult { content, updated });
-    }
+    content
+}
 
-    // Config values can contain ast-grep metavariables such as `$200` and
-    // `$$$CONFIG`. Insert them as text after all the rules have run.
-    let mut config = strip_schema_property(ts_config);
-    if let Some(end) = value_end_before_line_comments(&config) {
-        placeholder.push(',');
-        config.to_mut().insert(end, ',');
-    }
-    let mut config_lines = config.lines();
-    let property_start = format!("{config_key}: {}", config_lines.next().unwrap_or_default());
-    let mut merged = String::with_capacity(content.len());
-    for line in content.split_inclusive('\n') {
-        let Some((indent, suffix)) = line.split_once(&placeholder) else {
-            merged.push_str(line);
-            continue;
-        };
-        merged.push_str(indent);
-        merged.push_str(&property_start);
-        for continuation in config_lines.clone() {
-            merged.push('\n');
-            merged.push_str(indent);
-            merged.push_str(continuation);
+/// The edits that add `config_key` to `object`: an object literal, or the variable of a
+/// `return config` statement.
+fn property_insertion<D: Doc>(
+    content: &str,
+    object: &Node<'_, D>,
+    config_key: &str,
+    value: &str,
+) -> Vec<(Range<usize>, String)> {
+    let line_start = content[..object.range().start].rfind('\n').map_or(0, |index| index + 1);
+    let line = &content[line_start..];
+    let outer = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+    let children: Vec<_> = object.children().collect();
+    let first_line = children
+        .get(1)
+        .and_then(|first| content[children[0].range().end..first.range().start].rsplit_once('\n'));
+    let indent = match first_line {
+        Some((_, indent)) if children.len() > 2 => indent.to_owned(),
+        _ => format!("{outer}  "),
+    };
+    let lines: Vec<_> = value.trim_end().lines().collect();
+    let property = format!("{config_key}: {}", lines.join(&format!("\n{indent}")));
+    let [open, properties @ .., close] = children.as_slice() else {
+        let spread = format!("...{},", object.text());
+        let literal = format!("{{\n{indent}{spread}\n{indent}{property}\n{outer}}}");
+        return vec![(object.range(), literal)];
+    };
+
+    let mut edits = Vec::new();
+    let mut comma_edit = None;
+    let spread = properties.iter().rposition(|child| child.kind() == "spread_element");
+    let mut previous = open;
+    let mut following = &properties[spread.map_or(0, |spread| spread + 1)..];
+    if let Some(spread) = spread {
+        previous = &properties[spread];
+        let comma = following.iter().position(|child| child.kind() != "comment");
+        if let Some(comma) = comma {
+            previous = &following[comma];
+            following = &following[comma + 1..];
+        } else {
+            comma_edit = Some((previous.range().end..previous.range().end, ",".to_owned()));
         }
-        merged.push_str(suffix);
     }
-    Ok(MergeResult { content: merged, updated })
+    // Keep a comment on the line of the spread or of the opening brace.
+    while let [comment, rest @ ..] = following
+        && comment.kind() == "comment"
+        && !content[previous.range().end..comment.range().start].contains('\n')
+    {
+        previous = comment;
+        following = rest;
+    }
+    let next = following.first().unwrap_or(close);
+    let gap = previous.range().end..next.range().start;
+    let next_indent = match content[gap.clone()].rsplit_once('\n') {
+        Some((_, next_indent)) => next_indent,
+        None if following.is_empty() => outer,
+        None => &indent,
+    };
+    edits.push((gap, format!("\n{indent}{property}\n{next_indent}")));
+    if let Some(last) = following.last() {
+        let gap = last.range().end..close.range().start;
+        if !content[gap.clone()].contains('\n') {
+            edits.push((gap, format!("\n{outer}")));
+        }
+    }
+    // The property can start at the same offset. The comma comes first if this is the last edit.
+    edits.extend(comma_edit);
+    edits
 }
 
 /// Set the value of a top-level config key in vite.config.ts/js (upsert).
 ///
-/// Unlike [`merge_json_config`], which *prepends* a new key (and duplicates it
-/// when the key already exists), this function targets only **direct** config
-/// objects — `defineConfig({...})`, `defineConfig(() => ({...}))`, direct
-/// `return {...}` in a `defineConfig` callback, `export default {...}`, and
-/// the `satisfies` variants. In each such object it replaces the value of an
-/// existing `config_key` (pair or shorthand property) or inserts the key when
-/// absent. Objects nested deeper (e.g. a plugin's `config()` return) are never
-/// touched, and unrecognized shapes (`module.exports`, `return someVar`)
-/// report `updated: false` so the caller can surface the failure instead of
-/// writing a key that is dead at runtime.
+/// Unlike [`merge_json_config`], which adds a new key (and duplicates it when the
+/// key already exists), this function replaces the value of an existing
+/// `config_key` (pair or shorthand property) or inserts the key when absent. It
+/// edits each object that the default export evaluates to. Objects nested deeper
+/// (e.g. a plugin's `config()` return) are never touched, and unrecognized shapes
+/// (such as an imported config) report `updated: false` so the caller can surface
+/// the failure instead of writing a key that is dead at runtime.
 ///
 /// This is intended for the case where the JS side wants to write back a fully
 /// recomputed key (e.g. regenerate `create:`) and must not corrupt anything
@@ -190,59 +245,32 @@ fn upsert_json_config_content(
     }
 
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    let root = grep.root();
+    let config = ConfigObjects::find(&grep.root());
+    if !config.is_complete || config.objects.iter().any(|object| object.kind() != "object") {
+        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
+    }
 
     // Byte-range edits: (start, end, replacement). An empty range is an insert.
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    // Direct config objects, keyed by range start, with whether the key exists.
-    let mut direct_objects: Vec<(usize, bool)> = Vec::new();
 
-    for node in root.dfs() {
-        match node.kind().as_ref() {
-            "object" => {
-                if is_direct_recognized_config_object(&node) {
-                    direct_objects.push((node.range().start, false));
-                }
-            }
-            "pair" => {
-                let Some(key_node) = node.field("key") else { continue };
-                if !pair_key_matches(&key_node, config_key) {
-                    continue;
-                }
-                let Some(parent_object) = node.parent() else { continue };
-                if !mark_direct_object_keyed(&mut direct_objects, &parent_object) {
-                    continue;
-                }
-                let Some(value_node) = node.field("value") else { continue };
-                let range = value_node.range();
-                edits.push((range.start, range.end, ts_config.to_string()));
-            }
-            // `{ create }` shorthand: replace the whole identifier with a pair.
-            // The caller already evaluated the config, so the recomputed value
-            // is the runtime value the shorthand variable held.
-            "shorthand_property_identifier" => {
-                if node.text() != config_key {
-                    continue;
-                }
-                let Some(parent_object) = node.parent() else { continue };
-                if !mark_direct_object_keyed(&mut direct_objects, &parent_object) {
-                    continue;
-                }
-                let range = node.range();
+    for object in &config.objects {
+        let mut has_key = false;
+        for property in object.children().filter(|property| sets_key(property, config_key)) {
+            has_key = true;
+            if property.kind() == "pair" {
+                let Some(value) = property.field("value") else { continue };
+                edits.push((value.range().start, value.range().end, ts_config.to_string()));
+            } else {
+                // `{ create }` shorthand: replace the whole identifier with a pair.
+                // The caller already evaluated the config, so the recomputed value
+                // is the runtime value the shorthand variable held.
+                let range = property.range();
                 edits.push((range.start, range.end, format!("{config_key}: {ts_config}")));
             }
-            _ => {}
         }
-    }
-
-    // Insert the key into direct config objects that do not have it.
-    for (object_start, has_key) in &direct_objects {
         if !has_key {
-            edits.push((
-                object_start + 1,
-                object_start + 1,
-                format!(" {config_key}: {ts_config},"),
-            ));
+            let start = object.range().start + 1;
+            edits.push((start, start, format!(" {config_key}: {ts_config},")));
         }
     }
 
@@ -257,25 +285,6 @@ fn upsert_json_config_content(
     }
 
     Ok(MergeResult { content, updated: true })
-}
-
-/// If `parent_object` is a tracked direct config object, mark it as already
-/// containing the key and return `true`; otherwise return `false`.
-fn mark_direct_object_keyed<D: Doc>(
-    direct_objects: &mut [(usize, bool)],
-    parent_object: &Node<'_, D>,
-) -> bool {
-    if parent_object.kind() != "object" {
-        return false;
-    }
-    let start = parent_object.range().start;
-    for entry in direct_objects.iter_mut() {
-        if entry.0 == start {
-            entry.1 = true;
-            return true;
-        }
-    }
-    false
 }
 
 fn value_end_before_line_comments(config: &str) -> Option<usize> {
@@ -308,52 +317,41 @@ fn strip_schema_property(config: &str) -> Cow<'_, str> {
     RE_SCHEMA.replace_all(config, "")
 }
 
-/// Check whether `config_key` is already declared as a top-level property in
-/// the vite config's `defineConfig({...})` (or equivalent) object literal.
+/// Whether a config object of the default export sets the top-level `config_key`.
 ///
-/// Mirrors the six shapes the merger understands (see `MERGE_CONFIG_RULES`):
-/// `defineConfig({...})`, `defineConfig((p) => ({...}))`, `return {...}`
-/// inside a `defineConfig` callback, `export default {...}`, and the
-/// `satisfies` export variant. The `return $VAR` variant cannot be inspected
-/// statically — for that shape we conservatively report `false`, which is
-/// safe because the merger uses object spread (`{ key: ..., ...$VAR }`) so
-/// duplicate keys are resolved at runtime by JS spread semantics.
+/// The key can be a `key: value` pair or a `{ key }` shorthand property. A custom template that
+/// wires tooling config in via shorthand (`fmt,` / `lint,`) still declares the key, so it must not
+/// get a duplicate inline key injected by `vp create` / `vp lint --init`. See #1836.
 ///
-/// Returns `true` only when the key appears as a **direct** member of one of
-/// those recognized object literals, either as a `key: value` pair or as a
-/// `{ key }` shorthand property (e.g. a template wiring in tooling config with
-/// `fmt,` / `lint,`). Comments, string occurrences, nested keys (e.g.
-/// `plugins: [{ fmt: ... }]`), and unrelated objects are all ignored correctly.
+/// Comments, string occurrences, nested keys (e.g. `plugins: [{ fmt: ... }]`), and objects that the
+/// default export does not use are ignored. For a key that a spread can set, see
+/// [`is_plain_vite_config`].
 pub fn has_config_key(vite_config_content: &str, config_key: &str) -> Result<bool, Error> {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    let root = grep.root();
-
-    for node in root.dfs() {
-        // Match both `key: value` pairs and `{ key }` shorthand properties. A
-        // custom template that wires tooling config in via shorthand (`fmt,` /
-        // `lint,`) still declares the key, so it must not get a duplicate
-        // inline key injected by `vp create` / `vp lint --init`. See #1836.
-        let matches_key = match node.kind().as_ref() {
-            "pair" => node.field("key").is_some_and(|key| pair_key_matches(&key, config_key)),
-            "shorthand_property_identifier" => node.text() == config_key,
-            _ => continue,
-        };
-        if !matches_key {
-            continue;
-        }
-        let Some(parent_object) = node.parent() else { continue };
-        if parent_object.kind() != "object" {
-            continue;
-        }
-        if is_recognized_config_object(&parent_object) {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    let config = ConfigObjects::find(&grep.root());
+    let mut objects = config.objects.iter().chain(&config.read_only);
+    Ok(objects.any(|object| object.children().any(|property| sets_key(&property, config_key))))
 }
 
-/// Remove a top-level key from each recognized Vite config object.
+/// Whether the config objects of the default export set all properties of the config.
+///
+/// If not, a spread, a computed key, a function around the config, or a later change of its variable
+/// can set or replace a property. This reads only the syntax of the file, so it does not know which
+/// properties such code sets. A config that a merge cannot edit is not plain.
+pub fn is_plain_vite_config(vite_config_content: &str) -> bool {
+    let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
+    ConfigObjects::find(&grep.root()).is_plain
+}
+
+fn sets_key<D: Doc>(property: &Node<'_, D>, config_key: &str) -> bool {
+    match property.kind().as_ref() {
+        "pair" => property.field("key").is_some_and(|key| pair_key_matches(&key, config_key)),
+        "shorthand_property_identifier" => property.text() == config_key,
+        _ => false,
+    }
+}
+
+/// Remove a top-level key from each config object of the default export.
 ///
 /// Unrecognized config shapes are left untouched. The returned content may
 /// retain whitespace where the property was removed; callers format generated
@@ -363,40 +361,25 @@ pub fn remove_config_key(
     config_key: &str,
 ) -> Result<MergeResult, Error> {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    let root = grep.root();
+    let config = ConfigObjects::find(&grep.root());
     let mut edits = Vec::new();
-
-    for node in root.dfs() {
-        let matches_key = match node.kind().as_ref() {
-            "pair" => node.field("key").is_some_and(|key| pair_key_matches(&key, config_key)),
-            "shorthand_property_identifier" => node.text() == config_key,
-            _ => continue,
-        };
-        if !matches_key {
-            continue;
-        }
-        let Some(parent_object) = node.parent() else { continue };
-        if parent_object.kind() != "object" || !is_direct_recognized_config_object(&parent_object) {
-            continue;
-        }
-
-        let range = node.range();
-        edits.push((range.start, range.end));
-        if let Some(next) = node.next_all().find(|sibling| sibling.kind() != "comment")
-            && next.kind() == ","
-        {
-            let comma = next.range();
-            edits.push((comma.start, comma.end));
+    for object in &config.objects {
+        for property in object.children().filter(|property| sets_key(property, config_key)) {
+            edits.push(property.range());
+            if let Some(next) = property.next_all().find(|sibling| sibling.kind() != "comment")
+                && next.kind() == ","
+            {
+                edits.push(next.range());
+            }
         }
     }
 
-    edits.sort_by_key(|(start, _)| std::cmp::Reverse(*start));
+    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
     let updated = !edits.is_empty();
     let mut content = vite_config_content.to_owned();
-    for (start, end) in edits {
-        content.replace_range(start..end, "");
+    for range in edits {
+        content.replace_range(range, "");
     }
-
     Ok(MergeResult { content, updated })
 }
 
@@ -660,10 +643,9 @@ static RE_NAMESPACE_LAZY_PLUGINS_IMPORT: LazyLock<Regex> =
 /// `defineConfig({...})`'s argument, an `export default {...}`, a
 /// `defineConfig` arrow body, or a direct `return` in a `defineConfig`
 /// callback. Parentheses and type wrappers around the object and the callback
-/// are transparent. Unlike [`is_recognized_config_object`], returns inside
-/// nested functions (e.g. an inline plugin's `config()` hook) do NOT match, so
-/// destructive edits never touch them. Used by transforms that rewrite in
-/// place (`wrap_lazy_plugins`, `upsert_json_config`).
+/// are transparent. Returns inside nested functions (e.g. an inline plugin's
+/// `config()` hook) do NOT match, so destructive edits never touch them. Used by
+/// transforms that rewrite in place (`wrap_lazy_plugins`).
 pub(crate) fn is_direct_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
     let outer = outermost_wrapper(object_node);
     let Some(parent) = outer.parent() else { return false };
@@ -708,112 +690,9 @@ fn is_define_config_callback<D: Doc>(function: &Node<'_, D>) -> bool {
             .is_some_and(|call| is_define_config_call(&call))
 }
 
-fn is_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
-    let Some(parent) = object_node.parent() else { return false };
-    match parent.kind().as_ref() {
-        "export_statement" => true,
-        // `export default { ... } satisfies T` — hop past the satisfies wrapper.
-        "satisfies_expression" => parent.parent().is_some_and(|p| p.kind() == "export_statement"),
-        "arguments" => parent.parent().is_some_and(|c| is_define_config_call(&c)),
-        "parenthesized_expression" => is_define_config_arrow_body(&parent),
-        "return_statement" => is_inside_define_config_callback(&parent),
-        _ => false,
-    }
-}
-
 pub(crate) fn is_define_config_call<D: Doc>(call_node: &Node<'_, D>) -> bool {
     call_node.kind() == "call_expression"
         && call_node.field("function").is_some_and(|f| f.text() == "defineConfig")
-}
-
-fn is_define_config_arrow_body<D: Doc>(paren_node: &Node<'_, D>) -> bool {
-    paren_node
-        .parent()
-        .filter(|n| n.kind() == "arrow_function")
-        .and_then(|n| n.parent())
-        .filter(|n| n.kind() == "arguments")
-        .and_then(|n| n.parent())
-        .is_some_and(|c| is_define_config_call(&c))
-}
-
-fn is_inside_define_config_callback<D: Doc>(node: &Node<'_, D>) -> bool {
-    let mut current = node.parent();
-    while let Some(n) = current {
-        if is_define_config_call(&n) {
-            return true;
-        }
-        current = n.parent();
-    }
-    false
-}
-
-/// Whether a direct `defineConfig` callback returns something other than an
-/// object literal or an identifier, which the merge return rules cannot rewrite.
-fn has_unsupported_direct_return(content: &str) -> bool {
-    let grep = SupportLang::TypeScript.ast_grep(content);
-    grep.root().dfs().any(|node| {
-        node.kind() == "return_statement"
-            && is_direct_return_in_define_config_callback(&node)
-            && !node
-                .children()
-                .find(|child| child.is_named() && child.kind() != "comment")
-                .is_some_and(|value| matches!(value.kind().as_ref(), "object" | "identifier"))
-    })
-}
-
-fn range_in_any(range: &Range<usize>, containers: &[Range<usize>]) -> bool {
-    containers.iter().any(|container| container.start <= range.start && range.end <= container.end)
-}
-
-/// Byte ranges of AST nodes reachable from the module's default export
-/// (the default export itself plus any referenced top-level bindings/assignments).
-fn default_export_reachable_ranges<D: Doc>(root: &Node<'_, D>) -> Vec<Range<usize>> {
-    let seeds = default_export_seed_nodes(root);
-    if seeds.is_empty() {
-        return Vec::new();
-    }
-
-    let bindings = collect_module_bindings(root);
-    let mut visited_bindings = BTreeSet::new();
-    let mut visited_ranges = BTreeSet::new();
-    let mut worklist = Vec::new();
-    let mut ranges = Vec::new();
-
-    for seed in seeds {
-        let range = seed.range();
-        if visited_ranges.insert((range.start, range.end)) {
-            ranges.push(range);
-            worklist.push(seed);
-        }
-    }
-
-    while let Some(node) = worklist.pop() {
-        for desc in node.dfs() {
-            if !matches!(desc.kind().as_ref(), "identifier" | "shorthand_property_identifier") {
-                continue;
-            }
-            let name = desc.text();
-            if visited_bindings.contains(name.as_ref()) || !bindings.contains_key(name.as_ref()) {
-                continue;
-            }
-            if !is_value_reference(&desc) || is_shadowed_before_module_scope(&desc, name.as_ref()) {
-                continue;
-            }
-            let name_owned = name.into_owned();
-            visited_bindings.insert(name_owned.clone());
-            if let Some(targets) = bindings.get(&name_owned) {
-                for target in targets {
-                    let range = target.range();
-                    if visited_ranges.insert((range.start, range.end)) {
-                        ranges.push(range);
-                        worklist.push(target.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    ranges
 }
 
 fn default_export_seed_nodes<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>> {
@@ -891,424 +770,26 @@ fn is_cjs_default_export_lhs<D: Doc>(node: &Node<'_, D>) -> bool {
             || (object.text() == "exports" && property.text() == "default"))
 }
 
-fn collect_module_bindings<'a, D: Doc>(root: &Node<'a, D>) -> BTreeMap<String, Vec<Node<'a, D>>> {
-    let mut bindings: BTreeMap<String, Vec<Node<'a, D>>> = BTreeMap::new();
-
-    for statement in root.children() {
-        let decl = if statement.kind() == "export_statement" {
-            if statement.children().any(|child| child.kind() == "type") {
-                continue;
-            }
-            let Some(declaration) = statement.field("declaration") else { continue };
-            declaration
-        } else {
-            statement
-        };
-
-        match decl.kind().as_ref() {
-            "lexical_declaration" => add_variable_declarators(&decl, &mut bindings),
-            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
-                if let Some(name) = decl.field("name") {
-                    bindings.entry(name.text().into_owned()).or_default().push(decl);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    collect_hoisted_vars(root, &mut bindings);
-
-    // Track reassignments / property assignments to module-level bindings.
-    if !bindings.is_empty() {
-        for node in root.dfs() {
-            if node.kind() != "assignment_expression"
-                || !node.children().any(|child| child.kind() == "=")
-            {
-                continue;
-            }
-            let Some(left) = node.field("left") else { continue };
-            let Some(right) = node.field("right") else { continue };
-            let Some(target) = assignment_target_root_identifier(&left) else { continue };
-            let name = target.text();
-            if bindings.contains_key(name.as_ref())
-                && !is_shadowed_before_module_scope(&target, name.as_ref())
-            {
-                bindings.entry(name.into_owned()).or_default().push(right);
-            }
-        }
-    }
-
-    bindings
-}
-
-fn add_variable_declarators<'a, D: Doc>(
-    declaration: &Node<'a, D>,
-    bindings: &mut BTreeMap<String, Vec<Node<'a, D>>>,
-) {
-    for declarator in declaration.children().filter(|child| child.kind() == "variable_declarator") {
-        let Some(pattern) = declarator.field("name") else { continue };
-        let mut names = Vec::new();
-        collect_pattern_bound_names(&pattern, &mut names);
-        for name in names {
-            bindings.entry(name).or_default().push(declarator.clone());
-        }
-    }
-}
-
-fn collect_hoisted_vars<'a, D: Doc>(
-    root: &Node<'a, D>,
-    bindings: &mut BTreeMap<String, Vec<Node<'a, D>>>,
-) {
-    let mut stack: Vec<_> = root.children().collect();
-    while let Some(current) = stack.pop() {
-        match current.kind().as_ref() {
-            "variable_declaration" => add_variable_declarators(&current, bindings),
-            "for_in_statement"
-                if current.field("kind").is_some_and(|kind| kind.text() == "var") =>
-            {
-                if let Some(left) = current.field("left") {
-                    let mut names = Vec::new();
-                    collect_pattern_bound_names(&left, &mut names);
-                    for name in names {
-                        bindings.entry(name).or_default().push(current.clone());
-                    }
-                }
-            }
-            "arrow_function"
-            | "function_expression"
-            | "function_declaration"
-            | "generator_function"
-            | "generator_function_declaration"
-            | "method_definition"
-            | "class"
-            | "class_declaration" => {}
-            _ => stack.extend(current.children()),
-        }
-    }
-}
-
-fn assignment_target_root_identifier<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
-    let mut current = node.clone();
-    loop {
-        match current.kind().as_ref() {
-            "identifier" => return Some(current),
-            "member_expression" | "subscript_expression" => {
-                current = current.field("object")?;
-            }
-            "parenthesized_expression" | "non_null_expression" => {
-                let next = current.children().find(|c| c.is_named() && c.kind() != "comment")?;
-                current = next;
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn collect_pattern_bound_names<D: Doc>(pattern: &Node<'_, D>, out: &mut Vec<String>) {
-    match pattern.kind().as_ref() {
-        "identifier" | "shorthand_property_identifier_pattern" => {
-            out.push(pattern.text().into_owned());
-        }
-        "pair_pattern" => {
-            if let Some(value) = pattern.field("value") {
-                collect_pattern_bound_names(&value, out);
-            }
-        }
-        "object_assignment_pattern" | "assignment_pattern" => {
-            if let Some(left) = pattern.field("left") {
-                collect_pattern_bound_names(&left, out);
-            }
-        }
-        "required_parameter" | "optional_parameter" => {
-            if let Some(inner) = pattern.field("pattern") {
-                collect_pattern_bound_names(&inner, out);
-            }
-        }
-        "object_pattern" | "array_pattern" | "rest_pattern" | "formal_parameters" => {
-            for child in pattern.children() {
-                if child.is_named() && child.kind() != "comment" {
-                    collect_pattern_bound_names(&child, out);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn pattern_binds_name<D: Doc>(pattern: &Node<'_, D>, name: &str) -> bool {
-    match pattern.kind().as_ref() {
-        "identifier" | "shorthand_property_identifier_pattern" => pattern.text() == name,
-        "pair_pattern" => {
-            pattern.field("value").is_some_and(|value| pattern_binds_name(&value, name))
-        }
-        "object_assignment_pattern" | "assignment_pattern" => {
-            pattern.field("left").is_some_and(|left| pattern_binds_name(&left, name))
-        }
-        "required_parameter" | "optional_parameter" => {
-            pattern.field("pattern").is_some_and(|inner| pattern_binds_name(&inner, name))
-        }
-        "object_pattern" | "array_pattern" | "rest_pattern" | "formal_parameters" => pattern
-            .children()
-            .filter(|child| child.is_named() && child.kind() != "comment")
-            .any(|child| pattern_binds_name(&child, name)),
-        _ => false,
-    }
-}
-
-fn is_value_reference<D: Doc>(node: &Node<'_, D>) -> bool {
-    if node.kind() == "shorthand_property_identifier" {
-        return true;
-    }
-    if node.kind() != "identifier" {
-        return false;
-    }
-    if node.ancestors().any(|ancestor| {
-        matches!(
-            ancestor.kind().as_ref(),
-            "type_annotation"
-                | "type_arguments"
-                | "type_query"
-                | "type_alias_declaration"
-                | "interface_declaration"
-                | "ambient_declaration"
-        )
-    }) {
-        return false;
-    }
-
-    let mut current = node.clone();
-    while let Some(parent) = current.parent() {
-        match parent.kind().as_ref() {
-            "object_pattern" | "array_pattern" | "rest_pattern" => {
-                current = parent;
-            }
-            "pair_pattern"
-                if parent.field("value").is_some_and(|value| value.range() == current.range()) =>
-            {
-                current = parent;
-            }
-            "assignment_pattern" | "object_assignment_pattern"
-                if parent.field("left").is_some_and(|left| left.range() == current.range()) =>
-            {
-                current = parent;
-            }
-            "variable_declarator" => {
-                return !parent.field("name").is_some_and(|n| n.range() == current.range());
-            }
-            "required_parameter" | "optional_parameter" => {
-                return !parent.field("pattern").is_some_and(|p| p.range() == current.range());
-            }
-            "arrow_function" => {
-                return !parent.field("parameter").is_some_and(|p| p.range() == current.range());
-            }
-            "function_declaration"
-            | "generator_function_declaration"
-            | "function_expression"
-            | "generator_function"
-            | "class_declaration"
-            | "class" => {
-                return !parent.field("name").is_some_and(|n| n.range() == current.range());
-            }
-            "catch_clause" => {
-                return !parent.field("parameter").is_some_and(|p| p.range() == current.range());
-            }
-            "for_in_statement" => {
-                return !(parent.field("kind").is_some()
-                    && parent.field("left").is_some_and(|l| l.range() == current.range()));
-            }
-            "labeled_statement" | "break_statement" | "continue_statement" | "import_specifier"
-            | "import_clause" | "namespace_import" => return false,
-            "export_specifier" => {
-                return parent.field("name").is_some_and(|n| n.range() == current.range())
-                    && parent
-                        .ancestors()
-                        .find(|ancestor| ancestor.kind() == "export_statement")
-                        .is_none_or(|stmt| stmt.field("source").is_none());
-            }
-            _ => break,
-        }
-    }
-    true
-}
-
-fn is_shadowed_before_module_scope<D: Doc>(node: &Node<'_, D>, name: &str) -> bool {
-    let range = node.range();
-    for ancestor in node.ancestors() {
-        match ancestor.kind().as_ref() {
-            "program" => return false,
-            "statement_block" => {
-                if block_binds_name(&ancestor, name) {
-                    return true;
-                }
-            }
-            "arrow_function"
-            | "function_expression"
-            | "function_declaration"
-            | "generator_function"
-            | "generator_function_declaration"
-            | "method_definition" => {
-                if ["parameter", "parameters"].iter().any(|field| {
-                    ancestor.field(field).is_some_and(|p| pattern_binds_name(&p, name))
-                }) {
-                    return true;
-                }
-                if matches!(ancestor.kind().as_ref(), "function_expression" | "generator_function")
-                    && ancestor.field("name").is_some_and(|n| n.text() == name)
-                {
-                    return true;
-                }
-                if let Some(body) = ancestor.field("body")
-                    && body.range().start <= range.start
-                    && range.end <= body.range().end
-                    && function_body_var_binds_name(&body, name)
-                {
-                    return true;
-                }
-            }
-            "catch_clause" => {
-                if ancestor.field("parameter").is_some_and(|p| pattern_binds_name(&p, name)) {
-                    return true;
-                }
-            }
-            "for_statement" => {
-                if ancestor.field("initializer").is_some_and(|init| decl_binds_name(&init, name)) {
-                    return true;
-                }
-            }
-            "for_in_statement" => {
-                if ancestor.field("kind").is_some()
-                    && ancestor.field("left").is_some_and(|left| pattern_binds_name(&left, name))
-                {
-                    return true;
-                }
-            }
-            "class" if ancestor.field("name").is_some_and(|n| n.text() == name) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn block_binds_name<D: Doc>(block: &Node<'_, D>, name: &str) -> bool {
-    block.children().any(|stmt| decl_binds_name(&stmt, name))
-}
-
-fn decl_binds_name<D: Doc>(node: &Node<'_, D>, name: &str) -> bool {
-    match node.kind().as_ref() {
-        "lexical_declaration" | "variable_declaration" => node
-            .children()
-            .filter(|child| child.kind() == "variable_declarator")
-            .filter_map(|declarator| declarator.field("name"))
-            .any(|pattern| pattern_binds_name(&pattern, name)),
-        "function_declaration" | "generator_function_declaration" | "class_declaration" => {
-            node.field("name").is_some_and(|n| n.text() == name)
-        }
-        _ => false,
-    }
-}
-
-fn function_body_var_binds_name<D: Doc>(body: &Node<'_, D>, name: &str) -> bool {
-    let mut stack: Vec<_> = body.children().collect();
-    while let Some(node) = stack.pop() {
-        match node.kind().as_ref() {
-            "variable_declaration" => {
-                if decl_binds_name(&node, name) {
-                    return true;
-                }
-            }
-            "for_in_statement"
-                if node.field("kind").is_some_and(|kind| kind.text() == "var")
-                    && node.field("left").is_some_and(|left| pattern_binds_name(&left, name)) =>
-            {
-                return true;
-            }
-            "arrow_function"
-            | "function_expression"
-            | "function_declaration"
-            | "generator_function"
-            | "generator_function_declaration"
-            | "method_definition"
-            | "class"
-            | "class_declaration" => {}
-            _ => stack.extend(node.children()),
-        }
-    }
-    false
-}
-
-fn apply_default_export_merge_rules(
-    content: &str,
-    rule_yaml: &str,
-) -> Result<(String, bool), Error> {
-    let rules = ast_grep::load_rules(rule_yaml)?;
-    let mut current = content.to_owned();
-    let mut parsed: Option<AstGrep<StrDoc<SupportLang>>> = None;
-    let mut reachable_ranges: Vec<Range<usize>> = Vec::new();
-
-    for rule in &rules {
-        let fixers = match rule.get_fixer() {
-            Ok(f) if !f.is_empty() => f,
-            _ => continue,
-        };
-
-        if parsed.as_ref().is_none_or(|grep| *grep.lang() != rule.language) {
-            let grep = rule.language.ast_grep(&current);
-            reachable_ranges = default_export_reachable_ranges(&grep.root());
-            parsed = Some(grep);
-        }
-        if reachable_ranges.is_empty() {
-            break;
-        }
-        let root = parsed.as_ref().unwrap().root();
-
-        let mut replacements = Vec::new();
-        for node in root.find_all(&rule.matcher) {
-            let range = node.range();
-            if !range_in_any(&range, &reachable_ranges) {
-                continue;
-            }
-            let replacement_bytes = fixers[0].generate_replacement(&node);
-            let replacement_str = String::from_utf8_lossy(&replacement_bytes).into_owned();
-            replacements.push((range.start, range.end, replacement_str));
-        }
-
-        if replacements.is_empty() {
-            continue;
-        }
-
-        replacements.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-        for (start, end, replacement) in replacements {
-            current.replace_range(start..end, &replacement);
-        }
-        parsed = None;
-    }
-
-    let updated = current != content;
-    Ok((current, updated))
-}
-
 /// Whether the nearest enclosing function of `return_node` is a `defineConfig`
-/// callback. Mirrors the function boundary and wrapper rules of
-/// `merge-json-config-return`.
+/// callback.
 pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
     return_node: &Node<'_, D>,
 ) -> bool {
-    return_node
-        .ancestors()
-        .find(|node| {
-            matches!(
-                node.kind().as_ref(),
-                "arrow_function"
-                    | "function_expression"
-                    | "function_declaration"
-                    | "generator_function"
-                    | "generator_function_declaration"
-                    | "method_definition"
-            )
-        })
-        .is_some_and(|function| is_define_config_callback(&function))
+    enclosing_function(return_node).is_some_and(|function| is_define_config_callback(&function))
+}
+
+fn enclosing_function<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    node.ancestors().find(|node| {
+        matches!(
+            node.kind().as_ref(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "generator_function"
+                | "generator_function_declaration"
+                | "method_definition"
+        )
+    })
 }
 
 fn node_has_descendant_kind<D: Doc>(node: &Node<'_, D>, kind: &str) -> bool {
@@ -1415,143 +896,6 @@ fn strip_import_comments(input: &str) -> String {
     output
 }
 
-/// Rules for prepending a property to these Vite config shapes:
-/// 1. For object literal: `defineConfig({ ... })`
-/// 2. For arrow function with direct return: `defineConfig((env) => ({ ... }))`
-/// 3. For return object literal inside defineConfig callback: `return { ... }`
-/// 4. For return variable inside defineConfig callback: `return configObj` -> `return { ..., ...configObj }`
-/// 5. For plain object export: `export default { ... }`
-/// 6. For satisfies pattern: `export default { ... } satisfies Type`
-///
-/// The config is placed first to avoid trailing comma issues.
-const MERGE_CONFIG_RULES: &str = r"---
-id: merge-json-config-object
-language: TypeScript
-rule:
-  pattern: |
-    defineConfig({
-      $$$CONFIG
-    })
-fix: |-
-  defineConfig({
-    __PROPERTY__,
-    $$$CONFIG
-  })
----
-id: merge-json-config-function
-language: TypeScript
-rule:
-  pattern: |
-    defineConfig(($PARAMS) => ({
-      $$$CONFIG
-    }))
-fix: |-
-  defineConfig(($PARAMS) => ({
-    __PROPERTY__,
-    $$$CONFIG
-  }))
----
-id: merge-json-config-return
-language: TypeScript
-rule:
-  pattern: |
-    return {
-      $$$CONFIG
-    }
-  inside:
-    stopBy:
-      any:
-        - kind: arrow_function
-        - kind: function_expression
-        - kind: function_declaration
-        - kind: generator_function
-        - kind: generator_function_declaration
-        - kind: method_definition
-    any:
-      - kind: arrow_function
-      - kind: function_expression
-    inside:
-      kind: arguments
-      stopBy:
-        not:
-          any:
-            - kind: parenthesized_expression
-            - kind: as_expression
-            - kind: satisfies_expression
-            - kind: type_assertion
-            - kind: non_null_expression
-      inside:
-        pattern: defineConfig($$$ARGS)
-fix: |-
-  return {
-    __PROPERTY__,
-    $$$CONFIG
-  }
----
-id: merge-json-config-return-var
-language: TypeScript
-rule:
-  pattern: return $VAR
-  has:
-    pattern: $VAR
-    kind: identifier
-  inside:
-    stopBy:
-      any:
-        - kind: arrow_function
-        - kind: function_expression
-        - kind: function_declaration
-        - kind: generator_function
-        - kind: generator_function_declaration
-        - kind: method_definition
-    any:
-      - kind: arrow_function
-      - kind: function_expression
-    inside:
-      kind: arguments
-      stopBy:
-        not:
-          any:
-            - kind: parenthesized_expression
-            - kind: as_expression
-            - kind: satisfies_expression
-            - kind: type_assertion
-            - kind: non_null_expression
-      inside:
-        pattern: defineConfig($$$ARGS)
-fix: |-
-  return {
-    __PROPERTY__,
-    ...$VAR,
-  }
----
-id: merge-json-config-plain-export
-language: TypeScript
-rule:
-  pattern: |
-    export default {
-      $$$CONFIG
-    }
-fix: |-
-  export default {
-    __PROPERTY__,
-    $$$CONFIG
-  }
----
-id: merge-json-config-satisfies
-language: TypeScript
-rule:
-  pattern: |
-    export default {
-      $$$CONFIG
-    } satisfies $TYPE
-fix: |-
-  export default {
-    __PROPERTY__,
-    $$$CONFIG
-  } satisfies $TYPE
-";
-
 /// Merge tsdown config into vite.config.ts by importing it
 ///
 /// This function adds an import statement for the tsdown config file
@@ -1605,14 +949,13 @@ fn merge_tsdown_config_content(
         format!("import tsdownConfig from '{import_path}';\n\n{vite_config_content}");
 
     // Step 2: Add pack: tsdownConfig to defineConfig reachable from the default export
-    let pack_rule = MERGE_CONFIG_RULES.replace("__PROPERTY__", "pack: tsdownConfig");
-    let (final_content, updated) =
-        apply_default_export_merge_rules(&content_with_import, &pack_rule)?;
-    if !updated {
+    let grep = SupportLang::TypeScript.ast_grep(&content_with_import);
+    let objects = ConfigObjects::find(&grep.root());
+    if objects.objects.is_empty() {
         return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
     }
-
-    Ok(MergeResult { content: final_content, updated })
+    let content = insert_config_property(&content_with_import, &objects, "pack", "tsdownConfig,");
+    Ok(MergeResult { content, updated: true })
 }
 
 #[cfg(test)]
@@ -1715,7 +1058,7 @@ export default defineConfig({
             "export default defineConfig({ plugin: { lint: {} } });",
             "export default defineConfig(() => ({ plugin: { config() { return { lint: {} } } } }));",
             "export default defineConfig(() => config);",
-            "module.exports = { lint: {} };",
+            "module.exports = createConfig({ lint: {} });",
         ] {
             let result = remove_config_key(cfg, "lint").unwrap();
             assert!(!result.updated);
@@ -1845,17 +1188,92 @@ export default {
     }
 
     #[test]
-    fn test_has_config_key_return_variable_is_unknown() {
-        // The merger handles this via object spread, so duplication is benign.
-        // We conservatively report `false`.
-        let cfg = r#"import { defineConfig } from 'vite-plus';
+    fn test_has_config_key_that_a_merge_cannot_edit() {
+        let config = "const config = defineConfig({ fmt: {} });\n";
+        let untyped = "const config = { fmt: {} };\n";
+        for (source, has_key) in [
+            (format!("export default defineConfig(() => {{ {untyped} return config; }});"), true),
+            (format!("{untyped}export default defineConfig(config);"), true),
+            (format!("{untyped}export default withPreset(config);"), true),
+            (format!("{config}export default mergeConfig(config, defineConfig({{}}));"), true),
+            (format!("{config}export default mergeConfig(config, vitestConfig);"), true),
+            (format!("{config}export default defineConfig(() => mergeConfig(config, {{}}));"), true),
+            ("export default mergeConfig(base, { fmt: {} });".into(), true),
+            ("const make = () => ({ fmt: {} });\nexport default make();".into(), true),
+            (
+                "let config = { fmt: {} };\nif (ci) config = mergeConfig(config, ciConfig);\nexport default config;".into(),
+                true,
+            ),
+            ("export default ci ? { fmt: {} } : load();".into(), true),
+            (
+                "const withPreset = (config) => mergeConfig(base, config);\nexport default withPreset(defineConfig({ fmt: {} }));".into(),
+                true,
+            ),
+            (
+                format!("export default defineConfig(() => {{ const config = ci ? defineConfig({{ fmt: {{}} }}) : load(); return config; }});"),
+                true,
+            ),
+            // The default export does not use these objects.
+            (format!("{config}export default mergeConfig(base, defineConfig({{}}));"), false),
+            (format!("{config}export default {{ test: {{ projects: [config] }} }};"), false),
+            ("export default withPreset(defineConfig({}), { fmt: {} });".into(), false),
+            (
+                "function noise() { let config; config = { fmt: {} }; }\nlet config;\nconfig = defineConfig({});\nexport default config;".into(),
+                false,
+            ),
+        ] {
+            assert_eq!(has_config_key(&source, "fmt").unwrap(), has_key, "{source}");
+        }
+    }
 
-export default defineConfig(({ mode }) => {
-  const configObject = { fmt: { singleQuote: true } };
-  return configObject;
-});
-"#;
-        assert!(!has_config_key(cfg, "fmt").unwrap());
+    #[test]
+    fn test_merge_config_of_a_variable_in_scope() {
+        for (source, expected) in [
+            // The merge edits the config that `mergeConfig` gets.
+            (
+                "const config = defineConfig({});\nexport default mergeConfig(config, vitestConfig);",
+                "const config = defineConfig({\n  fmt: {},\n});\nexport default mergeConfig(config, vitestConfig);",
+            ),
+            // Another function has a variable with the same name.
+            (
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const { config } = load(); return config; });",
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const { config } = load(); return {\n  ...config,\n  fmt: {},\n}; });",
+            ),
+            (
+                "const config: UserConfig = {};\nexport default defineConfig((config) => { return config; });",
+                "const config: UserConfig = {};\nexport default defineConfig((config) => { return {\n  ...config,\n  fmt: {},\n}; });",
+            ),
+            (
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const config: UserConfig = {}; return config; });",
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const config: UserConfig = {\n  fmt: {},\n}; return config; });",
+            ),
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert_eq!(result.content, expected);
+        }
+        // These functions and types have their own `config`.
+        for source in [
+            "type Extend = (config: UserConfig) => UserConfig;",
+            "interface Preset { extend(config: UserConfig): UserConfig }",
+            "const plugin = () => { let config; return { configResolved(value) { config = value; } }; };",
+            "const plugin = { config(config) { config.base = '/'; } };",
+        ] {
+            let source =
+                format!("{source}\nconst config = defineConfig({{}});\nexport default config;");
+            assert!(is_plain_vite_config(&source), "{source}");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(
+                result.content.contains("config = defineConfig({\n  fmt: {},\n});"),
+                "{source}"
+            );
+        }
+        let reassigned = format!(
+            "let config = defineConfig({{}});\n{}export default config;",
+            "if (ci) config = withPreset(config);\n".repeat(30)
+        );
+        assert!(!has_config_key(&reassigned, "fmt").unwrap());
+        let imported = "import config from './config';\nfunction preview() { const config: UserConfig = {}; }\nexport default config;";
+        assert!(!merge_json_config_content(imported, "{}", "fmt").unwrap().updated);
     }
 
     #[test]
@@ -1972,10 +1390,224 @@ export default defineConfig({
       'no-console': 'warn',
     },
   },
-  
 });"#
         );
         assert!(result.updated);
+    }
+
+    #[test]
+    fn test_merge_json_config_content_arrow_function_parameters() {
+        for callback in [
+            "() =>",
+            "env =>",
+            "(env) =>",
+            "({ mode }) =>",
+            "(env: ConfigEnv) =>",
+            "(): UserConfig =>",
+            "async () =>",
+            "async env =>",
+            "async ({ mode }) =>",
+        ] {
+            let vite_config = format!(
+                r#"import {{ defineConfig }} from 'vite-plus';
+
+export default defineConfig({callback} ({{
+  server: {{ port: 3000 }},
+}}));"#
+            );
+
+            let result =
+                merge_json_config_content(&vite_config, "{\n  semi: false,\n}", "fmt").unwrap();
+            assert!(result.updated, "{vite_config}");
+            assert_eq!(
+                result.content,
+                format!(
+                    r#"import {{ defineConfig }} from 'vite-plus';
+
+export default defineConfig({callback} ({{
+  fmt: {{
+    semi: false,
+  }},
+  server: {{ port: 3000 }},
+}}));"#
+                )
+            );
+            // A later run must find the block, or it adds a second one.
+            assert!(has_config_key(&result.content, "fmt").unwrap(), "{}", result.content);
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_keeps_existing_source_text() {
+        // The second line of the template literal starts at column 0.
+        let object = "{
+    define: { __MSG__: JSON.stringify(`Hello
+World`) },
+  }";
+        for (before, after) in [
+            ("export default defineConfig(\n  (env) => (", "),\n);\n"),
+            ("export default defineConfig(() => {\n  return ", ";\n});\n"),
+            ("export default () =>\n  defineConfig(", ");\n"),
+        ] {
+            let source = format!("{before}{object}{after}");
+            let merged = object.replacen('{', "{\n    fmt: {\n      semi: false\n    },", 1);
+
+            let result = merge_json_config_content(&source, "{\n  semi: false\n}", "fmt").unwrap();
+            assert_eq!(result.content, format!("{before}{merged}{after}"));
+
+            let result = merge_tsdown_config_content(&source, "./tsdown.config.ts").unwrap();
+            let merged = object.replacen('{', "{\n    pack: tsdownConfig,", 1);
+            assert_eq!(
+                result.content,
+                format!(
+                    "import tsdownConfig from './tsdown.config.js';\n\n{before}{merged}{after}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_ignores_other_arrow_functions() {
+        for argument in [
+            "{ plugins: [{ name: 'a', config: () => ({ base: '/' }) }] }",
+            "() => ({ plugins: [{ name: 'a', config: () => ({ base: '/' }) }] })",
+        ] {
+            let source = format!("export default defineConfig({argument});");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(result.updated, "{source}");
+            assert!(result.content.contains("config: () => ({ base: '/' })"), "{}", result.content);
+            assert_eq!(result.content.matches("fmt:").count(), 1, "{}", result.content);
+        }
+
+        for argument in ["wrap(() => ({ base: '/' }))", "() => wrap({ base: '/' })"] {
+            let source = format!("export default defineConfig({argument});");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(!result.updated, "{}", result.content);
+            assert_eq!(result.content, source);
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_content_adds_the_block_after_spreads() {
+        for (config, expected) in [
+            ("{}", "{\n  fmt: {},\n}"),
+            ("{ base: '/' }", "{\n  fmt: {},\n  base: '/'\n}"),
+            ("{\n\n  base: '/',\n}", "{\n  fmt: {},\n  base: '/',\n}"),
+            ("{ ...shared }", "{ ...shared,\n  fmt: {},\n}"),
+            ("{ ...shared, }", "{ ...shared,\n  fmt: {},\n}"),
+            ("{ ...shared, base: '/' }", "{ ...shared,\n  fmt: {},\n  base: '/'\n}"),
+            (
+                "{ ...first, base: '/', ...second, build: {} }",
+                "{ ...first, base: '/', ...second,\n  fmt: {},\n  build: {}\n}",
+            ),
+            ("{\n  ...shared\n}", "{\n  ...shared,\n  fmt: {},\n}"),
+            (
+                "{\n    ...shared,\n    base: '/',\n}",
+                "{\n    ...shared,\n    fmt: {},\n    base: '/',\n}",
+            ),
+            (
+                "{\n  ...shared, // Shared by the apps\n  // The base\n  base: '/',\n}",
+                "{\n  ...shared, // Shared by the apps\n  fmt: {},\n  // The base\n  base: '/',\n}",
+            ),
+            (
+                "{\n  ...shared // Shared by the apps\n}",
+                "{\n  ...shared, // Shared by the apps\n  fmt: {},\n}",
+            ),
+            ("{ // The config\n  base: '/',\n}", "{ // The config\n  fmt: {},\n  base: '/',\n}"),
+            ("() => {\n  return load();\n}", "() => {\n  return load();\n}"),
+            (
+                "(env) => {\n  return env;\n}",
+                "(env) => {\n  return {\n    ...env,\n    fmt: {},\n  };\n}",
+            ),
+        ] {
+            let source = format!("export default defineConfig({config});\n");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert_eq!(result.content, format!("export default defineConfig({expected});\n"));
+            assert_eq!(result.updated, config != expected);
+        }
+    }
+
+    #[test]
+    fn test_plain_vite_config() {
+        // The number of blocks that a merge adds, and whether nothing else can set the key.
+        for (source, count, is_plain) in [
+            ("export default { base: '/' };", 1, true),
+            ("export default { base: '/' } satisfies UserConfig;", 1, true),
+            ("export default defineConfig({ base: '/' });", 1, true),
+            ("export default defineConfig(async ({ mode }) => ({ base: '/' }));", 1, true),
+            ("export default () => ({ base: '/' });", 1, true),
+            ("module.exports = { base: '/' };", 1, true),
+            ("const config: UserConfig = {};\nexport default defineConfig(config);", 1, true),
+            ("const config = {} satisfies UserConfig;\nexport default config;", 1, true),
+            ("const config = defineConfig({});\nexport { config as default };", 1, true),
+            ("export default defineConfig((env) => env.isPreview ? {} : { base: '/' });", 2, true),
+            (
+                "export default defineConfig(() => { log(); if (ci) { return {}; } return {}; });",
+                2,
+                true,
+            ),
+            ("let config: UserConfig;\nconfig = {};\nexport default config;", 1, true),
+            // Other code can set the key.
+            ("export default defineConfig({ ...shared });", 1, false),
+            ("export default defineConfig({ [key]: {} });", 1, false),
+            (
+                "export default defineConfig(() => { if (ci) return {}; return { ...a }; });",
+                2,
+                false,
+            ),
+            ("export default withPreset(defineConfig({}));", 1, false),
+            ("export default mergeConfig(defineConfig({}), defineConfig({}));", 1, false),
+            (
+                "const config: UserConfig = {};\nconfig.fmt = load();\nexport default config;",
+                1,
+                false,
+            ),
+            (
+                "const config: UserConfig = {};\nassign(config, base);\nexport default config;",
+                1,
+                false,
+            ),
+            ("module.exports = {};\nmodule.exports.fmt = load();", 1, false),
+            ("module.exports = {};\nObject.assign(module.exports, base);", 1, false),
+            ("export default defineConfig(() => { const a = load(); return a; });", 1, false),
+            ("export default defineConfig(() => { const a = {}; return a; });", 1, false),
+            // A merge cannot edit each result.
+            ("const config = {};\nexport default defineConfig(config);", 0, false),
+            ("export default load();", 0, false),
+            ("export default withPreset({});", 0, false),
+            ("export default defineConfig(withPreset({}));", 0, false),
+            ("import config from './config';\nexport default config;", 0, false),
+            ("export { default } from './config';", 0, false),
+            ("export default defineConfig(() => { if (ci) return load(); return {}; });", 0, false),
+            ("export default ci ? defineConfig({}) : load();", 0, false),
+            ("const config = { ...config };", 0, false),
+            ("const a = b;\nconst b = a;\nexport default a;", 0, false),
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert_eq!(result.content.matches("fmt: {}").count(), count, "{}", result.content);
+            assert_eq!(result.updated, count > 0, "{source}");
+            assert_eq!(is_plain_vite_config(source), is_plain, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_config_objects_ignore_other_configs() {
+        let unit = "const unit = defineConfig({ lint: {} });";
+        let preview = "export const preview = defineConfig(() => ({ lint: {} }));";
+        for config in ["{ test: { projects: [unit] } }", "{ environments: { ssr: unit } }"] {
+            for (before, after) in [
+                ("export default defineConfig(", ");"),
+                ("const config: UserConfig = ", ";\nexport default defineConfig(config);"),
+                ("export default mergeConfig(base, defineConfig(", "));"),
+            ] {
+                let source = format!("{unit}\n{preview}\n{before}{config}{after}\n");
+                assert!(!has_config_key(&source, "lint").unwrap(), "{source}");
+                assert!(!remove_config_key(&source, "lint").unwrap().updated, "{source}");
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert!(result.content.starts_with(&format!("{unit}\n{preview}\n")));
+                assert_eq!(result.content.matches("fmt: {}").count(), 1, "{}", result.content);
+            }
+        }
     }
 
     #[test]
@@ -2146,7 +1778,7 @@ export default defineConfig(async ({ command, mode }) => {
         for callback in ["(env) =>", "async (env) =>", "function(env)", "async function(env)"] {
             let callback = format!(
                 "{callback} {{
-  const config = {{ server: {{ port: 3000 }} }};
+  const config = createConfig();
   if (env.command === 'serve') {{ return config; }}
   return {{ server: {{ port: 4000 }} }};
 }}"
@@ -2202,7 +1834,6 @@ export default defineConfig(async ({ command, mode }) => {
             "(() => { const config = {}; if (condition) { return config; } return {}; })";
         for argument in [
             format!("wrap({callback})"),
-            format!("{callback}()"),
             format!("condition ? {callback} : otherConfig"),
             format!("<UserConfigFn>wrap({callback})!"),
         ] {
@@ -2322,12 +1953,12 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    ...configObject,
     lint: {
       rules: {
         'no-console': 'warn',
       },
     },
-    ...configObject,
   }
 })"#
         );
@@ -2599,12 +2230,12 @@ export default defineConfig(({ mode }) => {
 export default defineConfig(({ mode }) => {
   if (mode === 'test') {
     return {
+      ...base,
       lint: {
         // costs $200
         "message": "$$$CONFIG __VITE_PLUS_CONFIG___"
       },
-      ...base,
-    }
+    };
   }
   return {
     lint: {
@@ -2612,7 +2243,7 @@ export default defineConfig(({ mode }) => {
       "message": "$$$CONFIG __VITE_PLUS_CONFIG___"
     },
     root: label
-  }
+  };
 });"#
         );
     }
@@ -3356,10 +2987,9 @@ export default defineConfig(({ command }) => {
     #[test]
     fn test_merge_tsdown_config_content_unmatched_shape_unchanged() {
         for vite_config in [
-            "const options = { server: { port: 3000 } };\nexport default options;",
-            "module.exports = { server: { port: 3000 } };",
-            "import { defineConfig } from 'vite-plus';\nconst config = { plugins: [] };\nexport default defineConfig(config);",
-            "import { defineConfig } from 'vite-plus';\nexport default defineConfig(({ command }) => command === 'build' ? createBuildConfig() : { server: { port: 3000 } });",
+            "const options = createConfig();\nexport default options;",
+            "module.exports = createConfig({ server: { port: 3000 } });",
+            "import { defineConfig } from 'vite-plus';\nimport { config } from './config';\nexport default defineConfig(config);",
         ] {
             let result = merge_tsdown_config_content(vite_config, "./tsdown.config.ts").unwrap();
             assert!(!result.updated, "should not update: {vite_config}");
@@ -3554,15 +3184,15 @@ export default defineConfig({});"#;
 
     #[test]
     fn test_upsert_json_config_content_unrecognized_shapes_unchanged() {
-        // No direct config object at all — the caller must handle `updated:
+        // No config object for each result — the caller must handle `updated:
         // false` (warn and point at a manual edit) instead of corrupting these.
         for vite_config in [
-            // CommonJS export.
-            "module.exports = {\n  create: { defaultTemplate: \"@a\" },\n};",
-            // `export default someVar` — the object is behind a variable.
-            "const config = { create: { defaultTemplate: \"@a\" } };\nexport default config;",
+            // The argument of another function.
+            "module.exports = createConfig({\n  create: { defaultTemplate: \"@a\" },\n});",
+            // The object is in another file.
+            "import config from './config';\nexport default config;",
             // `return someVar` from a defineConfig callback.
-            "export default defineConfig(() => {\n  const cfg = { create: { defaultTemplate: \"@a\" } };\n  return cfg;\n});",
+            "export default defineConfig(() => {\n  const cfg = createConfig();\n  return cfg;\n});",
         ] {
             let result =
                 upsert_json_config_content(vite_config, r#"{ defaultTemplate: "@b" }"#, "create")

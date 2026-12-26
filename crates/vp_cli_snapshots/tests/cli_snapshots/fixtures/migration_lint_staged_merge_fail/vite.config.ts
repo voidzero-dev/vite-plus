@@ -1,2 +1,1 @@
-const config = { plugins: [] };
-module.exports = config;
+module.exports = Object.assign({}, { plugins: [] });

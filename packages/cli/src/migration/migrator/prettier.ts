@@ -35,6 +35,7 @@ import {
   createEsmViteConfig,
   getWorkspaceProjectPaths,
   keepPackagesLoadedByName,
+  mergeConfigExpression,
   readInjectedDefaults,
   removeEslintPeers,
   removeSharedConfigCopies,
@@ -43,6 +44,7 @@ import {
   rewriteToolLintStagedConfigFiles,
   scanPrettierUsage,
   sourceTreeMatches,
+  warnKeptConfig,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -225,21 +227,29 @@ export async function migratePrettierToOxfmt(
     const viteConfigPath = viteConfig && path.join(projectPath, viteConfig);
     let originalViteConfig: string | undefined;
     let ignorePatterns: Array<string> | undefined;
+    const keepPrettier = (reason: string) => {
+      const hasPlugin = collectInstalledPackageCounts(projectPath, packages).has(
+        PRETTIER_ESLINT_PLUGIN,
+      );
+      warnMigration(
+        `Kept Prettier because ${reason}. Move the Prettier options into it manually, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
+        options?.report,
+      );
+      return 'skipped' as const;
+    };
     if (viteConfigPath && hasConfigKey(viteConfigPath, 'fmt')) {
       ignorePatterns = readInjectedDefaults(viteConfigPath, 'fmt')?.ignorePatterns;
       const withoutDefaults = ignorePatterns && removeConfigKey(viteConfigPath, 'fmt');
       if (!withoutDefaults?.updated) {
-        const hasPlugin = collectInstalledPackageCounts(projectPath, packages).has(
-          PRETTIER_ESLINT_PLUGIN,
-        );
-        warnMigration(
-          `Kept Prettier because ${viteConfig} already has a fmt config. Move the Prettier options into it manually, then remove Prettier${hasPlugin ? `, the prettier/prettier lint rule, and ${PRETTIER_ESLINT_PLUGIN}, also from jsPlugins` : ''}.`,
-          options?.report,
-        );
-        return 'skipped';
+        return keepPrettier(`${viteConfig} already has a fmt config`);
       }
       originalViteConfig = fs.readFileSync(viteConfigPath, 'utf8');
       fs.writeFileSync(viteConfigPath, withoutDefaults.content);
+    } else if (
+      viteConfigPath &&
+      !mergeConfigExpression(projectPath, viteConfigPath, '{}', 'fmt', { replace: false }).updated
+    ) {
+      return keepPrettier(`vp migrate cannot add a fmt config to ${viteConfig}`);
     }
 
     let tempPrettierConfig: string | undefined;
@@ -290,6 +300,11 @@ export async function migratePrettierToOxfmt(
       spinner.stop('Prettier config migrated to .oxfmtrc.json');
       if (result.reviewNotes) {
         warnMigration(result.reviewNotes, options?.report);
+      }
+      // `vp fmt --migrate` keeps the file if other code can also set `fmt`.
+      const { oxfmtConfig } = detectConfigs(projectPath);
+      if (viteConfigPath && oxfmtConfig) {
+        warnKeptConfig(path.join(projectPath, oxfmtConfig), viteConfigPath, 'fmt', options?.report);
       }
     } finally {
       if (tempPrettierConfig) {

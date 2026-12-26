@@ -22,7 +22,7 @@ VITE+ - The Unified Toolchain for the Web
   - Vitest v5: 1 review item
 
 vite.config.ts
-  15:20 REVIEW [project-inheritance] Review this external or dynamic project base before adding v4 compatibility defaults. Inherited project settings were left unchanged.
+  15:18 REVIEW [project-inheritance] Review this external or dynamic project base before adding v4 compatibility defaults. Inherited project settings were left unchanged.
     Docs: https://vitest.dev/guide/migration/#inline-projects-inherit-the-root-config-by-default
 ```
 
@@ -33,18 +33,18 @@ export default {
   fmt: {},
   lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
   test: {
-      // Vitest v4 compatibility: preserve mock call history.
-      // Remove after tests no longer rely on calls from setup or earlier tests.
-      // https://viteplus.dev/guide/vitest-v5#remove-unneeded-compatibility-settings
-      // https://vitest.dev/guide/migration/#clearmocks-is-enabled-by-default
-      clearMocks: false,
-      // Vitest v4 compatibility: keep separate Vite servers for inline projects.
-      // Remove when plugins and config hooks can run once for shared projects.
-      // https://viteplus.dev/guide/vitest-v5#remove-unneeded-compatibility-settings
-      // https://vitest.dev/guide/migration/#inline-projects-share-the-vite-server-by-default
-      sharedViteServer: false,
-      projects: [{ extends: './base.mjs', test: { name: 'unit', browser: { enabled: false } } }] }
-}
+    // Vitest v4 compatibility: preserve mock call history.
+    // Remove after tests no longer rely on calls from setup or earlier tests.
+    // https://viteplus.dev/guide/vitest-v5#remove-unneeded-compatibility-settings
+    // https://vitest.dev/guide/migration/#clearmocks-is-enabled-by-default
+    clearMocks: false,
+    // Vitest v4 compatibility: keep separate Vite servers for inline projects.
+    // Remove when plugins and config hooks can run once for shared projects.
+    // https://viteplus.dev/guide/vitest-v5#remove-unneeded-compatibility-settings
+    // https://vitest.dev/guide/migration/#inline-projects-share-the-vite-server-by-default
+    sharedViteServer: false,
+    projects: [{ extends: './base.mjs', test: { name: 'unit', browser: { enabled: false } } }] }
+};
 ```
 
 ## `vpt print-file base.mjs`

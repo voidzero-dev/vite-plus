@@ -795,11 +795,6 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
     ],
     [
-      'the edit would break vite.config.ts',
-      `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ test: { projects: [defineConfig({ test: { name: 'a' } }), defineConfig({ test: { name: 'b' } })] } });\n`,
-      `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
-    ],
-    [
       'the config has no default export',
       VITE_CONFIG,
       `import { defineConfig } from 'oxlint';\n\nexport const strict = defineConfig({});\n`,
@@ -821,6 +816,53 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(manifest().devDependencies).toHaveProperty('oxlint');
     expect(manifest().scripts).toEqual({ lint: 'vp lint -c oxlint.config.ts' });
     expect([...report.warnings, ...report.manualSteps].join('\n')).toContain('oxlint.config.ts');
+  });
+
+  it('connects the config to the outer defineConfig and keeps the ones inside it', () => {
+    const test = `test: { projects: [defineConfig({ test: { name: 'a' } }), defineConfig({ test: { name: 'b' } })] }`;
+    write('package.json', { name: 'app', devDependencies: { oxfmt: '^0.80.0' } });
+    write(
+      'vite.config.ts',
+      `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ ${test} });\n`,
+    );
+    write(
+      'oxfmt.config.ts',
+      `import { defineConfig } from 'oxfmt';\n\nexport default defineConfig({ semi: false });\n`,
+    );
+
+    migrate();
+
+    const config = read('vite.config.ts');
+    expect(config).toContain(test);
+    expect(config.match(/fmt: oxfmtConfig/g)).toHaveLength(1);
+    expect(manifest().devDependencies).not.toHaveProperty('oxfmt');
+  });
+
+  it.each([
+    [
+      'a spread',
+      'defineConfig(() => ({ ...shared }))',
+      /\{\s*\.\.\.shared,\s*fmt: fmtConfig,\s*\}/,
+    ],
+    [
+      'a function',
+      'withPreset(defineConfig({}))',
+      /withPreset\(defineConfig\(\{\s*fmt: fmtConfig,\s*\}\)\)/,
+    ],
+  ])('imports the config next to %s and warns', (_, exported, expected) => {
+    write(
+      'vite.config.ts',
+      `import { shared, withPreset } from '@repo/preset';\nimport { defineConfig } from 'vite-plus';\n\nexport default ${exported};\n`,
+    );
+    write('oxfmt.config.ts', 'export default { semi: false };\n');
+    const report = createMigrationReport();
+
+    expect(connectOxcConfigs([root], true, report)).toBe(true);
+
+    expect(read('vite.config.ts')).toMatch(expected);
+    expect(report.warnings).toEqual([
+      'Other code in vite.config.ts, such as a spread, can also set `fmt`. Check that `vp fmt` uses the settings of oxfmt.config.ts.',
+    ]);
   });
 
   it('leaves the configs of a package that runs the tools itself', () => {

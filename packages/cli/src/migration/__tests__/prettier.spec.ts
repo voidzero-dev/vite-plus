@@ -1377,6 +1377,33 @@ export default defineConfig({
   });
 
   it.each([
+    ['an imported config', "import config from './base.ts';\nexport default config;\n"],
+    [
+      'a function call',
+      "import { createConfig } from './base.ts';\nexport default createConfig();\n",
+    ],
+  ])('keeps Prettier when the config is %s', async (_name, viteConfig) => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+
+    expect(mockRunCommandSilently).not.toHaveBeenCalled();
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+    expect(report.warnings).toEqual([
+      'Kept Prettier because vp migrate cannot add a fmt config to vite.config.ts. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
+  it.each([
     ['has user settings', 'fmt: { singleQuote: true },'],
     ['has a custom route glob', 'fmt: { ignorePatterns: ["**/src/routeTree.gen.ts"] },'],
     // Vite+ prepends its empty block. One after a spread overrides the spread,

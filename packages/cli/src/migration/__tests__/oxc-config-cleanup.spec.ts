@@ -479,6 +479,63 @@ describe('cleanup of merged Oxc configs', () => {
     },
   );
 
+  describe('next to a spread in the Vite config', () => {
+    const viteConfig =
+      "import preset from '@repo/preset';\nexport default { ...preset, base: '/' };\n";
+
+    it.each([
+      ['a single project', []],
+      ['a workspace', ['a']],
+    ])('merges and keeps the configs of %s', (_, packages) => {
+      write('package.json', { scripts: { lint: 'oxlint -c .oxlintrc.json', fmt: 'oxfmt' } });
+      write('vite.config.ts', viteConfig);
+      if (packages.length > 0) {
+        write('packages/a/package.json', { name: 'a' });
+        write('packages/a/vite.config.ts', viteConfig);
+        write('packages/a/.oxlintrc.json', { rules: { 'no-alert': 'error' } });
+      }
+
+      const { warnings } = migrate(packages);
+
+      const merged = readViteConfig();
+      expect(merged).toMatch(/\.\.\.preset[^]*no-debugger/);
+      expect(merged).toMatch(/\.\.\.preset[^]*singleQuote/);
+      const kept = [
+        '.oxlintrc.json',
+        '.oxfmtrc.json',
+        ...packages.map((name) => `packages/${name}/.oxlintrc.json`),
+      ];
+      expect(kept.filter(exists)).toEqual(kept);
+      expect(warnings.filter((text) => text.includes('such as a spread'))).toHaveLength(
+        kept.length,
+      );
+      expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({
+        lint: 'vp lint -c .oxlintrc.json',
+        fmt: 'vp fmt',
+      });
+
+      // Later runs see the merged settings, and do not merge or remove the files.
+      retryPreservedOxlintConfigs(project, true, undefined, workspace(packages).packages);
+      migrateFullAgain(packages);
+      expect(readViteConfig()).toBe(merged);
+      expect(kept.filter(exists)).toEqual(kept);
+    });
+
+    it('does not replace a block that the config already has', () => {
+      fs.rmSync(path.join(project, '.oxlintrc.json'));
+      const source = viteConfig.replace('{ ...preset', '{ fmt: {}, ...preset');
+      write('vite.config.ts', source);
+
+      const { warnings } = migrateFullAgain();
+
+      expect(readViteConfig()).toBe(source);
+      expect(exists('.oxfmtrc.json')).toBe(true);
+      expect(warnings).toEqual([
+        expect.stringContaining('already has a fmt config. Merge it manually.'),
+      ]);
+    });
+  });
+
   describe('commands that select a package config in a full run', () => {
     beforeEach(() => {
       write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
@@ -820,7 +877,7 @@ describe('cleanup of merged Oxc configs', () => {
       beforeEach(() => {
         write(
           'vite.config.ts',
-          `const shared = {};\nexport default defineConfig(({ command, isPreview }) => {\n${results.join('\n')}\n});\n`,
+          `const shared: UserConfig = {};\nexport default defineConfig(({ command, isPreview }) => {\n${results.join('\n')}\n});\n`,
         );
       });
 

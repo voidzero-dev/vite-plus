@@ -257,6 +257,11 @@ if (maybePrintCommandHelp(args)) {
             `Skipped initialization: '${accent(init.configKey)}' already exists in '${accent(path.basename(init.viteConfigPath))}'.`,
           );
         }
+        if (init.action === 'skipped-conflict') {
+          log(
+            `Skipped initialization: other code in '${accent(path.basename(init.viteConfigPath))}', such as a spread, can also set '${accent(init.configKey)}'. If no code sets it, add '${accent(init.configKey)}' to the config.`,
+          );
+        }
       } catch (error) {
         console.error('[Vite+] Failed to initialize config in vite.config.ts:', error);
         finalExitCode = 1;
