@@ -226,7 +226,7 @@ Files: `packages/cli/src/script-preload.ts`, `script-register.ts`, `script-esm-h
 
 ## Glob Imports
 
-Status: implemented for [#3525](https://github.com/voidzero-dev/vite-plus/issues/3525) in [#3566](https://github.com/voidzero-dev/vite-plus/pull/3566). oxc-node owns the expansion and the watcher. Its README describes the [matching rules](https://github.com/oxc-project/oxc-node/blob/d506166bf1d064de6790156e83ccc81b11575bfc/README.md#glob-imports) and the [report to the watcher](https://github.com/oxc-project/oxc-node/blob/d506166bf1d064de6790156e83ccc81b11575bfc/README.md#embedding-the-watcher).
+Status: implemented for [#3525](https://github.com/voidzero-dev/vite-plus/issues/3525) in [#3566](https://github.com/voidzero-dev/vite-plus/pull/3566). oxc-node owns the expansion and the watcher. Its README describes the [matching rules](https://github.com/oxc-project/oxc-node/blob/0309bf5e5ac9ee26c1245c34d9a9988411fd742f/README.md#glob-imports) and the [report to the watcher](https://github.com/oxc-project/oxc-node/blob/0309bf5e5ac9ee26c1245c34d9a9988411fd742f/README.md#embedding-the-watcher).
 
 A script can find modules with Vite's [`import.meta.glob`](https://vite.dev/guide/features.html#glob-import):
 
