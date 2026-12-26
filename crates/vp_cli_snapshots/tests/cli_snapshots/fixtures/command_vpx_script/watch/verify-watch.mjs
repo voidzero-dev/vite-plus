@@ -28,6 +28,17 @@ const SCENARIOS = {
     second: 'value second',
     done: 'restarted after an imported .ts file changed',
   },
+  // A .cjs file that an imported CommonJS file re-exports changes. Node.js reads its export names
+  // before it loads the file, and then does not report it.
+  reexport: {
+    cwd: 'reexport',
+    first: 'reexport first',
+    file: 'impl.cjs',
+    edit: "exports.value = 'second';\n",
+    restore: "exports.value = 'first';\n",
+    second: 'reexport second',
+    done: 'restarted after a re-exported .cjs file changed',
+  },
   // The tsconfig maps `@lib/*` to another folder.
   tsconfig: {
     cwd: 'paths',

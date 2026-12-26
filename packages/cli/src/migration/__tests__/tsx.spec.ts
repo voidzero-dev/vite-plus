@@ -1250,6 +1250,8 @@ describe('rewriteTsxCommand', () => {
         ['exports.value = 1;', true],
         ['const value = 1;\nmodule.exports = { value };', true],
         ["module.exports = require('./exports-value');", true],
+        ["module.exports = require('./exports-cjs.cjs');", true],
+        ["module.exports = { ...require('node:fs'), ...require('./exports-cjs.cjs') };", true],
         ["module.exports = { ...require('./exports-value'), other: 1 };", true],
         ['export type value = 1;', false],
         ['export interface value {}\nexport {};', false],
@@ -1269,11 +1271,15 @@ describe('rewriteTsxCommand', () => {
         ['(module.exports as any).value = 1;', false],
         // The loader registers `.ts` with Node.js, which then does not read such a re-export.
         ["module.exports = require('./value');", false],
+        // Node.js finds no names in its own modules either.
+        ["module.exports = require('node:fs/promises');", false],
+        ["module.exports = require('fs');", false],
         ['console.log(1);', false],
       ])('finds the exports of %j', (source, exported) => {
         write('star.ts', "export * from './value';\nexport * from './star';\n");
         write('value.ts', 'export const value = 1;\n');
         write('exports-value.js', 'exports.value = 1;\n');
+        write('exports-cjs.cjs', 'exports.value = 1;\n');
         write('lib.ts', `${source}\n`);
         write('main.ts', "import { value } from './lib';\nconsole.log(value);\n");
         const { kept } = rewriteTsxCommand('tsx main.ts', dir);
@@ -1282,9 +1288,89 @@ describe('rewriteTsxCommand', () => {
         );
       });
 
+      it('keeps tsx when a .cjs file re-exports a module of Node.js', () => {
+        write('main.ts', "import { readFile } from './lib.cjs';\nconsole.log(typeof readFile);\n");
+        write('lib.cjs', "module.exports = require('./dist/io.cjs');\n");
+        write('dist/io.cjs', "module.exports = require('node:fs/promises');\n");
+        expect(rewriteTsxCommand('tsx main.ts', dir)).toEqual({
+          command: 'tsx main.ts',
+          kept: [expect.stringContaining(missingName('main.ts', 'readFile', './lib.cjs'))],
+        });
+        write('dist/io.cjs', "exports.readFile = require('node:fs/promises').readFile;\n");
+        expect(rewriteTsxCommand('tsx main.ts', dir)).toEqual({ command: 'vpx main.ts', kept: [] });
+      });
+
+      describe('with a preload that registers a `.cjs` handler', () => {
+        beforeEach(() => {
+          write('main.ts', "import { value } from './lib.cjs';\nconsole.log(value);\n");
+          write('lib.cjs', "module.exports = require('./impl.cjs');\n");
+          write('impl.cjs', 'exports.value = 1;\n');
+          write('babel.cjs', "require('@babel/register').default({ presets: [] });\n");
+          write('hooks.js', "require('./babel.cjs');\n");
+          write('worker.cjs', "require('@babel/register/experimental-worker');\n");
+          write('setup.mjs', "import './babel.cjs';\n");
+          write('plain.cjs', "require('dotenv').config();\n");
+        });
+
+        it.each([
+          'tsx -r @babel/register main.ts',
+          'tsx -r @babel/register/experimental-worker main.ts',
+          'tsx -r @babel/register/experimental-worker.js main.ts',
+          'tsx --require=@swc-node/register main.ts',
+          'tsx -r esbuild-runner/register main.ts',
+          'tsx --import @oxc-node/core/register main.ts',
+          'tsx -r ./babel.cjs main.ts',
+          'tsx -r ./hooks main.ts',
+          'tsx -r ./worker.cjs main.ts',
+          'tsx --import ./setup.mjs main.ts',
+          'node --require @babel/register --import tsx main.ts',
+          'node --require @babel/register/experimental-worker --import tsx main.ts',
+          'NODE_OPTIONS="--require @babel/register" tsx main.ts',
+          'NODE_OPTIONS="--require @babel/register" node --import tsx main.ts',
+          'NODE_OPTIONS="--require @babel/register --import tsx" node main.ts',
+        ])('keeps %s', (command) => {
+          const kept = [expect.stringContaining(missingName('main.ts', 'value', './lib.cjs'))];
+          expect(rewriteTsxCommand(command, dir)).toEqual({ command, kept });
+          // The names of a `.js` file do not depend on the handler.
+          write('impl.js', 'exports.value = 1;\n');
+          write('lib.cjs', "module.exports = require('./impl.js');\n");
+          expect(rewriteTsxCommand(command, dir).kept).toEqual([]);
+        });
+
+        it.each([
+          ['tsx main.ts', 'vpx main.ts'],
+          ['tsx -r @swc/register main.ts', 'vpx -r @swc/register main.ts'],
+          [
+            'tsx --import @swc-node/register/esm-register main.ts',
+            'vpx --import @swc-node/register/esm-register main.ts',
+          ],
+          ['tsx -r ./plain.cjs main.ts', 'vpx -r ./plain.cjs main.ts'],
+          [
+            'node -r dotenv/config --import tsx main.ts',
+            'node -r dotenv/config --import vite-plus/register main.ts',
+          ],
+        ])('rewrites %s, whose preloads register none', (command, rewritten) => {
+          expect(rewriteTsxCommand(command, dir)).toEqual({ command: rewritten, kept: [] });
+        });
+
+        it('keeps the shebang of a script', () => {
+          const main = "import { value } from '../lib.cjs';\nconsole.log(value);\n";
+          write('package.json', '{ "devDependencies": { "tsx": "^4.0.0" } }\n');
+          write('bin/kept.ts', `#!/usr/bin/env -S tsx -r ./babel.cjs\n${main}`);
+          write('bin/plain.ts', `#!/usr/bin/env -S tsx -r ./plain.cjs\n${main}`);
+          migrateTsxToVpx(dir);
+          const line = (file: string) =>
+            fs.readFileSync(path.join(dir, file), 'utf8').split('\n', 1)[0];
+          expect(line('bin/kept.ts')).toBe('#!/usr/bin/env -S tsx -r ./babel.cjs');
+          expect(line('bin/plain.ts')).toBe('#!/usr/bin/env -S vpx -r ./plain.cjs');
+        });
+      });
+
       it.each([
         ['{ "main": "./i.js" }', 'exports.value = 1;', true],
         ['{ "main": "./i.js" }', "module.exports = require('./value.js');", true],
+        ['{ "main": "./i.js" }', "module.exports = require('./impl.cjs');", true],
+        ['{ "main": "./i.js" }', "module.exports = require('./impl');", true],
         ['{ "main": "./i.js" }', 'export const value = 1;', true],
         ['{ "main": "./i.js", "type": "module" }', "export * from './value.js';", true],
         [
@@ -1293,6 +1379,8 @@ describe('rewriteTsxCommand', () => {
           true,
         ],
         ['{ "main": "./i.js" }', 'module.exports = { [name]: 1 };', false],
+        // The loader finds `both.cjs` before `both.cts`, of which Node.js reads no names.
+        ['{ "main": "./i.js" }', "module.exports = require('./both');", true],
         ['{ "main": "./i.js" }', 'export const other = 1;', false],
         ['{ "main": "./i.js", "type": "module" }', "export * from './other.js';", false],
         [
@@ -1306,6 +1394,9 @@ describe('rewriteTsxCommand', () => {
         write('node_modules/pkg/value.js', 'exports.value = 1;\n');
         write('node_modules/pkg/value.mjs', 'export const value = 1;\n');
         write('node_modules/pkg/other.js', 'export const other = 1;\n');
+        for (const file of ['impl.cjs', 'both.cjs', 'both.cts']) {
+          write(`node_modules/pkg/${file}`, 'exports.value = 1;\n');
+        }
         if (manifest.includes('module')) {
           write('node_modules/pkg/value.js', 'export const value = 1;\n');
         }

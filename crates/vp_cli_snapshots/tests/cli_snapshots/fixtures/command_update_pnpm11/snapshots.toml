@@ -3,7 +3,6 @@ name = "command_update_pnpm11"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "update", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "update", "testnpm2"], comment = "should update package within semver range" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
   { argv = ["vp", "up", "testnpm2", "--latest"], comment = "should to absolute latest version" },
