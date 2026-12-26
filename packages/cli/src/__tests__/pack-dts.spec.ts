@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { ResolvedConfig } from 'vite/pack';
+import type { ResolvedConfig } from '#tsdown';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { DtsGeneratorEnvironment } from '../pack-dts.js';

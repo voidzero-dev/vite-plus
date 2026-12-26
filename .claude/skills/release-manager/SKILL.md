@@ -122,9 +122,9 @@ git log --oneline v<prev>..origin/main
 gh api repos/voidzero-dev/vite-plus/releases/generate-notes \
   -f tag_name=v<curr> -f previous_tag_name=v<prev> -f target_commitish=main
 
-git show origin/release/v<curr>:packages/core/package.json          # bundledVersions: vite, rolldown, tsdown
+git show origin/release/v<curr>:packages/core/package.json          # bundledVersions: vite, rolldown
 git show origin/release/v<curr>:packages/tools/.upstream-versions.json  # vite/rolldown commit hashes
-git show origin/release/v<curr>:pnpm-workspace.yaml                 # vitest/oxlint/tsrs/oxfmt catalog pins
+git show origin/release/v<curr>:pnpm-workspace.yaml                 # vitest/oxlint/tsrs/oxfmt/tsdown catalog pins
 ```
 
 ### Structure

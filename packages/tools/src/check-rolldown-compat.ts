@@ -13,10 +13,10 @@ export function checkRolldownCompatibility(root: string): void {
     throw new Error('Missing or invalid version in the pinned Rolldown package');
   }
 
-  const coreRequire = createRequire(join(root, 'packages/core/package.json'));
+  const cliRequire = createRequire(join(root, 'packages/cli/package.json'));
   const consumers = [
     ['vite', join(root, 'vite/packages/vite/package.json')],
-    ['tsdown', coreRequire.resolve('tsdown/package.json')],
+    ['tsdown', cliRequire.resolve('tsdown/package.json')],
   ] as const;
 
   for (const [name, file] of consumers) {

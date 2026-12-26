@@ -8,3 +8,18 @@ steps = [
   { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert-not", "file"], comment = "check prettier config is removed", continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "check oxfmt config merged into vite.config.ts", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_prettier_keeps_stdout_script"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.schema", "prettier src/schema.json > dist/schema.json"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-hooks"], comment = "keep Prettier for a script that prints formatted code" },
+  ["vpt", "print-file", "package.json"],
+  { argv = ["vpt", "write-file", "src/schema.json", "{\"a\":1}\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "dist"], snapshot = false },
+  { argv = ["vp", "run", "schema"], snapshot = false },
+  { argv = ["vpt", "print-file", "dist/schema.json", "src/schema.json"], comment = "the script writes formatted JSON and leaves its source alone" },
+]
