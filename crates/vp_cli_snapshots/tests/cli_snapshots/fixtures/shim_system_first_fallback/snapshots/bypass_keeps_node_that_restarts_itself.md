@@ -10,6 +10,9 @@ Node.js 20 has no `process.execve`.
 ## `node setup-directory-manager.cjs`
 
 
+## `node setup-system-npm.cjs system-bin later-bin`
+
+
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin VP_BYPASS=1 node restart-node.cjs execve`
 
 The only system Node.js runs both times.
@@ -35,4 +38,22 @@ The restart keeps the Node.js that a manager selects.
 ```
 start: Node.js in system-bin
 restart: Node.js in system-bin
+```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/reading-manager${PATH_SEPARATOR}${workspace}/later-bin VP_BYPASS=1 node restart-node.cjs spawn`
+
+This manager reads `node --version` to select a Node.js. The question of the shim must not change what it reads.
+
+```
+start: Node.js in system-bin
+restart: Node.js in system-bin
+```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin VP_BYPASS=1 npm execve`
+
+The same applies to npm.
+
+```
+start: npm in system-bin
+restart: npm in system-bin
 ```

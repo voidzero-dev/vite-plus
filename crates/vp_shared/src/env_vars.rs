@@ -191,13 +191,13 @@ pub const VP_BYPASS: &str = "VP_BYPASS";
 /// tasks.
 pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
 
-/// Set when a shim runs `node -p process.execPath` to ask whether that `node` is
-/// a version manager that runs the shim again. The shim then prints a fixed answer.
+/// Set when a shim runs a tool with `--version` to ask whether it is a version
+/// manager that runs the shim again. The shim then prints a fixed answer.
 ///
 /// The value is a JSON array of directories that the shim skips for every other
 /// command of the manager. Only the processes of that question have the variable,
 /// so `vp run` must not pass it to cached tasks.
-pub const VP_SYSTEM_NODE_QUERY: &str = "VP_SYSTEM_NODE_QUERY";
+pub const VP_SYSTEM_TOOL_QUERY: &str = "VP_SYSTEM_TOOL_QUERY";
 
 /// Comma-separated tools whose real binary directories have been injected into PATH.
 pub const VP_PATH_INJECTED_TOOLS: &str = "VP_PATH_INJECTED_TOOLS";
