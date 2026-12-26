@@ -63,6 +63,20 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_commonjs_resolution"
+vp = ["local", "global"]
+cwd = "commonjs"
+comment = "In a package with \"type\": \"commonjs\", require() finds what import finds: ./lib.js that names lib.ts, a .ts before the compiled .js next to it, and tsconfig paths. With the tsconfig module nodenext, Node.js 22.23.4, 24.22.1, and 26.12.1 run main.ts as CommonJS, and 22.18.0 runs it as an ES module."
+steps = [
+  { argv = ["vpx", "./main.ts"], comment = "The import declarations become require() calls on Node.js 22.23.4" },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "22.18.0"]] },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "./require.cts"], comment = "require() in a .cts file. A JavaScript file gets the .js file that it names" },
+  { argv = ["vpx", "./require.cts"], envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks never see require()" },
+]
+
+[[case]]
 name = "vpx_script_await_using"
 vp = ["local", "global"]
 env = { VP_NODE_VERSION = "22.18.0" }
@@ -266,6 +280,7 @@ steps = [
   ["node", "verify-watch.mjs", "dependency", "--watch"],
   ["node", "verify-watch.mjs", "tsconfig", "--watch"],
   ["node", "verify-watch.mjs", "created", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "created-required", "--watch"], comment = "The same for a file that a failed require() looked for" },
   { argv = ["node", "verify-watch.mjs", "pinned", "--tsconfig", "tsconfig.b.json", "--watch"], comment = "--tsconfig as a vpx option" },
   { argv = ["node", "verify-watch.mjs", "pinned-config", "--watch"], comment = "--watch before a separate config file path, and --tsconfig among the Node.js options after it, which wins over a TS_NODE_PROJECT from an env file" },
 ]
