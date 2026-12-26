@@ -4291,10 +4291,11 @@ export interface CliOptions {
   /** Original shell directory for dev suggestions. */
   invocationDir?: string;
   /**
-   * Return the `vp dev` or `vp preview` command in `RunResult.viteCommand`
-   * instead of starting it, so that the launcher runs Vite in its own process.
+   * Return a `vp dev`, `vp preview`, `vp build`, `vp test`, or `vp pack`
+   * command in `RunResult.inProcessCommand` instead of starting it, so that
+   * the launcher runs the tool in its own process.
    */
-  viteInProcess?: boolean;
+  inProcess?: boolean;
   /** CLI arguments (should be process.argv.slice(2) from JavaScript) */
   args?: Array<string>;
   /**
@@ -4512,6 +4513,25 @@ export interface HooksArgs {
   command: 'enable' | 'disable' | 'status';
   hooksDir?: string;
   replaceHusky: boolean;
+}
+
+/** A `node <entry> ...` command that the launcher runs in its own process. */
+export interface InProcessCommand {
+  /** The JavaScript entry point to import. */
+  entry: string;
+  /** The arguments after the entry point. */
+  args: Array<string>;
+  /** The working directory. */
+  cwd: string;
+  /** Environment variables that differ from the launcher's environment. */
+  env: Record<string, string>;
+  /**
+   * Whether pipe writes queue instead of block. Only servers use this: a
+   * command that exits after it reports an error would lose queued output.
+   */
+  queueOutput: boolean;
+  /** Diagnostic to print before starting the tool. */
+  note?: string;
 }
 
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
@@ -4920,10 +4940,10 @@ export interface RunCommandResult {
 
 /** The result of [`run`]. */
 export interface RunResult {
-  /** The exit code. It is 0 when `viteCommand` is set. */
+  /** The exit code. It is 0 when `inProcessCommand` is set. */
   exitCode: number;
-  /** The Vite command for the launcher to run in its own process. */
-  viteCommand?: ViteCommand;
+  /** The command for the launcher to run in its own process. */
+  inProcessCommand?: InProcessCommand;
 }
 
 /**
@@ -5019,20 +5039,6 @@ export declare function upsertJsonConfig(
   jsonConfigPath: string,
   configKey: string,
 ): MergeJsonConfigResult;
-
-/** A `node <entry> ...` command that the launcher runs in its own process. */
-export interface ViteCommand {
-  /** The JavaScript entry point to import. */
-  entry: string;
-  /** The arguments after the entry point. */
-  args: Array<string>;
-  /** The working directory. */
-  cwd: string;
-  /** Environment variables that differ from the launcher's environment. */
-  env: Record<string, string>;
-  /** Diagnostic to print before starting Vite. */
-  note?: string;
-}
 
 /** Render the Vite+ header using the Rust implementation. */
 export declare function vitePlusHeader(): string;

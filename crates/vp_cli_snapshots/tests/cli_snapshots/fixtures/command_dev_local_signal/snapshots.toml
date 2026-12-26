@@ -28,3 +28,27 @@ vp = "local"
 skip-platforms = ["windows"]
 comment = "SIGTERM or SIGINT to the PID of project-local vp preview stops the server and leaves no process."
 steps = [{ argv = ["node", "probe-preview.mjs"], tty = false, timeout = 60000 }]
+
+# The watch probes start the launcher in its own process group, which the runner
+# does not stop. Each step timeout is longer than all deadlines of the probe, so
+# that the probe always stops that group itself.
+[[case]]
+name = "command_build_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp build --watch leaves no process."
+steps = [{ argv = ["node", "probe-watch.mjs", "build"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_test_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp test watch leaves no process, not even Vitest's watchdog."
+steps = [{ argv = ["node", "probe-watch.mjs", "test"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_pack_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp pack --watch leaves no process."
+steps = [{ argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80000 }]
