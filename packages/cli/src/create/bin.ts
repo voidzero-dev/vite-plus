@@ -95,6 +95,7 @@ import { registerLocalTemplate } from './register-template.ts';
 import type { MergeResult, StagingArea } from './staging.ts';
 import {
   createStagingArea,
+  findKeptLintStagedConfig,
   findKeptViteConfig,
   mergeIntoTarget,
   relativeStagingDir,
@@ -918,12 +919,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     return { result: { ...result, projectDir: dir }, staging };
   };
 
-  // Hooks setup adds its config to `vite.config.*`, so it must not edit a kept user file.
+  // Hooks setup adds its config to `vite.config.*` and moves lint-staged rules there,
+  // so it must not edit or delete a kept user file.
   const canSetUpHooks = (projectPath: string, merged: MergeResult | undefined) => {
-    const keptViteConfig = merged && findKeptViteConfig(projectPath, merged);
-    if (keptViteConfig) {
+    const keptConfig =
+      merged &&
+      (findKeptViteConfig(projectPath, merged) ?? findKeptLintStagedConfig(projectPath, merged));
+    if (keptConfig) {
       pauseCreateProgress();
-      promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptViteConfig} unchanged`);
+      promptLog.warn(`Skipped Git hooks setup to leave the existing ${keptConfig} unchanged`);
       resumeCreateProgress();
       return false;
     }

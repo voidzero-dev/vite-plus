@@ -9,6 +9,7 @@ import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import {
   createStagingArea,
   findExistingProjectMarker,
+  findKeptLintStagedConfig,
   findKeptViteConfig,
   hasOnlyIgnorableEntries,
   mergeIntoTarget,
@@ -382,5 +383,51 @@ describe('findKeptViteConfig', () => {
 
   it('returns undefined when only the template has a config', () => {
     expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBeUndefined();
+  });
+});
+
+describe('findKeptLintStagedConfig', () => {
+  let sourceDir: string;
+  let targetDir: string;
+
+  beforeEach(() => {
+    sourceDir = path.join(rootDir, 'source');
+    targetDir = path.join(rootDir, 'target');
+    write(sourceDir, 'vite.config.ts', 'export default {};\n');
+  });
+
+  it.each(['.lintstagedrc.json', '.lintstagedrc'])('finds an existing %s', (name) => {
+    write(targetDir, name, '{ "*.py": "ruff check" }\n');
+
+    expect(findKeptLintStagedConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
+  });
+
+  it('finds an existing config at the path of the one from the template', () => {
+    write(sourceDir, '.lintstagedrc.json', '{ "*.ts": "vp lint" }\n');
+    write(targetDir, '.lintstagedrc.json', '{ "*.py": "ruff check" }\n');
+
+    expect(findKeptLintStagedConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(
+      '.lintstagedrc.json',
+    );
+  });
+
+  it('ignores the config of the template', () => {
+    write(sourceDir, '.lintstagedrc.json', '{ "*.ts": "vp lint" }\n');
+
+    expect(
+      findKeptLintStagedConfig(targetDir, mergeIntoTarget(sourceDir, targetDir)),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['staged rules', 'vite.config.ts', 'export default { staged: { "*.ts": "vp lint" } };\n'],
+    ['hooks', '.vite-hooks/pre-commit', 'vp check\n'],
+  ])('ignores an existing config when the template has %s', (_, name, content) => {
+    write(sourceDir, name, content);
+    write(targetDir, '.lintstagedrc.json', '{ "*.py": "ruff check" }\n');
+
+    expect(
+      findKeptLintStagedConfig(targetDir, mergeIntoTarget(sourceDir, targetDir)),
+    ).toBeUndefined();
   });
 });
