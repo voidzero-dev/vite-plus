@@ -43,6 +43,25 @@ steps = [
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
 ]
 
+# The hook setup does not support a YAML lint-staged config, and the template has a `prepare` script that runs `vp config`.
+[[case]]
+name = "create_keep_existing_refused_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "yaml-repo/.lintstagedrc.yaml", "'*.py': ruff check\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "yaml-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "yaml-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "yaml-repo", snapshot = false },
+  { argv = ["vpt", "write-file", "yaml-repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "yaml-repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "yaml-repo", comment = "the hook setup refuses the existing lint-staged config", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "yaml-repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "yaml-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+]
+
 # The template ships `vite.config.ts`. Vite and the Git hook setup select the first name in Vite's lookup order.
 [[case]]
 name = "create_keep_existing_vite_config"

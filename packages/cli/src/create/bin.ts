@@ -930,8 +930,8 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     return true;
   };
 
-  // Without hook setup, a scaffold around existing files keeps lifecycle scripts
-  // such as `prepare: vp config` from taking over the Git hooks of the target.
+  // Without a successful hook setup, a scaffold around existing files keeps lifecycle
+  // scripts such as `prepare: vp config` from taking over the Git hooks of the target.
   const getInstallOptions = (merged: MergeResult | undefined, hooksSetUp: boolean) =>
     merged && !hooksSetUp
       ? { ...getBaseInstallOptions(), skipLifecycleSetup: true }
@@ -1043,10 +1043,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Only now, because the target can already have a version file that selects another Node.js.
     const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? projectNode;
-    const hooksSetUp = shouldSetupHooks && canSetUpHooks(fullPath, merged);
-    if (hooksSetUp) {
+    const hooksSetUp =
+      shouldSetupHooks &&
+      canSetUpHooks(fullPath, merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
-    }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
       fullPath,
