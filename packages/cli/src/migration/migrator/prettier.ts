@@ -314,6 +314,9 @@ export async function migratePrettierToOxfmt(
   const eslintMigrated = options?.eslintMigrated ?? options?.report?.eslintMigrated;
   const eslintUsesPrettier = !eslintMigrated && isPrettierUsedByEslint(projectPath, packages);
   const keepPrettier = eslintUsesPrettier || keptCommands.length > 0;
+  const sharedConfigs = keepPrettier
+    ? new Set<string>()
+    : removeSharedConfigCopies(workspace, options?.report);
   let pluginReplaced = false;
   if (eslintUsesPrettier) {
     warnMigration(
@@ -330,7 +333,7 @@ export async function migratePrettierToOxfmt(
 
   // Step 3: Remove prettier dependencies that no file imports and rewrite prettier scripts
   const isReplaced = (dep: string) =>
-    (!keepPrettier && isPrettierEcosystemDep(dep)) ||
+    (!keepPrettier && isPrettierEcosystemDep(dep) && !sharedConfigs.has(dep)) ||
     (pluginReplaced && dep === PRETTIER_ESLINT_PLUGIN);
   const imported = keepImportedDevDependencies(workspace, 'Prettier', isReplaced, options?.report);
   for (const dir of getWorkspaceProjectPaths(workspace)) {
@@ -361,6 +364,47 @@ export async function migratePrettierToOxfmt(
   }
 
   return 'migrated';
+}
+
+/**
+ * Workspace packages often repeat the shared config of the root in `package.json#prettier`.
+ * The root `fmt` block replaces those copies, so remove them. Migration does not convert other
+ * configs of workspace packages. Report the shared ones, and return their packages to keep them.
+ */
+function removeSharedConfigCopies(
+  workspace: { rootDir: string; packages?: Array<WorkspacePackage> },
+  report?: MigrationReport,
+): Set<string> {
+  const users = new Map<string, Array<string>>();
+  const rootConfig = readJsonFile(path.join(workspace.rootDir, 'package.json')).prettier;
+  for (const dir of getWorkspaceProjectPaths(workspace)) {
+    const packageJsonPath = path.join(dir, 'package.json');
+    if (dir === workspace.rootDir || !fs.existsSync(packageJsonPath)) {
+      continue;
+    }
+    editJsonFile<{ prettier?: unknown }>(packageJsonPath, (pkg) => {
+      if (typeof pkg.prettier !== 'string') {
+        return undefined;
+      }
+      if (pkg.prettier === rootConfig) {
+        delete pkg.prettier;
+        return pkg;
+      }
+      const [name] = /^(?:@[^/]+\/)?[^/]+/.exec(pkg.prettier) ?? [];
+      if (name && isPrettierEcosystemDep(name)) {
+        const file = displayRelative(packageJsonPath, workspace.rootDir);
+        users.set(name, [...(users.get(name) ?? []), file]);
+      }
+      return undefined;
+    });
+  }
+  for (const [name, files] of users) {
+    warnMigration(
+      `Kept ${name}, the Prettier config of ${files.join(', ')}. Migration converts only the Prettier config in the workspace root.`,
+      report,
+    );
+  }
+  return new Set(users.keys());
 }
 
 /** The package.json and lint-staged commands that stay on Prettier after the script rewrite. */

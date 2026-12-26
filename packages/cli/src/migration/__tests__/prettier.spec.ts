@@ -20,6 +20,7 @@ vi.mock(import('../../utils/command.ts'), async (importOriginal) => ({
 import { readLiteralConfig } from '../../../binding/index.js';
 import { runCommandSilently } from '../../utils/command.ts';
 import { readJsonFile } from '../../utils/json.ts';
+import { PRETTIER_PACKAGE_JSON_CONFIG } from '../detector.ts';
 import { migrateEslintToOxlint } from '../migrator/eslint.ts';
 import { detectPrettierProject, migratePrettierToOxfmt } from '../migrator/prettier.ts';
 import { createMigrationReport } from '../report.ts';
@@ -184,6 +185,94 @@ describe('Prettier migration', () => {
     expect(readDevDependencies()).toEqual(kept);
     expect(readJsonFile(path.join(projectPath, 'package.json')).dependencies).toEqual(dependencies);
     expect(report.warnings).toEqual([]);
+  });
+
+  it('keeps the plugins that a script passes to the Prettier API by name', async () => {
+    const names = [
+      '@prettier/plugin-php',
+      '@prettier/plugin-xml',
+      'prettier',
+      'prettier-plugin-toml',
+    ];
+    writeProjectFile('package.json', {
+      devDependencies: Object.fromEntries(names.map((name) => [name, '^1.0.0'])),
+    });
+    writeProjectFile(
+      'scripts/generate.mjs',
+      "import { format } from 'prettier';\nawait format('', { plugins: ['@prettier/plugin-xml','prettier-plugin-toml'] });",
+    );
+    writeProjectFile('src/names.ts', "export const names = ['@prettier/plugin-php'];");
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, undefined, {
+      silent: true,
+      report: createMigrationReport(),
+    });
+
+    expect(readDevDependencies()).toEqual([
+      '@prettier/plugin-xml',
+      'prettier',
+      'prettier-plugin-toml',
+    ]);
+  });
+
+  it('removes copies of the shared root config from workspace packages', async () => {
+    const rootManifest = {
+      prettier: '@acme/prettier-config',
+      devDependencies: { '@acme/prettier-config': 'workspace:*', prettier: '^3.0.0' },
+    };
+    writeProjectFile('package.json', rootManifest);
+    writeProjectFile('packages/same/package.json', rootManifest);
+    writeProjectFile('packages/other/package.json', {
+      prettier: '@other/prettier-config/react',
+      devDependencies: { '@other/prettier-config': 'workspace:*', prettier: '^3.0.0' },
+    });
+    const packages = ['same', 'other'].map((name) => ({ name, path: `packages/${name}` }));
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await migratePrettierToOxfmt(projectPath, false, PRETTIER_PACKAGE_JSON_CONFIG, packages, {
+      silent: true,
+      report,
+    });
+
+    expect(readJsonFile(path.join(projectPath, 'package.json')).prettier).toBeUndefined();
+    expect(readDevDependencies()).toEqual([]);
+    expect(readJsonFile(path.join(projectPath, 'packages/same/package.json'))).toEqual({
+      devDependencies: {},
+    });
+    expect(readJsonFile(path.join(projectPath, 'packages/other/package.json'))).toEqual({
+      prettier: '@other/prettier-config/react',
+      devDependencies: { '@other/prettier-config': 'workspace:*' },
+    });
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^Kept @other\/prettier-config, the Prettier config of packages.other.package\.json\./,
+      ),
+    ]);
+  });
+
+  it('keeps shared config references while Prettier stays', async () => {
+    const manifest = {
+      prettier: '@acme/prettier-config',
+      scripts: { schema: 'prettier schema.json > dist/schema.json' },
+      devDependencies: { '@acme/prettier-config': 'workspace:*', prettier: '^3.0.0' },
+    };
+    writeProjectFile('package.json', manifest);
+    writeProjectFile('packages/app/package.json', manifest);
+
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      undefined,
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report: createMigrationReport() },
+    );
+
+    expect(readJsonFile(path.join(projectPath, 'packages/app/package.json'))).toEqual(manifest);
   });
 
   it('keeps only the workspace dependency that supplies an import', async () => {

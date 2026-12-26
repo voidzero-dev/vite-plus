@@ -759,9 +759,12 @@ const IMPORTED_PACKAGE = new RegExp(
   'g',
 );
 
+const QUOTED_PACKAGE = /['"`]((?:@[\w.-]+\/)?[\w.-]+)(?=['"`])/g;
+
 /**
  * Find the devDependencies of a replaced tool that project files still import, and report
- * them. Maps each package directory to the names to keep, each with a file that imports it.
+ * them. A file that imports the tool also keeps the packages that its strings name.
+ * Maps each package directory to the names to keep, each with a file that uses it.
  * Call this after the tool's config files are deleted, because their imports do not count.
  * `visitSource` gets each scanned file, so a caller needs no second scan.
  */
@@ -810,9 +813,19 @@ export function keepImportedDevDependencies(
     workspace.rootDir,
     (content, file) => {
       visitSource?.(content, file);
+      let importsTool = false;
       for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
         for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
           keepSuppliers(name, file);
+          importsTool = true;
+        }
+      }
+      if (importsTool) {
+        // A tool's API can load packages by name, as in `format(code, { plugins: ['@prettier/plugin-xml'] })`.
+        for (const [, name] of content.matchAll(QUOTED_PACKAGE)) {
+          if (isReplaced(name)) {
+            keepSuppliers(name, file);
+          }
         }
       }
       return false;
