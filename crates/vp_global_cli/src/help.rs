@@ -5,6 +5,7 @@ pub use vp_cli_help::{
     HelpDoc, HelpRow, HelpSection, accent, accent_command, print_help_doc, render_heading,
     render_help_doc,
 };
+use vp_shared::env_vars;
 
 fn row(label: &'static str, description: &'static str) -> HelpRow {
     HelpRow { label: label.into(), description: vec![description.into()] }
@@ -232,8 +233,10 @@ fn parse_clap_help_to_doc(raw_help: &str) -> Option<HelpDoc> {
             _ => vec![],
         };
 
-        let row_sections =
-            matches!(title.as_str(), "Arguments" | "Options" | "Commands" | "Subcommands");
+        let row_sections = matches!(
+            title.as_str(),
+            "Arguments" | "Options" | "Commands" | "Subcommands" | "Environment"
+        );
         if row_sections {
             let rows = if matches!(title.as_str(), "Commands" | "Subcommands") {
                 parse_command_rows(&body)
@@ -387,6 +390,20 @@ fn env_help_doc() -> HelpDoc {
                     row(
                         "list-remote, ls-remote",
                         "List available versions from component registries",
+                    ),
+                ],
+            ),
+            section_rows(
+                "Environment",
+                vec![
+                    row(env_vars::VP_NODE_VERSION, "Override the Node.js version (e.g. 22)"),
+                    row(
+                        env_vars::VP_PACKAGE_MANAGER,
+                        "Select the package manager for vp commands (e.g. pnpm@10)",
+                    ),
+                    row(
+                        "VP_ENV_FORBIDDEN=1",
+                        "Disable Vite+ management of Node.js and package managers",
                     ),
                 ],
             ),

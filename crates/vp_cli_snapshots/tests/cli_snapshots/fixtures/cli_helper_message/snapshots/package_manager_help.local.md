@@ -37,6 +37,9 @@ Options:
       --node <NODE>                Node.js version to use for global installation (only with -g)
       --concurrency <CONCURRENCY>  Number of global package installs to run in parallel (only with -g)
   -h, --help                       Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp add --help`
@@ -103,6 +106,9 @@ Options:
           Number of global package installs to run in parallel (only with -g)
   -h, --help
           Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp remove --help`
@@ -126,6 +132,9 @@ Options:
   -g, --global            Remove global packages
       --dry-run           Preview what would be removed without actually removing (only with -g)
   -h, --help              Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp update --help`
@@ -155,6 +164,9 @@ Options:
       --no-save                    Don't update dependency ranges in package.json
       --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                       Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp link -h`
@@ -170,6 +182,9 @@ Arguments:
 
 Options:
   -h, --help  Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp unlink -h`
@@ -186,6 +201,9 @@ Arguments:
 Options:
   -r, --recursive  Unlink in every workspace package
   -h, --help       Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp dedupe --help`
@@ -206,6 +224,9 @@ Options:
       --ignore-scripts  Do not run lifecycle scripts
       --silent          Suppress Vite+ output and request native quiet output
   -h, --help            Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp outdated --help`
@@ -233,6 +254,9 @@ Options:
   -g, --global                     Check globally installed packages
       --concurrency <CONCURRENCY>  Number of global package checks to run in parallel (only with -g)
   -h, --help                       Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp why --help`
@@ -260,6 +284,9 @@ Options:
       --exclude-peers          Exclude peer dependencies
       --find-by <FINDER_NAME>  Use a finder function defined in .pnpmfile.cjs
   -h, --help                   Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp dlx --help`
@@ -277,6 +304,9 @@ Options:
   -c, --shell-mode      Execute within a shell environment
   -s, --silent          Suppress all output except the executed command's output
   -h, --help            Print help
+
+Environment:
+  VP_PACKAGE_MANAGER  Override the project's package manager (e.g. pnpm@10)
 ```
 
 ## `vp pm approve-builds --help`

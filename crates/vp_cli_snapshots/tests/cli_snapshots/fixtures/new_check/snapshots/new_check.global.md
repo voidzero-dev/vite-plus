@@ -36,6 +36,9 @@ Options:
   --allow-dirty                          Allow --transition with uncommitted changes
   -h, --help                             Show this help message
 
+Environment:
+  VP_PACKAGE_MANAGER  Override --package-manager (e.g. pnpm@10)
+
 Examples:
   vp create                                      # Interactive mode
   vp create vite                                 # Use create-vite

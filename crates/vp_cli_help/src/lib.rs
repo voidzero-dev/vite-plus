@@ -40,6 +40,16 @@ pub struct HelpDoc {
     pub documentation_url: Option<Cow<'static, str>>,
 }
 
+impl HelpDoc {
+    pub fn add_environment_variable(&mut self, label: &'static str, description: &'static str) {
+        push_help_row(
+            &mut self.sections,
+            "Environment",
+            HelpRow { label: label.into(), description: vec![description.into()] },
+        );
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum HelpSection {
     Rows { title: Cow<'static, str>, rows: Vec<HelpRow> },

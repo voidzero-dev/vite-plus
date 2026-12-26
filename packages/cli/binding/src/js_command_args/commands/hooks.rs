@@ -1,6 +1,6 @@
 use clap::{ArgAction, Args, Command, Subcommand};
 use napi_derive::napi;
-use vp_cli_help::{HelpRow, HelpSection, help_doc_from_command, print_help_doc};
+use vp_cli_help::{HelpSection, help_doc_from_command, print_help_doc};
 
 use crate::js_command_args::parser::{CliParseError, ParseResult, help_arg, parse_args};
 
@@ -104,21 +104,16 @@ pub fn parse_hooks_args(argv: Vec<String>) -> ParseHooksArgsOutcome {
         ParseResult::Help(command) => {
             let command = command_for_help(*command, &help_argv);
             let is_top_level = command.get_name() == "vp hooks";
+            let is_enable = command.get_name() == "enable";
             let mut doc = help_doc_from_command(
                 command,
                 Some(vp_shared::documentation_url("/guide/commit-hooks").into()),
             );
             if is_top_level {
-                doc.sections.push(HelpSection::Rows {
-                    title: "Environment".into(),
-                    rows: vec![HelpRow {
-                        label: "VP_GIT_HOOKS=0".into(),
-                        description: vec![
-                            "Skip dispatcher install in enable (and skip hooks at commit time)"
-                                .into(),
-                        ],
-                    }],
-                });
+                doc.add_environment_variable(
+                    "VP_GIT_HOOKS=0",
+                    "Skip dispatcher install in enable (and skip hooks at commit time)",
+                );
                 doc.sections.push(HelpSection::Lines {
                     title: "Examples".into(),
                     lines: vec![
@@ -129,6 +124,8 @@ pub fn parse_hooks_args(argv: Vec<String>) -> ParseHooksArgsOutcome {
                         "  vp hooks status".into(),
                     ],
                 });
+            } else if is_enable {
+                doc.add_environment_variable("VP_GIT_HOOKS=0", "Skip hook dispatcher installation");
             }
             print_help_doc(&doc);
             ParseHooksArgsOutcome::Exit { code: 0 }
