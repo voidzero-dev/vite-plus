@@ -632,9 +632,13 @@ const GENERATED_HUSKY_FILE_HASHES = new Set([
 ]);
 
 function isGeneratedHuskyFile(path: string): boolean {
-  return GENERATED_HUSKY_FILE_HASHES.has(
-    createHash('sha256').update(readFileSync(path)).digest('hex'),
-  );
+  try {
+    const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
+    return GENERATED_HUSKY_FILE_HASHES.has(hash);
+  } catch {
+    // A file that cannot be read is not known to be unchanged.
+    return false;
+  }
 }
 
 type HuskyReplacement =

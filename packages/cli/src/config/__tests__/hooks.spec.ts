@@ -486,6 +486,18 @@ describe('install', { timeout: 15_000 }, () => {
       expect(getHooksPath()).toBe('.vite-hooks/_');
       expect(readFileSync(join(tmp, file), 'utf8')).toBe(contents);
     });
+
+    // Windows has no read bit to remove, and root can read every file.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'require explicit replacement next to an unreadable file',
+      () => {
+        chmodSync(join(internal, 'husky.sh'), 0o000);
+
+        expect(install().message).toContain('vp hooks enable --replace-husky');
+        expect(enable(undefined, { replaceHusky: true }).message).toContain('no longer run');
+        expect(getHooksPath()).toBe('.vite-hooks/_');
+      },
+    );
   });
 
   it('requires explicit replacement even for an empty nested directory under .husky', () => {
