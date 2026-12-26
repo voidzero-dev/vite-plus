@@ -136,11 +136,10 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
         relative: options.relative,
         revert: options.revert,
         stash: options.stash,
-        verbose: options.verbose,
     };
     let reporter = StagedReporter::new(
         options.quiet.unwrap_or(false),
-        flags.verbose.unwrap_or(false),
+        options.verbose.unwrap_or(false),
         options.debug.unwrap_or(false),
         flags.diff.is_some(),
     );
@@ -200,7 +199,6 @@ struct StagedFlags {
     relative: Option<bool>,
     revert: Option<bool>,
     stash: Option<bool>,
-    verbose: Option<bool>,
 }
 
 /// Map the options to the engine, with lint-staged 17's defaults (`parseOptions.js`).
@@ -224,7 +222,6 @@ fn run_options(cwd: std::path::PathBuf, flags: StagedFlags, colors: bool) -> Run
         // `--fail-on-changes` keeps the task fixes in the working tree unless `--revert`.
         revert: flags.revert.unwrap_or(!fail_on_changes) && stash,
         stash,
-        verbose: flags.verbose.unwrap_or(false),
         // lint-staged tells tasks whether to print colors.
         task_env: vec![if colors {
             ("FORCE_COLOR".into(), "true".into())

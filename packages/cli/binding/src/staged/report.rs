@@ -13,7 +13,9 @@ use std::{
 };
 
 use console::Style;
-use staged_core::{EngineError, Event, EventSink, ResolveError, RunOutcome, RunStatus};
+use staged_core::{
+    EngineError, Event, EventSink, RecoveryInfo, ResolveError, RunOutcome, RunStatus,
+};
 
 pub(super) struct StagedReporter {
     quiet: bool,
@@ -34,6 +36,9 @@ struct ReportState {
     killed: Vec<String>,
     applied_changes: bool,
     rolled_back: bool,
+    /// Where the edits are that did not come back. A run that ends with an error has no outcome
+    /// with this information.
+    recovery: Option<RecoveryInfo>,
 }
 
 impl StagedReporter {
@@ -148,15 +153,8 @@ impl StagedReporter {
 
     /// Print the summary and collected output, and return the exit code.
     pub(super) fn finish(&self, result: &Result<RunOutcome, EngineError>) -> u32 {
-        let (outputs, killed, applied_changes, rolled_back) = {
-            let mut state = self.state();
-            (
-                std::mem::take(&mut state.outputs),
-                std::mem::take(&mut state.killed),
-                state.applied_changes,
-                state.rolled_back,
-            )
-        };
+        let ReportState { outputs, killed, applied_changes, rolled_back, recovery } =
+            std::mem::take(&mut *self.state());
         let red = Style::new().red();
         let reverted = || {
             if rolled_back {
@@ -170,11 +168,13 @@ impl StagedReporter {
                 // Function commands that throw or return invalid commands report their own
                 // message, already formatted.
                 self.error(message);
+                self.print_kept_edits(recovery.as_ref());
                 self.print_outputs(&outputs, true);
                 return 1;
             }
             Err(error) => {
                 self.error(&self.paint(&red, &format!("✖ {error}")));
+                self.print_kept_edits(recovery.as_ref());
                 self.print_outputs(&outputs, true);
                 return 1;
             }
@@ -257,12 +257,12 @@ impl StagedReporter {
     /// Where the unstaged edits are that a run without revert could not merge back into the
     /// tasks' changes. Printed even with `--quiet`, like lint-staged's restore hint.
     fn print_recovery(&self, result: &Result<RunOutcome, EngineError>) {
-        let Ok(RunOutcome { recovery: Some(recovery), .. }) = result else {
-            return;
-        };
-        if recovery.restored {
-            return;
-        }
+        let recovery = result.as_ref().ok().and_then(|outcome| outcome.recovery.as_ref());
+        self.print_kept_edits(recovery.filter(|recovery| !recovery.restored));
+    }
+
+    fn print_kept_edits(&self, recovery: Option<&RecoveryInfo>) {
+        let Some(recovery) = recovery else { return };
         if let Some(patch) = &recovery.patch_path {
             self.notice("Unstaged changes have been kept back in a patch file:");
             self.notice(&patch.display().to_string());
@@ -413,6 +413,7 @@ impl EventSink for StagedReporter {
                 files,
                 untracked_files,
             ),
+            Event::MergeConflict { recovery } => self.state().recovery = Some(recovery.clone()),
             Event::ApplyingChanges { .. } => self.state().applied_changes = true,
             Event::RollbackFinished { .. } => self.state().rolled_back = true,
             _ => {}
