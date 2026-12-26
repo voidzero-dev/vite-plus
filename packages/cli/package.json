@@ -37,6 +37,16 @@
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "imports": {
+    "#tsdown": "./dist/tsdown/index.js",
+    "#tsdown/internal": "./dist/tsdown/internal.js",
+    "#rolldown-types": {
+      "types": [
+        "vite/rolldown",
+        "./dist/tsdown/upstream-types.d.cts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -366,11 +376,14 @@
     "@vitest/snapshot": "catalog:",
     "@vitest/spy": "catalog:",
     "@vitest/utils": "catalog:",
+    "lightningcss": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
+    "postcss": "^8.5.35",
     "tsrs": "catalog:",
     "vite": "workspace:@voidzero-dev/vite-plus-core@*",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yuku": "0.30.2"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "catalog:",
@@ -378,6 +391,8 @@
     "@emnapi/runtime": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@nkzw/safe-word-list": "catalog:",
+    "@tsdown/css": "catalog:",
+    "@tsdown/exe": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/ini": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
@@ -390,13 +405,20 @@
     "cross-spawn": "catalog:",
     "detect-indent": "catalog:",
     "detect-newline": "catalog:",
+    "es-module-lexer": "^3.0.0",
     "ini": "catalog:",
     "jsonc-parser": "catalog:",
     "lint-staged": "catalog:",
     "minimatch": "catalog:",
     "nanotar": "catalog:",
+    "oxc-parser": "catalog:",
+    "package-manager-detector": "catalog:",
     "picocolors": "catalog:",
+    "picomatch": "catalog:",
     "pirates": "catalog:",
+    "pkg-types": "^2.3.0",
+    "rolldown": "workspace:*",
+    "rolldown-plugin-dts": "catalog:",
     "signal-exit": "catalog:",
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
@@ -406,9 +428,25 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
+    "@arethetypeswrong/core": "*",
+    "@vitejs/devtools": "*",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "^5.0.0-beta.5 || >=5.0.0",
-    "playwright": "*"
+    "@volar/typescript": "*",
+    "@vue/language-core": "*",
+    "jiti": "*",
+    "less": "*",
+    "playwright": "*",
+    "publint": "*",
+    "sass": "*",
+    "sass-embedded": "*",
+    "stylus": "*",
+    "tsx": "*",
+    "typescript": "*",
+    "unplugin-unused": "*",
+    "unrun": "*",
+    "vue-tsc": "*",
+    "yaml": "*"
   },
   "peerDependenciesMeta": {
     "@vitest/browser-playwright": {
@@ -418,6 +456,54 @@
       "optional": true
     },
     "playwright": {
+      "optional": true
+    },
+    "@volar/typescript": {
+      "optional": true
+    },
+    "@vue/language-core": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    },
+    "vue-tsc": {
+      "optional": true
+    },
+    "@arethetypeswrong/core": {
+      "optional": true
+    },
+    "@vitejs/devtools": {
+      "optional": true
+    },
+    "publint": {
+      "optional": true
+    },
+    "tsx": {
+      "optional": true
+    },
+    "unplugin-unused": {
+      "optional": true
+    },
+    "unrun": {
+      "optional": true
+    },
+    "jiti": {
+      "optional": true
+    },
+    "less": {
+      "optional": true
+    },
+    "sass": {
+      "optional": true
+    },
+    "sass-embedded": {
+      "optional": true
+    },
+    "stylus": {
+      "optional": true
+    },
+    "yaml": {
       "optional": true
     }
   },
