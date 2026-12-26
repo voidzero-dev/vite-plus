@@ -2,6 +2,9 @@
 
 Doctor finds a newer copy installed to a custom npm prefix from both a workspace root and a workspace member, and skips the check for scope pnpm.
 
+## `vpt write-file .node-version 22.23.4`
+
+
 ## `vpt write-file $HOME/.profile '. "$HOME/.vite-plus/env"'`
 
 
@@ -50,8 +53,8 @@ PATH
 
 Node.js Resolution
     Directory         <workspace>
-    Source            lts
-    Version           26.15.1
+    Source            <workspace>/.node-version
+    Version           22.23.4
   ✓ Node binary       installed
 
 Global Packages
@@ -85,8 +88,8 @@ PATH
 
 Node.js Resolution
     Directory         <workspace>/packages/app
-    Source            lts
-    Version           26.15.1
+    Source            <workspace>/.node-version
+    Version           22.23.4
   ✓ Node binary       installed
 
 Global Packages

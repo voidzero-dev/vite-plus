@@ -451,8 +451,28 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
 /// Resolve npm's configured global `prefix` from environment and user config (ignoring project `.npmrc`).
 #[must_use]
 pub fn npm_configured_prefix(cwd: &AbsolutePath) -> Option<PathBuf> {
-    let config = NpmConfig::load_for_project_with_cwd(None, Some(cwd));
-    config.values.get("prefix").filter(|v| !v.is_empty()).map(|v| config_path(v, Some(cwd)))
+    let mode = ConfigMode::Npm;
+    let prefix = env_value("prefix").map(|value| mode.expand(&value)).or_else(|| {
+        // Reading a named pipe waits until another process writes to it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            let user_config = mode
+                .user_config_path(Some(cwd))
+                .unwrap_or_else(|| EnvConfig::get().user_home.join(".npmrc").into_path_buf());
+            let global_config =
+                mode.file_selector("globalconfig").map(|path| config_path(&path, Some(cwd)));
+            if [Some(user_config), global_config]
+                .into_iter()
+                .flatten()
+                .any(|path| fs::metadata(path).is_ok_and(|file| file.file_type().is_fifo()))
+            {
+                return None;
+            }
+        }
+        NpmConfig::load_files(None, Some(cwd), mode).values.remove("prefix")
+    });
+    prefix.filter(|value| !value.is_empty()).map(|value| config_path(&value, Some(cwd)))
 }
 
 /// Identify the registry and script settings for `npm install -g`. Global
@@ -599,6 +619,7 @@ mod tests {
             ("USERPROFILE", Some(home.path().as_os_str())),
             ("npm_config_prefix", None),
             ("NPM_CONFIG_PREFIX", None),
+            ("Npm_Config_Prefix", None),
             ("npm_config_userconfig", None),
             ("NPM_CONFIG_USERCONFIG", None),
             ("npm_config_globalconfig", None),
@@ -606,6 +627,19 @@ mod tests {
         ];
         EnvConfig::with_vars(base_vars, |_| {
             assert_eq!(npm_configured_prefix(cwd), None);
+
+            #[cfg(unix)]
+            {
+                let pipe = home.path().join("pipe");
+                assert!(
+                    std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success()
+                );
+                for name in ["NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG"] {
+                    EnvConfig::with_vars([(name, Some(pipe.as_os_str()))], |_| {
+                        assert_eq!(npm_configured_prefix(cwd), None);
+                    });
+                }
+            }
 
             fs::write(home.path().join(".npmrc"), "prefix=~/${TEST_NPM_PREFIX_DIR}\n").unwrap();
             EnvConfig::with_vars([("TEST_NPM_PREFIX_DIR", "user-prefix")], |_| {
@@ -621,6 +655,11 @@ mod tests {
             EnvConfig::with_vars([("Npm_Config_Prefix", "rel-env")], |_| {
                 assert_eq!(npm_configured_prefix(cwd), Some(project.path().join("rel-env")));
             });
+            #[cfg(unix)]
+            EnvConfig::with_vars(
+                [("NPM_CONFIG_PREFIX", "/upper"), ("npm_config_prefix", "/lower")],
+                |_| assert_eq!(npm_configured_prefix(cwd), Some("/lower".into())),
+            );
         });
     }
 

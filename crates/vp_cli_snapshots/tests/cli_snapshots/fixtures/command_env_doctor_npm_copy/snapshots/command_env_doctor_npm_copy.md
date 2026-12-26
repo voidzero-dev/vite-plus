@@ -2,6 +2,9 @@
 
 Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package. Doctor names the folder and update commands, and clears after updating.
 
+## `vpt write-file .node-version 22.23.4`
+
+
 ## `vpt write-file $HOME/.profile '. "$HOME/.vite-plus/env"'`
 
 source the env file so the output has no platform-specific IDE guidance
@@ -43,8 +46,8 @@ PATH
 
 Node.js Resolution
     Directory         <workspace>
-    Source            lts
-    Version           26.15.1
+    Source            <workspace>/.node-version
+    Version           22.23.4
   ✓ Node binary       installed
 
 Global Packages
@@ -100,8 +103,8 @@ PATH
 
 Node.js Resolution
     Directory         <workspace>
-    Source            lts
-    Version           26.15.1
+    Source            <workspace>/.node-version
+    Version           22.23.4
   ✓ Node binary       installed
 
 ✓ All checks passed
