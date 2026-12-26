@@ -1,10 +1,14 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
+import { loadConfigFromFile } from 'vite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
+import { readJsonFile } from '../../utils/json.ts';
 import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import {
   createStagingArea,
@@ -100,6 +104,12 @@ describe('relativeStagingDir', () => {
   });
 });
 
+function runTsc(cwd: string, args: Array<string>) {
+  const typescript = createRequire(import.meta.url).resolve('typescript/package.json');
+  const tsc = path.join(path.dirname(typescript), 'bin/tsc');
+  return spawnSync(process.execPath, [tsc, ...args], { cwd, encoding: 'utf8' });
+}
+
 describe('mergeIntoTarget', () => {
   let sourceDir: string;
   let targetDir: string;
@@ -117,6 +127,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['package.json', 'src'],
       skipped: [],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'package.json')).toBe('{}');
@@ -132,6 +143,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['package.json'],
       skipped: ['README.md'],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'README.md')).toBe('mine');
@@ -147,6 +159,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['public', 'src/style.css'],
       skipped: ['src/main.ts'],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'src/main.ts')).toBe('mine');
@@ -331,6 +344,372 @@ describe('mergeIntoTarget', () => {
 
     expect(fs.statSync(path.join(targetDir, 'bin/run.sh')).mode & 0o777).toBe(0o755);
   });
+
+  it.each(VITE_CONFIG_FILES)('keeps an existing %s as the config that Vite loads', (name) => {
+    write(sourceDir, 'package.json', '{}');
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, name, 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['package.json', 'vite.config.template.ts'],
+      skipped: [],
+      viteConfigs: [{ kept: name, template: 'vite.config.template.ts' }],
+      gitignorePatterns: [],
+    });
+    expect(findViteConfig(targetDir)).toBe(path.join(targetDir, name));
+    expect(read(targetDir, name)).toBe('mine');
+    expect(read(targetDir, 'vite.config.template.ts')).toBe('template');
+  });
+
+  it('keeps the extension of the template config', () => {
+    write(sourceDir, 'vite.config.mts', 'template');
+    write(targetDir, 'vite.config.ts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.ts', template: 'vite.config.template.mts' },
+    ]);
+  });
+
+  it('checks the Vite config of each directory on its own', () => {
+    write(sourceDir, 'vite.config.ts', 'root');
+    write(sourceDir, 'apps/admin/vite.config.ts', 'admin');
+    write(sourceDir, 'apps/website/vite.config.ts', 'website');
+    write(targetDir, 'apps/website/vite.config.mts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['apps/admin', 'apps/website/vite.config.template.ts', 'vite.config.ts'],
+      skipped: [],
+      viteConfigs: [
+        {
+          kept: 'apps/website/vite.config.mts',
+          template: 'apps/website/vite.config.template.ts',
+        },
+      ],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'vite.config.ts')).toBe('root');
+    expect(read(targetDir, 'apps/admin/vite.config.ts')).toBe('admin');
+    expect(read(targetDir, 'apps/website/vite.config.mts')).toBe('mine');
+  });
+
+  it('reports the first of several existing Vite configs', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.mts', 'mine');
+    write(targetDir, 'vite.config.js', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.js', template: 'vite.config.template.ts' },
+    ]);
+  });
+
+  it('does not replace an existing vite.config.template.ts', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.js', 'mine');
+    write(targetDir, 'vite.config.template.ts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: [],
+      skipped: ['vite.config.template.ts'],
+      viteConfigs: [],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'vite.config.template.ts')).toBe('mine');
+  });
+
+  // The lists and options of `tsconfig.node.json` in the React, Vue, Svelte, Solid, Preact, and
+  // Qwik templates of create-vite. `types` is empty because the test installs no packages.
+  const NODE_TSCONFIG = `{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "target": "es2023",
+    "types": [],
+    /* Bundler mode */
+    "module": "nodenext",
+    "verbatimModuleSyntax": true,
+    "noEmit": true
+  },
+  "include": ["vite.config.ts"]
+}
+`;
+
+  it.each([
+    ['js', 'export default {};\n'],
+    ['mjs', 'export default {};\n'],
+    ['cjs', 'module.exports = {};\n'],
+    ['mts', 'export default {};\n'],
+    ['cts', 'declare const module: { exports: object };\nmodule.exports = {};\n'],
+    ['ts', 'export default {};\n'],
+  ])('keeps `tsc -b` working next to an existing vite.config.%s', (extension, content) => {
+    write(sourceDir, 'package.json', '{ "type": "module" }');
+    write(
+      sourceDir,
+      'tsconfig.json',
+      '{ "files": [], "references": [{ "path": "./tsconfig.node.json" }] }',
+    );
+    write(sourceDir, 'tsconfig.node.json', NODE_TSCONFIG);
+    write(sourceDir, 'vite.config.ts', 'export default {};\n');
+    write(targetDir, `vite.config.${extension}`, content);
+
+    mergeIntoTarget(sourceDir, targetDir);
+    // `vp create` tells the user to delete this file.
+    fs.rmSync(path.join(targetDir, 'vite.config.template.ts'));
+
+    const build = runTsc(targetDir, ['-b', '--listFiles']);
+    expect(build.stdout).toContain(`/vite.config.${extension}`);
+    expect(build.status).toBe(0);
+    expect(read(targetDir, 'tsconfig.node.json')).toContain('/* Bundler mode */');
+  });
+
+  // create-vite 5.2 and create-electron-vite have a `tsconfig.node.json` without `noEmit`.
+  it('does not let `tsc -b` write over an existing vite.config.js', () => {
+    write(sourceDir, 'package.json', '{ "type": "module" }');
+    write(
+      sourceDir,
+      'tsconfig.node.json',
+      '{ "compilerOptions": { "composite": true, "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["vite.config.ts"] }',
+    );
+    write(sourceDir, 'vite.config.ts', 'export default {};\n');
+    write(targetDir, 'vite.config.js', '// mine\nexport default {};\n');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(runTsc(targetDir, ['-b', 'tsconfig.node.json'])).toMatchObject({ status: 0 });
+    expect(read(targetDir, 'vite.config.js')).toBe('// mine\nexport default {};\n');
+  });
+
+  it('keeps a tsconfig that already names the existing Vite config', () => {
+    write(sourceDir, 'tsconfig.json', '{ "include": ["vite.config.js"] }');
+    write(sourceDir, 'vite.config.js', 'template');
+    write(targetDir, 'vite.config.js', 'mine');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'tsconfig.json')).toBe('{ "include": ["vite.config.js"] }');
+  });
+
+  it('points every new tsconfig at the existing Vite config of its directory', () => {
+    write(
+      sourceDir,
+      'tsconfig.json',
+      '{ "include": ["*.ts", "apps/admin/vite.config.ts", "apps/website/vite.config.ts"] }',
+    );
+    write(sourceDir, 'apps/admin/tsconfig.json', '{ "include": ["vite.config.ts"] }');
+    write(sourceDir, 'apps/admin/vite.config.ts', 'template');
+    write(sourceDir, 'apps/website/tsconfig.json', '{ "include": ["vite.config.ts"] }');
+    write(sourceDir, 'apps/website/vite.config.ts', 'template');
+    write(targetDir, 'apps/website/vite.config.mts', 'mine');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'tsconfig.json')).toBe(
+      '{ "include": ["*.ts", "apps/admin/vite.config.ts", "apps/website/vite.config.mts"] }',
+    );
+    expect(read(targetDir, 'apps/admin/tsconfig.json')).toBe('{ "include": ["vite.config.ts"] }');
+    expect(read(targetDir, 'apps/website/tsconfig.json')).toBe(
+      '{ "include": ["vite.config.mts"] }',
+    );
+  });
+
+  it.each([
+    ['vp lint -c vite.config.ts src', 'vp lint -c vite.config.mts src'],
+    ['vp fmt --config=./vite.config.ts src', 'vp fmt --config=./vite.config.mts src'],
+    ['vp fmt -c "vite.config.ts" && vp build', 'vp fmt -c "vite.config.mts" && vp build'],
+    ['vp exec vite build -c=vite.config.ts', 'vp exec vite build -c=vite.config.mts'],
+    ['CI=1 vp dev -c vite.config.ts --port $PORT', 'CI=1 vp dev -c vite.config.mts --port $PORT'],
+    ['vp lint -c vite.config.ts | tee log', 'vp lint -c vite.config.mts | tee log'],
+    [
+      'vp test --root src -c vite.config.ts | vp lint -c vite.config.ts',
+      'vp test --root src -c vite.config.ts | vp lint -c vite.config.mts',
+    ],
+    [
+      'concurrently "vp dev -c vite.config.ts" "vp test -c \'vite.config.ts\'"',
+      'concurrently "vp dev -c vite.config.mts" "vp test -c \'vite.config.mts\'"',
+    ],
+    [
+      'cd packages/ui && vp lint -c ../../vite.config.ts',
+      'cd packages/ui && vp lint -c ../../vite.config.mts',
+    ],
+  ])('points the script `%s` at the existing Vite config', (script, expected) => {
+    write(sourceDir, 'package.json', JSON.stringify({ scripts: { script } }));
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.mts', 'mine');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(readJsonFile(path.join(targetDir, 'package.json'))).toEqual({
+      scripts: { script: expected },
+    });
+  });
+
+  it.each([
+    'cd packages/ui && vp lint -c vite.config.ts',
+    'vp -C packages/ui lint -c vite.config.ts',
+    'vp test --root packages/ui -c vite.config.ts',
+    'vp lint -c packages/ui/vite.config.ts',
+    'vp lint -c vite.config.tsx',
+    'cd "$DIR"; vp lint -c vite.config.ts',
+    'sh -c "cd packages/ui && vp lint -c vite.config.ts"',
+    '$(cat vite.config.ts)',
+    'npm run lint -w ui -- -c vite.config.ts',
+    'pnpm --filter ui exec vp lint -c vite.config.ts',
+    'vp run ui#lint -c vite.config.ts',
+    'find packages -name vite.config.ts',
+    `sh -c "cd packages/ui && concurrently \\"vp dev -c vite.config.ts --port $PORT\\""`,
+  ])('keeps the script `%s`, which reads another Vite config', (script) => {
+    const manifest = JSON.stringify({ scripts: { script } });
+    write(sourceDir, 'package.json', manifest);
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(sourceDir, 'packages/ui/vite.config.ts', 'template');
+    write(targetDir, 'vite.config.mts', 'mine');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'package.json')).toBe(manifest);
+  });
+
+  it('points the scripts of each new package at the existing Vite config', () => {
+    const commands = {
+      scripts: { lint: 'vp lint -c vite.config.ts' },
+      'lint-staged': { '*.ts': ['vp lint -c vite.config.ts'] },
+    };
+    const ownConfig = JSON.stringify(commands);
+    const rootConfig = ownConfig.replaceAll('vite.config.ts', '../../vite.config.ts');
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(sourceDir, 'packages/a/package.json', rootConfig);
+    write(sourceDir, 'packages/b/package.json', ownConfig);
+    write(sourceDir, 'packages/b/vite.config.ts', 'template');
+    write(sourceDir, 'packages/c/package.json', '{ {{ name }}: "vite.config.ts" }');
+    write(sourceDir, 'packages/d/package.json', rootConfig);
+    write(sourceDir, 'packages/e/package.json', '["vite.config.ts"]');
+    write(targetDir, 'vite.config.mts', 'mine');
+    write(
+      targetDir,
+      'packages/d/package.json',
+      '{ "scripts": { "lint": "vp lint -c ../../vite.config.ts" } }',
+    );
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    const readPackage = (name: string) =>
+      readJsonFile(path.join(targetDir, 'packages', name, 'package.json'));
+    expect(readPackage('a')).toEqual(JSON.parse(rootConfig.replaceAll('config.ts', 'config.mts')));
+    expect(readPackage('b')).toEqual(commands);
+    expect(read(targetDir, 'packages/c/package.json')).toBe('{ {{ name }}: "vite.config.ts" }');
+    expect(readPackage('d')).toEqual({ scripts: { lint: 'vp lint -c ../../vite.config.ts' } });
+  });
+
+  it.each([
+    ['ts', './vite.config.ts', 'mts', './vite.config.mts'],
+    ['ts', './vite.config.ts', 'js', './vite.config.js'],
+    // TypeScript rejects a `.mts` extension by default.
+    ['ts', './vite.config', 'mts', './vite.config.mjs'],
+    ['ts', './vite.config.js', 'mts', './vite.config.mjs'],
+    ['ts', './vite.config.js', 'js', './vite.config.js'],
+    ['js', './vite.config.ts', 'cts', './vite.config.cts'],
+  ])(
+    'points an import in a new .%s file from %s at vite.config.%s',
+    async (extension, specifier, kept, expected) => {
+      const importer = `vitest.config.${extension}`;
+      const source = `import viteConfig from '${specifier}';
+
+// Uses vite.config.ts.
+export default { ...viteConfig, test: { globals: true } };
+`;
+      write(sourceDir, 'package.json', '{ "type": "module" }');
+      write(sourceDir, importer, source);
+      write(sourceDir, 'vite.config.ts', 'export default { base: "/template/" };');
+      write(
+        targetDir,
+        `vite.config.${kept}`,
+        `${kept === 'cts' ? 'module.exports =' : 'export default'} { base: "/mine/" };`,
+      );
+
+      mergeIntoTarget(sourceDir, targetDir);
+      fs.rmSync(path.join(targetDir, 'vite.config.template.ts'));
+
+      expect(read(targetDir, importer)).toBe(source.replace(specifier, expected));
+      const loaded = await loadConfigFromFile(
+        { command: 'serve', mode: 'test' },
+        path.join(targetDir, importer),
+        targetDir,
+      );
+      expect(loaded?.config.base).toBe('/mine/');
+    },
+  );
+
+  it('points the other references in new modules at the existing Vite config', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(
+      sourceDir,
+      'vitest.config.ts',
+      `import type { UserConfig } from 'vite';
+export { default as base } from "./vite.config.ts";
+const load = () => import('./vite.config.ts');
+const configs = ['ui'].map((name) => path.join('packages', name, 'vite.config.ts'));
+const lint = { command: 'vp lint -c vite.config.ts', cwd: 'packages/ui' };
+export default { test: { projects: ['./vite.config.ts', { extends: './vite.config.ts' }] } };
+`,
+    );
+    write(
+      sourceDir,
+      'packages/ui/vite.config.ts',
+      `import root from '../../vite.config.ts';
+export default { ...root };
+`,
+    );
+    write(
+      sourceDir,
+      'packages/ui/vitest.config.ts',
+      `export { default } from './vite.config.ts';\n`,
+    );
+    write(sourceDir, 'packages/ui/broken.ts', `import './vite.config.ts`);
+    write(targetDir, 'vite.config.mts', 'mine');
+    write(targetDir, 'mine.config.ts', `import './vite.config.ts';\n`);
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'vitest.config.ts')).toBe(`import type { UserConfig } from 'vite';
+export { default as base } from "./vite.config.mts";
+const load = () => import('./vite.config.mts');
+const configs = ['ui'].map((name) => path.join('packages', name, 'vite.config.ts'));
+const lint = { command: 'vp lint -c vite.config.ts', cwd: 'packages/ui' };
+export default { test: { projects: ['./vite.config.mts', { extends: './vite.config.mts' }] } };
+`);
+    expect(read(targetDir, 'packages/ui/vite.config.ts')).toBe(
+      `import root from '../../vite.config.mts';
+export default { ...root };
+`,
+    );
+    expect(read(targetDir, 'packages/ui/vitest.config.ts')).toBe(
+      `export { default } from './vite.config.ts';\n`,
+    );
+    expect(read(targetDir, 'packages/ui/broken.ts')).toBe(`import './vite.config.ts`);
+    expect(read(targetDir, 'mine.config.ts')).toBe(`import './vite.config.ts';\n`);
+  });
+
+  it('does not change an existing tsconfig', () => {
+    write(sourceDir, 'tsconfig.node.json', NODE_TSCONFIG);
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.mts', 'mine');
+    write(targetDir, 'tsconfig.node.json', '{ "include": ["vite.config.ts"] }');
+    write(targetDir, 'tsconfig.json', '{ "include": ["vite.config.ts"] }');
+
+    mergeIntoTarget(sourceDir, targetDir);
+
+    expect(read(targetDir, 'tsconfig.node.json')).toBe('{ "include": ["vite.config.ts"] }');
+    expect(read(targetDir, 'tsconfig.json')).toBe('{ "include": ["vite.config.ts"] }');
+  });
+
+  it('keeps a dangling vite.config.ts symlink', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(path.join(rootDir, 'missing.ts'), path.join(targetDir, 'vite.config.ts'));
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.ts', template: 'vite.config.template.ts' },
+    ]);
+    expect(fs.existsSync(path.join(rootDir, 'missing.ts'))).toBe(false);
+  });
 });
 
 describe('findKeptViteConfig', () => {
@@ -343,25 +722,11 @@ describe('findKeptViteConfig', () => {
     write(sourceDir, 'vite.config.ts', 'template');
   });
 
-  it.each(['vite.config.js', 'vite.config.mjs', 'vite.config.ts'])(
-    'finds an existing %s that wins over the config of the template',
-    (name) => {
-      write(targetDir, name, 'mine');
+  it.each(VITE_CONFIG_FILES)('finds an existing %s', (name) => {
+    write(targetDir, name, 'mine');
 
-      expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
-    },
-  );
-
-  it.each(['vite.config.cjs', 'vite.config.mts', 'vite.config.cts'])(
-    'ignores an existing %s that loses to the config of the template',
-    (name) => {
-      write(targetDir, name, 'mine');
-
-      const merged = mergeIntoTarget(sourceDir, targetDir);
-      expect(findKeptViteConfig(targetDir, merged)).toBeUndefined();
-      expect(findViteConfig(targetDir)).toBe(path.join(targetDir, 'vite.config.ts'));
-    },
-  );
+    expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
+  });
 
   it('finds an existing config when the template has none', () => {
     fs.rmSync(path.join(sourceDir, 'vite.config.ts'));
