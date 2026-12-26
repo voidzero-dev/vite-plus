@@ -429,7 +429,7 @@ describe('workspace test API identity', () => {
 });
 
 describe('vitePlusVitestResolverPlugin resolveId (bundle-first)', () => {
-  // The runner `vp test` spawns is the Vitest bundled with vite-plus (see
+  // `vp test` runs the Vitest bundled with vite-plus (see
   // resolve-test.ts). For the run to use a SINGLE physical Vitest, every
   // `vitest` / `@vitest/*` import must resolve to that same bundled copy — even
   // when the project keeps its own `vitest` dependency that the default

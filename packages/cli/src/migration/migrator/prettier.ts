@@ -7,6 +7,7 @@ import type { ExternalPluginEntry, OxlintConfig } from 'oxlint';
 
 import {
   hasConfigKey,
+  keepsPrettier,
   readLiteralConfig,
   removeConfigKey,
   rewritePrettier,
@@ -47,12 +48,8 @@ import {
   removeMigratedConfigFile,
   removeReplacedDevDependency,
   rewritePackageScriptFields,
-  rewriteScriptMap,
   warnMigration,
 } from './shared.ts';
-
-// Oxfmt has no such option, so the script rewrite leaves commands that use it on Prettier.
-const KEPT_PRETTIER_FLAG = '--check-ignore-pragma';
 
 const PRETTIER_RULE_DISABLE_RE =
   /\b(?:eslint|oxlint)-disable(?:(?!--|\*\/)[^\n])*?[\s,]prettier\/prettier\b/;
@@ -296,9 +293,9 @@ export async function migratePrettierToOxfmt(
   // Step 2: Delete all prettier config files at root, unless ESLint or a kept command still uses them
   const workspace = { rootDir: projectPath, packages };
   const keptCommands = findKeptPrettierCommands(workspace);
-  for (const command of keptCommands) {
+  for (const { name, reason } of keptCommands) {
     warnMigration(
-      `Kept prettier and its config for ${command}, because vp fmt has no ${KEPT_PRETTIER_FLAG} and would format files marked @noformat or @noprettier.`,
+      `Kept prettier and its config for ${name}, because vp fmt ${reason}.`,
       options?.report,
     );
   }
@@ -358,7 +355,7 @@ export async function migratePrettierToOxfmt(
 function findKeptPrettierCommands(workspace: {
   rootDir: string;
   packages?: Array<WorkspacePackage>;
-}): Array<string> {
+}): Array<{ name: string; reason: string }> {
   const records: Array<[string, JsonValue | undefined]> = [];
   for (const dir of getWorkspaceProjectPaths(workspace)) {
     const packageJsonPath = path.join(dir, 'package.json');
@@ -376,19 +373,20 @@ function findKeptPrettierCommands(workspace: {
       records.push([file, readJsonFile(configPath)]);
     }
   }
-  const kept: Array<string> = [];
+  const kept: Array<{ name: string; reason: string }> = [];
   for (const [label, record] of records) {
     if (!isObjectValue(record)) {
       continue;
     }
-    const commands = rewriteScriptMap(record, rewritePrettier) ?? record;
-    for (const [key, value] of Object.entries(commands)) {
-      if (
-        (Array.isArray(value) ? value : [value]).some(
-          (command) => typeof command === 'string' && command.includes(KEPT_PRETTIER_FLAG),
-        )
-      ) {
-        kept.push(`${label} "${key}"`);
+    for (const [key, value] of Object.entries(record)) {
+      const command = (Array.isArray(value) ? value : [value]).find(
+        (item) => typeof item === 'string' && keepsPrettier(item),
+      );
+      if (typeof command === 'string') {
+        const reason = command.includes('--check-ignore-pragma')
+          ? 'has no --check-ignore-pragma and would format files marked @noformat or @noprettier'
+          : 'does not support how it uses stdin or stdout';
+        kept.push({ name: `${label} "${key}"`, reason });
       }
     }
   }

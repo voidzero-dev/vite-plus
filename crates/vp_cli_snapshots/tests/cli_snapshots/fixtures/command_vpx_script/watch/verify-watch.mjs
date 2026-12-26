@@ -2,10 +2,20 @@
 //
 //   node verify-watch.mjs <scenario> <vpx args before the entry...>
 import { spawn } from 'node:child_process';
-import { rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const USERS = "export default 'users';\n";
+const NO_PORT = "export const port: number = 0;\nthrow new Error('no port yet');\n";
+
+// Long names, so that the files make a glob report above the 64 KB that an IPC pipe takes at once
+// on macOS.
+async function writeGenerated() {
+  await mkdir('generated');
+  const names = Array.from({ length: 500 }, (_, i) => `${'long-name-'.repeat(20)}${i}.ts`);
+  await Promise.all(names.map((name) => writeFile(`generated/${name}`, 'export {};\n')));
+}
+const removeGenerated = () => rm('generated', { recursive: true, force: true });
 
 const SCENARIOS = {
   // An imported .ts file changes.
@@ -48,7 +58,7 @@ const SCENARIOS = {
     second: 'later found',
     done: 'restarted after the file an import looked for was created',
   },
-  // A file that matches `import.meta.glob('./routes/*.ts')` appears.
+  // A file that matches `import.meta.glob('./routes/**/*.ts')` appears.
   'glob-added': {
     cwd: 'glob',
     first: 'routes: health.ts;',
@@ -98,6 +108,49 @@ const SCENARIOS = {
     second: 'routes: accounts.ts health.ts users.ts;',
     runs: 2,
     done: 'restarted only for the file that matches the glob',
+  },
+  // macOS can report the new folder and drop the event of the file that follows it. The delay
+  // lets the watcher start first, because it finds an earlier file when it starts.
+  'glob-new-folder': {
+    cwd: 'glob',
+    first: 'routes: health.ts;',
+    change: async () => {
+      await delay(1500);
+      await mkdir('routes/admin');
+      await delay(10);
+      await writeFile('routes/users.ts', USERS);
+    },
+    reset: () =>
+      Promise.all(
+        ['admin', 'users.ts'].map((name) => rm(`routes/${name}`, { recursive: true, force: true })),
+      ),
+    second: 'routes: health.ts users.ts;',
+    runs: 2,
+    done: 'restarted after a file that matches a glob was added next to a new folder',
+  },
+  // The first run fails in an import, right after the loader sent a long glob report. Only the
+  // report that follows it tells the watcher about the failing file.
+  'glob-failed-start': {
+    cwd: 'glob',
+    entry: './start.ts',
+    setup: writeGenerated,
+    first: 'no port yet',
+    file: 'settings.ts',
+    edit: 'export const port: number = 3000;\n',
+    reset: () => Promise.all([removeGenerated(), writeFile('settings.ts', NO_PORT)]),
+    second: 'routes: 500 on port 3000;',
+    done: 'restarted after the file that stopped the first run was fixed',
+  },
+  // The same, but only the long glob report tells the watcher about the new file. Each run fails.
+  'glob-failed-start-added': {
+    cwd: 'glob',
+    entry: './start.ts',
+    setup: writeGenerated,
+    first: 'no port yet',
+    change: () => writeFile('generated/new.ts', 'export {};\n'),
+    reset: removeGenerated,
+    second: 'change in ./generated/new.ts',
+    done: 'saw a new file that matches a glob after the first run failed',
   },
 };
 // `pinned` with a separate config file path before `--tsconfig`, and an env file whose
@@ -183,6 +236,8 @@ try {
     }
   }
   if (scenario.runs !== undefined) {
+    // Give the last run time to cause a restart that it must not cause.
+    await delay(1000);
     const runs = logs.split('routes: ').length - 1;
     if (runs !== scenario.runs) {
       throw new Error(`expected ${scenario.runs} runs, got ${runs}`);

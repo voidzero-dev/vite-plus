@@ -8,6 +8,7 @@
 //! - Windows: Trampoline `.exe` files set `VP_SHIM_TOOL` env var and spawn vp.exe
 //! - Legacy: `.cmd` wrappers call `vp env exec <tool>` directly (deprecated)
 
+mod bypass;
 mod cache;
 pub(crate) mod dispatch;
 pub(crate) mod exec;

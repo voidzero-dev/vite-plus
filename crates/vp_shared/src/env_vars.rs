@@ -25,6 +25,9 @@
 //! - **Leave it out** if it carries secrets, controls the task runner itself
 //!   (`VP_REMOTE_CACHE*`, `VP_RUN*`), or is a one-shot handoff marker meant only
 //!   for the next process (`VP_RAW_SUBCOMMAND`, `VP_DUMP_DIRS`).
+//! - **Leave it out and request it** if it changes the result of a task, such as
+//!   `VP_USE_PROJECT_VITE`. A `vp` process in the task reads it with `getEnv` from
+//!   `@voidzero-dev/vite-task-client`, and the runner adds it to the cache key.
 
 // ── Config: read once at startup via EnvConfig ──────────────────────────
 
@@ -114,6 +117,15 @@ pub const VP_SETUP_SKIP_INSTALL_LOCKFILE: &str = "VP_SETUP_SKIP_INSTALL_LOCKFILE
 /// Load the Vite config through Vite instead of reading it statically when set to `1`.
 pub const VP_SKIP_STATIC_CONFIG: &str = "VP_SKIP_STATIC_CONFIG";
 
+/// Let `vp dev`, `vp build`, and `vp preview` run upstream Vite when set to `1`.
+///
+/// Ecosystem CI overrides every `vite` dependency with upstream Vite. The
+/// resolver in `packages/cli/src/resolve-vite.ts` accepts the replacement only
+/// if the project resolves the same `vite` package as the CLI, or none. A cached
+/// result from upstream Vite is not valid without the variable, so
+/// `packages/cli/src/bin.ts` requests it from `vp run` in a cached task.
+pub const VP_USE_PROJECT_VITE: &str = "VP_USE_PROJECT_VITE";
+
 /// Runtime settings passed from vp check to its formatter and linter.
 pub const VP_CONFIG_SNAPSHOT_FILE: &str = "VP_CONFIG_SNAPSHOT_FILE";
 
@@ -183,6 +195,21 @@ pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 ///
 /// Value is a `PATH`-style list of directories to bypass.
 pub const VP_BYPASS: &str = "VP_BYPASS";
+
+/// The system tool that the last shim ran under `VP_BYPASS`, as JSON.
+///
+/// The next shim reads it to detect a version manager that ran the shim again.
+/// It describes one chain of processes, so `vp run` must not pass it to cached
+/// tasks.
+pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
+
+/// Set when a shim runs a tool with `--version` to ask whether it is a version
+/// manager that runs the shim again. The shim then prints a fixed answer.
+///
+/// The value is a JSON object with the name of the asked tool, and the directories
+/// that the shim skips for every other command of that tool. Only the processes of
+/// the question have the variable, so `vp run` must not pass it to cached tasks.
+pub const VP_SYSTEM_TOOL_QUERY: &str = "VP_SYSTEM_TOOL_QUERY";
 
 /// Comma-separated tools whose real binary directories have been injected into PATH.
 pub const VP_PATH_INJECTED_TOOLS: &str = "VP_PATH_INJECTED_TOOLS";

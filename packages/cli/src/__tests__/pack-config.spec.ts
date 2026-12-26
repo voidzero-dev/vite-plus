@@ -1,4 +1,4 @@
-import type { InlineConfig, UserConfigFnContext } from 'vite/pack';
+import type { InlineConfig, UserConfigFnContext } from '#tsdown';
 import { describe, expect, it } from 'vitest';
 
 import { resolvePackFunction } from '../pack-config.ts';

@@ -13,10 +13,10 @@ vite-plus@<version>
 │   │   └── uses rolldown@<version>
 │   │       ├── compiles oxc@<version>
 │   │       └── compiles oxc-resolver@<version>
-│   ├── bundles rolldown@<version>
-│   │   ├── compiles oxc@<version>
-│   │   └── compiles oxc-resolver@<version>
-│   └── bundles tsdown@<version>
+│   └── bundles rolldown@<version>
+│       ├── compiles oxc@<version>
+│       └── compiles oxc-resolver@<version>
+├── bundles tsdown@<version>
 ├── depends on vitest@<version>
 ├── depends on oxlint@<version>
 ├── depends on tsrs@<version>

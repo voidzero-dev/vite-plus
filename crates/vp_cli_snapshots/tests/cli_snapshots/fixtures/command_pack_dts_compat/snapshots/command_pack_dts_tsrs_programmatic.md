@@ -1,6 +1,6 @@
 # command_pack_dts_tsrs_programmatic
 
-The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that core depends on. pnpm hoist:false keeps undeclared packages out of reach of core.
+The build API of vite-plus/pack with generator 'tsrs' and no moduleUrl loads the tsrs that vite-plus depends on. pnpm hoist:false keeps undeclared packages out of reach of vite-plus.
 
 ## `vpt write-file build.mjs 'import { build } from '\''vite-plus/pack'\'';
 

@@ -91,6 +91,7 @@ function isWorkspace(value: YamlMapping): value is PnpmWorkspace {
 const ROLLDOWN_DIR = 'rolldown';
 const VITE_DIR = 'vite';
 const CORE_PACKAGE_PATH = 'packages/core';
+const CLI_PACKAGE_PATH = 'packages/cli';
 const VITE_DEVTOOLS_PACKAGE = '@vitejs/devtools';
 const DTS_PLUGIN = 'rolldown-plugin-dts';
 
@@ -101,7 +102,7 @@ async function loadWorkspaceDependencies(rootDir: string, mainWorkspacePath: str
   const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
   const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
   const tsdown = readPackageManifest(
-    join(rootDir, CORE_PACKAGE_PATH, 'node_modules/tsdown/package.json'),
+    join(rootDir, CLI_PACKAGE_PATH, 'node_modules/tsdown/package.json'),
   );
   const tsdownPin = mainWorkspace.catalog?.tsdown;
   if (!tsdown.version || !tsdownPin || !verkit.satisfies(tsdown.version, tsdownPin)) {
@@ -668,7 +669,7 @@ export function mergePnpmWorkspaces(
     throw new Error('Vite must declare a valid TypeScript devDependency range');
   }
   const catalog: NonNullable<PnpmWorkspace['catalog']> = { typescript: typescriptRange };
-  // Core builds declarations with the catalog plugin and bundles tsdown's copy.
+  // The CLI builds declarations with the catalog plugin and bundles tsdown's copy.
   // Recompute the shared range from both consumers on each sync.
   if (tsdownDtsRange) {
     const rolldownDtsRange = rolldown.catalog?.[DTS_PLUGIN];
@@ -1102,12 +1103,6 @@ export async function syncRemote() {
     rolldownVitePackage,
     pluginutilsPackage,
   );
-
-  // additional tsdown exports (vp pack)
-  mergedExports['./pack'] = {
-    default: './dist/tsdown/index.js',
-    types: './dist/tsdown/index-types.d.ts',
-  };
 
   // Update CLI package.json with merged exports
   corePackage.exports = mergedExports;
