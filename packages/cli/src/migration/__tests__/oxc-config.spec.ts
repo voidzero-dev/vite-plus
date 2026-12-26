@@ -11,8 +11,10 @@ import { PackageManager } from '../../types/index.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
 import {
+  collectRetainedImportDependencies,
   connectOxcConfigs,
   createEsmViteConfig,
+  finalizeCoreMigrationForExistingVitePlus,
   findOxcConfigConflicts,
   hasStandaloneOxcConfigs,
   ignoreTanStackRouteTrees,
@@ -23,6 +25,8 @@ import {
   rewriteStandaloneProject,
 } from '../migrator.ts';
 import { createMigrationReport } from '../report.ts';
+
+const require = createRequire(import.meta.url);
 
 const VITE_CONFIG = `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n`;
 
@@ -788,21 +792,18 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       'vite.config.ts already has the settings',
       `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ lint: { rules: { eqeqeq: 'error' } } });\n`,
       `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
-      'vp lint',
     ],
     [
       'migration cannot edit vite.config.ts',
       `import { createConfig } from './create-config.ts';\n\nexport default createConfig();\n`,
       `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
-      'oxlint',
     ],
     [
       'the config has no default export',
       VITE_CONFIG,
       `import { defineConfig } from 'oxlint';\n\nexport const strict = defineConfig({});\n`,
-      'vp lint',
     ],
-  ])('leaves the config and its tool alone when %s', (_name, viteConfig, source, command) => {
+  ])('leaves the config and its tool alone when %s', (_name, viteConfig, source) => {
     write('package.json', {
       name: 'app',
       scripts: { lint: 'oxlint -c oxlint.config.ts' },
@@ -817,8 +818,89 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).not.toContain('oxlint.config');
     expect(read('vite.config.ts')).not.toContain('typeAware');
     expect(manifest().devDependencies).toHaveProperty('oxlint');
-    expect(manifest().scripts).toEqual({ lint: `${command} -c oxlint.config.ts` });
+    expect(manifest().scripts).toEqual({ lint: 'oxlint -c oxlint.config.ts' });
     expect([...report.warnings, ...report.manualSteps].join('\n')).toContain('oxlint.config.ts');
+  });
+
+  it.each([
+    [
+      'oxlint',
+      'lint',
+      "{ rules: { 'no-debugger': 'error' as const } }",
+      "{ rules: { 'no-console': 'error' } }",
+      ['input.ts'],
+      'no-console',
+    ],
+    ['oxfmt', 'fmt', '{ semi: true }', '{ semi: false }', ['--check', 'input.ts'], 'input.ts'],
+  ])(
+    'keeps a script that selects %s.config.ts next to other settings',
+    (tool, key, block, source, args, output) => {
+      const viteConfig = `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ ${key}: ${block} });\n`;
+      const configArgs = ['-c', `${tool}.config.ts`, ...args];
+      const pkg = {
+        name: 'app',
+        type: 'module',
+        scripts: { selected: [tool, ...configArgs].join(' '), plain: [tool, ...args].join(' ') },
+        devDependencies: { [tool]: '^1.0.0', 'vite-plus': 'latest' },
+      };
+      write('package.json', pkg);
+      write('vite.config.ts', viteConfig);
+      write(`${tool}.config.ts`, `export default ${source};\n`);
+      write('input.ts', 'console.log(1);\n');
+      const migrateAgain = () => {
+        connectOxcConfigs([root], true);
+        const retained = collectRetainedImportDependencies(workspace(), undefined);
+        finalizeCoreMigrationForExistingVitePlus(workspace(), true);
+        return retained.bundled.get(root);
+      };
+
+      expect(migrateAgain()).toContain(tool);
+      expect(manifest()).toMatchObject(pkg);
+      expect(read('vite.config.ts')).toBe(viteConfig);
+
+      // The kept script still applies the settings of the module.
+      const packagePath = require.resolve(`${tool}/package.json`);
+      const { VP_VERSION: _, ...env } = process.env;
+      const { status, stdout } = spawnSync(
+        process.execPath,
+        [path.join(path.dirname(packagePath), 'bin', tool), ...configArgs],
+        { cwd: root, encoding: 'utf8', env },
+      );
+      expect(stdout).toContain(output);
+      expect(status).toBe(1);
+
+      // The commands change after the user imports the file in the Vite config.
+      write(
+        'vite.config.ts',
+        `import config from './${tool}.config.js';\n${viteConfig.replace(block, 'config')}`,
+      );
+      expect(migrateAgain()).toBeUndefined();
+      expect(manifest().scripts).toEqual({
+        selected: ['vp', key, '-c', 'vite.config.ts', ...args].join(' '),
+        plain: ['vp', key, ...args].join(' '),
+      });
+    },
+  );
+
+  it('keeps a tool in the whole workspace if a lint-staged rule selects another config module', () => {
+    const rules = { '*.ts': 'oxlint --fix -c configs/strict.ts' };
+    write('package.json', {
+      name: 'root',
+      devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.80.0' },
+    });
+    write('.lintstagedrc.json', rules);
+    write('configs/strict.ts', 'export default {};\n');
+    write('packages/a/package.json', { name: 'a', scripts: { lint: 'oxlint', fmt: 'oxfmt' } });
+
+    const report = migrate(['packages/a']);
+
+    expect(read('vite.config.ts')).toContain(`"${rules['*.ts']}"`);
+    expect(manifest('packages/a').scripts).toEqual({ lint: 'oxlint', fmt: 'vp fmt' });
+    expect(manifest().devDependencies).toHaveProperty('oxlint', '^1.0.0');
+    expect(manifest().devDependencies).not.toHaveProperty('oxfmt');
+    expect(report.warnings).toEqual([
+      expect.stringMatching(/^Kept oxlint because a command selects .*configs\/strict\.ts\. /),
+    ]);
   });
 
   it('connects the config to the outer defineConfig and keeps the ones inside it', () => {

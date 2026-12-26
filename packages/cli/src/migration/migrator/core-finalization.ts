@@ -26,6 +26,7 @@ import {
   hasPendingOxcModuleConfig,
   hasPlainViteConfig,
   findKeptOxcTools,
+  replaceOxcConfigArgs,
   viteConfigNamesFile,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
@@ -257,7 +258,7 @@ function rewriteCorePackageScripts(projectPath: string, keptTools: ReadonlySet<s
     if (!updated) {
       return undefined;
     }
-    pkg.scripts = updated;
+    pkg.scripts = Object.assign(updated, replaceOxcConfigArgs(updated, projectPath));
     changed = true;
     return pkg;
   });

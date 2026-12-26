@@ -14912,6 +14912,51 @@ export default defineConfig(() => {
       expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject(pkg);
     });
 
+    it.each([
+      ['package.json', 'the first migration'],
+      ['package.json', 'the hook setup'],
+      ['.lintstagedrc.json', 'the first migration'],
+      ['.lintstagedrc.json', 'the hook setup'],
+    ])('keeps the kept tools in the lint-staged rules of %s: %s', (source, step) => {
+      const directory = path.join(tmpDir, 'packages/web');
+      fs.mkdirSync(directory, { recursive: true });
+      const rules = {
+        '*.ts': [
+          'oxlint -c packages/web/oxlint.config.ts',
+          'oxfmt -c packages/web/oxfmt.config.ts',
+        ],
+      };
+      writePkgAt(tmpDir, {
+        devDependencies: { 'lint-staged': '^16.2.7', oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+        ...(source === 'package.json' && { 'lint-staged': rules }),
+      });
+      if (source !== 'package.json') {
+        fs.writeFileSync(path.join(tmpDir, source), JSON.stringify(rules));
+      }
+      writePkgAt(directory, { name: 'web' });
+      fs.writeFileSync(path.join(directory, 'vite.config.ts'), viteConfig);
+      for (const tool of ['oxlint', 'oxfmt']) {
+        fs.writeFileSync(path.join(directory, `${tool}.config.ts`), 'export default {};\n');
+      }
+      const packages = [{ name: 'web', path: 'packages/web' }];
+      const manager = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+      const report = createMigrationReport();
+
+      if (step === 'the first migration') {
+        rewriteMonorepo({ ...manager, isMonorepo: true, packages }, false, true, report);
+      }
+      expect(installGitHooks(tmpDir, true, report, manager, packages)).toBe(true);
+
+      const config = fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8');
+      for (const command of rules['*.ts']) {
+        expect(config).toContain(`"${command}"`);
+      }
+      expect(readJson(path.join(tmpDir, 'package.json')).devDependencies).toMatchObject({
+        oxlint: '^1.0.0',
+        oxfmt: '^0.1.0',
+      });
+    });
+
     it('keeps Oxlint and Oxfmt if only some results of the Vite config have the settings', () => {
       writeOxcConfigs();
       fs.writeFileSync(

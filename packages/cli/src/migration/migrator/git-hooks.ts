@@ -37,6 +37,7 @@ import {
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
+  findInstalledKeptOxcTools,
   canMigrateConfigKey,
   hasPlainViteConfig,
 } from '../migrator.ts';
@@ -693,8 +694,9 @@ export function installGitHooks(
         return false;
       }
     }
+    const keptTools = findInstalledKeptOxcTools({ rootDir: projectPath, packages });
     if (standalone) {
-      rewriteLintStagedConfigFile(projectPath, report, silent);
+      rewriteLintStagedConfigFile(projectPath, report, silent, keptTools);
       if (!hasStagedConfigInViteConfig(projectPath)) {
         return false;
       }
@@ -704,7 +706,7 @@ export function installGitHooks(
         (formatsWithPrettier(projectPath, pkg) ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG);
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const updated = rewriteScriptMap(stagedConfig, (serialized) =>
-        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, false, keptTools)),
       );
       if (
         !mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report, {

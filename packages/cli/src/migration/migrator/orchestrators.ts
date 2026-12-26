@@ -62,6 +62,7 @@ import {
   rewriteBunCatalog,
   rewriteLintStagedConfigFile,
   findKeptOxcTools,
+  warnSelectedOxcModules,
   rewriteOxcConfigArgs,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
@@ -140,6 +141,8 @@ export function rewriteStandaloneProject(
     report,
     { keepsHooks: skipStagedMigration },
   );
+  const keptTools = findKeptOxcTools({ rootDir: projectPath });
+  warnSelectedOxcModules([projectPath], report);
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
     sourceTreeReferencesRetainedVitestModule(projectPath, sourceScans);
@@ -290,7 +293,7 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
-      keptTools: findKeptOxcTools({ rootDir: projectPath }),
+      keptTools,
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -383,7 +386,7 @@ export function rewriteStandaloneProject(
   }
 
   if (!skipStagedMigration) {
-    rewriteLintStagedConfigFile(projectPath, report);
+    rewriteLintStagedConfigFile(projectPath, report, true, keptTools);
   }
   cleanupDeprecatedTsconfigOptions(projectPath, silent, report);
   replaceNode10ModuleResolution({ rootDir: projectPath, packages: [] }, report);
@@ -510,6 +513,7 @@ export function rewriteMonorepo(
     packages: workspaceInfo.packages,
     oxlintConfigs: { ...prepareOxlintConfigs(projectPaths), merged },
   };
+  warnSelectedOxcModules(projectPaths, report);
   // rewrite root workspace
   if (workspaceInfo.packageManager === PackageManager.yarn) {
     rewriteYarnrcYml(
@@ -609,7 +613,7 @@ export function rewriteMonorepo(
   }
 
   if (!skipStagedMigration) {
-    rewriteLintStagedConfigFile(workspaceInfo.rootDir, report);
+    rewriteLintStagedConfigFile(workspaceInfo.rootDir, report, true, workspaceContext.keptTools);
   }
   cleanupDeprecatedTsconfigOptions(workspaceInfo.rootDir, silent, report);
   replaceNode10ModuleResolution(workspaceInfo, report);

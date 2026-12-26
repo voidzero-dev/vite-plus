@@ -198,10 +198,12 @@ export function removeLintStagedFromPackageJson(packageJsonPath: string): void {
 
 // Migrate standalone lint-staged config files into staged in vite.config.ts.
 // JSON-parseable files are inlined automatically; non-JSON files get a warning.
+// `keptTools` holds the tools that keep their commands, see `findKeptOxcTools`.
 export function rewriteLintStagedConfigFile(
   projectPath: string,
   report?: MigrationReport,
   silent = true,
+  keptTools?: ReadonlySet<string>,
 ): void {
   let hasUnsupported = false;
 
@@ -236,7 +238,7 @@ export function rewriteLintStagedConfigFile(
       // Keep the commands of tools the package still declares at runtime, as in its scripts.
       const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {};
       const updated = rewriteScriptMap(config, (serialized) =>
-        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, false, keptTools)),
       );
       const finalConfig = updated ?? config;
       const options = { source: filename };
@@ -3388,6 +3390,8 @@ function readScriptCommands(script: string, directory: string | undefined): Arra
 
 interface OxcCommand {
   tool: 'oxlint' | 'oxfmt';
+  /** Whether `vp lint` or `vp fmt` runs the tool. */
+  isVp: boolean;
   /** The index of the first argument. */
   index: number;
   cwd: string | undefined;
@@ -3407,17 +3411,19 @@ function readOxcCommand(
     const index = command.start + 1;
     switch (values[command.start]) {
       case 'lint':
-        return { tool: 'oxlint', index, cwd: command.cwd };
+        return { tool: 'oxlint', isVp: true, index, cwd: command.cwd };
       case 'fmt':
       case 'format':
-        return { tool: 'oxfmt', index, cwd: command.cwd };
+        return { tool: 'oxfmt', isVp: true, index, cwd: command.cwd };
       default:
         return undefined;
     }
   }
   // `npx oxfmt@latest`
   const tool = name.split('@')[0];
-  return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
+  return tool === 'oxlint' || tool === 'oxfmt'
+    ? { tool, isVp: false, index: start + 1, cwd }
+    : undefined;
 }
 
 interface SelectedOxcConfig {
@@ -3446,6 +3452,34 @@ export function findSelectedOxcConfigs(
       return { file: path.resolve(commandCwd, value.replaceAll('\\', '/')), start, end };
     });
   });
+}
+
+/** The config files that the `oxlint` and `oxfmt` commands of a `package.json` or lint-staged select. */
+export function findStandaloneOxcConfigArgs(
+  directory: string,
+): Array<{ tool: OxcCommand['tool']; file: string }> {
+  const commands = collectPackageCommandStrings(
+    readPackageJsonIfExists(path.join(directory, 'package.json')) ?? {},
+  );
+  for (const name of LINT_STAGED_JSON_CONFIG_FILES) {
+    const file = path.join(directory, name);
+    if (fs.existsSync(file) && isJsonFile(file)) {
+      commands.push(...collectRecordCommandStrings(readJsonFile(file)));
+    }
+  }
+  return commands
+    .flatMap((command) => readScriptCommands(command, directory))
+    .flatMap(({ values, cwd }) => {
+      const command = readOxcCommand(values, skipCommandRunners(values, 0, cwd));
+      if (!command || command.isVp || command.cwd === undefined) {
+        return [];
+      }
+      const { tool, index, cwd: commandCwd } = command;
+      return findConfigArgs(values.slice(index)).map(({ value }) => ({
+        tool,
+        file: path.resolve(commandCwd, value.replaceAll('\\', '/')),
+      }));
+    });
 }
 
 const MAX_OXLINT_EXTENDS_DEPTH = 32;

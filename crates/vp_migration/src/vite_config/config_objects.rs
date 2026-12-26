@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use ast_grep_core::{Doc, Node};
 
 use super::{
-    default_export_seed_nodes, enclosing_function, is_cjs_default_export_lhs, is_define_config_call,
+    default_export_seed_nodes, enclosing_function, is_cjs_default_export_lhs,
+    is_define_config_call, pair_key_matches,
 };
 
 /// The config objects of the default export.
@@ -245,7 +246,6 @@ impl<'a, D: Doc> Variable<'a, D> {
         let mut ty = None;
         let mut is_complete = true;
         let mut uninitialized = None;
-        let mut assignments = Vec::new();
         let mut values = Vec::new();
         for node in declarations {
             let scope = node.ancestors().find(|ancestor| {
@@ -277,18 +277,18 @@ impl<'a, D: Doc> Variable<'a, D> {
             match node.parent().filter(|parent| {
                 parent.kind() == "assignment_expression" && is_field(&node, parent, "left")
             }) {
-                Some(assignment) => {
-                    values.extend(assignment.field("right"));
-                    assignments.push(assignment);
-                }
+                Some(assignment) => values.extend(assignment.field("right")),
                 None => reads += 1,
             }
         }
         is_complete &= !values.is_empty();
         let can_be_unassigned = uninitialized.is_some_and(|declarator| {
-            let block = |node: &Node<'_, D>| node.ancestors().nth(1).map(|block| block.range());
-            !assignments.iter().any(|assignment| block(assignment) == block(&declarator))
-                && !assignments.iter().all(is_in_if_with_else)
+            !declarator.parent().is_some_and(|declaration| {
+                declaration
+                    .next_all()
+                    .take_while(|statement| statement.range().start < position)
+                    .any(|statement| always_assigns(&statement, &name))
+            })
         });
         let is_known = is_complete && count == 1 && values.len() == 1;
         let is_user_config = count == 1
@@ -312,11 +312,53 @@ fn is_field<D: Doc>(node: &Node<'_, D>, parent: &Node<'_, D>, name: &str) -> boo
     parent.field(name).is_some_and(|field| field.range() == node.range())
 }
 
-/// Whether the nearest `if` around `node` has an `else`.
-fn is_in_if_with_else<D: Doc>(node: &Node<'_, D>) -> bool {
-    node.ancestors()
-        .find(|ancestor| ancestor.kind() == "if_statement")
-        .is_some_and(|statement| statement.field("alternative").is_some())
+/// Whether the code after `statement` runs only with a value in the variable `name`.
+fn always_assigns<D: Doc>(statement: &Node<'_, D>, name: &str) -> bool {
+    match statement.kind().as_ref() {
+        "expression_statement" => named_children(statement).first().is_some_and(|assignment| {
+            assignment.kind() == "assignment_expression"
+                && assignment.field("left").is_some_and(|left| left.text() == name)
+        }),
+        "statement_block" | "else_clause" => {
+            named_children(statement).iter().any(|statement| always_assigns(statement, name))
+        }
+        "if_statement" => ["consequence", "alternative"].iter().all(|branch| {
+            statement.field(branch).is_some_and(|branch| always_assigns(&branch, name))
+        }),
+        "throw_statement" => true,
+        _ => false,
+    }
+}
+
+/// Whether code of this file deletes `config_key` from an object, or sets it to an empty value.
+///
+/// This does not check which object the code changes, or when.
+pub(super) fn can_remove_key<D: Doc>(root: &Node<'_, D>, config_key: &str) -> bool {
+    let is_key = |member: Option<Node<'_, D>>| {
+        let Some(member) = member.map(|member| without_wrappers(&member)) else { return false };
+        if let Some(property) = member.field("property") {
+            return pair_key_matches(&property, config_key);
+        }
+        member.field("index").is_some_and(|index| {
+            pair_key_matches(&index, config_key)
+                // `delete config[key]`, but not `delete process.env[key]`
+                || !matches!(index.kind().as_ref(), "string" | "number")
+                    && member
+                        .field("object")
+                        .is_some_and(|object| without_wrappers(&object).kind() == "identifier")
+        })
+    };
+    root.dfs().any(|node| match node.kind().as_ref() {
+        "unary_expression" => {
+            node.field("operator").is_some_and(|operator| operator.text() == "delete")
+                && is_key(node.field("argument"))
+        }
+        "assignment_expression" => {
+            is_key(node.field("left"))
+                && node.field("right").is_some_and(|value| can_be_empty(&value))
+        }
+        _ => false,
+    })
 }
 
 /// Whether the identifier `node` declares a variable or a parameter.
@@ -414,7 +456,12 @@ fn has_key_in_all_results<D: Doc>(
             .rev()
             .find_map(|property| {
                 if property.kind() == "spread_element" {
-                    named_children(property).first().is_some_and(&mut check).then_some(true)
+                    let shared = named_children(property).into_iter().next()?;
+                    // The properties of an unknown spread, such as an import, do not count.
+                    if check(&shared) {
+                        return Some(true);
+                    }
+                    can_clear_key(&shared, sets_key, &mut Vec::new()).then_some(false)
                 } else {
                     sets_key(property)
                 }
@@ -459,6 +506,34 @@ fn has_key_in_all_results<D: Doc>(
                 })
         }
         _ => false,
+    }
+}
+
+/// Whether a spread of `value` can set the key to an empty value, as far as this file shows.
+///
+/// `seen` has the offsets of the values of variables that this already checked.
+fn can_clear_key<D: Doc>(
+    value: &Node<'_, D>,
+    sets_key: &impl Fn(&Node<'_, D>) -> Option<bool>,
+    seen: &mut Vec<usize>,
+) -> bool {
+    let mut check = |value: &Node<'_, D>| can_clear_key(value, sets_key, seen);
+    match value.kind().as_ref() {
+        "object" => named_children(value).iter().any(|property| {
+            if property.kind() == "spread_element" {
+                named_children(property).iter().any(&mut check)
+            } else {
+                sets_key(property) == Some(false)
+            }
+        }),
+        "identifier" => Variable::find(value).values.iter().any(|value| {
+            let offset = value.range().start;
+            !seen.contains(&offset) && {
+                seen.push(offset);
+                can_clear_key(value, sets_key, seen)
+            }
+        }),
+        _ => named_children(value).iter().any(check),
     }
 }
 

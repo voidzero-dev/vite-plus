@@ -47,6 +47,7 @@ import {
   getWorkspaceProjectPaths,
   resolveOxlintConfigExtends,
   canMigrateConfigKey,
+  findStandaloneOxcConfigArgs,
   appendRouteTreeIgnores,
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
@@ -846,13 +847,48 @@ function isStandalone(dir: string, { configKey, jsonFiles, moduleFiles }: OxcToo
 }
 
 /**
+ * The config modules that `oxlint` and `oxfmt` commands select, such as `oxlint -c oxlint.config.ts`,
+ * and that no Vite config imports. `vp lint -c` and `vp fmt -c` cannot read them.
+ */
+function findSelectedModules(projectPath: string): ReturnType<typeof findStandaloneOxcConfigArgs> {
+  return findStandaloneOxcConfigArgs(projectPath).filter(
+    ({ file }) =>
+      /^(?!vite\.config\.).*\.[cm]?[jt]s$/.test(path.basename(file)) &&
+      fs.existsSync(file) &&
+      !connectedViteConfig(file),
+  );
+}
+
+/** Explain why a tool stays if a command selects its config. Call this before the merge of the rules. */
+export function warnSelectedOxcModules(
+  projectPaths: ReadonlyArray<string>,
+  report?: MigrationReport,
+): void {
+  const selected = projectPaths.flatMap((dir) =>
+    findSelectedModules(dir).filter(({ tool }) => !packageDeclaresRuntimeDependency(dir, tool)),
+  );
+  for (const { name, configKey } of OXC_TOOLS) {
+    const files = selected.flatMap(({ tool, file }) =>
+      tool === name ? [displayRelative(file)] : [],
+    );
+    if (files.length > 0) {
+      warnMigration(
+        `Kept ${name} because a command selects ${[...new Set(files)].join(', ')}. \`vp ${configKey} -c\` accepts only a Vite config or a JSON config. Import the file as the \`${configKey}\` config of a Vite config, select that Vite config in the command, then run \`vp migrate\` again.`,
+        report,
+      );
+    }
+  }
+}
+
+/**
  * The tools that keep their commands and dependencies in the whole workspace, because `vp lint` or
  * `vp fmt` cannot get the settings of a standalone config. A command can use the config of another
  * package, such as `cd packages/web && oxlint`. Call this before the merge of the configs.
  */
 export function findKeptOxcTools(workspace: OxcWorkspace): Set<string> {
+  const projectPaths = getWorkspaceProjectPaths(workspace);
   const directories = new Set<string>();
-  for (const project of getWorkspaceProjectPaths(workspace)) {
+  for (const project of projectPaths) {
     for (let dir = project; !directories.has(dir); dir = path.dirname(dir)) {
       directories.add(dir);
       if (dir === workspace.rootDir) {
@@ -860,10 +896,28 @@ export function findKeptOxcTools(workspace: OxcWorkspace): Set<string> {
       }
     }
   }
+  const selected = new Set(
+    projectPaths.flatMap((dir) => findSelectedModules(dir).map(({ tool }) => tool)),
+  );
   return new Set(
     OXC_TOOLS.flatMap((tool) =>
-      [...directories].some((dir) => isStandalone(dir, tool)) ? [tool.name] : [],
+      selected.has(tool.name) || [...directories].some((dir) => isStandalone(dir, tool))
+        ? [tool.name]
+        : [],
     ),
+  );
+}
+
+/**
+ * The result of {@link findKeptOxcTools} after the merge. A merge can leave a source file on disk, so
+ * a tool counts only if a package of the workspace still declares it.
+ */
+export function findInstalledKeptOxcTools(workspace: OxcWorkspace): Set<string> {
+  const declared = [
+    ...collectProjectDependencyNames(workspace.rootDir, workspace.packages).values(),
+  ];
+  return new Set(
+    [...findKeptOxcTools(workspace)].filter((name) => declared.some((names) => names.has(name))),
   );
 }
 
@@ -922,7 +976,7 @@ function connectedViteConfig(file: string): string | undefined {
  * Point `-c oxlint.config.ts` in `vp lint` and `vp fmt` commands at the Vite config that now
  * imports the file. The commands accept only a config with a `lint` or `fmt` field.
  */
-function replaceOxcConfigArgs(commands: JsonObject, cwd: string): JsonObject {
+export function replaceOxcConfigArgs(commands: JsonObject, cwd: string): JsonObject {
   const replace = (value: JsonValue): JsonValue =>
     typeof value === 'string' ? replaceConfigArgs(value, cwd) : value;
   return Object.fromEntries(

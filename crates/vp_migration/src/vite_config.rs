@@ -7,7 +7,9 @@ use vp_error::Error;
 
 mod config_objects;
 
-use config_objects::{ConfigObjects, can_be_empty, is_key_in_all_results, is_object};
+use config_objects::{
+    ConfigObjects, can_be_empty, can_remove_key, is_key_in_all_results, is_object,
+};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -90,8 +92,9 @@ fn merge_json_config_content(
 
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     let objects = ConfigObjects::find(&grep.root());
-    // A result that the merge cannot edit would silently lose the merged config.
-    if !objects.is_complete {
+    // A result that the merge cannot edit, or code that deletes the key, would silently lose the merged
+    // config.
+    if !objects.is_complete || can_remove_key(&grep.root(), config_key) {
         return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
     }
     let content = insert_config_property(vite_config_content, &objects, config_key, &config);
@@ -350,14 +353,17 @@ pub fn is_plain_vite_config(vite_config_content: &str) -> bool {
 
 /// Whether each result of the default export sets the top-level `config_key`.
 ///
-/// This is `false` if a condition selects a config without the key, or if one of the results is
-/// unknown.
+/// This is `false` if a condition selects a config without the key, if the file can delete the key, or
+/// if one of the results is unknown.
 pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    is_key_in_all_results(&grep.root(), |property| {
-        sets_key(property, config_key)
-            .then(|| !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone())))
-    })
+    let root = grep.root();
+    !can_remove_key(&root, config_key)
+        && is_key_in_all_results(&root, |property| {
+            sets_key(property, config_key).then(|| {
+                !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone()))
+            })
+        })
 }
 
 /// Whether TypeScript can reject a block such as `lint` in this config.
@@ -1345,6 +1351,52 @@ export default {
             ("const config = config;\nexport default config;", true),
             ("export default load();", false),
             ("const staged = {};", false),
+            // Each branch must assign the variable.
+            ("let staged;\nif (ci) log(); else staged = {};\nexport default { staged };", false),
+            (
+                "let staged;\nif (ci) { staged = {}; } else { if (a) staged = {}; }\nexport default { staged };",
+                false,
+            ),
+            (
+                "let staged;\nif (ci) { log(); staged = {}; } else if (a) staged = {}; else { staged = {}; }\nexport default { staged };",
+                true,
+            ),
+            (
+                "let staged;\nif (ci) { throw new Error(); } else { staged = {}; }\nexport default { staged };",
+                true,
+            ),
+            // The file deletes the key, or sets it to an empty value.
+            (
+                "const config = { staged: {} };\nif (ci) delete config.staged;\nexport default config;",
+                false,
+            ),
+            (
+                "const config = { staged: {} };\ndelete (config as any)?.['staged'];\nexport default config;",
+                false,
+            ),
+            ("const config = { staged: {} };\ndelete config[key];\nexport default config;", false),
+            (
+                "const config = { staged: {} };\nconfig.staged = ci ? {} : undefined;\nexport default config;",
+                false,
+            ),
+            ("const config = { staged: {} };\nconfig.staged = {};\nexport default config;", true),
+            ("const config = { staged: {} };\ndelete config.lint;\nexport default config;", true),
+            ("delete process.env[key];\nexport default { staged: {} };", true),
+            // A later spread can replace the key with an empty value.
+            (
+                "const a = ci ? { staged: undefined } : {};\nexport default { staged: {}, ...a };",
+                false,
+            ),
+            ("export default { staged: {}, ...(ci && { staged: null }) };", false),
+            ("export default { staged: {}, ...{ ...{ staged: undefined } } };", false),
+            (
+                "const get = () => ({ staged: undefined });\nexport default { staged: {}, ...get() };",
+                false,
+            ),
+            ("const a = { staged: undefined };\nexport default { ...a, staged: {} };", true),
+            ("export default { staged: {}, ...(ci ? { staged: {} } : {}) };", true),
+            ("export default { staged: {}, ...{ test: { staged: undefined } } };", true),
+            ("export default { staged: {}, ...shared };", true),
         ] {
             assert_eq!(is_config_key_in_all_results(source, "staged"), expected, "{source}");
         }
@@ -1353,6 +1405,15 @@ export default {
             "if (ci) config = mergeConfig(config, preset);\n".repeat(30)
         );
         assert!(is_config_key_in_all_results(&reassigned, "staged"));
+    }
+
+    #[test]
+    fn test_merge_skips_a_key_that_the_config_deletes() {
+        let source = "const config: UserConfig = { ...shared };\ndelete config.lint;\nexport default config;\n";
+        for (key, updated) in [("lint", false), ("fmt", true)] {
+            let result = merge_json_config_content(source, "{}", key).unwrap();
+            assert_eq!(result.updated, updated, "{key}");
+        }
     }
 
     #[test]

@@ -114,6 +114,7 @@ import {
   resolveBeforeEsbuildSwitch,
   rewriteMonorepo,
   rewriteOxcConfigArgs,
+  warnSelectedOxcModules,
   rewriteStandaloneProject,
   resolveImportRuleConfig,
   tryResolveImportRuleConfig,
@@ -1556,6 +1557,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       // An earlier run that stopped can have connected a config and left these arguments.
       const projectPaths = getWorkspaceProjectPaths(workspaceInfoOptional);
       didMigrate = rewriteOxcConfigArgs(projectPaths, configArgs) || didMigrate;
+      warnSelectedOxcModules(projectPaths, configArgs);
     }
 
     const alreadyUpToDate =

@@ -37,7 +37,7 @@ VITE+ - The Unified Toolchain for the Web
 • 1 config update applied, 1 file had imports rewritten
 ! Warnings:
   - `vp lint` does not read oxlint.config.ts. If vite.config.ts imported it, the TypeScript project tsconfig.node.json would report TS5097: it does not allow the import of './rules.ts'. Change that project, then import the file in vite.config.ts as the lint config.
-  - The lint command in package.json passes oxlint.config.ts with -c. `vp lint` and `vp fmt` accept only a Vite config there.
+  - Kept oxlint because a command selects oxlint.config.ts. `vp lint -c` accepts only a Vite config or a JSON config. Import the file as the `lint` config of a Vite config, select that Vite config in the command, then run `vp migrate` again.
 ```
 
 ## `vpt print-file package.json vite.config.ts oxlint.config.ts tsconfig.node.json`
@@ -57,7 +57,7 @@ VITE+ - The Unified Toolchain for the Web
   "private": true,
   "scripts": {
     "format": "vp fmt --config vite.config.ts --check src",
-    "lint": "vp lint -c oxlint.config.ts src"
+    "lint": "oxlint -c oxlint.config.ts src"
   },
   "type": "module"
 }

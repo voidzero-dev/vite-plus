@@ -163,6 +163,7 @@ If the default export has a result that the migration cannot edit, such as an im
 
 - ESLint and Prettier stay.
 - Oxlint and Oxfmt keep their config files, scripts, and dependencies. In a monorepo, this applies to all workspace packages, because a script such as `cd packages/web && oxlint` can use the config of another package. Move the settings into the Vite config, delete the file, then run `vp migrate` again. The two tools also stay if the migration cannot read their JSON config, or a file that `.oxlintrc.json` extends. Fix the file or install its package, then run `vp migrate` again.
+- Oxlint and Oxfmt also stay if a script or a lint-staged rule selects a config module that the migration does not connect to a Vite config, such as `oxlint -c configs/strict.ts`. `vp lint -c` and `vp fmt -c` accept only a Vite config or a JSON config. Import the file as the `lint` or `fmt` config of a Vite config, select that Vite config in the command, then run `vp migrate` again.
 - `lint-staged` keeps its rules, scripts, and dependencies. If the rules run `oxlint` or `oxfmt`, the config file of that tool also stays.
 
 A JSON config that the Vite config loads itself, such as with `require('./tsdown.config.json')`, always stays. `tsdown.config.json` also stays if the `pack` block contains code, such as a variable or a function call, because another file can load it.
