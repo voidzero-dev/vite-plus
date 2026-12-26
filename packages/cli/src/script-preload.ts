@@ -16,13 +16,14 @@
 import type { LoadFnOutput, LoadHookSync, ResolveHookSync } from 'node:module';
 import Module, { registerHooks, setSourceMapsSupport } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
 import { addHook } from 'pirates';
 
-import type { ResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { createResolveFilename } from '../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { installSignalAck } from '../../../oxc-node/packages/core/signal-ack.mjs';
+import type { CommonJsLookup } from './script-hooks.ts';
 import {
   canRegisterSyncHooks,
   createHelperResolver,
@@ -32,6 +33,7 @@ import {
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
+  removeCjsHandler,
   reportLoads,
   resolveWithOxcNode,
   SUPPORTED_NODE_RANGE,
@@ -84,8 +86,8 @@ setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
 // resolver wraps it, as upstream's `register.mjs` does. A `require()`, also one that
 // oxc-node compiled from an `import`, then finds what the import finds: `./lib.js` that
 // names `lib.ts`, a source before the output next to it, and tsconfig `paths`.
-// @ts-expect-error Node.js has `_resolveFilename` at runtime, but its declarations omit it.
-const CommonJsModule: { _resolveFilename: ResolveFilename } = Module;
+// @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
+const CommonJsModule: CommonJsLookup = Module;
 /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
 const resolveFilename = CommonJsModule._resolveFilename;
 CommonJsModule._resolveFilename = createResolveFilename(resolveFilename, {
@@ -105,6 +107,9 @@ const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
 const SOURCEMAP_PREFIX = '\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,';
 
 const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
+
+// oxlint-disable-next-line no-underscore-dangle -- Node.js' CommonJS loader
+const hadCjsHandler = Boolean(CommonJsModule._extensions['.cjs']);
 
 addHook(
   (code, filename) => {
@@ -130,9 +135,20 @@ addHook(
     exts: EXTENSIONS,
     // oxc-node decides which dependencies to transform, as for `import`.
     ignoreNodeModules: false,
-    matcher: (filename) => !filename.includes(NODE_MODULES) || oxcNode.transformsDep(filename),
+    matcher: (filename) => {
+      // `pirates` asks for each file before it loads it. Node.js does not report a file
+      // whose export names it read first, as it does for a re-export, and the off-thread
+      // hooks do not see it. The sink sends each file once.
+      watch?.({ 'watch:import': [pathToFileURL(filename).href] });
+      return !filename.includes(NODE_MODULES) || oxcNode.transformsDep(filename);
+    },
   },
 );
+
+// A handler that an earlier `--require` added stays in place, wrapped by `pirates`.
+if (!hadCjsHandler) {
+  removeCjsHandler(CommonJsModule);
+}
 
 const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);

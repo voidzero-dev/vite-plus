@@ -257,3 +257,49 @@ export function resolveWithOxcNode<Context extends { importAttributes?: unknown 
   }
   return oxcNode.createResolve(specifier, context, nextResolve);
 }
+
+/** The part of Node.js' `Module` that finds the file and the handler for a `require()`. */
+export interface CommonJsLookup {
+  _extensions: Partial<Record<string, (module: NodeJS.Module, filename: string) => void>>;
+  _findPath: (this: unknown, ...args: Array<unknown>) => string | false;
+  _resolveFilename: ResolveFilename;
+}
+
+/**
+ * Remove the `.cjs` handler that `pirates` added to `Module._extensions`.
+ *
+ * To link `import { x } from './lib.cjs'`, Node.js reads the export names of `lib.cjs`. It
+ * follows `module.exports = require('./impl.cjs')` only to a file that the `.js` handler
+ * loads, which includes each file whose extension has no handler. A `.cjs` file still gets
+ * transformed, because `pirates` hooks the `.js` handler too. `require('./impl')` tries the
+ * extensions in `Module._extensions`, so `.cjs` is there during each lookup.
+ *
+ * The TypeScript and JSX handlers stay, so Node.js does not follow a re-export of such a
+ * file. Tools read these keys to find out if they must register a loader of their own:
+ * webpack-cli 6 stops with an error for a `webpack.config.cts` when `.cts` is missing.
+ */
+export function removeCjsHandler(Module: CommonJsLookup): void {
+  /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS loader */
+  const withCjs = <Args extends Array<unknown>, Result>(
+    find: (this: unknown, ...args: Args) => Result,
+  ) =>
+    function (this: unknown, ...args: Args): Result {
+      const extensions = Module._extensions;
+      // The outer lookup added it, or another tool has a handler of its own, which stays.
+      if ('.cjs' in extensions) {
+        return find.apply(this, args);
+      }
+      extensions['.cjs'] = extensions['.js'];
+      try {
+        return find.apply(this, args);
+      } finally {
+        delete extensions['.cjs'];
+      }
+    };
+  delete Module._extensions['.cjs'];
+  // oxc-node's resolver reads the extensions as well, outside `_findPath`. Node.js calls
+  // only `_findPath` for the entry point.
+  Module._resolveFilename = withCjs(Module._resolveFilename);
+  Module._findPath = withCjs(Module._findPath);
+  /* oxlint-enable no-underscore-dangle */
+}

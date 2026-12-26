@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
+import type { CommonJsLookup } from '../script-hooks.ts';
 import {
   canRegisterSyncHooks,
   createGlobMatcher,
@@ -15,6 +16,7 @@ import {
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
   rejectLostFieldName,
+  removeCjsHandler,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
@@ -422,6 +424,39 @@ describe('script hooks', () => {
     expect(() =>
       rejectLostFieldName(file, "const text = '_decorateElement(_init, 5, null, a, b)';"),
     ).not.toThrow();
+  });
+
+  it('keeps `.cjs` in the registered extensions only while Node.js looks for a file', () => {
+    /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS loader */
+    const js = vi.fn<() => void>();
+    const Module: CommonJsLookup = {
+      _extensions: { '.js': js, '.cjs': vi.fn<() => void>() },
+      _findPath(...args) {
+        const tried = Object.keys(Module._extensions).join(' ');
+        if (args[0] === './throws') {
+          throw new Error(tried);
+        }
+        return `${String(args[0])}: ${tried}`;
+      },
+      // oxc-node's resolver reads the extensions after Node.js found the file.
+      _resolveFilename(request) {
+        const found = String(Module._findPath(request));
+        return `${found}, ${Object.keys(Module._extensions).join(' ')}`;
+      },
+    };
+    removeCjsHandler(Module);
+    expect(Module._extensions).toEqual({ '.js': js });
+    expect(Module._findPath('./file')).toBe('./file: .js .cjs');
+    expect(Module._resolveFilename('./file', undefined, false)).toBe('./file: .js .cjs, .js .cjs');
+    expect(() => Module._findPath('./throws')).toThrow('.js .cjs');
+    expect(Module._extensions).toEqual({ '.js': js });
+
+    // A handler that another tool adds later stays.
+    const cjs = vi.fn<() => void>();
+    Module._extensions['.cjs'] = cjs;
+    expect(Module._findPath('./file')).toBe('./file: .js .cjs');
+    expect(Module._extensions).toEqual({ '.js': js, '.cjs': cjs });
+    /* oxlint-enable no-underscore-dangle */
   });
 
   it("gives require() of a module with top-level await Node.js' error code", () => {
