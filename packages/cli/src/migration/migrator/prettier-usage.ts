@@ -136,7 +136,7 @@ export function scanPrettierUsage(
         named.get(file) ?? new Set(),
       ]),
     ),
-    configs: usedReaders.length > 0 ? configs : new Map(),
+    configs: usedReaders.length > 0 ? configs : new Map<string, ReadonlySet<string>>(),
   };
 }
 
