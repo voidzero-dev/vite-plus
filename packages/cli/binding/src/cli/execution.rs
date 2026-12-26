@@ -65,33 +65,36 @@ fn in_process_command(
         args: args.to_vec(),
         cwd: cwd.clone(),
         env,
+        queue_output: false,
         note: None,
     })
 }
 
 /// Resolve a single subcommand and execute it.
 ///
-/// With `in_process_vite`, `vp dev` and `vp preview` return
-/// [`Outcome::InProcess`] and start no process. Both commands run
-/// `node <vite.js> ...`, and the launcher is already that Node.js.
+/// With `in_process`, a command that
+/// [`SynthesizableSubcommand::runs_in_launcher`] selects returns
+/// [`Outcome::InProcess`] and starts no process. It runs `node <entry> ...`,
+/// and the launcher is already that Node.js.
 pub(super) async fn resolve_and_execute(
     resolver: &SubcommandResolver,
     subcommand: SynthesizableSubcommand,
     envs: &Arc<EnvMap>,
     cwd: &AbsolutePathBuf,
-    in_process_vite: bool,
+    in_process: bool,
     note: Option<Str>,
 ) -> Result<Outcome, Error> {
     let is_vite_server = matches!(
         subcommand,
         SynthesizableSubcommand::Dev { .. } | SynthesizableSubcommand::Preview { .. }
     );
+    let in_process = in_process && subcommand.runs_in_launcher();
     let resolved = resolver.resolve(subcommand, envs, cwd).await;
-    if is_vite_server
-        && in_process_vite
+    if in_process
         && let Ok(resolved) = &resolved
         && let Some(mut command) = in_process_command(resolved, cwd)
     {
+        command.queue_output = is_vite_server;
         command.note = note;
         return Ok(Outcome::InProcess(command));
     }

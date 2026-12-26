@@ -102,9 +102,10 @@ pub struct CliOptions {
     pub explicit_chdir: Option<bool>,
     /// Original shell directory for dev suggestions.
     pub invocation_dir: Option<String>,
-    /// Return the `vp dev` or `vp preview` command in `RunResult.viteCommand`
-    /// instead of starting it, so that the launcher runs Vite in its own process.
-    pub vite_in_process: Option<bool>,
+    /// Return a `vp dev`, `vp preview`, `vp build`, `vp test`, or `vp pack`
+    /// command in `RunResult.inProcessCommand` instead of starting it, so that
+    /// the launcher runs the tool in its own process.
+    pub in_process: Option<bool>,
     /// CLI arguments (should be process.argv.slice(2) from JavaScript)
     pub args: Option<Vec<String>>,
     /// Host Node.js version (`process.version`), used for the package-manager
@@ -123,15 +124,15 @@ pub struct CliOptions {
 /// The result of [`run`].
 #[napi(object, object_from_js = false)]
 pub struct RunResult {
-    /// The exit code. It is 0 when `viteCommand` is set.
+    /// The exit code. It is 0 when `inProcessCommand` is set.
     pub exit_code: i32,
-    /// The Vite command for the launcher to run in its own process.
-    pub vite_command: Option<ViteCommand>,
+    /// The command for the launcher to run in its own process.
+    pub in_process_command: Option<InProcessCommand>,
 }
 
 /// A `node <entry> ...` command that the launcher runs in its own process.
 #[napi(object, object_from_js = false)]
-pub struct ViteCommand {
+pub struct InProcessCommand {
     /// The JavaScript entry point to import.
     pub entry: String,
     /// The arguments after the entry point.
@@ -140,16 +141,20 @@ pub struct ViteCommand {
     pub cwd: String,
     /// Environment variables that differ from the launcher's environment.
     pub env: HashMap<String, String>,
-    /// Diagnostic to print before starting Vite.
+    /// Whether pipe writes queue instead of block. Only servers use this: a
+    /// command that exits after it reports an error would lose queued output.
+    pub queue_output: bool,
+    /// Diagnostic to print before starting the tool.
     pub note: Option<String>,
 }
 
-impl From<cli::InProcessCommand> for ViteCommand {
+impl From<cli::InProcessCommand> for InProcessCommand {
     fn from(command: cli::InProcessCommand) -> Self {
         Self {
             entry: command.entry.to_string(),
             args: command.args.iter().map(ToString::to_string).collect(),
             cwd: command.cwd.as_path().to_string_lossy().into_owned(),
+            queue_output: command.queue_output,
             note: command.note.map(|note| note.to_string()),
             env: command
                 .env
@@ -291,7 +296,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
     let args = options.args;
     let node_version = options.node_version;
     let explicit_chdir = options.explicit_chdir.unwrap_or(false);
-    let in_process_vite = options.vite_in_process.unwrap_or(false);
+    let in_process = options.in_process.unwrap_or(false);
     let invocation_dir = options.invocation_dir.map(Into::into);
     let toolchain_manifest_path = options.toolchain_manifest_path;
     let vite_plus_package_path = options.vite_plus_package_path;
@@ -320,7 +325,7 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
                 resolve_universal_vite_config_tsf,
             ),
             node_version,
-            in_process_vite,
+            in_process,
             invocation_dir,
         };
 
@@ -347,10 +352,10 @@ pub async fn run(options: CliOptions) -> Result<RunResult> {
 
     match result {
         Ok(cli::Outcome::Exit(status)) => {
-            Ok(RunResult { exit_code: status.0.into(), vite_command: None })
+            Ok(RunResult { exit_code: status.0.into(), in_process_command: None })
         }
         Ok(cli::Outcome::InProcess(command)) => {
-            Ok(RunResult { exit_code: 0, vite_command: Some(command.into()) })
+            Ok(RunResult { exit_code: 0, in_process_command: Some(command.into()) })
         }
         Err(e) => {
             tracing::error!("Rust error: {:?}", e);

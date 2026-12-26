@@ -563,6 +563,45 @@ existing `PrependOptions` policy.
 It prevents loops between multiple installations in system-first mode and is
 preserved through `vp env exec`.
 
+Under `VP_BYPASS`, the managed shims can come before another version manager on
+PATH. A manager without a selected version runs the next tool on PATH, which is
+the Vite+ shim again. Each shim therefore records the system tool that it runs
+in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
+
+- If the tool, the arguments, or the working directory differ, a program ran. The
+  shim searches PATH from the start, because a manager can select a version for a
+  child in another directory.
+- If they are the same, the manager came back, or a program started itself again.
+  The process ID does not tell them apart: `process.execve` keeps it, and a
+  manager can start a new process. The file does not either, because the shim of a
+  manager can be a script, a link, or a copy. The Vite+ shim therefore runs that
+  tool once with `--version` and `VP_SYSTEM_TOOL_QUERY`. If the manager comes back
+  again, the shim that it runs prints a fixed answer, and the first shim skips the
+  manager. A version means that the tool itself ran.
+- If that tool is no longer on PATH, and both answers lead to the same next tool,
+  the shim does not run this check. Volta, for example, removes its directory from
+  PATH before it comes back.
+- The manager can also run other commands while the shim asks it, such as
+  `node -p process.version`. The shims of the asked tool then skip the directory of
+  the manager. The shims of other tools search all of PATH, because `npm` can need
+  the `node` beside it. No shim asks a tool during a question, or the questions
+  could start each other without end.
+- If the tool gives no answer, the shim skips the directory only in the same
+  process. The shim asks only Node.js and the package managers. The binary of a
+  global package can ignore `--version` and start its normal work, so the same rule
+  applies to it.
+- After 50 nested tools, each within 10 seconds of the previous one, the shim
+  fails and names the directory to add to `VP_BYPASS`. This stops a manager that
+  adds an argument to every call, or that starts a new process for the binary of a
+  global package.
+
+The limit counts nested runs. A manager without a version that runs several
+different `node` commands for each call can therefore still start many processes.
+The shim cannot stop a manager that clears the environment, because the record is
+lost. A manager that reads `node --version` from the next `node` to select a
+version gets the fixed answer while the shim asks it. The shim can then skip the
+manager although it selects a version.
+
 ## Design Decisions
 
 ### 1. Single Binary with argv[0] Detection
@@ -1749,6 +1788,8 @@ With a project integrity hash, new installs use `p-<key>` instead. The key inclu
 | `VP_LOG`                 | Log level: debug, info, warn, error                                                             | `warn`  |
 | `VP_DEBUG_SHIM`          | Enable extra shim diagnostics                                                                   | unset   |
 | `VP_BYPASS`              | PATH-style list of bin dirs to skip when finding system tools; set `=1` to bypass shim entirely | unset   |
+| `VP_BYPASS_HANDOFF`      | **Internal**: Records the last system tool that a shim ran under `VP_BYPASS`                    | unset   |
+| `VP_SYSTEM_TOOL_QUERY`   | **Internal**: Set when a shim asks a tool on PATH whether it runs the shim again                | unset   |
 | `VP_PATH_INJECTED_TOOLS` | **Internal**: Records tools with real binary directories injected into PATH                     | unset   |
 | `VP_ENV_USE_EVAL_ENABLE` | **Internal**: Set by shell wrappers to signal that `vp env use` output will be eval'd           | unset   |
 
