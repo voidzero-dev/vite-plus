@@ -60,7 +60,7 @@ When the first positional token starts with `-` and no script follows, `vpx` for
 
 ## Script Detection
 
-Detection runs before package-spec parsing, because script paths can contain `@`. It decides the mode and which token gets the missing-file check; it never rewrites the arguments except to remove `--tsconfig` and `--watch`.
+Detection runs before package-spec parsing, because script paths can contain `@`. It decides the mode and which token gets the missing-file check; it never rewrites the arguments except to remove `--tsconfig` and `--watch`, and to join values for the [watcher](#watch-mode).
 
 ```text
 after parsing vpx options, let T = positional[0]
@@ -69,12 +69,14 @@ if T starts with '-':                      # Node.js invocation; a leading optio
     script = first token after the Node.js options (the token after `--`, or `-` for stdin),
              skipping the value of options that take one (every `--option=...` that
              `node --help` lists on 22, 24, and 26: --import, --require, --env-file, -r, …,
-             and the watcher's --include, --exclude, --ignore, --kill-signal, --kill-timeout)
+             the hidden --security-revert, and the watcher's --include, --exclude, --ignore,
+             --kill-signal, --kill-timeout; not --config-file, which takes a path only after `=`)
     a bare --experimental-config-file takes the next token only when it ends in .json:
              older releases take a separate config path, and 24.19, 26.1, and later read
              the bare flag as node.config.json; a .json file cannot be the script
-    after -e, --eval, -p, -pe, --print, --run, or --test, no token is a script: Node.js
-             runs that code or package script, or takes test files and globs
+    after -e, --eval, -p, -pe, --print, --run, --test, --bench, or --vfs-load, no token
+             is a script: Node.js runs that code, package script, or mount, or takes test
+             or benchmark files and globs
     option names match with `_` for `-` (--redirect_warnings), as Node.js accepts
     script is a missing explicit path with a script extension → error
     --watch or --watch-path among the options → the watcher (--watch removed)
@@ -155,6 +157,7 @@ The loader is resolved from the project's `vite-plus` first (`JsExecutor::resolv
 
 - The global `vpx` runs `node <dist>/script-watch.js <args>` through the same `node` shim path as a script, so the watcher gets the Node.js `vp node` selects and, on Unix, the PID of `vpx`. The project-local bin imports the entry in its own process, after putting `node_modules/.bin` first on `PATH`. Either way the watcher process starts the script with `process.execPath`, so there is one process above the script, as Node.js' watch mode had.
 - `--tsconfig` works as for a script: the CLIs set or clear `VP_SCRIPT_TSCONFIG` before the watcher starts, the runs inherit it, and the preload passes it to `initializeLoader()`, which wins over a `TS_NODE_PROJECT` or `OXC_TSCONFIG_PATH` that an `--env-file` sets. The loader reports the config it read, so the watcher reruns on an edit to it.
+- The watcher has its own list of the options that take a value. When that list lacks an option, the watcher takes a separate value for the script and does not read the options after it, so it does not watch the file of a later `--env-file`. Detection therefore passes the separate value of a long option to the watcher as `--name=value`, which needs no list and works with the watcher of any `vite-plus`. The value stays separate where Node.js accepts only that form or reads `=` another way: a short option, `--experimental-config-file`, and a value that is empty or starts with `-`.
 - `--watch-path`, which would start Node.js' watch mode, also selects the watcher, which rejects it with a hint to use `--include`. So do `--test`, `--eval`, and the other options that run no file.
 - The watcher sets `WATCH_REPORT_DEPENDENCIES` and an IPC channel, so the loader sends its reports, and its own folder watcher sees files created later on every platform and Node.js version. It owns `SIGINT`, `SIGTERM`, `SIGHUP`, stdin (Return reruns), and the IPC channel until it stops, and exits with the script's code.
 - [Glob imports](#restarts-in-watch-mode) add one report from oxc-node: the patterns and the listed files of each `import.meta.glob` call. With it, a matching file that is created or deleted restarts the script too.
