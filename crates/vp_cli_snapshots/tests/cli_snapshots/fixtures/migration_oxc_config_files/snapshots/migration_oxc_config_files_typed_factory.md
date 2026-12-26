@@ -47,7 +47,7 @@ VITE+ - The Unified Toolchain for the Web
 • 1 file had imports rewritten
 ! Warnings:
   - Skipped the default lint config because another object in vite.config.ts can also set it. If that object does not set it, add `lint: {"options":{"typeAware":true,"typeCheck":true}}` after it.
-  - Skipped the pre-commit hook because another object in vite.config.ts can also set the staged config. Add a staged config after that object, then run `vp migrate --hooks`.
+  - Skipped the pre-commit hook because another object in vite.config.ts can also set the staged config. If that object does not set it, add `staged: {"*":"vp check --fix"}` after it. If it does, add its value there, such as `staged: shared.staged`. Then run `vp migrate --hooks`.
 ```
 
 ## `vpt print-file vite.config.ts`

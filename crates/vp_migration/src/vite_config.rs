@@ -2398,7 +2398,7 @@ function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
             ("const shared = {}; shared[key] = {};", "{ ...shared }"),
             ("var shared = { fmt: {} }; ({ shared } = load());", "{ ...shared }"),
             ("const shared = {}; Object.assign(shared, load());", "{ ...shared }"),
-            ("const shared = {}; shared.fmt = {};", "{ ...shared }"),
+            ("const shared = {}; if (ci) shared.fmt = {};", "{ ...shared }"),
             ("const shared = {}; shared['fmt'] ??= {};", "{ ...shared }"),
             ("", "() => { let config = { fmt: {} }; config = load(config); return config; }"),
             // Another function can change the variable.
@@ -2547,12 +2547,13 @@ function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
         assert_eq!(key_override(source, "fmt"), KeyOverride::Always);
         assert!(!merge_json_config_content(source, "{}", "fmt").unwrap().updated);
         let source = "const config = defineConfig({});\nconfig.fmt = {};\nexport default config;";
-        assert_eq!(key_override(source, "fmt"), KeyOverride::Possible);
+        assert_eq!(key_override(source, "fmt"), KeyOverride::Always);
         for source in [
             "export default mergeConfig(defineConfig({}), load());",
             // The override applies in one case.
             "const base = defineConfig({});\nexport default ci ? mergeConfig(base, { fmt: {} }) : base;",
             "let config = defineConfig({});\nif (ci) { config = mergeConfig(config, { fmt: {} }); }\nexport default config;",
+            "const config = defineConfig({});\nif (ci) { config.fmt = {}; }\nexport default config;",
             "const config = defineConfig({});\nfor (const key in shared) { config[key] = shared[key]; }\nexport default config;",
             "const config = defineConfig({});\nif (ci) { Object.assign(config, { fmt: {} }); }\nexport default config;",
             "export default mergeConfig(defineConfig({}), ci ? defineConfig({ fmt: {} }) : undefined);",
@@ -2762,7 +2763,7 @@ export function apply(config) { Object.assign(config, { fmt: {} }); }
             ("{ shared } from './with'", KeyOverride::Always),
             ("shared from './nested/without.js'", KeyOverride::Never),
             ("shared from './common.cjs'", KeyOverride::Always),
-            ("{ shared } from './mutated'", KeyOverride::Possible),
+            ("{ shared } from './mutated'", KeyOverride::Always),
             // The value refers to itself.
             ("{ config as shared } from './cycle'", KeyOverride::Never),
             ("{ missing as shared } from './with-fmt'", KeyOverride::Possible),
@@ -2823,8 +2824,8 @@ export function apply(config) { Object.assign(config, { fmt: {} }); }
 
         for (declaration, properties, expected) in [
             ("const shared = require('./common.cjs');", "...shared", KeyOverride::Always),
-            ("const shared = require('./marked.cjs').default;", "...shared", KeyOverride::Possible),
-            ("import shared from './marked.cjs';", "...shared", KeyOverride::Possible),
+            ("const shared = require('./marked.cjs').default;", "...shared", KeyOverride::Always),
+            ("import shared from './marked.cjs';", "...shared", KeyOverride::Always),
             ("import shared from './alias.cjs';", "...shared", KeyOverride::Possible),
             ("import shared from './same-alias.cjs';", "...shared", KeyOverride::Never),
             ("import shared from './escaped.cjs';", "...shared", KeyOverride::Possible),
@@ -3172,6 +3173,115 @@ export const create = () => shared;
     }
 
     #[test]
+    fn test_config_key_override_reads_the_exports_of_common_js() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let exports = r#"{ "exports": { "import": "./index.mjs", "require": "./index.cjs" } }"#;
+        for (name, value) in [("fmt", "{ fmt: {} }"), ("base", "{ base: '/' }")] {
+            let module = format!(
+                "const shared = {value};\nexport const create = () => shared;\nexport {{ shared, shared as default }};\n"
+            );
+            // The output of Rolldown and of TypeScript
+            let rolldown = format!(
+                "Object.defineProperties(exports, {{\n\t__esModule: {{ value: true }},\n\t[Symbol.toStringTag]: {{ value: \"Module\" }}\n}});\nconst shared = {value};\nconst create = () => shared;\nexports.create = create;\nexports.default = shared;\nexports.shared = shared;\n"
+            );
+            let typescript = format!(
+                "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", {{ value: true }});\nexports.default = exports.shared = void 0;\nexports.create = create;\nexports.shared = {value};\nfunction create() {{ return exports.shared; }}\nexports.default = exports.shared;\n"
+            );
+            let esbuild = format!(
+                "var index_exports = {{}};\n__export(index_exports, {{\n  create: () => create,\n  default: () => index_default,\n  shared: () => shared\n}});\nmodule.exports = __toCommonJS(index_exports);\nvar __toCommonJS = (mod) => __copyProps(__defProp({{}}, \"__esModule\", {{ value: true }}), mod);\nvar shared = {value};\nvar create = () => shared;\nvar index_default = shared;\n0 && (module.exports = {{\n  create,\n  shared\n}});\n"
+            );
+            let object = format!(
+                "const shared = {value};\nconst create = () => shared;\nmodule.exports = {{ create, shared, default: shared, __esModule: true }};\n"
+            );
+            for (tool, common) in [
+                ("rolldown", rolldown),
+                ("typescript", typescript),
+                ("esbuild", esbuild),
+                ("object", object),
+            ] {
+                write_package(
+                    root,
+                    &format!("{tool}-{name}"),
+                    &[("package.json", exports), ("index.mjs", &module), ("index.cjs", &common)],
+                );
+            }
+        }
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        let json_config = root.join(".oxfmtrc.json");
+        std::fs::write(&json_config, "{}").unwrap();
+        let vite_config = root.join("vite.config.ts");
+        let write = |import: &str, value: &str| {
+            let source =
+                format!("import {import};\nexport default defineConfig({{ ...{value} }});\n");
+            std::fs::write(&vite_config, &source).unwrap();
+            source
+        };
+        for tool in ["rolldown", "typescript", "esbuild", "object"] {
+            for (import, value) in
+                [("shared", "shared"), ("{ shared }", "shared"), ("{ create }", "create()")]
+            {
+                let source = write(&format!("{import} from '{tool}-fmt'"), value);
+                let actual = config_key_override(&vite_config, "fmt").unwrap();
+                assert_eq!(actual, KeyOverride::Always, "{source}");
+
+                let source = write(&format!("{import} from '{tool}-base'"), value);
+                let actual = config_key_override(&vite_config, "fmt").unwrap();
+                assert_eq!(actual, KeyOverride::Possible, "{source}");
+                let result = merge_json_config(&vite_config, &json_config, "fmt", false).unwrap();
+                assert!(result.updated, "{source}");
+            }
+        }
+        // The value of the export is not certain, or the CommonJS file sets no `fmt`.
+        for common in [
+            "exports.shared = { base: '/' };",
+            "if (isCi) exports.shared = { fmt: {} };",
+            "exports.shared = { fmt: {} };\nexports.shared = load();",
+            "exports.shared = { fmt: {} };\nexports[name] = {};",
+            "exports.shared = { fmt: {} };\nObject.assign(exports, load());",
+            "exports.shared = { fmt: {} };\ndelete exports.shared.fmt;",
+            "Object.defineProperty(exports, 'shared', { get: () => load() });",
+            "exports.shared = { fmt: {} };\nObject.defineProperties(exports, { shared: { value: {} } });",
+            "exports.shared = { fmt: {} };\nObject.defineProperties(exports, { [name]: { value: {} } });",
+            "module.exports = { shared: { fmt: {} }, ...load() };",
+        ] {
+            write_package(
+                root,
+                "uncertain",
+                &[
+                    ("package.json", exports),
+                    ("index.mjs", "export const shared = { fmt: {} };\n"),
+                    ("index.cjs", common),
+                ],
+            );
+            write("{ shared } from 'uncertain'", "shared");
+            let actual = config_key_override(&vite_config, "fmt").unwrap();
+            assert_eq!(actual, KeyOverride::Possible, "{common}");
+        }
+        // `require` returns the object with the property `default`.
+        let source = "const { default: shared } = require('rolldown-fmt');\nmodule.exports = defineConfig({ ...shared });\n";
+        let common_config = root.join("vite.config.cjs");
+        std::fs::write(&common_config, source).unwrap();
+        assert_eq!(config_key_override(&common_config, "fmt").unwrap(), KeyOverride::Always);
+    }
+
+    #[test]
+    fn test_config_key_override_reads_the_assignments_to_a_config() {
+        for (statements, expected) in [
+            ("const config = { base: '/' }; config.fmt = {}; return config;", KeyOverride::Always),
+            ("const config = load(); config['fmt'] = {}; return config;", KeyOverride::Always),
+            ("const config = load(); config.fmt = {}; return { ...config };", KeyOverride::Always),
+            ("const config = {}; if (isCi) config.fmt = {}; return config;", KeyOverride::Possible),
+            ("const config = {}; config.fmt ??= {}; return config;", KeyOverride::Possible),
+            ("const config = {}; config.base = '/'; return config;", KeyOverride::Never),
+            ("const config = {}; config.build.fmt = {}; return config;", KeyOverride::Possible),
+        ] {
+            let source = format!("export default defineConfig(() => {{ {statements} }});\n");
+            assert_eq!(key_override(&source, "fmt"), expected, "{source}");
+        }
+    }
+
+    #[test]
     fn test_config_key_override_finds_a_key_next_to_unknown_values() {
         let import = "import missing from 'missing';\n";
         for config in [
@@ -3210,6 +3320,7 @@ export const withBase = (config) => ({ ...config, base: '/' });
 export const withMerge = (config) => ({ ...config, fmt: { ...defaults.fmt, ...config.fmt } });
 export const withoutKey = (options) => { const config = { fmt: {} }; if (options) delete config.fmt; return config; };
 export const omit = (...keys) => { const config = { fmt: {} }; for (const key of keys) delete config[key]; return config; };
+export const omitRest = (key) => { const { [key]: _, ...rest } = defaults; return rest; };
 export const otherKey = () => { const config = { fmt: {}, base: '/' }; delete config.base; return config; };
 export function recursive(depth) { return depth ? { ...recursive(depth - 1) } : defaults; }
 ",
@@ -3231,13 +3342,22 @@ export function recursive(depth) { return depth ? { ...recursive(depth - 1) } : 
             &[("package.json", r#"{ "main": "index.js" }"#), ("index.js", &chain)],
         );
         let large = format!(
-            "export const value = {{ fmt: {{}} }};\nexport const create = () => value;\n// {}\n",
+            "export const value = {{ fmt: {{}} }};\nexport const create = () => value;\nexport const a = {{}};\nexport const b = {{}};\nexport const c = {{}};\nexport const d = {{}};\n// {}\n",
             "a".repeat(8 * 1024)
         );
         write_package(
             root,
             "large",
             &[("package.json", r#"{ "main": "index.js" }"#), ("index.js", &large)],
+        );
+
+        write_package(
+            root,
+            "deleted",
+            &[
+                ("package.json", r#"{ "main": "index.js" }"#),
+                ("index.js", "module.exports = { fmt: {} };\ndelete module.exports.fmt;\n"),
+            ],
         );
 
         let vite_config = root.join("vite.config.mts");
@@ -3293,6 +3413,11 @@ export function recursive(depth) { return depth ? { ...recursive(depth - 1) } : 
                 KeyOverride::Possible,
             ),
             (
+                "{ omitRest } from '@app/config'",
+                "defineConfig({ ...omitRest('fmt') })",
+                KeyOverride::Possible,
+            ),
+            (
                 "{ otherKey } from '@app/config'",
                 "defineConfig({ ...otherKey() })",
                 KeyOverride::Always,
@@ -3305,6 +3430,12 @@ export function recursive(depth) { return depth ? { ...recursive(depth - 1) } : 
             ("{ f3 } from 'chain'", "defineConfig({ ...f3() })", KeyOverride::Always),
             ("{ f100 } from 'chain'", "defineConfig({ ...f100() })", KeyOverride::Possible),
             ("{ create } from 'large'", "defineConfig({ ...create() })", KeyOverride::Possible),
+            (
+                "* as large from 'large'",
+                "defineConfig({ ...large.a, ...large.b, ...large.c, ...large.d, ...large.value })",
+                KeyOverride::Always,
+            ),
+            ("shared from 'deleted'", "defineConfig({ ...shared })", KeyOverride::Possible),
             ("{ value } from 'large'", "defineConfig({ ...value })", KeyOverride::Always),
         ] {
             let source = format!("import {import};\nexport default {config};\n");
@@ -3402,11 +3533,31 @@ export const withLoaded = (config) => ({ ...load(), ...config });
         }
 
         // TypeScript checks a JavaScript config only if the project asks for it.
+        std::fs::write(
+            root.join("tsconfig.base.json"),
+            "{\n  // The parser reads comments.\n  \"compilerOptions\": { \"checkJs\": true },\n}",
+        )
+        .unwrap();
         let source = "import { inCi } from '@app/config';\nexport default { ...inCi };\n";
         for (file, tsconfig, comment, expected) in [
             ("vite.config.js", None, "", true),
             ("vite.config.mjs", Some("{ \"compilerOptions\": { \"allowJs\": true } }"), "", true),
             ("vite.config.mjs", Some("{ \"compilerOptions\": { \"checkJs\": true } }"), "", false),
+            ("vite.config.mjs", Some("{ \"extends\": \"./tsconfig.base.json\" }"), "", false),
+            (
+                "vite.config.mjs",
+                Some("{ \"files\": [], \"references\": [{ \"path\": \"./tsconfig.base.json\" }] }"),
+                "",
+                false,
+            ),
+            (
+                "vite.config.mjs",
+                Some(
+                    "{ \"extends\": \"./tsconfig.base.json\", \"compilerOptions\": { \"checkJs\": false } }",
+                ),
+                "",
+                true,
+            ),
             ("vite.config.js", None, "// @ts-check\n", false),
             ("vite.config.mts", None, "", false),
         ] {

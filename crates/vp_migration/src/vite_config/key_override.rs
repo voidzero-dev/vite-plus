@@ -7,13 +7,13 @@ use std::{
 
 use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
-use oxc_resolver::{ResolveOptions, Resolver};
+use oxc_resolver::{ResolveOptions, Resolver, TsconfigDiscovery};
 use vp_error::Error;
 
 use super::{
     collect_pattern_bound_names,
     config_objects::{
-        Change, ConfigObjects, Destructured, Helper, Loader, Source, VariableValues,
+        Change, ConfigObjects, Destructured, Helper, Loader, Source, VariableValues, accessed_key,
         call_arguments, config_helper, declares, destructured, exported_value, find_binding,
         find_config_objects, find_declaration, find_function, find_import, function_results,
         global_method, has_initial, helper_of, import_binding, module_source, named_children,
@@ -115,11 +115,20 @@ fn has_type_check(vite_config_path: &Path, content: &str) -> bool {
             .flat_map(|directory| {
                 ["tsconfig.json", "jsconfig.json"].map(|name| directory.join(name))
             })
-            .find_map(|path| std::fs::read_to_string(path).ok())
-            .is_some_and(|config| {
-                let config: String = config.split_whitespace().collect();
-                config.contains("\"checkJs\":true")
-            })
+            .find(|path| path.is_file())
+            .is_some_and(|path| checks_javascript(&path))
+}
+
+/// Whether `tsconfig`, or a project that it references, has `checkJs`.
+fn checks_javascript(tsconfig: &Path) -> bool {
+    let tsconfig_discovery = Some(TsconfigDiscovery::Auto);
+    let resolver =
+        Resolver::new(ResolveOptions { tsconfig: tsconfig_discovery, ..ResolveOptions::default() });
+    resolver.resolve_tsconfig(tsconfig).is_ok_and(|tsconfig| {
+        std::iter::once(&tsconfig)
+            .chain(&tsconfig.references_resolved)
+            .any(|project| project.compiler_options.check_js == Some(true))
+    })
 }
 
 /// Find out where the default export gets the value of `config_key` after a merge. `None` if the
@@ -223,6 +232,10 @@ impl Origins {
 /// increases faster than the size of the file, and a shared config is usually small.
 const MAX_FUNCTION_FILE_SIZE: u64 = 8 * 1024;
 
+/// The name of the export for the property `default` of `module.exports`. The export `default` of a
+/// CommonJS module is `module.exports`.
+const DEFAULT_PROPERTY: &str = "module.exports.default";
+
 /// Finds out where values get a config key from.
 ///
 /// The result for a function is the result for the values that it returns, because Vite calls a
@@ -274,8 +287,8 @@ enum Target {
 }
 
 struct Visited {
-    /// The file, the declaration, its usage, and the calls around it.
-    id: (PathBuf, Target, Usage, Vec<Call>),
+    /// The file, whether it is in the bundle, the declaration, its usage, and the calls around it.
+    id: (PathBuf, bool, Target, Usage, Vec<Call>),
     result: Origins,
     is_done: bool,
     /// Whether the declaration refers to itself.
@@ -360,11 +373,21 @@ impl<'k> KeyLookup<'k> {
             },
             "assignment_expression" => self.one_of(&fields(&["right"]), file),
             "call_expression" => self.call(&value, file),
-            "identifier" => self.variable(&value, file),
-            "member_expression" => match find_import(&value) {
-                Some(import) => self.export(&import.source, &import.export, &Usage::Value, file),
-                None => self.unknown(&[]),
-            },
+            "identifier" | "shorthand_property_identifier" => self.variable(&value, file),
+            "member_expression" => {
+                if let Some(import) = find_import(&value) {
+                    return self.export(&import.source, &import.export, &Usage::Value, file);
+                }
+                // `exports.default = exports.shared`
+                let is_export = value.field("object").is_some_and(|o| is_module_exports(&o));
+                match accessed_key(&value).filter(|_| is_export).as_deref() {
+                    Some("default") => {
+                        self.module_export(file.to_path_buf(), DEFAULT_PROPERTY, &Usage::Value)
+                    }
+                    Some(name) => self.module_export(file.to_path_buf(), name, &Usage::Value),
+                    None => self.unknown(&[]),
+                }
+            }
             "arrow_function" | "function_expression" | "function_declaration" => {
                 self.function(&value, &Usage::Value, file)
             }
@@ -443,13 +466,23 @@ impl<'k> KeyLookup<'k> {
         let name = identifier.text();
         let is_variable = declaration.kind() == "variable_declarator";
         match destructured(declaration, &name) {
-            Some((_, Destructured::Rest(others))) if others.iter().any(|key| key == self.key) => {
+            Some((_, Destructured::Rest(others)))
+                if others.iter().flatten().any(|key| key == self.key) =>
+            {
                 Origins::ABSENT
             }
             Some((_, Destructured::Property(_))) => self.unknown(&[]),
             None if !declares(declaration, &name) => self.unknown(&[]),
-            _ if is_variable => {
-                declaration.field("value").map_or(Origins::EMPTY, |value| self.value(&value, file))
+            rest if is_variable => {
+                let value = declaration.field("value");
+                let result = value.map_or(Origins::EMPTY, |value| self.value(&value, file));
+                match rest {
+                    // `const { [key]: _, ...rest } = config`
+                    Some((_, Destructured::Rest(others))) if others.contains(&None) => {
+                        result.or(Origins::ABSENT)
+                    }
+                    _ => result,
+                }
             }
             _ => self.argument(declaration, file),
         }
@@ -476,6 +509,8 @@ impl<'k> KeyLookup<'k> {
                     call.field("function")
                         .map_or(Origins::UNKNOWN, |callee| self.called(&callee, &usage, file))
                 }
+                Change::Set(key) if key == self.key => Origins::OTHER,
+                Change::Set(_) => return result,
                 Change::UnknownKey => Origins::UNKNOWN,
                 Change::Delete(key) => {
                     let is_key = key.as_ref().is_none_or(|key| key == self.key);
@@ -618,16 +653,17 @@ impl<'k> KeyLookup<'k> {
             path == file && function != range && range_in_any(range, std::slice::from_ref(function))
         };
         let calls: Vec<_> = self.calls.iter().filter(is_around).cloned().collect();
-        let id = (file.to_path_buf(), target, usage.clone(), calls.clone());
+        let id = (file.to_path_buf(), self.in_bundle, target, usage.clone(), calls.clone());
         if let Some(visited) = self.visited.iter_mut().find(|visited| visited.id == id) {
             visited.is_recursive |= !visited.is_done;
-            if visited.result == Origins::NONE && matches!(id.1, Target::Export(_)) {
+            if visited.result == Origins::NONE && matches!(id.2, Target::Export(_)) {
                 // Node.js returns an empty object for a module that it loads now.
                 return Origins::ABSENT;
             }
             return visited.result;
         }
-        if self.in_package {
+        // Only functions can take a long time.
+        if self.in_package && (*usage != Usage::Value || !self.calls.is_empty()) {
             if self.package_budget == 0 {
                 return self.package_function(None, usage);
             }
@@ -670,18 +706,24 @@ impl<'k> KeyLookup<'k> {
             && self.in_bundle
             && !is_es_module(self.vite_config)
             && is_es_module(file);
+        // In another file, `default` is `exports.default` if the CommonJS module has `__esModule`.
+        let has_interop = source.loader == Loader::Import && self.in_bundle && !is_es_module(file);
+        let has_package_interop = has_interop && !is_es_module(self.vite_config);
         let find = |lookup: &mut Self, module: PathBuf, is_package: bool| {
-            let is_other_value = name == "default"
-                && match source.loader {
-                    // `require` returns `module.exports`, which has no `default` property.
-                    Loader::Require => is_common_js(&module),
-                    _ => is_package && is_namespace && !is_common_js(&module),
-                };
-            if is_other_value {
-                lookup.package_function(None, usage)
-            } else {
-                lookup.module_export(module, name, usage)
+            if name != "default" {
+                return lookup.module_export(module, name, usage);
             }
+            let is_common_js = is_common_js(&module);
+            if is_package && is_namespace && !is_common_js {
+                return lookup.package_function(None, usage);
+            }
+            let has_interop = if is_package { has_package_interop } else { has_interop };
+            let is_property = is_common_js
+                && (source.loader == Loader::Require
+                    || (has_interop
+                        && std::fs::read_to_string(&module)
+                            .is_ok_and(|content| content.contains("__esModule"))));
+            lookup.module_export(module, if is_property { DEFAULT_PROPERTY } else { name }, usage)
         };
         if let Some(module) = relative_module(source, file) {
             return find(self, module, false);
@@ -827,6 +869,21 @@ impl<'k> KeyLookup<'k> {
         let mut assigns_key = false;
         for node in root.dfs() {
             match node.kind().as_ref() {
+                // `delete module.exports.fmt`. The value of a variable has its own changes.
+                "unary_expression"
+                    if node
+                        .field("operator")
+                        .is_some_and(|operator| operator.text() == "delete") =>
+                {
+                    let Some(target) = node.field("argument") else { continue };
+                    let target = without_wrappers(&target);
+                    let Some(object) = target.field("object") else { continue };
+                    let is_exports = is_module_exports(&object);
+                    let is_key = accessed_key(&target).map_or(is_exports, |key| key == self.key);
+                    if is_key && (is_exports || object.kind() != "identifier") {
+                        result = result.or(Origins::ABSENT);
+                    }
+                }
                 "assignment_expression" | "augmented_assignment_expression" => {
                     let Some(left) = node.field("left") else { continue };
                     let index = left.field("index");
@@ -956,6 +1013,9 @@ fn exported_names<D: Doc>(root: &Node<'_, D>) -> Option<(Vec<String>, bool)> {
 /// The value or the function that a module exports as `name`. For a value of another module, see
 /// [`reexport_source`].
 fn find_export<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>> {
+    if name == DEFAULT_PROPERTY {
+        return common_js_property(root, "default");
+    }
     if name == "default" {
         return match default_export_seed_nodes(root).as_slice() {
             // An import of `exports.default` gets this value or `module.exports`.
@@ -978,8 +1038,8 @@ fn find_export<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>
             _ => None,
         };
     }
-    root.children().filter(|statement| statement.kind() == "export_statement").find_map(
-        |statement| {
+    let export =
+        root.children().filter(|node| node.kind() == "export_statement").find_map(|statement| {
             if let Some(declaration) = statement.field("declaration") {
                 if declaration.kind() == "function_declaration" {
                     return declaration
@@ -998,8 +1058,108 @@ fn find_export<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>
                 .filter(|child| child.kind() == "export_specifier")
                 .find(|specifier| export_specifier_name(specifier).as_deref() == Some(name))?
                 .field("name")
-        },
-    )
+        });
+    export.or_else(|| common_js_property(root, name))
+}
+
+/// The value of the property `name` that a CommonJS module gives to `module.exports`. `None` if this
+/// is not certain.
+fn common_js_property<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>> {
+    let mut property = None;
+    for node in root.dfs() {
+        let value = match node.kind().as_ref() {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                let left = node.field("left")?;
+                // `exports.default = exports.shared = value`
+                let mut value = without_wrappers(&node.field("right")?);
+                while value.kind() == "assignment_expression" {
+                    value = without_wrappers(&value.field("right")?);
+                }
+                let is_property = left.field("object").is_some_and(|o| is_module_exports(&o));
+                if is_property && accessed_key(&left).is_none_or(|key| key == name) {
+                    // TypeScript first sets each export to `void 0`.
+                    if value.text() == "void 0" {
+                        continue;
+                    }
+                    accessed_key(&left)?;
+                    value
+                } else if is_module_exports(&left) {
+                    let mut around = node.ancestors();
+                    // esbuild adds `0 && (module.exports = { shared })` for Node.js.
+                    if around.any(|n| n.field("left").is_some_and(|left| left.text() == "0"))
+                        || is_call_of(&value, "__toCommonJS")
+                    {
+                        continue;
+                    }
+                    object_property(&value, name)?
+                } else {
+                    continue;
+                }
+            }
+            // `__export(index_exports, { shared: () => shared })` of esbuild
+            "call_expression" if is_call_of(&node, "__export") => {
+                object_property(call_arguments(&node).get(1)?, name)?.field("body")?
+            }
+            "call_expression" if call_arguments(&node).iter().any(is_module_exports) => {
+                if sets_other_properties(&node, name) {
+                    continue;
+                }
+                return None;
+            }
+            _ => continue,
+        };
+        let statement = node.ancestors().find(|node| {
+            !matches!(node.kind().as_ref(), "assignment_expression" | "parenthesized_expression")
+        })?;
+        let is_first = property.replace(value).is_none();
+        let always = is_call_of(&node, "__export") || statement.kind() == "expression_statement";
+        if !is_first || !always || statement.parent()?.kind() != "program" {
+            return None;
+        }
+    }
+    property
+}
+
+/// Whether `call` is `Object.defineProperty` or `Object.defineProperties`, and it does not set the
+/// property `name`.
+fn sets_other_properties<D: Doc>(call: &Node<'_, D>, name: &str) -> bool {
+    let method = call.field("function").and_then(|callee| global_method(&callee, "Object"));
+    let Some(properties) = call_arguments(call).into_iter().nth(1) else { return false };
+    match method.as_deref() {
+        Some("defineProperty") => string_value(&properties) != name,
+        Some("defineProperties") => {
+            properties.kind() == "object"
+                && named_children(&properties).iter().all(|property| {
+                    property.field("key").is_some_and(|key| {
+                        !pair_key_matches(&key, name)
+                            && (key.kind() != "computed_property_name"
+                                || key.text() == "[Symbol.toStringTag]")
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+fn is_call_of<D: Doc>(value: &Node<'_, D>, name: &str) -> bool {
+    value.field("function").is_some_and(|callee| callee.text() == name)
+}
+
+/// The value of the property `name` in the object literal `object`. `None` if this is not certain.
+fn object_property<'a, D: Doc>(object: &Node<'a, D>, name: &str) -> Option<Node<'a, D>> {
+    if object.kind() != "object" {
+        return None;
+    }
+    let property = named_children(object).into_iter().rfind(|property| {
+        property.kind() == "spread_element" || property_sets_key(property, name)
+    })?;
+    match property.kind().as_ref() {
+        "pair" if property.field("key")?.kind() != "computed_property_name" => {
+            property.field("value")
+        }
+        "shorthand_property_identifier" => Some(property),
+        _ => None,
+    }
 }
 
 /// The file of a relative import in `file`.
