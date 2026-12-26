@@ -1250,6 +1250,7 @@ describe('rewriteTsxCommand', () => {
         ['exports.value = 1;', true],
         ['const value = 1;\nmodule.exports = { value };', true],
         ["module.exports = require('./exports-value');", true],
+        ["module.exports = require('./exports-cjs.cjs');", true],
         ["module.exports = { ...require('./exports-value'), other: 1 };", true],
         ['export type value = 1;', false],
         ['export interface value {}\nexport {};', false],
@@ -1274,6 +1275,7 @@ describe('rewriteTsxCommand', () => {
         write('star.ts', "export * from './value';\nexport * from './star';\n");
         write('value.ts', 'export const value = 1;\n');
         write('exports-value.js', 'exports.value = 1;\n');
+        write('exports-cjs.cjs', 'exports.value = 1;\n');
         write('lib.ts', `${source}\n`);
         write('main.ts', "import { value } from './lib';\nconsole.log(value);\n");
         const { kept } = rewriteTsxCommand('tsx main.ts', dir);
@@ -1285,6 +1287,8 @@ describe('rewriteTsxCommand', () => {
       it.each([
         ['{ "main": "./i.js" }', 'exports.value = 1;', true],
         ['{ "main": "./i.js" }', "module.exports = require('./value.js');", true],
+        ['{ "main": "./i.js" }', "module.exports = require('./impl.cjs');", true],
+        ['{ "main": "./i.js" }', "module.exports = require('./impl');", true],
         ['{ "main": "./i.js" }', 'export const value = 1;', true],
         ['{ "main": "./i.js", "type": "module" }', "export * from './value.js';", true],
         [
@@ -1293,6 +1297,8 @@ describe('rewriteTsxCommand', () => {
           true,
         ],
         ['{ "main": "./i.js" }', 'module.exports = { [name]: 1 };', false],
+        // The loader finds `both.cts` before `both.cjs`, and Node.js does not read that re-export.
+        ['{ "main": "./i.js" }', "module.exports = require('./both');", false],
         ['{ "main": "./i.js" }', 'export const other = 1;', false],
         ['{ "main": "./i.js", "type": "module" }', "export * from './other.js';", false],
         [
@@ -1306,6 +1312,9 @@ describe('rewriteTsxCommand', () => {
         write('node_modules/pkg/value.js', 'exports.value = 1;\n');
         write('node_modules/pkg/value.mjs', 'export const value = 1;\n');
         write('node_modules/pkg/other.js', 'export const other = 1;\n');
+        for (const file of ['impl.cjs', 'both.cjs', 'both.cts']) {
+          write(`node_modules/pkg/${file}`, 'exports.value = 1;\n');
+        }
         if (manifest.includes('module')) {
           write('node_modules/pkg/value.js', 'export const value = 1;\n');
         }

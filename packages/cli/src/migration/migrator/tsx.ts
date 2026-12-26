@@ -178,7 +178,7 @@ const RESOLUTION = {
   },
   // For `require()` in other JavaScript: what Node.js finds, with the extensions that the loader registers.
   node: {
-    extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts'],
+    extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cts', '.cjs'],
   },
 };
 // The mark that tsc, Babel, and esbuild set on `exports` when they compile an ES module.
@@ -700,9 +700,9 @@ class ScriptResolver {
       const { file, loaded, specifier } = next;
       const kind = loaded.esm ? 'import' : 'require';
       const target = this.findRequest(file, loaded, { specifier, kind }, kind);
-      // From CommonJS, Node.js follows only `.js`, because the loader registers the other
-      // extensions. A file that is not found, such as build output, is unknown.
-      if (loaded.esm || target === undefined || target.endsWith('.js')) {
+      // From CommonJS, Node.js follows only `.js` and `.cjs`, because the loader registers the
+      // other extensions. A file that is not found, such as build output, is unknown.
+      if (loaded.esm || target === undefined || /\.c?js$/.test(target)) {
         this.#addExports(target, found, kind);
       }
     }
