@@ -140,18 +140,22 @@ If another file or script names a merged config, such as a CI workflow, a `preli
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
-The migration also keeps the JSON file and prints a warning if another object in the Vite config can set the `lint` or `fmt` block too, such as `shared` in `defineConfig({ ...shared })`, or a function around the config, such as `withPreset(defineConfig({}))`:
+### Configs With a Spread
 
-- If the object or function always sets the key, the migration adds no block. Move the settings there, or put a block after the spread, then delete the JSON file.
-- If the object or function sets the key only in some modes, or the migration cannot find its keys, the migration adds the block after the last spread. A function around the config can still replace the block. Check that the merged config applies, then delete the JSON file.
+The migration merges settings into the objects that the default export of the Vite config returns. It reads only that file, so it cannot see which keys a spread such as `...shared` sets. The same applies to:
 
-To find the keys, the migration follows variables, local functions, and relative imports. In an installed package, it reads the file that the config loads, also for conditional `exports`, and follows its functions in small files. A package counts as an object that can set the key, unless its code always sets it. The same rules apply to lint-staged rules and `tsdown.config.json`. The migration also keeps the lint-staged rules if the Vite config already has another `staged` config, and `tsdown.config.json` if the `pack` block has other settings.
+- A function around the config, such as `withPreset(defineConfig({}))`.
+- A computed key, such as `[key]: {}`.
+- A variable that other code can change.
+- `return config` in a function, if `config` has no type. The migration changes it to `return { ...config, fmt: {} }`.
 
-The default `lint`, `fmt`, and `staged` blocks go before the spread, so the object can replace them. If the type of the object requires the key, TypeScript reports the default block as an error (`TS2783`). In a TypeScript config, the migration therefore skips a default block that the object can replace, such as for `shared()` from a package with unknown keys, and prints a warning. If the object does not set the key, add the block after the spread. Without a `staged` config, the migration adds no pre-commit hook. Add the config, then run `vp migrate --hooks`. `vp lint --init` and `vp fmt --init` skip the block too. `vp create` applies this rule after the dependency install, when it can read the packages.
+If the config has such code:
 
-A project with Prettier keeps Prettier in both cases. Its new pre-commit hook runs `vp check --fix --no-fmt`, unless the Vite config sets `fmt` or `check.fmt: true`. That command fails without lint, so the migration adds no hook and prints a warning if the `check` config or another object can turn off lint.
+- The migration adds the merged `lint`, `fmt`, `pack`, or `staged` block after the last spread, keeps the source config, and prints a warning. Check that the block applies and that you do not need the shared settings that it replaces. Then delete the source if nothing else uses it. The Vite config imports `oxlint.config.ts`, `oxfmt.config.ts`, and `tsdown.config.ts`, so keep these files.
+- It does not add the default `lint`, `fmt`, and `staged` blocks, because they could replace shared settings. A warning lists the settings that you can add. `vp create`, `vp lint --init`, and `vp fmt --init` follow the same rule.
+- Without a `staged` config, it adds no pre-commit hook. Add the config, then run `vp migrate --hooks`.
 
-If the exported config replaces the `lint` or `fmt` block that `oxlint.config.ts` or `oxfmt.config.ts` needs, the migration does not import that file and prints a warning. Import it in the object that sets the block.
+If the default export has a result that the migration cannot edit, such as an imported config or `createConfig()`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit.
 
 ## Pack Configuration
 

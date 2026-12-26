@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { configKeyOverride, hasConfigKey, mergeJsonConfig } from '../binding/index.js';
+import { hasConfigKey, isPlainViteConfig, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
@@ -117,13 +117,6 @@ function resolveInitSpec(command: string | undefined, args: Array<string>): Init
   return spec;
 }
 
-function setsConfigKey(viteConfigPath: string, configKey: string): boolean {
-  return (
-    hasConfigKey(viteConfigPath, configKey) ||
-    configKeyOverride(viteConfigPath, configKey) === 'always'
-  );
-}
-
 export function inspectInitCommand(
   command: string | undefined,
   args: Array<string>,
@@ -141,7 +134,7 @@ export function inspectInitCommand(
     isMigration: hasTriggerFlag(args, ['--migrate']),
     projectPath,
     viteConfigPathWithExistingKey:
-      viteConfigPath && setsConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
+      viteConfigPath && hasConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
     // The tools write their default filenames. --config is not an output path.
     configPathsAbsentBeforeRun: spec.defaultConfigFiles
       .map((filename) => path.join(projectPath, filename))
@@ -164,19 +157,14 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   const viteConfigPath = ensureViteConfigPath(projectPath);
-  if (setsConfigKey(viteConfigPath, configKey)) {
+  if (hasConfigKey(viteConfigPath, configKey)) {
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
   }
 
-  // A shared object can replace the default settings of `--init`, but not migrated settings.
-  const canBeReplaced = configKeyOverride(viteConfigPath, configKey) === 'possible';
-  if (
-    canBeReplaced &&
-    !isMigration &&
-    !mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey).updated &&
-    mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey, true).updated
-  ) {
+  const isPlain = isPlainViteConfig(viteConfigPath);
+  if (!isPlain && !isMigration) {
+    // The default settings must not replace the ones of a shared config.
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-conflict', configKey, viteConfigPath };
   }
@@ -196,12 +184,7 @@ export async function applyToolInitConfigToViteConfig(
     fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
   }
 
-  const mergeResult = mergeJsonConfig(
-    viteConfigPath,
-    generatedConfigPath,
-    configKey,
-    isMigration && canBeReplaced,
-  );
+  const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey);
   if (!mergeResult.updated) {
     throw new Error(
       configKey === 'lint'
@@ -211,18 +194,12 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   fs.writeFileSync(viteConfigPath, mergeResult.content);
-  const viteConfig = path.basename(viteConfigPath);
-  if (isMigration && configKeyOverride(viteConfigPath, configKey) === 'possible') {
-    warnMsg(
-      `Another object in ${viteConfig} can replace the ${configKey} config. Check that it applies, then delete ${path.basename(generatedConfigPath)}.`,
-    );
-  } else {
-    if (isMigration && canBeReplaced) {
-      warnMsg(
-        `The new ${configKey} config replaces the one that another object in ${viteConfig} can set.`,
-      );
-    }
+  if (isPlain) {
     fs.rmSync(generatedConfigPath, { force: true });
+  } else {
+    warnMsg(
+      `Kept ${path.basename(generatedConfigPath)} because other code in ${path.basename(viteConfigPath)}, such as a spread, can also set \`${configKey}\`. Check that the merged config applies, then delete the file if nothing else uses it.`,
+    );
   }
   await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));
   return {

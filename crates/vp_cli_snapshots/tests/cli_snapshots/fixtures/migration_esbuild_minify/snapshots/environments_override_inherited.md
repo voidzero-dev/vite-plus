@@ -23,4 +23,6 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  npm <version>
+! Warnings:
+  - Skipped the default lint config because other code in vite.config.ts, such as a spread, can also set it. If no code sets it, add `lint: {"options":{"typeAware":true,"typeCheck":true}}` to the config.
 ```

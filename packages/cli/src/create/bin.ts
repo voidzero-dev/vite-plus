@@ -4,7 +4,6 @@ import path from 'node:path';
 import { intro, log as promptLog, spinner } from '@voidzero-dev/vite-plus-prompts';
 
 import { getPackageManagerOverride, parseCreateArgs, vitePlusHeader } from '../../binding/index.js';
-import { detectConfigs } from '../migration/detector.ts';
 import {
   addFrameworkShim,
   collectProjectDependencyNames,
@@ -15,10 +14,8 @@ import {
   detectTsupProject,
   hasFrameworkShim,
   injectCreateDefaultTemplate,
-  injectSkippedDefaults,
   ignoreTanStackRouteTrees,
   installGitHooks,
-  needsPackagesForHooks,
   promptEslintMigration,
   promptPrettierMigration,
   promptTsupMigration,
@@ -1014,14 +1011,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       isNewPin,
       templateNode,
       hookPackages,
-      createScope,
     }: {
       /** Whether `vp create` declared the package manager, not the template. */
       isNewPin: boolean;
       templateNode?: ProjectNode;
       hookPackages?: Array<WorkspacePackage>;
-      /** The scope of the `create.defaultTemplate` setting. */
-      createScope?: string;
     },
   ) => {
     let merged: MergeResult | undefined;
@@ -1040,13 +1034,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Only now, because the target can already have a version file that selects another Node.js.
     const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? projectNode;
-    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
-    const setUpHooks = () =>
+    const hooksSetUp =
+      shouldSetupHooks &&
+      canSetUpHooks(merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
-    const hooksNeedPackages = hooksSetUp && needsPackagesForHooks(fullPath);
-    if (hooksSetUp && !hooksNeedPackages) {
-      setUpHooks();
-    }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
       fullPath,
@@ -1059,14 +1050,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       node.version = (await readProjectNodeVersion(fullPath)) ?? node.version;
     }
     await handleIgnoredBuilds(fullPath, fullPath, installSummary);
-    // Keep the Vite config of an existing project.
-    const { viteConfig } = detectConfigs(fullPath);
-    if (viteConfig && (!merged || merged.written.includes(viteConfig))) {
-      injectSkippedDefaults(fullPath, compactOutput, createScope);
-    }
-    if (hooksNeedPackages) {
-      setUpHooks();
-    }
     if (shouldGenerateRoutes) {
       await generateTanStackRoutes(workspaceInfo, fullPath, installSummary.status);
     }
@@ -1196,7 +1179,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     const finished = await finishProject(staging, fullPath, {
       isNewPin,
       hookPackages: workspaceInfo.packages,
-      createScope: bundled?.monorepo ? bundled.scope : undefined,
     });
     clearCreateProgress();
     showCreateSummary({

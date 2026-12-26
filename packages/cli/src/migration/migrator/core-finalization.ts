@@ -23,6 +23,7 @@ import {
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
+  hasPlainViteConfig,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
@@ -5444,7 +5445,7 @@ export function finalizeExistingVitePlusFullConfigs(
         if (configs.tsdownConfig && !hasRuntimeTsdown) {
           const fullConfigPath = path.join(projectPath, configs.tsdownConfig);
           connectedTsdownConfigFiles.push(fullConfigPath);
-          if (configs.tsdownConfig.endsWith('.json')) {
+          if (configs.tsdownConfig.endsWith('.json') && hasPlainViteConfig(projectPath)) {
             deferredJsonTsdownConfigs.push({ projectPath, filePath: fullConfigPath });
           }
         }

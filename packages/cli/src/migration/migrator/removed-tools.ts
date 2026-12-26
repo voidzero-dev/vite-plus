@@ -612,9 +612,12 @@ export function warnRemovedToolUses(
     }
   }
 
+  // Another warning names the lint-staged rules of the root that stay after its removal.
+  const hasLintStaged = !had.has('lint-staged') || has.has('lint-staged');
   for (const [dir, pkg] of manifests) {
     collectUses(path.join(dir, 'package.json'), (uses) => {
-      for (const command of [pkg?.scripts, pkg?.['lint-staged']].flatMap(stringsIn)) {
+      const rules = hasLintStaged || dir !== rootDir ? pkg?.['lint-staged'] : undefined;
+      for (const command of [pkg?.scripts, rules].flatMap(stringsIn)) {
         uses.readShell(command, { cwd: dir, hasBin: true });
       }
     });
@@ -623,7 +626,8 @@ export function warnRemovedToolUses(
         content.length <= MAX_FILE_LENGTH &&
         removed.some(({ tool }) => content.includes(tool)) &&
         !content.includes('\0') &&
-        !SKIPPED_FILE.test(displayRelative(file, rootDir))
+        !SKIPPED_FILE.test(displayRelative(file, rootDir)) &&
+        (hasLintStaged || !LINT_STAGED_CONFIG.test(path.relative(rootDir, file)))
       ) {
         collectUses(file, (uses) => {
           uses.readFile(file, content, { cwd: dir });

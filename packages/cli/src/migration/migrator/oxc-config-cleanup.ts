@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { parseLiteralCommands } from '../../../binding/index.js';
+import { isPlainViteConfig, parseLiteralCommands } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
@@ -10,7 +10,7 @@ import { OXFMT_JSON_CONFIG_FILES, OXLINT_JSON_CONFIG_FILES } from '../detector.t
 import type { MigrationReport } from '../report.ts';
 import {
   configPathInRealDirectory,
-  oxfmtMigrationMarker,
+  mergedConfigMarker,
   oxlintGraphPaths,
   oxlintMigrationMarker,
   removeMergedConfigMarker,
@@ -21,7 +21,7 @@ import {
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
 import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
-import { findSelectedOxcConfigs, prependConfigLines } from './vite-config.ts';
+import { findSelectedOxcConfigs, prependConfigLines, warnKeptConfig } from './vite-config.ts';
 
 // The lookbehind starts each match once, which keeps long unbroken lines fast.
 const OXC_CONFIG_PATH = /(?<![\w@.~\\/-])[\w@.~\\/-]*\.ox(?:lint|fmt)rc\.jsonc?(?!\.?\w)/g;
@@ -290,14 +290,13 @@ function readScriptFile(file: string): string {
 export function cleanUpMergedOxcConfigs(
   rootDir: string,
   packages: Array<WorkspacePackage> | undefined,
-  results: MergedOxcConfigs,
+  merged: MergedOxcConfigs,
   report?: MigrationReport,
   prepared: PreparedOxlintConfigs = { configs: new Map() },
   mergedBefore: MergedOxcConfigs = new Map(),
 ): boolean {
-  const merged = new Map([...results].filter(([, viteConfig]) => viteConfig !== false));
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
-  const configs = [...results.keys(), ...mergedBefore.keys()];
+  const configs = [...merged.keys(), ...mergedBefore.keys()];
   const unmerged = findUnmergedConfigs(projects, configs);
   const { references, inherited } = findOxcConfigReferences(
     rootDir,
@@ -307,12 +306,13 @@ export function cleanUpMergedOxcConfigs(
     unmerged,
     oxlintGraphPaths(prepared),
   );
-  for (const [config, files] of inherited) {
-    // A config that stays still uses the configs that it extends.
-    const users = [...files].filter((file) => results.get(file) === false);
-    if (users.length > 0) {
-      references.set(config, new Set([...(references.get(config) ?? []), ...users]));
-    }
+  // Other code in the Vite config, such as a spread, can also set the key. Keep these files, so that
+  // the user can check the merged settings.
+  const unsure = [...mergedBefore, ...merged].flatMap(([config, viteConfig]) =>
+    viteConfig && !isPlainViteConfig(viteConfig) ? [config] : [],
+  );
+  for (const config of unsure) {
+    references.set(config, references.get(config) ?? new Set());
   }
   const unused = new Map([...merged].filter(([config]) => !references.has(config)));
   for (const directory of merged.size > 0 ? projects : []) {
@@ -337,10 +337,8 @@ export function cleanUpMergedOxcConfigs(
     });
   }
   const kept = new Set<string>();
-  for (const file of [...references.keys(), ...results.keys()]) {
-    if (!unused.has(file)) {
-      retainConfigPath(file, kept);
-    }
+  for (const file of references.keys()) {
+    retainConfigPath(file, kept);
   }
   const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
   for (const file of merged.keys()) {
@@ -359,7 +357,7 @@ export function cleanUpMergedOxcConfigs(
     if (isKept) {
       const marker = OXLINT_CONFIG_NAME.test(path.basename(file))
         ? oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir)
-        : oxfmtMigrationMarker(file, rootDir);
+        : mergedConfigMarker(file, rootDir);
       source = prependConfigLines(viteConfig, source, [marker]);
     }
     fs.writeFileSync(viteConfig, source);
@@ -367,9 +365,9 @@ export function cleanUpMergedOxcConfigs(
 
   const display = (files: Iterable<string>) =>
     Array.from(files, (file) => displayRelative(file, rootDir)).join(', ');
-  function warnKept(result: 'string' | 'undefined' | 'boolean', advice: string): void {
-    const configs = [...results.keys()].filter(
-      (config) => references.has(config) && typeof results.get(config) === result,
+  function warnKept(isMerged: boolean, advice: string): void {
+    const configs = [...merged.keys()].filter(
+      (config) => !!references.get(config)?.size && !!merged.get(config) === isMerged,
     );
     if (configs.length === 0) {
       return;
@@ -382,15 +380,20 @@ export function cleanUpMergedOxcConfigs(
     }
     warnMigration(`Kept ${display(configs)}, still in use by ${display(users)}. ${advice}`, report);
   }
+  for (const config of unsure) {
+    const viteConfig = merged.get(config);
+    if (viteConfig) {
+      const key = OXLINT_CONFIG_NAME.test(path.basename(config)) ? 'lint' : 'fmt';
+      warnKeptConfig(config, viteConfig, key, report, rootDir);
+    }
+  }
   warnKept(
-    'string',
+    true,
     'Vite+ commands without -c read the merged settings in the Vite config. Update these references, and delete the kept files when nothing else uses them.',
   );
   warnKept(
-    'undefined',
+    false,
     'The Vite config already has its own settings, so these were not merged. Merge them manually and update these references before you delete the kept files.',
   );
-  // The merge already printed a warning with the reason.
-  warnKept('boolean', 'Update these references before you delete the kept files.');
   return removed;
 }

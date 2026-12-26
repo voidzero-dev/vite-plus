@@ -39,13 +39,6 @@ export interface MigrationReport {
   /** ESLint packages that stay because Oxlint JS plugins need them as peers. */
   eslintPeers: Array<EslintPeer>;
   prettierMigrated: boolean;
-  /** This run kept Prettier, because the Vite config cannot take its options. */
-  prettierKept: boolean;
-  /**
-   * The configs that stay after a merge, because another object in the Vite config can set the same
-   * key. A `package.json` or `.lintstagedrc.json` stands for its lint-staged rules.
-   */
-  keptConfigs: Array<string>;
   tsupMigrated: boolean;
   tsxMigrated: boolean;
   oxnodeMigrated: boolean;
@@ -90,8 +83,6 @@ export function createMigrationReport(): MigrationReport {
     oxnodeMigrated: false,
     tsNodeMigrated: false,
     prettierMigrated: false,
-    prettierKept: false,
-    keptConfigs: [],
     nodeVersionFileMigrated: false,
     setupVpVersionUpdatedFileCount: 0,
     gitHooksConfigured: false,

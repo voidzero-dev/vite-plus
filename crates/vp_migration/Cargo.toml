@@ -16,7 +16,6 @@ fast-glob = { workspace = true }
 ignore = { workspace = true }
 js-semver = { workspace = true }
 oxc = { workspace = true }
-oxc_resolver = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

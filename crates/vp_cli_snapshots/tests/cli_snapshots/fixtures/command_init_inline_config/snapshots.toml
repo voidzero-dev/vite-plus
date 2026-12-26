@@ -37,41 +37,16 @@ steps = [
 ]
 
 [[case]]
-name = "command_init_inline_config_migrate_shared"
+name = "command_init_inline_config_shared"
 vp = "local"
 skip-platforms = [{ os = "linux", libc = "musl" }]
-comment = "A shared object sets `fmt` only in CI. The Prettier settings go after its spread, so they apply in CI too."
+comment = "The config spreads a shared object, which can also set the keys. `--init` adds no default block. `--migrate` adds the Prettier settings after the spread and keeps the Oxfmt file for a check."
 steps = [
   { argv = ["vpt", "write-file", ".prettierrc.json", "{ \"semi\": false }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { fmt: { printWidth: 120 } } : {};\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = { fmt: { printWidth: 120 } };\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
+  ["vp", "lint", "--init"],
+  ["vp", "fmt", "--init"],
   ["vp", "fmt", "--migrate=prettier"],
-  ["vpt", "print-file", "vite.config.ts"],
-  ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"],
-]
-
-[[case]]
-name = "command_init_inline_config_package_factory"
-vp = "local"
-comment = "The function of a package can set `fmt`, and its types can require the key. A default block before the spread can then fail the type check, so `--init` adds none."
-steps = [
-  { argv = ["vpt", "write-file", "node_modules/@app/config/package.json", "{ \"name\": \"@app/config\", \"type\": \"module\", \"exports\": \"./index.js\" }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/@app/config/index.js", "export default () => (process.env.CI ? { fmt: { printWidth: 120 } } : {});\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.ts", "import shared from '@app/config';\nimport { defineConfig } from 'vite-plus';\n\nexport default defineConfig(() => ({ ...shared(), server: { port: 3000 } }));\n"], snapshot = false },
-  ["vp", "fmt", "--init"],
-  ["vpt", "print-file", "vite.config.ts"],
-  ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"],
-]
-
-[[case]]
-name = "command_init_inline_config_package_require"
-vp = "local"
-comment = "Only the ES module of the package sets `fmt`. The config loads the CommonJS file, so `--init` adds the block and `vp fmt` finds it."
-steps = [
-  { argv = ["vpt", "write-file", "node_modules/@app/config/package.json", "{ \"name\": \"@app/config\", \"exports\": { \"import\": \"./index.mjs\", \"require\": \"./index.cjs\" } }\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/@app/config/index.mjs", "export const fmt = { semi: false };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "node_modules/@app/config/index.cjs", "module.exports = { base: '/site/' };\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "vite.config.cjs", "const { defineConfig } = require('vite-plus');\nconst shared = require('@app/config');\n\nmodule.exports = defineConfig({ ...shared, server: { port: 3000 } });\n"], snapshot = false },
-  ["vp", "fmt", "--init"],
-  ["vpt", "print-file", "vite.config.cjs"],
-  ["vp", "fmt", "--check", "vite.config.cjs"],
+  ["vpt", "print-file", "vite.config.ts", ".oxfmtrc.json"],
+  ["vpt", "stat-file", ".oxlintrc.json", "--assert", "missing"],
 ]

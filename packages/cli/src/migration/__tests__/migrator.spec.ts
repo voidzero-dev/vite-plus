@@ -22,7 +22,6 @@ import {
 } from '../../utils/constants.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile as readJson } from '../../utils/json.ts';
-import { displayRelative } from '../../utils/path.ts';
 import type { RetainedImportDependencies } from '../migrator/shared.ts';
 import { DISABLED_IMPORT_RULE_CONFIG } from '../migrator/shared.ts';
 import type { MigrationReport } from '../report.ts';
@@ -12594,79 +12593,6 @@ export default defineConfig({
     expect(rerunReport.warnings).toEqual([]);
   });
 
-  it('replaces the injected defaults in each result of the config function', () => {
-    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
-    fs.writeFileSync(
-      viteConfigPath,
-      `import { defineConfig } from 'vite-plus';
-export default defineConfig(({ command }) => {
-  if (command === 'serve') {
-    return { fmt: {}, server: {} };
-  }
-  return { fmt: { ignorePatterns: ['src/routeTree.gen.ts'] }, build: {} };
-});
-`,
-    );
-    fs.writeFileSync(path.join(tmpDir, '.oxfmtrc.json'), '{ "semi": false }');
-    const report = createMigrationReport();
-
-    mergeViteConfigFiles(tmpDir, true, report);
-
-    const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
-    expect(viteConfig.match(/fmt: /g)).toHaveLength(2);
-    expect(viteConfig.match(/"?semi"?: false/g)).toHaveLength(2);
-    expect(viteConfig.match(/src\/routeTree\.gen\.ts/g)).toHaveLength(2);
-    expect(fs.existsSync(path.join(tmpDir, '.oxfmtrc.json'))).toBe(false);
-    expect(report.warnings).toEqual([]);
-  });
-
-  it.each([
-    [
-      'a comment and a schema',
-      '{\n  "$schema": "./schema.json",\n  // The entry\n  "entry": "src/cli.ts",\n}\n',
-    ],
-    ['a schema on the same line', '{ "$schema": "./schema.json", "entry": "src/cli.ts" }'],
-    ['a list', '[{ "entry": "src/cli.ts" }, { "entry": "src/index.ts" }]'],
-  ])('keeps tsdown.config.json if a preset can replace the new pack config: %s', (_, json) => {
-    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
-    const viteConfig = `import preset from '@repo/preset';\nexport default { ...preset };\n`;
-    fs.writeFileSync(viteConfigPath, viteConfig);
-    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), json);
-    const report = createMigrationReport();
-
-    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(true);
-
-    expect(fs.readFileSync(viteConfigPath, 'utf8')).toMatch(
-      /\.\.\.preset,\s*pack: [^]*"src\/cli\.ts"/,
-    );
-    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(true);
-    expect(report.warnings).toEqual([
-      expect.stringMatching(
-        /^Preserved \S+tsdown\.config\.json because another object in vite\.config\.ts can also set the pack config\. Check that the merged config applies, then delete the file\.$/,
-      ),
-    ]);
-
-    // A later migration keeps the file if it has other settings than the block.
-    fs.writeFileSync(
-      path.join(tmpDir, 'tsdown.config.json'),
-      '{ "entry": "src/cli.ts", "dts": true }',
-    );
-    const secondReport = createMigrationReport();
-    expect(mergeTsdownConfigFile(tmpDir, true, secondReport)).toBe(false);
-    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(true);
-    expect(secondReport.warnings).toEqual([
-      expect.stringMatching(
-        /^Preserved \S+tsdown\.config\.json because vite\.config\.ts already has a pack config\. Merge it manually\.$/,
-      ),
-    ]);
-
-    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.json'), json);
-    const thirdReport = createMigrationReport();
-    expect(mergeTsdownConfigFile(tmpDir, true, thirdReport)).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, 'tsdown.config.json'))).toBe(false);
-    expect(thirdReport.warnings).toEqual([]);
-  });
-
   it.each([
     ['ts', "export const externals = ['vue', 'export default'];"],
     ['js', '// export default {};\nexport function createConfig() { return {}; }'],
@@ -13096,24 +13022,6 @@ describe('detectLegacyGitHooksMigrationCandidate', () => {
     expect(detectLegacyGitHooksMigrationCandidate(tmpDir)).toBe(false);
   });
 });
-
-function preservedStagedWarning(source: string, reason: string): string {
-  return `Preserved the lint-staged rules in ${displayRelative(source)} because ${reason}`;
-}
-
-function existingStagedWarning(directory: string): string {
-  const viteConfig = displayRelative(path.join(directory, 'vite.config.ts'));
-  return preservedStagedWarning(
-    path.join(directory, 'package.json'),
-    `${viteConfig} already has a staged config. Merge them manually.`,
-  );
-}
-
-function skippedDefaultWarning(directory: string, key: string): string {
-  const viteConfig = displayRelative(path.join(directory, 'vite.config.ts'));
-  const defaults = key === 'lint' ? { options: { typeAware: true, typeCheck: true } } : {};
-  return `Skipped the default ${key} config because another object in ${viteConfig} can also set it. If that object does not set it, add \`${key}: ${JSON.stringify(defaults)}\` after it.`;
-}
 
 describe('Git hook setup policy', () => {
   let tmpDir: string;
@@ -13681,226 +13589,53 @@ export default { define: { RULES: JSON.stringify(rules) } };
     );
   });
 
-  it('sets up hooks without the default staged config if a shared object has one', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `const shared = { staged: { '*.ts': 'vp check' } };\nexport default { ...shared };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+  it.each([
+    ['a config', true, {}, '{ fmt: {} }', true],
+    ['a script', false, { format: 'npx prettier --write .' }, '{}', true],
+    ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
+    ['neither', false, null, '{}', false],
+    ['Oxfmt formats the project', true, { format: 'vp fmt src' }, '{}', false],
+    ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
+    ['check settings', true, {}, '{ "check": { lint: false } }', false],
+    ['a check without Oxfmt', true, { lint: 'vp check --no-fmt && vp build' }, '{}', true],
+    ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
+    ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
+    ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
+  ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
+    writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, `export default ${config};\n`);
+    if (hasFile) {
+      fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
+    }
 
     expect(installGitHooks(tmpDir, true)).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(true);
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(
+      `"*": "vp check --fix${noFmt ? ' --no-fmt' : ''}"`,
+    );
   });
 
-  it.each([
-    ['has unknown keys', "import preset from '@repo/preset';"],
-    ['sets staged in one mode', 'const preset = process.env.CI ? { staged: {} } : {};'],
-  ])('skips the default staged config and the hook if a preset %s', (_, declaration) => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `${declaration}\nexport default { ...preset };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+  it('skips the default staged config and the hook next to a spread', () => {
+    writePkgAt(tmpDir, {});
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const viteConfig = `import shared from './shared.ts';\nexport default { ...shared };\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
     const report = createMigrationReport();
 
     expect(installGitHooks(tmpDir, true, report)).toBe(false);
+
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
     expect(readJson(path.join(tmpDir, 'package.json'))).toEqual({});
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    expect(report.warnings).toEqual([
-      'Skipped the pre-commit hook because another object in vite.config.ts can also set the staged config. If that object does not set it, add `staged: {"*":"vp check --fix"}` after it. If it does, add its value there, such as `staged: shared.staged`. Then run `vp migrate --hooks`.',
-    ]);
-  });
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([expect.stringMatching(/^Skipped the pre-commit hook /)]);
 
-  it('adds the default staged config to a JavaScript config if a preset can replace it', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `import preset from '@repo/preset';\nexport default { ...preset };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.js'), viteConfig);
-
+    // The user adds the shared rules, and then runs the hook setup again.
+    fs.writeFileSync(
+      viteConfigPath,
+      viteConfig.replace('...shared', '...shared, staged: shared.staged'),
+    );
     expect(installGitHooks(tmpDir, true)).toBe(true);
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.js'), 'utf8')).toMatch(
-      /staged: \{[^}]*\},\s*\.\.\.preset/,
-    );
-  });
-
-  it('adds no default staged config after an assignment', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `import { defineConfig } from 'vite-plus';\nimport { load } from '@repo/preset';\nexport default defineConfig(() => {\n  const config = load();\n  config.staged = { '*.ts': 'vp check' };\n  return config;\n});\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
-    const report = createMigrationReport();
-
-    expect(installGitHooks(tmpDir, true, report)).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(true);
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    expect(report.warnings).toEqual([]);
-  });
-
-  it('asks for a manual step if a branch returns an object that a merge cannot edit', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `import { defineConfig } from 'vite-plus';\nimport shared from '@repo/preset';\nexport default defineConfig(({ mode }) => {\n  if (mode === 'test') return { base: '/' };\n  return shared();\n});\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
-    const report = createMigrationReport();
-
-    injectLintTypeCheckDefaults(tmpDir, true, report);
-    injectFmtDefaults(tmpDir, true, report);
-    expect(installGitHooks(tmpDir, true, report)).toBe(false);
-
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    const file = displayRelative(path.join(tmpDir, 'vite.config.ts'));
-    expect(report.warnings).toEqual([`Failed to merge staged config into ${file}`]);
-    expect(report.manualSteps).toEqual([
-      expect.stringContaining(`Please add staged config to ${file} manually`),
-    ]);
-  });
-
-  it('names the settings of a default block that it skips', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    const viteConfig = `import shared from '@repo/preset';\nexport default { ...shared };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
-    const report = createMigrationReport();
-
-    injectFmtDefaults(tmpDir, true, report, new Set(['@tanstack/react-start']));
-    injectCreateDefaultTemplate(tmpDir, '@acme', true, report);
-
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    expect(report.warnings).toEqual([
-      expect.stringMatching(
-        /add `fmt: \{"ignorePatterns":\["src\/routeTree\.gen\.ts"\]\}` after it\.$/,
-      ),
-      expect.stringMatching(/add `create: \{"defaultTemplate":"@acme"\}` after it\.$/),
-    ]);
-  });
-
-  it('removes the warning about a default block if a later merge adds the config', () => {
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
-    fs.writeFileSync(
-      path.join(tmpDir, 'vite.config.ts'),
-      `import shared from '@repo/preset';\nexport default { ...shared };\n`,
-    );
-    const report = createMigrationReport();
-
-    injectLintTypeCheckDefaults(tmpDir, true, report);
-    injectFmtDefaults(tmpDir, true, report);
-    fs.writeFileSync(
-      path.join(tmpDir, '.oxlintrc.json'),
-      '{ "rules": { "no-debugger": "error" } }',
-    );
-    mergeViteConfigFiles(tmpDir, true, report);
-
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toMatch(
-      /\.\.\.shared,\s*lint: \{/,
-    );
-    expect(report.warnings.filter((warning) => warning.startsWith('Skipped'))).toEqual([
-      skippedDefaultWarning(tmpDir, 'fmt'),
-    ]);
-  });
-
-  it('keeps lint-staged rules that a shared staged config would replace', () => {
-    const rules = { '*.js': 'eslint --fix' };
-    writePkgAt(tmpDir, { devDependencies: { 'lint-staged': '^16.2.7' }, 'lint-staged': rules });
-    const viteConfig = `const shared = { staged: { '*.ts': 'vp check' } };\nexport default { ...shared };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
-    const report = createMigrationReport();
-
-    // `vp staged` uses the shared config, so the hook has a use.
-    expect(installGitHooks(tmpDir, true, report)).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(true);
-    expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty('lint-staged', rules);
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    expect(report.warnings).toEqual([existingStagedWarning(tmpDir)]);
-  });
-
-  it('warns about lint-staged rules next to a staged config that a preset can replace', () => {
-    const rules = { '*.js': 'eslint --fix' };
-    writePkgAt(tmpDir, { devDependencies: { 'lint-staged': '^16.2.7' }, 'lint-staged': rules });
-    const viteConfig = `import preset from '@repo/preset';\nexport default { staged: { '*.css': 'stylelint' }, ...preset };\n`;
-    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
-    const report = createMigrationReport();
-
-    expect(installGitHooks(tmpDir, true, report)).toBe(true);
-
-    expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty('lint-staged', rules);
-    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
-    expect(report.warnings).toEqual([existingStagedWarning(tmpDir)]);
-  });
-
-  it.each(['the first migration', 'the hook setup'])(
-    'keeps lint-staged rules next to the staged config of the project: %s',
-    (step) => {
-      const rules = { '*.js': 'eslint --fix' };
-      writePkgAt(tmpDir, { devDependencies: { 'lint-staged': '^16.2.7' }, 'lint-staged': rules });
-      const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
-      fs.writeFileSync(viteConfigPath, `export default { staged: { '*.css': 'stylelint' } };\n`);
-      const report = createMigrationReport();
-
-      if (step === 'the first migration') {
-        const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
-        rewriteStandaloneProject(tmpDir, workspace, false, true, report);
-      }
-      expect(installGitHooks(tmpDir, true, report)).toBe(true);
-
-      expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty('lint-staged', rules);
-      const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
-      expect(viteConfig.match(/\bstaged: .*?\}/g)).toEqual(["staged: { '*.css': 'stylelint' }"]);
-      expect(report.warnings).toEqual([existingStagedWarning(tmpDir)]);
-    },
-  );
-
-  it('warns once about lint-staged rules that a preset can replace without a report', () => {
-    const rules = { '*.js': 'eslint --fix', '*.ts': 'oxlint --fix' };
-    writePkgAt(tmpDir, { 'lint-staged': rules });
-    fs.writeFileSync(
-      path.join(tmpDir, 'vite.config.ts'),
-      `import preset from '@repo/preset';\nexport default { ...preset };\n`,
-    );
-    const warn = vi.spyOn(promptLog, 'warn').mockImplementation(() => undefined);
-
-    // `vp create` has no report.
-    try {
-      const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
-      rewriteStandaloneProject(tmpDir, workspace, false, true);
-      expect(installGitHooks(tmpDir, true)).toBe(true);
-      expect(warn.mock.calls).toEqual([
-        [expect.stringContaining('can also set the staged config')],
-      ]);
-    } finally {
-      warn.mockRestore();
-    }
-
-    expect(readJson(path.join(tmpDir, 'package.json'))).toHaveProperty('lint-staged', rules);
-  });
-
-  it('warns once for each workspace package that keeps its lint-staged rules', () => {
-    const rules = { '*.js': 'eslint --fix' };
-    const directories = [tmpDir, path.join(tmpDir, 'packages/a'), path.join(tmpDir, 'packages/b')];
-    for (const [index, directory] of directories.entries()) {
-      fs.mkdirSync(directory, { recursive: true });
-      writePkgAt(directory, { name: `package-${index}`, 'lint-staged': rules });
-      fs.writeFileSync(
-        path.join(directory, 'vite.config.ts'),
-        index === 0
-          ? `import preset from '@repo/preset';\nexport default { ...preset };\n`
-          : `export default { staged: { '*.css': 'stylelint' } };\n`,
-      );
-    }
-    const workspace = {
-      ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
-      isMonorepo: true,
-      // The root can also be a package.
-      packages: ['.', 'packages/a', 'packages/b'].map((name) => ({ name, path: name })),
-    };
-    const report = createMigrationReport();
-
-    rewriteMonorepo(workspace, false, true, report);
-    expect(installGitHooks(tmpDir, true, report)).toBe(true);
-
-    expect(report.warnings).toEqual([
-      expect.stringContaining('can also set the staged config'),
-      existingStagedWarning(directories[1]),
-      existingStagedWarning(directories[2]),
-      skippedDefaultWarning(tmpDir, 'lint'),
-      skippedDefaultWarning(tmpDir, 'fmt'),
-    ]);
-    for (const directory of directories) {
-      expect(readJson(path.join(directory, 'package.json'))).toHaveProperty('lint-staged', rules);
-    }
   });
 
   it.each([
@@ -13908,10 +13643,9 @@ export default { define: { RULES: JSON.stringify(rules) } };
     ['package.json', 'the hook setup'],
     ['.lintstagedrc.json', 'the first migration'],
     ['.lintstagedrc.json', 'the hook setup'],
-  ])('merges and keeps lint-staged rules in %s that a preset can replace: %s', (source, step) => {
+  ])('merges and keeps the lint-staged rules of %s next to a spread: %s', (source, step) => {
     const rules = { '*.js': 'eslint --fix' };
     writePkgAt(tmpDir, {
-      scripts: { precommit: 'lint-staged' },
       devDependencies: { 'lint-staged': '^16.2.7' },
       ...(source === 'package.json' && { 'lint-staged': rules }),
     });
@@ -13926,66 +13660,100 @@ export default { define: { RULES: JSON.stringify(rules) } };
     const report = createMigrationReport();
 
     if (step === 'the first migration') {
-      rewriteStandaloneProject(
-        tmpDir,
-        makeWorkspaceInfo(tmpDir, PackageManager.npm),
-        false,
-        true,
-        report,
-      );
+      const workspace = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+      rewriteStandaloneProject(tmpDir, workspace, false, true, report);
     }
     expect(installGitHooks(tmpDir, true, report)).toBe(true);
 
-    expect(fs.readFileSync(viteConfigPath, 'utf8')).toMatch(
-      /\.\.\.preset,\s*staged: \{\s*"\*\.js": "eslint --fix"\s*\},/,
+    const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
+    expect(viteConfig).toMatch(/\.\.\.preset,\s*staged: \{\s*"\*\.js": "eslint --fix"\s*\},/);
+    expect(viteConfig.match(/staged:/g)).toHaveLength(1);
+    const file = readJson(path.join(tmpDir, source));
+    expect(source === 'package.json' ? file['lint-staged'] : file).toEqual(rules);
+    expect(report.warnings.filter((warning) => warning.startsWith('Kept'))).toEqual([
+      expect.stringMatching(/^Kept the lint-staged rules in .* can also set `staged`\. /),
+    ]);
+
+    // A later migration does not add the rules again.
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), false, true);
+    expect(fs.readFileSync(viteConfigPath, 'utf8').match(/staged:/g)).toHaveLength(1);
+  });
+
+  it.each(['', '...preset, '])('keeps the lint-staged rules next to { %sstaged }', (spread) => {
+    const rules = { '*.js': 'eslint --fix' };
+    writePkgAt(tmpDir, {
+      devDependencies: { 'lint-staged': '^16.2.7' },
+      'lint-staged': rules,
+    });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const viteConfig = `import preset from '@repo/preset';\nexport default { ${spread}staged: { '*.css': 'vp fmt' } };\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
+
+    rewriteStandaloneProject(
+      tmpDir,
+      makeWorkspaceInfo(tmpDir, PackageManager.npm),
+      false,
+      true,
+      report,
     );
-    const pkg = readJson(path.join(tmpDir, 'package.json'));
-    expect(pkg.scripts).toMatchObject({ precommit: 'vp staged' });
-    expect(
-      source === 'package.json' ? pkg['lint-staged'] : readJson(path.join(tmpDir, source)),
-    ).toEqual(rules);
-    expect(report.warnings.filter((warning) => !warning.includes('Skipped the default'))).toEqual([
-      preservedStagedWarning(
-        path.join(tmpDir, source),
-        `another object in ${displayRelative(viteConfigPath)} can also set the staged config. Check that the merged config applies, then delete the rules.`,
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+    expect(readJson(path.join(tmpDir, 'package.json'))['lint-staged']).toEqual(rules);
+    expect(fs.readFileSync(viteConfigPath, 'utf8').match(/staged:/g)).toHaveLength(1);
+    expect(report.warnings.filter((warning) => warning.startsWith('Kept'))).toEqual([
+      expect.stringMatching(
+        /^Kept the lint-staged rules in .*package\.json because .*vite\.config\.ts already has a staged config\. Merge them manually\.$/,
       ),
     ]);
+    // The hook setup is complete.
+    expect(detectLegacyGitHooksMigrationCandidate(tmpDir)).toBe(false);
   });
 
   it.each([
-    ['a config', true, {}, '{ fmt: {} }', true],
-    ['a script', false, { format: 'npx prettier --write .' }, '{}', true],
-    ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
-    ['neither', false, null, '{}', false],
-    ['Oxfmt formats the project', true, { format: 'vp fmt src' }, '{}', false],
-    ['fmt settings', true, {}, '{ fmt: { semi: false } }', false],
-    ['computed fmt settings', true, {}, "{ ['fmt']: { semi: false } }", false],
-    ['check settings', true, {}, '{ "check": { lint: false } }', false],
-    ['spread check settings', true, {}, '{ ...{ check: { lint: false } } }', false],
-    ['settings from another file', true, {}, '{ ...shared }', false],
-    ['a check without Oxfmt', true, { lint: 'vp check --no-fmt && vp build' }, '{}', true],
-    ['a second check with Oxfmt', true, { lint: 'vp check --no-fmt && vp check' }, '{}', false],
-    ['a quoted check', true, { lint: 'concurrently "vp check" "vp check --no-fmt"' }, '{}', false],
-    ['a task with Oxfmt', true, {}, "{ run: { tasks: { format: { command: 'vp fmt' } } } }", false],
-  ])('sets --no-fmt in the hook if Prettier stays: %s', (_, hasFile, scripts, config, noFmt) => {
-    writePkgAt(tmpDir, { scripts, devDependencies: { prettier: '^3.0.0' } });
+    "const config = defineConfig({ staged: {} });\nexport default mergeConfig(config, { base: '/' });\n",
+    'export default defineConfig(() => { const config = { staged: {} }; return config; });\n',
+  ])('sets up the hook for a staged config that it cannot edit: %s', (viteConfig) => {
+    writePkgAt(tmpDir, {});
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
-    fs.writeFileSync(
-      viteConfigPath,
-      `import shared from './shared.ts';\nexport default ${config};\n`,
-    );
-    fs.writeFileSync(
-      path.join(tmpDir, 'shared.ts'),
-      'export default process.env.CI ? { fmt: { semi: false } } : {};\n',
-    );
-    if (hasFile) {
-      fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');
-    }
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
 
-    expect(installGitHooks(tmpDir, true)).toBe(true);
-    expect(fs.readFileSync(viteConfigPath, 'utf8')).toContain(
-      `"*": "vp check --fix${noFmt ? ' --no-fmt' : ''}"`,
-    );
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('names the Vite config without its directory in `vp create`', () => {
+    writePkgAt(tmpDir, {});
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default { ...shared };\n');
+    const warn = vi.spyOn(promptLog, 'warn').mockImplementation(() => {});
+
+    injectLintTypeCheckDefaults(tmpDir, true);
+
+    const warnings = warn.mock.calls.flat();
+    warn.mockRestore();
+    expect(warnings).toEqual([expect.stringContaining(' other code in vite.config.ts, such as')]);
+  });
+
+  it('names the settings of the default blocks that it skips', () => {
+    writePkgAt(tmpDir, {});
+    const viteConfig = `import shared from '@repo/preset';\nexport default { ...shared };\n`;
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+    const report = createMigrationReport();
+
+    injectLintTypeCheckDefaults(tmpDir, true, report);
+    injectFmtDefaults(tmpDir, true, report);
+    injectFmtDefaults(tmpDir, true, report, new Set(['@tanstack/react-start']));
+    injectCreateDefaultTemplate(tmpDir, '@acme', true, report);
+
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('add `lint: {"options":{"typeAware":true,"typeCheck":true}}` to'),
+      expect.stringContaining('add `fmt: {"ignorePatterns":["src/routeTree.gen.ts"]}` to'),
+      expect.stringContaining('add `create: {"defaultTemplate":"@acme"}` to'),
+    ]);
   });
 
   it('keeps formatting in the hook for a Prettier config without the package', () => {
@@ -14621,43 +14389,6 @@ export default defineConfig({
     );
   });
 
-  it('warns once about a tsdown.config.json that a preset can replace after a tsup migration', () => {
-    const packageDir = path.join(tmpDir, 'packages', 'cli');
-    fs.mkdirSync(packageDir, { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{ "name": "root" }');
-    fs.writeFileSync(path.join(packageDir, 'package.json'), '{ "name": "cli" }');
-    fs.writeFileSync(path.join(packageDir, 'tsdown.config.json'), '{ "entry": "src/cli.ts" }');
-    fs.writeFileSync(
-      path.join(packageDir, 'vite.config.ts'),
-      "import preset from '@repo/preset';\nexport default { ...preset, base: '/' };\n",
-    );
-    const report = createMigrationReport();
-
-    mergeTsdownConfigFile(packageDir, true, report);
-    finalizeExistingVitePlusFullConfigs(
-      {
-        ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
-        isMonorepo: true,
-        packages: [{ name: 'cli', path: 'packages/cli' }],
-      },
-      {
-        eslintMigrated: false,
-        prettierMigrated: false,
-        tsupMigrated: true,
-        mergeStandaloneOxc: true,
-        report,
-      },
-    );
-
-    expect(fs.existsSync(path.join(packageDir, 'tsdown.config.json'))).toBe(true);
-    expect(fs.readFileSync(path.join(packageDir, 'vite.config.ts'), 'utf8')).toContain(
-      'src/cli.ts',
-    );
-    expect(report.warnings).toEqual([
-      expect.stringContaining('another object in vite.config.ts can also set the pack config'),
-    ]);
-  });
-
   it('keeps tsdown script, devDependency, and imports when vite.config.ts already has a pack block', () => {
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
     const tsdownConfigPath = path.join(tmpDir, 'tsdown.config.ts');
@@ -14711,7 +14442,7 @@ export default defineConfig({
   it('leaves indirect-export vite.config.ts untouched and preserves tsdown when pack cannot be wired', () => {
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
     const tsdownConfigPath = path.join(tmpDir, 'tsdown.config.ts');
-    const originalViteConfig = `const options = { build: { sourcemap: true } };
+    const originalViteConfig = `const options = createOptions({ build: { sourcemap: true } });
 export default options;
 `;
     const originalTsdownConfig = `import { defineConfig } from 'tsdown';
@@ -17811,6 +17542,61 @@ export default defineConfig({ fmt: sharedFmt });
     expect(pkg.devDependencies).toEqual({ 'vite-plus': 'latest' });
     expect(fs.readFileSync(tsdownConfigPath, 'utf8')).toContain("from 'vite-plus/pack'");
   });
+
+  it('reports a pack config that comes after a spread', () => {
+    writePkgAt(tmpDir, { name: 'cli' });
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(viteConfigPath, 'export default { ...shared };\n');
+    fs.writeFileSync(path.join(tmpDir, 'tsdown.config.ts'), "export default { entry: 'a.ts' };\n");
+    const report = createMigrationReport();
+
+    expect(mergeTsdownConfigFile(tmpDir, true, report)).toBe(true);
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toMatch(/\.\.\.shared,\s*pack: tsdownConfig,/);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('Check that `vp pack` uses the settings of tsdown.config.ts.'),
+    ]);
+  });
+
+  it.each([true, false])(
+    'keeps tsdown.config.json next to a spread: after tsup %s',
+    (tsupMigrated) => {
+      writePkgAt(tmpDir, { name: 'cli' });
+      const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+      const tsdownConfigPath = path.join(tmpDir, 'tsdown.config.json');
+      fs.writeFileSync(
+        viteConfigPath,
+        "import preset from '@repo/preset';\nexport default { ...preset, base: '/' };\n",
+      );
+      fs.writeFileSync(tsdownConfigPath, '{ "entry": "src/cli.ts" }');
+      const report = createMigrationReport();
+
+      if (tsupMigrated) {
+        finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(tmpDir, PackageManager.pnpm), {
+          eslintMigrated: false,
+          prettierMigrated: false,
+          tsupMigrated,
+          mergeStandaloneOxc: true,
+          report,
+        });
+      } else {
+        mergeTsdownConfigFile(tmpDir, true, report);
+      }
+
+      const viteConfig = fs.readFileSync(viteConfigPath, 'utf8');
+      expect(viteConfig).toMatch(/\.\.\.preset,\s*pack: \{[^]*"entry": "src\/cli\.ts" \},/);
+      expect(fs.existsSync(tsdownConfigPath)).toBe(true);
+      expect(report.warnings).toEqual([
+        expect.stringMatching(/^Kept .*tsdown\.config\.json .* can also set `pack`\. /),
+      ]);
+
+      const nextReport = createMigrationReport();
+      expect(mergeTsdownConfigFile(tmpDir, true, nextReport)).toBe(false);
+      expect(nextReport.warnings).toEqual([]);
+      expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+      expect(fs.existsSync(tsdownConfigPath)).toBe(true);
+    },
+  );
 
   it('wires pack after an aliased spread object that mutates pack', () => {
     const caseDir = path.join(tmpDir, 'aliased-spread-pack-mutation');
