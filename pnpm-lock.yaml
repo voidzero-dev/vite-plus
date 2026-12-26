@@ -290,6 +290,9 @@ catalogs:
     lightningcss:
       specifier: ^1.33.0
       version: 1.33.0
+    lint-staged:
+      specifier: ^17.7.1
+      version: 17.7.1
     locate-character:
       specifier: ^3.0.0
       version: 3.0.0
@@ -631,6 +634,9 @@ importers:
       jsonc-parser:
         specifier: 'catalog:'
         version: 3.3.1
+      lint-staged:
+        specifier: 'catalog:'
+        version: 17.7.1
       minimatch:
         specifier: 'catalog:'
         version: 11.0.10
