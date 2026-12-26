@@ -4,18 +4,18 @@ vp = "global"
 steps = [
   { argv = ["vp", "-h"], comment = "show help message" },
   { argv = ["vp", "-V"], comment = "show version" },
-  { argv = ["vp", "install", "-h"], comment = "show install help message" },
-  { argv = ["vp", "add", "-h"], comment = "show add help message" },
-  { argv = ["vp", "remove", "-h"], comment = "show remove help message" },
-  { argv = ["vp", "update", "-h"], comment = "show update help message" },
-  { argv = ["vp", "link", "-h"], comment = "show link help message" },
-  { argv = ["vp", "unlink", "-h"], comment = "show unlink help message" },
-  { argv = ["vp", "dedupe", "-h"], comment = "show dedupe help message" },
-  { argv = ["vp", "outdated", "-h"], comment = "show outdated help message" },
-  { argv = ["vp", "why", "-h"], comment = "show why help message" },
   { argv = ["vp", "info", "-h"], comment = "show info help message" },
   { argv = ["vp", "pm", "-h"], comment = "show pm help message" },
   { argv = ["vp", "pm", "ci", "-h"], comment = "show pm ci help message" },
+  ["vp", "pm", "cache", "--help"],
+  ["vp", "pm", "config", "--help"],
+  ["vp", "pm", "list", "--help"],
+  ["vp", "pm", "owner", "--help"],
+  ["vp", "pm", "pack", "--help"],
+  ["vp", "pm", "prune", "--help"],
+  ["vp", "pm", "publish", "--help"],
+  ["vp", "pm", "view", "--help"],
+  ["vpx", "--help"],
   { argv = ["vp", "env"], comment = "show env help message" },
   { argv = ["vp", "upgrade", "-h"], comment = "show upgrade help message" },
 ]
@@ -26,4 +26,22 @@ vp = "local"
 steps = [
   { argv = ["vp", "-h"], comment = "show help message" },
   { argv = ["vp", "-V"], comment = "show version" },
+]
+
+# Check package manager help once per CLI, independently of the package manager version.
+[[case]]
+name = "package_manager_help"
+vp = ["local", "global"]
+steps = [
+  ["vp", "install", "--help"],
+  ["vp", "add", "--help"],
+  ["vp", "remove", "--help"],
+  ["vp", "update", "--help"],
+  ["vp", "link", "-h"],
+  ["vp", "unlink", "-h"],
+  ["vp", "dedupe", "--help"],
+  ["vp", "outdated", "--help"],
+  ["vp", "why", "--help"],
+  ["vp", "dlx", "--help"],
+  ["vp", "pm", "approve-builds", "--help"],
 ]

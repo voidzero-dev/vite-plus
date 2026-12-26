@@ -2,7 +2,6 @@
 name = "command_publish_yarn4"
 vp = "global"
 steps = [
-  { argv = ["vp", "pm", "publish", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "install"], snapshot = false },
   { argv = ["vp", "pm", "publish", "--dry-run"], comment = "should preview using native yarn npm publish without publishing", continue-on-failure = true },
   { argv = ["vp", "pm", "publish", "--dry-run", "--json"], comment = "should preserve supported native JSON output without publishing", continue-on-failure = true },

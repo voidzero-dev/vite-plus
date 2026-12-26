@@ -3,7 +3,6 @@ name = "command_add_pnpm10"
 vp = ["local", "global"]
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "add", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "add"], comment = "should error because no packages specified", continue-on-failure = true },
   { argv = ["vp", "add", "testnpm2", "-D", "--", "--loglevel=verbose", "--verbose"], comment = "should add package as dev dependencies" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },

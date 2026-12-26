@@ -1,31 +1,5 @@
 # command_pack_pnpm11
 
-## `vp pm pack --help`
-
-should show help
-
-```
-VITE+ - The Unified Toolchain for the Web
-
-Usage: vp pm pack [OPTIONS] [-- <PASS_THROUGH_ARGS>...]
-
-Create a tarball of the package
-
-Arguments:
-  [PASS_THROUGH_ARGS]...  Additional arguments
-
-Options:
-  -r, --recursive                        Pack all workspace packages
-  --filter <PATTERN>                     Filter packages to pack
-  --out <OUT>                            Output path for the tarball
-  --pack-destination <PACK_DESTINATION>  Directory where the tarball will be saved
-  --pack-gzip-level <PACK_GZIP_LEVEL>    Gzip compression level (0-9)
-  --json                                 Output in JSON format
-  -h, --help                             Print help
-
-Documentation: https://viteplus.dev/guide/package-management/
-```
-
 ## `vp pm pack`
 
 should pack current package
