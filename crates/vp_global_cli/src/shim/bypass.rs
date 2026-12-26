@@ -290,6 +290,17 @@ pub(super) fn executable_question(
     Question::new("node", &EXECUTABLE_QUERY, skipped).command(node.as_path(), cwd)
 }
 
+/// Ask the `node` from an [`Answer::Node`] for its version. A wrapper can report its
+/// own path, and run the shim for other commands.
+pub(super) fn ask_version(node: &AbsolutePath, cwd: &AbsolutePath) -> Option<String> {
+    let skipped = [directory_of(node.as_path())];
+    let mut command = Question::new("node", &VERSION_QUERY, &skipped).command(node.as_path(), cwd);
+    let output = command.output().ok()?;
+    let is_version = came_back(&output) == Some(false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    is_version.then(|| last_line(&stdout).trim_start_matches('v').to_owned())
+}
+
 /// The answer of a `node` to [`executable_question`].
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Answer {

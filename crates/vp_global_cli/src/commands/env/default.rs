@@ -112,7 +112,10 @@ pub async fn execute(
     if no_install && has_install {
         vp_shared::output::note("Defaults will be downloaded on first use.");
     }
-    if system_node.is_some() && config.node_shim_mode == ShimMode::SystemFirst {
+    if system_node.is_some()
+        && config.node_shim_mode == ShimMode::SystemFirst
+        && !vp_shared::EnvConfig::get().env_forbidden
+    {
         vp_shared::output::note(
             "System-first mode uses the system Node.js in pinned projects too. Run `vp env on node` to use managed versions there.",
         );

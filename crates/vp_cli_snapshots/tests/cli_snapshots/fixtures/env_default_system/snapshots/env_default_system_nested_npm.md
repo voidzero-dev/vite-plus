@@ -40,3 +40,18 @@ VITE+ - The Unified Toolchain for the Web
 npm: the system Node.js
 pnpm: the Vite+ shim
 ```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} node apply-env-print.cjs node npm`
+
+`vp env print` adds only `node` to PATH.
+
+```
+vp env print node
+node: the system Node.js
+pnpm: the Vite+ shim
+npm: the system Node.js
+vp env print npm
+node: the system Node.js
+pnpm: the Vite+ shim
+npm: the system Node.js
+```

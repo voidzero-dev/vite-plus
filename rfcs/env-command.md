@@ -1004,7 +1004,8 @@ projects with a version too.
   `<CACHE>/system-node` that contains only a link to `node` goes first. The
   directory of the system Node.js can contain unrelated tools. Windows restricts
   links, so its directory goes first there, and its global packages come before
-  the shims in scripts.
+  the shims in scripts. `vp env print` prints the same directory, so npm and the
+  other tools stay the shims.
 - **Ignored version**: An invalid project version, such as `lts/*` in
   `devEngines.runtime` with `onFail` set to `warn`, selects no version. A shim
   reports it at most once an hour, because the output of the tool must stay as it
@@ -1017,6 +1018,9 @@ projects with a version too.
   default `system` applies to them, because it needs no managed version.
 - **No managed version**: Global packages and the JavaScript of the global CLI
   need a managed version, and use the latest LTS.
+- **`VP_ENV_FORBIDDEN=1`**: The shims fail and search no PATH, so the default
+  `system` does not apply. `vp env default` checks only the first `node` on PATH. If
+  that is the shim, the command suggests `vp env off node`.
 
 ### Node.js Mode Commands
 

@@ -1169,17 +1169,9 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     // Optional debug env vars
     if std::env::var(env_vars::VP_DEBUG_SHIM).is_ok() {
         if let Some(resolution) = resolution.as_ref() {
-            // SAFETY: Setting env vars at this point before exec is safe
-            unsafe {
-                std::env::set_var(env_vars::VP_ACTIVE_NODE, &resolution.version);
-                std::env::set_var(env_vars::VP_RESOLVE_SOURCE, &resolution.source);
-            }
+            set_active_node(&resolution.version, &resolution.source);
         } else if let Some(version) = read_node_version(&node_path) {
-            // SAFETY: Setting env vars at this point before exec is safe
-            unsafe {
-                std::env::set_var(env_vars::VP_ACTIVE_NODE, version);
-                std::env::set_var(env_vars::VP_RESOLVE_SOURCE, "system PATH");
-            }
+            set_active_node(&version, "system PATH");
         }
     }
 
@@ -1241,6 +1233,15 @@ fn node_prefix_from_binary(node_path: &AbsolutePath) -> AbsolutePathBuf {
     #[cfg(not(windows))]
     let prefix = node_path.parent().and_then(AbsolutePath::parent);
     prefix.expect("Node.js has no installation prefix").to_absolute_path_buf()
+}
+
+/// Tell the tool which Node.js it runs on. Call it only before the shim runs the tool.
+pub(super) fn set_active_node(version: &str, source: &str) {
+    // SAFETY: Setting env vars at this point before exec is safe
+    unsafe {
+        std::env::set_var(env_vars::VP_ACTIVE_NODE, version);
+        std::env::set_var(env_vars::VP_RESOLVE_SOURCE, source);
+    }
 }
 
 fn read_node_version(node_path: &AbsolutePath) -> Option<String> {

@@ -133,6 +133,23 @@ No version pinned.
 No package manager pinned.
 ```
 
+## `vpt write-file $VP_HOME/cache/system-node `
+
+This file prevents the link to node.
+
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_SHELL=bash vp env print node`
+
+Without the link, the command prints the directory of the system Node.js.
+
+```
+VITE+ - The Unified Toolchain for the Web
+
+warn: Failed to create a link to node: Not a directory (os error 20). All tools in <workspace>/system-bin come before the Vite+ shims.
+# Add to your shell to use this environment for this session:
+export PATH="<workspace>/system-bin:$PATH"
+```
+
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} vp env off node`
 
 

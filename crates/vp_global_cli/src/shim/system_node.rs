@@ -6,12 +6,14 @@
 
 use std::{ffi::OsStr, fs::File, io::Read, path::Path};
 
-use vp_shared::{PrependOptions, ToolPathEnv};
+use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     bypass::{self, Answer, Outcome},
-    dispatch::{is_outside_vite_plus, warn_ignored_version},
+    dispatch::{
+        is_outside_vite_plus, resolve_env_forbidden_tool, set_active_node, warn_ignored_version,
+    },
 };
 use crate::error::Error;
 
@@ -20,6 +22,7 @@ pub(super) async fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -
     match bypass::select_next_tool("node", args, cwd, &env, is_outside_vite_plus) {
         Outcome::Found(node) => {
             warn_ignored_version(cwd).await;
+            set_debug_variables(cwd).await;
             Some(node.run(args, env))
         }
         Outcome::NotFound { .. } => None,
@@ -36,35 +39,63 @@ pub(super) async fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -
     }
 }
 
+/// Set the variables of `VP_DEBUG_SHIM`. The next `node` on PATH can be a version
+/// manager, so only the executable shows the version that runs.
+async fn set_debug_variables(cwd: &AbsolutePath) {
+    // The shim that asks the question sets them. A question must not start another.
+    if std::env::var_os(env_vars::VP_DEBUG_SHIM).is_none() || bypass::is_question() {
+        return;
+    }
+    if let Ok(Some(node)) = resolve(cwd).await
+        && let Some(version) = bypass::ask_version(&node, cwd)
+    {
+        set_active_node(&version, "system PATH");
+    }
+}
+
 /// Find the executable of the Node.js that [`run`] runs in `cwd`, or `None`
-/// when that is the latest LTS.
+/// when that is the latest LTS. With `VP_ENV_FORBIDDEN=1`, only the first `node` on
+/// PATH can run.
 pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
+    if let Some(node) = resolve_env_forbidden_tool("node") {
+        return find_executable(&node?, &[], cwd).await;
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut skipped = bypass::asked_directories("node");
     while let Some((node, _)) =
         bypass::next_system_tool("node", &path, &skipped, cwd, is_outside_vite_plus)
     {
-        // On Windows, the shim of a manager can also be a `node.exe`.
-        if cfg!(unix) && is_installation(&node) {
-            return Ok(Some(link_target(node)));
-        }
         skipped.push(bypass::directory_of(node.as_path()));
-        let question = bypass::executable_question(&node, &skipped, cwd);
-        let error = match tokio::process::Command::from(question).output().await {
-            Ok(output) => match bypass::read_executable(&output) {
-                Answer::Node(executable) => return Ok(Some(executable)),
-                // A manager without a version runs the next `node` on PATH.
-                Answer::Shim => continue,
-                Answer::Failed(error) => error,
-            },
-            Err(error) => error.to_string(),
-        };
-        let node = node.as_path().display();
-        return Err(Error::Other(
-            format!("The system Node.js at {node} does not run: {error}").into(),
-        ));
+        if let Some(executable) = find_executable(&node, &skipped, cwd).await? {
+            return Ok(Some(executable));
+        }
     }
     Ok(None)
+}
+
+/// Find the executable that `node` runs in `cwd`, or `None` if `node` is a version
+/// manager without a version, which runs the next `node` on PATH. `skipped` contains
+/// the directories of `node` and of the managers before it.
+async fn find_executable(
+    node: &AbsolutePath,
+    skipped: &[String],
+    cwd: &AbsolutePath,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    // On Windows, the shim of a manager can also be a `node.exe`.
+    if cfg!(unix) && is_installation(node) {
+        return Ok(Some(link_target(node.to_absolute_path_buf())));
+    }
+    let question = bypass::executable_question(node, skipped, cwd);
+    let error = match tokio::process::Command::from(question).output().await {
+        Ok(output) => match bypass::read_executable(&output) {
+            Answer::Node(executable) => return Ok(Some(executable)),
+            Answer::Shim => return Ok(None),
+            Answer::Failed(error) => error,
+        },
+        Err(error) => error.to_string(),
+    };
+    let node = node.as_path().display();
+    Err(Error::Other(format!("The system Node.js at {node} does not run: {error}").into()))
 }
 
 /// Whether `node` is in a Node.js installation with headers, and needs no question.
@@ -89,10 +120,8 @@ fn is_installation(node: &AbsolutePath) -> bool {
 /// The managed shims come before the system Node.js, and select a Node.js for
 /// each directory. The scripts of a package manager or a task must keep the
 /// Node.js of their parent, also in a package with its own `engines.node`.
-/// The directory of `node` can contain unrelated tools, so only a link to `node`
-/// goes on PATH.
 pub(crate) fn prepend(env: &mut ToolPathEnv, node: &AbsolutePath) -> std::io::Result<()> {
-    match platform::node_directory(node) {
+    match node_directory(node) {
         Ok(directory) => env.prepend(directory, &["node"], PrependOptions::default()),
         Err(error) => {
             // The shims still select the system Node.js in a directory without a pin.
@@ -102,19 +131,27 @@ pub(crate) fn prepend(env: &mut ToolPathEnv, node: &AbsolutePath) -> std::io::Re
     }
 }
 
-/// Whether `node` is a link from [`prepend`], which a child process finds first.
+/// The directory that puts `node` on PATH.
+///
+/// The directory of `node` can contain unrelated tools, which must not come before
+/// the managed shims. On Unix, this directory contains only a link to `node`.
+pub(crate) fn node_directory(node: &AbsolutePath) -> std::io::Result<AbsolutePathBuf> {
+    platform::node_directory(node)
+}
+
+/// Whether `node` is a link from [`node_directory`].
 pub(super) fn is_link(node: &AbsolutePath) -> bool {
     node.as_path().starts_with(links_directory())
 }
 
-/// Whether a parent command used [`prepend`]. The first `node` on PATH can still be
+/// Whether PATH contains a link from [`node_directory`]. The first `node` can still be
 /// another file, because Yarn puts a wrapper of its Node.js first for its scripts.
 pub(super) fn is_linked_on_path(path: &OsStr) -> bool {
     let links = links_directory();
     std::env::split_paths(path).any(|entry| entry.starts_with(&links))
 }
 
-/// The Node.js behind `node`, if it is a link from [`prepend`].
+/// The Node.js behind `node`, if it is a link from [`node_directory`].
 fn link_target(node: AbsolutePathBuf) -> AbsolutePathBuf {
     if !is_link(&node) {
         return node;

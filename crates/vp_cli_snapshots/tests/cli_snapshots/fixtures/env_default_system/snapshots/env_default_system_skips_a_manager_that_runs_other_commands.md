@@ -51,3 +51,12 @@ The shim that the manager runs during a question must not print the only warning
 warn: devEngines.runtime.version "lts/*" in <workspace>/alias-warn/package.json is not a valid semver range (see devEngines spec), ignoring
 npm: the system Node.js
 ```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin VP_DEBUG_SHIM=1 node report-debug.cjs`
+
+The diagnostics name the Node.js that runs, not the manager.
+
+```
+VP_ACTIVE_NODE is the version of this Node.js: true
+VP_RESOLVE_SOURCE: system PATH
+```

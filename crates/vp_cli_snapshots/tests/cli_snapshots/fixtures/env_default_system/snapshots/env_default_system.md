@@ -120,3 +120,21 @@ vp env current: managed Node.js <version>, source: .node-version
 vp env current shows the version of that Node.js: true
 vp env which: managed Node.js <version>
 ```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH} VP_DEBUG_SHIM=1 node report-debug.cjs`
+
+The diagnostics of the shim name the system Node.js.
+
+```
+VP_ACTIVE_NODE is the version of this Node.js: true
+VP_RESOLVE_SOURCE: system PATH
+```
+
+## `cd pinned && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH} VP_DEBUG_SHIM=1 node ../report-debug.cjs`
+
+They name the pin in a pinned project.
+
+```
+VP_ACTIVE_NODE is the version of this Node.js: true
+VP_RESOLVE_SOURCE: .node-version
+```
