@@ -16,6 +16,8 @@ const rolldown = loadRolldown('rolldown');
 export const namespace: typeof Rolldown = rolldown;
 
 export const RUNTIME_MODULE_ID: typeof Rolldown.RUNTIME_MODULE_ID = rolldown.RUNTIME_MODULE_ID;
+export const RolldownMagicString: typeof Rolldown.RolldownMagicString =
+  rolldown.RolldownMagicString;
 export const VERSION: typeof Rolldown.VERSION = rolldown.VERSION;
 export const build: typeof Rolldown.build = rolldown.build;
 export const watch: typeof Rolldown.watch = rolldown.watch;

@@ -7,3 +7,4 @@ const utils: Utils = loadRolldown('rolldown/utils');
 
 export const Visitor: Utils['Visitor'] = utils.Visitor;
 export const parse: Utils['parse'] = utils.parse;
+export const parseSync: Utils['parseSync'] = utils.parseSync;
