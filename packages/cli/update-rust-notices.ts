@@ -40,7 +40,7 @@ const crates = new Map(
 );
 const labels = new Set([
   ...crates.keys(),
-  ...targets.flatMap((target) => listComponents(packages, target)).map(({ label }) => label),
+  ...targets.flatMap((target) => listComponents(target)).map(({ label }) => label),
 ]);
 const notices = readRustNotices();
 const findMissing = () => [...labels].flatMap((label) => findNotice(notices, label).missing);
