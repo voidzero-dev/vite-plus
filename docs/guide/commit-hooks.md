@@ -80,12 +80,12 @@ If `core.hooksPath` points to another hook directory, `vp config` skips dispatch
 
 After migrating from Husky, existing clones can retain a local `core.hooksPath` of `.husky` or `.husky/_`. `vp config` and `vp hooks enable` automatically replace this stale setting when all of these conditions are met:
 
-- The old directory is missing or empty, or `core.hooksPath` is `.husky/_` and that directory has only unchanged files that Husky 9 generated. Husky ignores these files in Git, so they stay in existing clones after pulling a migration commit.
+- The old directory is missing or empty, or `core.hooksPath` is `.husky/_` and that directory has only unchanged files that Husky 9.1.3 to 9.1.7 generated. Husky ignores these files in Git, so they stay in existing clones after pulling a migration commit.
 - No other files remain in `.husky/`.
 - The Vite+ hooks directory contains a hook script.
 - The repository and ancestor package manifests no longer declare Husky dependencies, configuration, or scripts.
 
-If other old files remain, such as a hook script or a changed Husky file, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
+If other old files remain, such as a hook script, a changed Husky file, or the files of an older Husky version, both commands preserve the configuration and report that the migrated Vite+ hooks are not running. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
 
 ```bash
 vp hooks enable --replace-husky

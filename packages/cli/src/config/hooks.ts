@@ -606,27 +606,18 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
 }
 
 /**
- * SHA-256 of each file that a Husky 9 release writes to `.husky/_`. These files
- * only call the hooks in `.husky/`, so they hold no checks of the project.
+ * SHA-256 of each file that Husky 9.1.3 to 9.1.7 write to `.husky/_`. These files
+ * only call the hooks in `.husky/`, so they hold no checks of the project. The
+ * files of other versions need an explicit replacement.
  */
 const GENERATED_HUSKY_FILE_HASHES = new Set([
   // .gitignore
   '684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1',
-  // Hook stubs: 9.0.1 to 9.1.0, 9.1.1 to 9.1.7
-  'ac0574d1de5337c5d034f8ea867d42b2e5c41faa68a9ee663a49f1c448c91072',
+  // Hook stubs
   '34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2',
-  // h: 9.0.1, 9.0.2 to 9.0.5, 9.0.6, 9.0.7 to 9.0.10, 9.0.11, 9.1.0 to 9.1.1, 9.1.2, 9.1.3 to 9.1.7
-  'd6aaa6f3f7c11008c525e649161df4a93152f1e55d0887fa1d7b8d622735d380',
-  'b02cb91cab7125a9e906be723a1b85297fc435a8307d429ae845546b4ee0ecde',
-  '9db5d129c4eb822a773157d98cd8fb8f1b156b85e3193117fefe527ca6d45e91',
-  '3b2cb21335e544b4ebce658ca47af4a69d2c77026cc4d3f8b2227c34d062b207',
-  '548990e1c11285694096184993d907b258d41235461a7ca2551e3b53ff9d3a38',
-  'c029a943acea5d6e2ddbaa271a1fb22c2da55d56b5c6fb59ca804ac9a4018708',
-  'ae3413a8fe2b39372de48bdc9691f42055f089c0c7529834b2fb07a131585b6a',
+  // h
   '70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680',
-  // husky.sh: 9.0.1 to 9.0.11 (empty), 9.1.0, 9.1.2 to 9.1.3, 9.1.4 to 9.1.7
-  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-  '06066ea99512f392fa7cb8fd21eb0ed18e5f110ef017ddf322eeb732649c2f83',
+  // husky.sh: 9.1.3, 9.1.4 to 9.1.7
   'ce73c58739f81ba56686a0be0d956abcfde81f63662ee5769581a82d6b9bee91',
   '21122903fca7209a13c991e5be68780636e28f1b8f0ae7ea07ed0065dfe37268',
 ]);
@@ -901,19 +892,16 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     !hooksPathsEqual(existingHooksPath, location.target, location.toplevel)
   ) {
     replacement = getHuskyReplacement(existingHooksPath, location, options.replaceHusky === true);
-    if (
-      replacement === null ||
-      replacement.kind === 'non-empty' ||
-      replacement.kind === 'blocked'
-    ) {
-      const guidance =
-        replacement?.kind === 'non-empty'
-          ? `. Vite+ hooks at ${displayHooksDir(location)} are not active. Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`
-          : replacement?.kind === 'blocked'
-            ? `: ${replacement.reason}`
-            : '';
+    if (replacement?.kind === 'non-empty') {
       return {
-        message: `core.hooksPath is already set to "${existingHooksPath}", skipping${guidance}`,
+        message: `Vite+ hooks at ${displayHooksDir(location)} are not running in this clone because core.hooksPath is still "${existingHooksPath}". Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`,
+        isError: false,
+      };
+    }
+    if (replacement === null || replacement.kind === 'blocked') {
+      const reason = replacement ? `: ${replacement.reason}` : '';
+      return {
+        message: `core.hooksPath is already set to "${existingHooksPath}", skipping${reason}`,
         isError: false,
       };
     }

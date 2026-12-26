@@ -343,7 +343,7 @@ describe('install', { timeout: 15_000 }, () => {
       process.chdir(tmp);
 
       expect(install()).toEqual({
-        message: expect.stringContaining('core.hooksPath is already set to ".husky/_", skipping'),
+        message: expect.stringContaining('because core.hooksPath is still ".husky/_"'),
         isError: false,
       });
       expect(execSync('git config --local core.hooksPath', { cwd: tmp }).toString().trim()).toBe(
@@ -447,7 +447,7 @@ describe('install', { timeout: 15_000 }, () => {
       const result = setup();
 
       expect(result.isError).toBe(false);
-      expect(result.message).not.toContain('skipping');
+      expect(result.message).not.toContain('--replace-husky');
       expect(getHooksPath()).toBe('.vite-hooks/_');
       for (const [name, contents] of Object.entries(files)) {
         expect(readFileSync(join(internal, name), 'utf8')).toBe(contents);
@@ -455,17 +455,9 @@ describe('install', { timeout: 15_000 }, () => {
       expect(install()).toEqual({ message: '', isError: false });
     });
 
-    it('include the files of older Husky 9 releases', () => {
-      // Husky 9.0.11 writes an empty husky.sh and another stub.
-      writeFileSync(join(internal, 'husky.sh'), '');
-      writeFileSync(join(internal, 'pre-commit'), '#!/usr/bin/env sh\n. "${0%/*}/h"');
-
-      expect(install()).toEqual({ message: '', isError: false });
-      expect(getHooksPath()).toBe('.vite-hooks/_');
-    });
-
     it.each([
       ['a changed hook stub', '.husky/_/pre-commit', `${huskyStub}\nnpm test\n`],
+      ['a hook stub of Husky 9.0', '.husky/_/pre-commit', '#!/usr/bin/env sh\n. "${0%/*}/h"'],
       ['a changed dispatcher', '.husky/_/h', `${HUSKY_DISPATCHER}\nnpm test\n`],
       ['an unknown file', '.husky/_/helper.sh', 'npm test\n'],
       ['a project hook', '.husky/pre-push', 'npm test\n'],
@@ -475,7 +467,9 @@ describe('install', { timeout: 15_000 }, () => {
       for (const setup of [install, enable]) {
         const skipped = setup();
         expect(skipped.isError).toBe(false);
-        expect(skipped.message).toContain('Vite+ hooks at .vite-hooks are not active');
+        expect(skipped.message).toContain(
+          'Vite+ hooks at .vite-hooks are not running in this clone',
+        );
         expect(skipped.message).toContain('vp hooks enable --replace-husky');
         expect(existsSync(join(tmp, '.vite-hooks', '_'))).toBe(false);
       }
@@ -511,7 +505,9 @@ describe('install', { timeout: 15_000 }, () => {
       mkdirSync(join(tmp, '.vite-hooks'));
       writeFileSync(join(tmp, '.vite-hooks', 'pre-commit'), 'exit 0\n');
       process.chdir(tmp);
-      expect(install().message).toContain('Vite+ hooks at .vite-hooks are not active');
+      expect(install().message).toContain(
+        'Vite+ hooks at .vite-hooks are not running in this clone',
+      );
       expect(enable(undefined, { replaceHusky: true }).message).toContain(
         'Replaced core.hooksPath ".husky"',
       );
@@ -596,7 +592,9 @@ describe('install', { timeout: 15_000 }, () => {
         for (const setup of [install, enable]) {
           expect(setup()).toEqual({
             message: expect.stringContaining(
-              'core.hooksPath is already set to ".husky/_", skipping',
+              kind === 'symlinked hook'
+                ? 'core.hooksPath is already set to ".husky/_", skipping'
+                : 'because core.hooksPath is still ".husky/_"',
             ),
             isError: false,
           });
@@ -669,9 +667,7 @@ describe('install', { timeout: 15_000 }, () => {
       expect(before.status).toBe(1);
       expect(before.stderr).toContain('original hook rejected');
       expect(install()).toEqual({
-        message: expect.stringContaining(
-          `core.hooksPath is already set to "${hooksPath}", skipping`,
-        ),
+        message: expect.stringContaining(`because core.hooksPath is still "${hooksPath}"`),
         isError: false,
       });
       const after = runHook();
