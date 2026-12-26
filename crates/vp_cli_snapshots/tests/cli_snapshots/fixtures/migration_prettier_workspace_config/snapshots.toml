@@ -1,0 +1,11 @@
+[[case]]
+name = "migration_prettier_workspace_config"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-hooks"], comment = "a script loads the config that stays in packages/app, so keep the packages that it can load" },
+  ["vpt", "print-file", "packages/app/package.json"],
+  { argv = ["vp", "run", "generate"], cwd = "packages/app", snapshot = false },
+  { argv = ["vpt", "print-file", "packages/app/output.js"], comment = "the script still formats with the shared config of packages/app and its plugin" },
+]

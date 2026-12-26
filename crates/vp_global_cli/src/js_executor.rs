@@ -11,6 +11,7 @@ use vp_js_runtime::{
 };
 use vp_shared::{PrependOptions, ToolPathEnv, env_vars};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
+use vt_str::Str;
 
 use crate::{
     commands::{
@@ -163,16 +164,25 @@ impl JsExecutor {
             .ok_or(Error::JsScriptsDirNotFound)
     }
 
-    /// Identify the CLI's installed runtime without fetching Node.js or its index.
-    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+    /// The Node.js range that the CLI's package.json supports.
+    async fn cli_node_range(&self) -> Option<Str> {
         let cli_dir = self.get_cli_package_dir().ok()?;
         let selected = config::resolve_project_version_source(&cli_dir, false).await.ok()??;
         // Install resolves aliases such as latest and lts/* from the release index.
-        if NodeProvider::is_version_alias(&selected.version) {
-            return None;
-        }
-        let version = NodeProvider::new().find_cached_version_offline(&selected.version).await?;
+        (!NodeProvider::is_version_alias(&selected.version)).then_some(selected.version)
+    }
+
+    /// Identify the CLI's installed runtime without fetching Node.js or its index.
+    pub(crate) async fn cached_cli_runtime(&self) -> Option<JsRuntime> {
+        let range = self.cli_node_range().await?;
+        let version = NodeProvider::new().find_cached_version_offline(&range).await?;
         Some(JsRuntime::managed(JsRuntimeType::Node, &version))
+    }
+
+    /// The installed Node.js version that the CLI can run on without a network.
+    pub(crate) async fn offline_cli_node_version(&self) -> Option<Str> {
+        let range = self.cli_node_range().await?;
+        NodeProvider::new().find_offline_install(&range).await
     }
 
     /// Ensure the CLI runtime is downloaded and cached.
@@ -203,18 +213,29 @@ impl JsExecutor {
     /// 2. Session override (file from `vp env use`)
     /// 3. Project sources (.node-version, devEngines.runtime, engines.node, .nvmrc) —
     ///    delegates to `download_runtime_for_project()` for cache-aware resolution
-    /// 4. User default from config.json
+    /// 4. User default from config.json, which can be the system Node.js
     /// 5. Latest LTS
     pub async fn ensure_project_runtime(
         &mut self,
         project_path: &AbsolutePath,
     ) -> Result<&JsRuntime, Error> {
+        if self.project_runtime.is_none()
+            && let Ok(config) = config::load_config().await
+            && let Some(node) = config::select_system_node(&config, project_path).await?
+        {
+            tracing::info!("Using the system Node.js at {node:?}");
+            self.project_runtime = Some(JsRuntime::from_system(JsRuntimeType::Node, node));
+        }
+        self.ensure_managed_project_runtime(project_path).await
+    }
+
+    /// Like [`Self::ensure_project_runtime`], but does not look for a system Node.js.
+    pub(crate) async fn ensure_managed_project_runtime(
+        &mut self,
+        project_path: &AbsolutePath,
+    ) -> Result<&JsRuntime, Error> {
         if self.project_runtime.is_none() {
             tracing::debug!("Resolving project runtime from {:?}", project_path);
-
-            if let Some(system_runtime) = find_system_node_runtime().await {
-                return Ok(self.project_runtime.insert(system_runtime));
-            }
 
             // 1–2. Session overrides: env var (from `vp env use`), then file
             if let Some(session) = config::resolve_session_version().await? {
@@ -226,13 +247,14 @@ impl JsExecutor {
             //    download_runtime_for_project falls to LTS when every source
             //    is missing or invalid, and would skip the user's configured
             //    default, so check before routing to it.
-            let has_valid_project_source = has_valid_version_source(project_path).await?;
+            let pin_directory = config::pin_directory(project_path).await;
+            let has_valid_project_source = has_valid_version_source(pin_directory).await?;
 
             let runtime = if has_valid_project_source {
                 // At least one valid project source exists — delegate to
                 // download_runtime_for_project for cache-aware range resolution
                 // and intra-project fallback chain
-                download_runtime_for_project(project_path).await?
+                download_runtime_for_project(pin_directory).await?
             } else {
                 // No valid project source, fall back to user default from config, then LTS
                 let resolution = config::resolve_version(project_path).await?;
@@ -602,13 +624,17 @@ async fn prepare_child_path(
     project_path: &AbsolutePath,
 ) -> Result<ToolPathEnv, Error> {
     let mut env = ToolPathEnv::from_env();
-    // As in `find_system_node_runtime`, an unreadable config selects no system tool.
-    let system_npm = if runtime.is_system() {
-        None
-    } else {
-        config::load_config().await.ok().and_then(|config| {
+    let system_npm = match config::load_config().await {
+        Ok(config) if !runtime.is_system() => {
             shim::dispatch::find_system_first_npm(&config, env.path(), project_path)
-        })
+        }
+        // The default `system` selected this Node.js.
+        Ok(config) if config.node_shim_mode == ShimMode::Managed => {
+            shim::system_node::prepend(&mut env, &runtime.get_binary_path())?;
+            return Ok(env);
+        }
+        // As in `find_system_node_runtime`, an unreadable config selects no system tool.
+        _ => None,
     };
     if system_npm.is_some() {
         shim::dispatch::keep_selected_node_first(

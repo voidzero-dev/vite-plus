@@ -4,14 +4,21 @@
 
 import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import type {
+  CjsResolveBinding,
+  ResolveFilename,
+} from '../../../oxc-node/packages/core/cjs-resolve.mjs';
 import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
 // bundled from the vendored source, so it matches the binding. `script-preload.ts` also
-// imports `@oxc-node/core/signal-ack` this way. The preload and the `--import` entry are
-// separate bundles, and `watchSink()` gives both the one sink of their thread.
+// imports `@oxc-node/core/signal-ack` and `@oxc-node/core/cjs-resolve` this way. The preload
+// and the `--import` entry are separate bundles, and `watchSink()` gives both the one sink of
+// their thread.
 export {
   createRelay,
   flush,
@@ -184,34 +191,20 @@ export function rejectLostFieldName(file: string, source: unknown): void {
 /** URL that runtime helper imports resolve from: this package. */
 const HELPERS_PARENT_URL = import.meta.url;
 
-interface CommonJsModule {
-  _resolveFilename: (
-    this: unknown,
-    request: string,
-    parent: unknown,
-    isMain: boolean,
-    options?: unknown,
-  ) => string;
-}
-
 /**
- * CommonJS output (a file without `import`/`export`) loads helpers with `require()`,
- * which never reaches the `module.register()` hooks, while `registerHooks()` hands it
- * to Node.js' CommonJS resolution. Both go through `Module._resolveFilename`, so this
- * wraps it to resolve the helpers from this package, as upstream's `register.mjs` does.
- * The mapped specifier is not a helper specifier, so resolving it falls through.
+ * CommonJS output (a file without `import`/`export`) loads helpers with `require()`. This
+ * resolves them from this package for oxc-node's CommonJS resolver, which
+ * `script-preload.ts` installs. It calls `resolveFilename`, the function which that
+ * resolver wraps, so no tsconfig `paths` apply to a helper.
  */
-export function routeHelperRequires(Module: CommonJsModule): void {
-  /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-  const resolveFilename = Module._resolveFilename;
-  const requireFromHere = createRequire(HELPERS_PARENT_URL);
-  Module._resolveFilename = function (request, parent, isMain, options) {
+export function createHelperResolver(
+  resolveFilename: ResolveFilename,
+): NonNullable<CjsResolveBinding['resolveHelper']> {
+  const paths = [path.dirname(fileURLToPath(HELPERS_PARENT_URL))];
+  return function resolveHelper(this: unknown, request, parent, isMain) {
     const helper = runtimeHelperSpecifier(request);
-    return helper
-      ? requireFromHere.resolve(helper)
-      : resolveFilename.call(this, request, parent, isMain, options);
+    return helper ? resolveFilename.call(this, helper, parent, isMain, { paths }) : undefined;
   };
-  /* oxlint-enable no-underscore-dangle */
 }
 
 /**
@@ -235,18 +228,19 @@ export function withRequireAsyncModuleCode<T>(error: T): T {
 
 /**
  * Whether this request comes from `require()`. Only `module.registerHooks()` shows
- * `require()` to the hooks; those requests stay on Node.js' CommonJS resolution and
- * the `pirates` hook. A CommonJS context never carries `importAttributes`.
+ * `require()` to the hooks; those requests stay on Node.js' CommonJS resolution, with
+ * oxc-node's resolver around it, and the `pirates` hook. A CommonJS context never carries
+ * `importAttributes`.
  */
 export function isCommonJsRequire(context: { importAttributes?: unknown } | undefined): boolean {
   return context?.importAttributes === undefined;
 }
 
 /**
- * The resolve hook for both hook paths: `require()` stays on Node.js' resolution, where
- * `routeHelperRequires` maps runtime helpers (it resolves from the requiring file and
- * ignores a `parentURL`), runtime helper imports resolve from this package, and
- * everything else goes through oxc-node.
+ * The resolve hook for both hook paths: `require()` goes on to Node.js' resolution, where
+ * oxc-node's CommonJS resolver takes it (it resolves from the requiring file and ignores a
+ * `parentURL`), runtime helper imports resolve from this package, and everything else goes
+ * through oxc-node.
  */
 export function resolveWithOxcNode<Context extends { importAttributes?: unknown }, Result>(
   oxcNode: OxcNodeBinding,
