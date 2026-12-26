@@ -1,0 +1,23 @@
+# https://github.com/voidzero-dev/vite-plus/issues/2307
+[[case]]
+name = "vitest_app_import_missing"
+vp = "local"
+comment = "Only `vp test` uses the Vitest that Vite+ bundles. An application that imports `vitest` without installing it fails in development and in the build."
+steps = [
+  ["vp", "dev"],
+  { argv = ["vp", "build"], continue-on-failure = true },
+  { argv = ["vp", "test", "run"], continue-on-failure = true },
+]
+
+[[case]]
+name = "vitest_app_import_installed"
+vp = "local"
+comment = "An application gets the Vitest that the project installed. `vp test` still runs the one that Vite+ bundles."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/vitest/package.json", "{\"name\":\"vitest\",\"version\":\"4.0.0\",\"type\":\"module\",\"exports\":\"./index.js\"}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/vitest/index.js", "export const expect = 'Vitest of the project';\n"], snapshot = false },
+  ["vp", "dev"],
+  ["vp", "build"],
+  ["vpt", "grep-file", "dist/main.js", "Vitest of the project"],
+  ["vp", "test", "run"],
+]
