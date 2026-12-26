@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { styleText } from 'node:util';
@@ -6,6 +7,11 @@ import { styleText } from 'node:util';
 import type { Node } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
+import type {
+  NapiResolveOptions,
+  TsconfigCompilerOptions,
+  TsconfigResult,
+} from '../../../binding/index.js';
 import { parseSync, ResolverFactory } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { confirm as promptConfirm } from '../../utils/cli-prompts.ts';
@@ -121,8 +127,10 @@ const TYPE_PROPERTIES = new Set([
 ]);
 const NAME_PROPERTIES = new Set(['id', 'label', 'meta', 'imported', 'exported']);
 const NODE_MODULES = /[\\/]node_modules[\\/]/;
-const RELATIVE_REQUEST = /^\.\.?(?:\/|$)/;
-// How the loader finds the file that a `require()` names.
+// A request that names a path, which no tsconfig `paths` or package.json maps.
+const PATH_REQUEST = /^(?:\.{1,2}(?:[\\/]|$)|[\\/]|[a-z]:[\\/])/i;
+const URL_REQUEST = /^[a-z][a-z\d+.-]*:/i;
+// How the loader finds the file that a `require()` or an import names.
 const RESOLUTION = {
   // In TypeScript and JSX: the source before the compiled output.
   source: {
@@ -133,10 +141,10 @@ const RESOLUTION = {
       '.cjs': ['.cts', '.cjs'],
     },
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs', '.json', '.node'],
-    symlinks: false,
   },
-  // In a compiled `.js` file: the same, but a file that the request names comes first.
-  compiled: {
+  // In JavaScript that imports, or that a compiler wrote from an ES module: the same, but a
+  // file that the request names comes first.
+  named: {
     extensionAlias: {
       '.js': ['.js', '.ts', '.tsx', '.jsx'],
       '.jsx': ['.jsx', '.tsx', '.ts', '.js'],
@@ -144,12 +152,10 @@ const RESOLUTION = {
       '.cjs': ['.cjs', '.cts'],
     },
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.cts', '.cjs', '.json', '.node'],
-    symlinks: false,
   },
-  // In other JavaScript: what Node.js finds, with the extensions that the loader registers.
+  // For `require()` in other JavaScript: what Node.js finds, with the extensions that the loader registers.
   node: {
     extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts'],
-    symlinks: false,
   },
 };
 // The mark that tsc, Babel, and esbuild set on `exports` when they compile an ES module.
@@ -221,25 +227,38 @@ interface ScriptCheck extends ScriptLoad {
   wrapsExports?: boolean;
 }
 
+/** A file that a script loads. */
+interface LoadedFile {
+  /** The path before Node.js follows symbolic links. */
+  link: string;
+  /** What the reason calls the file. */
+  name: string;
+  /** How `vpx` loads the file. */
+  load: 'entry' | 'import' | 'require';
+  /** Whether the runner compiles the file to CommonJS, also when package.json or `.mts` makes it an ES module. */
+  compiled: boolean;
+}
+
 /**
  * Why `vpx` would fail on a script that tsx runs, judged from its source and from the files
- * that it loads with a relative `require()`. tsx compiles ES module syntax to CommonJS in a
- * `.cts` or `.cjs` file and in a package without `"type": "module"`. `vpx` rejects ES module
- * syntax in `.cts` and `.cjs` files, and runs the other files as ES modules, so `__dirname`,
- * `__filename`, and `require` are not defined. A tsconfig `module` such as `esnext` makes
- * `vpx` run every `.ts` and `.tsx` script as an ES module; tsx does not read that option.
- * In an ES module, such as an `.mts` file, only tsx defines `module` and `exports`.
+ * of the project that it imports or loads with `require()`. tsx compiles ES module syntax to
+ * CommonJS in a `.cts` or `.cjs` file and in a package without `"type": "module"`. `vpx`
+ * rejects ES module syntax in `.cts` and `.cjs` files, and runs the other files as ES
+ * modules, so `__dirname`, `__filename`, and `require` are not defined. A tsconfig `module`
+ * such as `esnext` makes `vpx` run every `.ts` and `.tsx` script as an ES module; tsx does
+ * not read that option. In an ES module, such as an `.mts` file, only tsx defines `module`
+ * and `exports`.
  */
 export function typescriptScriptKeepReason(
   cwd: string | undefined,
   script: string,
-  { required, tsconfig, wrapsExports }: ScriptCheck,
+  { required = false, tsconfig, wrapsExports }: ScriptCheck,
 ): string | undefined {
   // A glob is not checked: its files can differ when the command runs.
   if (cwd === undefined || /[*?[{]/.test(script)) {
     return undefined;
   }
-  const findScript = createScriptFinder();
+  const resolver = new ScriptResolver(tsconfig && path.resolve(cwd, tsconfig));
   let entry: string | undefined;
   if (SCRIPT_EXTENSIONS.some((extension) => script.endsWith(extension))) {
     entry = script.startsWith('~/')
@@ -251,63 +270,91 @@ export function typescriptScriptKeepReason(
     }
   } else {
     // A preload such as `./setup`, which `--import` looks up as an ES module does.
-    entry = findScript(cwd, script, required ? 'node' : 'source');
+    entry = resolver.find(cwd, script, required ? 'node' : 'named', {
+      conditionNames: conditionsFor(required),
+    });
     if (entry === undefined) {
       return undefined;
     }
   }
-  tsconfig &&= path.resolve(cwd, tsconfig);
-  // This list grows with the files that each file requires.
-  const pending = [{ link: entry, name: `\`${script}\``, required }];
+  // This list grows with the files that each file loads.
+  const pending: Array<LoadedFile> = [
+    {
+      link: entry,
+      name: `\`${script}\``,
+      load: required ? 'require' : 'entry',
+      compiled: required,
+    },
+  ];
   const checked = new Set<string>();
-  for (const { link, name, required } of pending) {
+  for (const { link, name, load, compiled } of pending) {
     let file: string;
     let syntax: ModuleSyntax;
     try {
       // Node.js runs the target of a symbolic link, with the configuration around the target.
       file = fs.realpathSync(link);
-      // The loader has other rules for a required file in a dependency.
+      const key = `${load} ${compiled} ${file}`;
+      // The loader has other rules for a file that is loaded from a dependency.
       if (
-        checked.has(file) ||
+        checked.has(key) ||
         !SCRIPT_EXTENSIONS.includes(path.extname(file)) ||
-        (required && NODE_MODULES.test(file))
+        (load !== 'entry' && NODE_MODULES.test(file))
       ) {
         continue;
       }
-      checked.add(file);
+      checked.add(key);
       syntax = readModuleSyntax(file);
     } catch {
       // `vpx` reports a file that it cannot read or parse.
       continue;
     }
-    const reason = fileKeepReason(file, name, syntax, { required, tsconfig, wrapsExports });
+    const isEsModule = isEsModuleFile(file);
+    const reason = fileKeepReason(file, syntax, {
+      name,
+      load,
+      compiled,
+      isEsModule,
+      wrapsExports,
+      resolver,
+    });
     if (reason) {
       return reason;
     }
-    const directory = path.dirname(file);
-    const resolution = resolutionFrom(file, syntax);
     for (const request of syntax.requests) {
-      const helper = findScript(directory, request, resolution);
-      if (helper !== undefined) {
-        const helperName = path.relative(directory, helper).split(path.sep).join('/');
-        pending.push({
-          link: helper,
-          name: `\`${helperName}\`, which \`${path.basename(file)}\` requires,`,
-          required: true,
-        });
+      if (request.unused && !resolver.keepsUnusedImports(file, syntax)) {
+        continue;
       }
+      const helper = resolver.findRequest(file, syntax, request);
+      if (helper === undefined) {
+        continue;
+      }
+      const { kind } = request;
+      const helperName = path.relative(path.dirname(file), helper).split(path.sep).join('/');
+      pending.push({
+        link: helper,
+        name: `\`${helperName}\`, which \`${path.basename(file)}\` ${kind === 'require' ? 'requires' : 'imports'},`,
+        load: kind === 'require' ? 'require' : 'import',
+        // Compiled to CommonJS, a static import is a `require()`.
+        compiled: kind === 'require' || (kind === 'import' && (compiled || !isEsModule)),
+      });
     }
   }
   return undefined;
 }
 
-/** Why `vpx` would fail on one file, which the reason calls `name`. */
+interface FileCheck extends Pick<LoadedFile, 'name' | 'load' | 'compiled'> {
+  isEsModule: boolean;
+  wrapsExports: boolean | undefined;
+  resolver: ScriptResolver;
+}
+
+/** Why `vpx` would fail on one file. */
 function fileKeepReason(
   file: string,
-  name: string,
   syntax: ModuleSyntax,
-  { required, tsconfig, wrapsExports }: ScriptCheck,
+  { name, load, compiled, isEsModule, wrapsExports, resolver }: FileCheck,
 ): string | undefined {
+  const required = load === 'require';
   if (syntax.esm && /\.c[jt]s$/.test(file)) {
     let fix = `rename it to .m${file.slice(-2)}`;
     if (required) {
@@ -317,12 +364,11 @@ function fileKeepReason(
     }
     return `${name} uses import or export, which \`vpx\` does not compile to CommonJS; ${fix}`;
   }
-  const isEsModule = /\.m[jt]s$/.test(file) || inEsModulePackage(file);
   const fix =
     /\.m?ts$/.test(file) && !syntax.esm
       ? 'rename it to .cts, or use import and export'
       : 'use import and export';
-  if (!required && isEsModule) {
+  if (!required && !compiled && isEsModule) {
     // esbuild wraps a file that uses `module` or `exports` in a function that defines them,
     // unless the file has ES module exports. tsx does not pass it `.js` and `.mjs` files here.
     if (
@@ -338,42 +384,154 @@ function fileKeepReason(
     if (syntax.esm || (required && syntax.esmTypes && isEsModule)) {
       return `${name} mixes import or export with CommonJS globals such as __dirname, require, or module.exports, and \`vpx\` runs it as an ES module; use import.meta.dirname, import.meta.filename, createRequire(), or export`;
     }
+    if (!required && isEsModule) {
+      return `${name} uses CommonJS globals such as __dirname, require, or module.exports, and \`vpx\` runs it as an ES module; ${fix}`;
+    }
     // For a file that `require()` loads, the tsconfig decides only when the file imports or
     // exports a type.
-    if ((!required || syntax.esmTypes) && /\.tsx?$/.test(file) && emitsEsModules(file, tsconfig)) {
+    if (
+      (!required || syntax.esmTypes) &&
+      /\.tsx?$/.test(file) &&
+      ES_MODULE_SETTING.test(resolver.compilerOptions(file)?.module ?? '')
+    ) {
       return `${name} uses CommonJS globals such as __dirname, require, or module.exports, and its tsconfig \`module\` makes \`vpx\` run it as an ES module; ${fix}`;
     }
   }
   return undefined;
 }
 
-/** How the loader finds the files that `file` requires. */
-function resolutionFrom(file: string, { compiled }: ModuleSyntax): keyof typeof RESOLUTION {
-  if (/\.(?:[cm]?ts|[jt]sx)$/.test(file)) {
-    return 'source';
-  }
-  return compiled && file.endsWith('.js') ? 'compiled' : 'node';
-}
+const conditionsFor = (required: boolean) => [
+  'node',
+  required ? 'require' : 'import',
+  'module-sync',
+  'node-addons',
+];
 
-/** Create a function that finds the file a relative `require()` or a preload loads. */
-function createScriptFinder(): (
-  directory: string,
-  request: string,
-  resolution: keyof typeof RESOLUTION,
-) => string | undefined {
-  const resolvers: Partial<Record<keyof typeof RESOLUTION, ResolverFactory>> = {};
-  const find = (directory: string, request: string, resolution: keyof typeof RESOLUTION) =>
-    (resolvers[resolution] ??= new ResolverFactory(RESOLUTION[resolution])).sync(directory, request)
-      .path;
-  return (directory, request, resolution) => {
-    if (resolution !== 'node') {
-      return find(directory, request, resolution);
+/** Finds files and tsconfigs as the loader does, for one script. */
+class ScriptResolver {
+  readonly #selected: string | undefined;
+  readonly #resolvers = new Map<string, ResolverFactory>();
+
+  /** `selected` is the tsconfig that the command selects for every file. */
+  constructor(selected: string | undefined) {
+    this.#selected = selected;
+  }
+
+  #resolver(options: NapiResolveOptions): ResolverFactory {
+    const key = JSON.stringify(options);
+    let resolver = this.#resolvers.get(key);
+    if (resolver === undefined) {
+      resolver = new ResolverFactory(options);
+      this.#resolvers.set(key, resolver);
+    }
+    return resolver;
+  }
+
+  /** The tsconfig that the command selects, or else the one that owns `file`. */
+  #tsconfig(file: string): TsconfigResult | undefined {
+    try {
+      const tsconfig = this.#selected ? { configFile: this.#selected } : 'auto-strict';
+      return this.#resolver({ tsconfig }).findTsconfigSync(file) ?? undefined;
+    } catch {
+      // The loader ignores a tsconfig that it cannot read.
+      return undefined;
+    }
+  }
+
+  compilerOptions(file: string): TsconfigCompilerOptions | undefined {
+    return this.#tsconfig(file)?.tsconfig.compilerOptions;
+  }
+
+  /** Whether `vpx` can load what a file imports without a use in its code. */
+  keepsUnusedImports(file: string, { decorators }: ModuleSyntax): boolean {
+    const options = this.compilerOptions(file);
+    // Decorator metadata refers to the classes that annotate parameters and properties.
+    return Boolean(options?.verbatimModuleSyntax || (decorators && options?.emitDecoratorMetadata));
+  }
+
+  /** The tsconfig whose `paths` and `baseUrl` apply to the requests of `file`. */
+  #aliasTsconfig(file: string): string | undefined {
+    if (this.#selected || NODE_MODULES.test(file)) {
+      return this.#selected;
+    }
+    // A tsconfig owns JavaScript only with `allowJs`; the loader then takes the one that
+    // would own a TypeScript file there, and at last the nearest one.
+    const owner = this.#tsconfig(file) ?? this.#tsconfig(file.replace(/\.[cm]?jsx?$/, '.ts'));
+    if (owner) {
+      return owner.tsconfigFilePaths[0];
+    }
+    let directory = file;
+    while (directory !== path.dirname(directory)) {
+      directory = path.dirname(directory);
+      const tsconfig = path.join(directory, 'tsconfig.json');
+      if (fs.statSync(tsconfig, { throwIfNoEntry: false })?.isFile()) {
+        return tsconfig;
+      }
+    }
+    return undefined;
+  }
+
+  /** The file that a request in `file` loads, except for a module of Node.js. */
+  findRequest(
+    file: string,
+    { compiled }: ModuleSyntax,
+    { specifier, kind }: ScriptRequest,
+  ): string | undefined {
+    const required = kind === 'require';
+    let order: keyof typeof RESOLUTION = 'source';
+    if (!/\.(?:[cm]?ts|[jt]sx)$/.test(file)) {
+      order = !required || (compiled && file.endsWith('.js')) ? 'named' : 'node';
+    }
+    const options: NapiResolveOptions = { conditionNames: conditionsFor(required) };
+    if (PATH_REQUEST.test(specifier)) {
+      if (!required) {
+        // An import names a URL, which can have a query.
+        specifier = specifier.replace(/[?#].*$/, '');
+      }
+    } else {
+      if (isBuiltin(specifier) || URL_REQUEST.test(specifier)) {
+        return undefined;
+      }
+      const configFile = this.#aliasTsconfig(file);
+      if (configFile) {
+        options.tsconfig = { configFile, references: this.#selected ? 'auto' : undefined };
+      }
+    }
+    return (
+      this.find(path.dirname(file), specifier, order, options) ??
+      // The loader ignores a tsconfig that it cannot read.
+      (options.tsconfig &&
+        this.find(path.dirname(file), specifier, order, { ...options, tsconfig: undefined }))
+    );
+  }
+
+  /** The file that `request` names from `directory`. */
+  find(
+    directory: string,
+    request: string,
+    order: keyof typeof RESOLUTION,
+    options: NapiResolveOptions,
+  ): string | undefined {
+    const find = (name: string, resolution: keyof typeof RESOLUTION) =>
+      this.#resolver({
+        ...RESOLUTION[resolution],
+        ...options,
+        symlinks: false,
+        nodePath: false,
+      }).sync(directory, name).path;
+    if (order !== 'node') {
+      return find(request, order);
     }
     // Node.js takes `.` and `..` for directories, also next to a file such as `../a.js`.
     const directoryRequest = request.replace(/(^|\/)(\.\.?)$/, '$1$2/');
     // The loader looks for a source when Node.js finds nothing.
-    return find(directory, directoryRequest, 'node') ?? find(directory, request, 'source');
-  };
+    return find(directoryRequest, 'node') ?? find(request, 'source');
+  }
+}
+
+/** Whether `.mts`, `.mjs`, or package.json makes a file an ES module. */
+function isEsModuleFile(file: string): boolean {
+  return /\.m[jt]s$/.test(file) || (!/\.c[jt]s$/.test(file) && inEsModulePackage(file));
 }
 
 /** Whether package.json makes a `.js` or `.ts` file an ES module. */
@@ -382,19 +540,6 @@ function inEsModulePackage(file: string): boolean {
     return readNearestPackageJson(path.dirname(file))?.type === 'module';
   } catch {
     // A template or a broken package.json must not stop the migration of other scripts.
-    return false;
-  }
-}
-
-/** Whether the tsconfig for a script, `selected` or else the one that owns it, emits ES modules. */
-function emitsEsModules(file: string, selected: string | undefined): boolean {
-  try {
-    const module = new ResolverFactory({
-      tsconfig: selected ? { configFile: selected } : 'auto-strict',
-    }).findTsconfigSync(file)?.tsconfig.compilerOptions.module;
-    return module !== undefined && ES_MODULE_SETTING.test(module);
-  } catch {
-    // The loader ignores a tsconfig that it cannot read.
     return false;
   }
 }
@@ -416,8 +561,17 @@ interface ModuleSyntax {
   commonjsExports: boolean;
   /** Whether a compiler wrote this CommonJS file from an ES module. */
   compiled: boolean;
-  /** The relative files that `require()` calls name. */
-  requests: Array<string>;
+  /** Whether the file has a decorator. */
+  decorators: boolean;
+  /** What the file imports, or loads with `require()`. */
+  requests: Array<ScriptRequest>;
+}
+
+interface ScriptRequest {
+  specifier: string;
+  kind: 'import' | 'import()' | 'require';
+  /** Whether a TypeScript file imports only names that its code does not use, as for types. */
+  unused?: boolean;
 }
 
 // The files read before, because the scripts of a project often require the same ones.
@@ -443,11 +597,17 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
     commonjs: false,
     commonjsExports: false,
     compiled: COMPILED_MODULE.test(source),
+    decorators: false,
     requests: [],
   };
   const globals: Array<{ name: string; start: number }> = [];
+  // The names in code, not in types, and the import that declares each imported name.
+  const used = new Set<number>();
+  const imports = new Map<number, ScriptRequest>();
+  let jsx = false;
   // `declare const require: any` describes the global.
   const ambient = new Set<number>();
+  const isTypeScript = /\.(?:[cm]?ts|tsx)$/.test(file);
   // A stack, because a long chain of operators nests too deep for recursion.
   const pending: Array<unknown> = [program];
   while (pending.length > 0) {
@@ -483,23 +643,50 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
           continue;
         }
         break;
-      case 'ImportDeclaration':
-        syntax[node.importKind === 'type' ? 'esmTypes' : 'esm'] = true;
-        // `import type module` leaves the global of that name in place.
+      case 'ImportDeclaration': {
+        const isType = node.importKind === 'type';
+        syntax[isType ? 'esmTypes' : 'esm'] = true;
+        const request: ScriptRequest = {
+          specifier: node.source.value,
+          kind: 'import',
+          unused: isTypeScript && node.specifiers.length > 0,
+        };
+        if (!isType) {
+          syntax.requests.push(request);
+        }
         for (const specifier of node.specifiers) {
-          if (
-            node.importKind === 'type' ||
-            (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type')
-          ) {
+          if (isType || (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type')) {
+            // `import type module` leaves the global of that name in place.
             ambient.add(specifier.local.start);
+          } else {
+            imports.set(specifier.local.start, request);
           }
         }
         continue;
+      }
       case 'ExportNamedDeclaration':
       case 'ExportAllDeclaration':
         syntax[node.exportKind === 'type' ? 'esmTypes' : 'esm'] = true;
         syntax.esmOnly = true;
+        if (node.exportKind === 'type') {
+          if (node.type === 'ExportNamedDeclaration') {
+            pending.push(node.declaration);
+          }
+          continue;
+        }
         if (node.source) {
+          const specifiers = node.type === 'ExportNamedDeclaration' ? node.specifiers : [];
+          if (
+            specifiers.length === 0 ||
+            specifiers.some(({ exportKind }) => exportKind !== 'type')
+          ) {
+            syntax.requests.push({ specifier: node.source.value, kind: 'import' });
+          }
+          continue;
+        }
+        break;
+      case 'ExportSpecifier':
+        if (node.exportKind === 'type') {
           continue;
         }
         break;
@@ -527,14 +714,28 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
         break;
       case 'CallExpression':
         if (isRequire(node.callee)) {
-          addRequest(syntax, node.arguments[0]);
+          addRequest(syntax, 'require', node.arguments[0]);
         }
+        break;
+      case 'ImportExpression':
+        addRequest(syntax, 'import()', node.source);
         break;
       case 'TSExternalModuleReference':
         syntax.commonjs = true;
-        addRequest(syntax, node.expression);
+        addRequest(syntax, 'require', node.expression);
+        break;
+      case 'Decorator':
+        syntax.decorators = true;
+        break;
+      case 'JSXOpeningElement':
+      case 'JSXOpeningFragment':
+        jsx = true;
+        break;
+      case 'JSXIdentifier':
+        used.add(node.start);
         break;
       case 'Identifier':
+        used.add(node.start);
         if (COMMONJS_GLOBALS.has(node.name)) {
           globals.push(node);
         }
@@ -556,6 +757,11 @@ function moduleSyntax(file: string, source: string): ModuleSyntax {
   }
   const declared = new Set<number>();
   for (const { start, references } of bindings) {
+    const request = imports.get(start);
+    // JSX can use an imported factory without its name.
+    if (request && (jsx || references.some((reference) => used.has(reference)))) {
+      request.unused = false;
+    }
     if (!ambient.has(start)) {
       declared.add(start);
       references.forEach((reference) => declared.add(reference));
@@ -584,16 +790,20 @@ function isRequire(callee: Node): boolean {
     : callee.type === 'Identifier' && callee.name === 'require';
 }
 
-function addRequest({ requests }: ModuleSyntax, argument: Node | undefined): void {
+function addRequest(
+  { requests }: ModuleSyntax,
+  kind: ScriptRequest['kind'],
+  argument: Node | undefined,
+): void {
   argument &&= unwrapTypeExpression(argument);
-  const request =
+  const specifier =
     argument?.type === 'TemplateLiteral' && argument.expressions.length === 0
       ? argument.quasis[0].value.cooked
       : isString(argument)
         ? argument.value
         : undefined;
-  if (request && RELATIVE_REQUEST.test(request)) {
-    requests.push(request);
+  if (specifier) {
+    requests.push({ specifier, kind });
   }
 }
 
