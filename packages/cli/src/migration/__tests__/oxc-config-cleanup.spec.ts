@@ -1136,6 +1136,15 @@ describe('cleanup of merged Oxc configs', () => {
       expect(configs()).toEqual(['.oxfmtrc.json']);
     });
 
+    it('keeps the config that a command in a selected lint-staged config reads', () => {
+      write('checks.json', { '*.js': 'oxfmt --check' });
+      writeHook('npx lint-staged --config checks.json');
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by checks.json.'),
+      ]);
+    });
+
     it('names the package.json whose script the hook runs', () => {
       write('package.json', { scripts: { check: 'npx oxfmt --check .' } });
       writeHook('npm run check');

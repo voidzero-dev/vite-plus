@@ -737,6 +737,42 @@ function prepareLintStagedScripts(
 const runsLintStaged = (script: string) =>
   /(?<![\w.-])lint-staged(?:\.(?:cmd|exe|ps1))?(?![\w.-])/i.test(script);
 
+/**
+ * List the files in a project, relative to its root, that Git tracks or that are new. `patterns`
+ * match a file name in each directory. Returns `undefined` if Git fails.
+ */
+export function listProjectFiles(
+  projectPath: string,
+  patterns: ReadonlyArray<string>,
+): Array<string> | undefined {
+  if (!findGitRoot(projectPath)) {
+    return globSync(
+      patterns.map((pattern) => `**/${pattern}`),
+      {
+        cwd: projectPath,
+        dot: true,
+        expandDirectories: false,
+        followSymbolicLinks: false,
+        ignore: ['**/node_modules/**', '**/.git/**'],
+      },
+    );
+  }
+  const listed = spawn.sync(
+    'git',
+    [
+      'ls-files',
+      '-z',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '--',
+      ...patterns.map((pattern) => `:(glob)**/${pattern}`),
+    ],
+    { cwd: projectPath, encoding: 'utf8' },
+  );
+  return listed.status === 0 ? listed.stdout.split('\0').filter(Boolean) : undefined;
+}
+
 function findLintStagedMigrationConflict(
   projectPath: string,
   packages: ReadonlyArray<WorkspacePackage>,
@@ -772,39 +808,14 @@ function findLintStagedMigrationConflict(
   }
   // lint-staged selects the closest config for each staged file, even outside
   // workspace packages. An explicit root config would bypass these rules.
-  const patterns = [
+  const candidates = listProjectFiles(projectPath, [
     ...LINT_STAGED_ALL_CONFIG_FILES,
     'package.json',
     'package.yaml',
     'package.yml',
-  ].map((name) => `**/${name}`);
-  let candidates: Array<string>;
-  if (findGitRoot(projectPath)) {
-    const listed = spawn.sync(
-      'git',
-      [
-        'ls-files',
-        '-z',
-        '--cached',
-        '--others',
-        '--exclude-standard',
-        '--',
-        ...patterns.map((pattern) => `:(glob)${pattern}`),
-      ],
-      { cwd: projectPath, encoding: 'utf8' },
-    );
-    if (listed.status !== 0) {
-      return 'Could not check the repository for additional lint-staged configs';
-    }
-    candidates = listed.stdout.split('\0').filter(Boolean);
-  } else {
-    candidates = globSync(patterns, {
-      cwd: projectPath,
-      dot: true,
-      expandDirectories: false,
-      followSymbolicLinks: false,
-      ignore: ['**/node_modules/**', '**/.git/**'],
-    });
+  ]);
+  if (!candidates) {
+    return 'Could not check the repository for additional lint-staged configs';
   }
   // lint-staged also checks its working directory regardless of Git ignores.
   for (const file of ['package.yaml', 'package.yml', ...candidates]) {

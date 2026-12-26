@@ -453,6 +453,100 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     });
 
     it.each([
+      ['npx lint-staged --config checks.json', 'checks.json'],
+      ['npx lint-staged -c=config/checks.yml', 'config/checks.yml'],
+      ['node node_modules/lint-staged/bin/lint-staged.js -c checks.mjs', 'checks.mjs'],
+      ['npm run staged', 'packages/app/checks'],
+      ['npm run lint-staged -- --config checks.json', 'checks.json'],
+      ['pnpm lint-staged --config checks.json', 'checks.json'],
+      ['npx nano-staged --config checks.json', 'checks.json'],
+    ])('keeps the tool in the config that %s selects', (command, file) => {
+      write('package.json', {
+        devDependencies: { oxfmt: '^0.84.0' },
+        scripts: {
+          staged: 'cd packages/app && lint-staged --config=checks',
+          'lint-staged': 'lint-staged',
+        },
+      });
+      const rules = '{ "*.js": "oxfmt --check" }';
+      write(file, file.endsWith('.mjs') ? `export default ${rules};` : rules);
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
+      ['src/.lintstagedrc.json', '{ "*.js": "oxfmt --check" }'],
+      ['src/lint-staged.config.mjs', "export default { '*.js': () => 'oxfmt --check' };"],
+      ['src/package.yaml', 'lint-staged: { "*.js": oxfmt --check }\n'],
+      ['src/.lintstagedrc', '"*.js": [oxfmt --check]\n'],
+      ['.nano-staged.json', '{ "*.js": "oxfmt --check" }'],
+      ['.huskyrc', '{ "hooks": { "pre-commit": "oxfmt --check ." } }'],
+    ])('keeps the tool in %s', (file, content) => {
+      write(file, content);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
+      ['a single config', undefined, ['.', 'packages/app']],
+      ['a config in each package', { '*.js': 'oxfmt' }, ['packages/app', 'packages/lib']],
+    ])('keeps the tool where lint-staged runs it with %s', (_name, rules, expected) => {
+      const pkg = { devDependencies: { oxfmt: '^0.84.0' } };
+      write('package.json', { name: 'root', ...pkg });
+      write('packages/app/package.json', {
+        name: 'app',
+        'lint-staged': { '*.js': 'oxfmt' },
+        ...pkg,
+      });
+      write('packages/lib/package.json', { name: 'lib', 'lint-staged': rules, ...pkg });
+
+      rewriteMonorepo(workspace(['packages/app', 'packages/lib']), true, true);
+
+      const declaring = ['.', 'packages/app', 'packages/lib'].filter((dir) =>
+        read(`${dir}/package.json`).includes('"oxfmt":'),
+      );
+      expect(declaring).toEqual(expected);
+    });
+
+    it.each(['precheck', 'check', 'postcheck'])(
+      'keeps the tool in the package.json script %s that runs with the script of the hook',
+      (name) => {
+        write('package.json', {
+          devDependencies: { oxfmt: '^0.84.0' },
+          scripts: {
+            check: 'node --check index.js',
+            [name]: 'sh check.sh',
+            preprecheck: 'npx oxlint',
+          },
+        });
+        write('check.sh', 'npm run check\npnpm exec oxfmt --check index.js\n');
+        writeHook('.git/hooks/pre-commit', '#!/bin/sh\npnpm run check\n');
+
+        rewriteStandaloneProject(root, workspace(), true, true);
+
+        expect(tools()).toEqual(['oxfmt']);
+      },
+    );
+
+    it('keeps the tool in a script from the `source_dir` of Lefthook', () => {
+      write('lefthook.yml', 'extends: config/hooks.yml\n');
+      write(
+        'config/hooks.yml',
+        'source_dir: .hooks\npre-commit: { scripts: { fmt.sh: { runner: bash } } }\n',
+      );
+      write('.hooks/pre-commit/fmt.sh', 'npx oxfmt --check .\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
       ['npx --no-install oxfmt --check .', ['oxfmt']],
       // Migration changes this script to `vp fmt`.
       ['oxfmt --check .', []],

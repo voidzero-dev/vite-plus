@@ -589,6 +589,23 @@ describe('warnRemovedToolUses', () => {
     ]);
   });
 
+  it.each(['config/checks.json', 'src/.lintstagedrc'])(
+    'reports a use in the lint-staged config %s',
+    (file) => {
+      execFileSync('git', ['init', '-q'], { cwd: rootDir });
+      const files = {
+        'package.json': tools,
+        'lefthook.yml': 'pre-commit: { jobs: [{ run: npx lint-staged -c config/checks.json }] }\n',
+        [file]: '{ "*.js": "eslint --fix" }',
+      };
+      expect(warnings(files)).toEqual([
+        expect.stringContaining(
+          `Migration removed eslint, but these files still use it: ${file}. `,
+        ),
+      ]);
+    },
+  );
+
   it('reports a use in a hook field of package.json', () => {
     const pkg = { 'simple-git-hooks': { 'pre-commit': 'npx eslint .' } };
     expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toEqual([
