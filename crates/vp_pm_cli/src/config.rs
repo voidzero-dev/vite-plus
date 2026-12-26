@@ -97,7 +97,7 @@ impl NpmConfig {
     /// VP_PM_REGISTRY may override the default registry from trusted files.
     pub(crate) fn load_for_package_manager() -> Self {
         let mode = ConfigMode::PackageManager;
-        let mut config = Self::load_files(None, None, mode, false);
+        let mut config = Self::load_files(None, None, mode);
         if let Ok(registry) = env::var(env_vars::VP_PM_REGISTRY)
             && !registry.is_empty()
         {
@@ -123,24 +123,17 @@ impl NpmConfig {
         project_root: Option<PathBuf>,
         cwd: Option<&AbsolutePath>,
         mode: ConfigMode,
-        only_regular_files: bool,
     ) -> Self {
-        // Reading a named pipe or a terminal waits for a writer.
-        let load = |path: PathBuf, values: &mut HashMap<String, String>| {
-            if !only_regular_files || path.is_file() {
-                load_npmrc(path, values, mode);
-            }
-        };
         let mut project_values = HashMap::new();
         if let Some(root) = project_root {
-            load(root.join(".npmrc"), &mut project_values);
+            load_npmrc(root.join(".npmrc"), &mut project_values, mode);
         }
         let user_config = mode
             .user_config_path(cwd)
             .or_else(|| project_values.get("userconfig").map(|path| config_path(path, cwd)))
             .unwrap_or_else(|| EnvConfig::get().user_home.join(".npmrc").into_path_buf());
         let mut user_values = HashMap::new();
-        load(user_config, &mut user_values);
+        load_npmrc(user_config, &mut user_values, mode);
 
         // Higher-priority layers select config files; merge their values from low to high.
         // Default global paths require npm, so only explicitly selected files are loaded.
@@ -152,7 +145,7 @@ impl NpmConfig {
             .or_else(|| user_values.get("globalconfig").map(String::as_str))
             .filter(|path| !path.is_empty())
         {
-            load(config_path(path, cwd), &mut values);
+            load_npmrc(config_path(path, cwd), &mut values, mode);
         }
         values.extend(user_values);
         values.extend(project_values);
@@ -164,7 +157,7 @@ impl NpmConfig {
         cwd: Option<&AbsolutePath>,
     ) -> Self {
         let mode = ConfigMode::Npm;
-        let mut config = Self::load_files(project_root, cwd, mode, false);
+        let mut config = Self::load_files(project_root, cwd, mode);
         // npm_config_* is the highest-precedence npm config source available to vp.
         for (key, value) in npm_config_env() {
             let raw_key = &key[NPM_CONFIG_PREFIX.len()..];
@@ -455,17 +448,6 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
     NpmConfig::load_for_cwd(cwd).registry_for_scope(scope)
 }
 
-/// Resolve npm's configured global `prefix` from environment and user config (ignoring project `.npmrc`).
-#[must_use]
-pub fn npm_configured_prefix(cwd: &AbsolutePath) -> Option<PathBuf> {
-    let mode = ConfigMode::Npm;
-    let prefix = npm_config_env_name("prefix")
-        .and_then(|name| env::var(name).ok())
-        .map(|value| mode.expand(&value))
-        .or_else(|| NpmConfig::load_files(None, Some(cwd), mode, true).values.remove("prefix"));
-    prefix.filter(|value| !value.is_empty()).map(|value| config_path(&value, Some(cwd)))
-}
-
 /// Identify the registry and script settings for `npm install -g`. Global
 /// installs ignore project npmrc files. Registry URLs can contain credentials,
 /// so only the digest may be stored alongside the installed package.
@@ -594,74 +576,6 @@ mod tests {
                     ("NPM_CONFIG_ENGINE_STRICT", None),
                 ],
                 |_| f(&config),
-            );
-        });
-    }
-
-    #[test]
-    fn global_prefix_reads_env_and_user_config_and_ignores_project_npmrc() {
-        let home = TempDir::new().unwrap();
-        let project = project_with_npmrc("prefix=/from-project\nuserconfig=project-user.npmrc\n");
-        fs::write(project.path().join("project-user.npmrc"), "prefix=/from-project-user\n")
-            .unwrap();
-        let cwd = AbsolutePath::new(project.path()).unwrap();
-        let base_vars = [
-            ("HOME", Some(home.path().as_os_str())),
-            ("USERPROFILE", Some(home.path().as_os_str())),
-            ("npm_config_prefix", None),
-            ("NPM_CONFIG_PREFIX", None),
-            ("Npm_Config_Prefix", None),
-            ("npm_config_userconfig", None),
-            ("NPM_CONFIG_USERCONFIG", None),
-            ("npm_config_globalconfig", None),
-            ("NPM_CONFIG_GLOBALCONFIG", None),
-            ("Npm_Config_Userconfig", None),
-            ("Npm_Config_Globalconfig", None),
-        ];
-        EnvConfig::with_vars(base_vars, |_| {
-            assert_eq!(npm_configured_prefix(cwd), None);
-
-            #[cfg(unix)]
-            {
-                let pipe = home.path().join("pipe");
-                assert!(
-                    std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success()
-                );
-                fs::write(
-                    home.path().join(".npmrc"),
-                    vt_str::format!("prefix=/from-user\nglobalconfig={}\n", pipe.display())
-                        .as_str(),
-                )
-                .unwrap();
-                assert_eq!(npm_configured_prefix(cwd), Some("/from-user".into()));
-                fs::write(home.path().join("global"), "prefix=/from-global\n").unwrap();
-                EnvConfig::with_vars(
-                    [
-                        ("NPM_CONFIG_USERCONFIG", pipe.as_os_str()),
-                        ("NPM_CONFIG_GLOBALCONFIG", home.path().join("global").as_os_str()),
-                    ],
-                    |_| assert_eq!(npm_configured_prefix(cwd), Some("/from-global".into())),
-                );
-            }
-
-            fs::write(home.path().join(".npmrc"), "prefix=~/${TEST_NPM_PREFIX_DIR}\n").unwrap();
-            EnvConfig::with_vars([("TEST_NPM_PREFIX_DIR", "user-prefix")], |_| {
-                assert_eq!(npm_configured_prefix(cwd), Some(home.path().join("user-prefix")));
-            });
-
-            fs::write(home.path().join(".npmrc"), "prefix=rel-user\n").unwrap();
-            assert_eq!(npm_configured_prefix(cwd), Some(project.path().join("rel-user")));
-
-            EnvConfig::with_vars([("NPM_CONFIG_PREFIX", "~/env-prefix")], |_| {
-                assert_eq!(npm_configured_prefix(cwd), Some(home.path().join("env-prefix")));
-            });
-            EnvConfig::with_vars([("Npm_Config_Prefix", "rel-env")], |_| {
-                assert_eq!(npm_configured_prefix(cwd), Some(project.path().join("rel-env")));
-            });
-            #[cfg(unix)]
-            EnvConfig::with_vars(
-                [("NPM_CONFIG_PREFIX", "/upper"), ("Npm_Config_Prefix", "/mixed")],
-                |_| assert_eq!(npm_configured_prefix(cwd), Some("/mixed".into())),
             );
         });
     }

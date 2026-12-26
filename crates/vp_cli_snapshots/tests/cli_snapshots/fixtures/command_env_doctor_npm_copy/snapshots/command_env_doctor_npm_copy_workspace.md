@@ -1,6 +1,6 @@
 # command_env_doctor_npm_copy_workspace
 
-A workspace member installs the newer copy with a custom `NPM_CONFIG_PREFIX`. Doctor runs in the workspace root and in the member.
+A workspace member installs the newer version with a custom `NPM_CONFIG_PREFIX`. Doctor runs in the workspace root and in the member.
 
 ## `vpt write-file .node-version 22.23.4`
 
@@ -17,10 +17,10 @@ A workspace member installs the newer copy with a custom `NPM_CONFIG_PREFIX`. Do
 ## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0"}'`
 
 
-## `vp install -g testnpm2@1.0.0`
+## `vp install -g semver@7.7.1`
 
 
-## `cd packages/app && NPM_CONFIG_PREFIX=${HOME}/custom-prefix npm install -g testnpm2@1.0.1`
+## `cd packages/app && NPM_CONFIG_PREFIX=${HOME}/custom-prefix npm install -g semver@7.7.2`
 
 
 ## `NPM_CONFIG_PREFIX=${HOME}/custom-prefix vp env doctor node`
@@ -52,8 +52,8 @@ Node.js Resolution
   ✓ Node binary       installed
 
 Global Packages
-  ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g "testnpm2@1.0.1"' to update Vite+'s copy. This pins the exact version.
+  ⚠ Vite+ has semver 7.7.1, but ~/custom-prefix/lib/node_modules has 7.7.2
+  note: To update Vite+'s copy, see https://viteplus.dev/guide/package-management/global-packages#tools-that-update-themselves
 
 ⚠ Some warnings found.
 ```
@@ -87,8 +87,8 @@ Node.js Resolution
   ✓ Node binary       installed
 
 Global Packages
-  ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g "testnpm2@1.0.1"' to update Vite+'s copy. This pins the exact version.
+  ⚠ Vite+ has semver 7.7.1, but ~/custom-prefix/lib/node_modules has 7.7.2
+  note: To update Vite+'s copy, see https://viteplus.dev/guide/package-management/global-packages#tools-that-update-themselves
 
 ⚠ Some warnings found.
 ```

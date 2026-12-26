@@ -1,17 +1,16 @@
 //! Doctor command implementation for environment diagnostics.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use console::style;
-use vp_cli_help::error::format_command_args;
 use vp_js_runtime::{JsRuntime, JsRuntimeType::Node, NodeProvider};
 use vp_pm_cli::{
-    PackageManagerType::Npm, npm_configured_prefix, package_manager_bin_path,
+    PackageManagerType::Npm, npm_config_env_name, package_manager_bin_path,
     resolve_package_manager_install_dir,
 };
 use vp_shared::{env_vars, output};
@@ -201,7 +200,7 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
 
     // Section: Global Packages (conditional)
     if scope.package_manager().is_none_or(|kind| kind == Npm) {
-        check_npm_copies(&cwd).await;
+        check_npm_copies().await;
     }
 
     // Section: IDE Setup (conditional - when env not found in IDE-relevant profiles)
@@ -1378,46 +1377,34 @@ fn check_conflicts() {
     }
 }
 
-async fn check_npm_copies(cwd: &AbsolutePath) {
-    let mut packages = PackageMetadata::list_all().await.unwrap_or_default();
-    packages.retain(is_updated_from_registry);
-    if packages.is_empty() {
+async fn check_npm_copies() {
+    let copies = newer_npm_copies().await;
+    if copies.is_empty() {
         return;
     }
-    let node_modules = npm_global_node_modules(cwd);
-    let (mut latest, mut pinned) = (Vec::new(), Vec::new());
-    for pkg in packages {
-        let Some((ver, newer, dir)) = newer_npm_copy(&pkg, &node_modules) else { continue };
-        if latest.is_empty() && pinned.is_empty() {
-            print_section("Global Packages");
-        }
+    print_section("Global Packages");
+    for (name, (ver, newer, dir)) in copies {
         let folder = abbreviate_home(&dir.display().to_string());
-        let msg = format!("Vite+ has {} {ver}, but {folder} has {newer}", pkg.name);
+        let msg = format!("Vite+ has {name} {ver}, but {folder} has {newer}");
         print_warning("", &style(msg).yellow().to_string());
-        if pkg.version_spec.is_some() {
-            pinned.push(format!("{}@{newer}", pkg.name));
-        } else {
-            latest.push(pkg.name);
-        }
     }
-    for (option, specs, result) in [
-        (Some("--latest"), latest, "to move Vite+'s copy to the latest release."),
-        (None, pinned, "to update Vite+'s copy. This pins the exact version."),
-    ] {
-        if let Some(command) = update_command(option, specs) {
-            print_hint(&format!("Run '{command}' {result}"));
-        }
-    }
+    print_hint(
+        "To update Vite+'s copy, see https://viteplus.dev/guide/package-management/global-packages#tools-that-update-themselves",
+    );
 }
 
-fn update_command(option: Option<&str>, mut specs: Vec<String>) -> Option<String> {
-    // One name that cannot be quoted must not hide the command for the other packages.
-    specs.retain(|spec| format_command_args(None, std::slice::from_ref(spec)).is_some());
-    if specs.is_empty() {
-        return None;
+/// Returns the version that Vite+ has, and the version and folder of npm's newest copy.
+async fn newer_npm_copies() -> BTreeMap<String, (js_semver::Version, js_semver::Version, PathBuf)> {
+    let mut copies = BTreeMap::new();
+    for dir in npm_global_node_modules() {
+        for name in package_names(&dir) {
+            let Some((ver, newer)) = newer_npm_copy(&name, &dir).await else { continue };
+            if copies.get(&name).is_none_or(|(_, other, _)| newer > *other) {
+                copies.insert(name, (ver, newer, dir.clone()));
+            }
+        }
     }
-    let command = ["vp", "update", "-g"].into_iter().chain(option).map(str::to_owned);
-    format_command_args(None, &command.chain(specs).collect::<Vec<_>>())
+    copies
 }
 
 fn is_updated_from_registry(package: &PackageMetadata) -> bool {
@@ -1427,7 +1414,7 @@ fn is_updated_from_registry(package: &PackageMetadata) -> bool {
         && package.non_registry_spec().is_none()
 }
 
-fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
+fn npm_global_node_modules() -> Vec<PathBuf> {
     let mut prefixes: Vec<_> = list_installed_versions(JsRuntime::managed_dir(Node).as_path())
         .into_iter()
         .map(|v| JsRuntime::managed(Node, &v).install_dir.into_path_buf())
@@ -1454,7 +1441,8 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
             prefixes.push(d);
         }
     }
-    prefixes.extend(npm_configured_prefix(cwd));
+    let configured = npm_config_env_name("prefix").and_then(std::env::var_os).map(PathBuf::from);
+    prefixes.extend(configured.filter(|p| p.is_absolute()));
     let mut seen = HashSet::new();
     prefixes
         .into_iter()
@@ -1463,24 +1451,56 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Returns the version that Vite+ has, and the newest copy if that is newer.
-fn newer_npm_copy<'a>(
-    package: &PackageMetadata,
-    node_modules: &'a [PathBuf],
-) -> Option<(js_semver::Version, js_semver::Version, &'a PathBuf)> {
-    let recorded = js_semver::Version::parse(&package.version).ok();
+fn package_names(node_modules: &Path) -> Vec<String> {
+    let names = |dir: &Path| -> Vec<String> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.filter_map(|entry| entry.file_name().into_string().ok()).collect()
+    };
+    let (scopes, mut packages): (Vec<_>, Vec<_>) =
+        names(node_modules).into_iter().partition(|name| name.starts_with('@'));
+    for scope in scopes {
+        let scoped = names(&node_modules.join(&scope));
+        packages.extend(scoped.into_iter().map(|name| format!("{scope}/{name}")));
+    }
+    packages
+}
+
+/// Returns the version that Vite+ has and that of npm's copy, if npm's is newer.
+async fn newer_npm_copy(
+    name: &str,
+    node_modules: &Path,
+) -> Option<(js_semver::Version, js_semver::Version)> {
+    // Reading a named pipe would wait for a writer.
+    if !PackageMetadata::metadata_path(name).ok()?.as_path().is_file() {
+        return None;
+    }
+    let package = PackageMetadata::load(name).await.ok()??;
+    let newer = npm_package_version(&node_modules.join(name), name)?;
+    if !newer.pre_release.is_empty()
+        || !is_updated_from_registry(&package)
+        || !has_npm_command(node_modules, &package)
+    {
+        return None;
+    }
     // A tool can change its version in the folder that Vite+ installed it to.
-    let own = get_node_modules_dir(&package.installation_dir().ok()?, &package.name);
-    let current = npm_package_version(own.as_path(), &package.name).or_else(|| recorded.clone())?;
-    let (newest, dir) = node_modules
-        .iter()
-        .filter_map(|dir| {
-            Some((npm_package_version(&dir.join(&package.name), &package.name)?, dir))
-        })
-        // `vp update -g` does nothing for a version that is in the record.
-        .filter(|(v, _)| v.pre_release.is_empty() && *v > current && Some(v) > recorded.as_ref())
-        .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
-    Some((current, newest, dir))
+    let own = get_node_modules_dir(&package.installation_dir().ok()?, name);
+    let current = npm_package_version(own.as_path(), name)
+        .or_else(|| js_semver::Version::parse(&package.version).ok())?;
+    (newer > current).then_some((current, newer))
+}
+
+/// A project can have the same folders as npm, but npm also links the commands.
+fn has_npm_command(node_modules: &Path, package: &PackageMetadata) -> bool {
+    #[cfg(windows)]
+    let is_link = |bin: &String| node_modules.with_file_name(format!("{bin}.cmd")).is_file();
+    #[cfg(not(windows))]
+    let is_link = |bin: &String| {
+        let link = node_modules.parent().map(|lib| lib.with_file_name("bin").join(bin));
+        let target = link.and_then(|link| dunce::canonicalize(link).ok());
+        let folder = dunce::canonicalize(node_modules.join(&package.name));
+        target.zip(folder.ok()).is_some_and(|(target, folder)| target.starts_with(folder))
+    };
+    package.bins.iter().any(is_link)
 }
 
 fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
@@ -2617,7 +2637,6 @@ mod tests {
         };
         expected.push(node_modules("configured"));
         let path = std::env::join_paths(entries.map(|entry| root.join(entry))).unwrap();
-        let cwd = AbsolutePathBuf::new(root.join("project")).unwrap();
         vp_shared::EnvConfig::with_vars(
             [
                 ("HOME", Some(root.as_os_str())),
@@ -2628,7 +2647,7 @@ mod tests {
                 ("Npm_Config_Prefix", None),
                 ("NPM_CONFIG_PREFIX", Some(root.join("configured").as_os_str())),
             ],
-            |_| assert_eq!(npm_global_node_modules(&cwd), expected),
+            |_| assert_eq!(npm_global_node_modules(), expected),
         );
     }
 
@@ -2652,71 +2671,113 @@ mod tests {
             std::os::unix::fs::symlink(temp.path().join("demo-tool"), &link).unwrap();
             assert_eq!(npm_package_version(&link, "demo-tool"), None);
 
-            // Reading a named pipe would wait for a writer.
             let folder = temp.path().join("piped");
             std::fs::create_dir(&folder).unwrap();
-            let pipe = folder.join("package.json");
-            let status = vp_shared::EnvConfig::with_path_tools(|| {
-                std::process::Command::new("mkfifo").arg(pipe).status().unwrap()
-            });
-            assert!(status.success());
+            mkfifo(&folder.join("package.json"));
             assert_eq!(npm_package_version(&folder, "piped"), None);
         }
     }
 
-    #[test]
-    fn test_newer_npm_copy() {
+    /// Reading a named pipe would wait for a writer.
+    #[cfg(not(windows))]
+    fn mkfifo(path: &Path) {
+        let status = vp_shared::EnvConfig::with_path_tools(|| {
+            std::process::Command::new("mkfifo").arg(path).status().unwrap()
+        });
+        assert!(status.success());
+    }
+
+    #[tokio::test]
+    async fn test_newer_npm_copies() {
+        const NAME: &str = "@demo/tool";
         let temp = TempDir::new().unwrap();
-        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path().join("vp_home"))], |_| {
-            let package = PackageMetadata::new(
-                "demo-tool".into(),
+        let root = temp.path().canonicalize().unwrap();
+        let vp_home = root.join("vp_home");
+        let write = |node_modules: &Path, version: &str| {
+            let folder = node_modules.join(NAME);
+            std::fs::create_dir_all(&folder).unwrap();
+            let manifest = serde_json::json!({ "name": NAME, "version": version }).to_string();
+            std::fs::write(folder.join("package.json"), manifest).unwrap();
+        };
+        let (bin, node_modules) =
+            if cfg!(windows) { ("npm", "npm/node_modules") } else { ("bin", "lib/node_modules") };
+        let npm = ["a", "b"].map(|prefix| root.join(prefix).join(node_modules));
+        for (node_modules, prefix) in npm.iter().zip(["a", "b"]) {
+            write(node_modules, "1.0.1");
+            std::fs::create_dir_all(root.join(prefix).join(bin)).unwrap();
+        }
+        let path = std::env::join_paths(["a", "b"].map(|dir| root.join(dir).join(bin))).unwrap();
+        #[cfg(not(windows))]
+        {
+            std::fs::create_dir_all(npm[0].join("piped")).unwrap();
+            std::fs::create_dir_all(vp_home.join("packages")).unwrap();
+            mkfifo(&vp_home.join("packages/piped.json"));
+        }
+        let vars = [
+            (env_vars::VP_HOME, Some(vp_home.as_os_str())),
+            ("PATH", Some(path.as_os_str())),
+            ("npm_config_prefix", None),
+            ("Npm_Config_Prefix", None),
+            ("NPM_CONFIG_PREFIX", None),
+        ];
+        vp_shared::EnvConfig::with_vars_async(vars, |_| async {
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
+
+            let mut package = PackageMetadata::new(
+                NAME.into(),
                 "1.0.0".into(),
                 "24.0.0".into(),
                 None,
-                vec![],
+                vec!["other".into(), "demo".into()],
                 Default::default(),
                 "npm".into(),
             );
-            let own = package.installation_dir().unwrap().join("lib/node_modules").into_path_buf();
-            let folders = [own, temp.path().join("a"), temp.path().join("b")];
-            let newer = |versions: [&str; 3]| {
-                for (folder, version) in folders.iter().zip(versions) {
-                    let folder = folder.join("demo-tool");
-                    std::fs::create_dir_all(&folder).unwrap();
-                    let manifest = serde_json::json!({ "name": "demo-tool", "version": version });
-                    std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
-                }
-                newer_npm_copy(&package, &folders).map(|(current, newest, dir)| {
-                    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-                    [current.to_string(), newest.to_string(), name]
-                })
-            };
-            let copy = |version: [&str; 3]| Some(version.map(str::to_owned));
-            assert_eq!(newer(["1.0.0", "1.0.1", "1.0.2"]), copy(["1.0.0", "1.0.2", "b"]));
-            assert_eq!(newer(["1.0.0", "1.0.2", "1.0.1"]), copy(["1.0.0", "1.0.2", "a"]));
-            assert_eq!(newer(["1.0.0", "1.0.0", "2.0.0-beta.1"]), None);
-            // The tool has updated itself, but the record still says 1.0.0.
-            assert_eq!(newer(["1.0.2", "1.0.1", "1.0.2"]), None);
-            assert_eq!(newer(["2.0.0-beta.1", "1.0.1", "1.0.0"]), None);
-            assert_eq!(newer(["1.0.1", "1.0.2", "1.0.0"]), copy(["1.0.1", "1.0.2", "a"]));
-            assert_eq!(newer(["0.9.0", "1.0.0", "0.9.0"]), None);
-            assert_eq!(newer(["0.9.0", "1.0.0", "1.0.1"]), copy(["0.9.0", "1.0.1", "b"]));
-            // Without a version in the folder, the record is all there is.
-            assert_eq!(newer(["", "1.0.1", "1.0.0"]), copy(["1.0.0", "1.0.1", "a"]));
-        });
-    }
+            package.save().await.unwrap();
+            // A project has the same folders, but npm has not linked the command.
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
 
-    #[test]
-    fn test_update_command_leaves_out_names_that_cannot_be_quoted() {
-        let command = |option, specs: &[&str]| {
-            update_command(option, specs.iter().map(ToString::to_string).collect())
-        };
-        assert_eq!(command(Some("--latest"), &[]), None);
-        assert_eq!(command(None, &["tool(old)@1.0.1"]), None);
-        assert_eq!(
-            command(Some("--latest"), &["tool(old)", "@demo/tool"]).as_deref(),
-            Some("vp update -g --latest \"@demo/tool\"")
-        );
+            #[cfg(windows)]
+            for prefix in ["a", "b"] {
+                std::fs::write(root.join(prefix).join("npm/demo.cmd"), b"").unwrap();
+            }
+            #[cfg(not(windows))]
+            for prefix in ["a", "b"] {
+                let link = root.join(prefix).join("bin/demo");
+                let target = "../lib/node_modules/@demo/tool/package.json";
+                std::os::unix::fs::symlink(target, link).unwrap();
+            }
+            // The record says 1.0.0, but the tool can change the version in Vite+'s folder.
+            let own = package.installation_dir().unwrap().join("lib/node_modules");
+            for (vite_plus, copies, expected) in [
+                (None, ["1.0.1", "1.0.0"], Some(("1.0.0", 0))),
+                (None, ["1.0.0", "1.0.0"], None),
+                (Some("1.0.0"), ["1.0.1", "1.0.2"], Some(("1.0.0", 1))),
+                (Some("1.0.0"), ["1.0.2", "1.0.1"], Some(("1.0.0", 0))),
+                (Some("1.0.0"), ["2.0.0-beta.1", "1.0.0"], None),
+                (Some("1.0.1"), ["1.0.1", "1.0.0"], None),
+                (Some("1.0.1"), ["1.0.0", "1.0.2"], Some(("1.0.1", 1))),
+                (Some("0.9.0"), ["1.0.0", "0.9.0"], Some(("0.9.0", 0))),
+                (Some("2.0.0-beta.1"), ["1.0.1", "1.0.0"], None),
+            ] {
+                if let Some(version) = vite_plus {
+                    write(own.as_path(), version);
+                }
+                std::iter::zip(&npm, copies).for_each(|(dir, version)| write(dir, version));
+                let found = newer_npm_copies().await.remove(NAME);
+                let found =
+                    found.map(|(ver, newer, dir)| (ver.to_string(), newer.to_string(), dir));
+                let expected =
+                    expected.map(|(ver, i)| (ver.into(), copies[i].into(), npm[i].clone()));
+                assert_eq!(found, expected, "{vite_plus:?} {copies:?}");
+            }
+
+            write(&npm[0], "3.0.0");
+            assert_eq!(newer_npm_copies().await.len(), 1);
+            package.source_spec = Some("file:/tmp/demo-tool.tgz".into());
+            package.save().await.unwrap();
+            assert_eq!(newer_npm_copies().await, BTreeMap::new());
+        })
+        .await;
     }
 
     #[test]

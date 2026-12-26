@@ -1,6 +1,6 @@
 # command_env_doctor_npm_copy
 
-Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package.
+Installs a tool with `vp install -g`, then a newer version with `npm install -g`.
 
 ## `vpt write-file .node-version 22.23.4`
 
@@ -8,16 +8,10 @@ Installs older copies with `vp install -g`, then newer copies with `npm install 
 ## `vpt write-file $HOME/.profile '. "$HOME/.vite-plus/env"'`
 
 
-## `vp install -g yocto-queue@0.1.0`
+## `vp install -g semver@7.7.1`
 
 
-## `vp install -g testnpm2@1.0.0`
-
-
-## `vpt json-edit $VP_HOME/packages/testnpm2.json versionSpec null`
-
-
-## `npm install -g yocto-queue@1.0.0 testnpm2@1.0.1`
+## `npm install -g semver@7.7.2`
 
 
 ## `vp env doctor node`
@@ -49,33 +43,14 @@ Node.js Resolution
   ✓ Node binary       installed
 
 Global Packages
-  ⚠ Vite+ has testnpm2 1.0.0, but <npm-prefix>/lib/node_modules has 1.0.1
-  ⚠ Vite+ has yocto-queue 0.1.0, but <npm-prefix>/lib/node_modules has 1.0.0
-  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
-  note: Run 'vp update -g "yocto-queue@1.0.0"' to update Vite+'s copy. This pins the exact version.
+  ⚠ Vite+ has semver 7.7.1, but <npm-prefix>/lib/node_modules has 7.7.2
+  note: To update Vite+'s copy, see https://viteplus.dev/guide/package-management/global-packages#tools-that-update-themselves
 
 ⚠ Some warnings found.
 ```
 
-## `vp update -g --latest testnpm2`
+## `vp install -g semver@7.7.2`
 
-```
-info: Updating 1 global package with Node.js <version>
- Updated testnpm2 to 1.0.1
-```
-
-## `vp update -g yocto-queue@1.0.0`
-
-```
-info: Updating 1 global package with Node.js <version>
- Updated yocto-queue to 1.0.0
-```
-
-## `vpt grep-file $VP_HOME/packages/yocto-queue.json '"versionSpec": "1.0.0"'`
-
-```
-<home>/.vite-plus/packages/yocto-queue.json: found "\"versionSpec\": \"1.0.0\""
-```
 
 ## `vp env doctor node`
 

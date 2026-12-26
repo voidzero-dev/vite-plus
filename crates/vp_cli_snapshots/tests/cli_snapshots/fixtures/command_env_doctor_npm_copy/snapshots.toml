@@ -2,18 +2,14 @@
 name = "command_env_doctor_npm_copy"
 vp = "global"
 skip-platforms = ["windows"]
-comment = "Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package."
+comment = "Installs a tool with `vp install -g`, then a newer version with `npm install -g`."
 steps = [
   { argv = ["vpt", "write-file", ".node-version", "22.23.4"], snapshot = false },
   { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false },
-  { argv = ["vp", "install", "-g", "yocto-queue@0.1.0"], snapshot = false },
-  { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
-  { argv = ["vpt", "json-edit", "$VP_HOME/packages/testnpm2.json", "versionSpec", "null"], snapshot = false },
-  { argv = ["npm", "install", "-g", "yocto-queue@1.0.0", "testnpm2@1.0.1"], snapshot = false },
+  { argv = ["vp", "install", "-g", "semver@7.7.1"], snapshot = false },
+  { argv = ["npm", "install", "-g", "semver@7.7.2"], snapshot = false },
   { argv = ["vp", "env", "doctor", "node"] },
-  { argv = ["vp", "update", "-g", "--latest", "testnpm2"] },
-  { argv = ["vp", "update", "-g", "yocto-queue@1.0.0"] },
-  { argv = ["vpt", "grep-file", "$VP_HOME/packages/yocto-queue.json", '"versionSpec": "1.0.0"'] },
+  { argv = ["vp", "install", "-g", "semver@7.7.2"], snapshot = false },
   { argv = ["vp", "env", "doctor", "node"] },
 ]
 
@@ -21,15 +17,15 @@ steps = [
 name = "command_env_doctor_npm_copy_workspace"
 vp = "global"
 skip-platforms = ["windows"]
-comment = "A workspace member installs the newer copy with a custom `NPM_CONFIG_PREFIX`. Doctor runs in the workspace root and in the member."
+comment = "A workspace member installs the newer version with a custom `NPM_CONFIG_PREFIX`. Doctor runs in the workspace root and in the member."
 steps = [
   { argv = ["vpt", "write-file", ".node-version", "22.23.4"], snapshot = false },
   { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false },
   { argv = ["vpt", "write-file", "package.json", '{"name":"ws","private":true,"workspaces":["packages/*"]}'], snapshot = false },
   { argv = ["vpt", "mkdir", "-p", "packages/app"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", '{"name":"app","version":"1.0.0"}'], snapshot = false },
-  { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
-  { argv = ["npm", "install", "-g", "testnpm2@1.0.1"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]], snapshot = false },
+  { argv = ["vp", "install", "-g", "semver@7.7.1"], snapshot = false },
+  { argv = ["npm", "install", "-g", "semver@7.7.2"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]], snapshot = false },
   { argv = ["vp", "env", "doctor", "node"], envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
   { argv = ["vp", "env", "doctor", "node"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
   { argv = ["vp", "env", "doctor", "pnpm"], envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
