@@ -32,7 +32,11 @@ export const tasks = async (tasks: Array<Task>, opts?: CommonOptions) => {
       const result = await task.task(s.message.bind(s));
       s.stop(result || task.title);
     } catch (error) {
-      s.error(task.title);
+      try {
+        s.error(task.title);
+      } catch {
+        // The output failed as well. The caller needs the error of the task.
+      }
       throw error;
     }
   }

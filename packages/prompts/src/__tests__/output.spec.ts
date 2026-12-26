@@ -32,6 +32,12 @@ function capture(columns = 52, isTTY = false) {
   return { output, raw: () => content, text: () => stripVTControlCharacters(content) };
 }
 
+function failWrites(output: Writable) {
+  vi.spyOn(output, 'write').mockImplementation(() => {
+    throw new Error('output failed');
+  });
+}
+
 function press(name: string, sequence: string, ctrl = false) {
   process.stdin.emit('keypress', sequence, { name, sequence, ctrl });
 }
@@ -317,6 +323,18 @@ describe('spinner', () => {
         }
       },
     );
+
+    it('keeps handling keys when the output of the first of two spinners throws', () => {
+      const before = process.stdin.listenerCount('keypress');
+      const first = spinInTerminal();
+      const second = spinInTerminal();
+      failWrites(first.c.output);
+      expect(() => first.s.stop('Built')).toThrow('output failed');
+      press('c', '\u0003', true);
+      expect(second.s.isCancelled).toBe(true);
+      expect(second.kill).toHaveBeenCalledExactlyOnceWith(0, 'SIGINT');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
   });
 });
 
@@ -341,5 +359,22 @@ describe('tasks', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(process.listenerCount('SIGINT')).toBe(before);
     expect(c.text()).toContain('▲ Upload\n');
+  });
+
+  it('rethrows the error of a failed task and cleans up when the output throws', async () => {
+    vi.stubEnv('CI', '');
+    vi.useFakeTimers();
+    const { output } = capture(52, true);
+    const error = new Error('offline');
+    const signals = process.listenerCount('SIGINT');
+    const keys = process.stdin.listenerCount('keypress');
+    const task = () => {
+      failWrites(output);
+      return Promise.reject<string>(error);
+    };
+    await expect(tasks([{ title: 'Upload', task }], { output })).rejects.toBe(error);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(signals);
+    expect(process.stdin.listenerCount('keypress')).toBe(keys);
   });
 });

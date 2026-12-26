@@ -90,7 +90,6 @@ const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
   input.on('keypress', onKeypress);
   return () => {
     input.off('keypress', onKeypress);
-    output.write(cursor.show);
     // Windows keeps raw mode: https://github.com/bombshell-dev/clack/issues/176
     if (input.isTTY && process.platform !== 'win32') {
       input.setRawMode(false);
@@ -98,6 +97,8 @@ const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
     // @ts-expect-error https://github.com/nodejs/node/issues/31762#issuecomment-1441223907
     rl.terminal = false;
     rl.close();
+    // Last, so that the input is released even if the output throws.
+    output.write(cursor.show);
   };
 };
 
@@ -114,8 +115,11 @@ const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => 
     const isHolder = inputHolds[0] === hold;
     inputHolds.splice(inputHolds.indexOf(hold), 1);
     if (isHolder) {
-      releaseInput?.();
-      releaseInput = inputHolds[0]?.();
+      try {
+        releaseInput?.();
+      } finally {
+        releaseInput = inputHolds[0]?.();
+      }
     }
   };
 };
@@ -330,27 +334,30 @@ export const spinner = ({
     isSpinnerActive = false;
     isCancelled = code === 1;
     clearInterval(loop);
-    clearPrevMessage();
-    const step =
-      code === 0
-        ? completeColor(S_STEP_SUBMIT)
-        : code === 1
-          ? color.red(S_STEP_CANCEL)
-          : color.red(S_STEP_ERROR);
-    _message = msg ?? _message;
-    if (!silent) {
-      if (indicator === 'timer') {
-        output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
-      } else {
-        output.write(`${step} ${_message}\n`);
+    try {
+      clearPrevMessage();
+      const step =
+        code === 0
+          ? completeColor(S_STEP_SUBMIT)
+          : code === 1
+            ? color.red(S_STEP_CANCEL)
+            : color.red(S_STEP_ERROR);
+      _message = msg ?? _message;
+      if (!silent) {
+        if (indicator === 'timer') {
+          output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
+        } else {
+          output.write(`${step} ${_message}\n`);
+        }
       }
+    } finally {
+      if (!preserveElapsed) {
+        _elapsedMs = 0;
+      }
+      _prevMessage = undefined;
+      clearHooks();
+      unblock?.();
     }
-    if (!preserveElapsed) {
-      _elapsedMs = 0;
-    }
-    _prevMessage = undefined;
-    clearHooks();
-    unblock?.();
   };
 
   const pause = (): void => {
