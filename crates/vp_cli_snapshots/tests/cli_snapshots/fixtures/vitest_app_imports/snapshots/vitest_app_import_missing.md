@@ -27,7 +27,7 @@ dist/main.js     <size> kB │ gzip: <size> kB
 error during build:
   Build failed with 1 error:
 
-  Error: [vite+]: Rolldown failed to resolve import "vitest" from "<workspace>/src/main.js".
+  Error: [vite+]: Rolldown failed to resolve import "vitest" from "<workspace>/single/src/main.js".
   This is most likely unintended because it can break your application at runtime.
   If you do want to externalize this module explicitly add it to
   `build.rolldownOptions.external`
@@ -39,7 +39,7 @@ error during build:
 
 ```
 
- RUN  <version> <workspace>
+ RUN  <version> <workspace>/single
 
  ✓ src/main.test.js (1 test) <duration>
    ✓ uses the Vitest of Vite+ <duration>

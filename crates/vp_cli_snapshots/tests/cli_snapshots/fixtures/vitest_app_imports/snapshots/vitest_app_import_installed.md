@@ -42,7 +42,7 @@ dist/main.js: found "Vitest of the project"
 
 ```
 
- RUN  <version> <workspace>
+ RUN  <version> <workspace>/single
 
  ✓ src/main.test.js (1 test) <duration>
    ✓ uses the Vitest of Vite+ <duration>
