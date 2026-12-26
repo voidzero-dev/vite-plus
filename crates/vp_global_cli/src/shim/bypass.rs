@@ -10,14 +10,13 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 use vp_shared::{ToolPathEnv, env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
-use super::{dispatch::find_external_tool_on_path_in, exec};
+use super::{cache::now_timestamp, dispatch::external_tool_finder, exec};
 
 /// How many tools can run below each other before the chain counts as a loop.
 const MAX_DEPTH: u32 = 50;
@@ -33,18 +32,15 @@ const QUERY: [&str; 2] = ["-p", "process.execPath"];
 const SHIM_ANSWER: &str = "vite-plus-shim";
 
 /// The system tool that the previous shim ran.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Handoff {
     pid: u32,
     /// See [`call_id`].
     call: u64,
     /// The path of the tool.
     tool: String,
-    /// The resolved directory of the tool, which identifies a manager to skip.
-    directory: String,
-    /// The entry that `VP_BYPASS` matches, if it differs from the resolved directory.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path_entry: Option<String>,
+    /// The PATH entry of the tool, which `VP_BYPASS` matches.
+    path_entry: String,
     /// Directories that the shim skipped, because their tool came back to it.
     skipped: Vec<String>,
     depth: u32,
@@ -57,28 +53,21 @@ impl Handoff {
         serde_json::from_str(&std::env::var(env_vars::VP_BYPASS_HANDOFF).ok()?).ok()
     }
 
-    /// The directories to skip for `call` in the process `pid`.
-    ///
-    /// The same call means that the tool is a manager without a version, or that
-    /// a program ran and started itself again. `came_back` tells them apart, and
-    /// gets the directories to skip in each case. Any other call comes from a
-    /// program that ran, and searches all of PATH, because a manager can select a
-    /// version for it.
-    fn skipped_for(
-        &self,
-        pid: u32,
-        call: u64,
-        came_back: impl FnOnce(&Self, &[String], &[String]) -> bool,
-    ) -> Vec<String> {
-        if self.call != call {
-            return Vec::new();
-        }
+    /// The resolved directory of the tool, which identifies a manager to skip.
+    fn directory(&self) -> String {
+        directory_of(Path::new(&self.tool))
+    }
+
+    /// The directories to skip if the same call comes back in the process `pid`:
+    /// the first list if the tool is a manager without a version, the second list
+    /// if a program ran and started itself again.
+    fn skipped_after(&self, pid: u32) -> (Vec<String>, Vec<String>) {
         let mut for_manager = self.skipped.clone();
-        for_manager.push(self.directory.clone());
+        for_manager.push(self.directory());
         // The program can set a variable that selects a version in a skipped
         // manager. In the same process, such a manager can report a loop.
         let for_program = if self.pid == pid { self.skipped.clone() } else { Vec::new() };
-        if came_back(self, &for_manager, &for_program) { for_manager } else { for_program }
+        (for_manager, for_program)
     }
 
     fn depth_at(&self, time: u64) -> u32 {
@@ -97,18 +86,19 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     };
     let pid = std::process::id();
     let call = call_id(tool, args, &cwd);
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let time = now_timestamp();
     let mut depth = 0;
     let asked = asked_directories();
     let is_question = asked.is_some();
     let mut skipped = asked.unwrap_or_default();
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, &cwd);
     if let Some(previous) = Handoff::from_env() {
         depth = previous.depth_at(time);
         // A manager that changes the call to come back looks like a program that
         // calls the tool. Only the depth tells them apart.
         if depth >= MAX_DEPTH {
-            let entry = previous.path_entry.unwrap_or(previous.directory);
+            let entry = previous.path_entry;
             eprintln!(
                 "vp: VP_BYPASS stopped after {MAX_DEPTH} nested tools, because a version manager can run the Vite+ shim in a loop"
             );
@@ -121,10 +111,16 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
             }
             return 1;
         }
-        skipped.extend(previous.skipped_for(pid, call, |previous, for_manager, for_program| {
-            let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, &cwd);
-            let is_on_path = |directory: &str| {
-                system_tools(tool, &path, &cwd).any(|(tool, _)| directory_of(&tool) == directory)
+        // The same call means that the tool is a manager without a version, or that
+        // a program ran and started itself again. Any other call comes from a
+        // program that ran, and searches all of PATH, because a manager can select a
+        // version for it.
+        if previous.call == call {
+            let (for_manager, for_program) = previous.skipped_after(pid);
+            let directory = previous.directory();
+            let is_on_path = || {
+                system_tools(tool, &path, &cwd)
+                    .any(|(tool, _)| directory_of(tool.as_path()) == directory)
             };
             let came_back = match tool {
                 // The asked manager is in `skipped`. Another tool that comes back
@@ -134,35 +130,29 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
                 // A manager such as Volta removes its directory from PATH before it
                 // comes back, so there is no directory to skip. The answer then
                 // matters only if a program can use a manager that was skipped.
-                "node"
-                    if !is_on_path(&previous.directory)
-                        && next(for_manager) == next(for_program) =>
-                {
-                    Some(false)
-                }
-                "node" => ask(previous, &cwd, &env),
+                "node" if !is_on_path() && next(&for_manager) == next(&for_program) => Some(false),
+                "node" => ask(&previous.tool, &for_manager, &cwd, &env),
                 _ => None,
             };
             // Without an answer, a manager that uses `exec` is more likely than a
             // program that replaces itself with the same call.
-            came_back.unwrap_or(previous.pid == pid)
-        }));
+            let came_back = came_back.unwrap_or(previous.pid == pid);
+            skipped.extend(if came_back { for_manager } else { for_program });
+        }
     }
 
-    let Some((system_path, entry)) = next_system_tool(tool, &path, &skipped, &cwd) else {
+    let Some((system_path, entry)) = next(&skipped) else {
         eprintln!("vp: VP_BYPASS is set but no system '{tool}' found in PATH");
         for directory in &skipped {
             eprintln!("vp: Skipped {directory}: its '{tool}' runs the Vite+ shim again");
         }
         return 1;
     };
-    let directory = directory_of(&system_path);
     let handoff = Handoff {
         pid,
         call,
-        path_entry: entry.into_string().ok().filter(|entry| entry != &directory),
-        directory,
         tool: system_path.as_path().to_string_lossy().into_owned(),
+        path_entry: entry.to_string_lossy().into_owned(),
         skipped,
         depth: depth + 1,
         time,
@@ -172,21 +162,20 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     exec::exec_tool_with_var(&system_path, args, env, handoff)
 }
 
-/// Ask the `node` of `previous` whether it is a version manager that runs the
-/// Vite+ shim in `cwd`. See [`came_back`] for the result.
+/// Ask `node` whether it is a version manager that runs the Vite+ shim in `cwd`.
+/// `asked` contains its directory, see [`asked_directories`]. See [`came_back`]
+/// for the result.
 ///
 /// The file does not show this: a manager can be a script, a link, or a copy, and
 /// a script can also start a fixed Node.js.
-fn ask(previous: &Handoff, cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
-    let mut asked = previous.skipped.clone();
-    asked.push(previous.directory.clone());
-    let output = Command::new(&previous.tool)
+fn ask(node: &str, asked: &[String], cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
+    let output = Command::new(node)
         .args(QUERY)
         .current_dir(cwd.as_path())
         .envs(env.clone().into_envs())
         // User preloads belong to the actual command, not to this question.
         .env_remove("NODE_OPTIONS")
-        .env(env_vars::VP_SYSTEM_NODE_QUERY, serde_json::to_string(&asked).ok()?)
+        .env(env_vars::VP_SYSTEM_NODE_QUERY, serde_json::to_string(asked).ok()?)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -246,7 +235,7 @@ fn next_system_tool(
     skipped: &[String],
     cwd: &AbsolutePath,
 ) -> Option<(AbsolutePathBuf, OsString)> {
-    system_tools(tool, path, cwd).find(|(tool, _)| !skipped.contains(&directory_of(tool)))
+    system_tools(tool, path, cwd).find(|(tool, _)| !skipped.contains(&directory_of(tool.as_path())))
 }
 
 /// The external tools on PATH, each with the PATH entry that supplied it.
@@ -258,15 +247,15 @@ fn system_tools(
     path: &OsStr,
     cwd: &AbsolutePath,
 ) -> impl Iterator<Item = (AbsolutePathBuf, OsString)> {
+    let find = external_tool_finder(tool, cwd);
     std::env::split_paths(path).filter_map(move |entry| {
         let entry = std::env::join_paths([entry]).ok()?;
-        Some((find_external_tool_on_path_in(tool, &entry, cwd)?, entry))
+        Some((find(&entry)?, entry))
     })
 }
 
-fn directory_of(tool_path: &AbsolutePath) -> String {
-    let directory = tool_path.parent().unwrap_or(tool_path);
-    directory.as_path().to_string_lossy().into_owned()
+fn directory_of(tool: &Path) -> String {
+    tool.parent().unwrap_or(tool).to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -278,8 +267,7 @@ mod tests {
             pid: 1,
             call: 7,
             tool: "/manager/node".into(),
-            directory: "/manager".into(),
-            path_entry: None,
+            path_entry: "/manager".into(),
             skipped: vec!["/other".into()],
             depth: 5,
             time: 100,
@@ -287,15 +275,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_manager_that_comes_back_with_the_same_call_is_skipped() {
-        for pid in [1, 2] {
-            assert_eq!(handoff().skipped_for(pid, 7, |_, _, _| true), ["/other", "/manager"]);
-            // A selected Node.js runs another script, as local `vpx` does.
-            assert!(handoff().skipped_for(pid, 8, |_, _, _| unreachable!()).is_empty());
+    fn only_a_manager_that_comes_back_is_skipped() {
+        for (pid, for_program) in [
+            // A program replaced itself.
+            (1, vec!["/other".to_owned()]),
+            // A program started itself again in a new process.
+            (2, Vec::new()),
+        ] {
+            let for_manager = vec!["/other".to_owned(), "/manager".to_owned()];
+            assert_eq!(handoff().skipped_after(pid), (for_manager, for_program));
         }
-        // A program replaced itself, or started itself again in a new process.
-        assert_eq!(handoff().skipped_for(1, 7, |_, _, _| false), ["/other"]);
-        assert!(handoff().skipped_for(2, 7, |_, _, _| false).is_empty());
     }
 
     #[test]
@@ -384,7 +373,7 @@ mod tests {
                 let (found, entry) = next_system_tool("mytool", &path, &skipped, &cwd).unwrap();
                 assert_eq!(entry, directory);
                 assert_eq!(found.parent(), Some(cwd.join(directory).as_absolute_path()));
-                skipped.push(directory_of(&found));
+                skipped.push(directory_of(found.as_path()));
             }
             assert_eq!(next_system_tool("mytool", &path, &skipped, &cwd), None);
         });

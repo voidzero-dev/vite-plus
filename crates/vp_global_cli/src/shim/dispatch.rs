@@ -1706,20 +1706,34 @@ fn find_external_tool_in(tool: &str, cwd: &AbsolutePath) -> Option<AbsolutePathB
 }
 
 /// Like `find_external_tool_in`, but searches `path` instead of the process PATH.
-pub(super) fn find_external_tool_on_path_in(
+fn find_external_tool_on_path_in(
     tool: &str,
     path: &std::ffi::OsStr,
     cwd: &AbsolutePath,
 ) -> Option<AbsolutePathBuf> {
+    external_tool_finder(tool, cwd)(path)
+}
+
+/// Create a function that searches a PATH for `find_external_tool_on_path_in`. It
+/// reads the environment once, so one function can search many paths.
+pub(super) fn external_tool_finder(
+    tool: &str,
+    cwd: &AbsolutePath,
+) -> impl Fn(&std::ffi::OsStr) -> Option<AbsolutePathBuf> {
     // Bypass requires a process PATH even when inspecting a simulated child PATH.
-    std::env::var_os("PATH")?;
+    let has_path = std::env::var_os("PATH").is_some();
     let bypass: Vec<_> = std::env::var_os(env_vars::VP_BYPASS)
         .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
     let self_exe = std::env::current_exe().ok().and_then(|exe| exe.canonicalize().ok());
-    let query =
-        vp_command::ExternalToolQuery { path, bypass: &bypass, self_exe: self_exe.as_deref() };
-    vp_command::find_external_tool(tool, &query, cwd)
+    move |path| {
+        if !has_path {
+            return None;
+        }
+        let query =
+            vp_command::ExternalToolQuery { path, bypass: &bypass, self_exe: self_exe.as_deref() };
+        vp_command::find_external_tool(tool, &query, cwd)
+    }
 }
 
 #[cfg(test)]
