@@ -27,6 +27,13 @@ which = { workspace = true, features = ["tracing"] }
 nix = { workspace = true, features = ["signal", "term"] }
 tokio = { workspace = true, features = ["macros", "signal"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }

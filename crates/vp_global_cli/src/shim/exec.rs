@@ -1,7 +1,8 @@
 //! Platform-specific execution for shim operations.
 //!
 //! On Unix, uses execve to replace the current process.
-//! On Windows, spawns the process and waits for completion.
+//! On Windows, spawns the process, waits for completion, and ends it when `vp` is
+//! terminated.
 
 use vp_shared::{ToolPathEnv, exit_code_from_status, output};
 use vt_path::AbsolutePath;
@@ -47,8 +48,10 @@ fn spawn(path: &AbsolutePath, args: &[String], env: ToolPathEnv, var: Option<Too
     // Ctrl+C reaches the child too; wait for its cleanup instead of dying first, so the
     // caller sees the child's exit.
     #[cfg(windows)]
-    let _ctrl = vp_command::ConsoleCtrlGuard::install();
-    match cmd.status() {
+    let status = vp_command::run_in_place(&mut cmd);
+    #[cfg(not(windows))]
+    let status = cmd.status();
+    match status {
         Ok(status) => exit_code_from_status(status),
         Err(e) => {
             output::error(&format!("Failed to execute {}: {}", path.as_path().display(), e));
