@@ -10,7 +10,7 @@ import { resolveBundled } from '../utils/constants.ts';
 
 describe('resolve-test', () => {
   it('resolves a vitest binary that exists', async () => {
-    const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
+    const { binPath } = await test(null, { cwd: process.cwd(), args: [], useProjectVite: false });
 
     expect(binPath).toBeTruthy();
     expect(
@@ -29,7 +29,7 @@ describe('resolve-test', () => {
     { args: ['--testNamePattern', 'run'], skipRunPrefix: false },
     { args: ['--help=true', 'list'], skipRunPrefix: false },
   ])('decides whether to keep the implicit run for $args', async ({ args, skipRunPrefix }) => {
-    const result = await test(null, { cwd: process.cwd(), args });
+    const result = await test(null, { cwd: process.cwd(), args, useProjectVite: false });
     expect(result.skipVitestRunPrefix).toBe(skipRunPrefix);
   });
 
@@ -68,7 +68,7 @@ describe('resolve-test', () => {
     });
 
     it('runs the bundled vitest, never the project copy', async () => {
-      const { binPath } = await test(null, { cwd: process.cwd(), args: [] });
+      const { binPath } = await test(null, { cwd: process.cwd(), args: [], useProjectVite: false });
 
       expect(
         binPath.startsWith(projectDir),

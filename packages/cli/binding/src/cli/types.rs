@@ -173,6 +173,7 @@ pub type BoxedResolverFn = Box<
     dyn Fn(
         &AbsolutePath,
         &[String],
+        &EnvMap,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ResolveCommandResult>> + 'static>>,
 >;
 

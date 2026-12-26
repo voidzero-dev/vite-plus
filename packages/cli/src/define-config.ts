@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
+import type { UserConfigFn } from '#tsdown';
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 import type { OxfmtConfig } from 'oxfmt';
 import type { OxlintConfig } from 'oxlint';
@@ -16,7 +17,6 @@ import type {
   UserConfig,
 } from 'vite';
 import { resolveConfig, searchForWorkspaceRoot } from 'vite';
-import type { UserConfigFn } from 'vite/pack';
 import type {
   ConfigEnv,
   TestProjectConfiguration,

@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { InlineConfig } from '#tsdown';
+import { resolveUserConfig } from '#tsdown/internal';
 import { getEnvs } from '@voidzero-dev/vite-task-client';
-import type { InlineConfig } from 'vite/pack';
-import { resolveUserConfig } from 'vite/pack/internal';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { addRunnerEnvsPlugin } from '../pack-env.js';
