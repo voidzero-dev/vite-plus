@@ -41,7 +41,7 @@
         "version": "1.0.0",
         "dist": {
           "tarball": "{REGISTRY}/create-vp-test-hooks/-/create-vp-test-hooks-1.0.0.tgz",
-          "integrity": "sha512-pMqFkk24Cmn0XYVnrHbqcnHO9bI4ItXZZi5BHqUKrjIF3so8HX1FPyMTolPF+kccNXEL3wUn92MY7y5C5GCIeQ=="
+          "integrity": "sha512-23kKK4yDDXBtLVpEV2qWufXmKWc3geBBXcLM/LT8PKa364DdUMBFMOM8aev9jo6e5pqQYmQlNAv/QhRxTtGB9Q=="
         },
         "bin": {
           "create-vp-test-hooks": "index.cjs"

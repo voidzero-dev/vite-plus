@@ -75,7 +75,8 @@ import {
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
-import type { ExecutionWithProjectDir } from './command.ts';
+import type { ExecutionWithProjectDir, ExistingProject } from './command.ts';
+import { isProjectReplaced, readExistingProject } from './command.ts';
 import { discoverTemplate, inferParentDir, inferRemoteRepoName } from './discovery.ts';
 import { getInitialTemplateOptions } from './initial-template-options.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
@@ -110,7 +111,7 @@ import {
   shouldGenerateTanStackRoutes,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
-import { readPackageManifest, runTransition } from './transition.ts';
+import { runTransition } from './transition.ts';
 import {
   deriveDefaultPackageName,
   detectLauncherPackageManager,
@@ -1225,7 +1226,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let result: ExecutionWithProjectDir;
   let staging: StagingArea | undefined;
-  const userScripts = new Map<string, Record<string, string>>();
+  const existingProjects = new Map<string, ExistingProject>();
   if (templateInfo.type === TemplateType.bundled) {
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Copying template files');
@@ -1260,19 +1261,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   } else {
     updateCreateProgress('Generating project');
-    // A `create-xxx` CLI can also add files to an existing project. With `parentDir`,
-    // a package is the project only when it is new or replaced.
+    // A `create-xxx` CLI can also add files to an existing project.
     const templateCwd = path.join(workspaceInfo.rootDir, templateInfo.parentDir ?? '');
     const possibleDirs = [
       templateCwd,
-      ...(templateInfo.parentDir
-        ? []
-        : selectedTemplateArgs.map((arg) => path.resolve(templateCwd, arg))),
+      ...selectedTemplateArgs.map((arg) => path.resolve(templateCwd, arg)),
+      ...workspaceInfo.packages.map((pkg) => path.join(workspaceInfo.rootDir, pkg.path)),
     ];
-    for (const dir of possibleDirs) {
-      const pkg = readPackageManifest(dir);
-      if (pkg) {
-        userScripts.set(dir, pkg.scripts ?? {});
+    for (const dir of new Set(possibleDirs)) {
+      const project = readExistingProject(dir);
+      if (project) {
+        existingProjects.set(dir, project);
       }
     }
     // Hook setup comes later, so an install by the CLI must not replace the repository hooks.
@@ -1296,6 +1295,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, projectDir);
+  const existingProject = existingProjects.get(fullPath);
+  const userScripts =
+    existingProject && !isProjectReplaced(fullPath, existingProject)
+      ? existingProject.scripts
+      : undefined;
   // A staged project is set up in the staging area, then copied into fullPath.
   const workPath = staging?.projectPath ?? fullPath;
   // A package in an existing monorepo uses the package manager of the monorepo.
@@ -1495,7 +1499,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ) {
       templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
-    keepRepositoryHooks(fullPath, { userScripts: userScripts.get(fullPath) });
+    keepRepositoryHooks(fullPath, { userScripts });
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
@@ -1567,7 +1571,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     const hookScripts = {
       packages: await findWorkspacePackages(workPath),
-      userScripts: userScripts.get(fullPath),
+      userScripts,
     };
     if (shouldMigrateLintFmtTools) {
       // This install runs before `finishProject` sets up the hooks.

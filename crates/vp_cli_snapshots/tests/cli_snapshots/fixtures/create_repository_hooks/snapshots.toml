@@ -60,7 +60,7 @@ steps = [
 ]
 
 # `create-vp-test-hooks <dir>` runs the prepare script of the new project itself, as an install by the CLI does.
-# With `--add [dir]`, it adds a script to an existing project.
+# With `--add [dir]`, it adds a script to an existing project. With `<dir> --overwrite`, it replaces a project.
 [[case]]
 name = "create_cli_existing_hooks"
 vp = "local"
@@ -78,6 +78,23 @@ steps = [
   { argv = ["vpt", "write-file", "repo/docs/package.json", "{ \"name\": \"docs\", \"private\": true, \"scripts\": { \"prepare\": \"vp config\" }, \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
   { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "--add", "docs"], cwd = "repo", snapshot = false, continue-on-failure = true },
   { argv = ["vpt", "grep-file", "repo/docs/package.json", "\"prepare\": \"vp config\""], comment = "the same for a project in another directory", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_cli_existing_package_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["vpt", "write-file", "repo/package.json", "{ \"name\": \"repo\", \"private\": true, \"packageManager\": \"pnpm@12.11.2\", \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/pnpm-workspace.yaml", "packages:\n  - packages/*\n  - packages/group/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/packages/group/docs/package.json", "{ \"name\": \"docs\", \"private\": true, \"scripts\": { \"prepare\": \"vp config\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/packages/group/docs/.vite-hooks/pre-commit", "echo docs\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/packages/app/package.json", "{ \"name\": \"app\", \"private\": true, \"scripts\": { \"prepare\": \"vp config\" } }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "--add", "group/docs"], cwd = "repo", snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "print-file", "repo/packages/group/docs/package.json"], comment = "the existing package gets the new script and keeps its own prepare script", continue-on-failure = true },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "app", "--overwrite"], cwd = "repo", snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/packages/app/package.json", "vp config --no-hooks"], comment = "the prepare script of a replaced package belongs to the template", continue-on-failure = true },
 ]
 
 # A directory that contains only `.git` counts as empty.

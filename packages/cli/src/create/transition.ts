@@ -786,7 +786,7 @@ interface PackageManifest {
   devDependencies?: Record<string, string>;
 }
 
-export function readPackageManifest(dir: string): PackageManifest | undefined {
+function readPackageManifest(dir: string): PackageManifest | undefined {
   try {
     return readJsonFile(path.join(dir, 'package.json'));
   } catch {
