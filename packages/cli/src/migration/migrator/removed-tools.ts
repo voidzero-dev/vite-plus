@@ -86,8 +86,10 @@ const LAUNCHERS = new Map([
     (name): [string, () => boolean] => [name, () => true],
   ),
 ]);
+// Programs that `vpx` can replace.
+const SCRIPT_TOOLS = new Set(['oxnode', 'ts-node', 'ts-node-esm', 'ts-node-transpile-only', 'tsx']);
 // Programs whose arguments are a script and what it gets.
-const RUNTIMES = new Set(['deno', 'node', 'ts-node', 'tsx', 'zx']);
+const RUNTIMES = new Set(['deno', 'node', 'zx', ...SCRIPT_TOOLS]);
 // Programs that run a file in their arguments.
 const SCRIPT_RUNNERS = new Set([
   ...RUNTIMES,
@@ -406,9 +408,11 @@ class ToolUses {
       this.readRunner(name, args, place);
       return;
     }
-    if (place.hasBin && isTool(name)) {
+    if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
       this.use(name, place.tools ?? place, args, place);
-      return;
+      if (isTool(name)) {
+        return;
+      }
     }
     for (const script of scriptsIn(name, args)) {
       this.readRunner('npm', ['run', ...script.split(' ')], place);
@@ -425,11 +429,12 @@ class ToolUses {
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
     const next = args.findIndex((arg, index) => {
       const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
-      const isKnown = names.some((known) => known.has(programName(arg)));
+      const program = programName(arg);
+      const isKnown = names.some((known) => known.has(program));
       return WRAPPERS.has(name)
-        ? isKnown || (place.hasBin && isTool(programName(arg)) && canRunTool(index))
-        : LAUNCHERS.has(programName(arg)) ||
-            (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
+        ? isKnown ||
+            (place.hasBin && (isTool(program) || SCRIPT_TOOLS.has(program)) && canRunTool(index))
+        : LAUNCHERS.has(program) || (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
     });
     const isWrapper = next >= 0;
     for (const [index, word] of [program, ...(isWrapper ? args.slice(0, next) : args)].entries()) {

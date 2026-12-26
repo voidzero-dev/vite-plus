@@ -13,6 +13,7 @@ import type {
   ScriptRunnerCommandRewrite,
   ScriptRunnerDetectionOptions,
   ScriptRunnerMigration,
+  ScriptRunnerMigrationOptions,
 } from '../migrator.ts';
 import {
   detectScriptRunnerProject,
@@ -208,8 +209,9 @@ export function migrateTsNodeToVpx(
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  options?: ScriptRunnerMigrationOptions,
 ) {
-  const result = migrateScriptRunnerToVpx(TS_NODE_RUNNER, rootDir, packages, report);
+  const result = migrateScriptRunnerToVpx(TS_NODE_RUNNER, rootDir, packages, report, options);
   if (report && result.scriptsChanged) {
     report.tsNodeMigrated = true;
   }

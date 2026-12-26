@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -310,6 +311,31 @@ describe('oxnode migration', () => {
       });
       expect(readJson('package.json').devDependencies).toEqual(devDependencies);
       expect(report.warnings).toContainEqual(expect.stringContaining('additional startup preload'));
+    },
+  );
+
+  it.each(['npx oxnode check.ts', 'node --import @oxc-node/core/register check.ts'])(
+    'keeps the runner while a Git hook runs %s',
+    (command) => {
+      const devDependencies = { '@oxc-node/cli': '^1.0.0', '@oxc-node/core': '^1.0.0' };
+      write('package.json', {
+        type: 'module',
+        scripts: { seed: 'oxnode build.ts' },
+        devDependencies,
+      });
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      write('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+      fs.chmodSync(path.join(root, '.git/hooks/pre-commit'), 0o755);
+      const report = createMigrationReport();
+
+      expect(migrateOxnodeToVpx(root, undefined, report)).toEqual({
+        changed: true,
+        dependencyRemoved: false,
+      });
+      expect(readJson('package.json').devDependencies).toEqual(devDependencies);
+      expect(report.warnings).toEqual([
+        expect.stringContaining('.git/hooks/pre-commit still uses oxnode.'),
+      ]);
     },
   );
 
