@@ -346,6 +346,7 @@ pub enum EnvSubcommands {
 Examples:
   vp env default          # Show both current defaults
   vp env default 22.19.0  # Set the Node.js default
+  vp env default system   # Use the system Node.js without a project version
   vp env default pnpm@12  # Set pnpm's default version")]
     Default {
         /// Versions, such as 22 or pnpm@10, or a scope, such as pm

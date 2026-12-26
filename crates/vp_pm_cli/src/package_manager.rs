@@ -648,7 +648,7 @@ impl PackageManager {
 
     /// Like [`Self::from_system_executable`], but a Corepack shim downloads nothing.
     /// The result is `None` when its cache does not have the package manager.
-    pub(crate) async fn from_system_executable_offline(
+    pub async fn from_system_executable_offline(
         client: PackageManagerType,
         executable: &AbsolutePath,
         cwd: &AbsolutePath,

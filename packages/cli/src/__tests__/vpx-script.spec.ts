@@ -1,18 +1,20 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
 import {
   canRegisterSyncHooks,
   createGlobMatcher,
+  createHelperResolver,
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
   rejectLostFieldName,
-  routeHelperRequires,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
@@ -368,17 +370,16 @@ describe('script hooks', () => {
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
-    /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-    const Module = { _resolveFilename: (request: string) => `original:${request}` };
-    routeHelperRequires(Module);
-    const helper = Module._resolveFilename(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
+    // @ts-expect-error Node.js has `_resolveFilename` at runtime, but its declarations omit it.
+    const { _resolveFilename: resolveFilename }: { _resolveFilename: ResolveFilename } = Module;
+    const resolveHelper = createHelperResolver(resolveFilename);
+    const resolve = (request: string) =>
+      resolveHelper(request, { filename: '/project/main.cts', paths: [] }, false);
+    const helper = resolve(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
     expect(helper).toMatch(/@oxc-project[\\/]runtime[\\/]/);
-    expect(path.isAbsolute(helper)).toBe(true);
-    expect(Module._resolveFilename('./local')).toBe('original:./local');
-    expect(Module._resolveFilename('@oxc-node/core/helpers/defineProperty')).toBe(
-      'original:@oxc-node/core/helpers/defineProperty',
-    );
-    /* oxlint-enable no-underscore-dangle */
+    expect(path.isAbsolute(helper ?? '')).toBe(true);
+    expect(resolve('./local')).toBeUndefined();
+    expect(resolve('@oxc-node/core/helpers/defineProperty')).toBeUndefined();
   });
 
   it('rejects a decorated field whose name the transform loses', () => {
