@@ -584,8 +584,10 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
   the shim does not run this check. Volta, for example, removes its directory from
   PATH before it comes back.
 - The manager can also run other commands while the shim asks it, such as
-  `node --version`. The shims of these commands skip the directory of the manager
-  and do not ask it again, or the questions could start each other without end.
+  `node --version`. The shims of the asked tool then skip the directory of the
+  manager. The shims of other tools search all of PATH, because `npm` can need the
+  `node` beside it. No shim asks a tool during a question, or the questions could
+  start each other without end.
 - If the tool gives no answer, the shim skips the directory only in the same
   process. The shim asks only Node.js and the package managers. The binary of a
   global package can ignore `--version` and start its normal work, so the same rule

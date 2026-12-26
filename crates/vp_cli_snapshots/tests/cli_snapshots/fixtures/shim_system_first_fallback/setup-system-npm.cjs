@@ -1,6 +1,7 @@
 // Create a system npm beside the `node` in each directory of the arguments, which
 // runs it. It reports its directory. `npm spawn` and `npm execve` then start the
-// same call again through the Vite+ shim, in a new process or in the same one.
+// same call again through the Vite+ shim, in a new process or in the same one. On
+// Unix, npm first runs the `node` on PATH, as a wrapper can do.
 const { writeFileSync } = require('node:fs');
 const path = require('node:path');
 
@@ -31,7 +32,7 @@ for (const directory of process.argv.slice(2)) {
     const run = '@"%~dp0node.exe" "%~dp0npm-cli.cjs" %*\r\n';
     writeFileSync(path.join(directory, 'npm.cmd'), run);
   } else {
-    const run = '#!/bin/sh\nexec "${0%/*}/node" "${0%/*}/npm-cli.cjs" "$@"\n';
+    const run = '#!/bin/sh\nnode -e 0 && exec "${0%/*}/node" "${0%/*}/npm-cli.cjs" "$@"\n';
     writeFileSync(path.join(directory, 'npm'), run, { mode: 0o755 });
   }
 }

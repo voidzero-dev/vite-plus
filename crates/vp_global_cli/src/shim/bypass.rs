@@ -76,6 +76,22 @@ impl Handoff {
     }
 }
 
+/// The question that a shim asks a tool, for the shims that the tool runs.
+#[derive(Serialize, Deserialize)]
+struct Question {
+    /// The name of the asked tool.
+    tool: String,
+    /// The directories to skip for this tool. They contain the asked manager,
+    /// which can run the shim for other commands too.
+    skipped: Vec<String>,
+}
+
+impl Question {
+    fn from_env() -> Option<Self> {
+        serde_json::from_str(&std::env::var(env_vars::VP_SYSTEM_TOOL_QUERY).ok()?).ok()
+    }
+}
+
 /// Skip the Vite+ shims and run the next `tool` on PATH.
 pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     let cwd = match current_dir() {
@@ -89,9 +105,12 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     let call = call_id(tool, args, &cwd);
     let time = now_timestamp();
     let mut depth = 0;
-    let asked = asked_directories();
-    let is_question = asked.is_some();
-    let mut skipped = asked.unwrap_or_default();
+    let question = Question::from_env();
+    let is_question = question.is_some();
+    // Another tool can be in the same directory, as the `node` that an asked `npm`
+    // needs.
+    let question = question.filter(|question| question.tool == tool);
+    let mut skipped = question.map(|question| question.skipped).unwrap_or_default();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, &cwd);
     if let Some(previous) = Handoff::from_env() {
@@ -124,9 +143,9 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
                     .any(|(tool, _)| directory_of(tool.as_path()) == directory)
             };
             let came_back = if is_question {
-                // The asked manager is in `skipped`. Another tool that comes back
-                // during the question has no version either. Do not ask it here, or
-                // the questions could start each other without end.
+                // A tool that comes back during a question has no version either. Do
+                // not ask it here, or the questions could start each other without
+                // end.
                 Some(true)
             } else if !is_on_path() && next(&for_manager) == next(&for_program) {
                 // A manager such as Volta removes its directory from PATH before it
@@ -134,7 +153,8 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
                 // matters only if a program can use a manager that was skipped.
                 Some(false)
             } else if is_core_shim_tool(tool) {
-                ask(&previous.tool, &for_manager, &cwd, &env)
+                let question = Question { tool: tool.into(), skipped: for_manager.clone() };
+                ask(&previous.tool, &question, &cwd, &env)
             } else {
                 // The binary of a package can ignore `--version` and do its work.
                 None
@@ -167,20 +187,19 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     exec::exec_tool_with_var(&system_path, args, env, handoff)
 }
 
-/// Ask `tool` whether it is a version manager that runs the Vite+ shim in `cwd`.
-/// `asked` contains its directory, see [`asked_directories`]. See [`came_back`]
-/// for the result.
+/// Ask the tool at `path` whether it is a version manager that runs the Vite+ shim
+/// in `cwd`. See [`came_back`] for the result.
 ///
 /// The file does not show this: a manager can be a script, a link, or a copy, and
 /// a script can also start a fixed version.
-fn ask(tool: &str, asked: &[String], cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
-    let output = Command::new(tool)
+fn ask(path: &str, question: &Question, cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
+    let output = Command::new(path)
         .args(QUERY)
         .current_dir(cwd.as_path())
         .envs(env.clone().into_envs())
         // User preloads belong to the actual command, not to this question.
         .env_remove("NODE_OPTIONS")
-        .env(env_vars::VP_SYSTEM_TOOL_QUERY, serde_json::to_string(asked).ok()?)
+        .env(env_vars::VP_SYSTEM_TOOL_QUERY, serde_json::to_string(question).ok()?)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -191,27 +210,20 @@ fn ask(tool: &str, asked: &[String], cwd: &AbsolutePath, env: &ToolPathEnv) -> O
 /// shim, `Some(false)` if it printed a version, `None` if it gave no answer. Yarn 4,
 /// for example, rejects the second flag.
 fn came_back(output: &Output) -> Option<bool> {
-    // A manager can print other lines.
+    // A manager can print other lines before and after the answer.
     let stdout = String::from_utf8_lossy(&output.stdout);
+    if stdout.lines().any(|line| line == SHIM_ANSWER) {
+        return Some(true);
+    }
     let last_line = stdout.trim().lines().last()?;
     let version = last_line.strip_prefix('v').unwrap_or(last_line);
-    if output.status.success() && version.starts_with(|c: char| c.is_ascii_digit()) {
-        return Some(false);
-    }
-    stdout.lines().any(|line| line == SHIM_ANSWER).then_some(true)
+    (output.status.success() && version.starts_with(|c: char| c.is_ascii_digit())).then_some(false)
 }
 
-/// The directories to skip if this process is a part of a question. They contain
-/// the manager that is asked, which can run the shim for other commands too.
-fn asked_directories() -> Option<Vec<String>> {
-    let asked = std::env::var(env_vars::VP_SYSTEM_TOOL_QUERY).ok()?;
-    Some(serde_json::from_str(&asked).unwrap_or_default())
-}
-
-/// Answer a [`QUERY`], because a version manager runs the shim. Returns `None` if
-/// this run is not such a question.
-pub(super) fn answer_query(args: &[String]) -> Option<i32> {
-    if !is_query(args) || asked_directories().is_none() {
+/// Answer a [`QUERY`] for `tool`, because a version manager runs the shim. Returns
+/// `None` if this run is not such a question.
+pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
+    if !is_query(args) || Question::from_env()?.tool != tool {
         return None;
     }
     // The manager can leave an unfinished line.
@@ -307,6 +319,7 @@ mod tests {
         for (success, stdout, expected) in [
             (true, "\nvite-plus-shim\n", Some(true)),
             (true, "using system node: \r\nvite-plus-shim\r\n\x1b[0m", Some(true)),
+            (true, "\nvite-plus-shim\n12 ms\n", Some(true)),
             (false, "\nvite-plus-shim\n", Some(true)),
             (true, "v22.21.0\n", Some(false)),
             (true, "11.6.2\r\n", Some(false)),

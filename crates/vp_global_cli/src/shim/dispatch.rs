@@ -1062,7 +1062,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
         return 1;
     }
 
-    if let Some(exit_code) = super::bypass::answer_query(args) {
+    if let Some(exit_code) = super::bypass::answer_query(tool, args) {
         return exit_code;
     }
 
