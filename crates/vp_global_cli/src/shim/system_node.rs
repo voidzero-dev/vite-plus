@@ -46,9 +46,9 @@ pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf
             return Ok(Some(link_target(node)));
         }
         skipped.push(bypass::directory_of(node.as_path()));
-        let question = bypass::question(node.as_path(), &skipped, cwd);
+        let question = bypass::executable_question(&node, &skipped, cwd);
         let error = match tokio::process::Command::from(question).output().await {
-            Ok(output) => match bypass::read_answer(&output) {
+            Ok(output) => match bypass::read_executable(&output) {
                 Answer::Node(executable) => return Ok(Some(executable)),
                 // A manager without a version runs the next `node` on PATH.
                 Answer::Shim => continue,

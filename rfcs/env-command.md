@@ -574,26 +574,29 @@ the next shim reads the record:
 - If the tool, the arguments, or the working directory differ, a program ran. The
   shim searches PATH from the start, because a manager can select a version for a
   child in another directory.
-- If they are the same for `node`, the manager came back, or a program started
-  itself again. The process ID does not tell them apart: `process.execve` keeps
-  it, and a manager can start a new process. The file does not either, because
-  the shim of a manager can be a script, a link, or a copy. The Vite+ shim
-  therefore runs that `node` once with `-p process.execPath` and
-  `VP_SYSTEM_NODE_QUERY`. If the manager comes back again, the shim that it runs
-  prints a fixed answer, and the first shim skips the manager. A path means that
-  a Node.js ran.
-- If that `node` is no longer on PATH, and both answers lead to the same next
-  `node`, the shim does not run this check. Volta, for example, removes its
-  directory from PATH before it comes back.
+- If they are the same, the manager came back, or a program started itself again.
+  The process ID does not tell them apart: `process.execve` keeps it, and a
+  manager can start a new process. The file does not either, because the shim of a
+  manager can be a script, a link, or a copy. The Vite+ shim therefore runs that
+  tool once with `--version --version` and `VP_SYSTEM_TOOL_QUERY`. If the manager
+  comes back again, the shim that it runs prints a fixed answer, and the first
+  shim skips the manager. A version means that the tool itself ran. The second
+  flag marks the question, because a manager can run `node --version` to select a
+  version.
+- If that tool is no longer on PATH, and both answers lead to the same next tool,
+  the shim does not run this check. Volta, for example, removes its directory from
+  PATH before it comes back.
 - The manager can also run other commands while the shim asks it, such as
   `node --version`. The shims of these commands skip the directory of the manager
   and do not ask it again, or the questions could start each other without end.
-- If they are the same for another tool, such as `npm`, or if the manager gives
-  no answer, the shim skips the directory only in the same process.
+- If the tool gives no answer, the shim skips the directory only in the same
+  process. The shim asks only Node.js and the package managers. The binary of a
+  global package can ignore `--version` and start its normal work, so the same rule
+  applies to it.
 - After 50 nested tools, each within 10 seconds of the previous one, the shim
   fails and names the directory. Under `VP_BYPASS`, the user can add it to the
   variable. This stops a manager that adds an argument to every call, or that
-  starts a new process for a tool such as `npm`.
+  starts a new process for the binary of a global package.
 
 The limit counts nested runs. A manager without a version that runs several
 different `node` commands for each call can therefore still start many processes.
@@ -990,7 +993,7 @@ projects with a version too.
   no other `node`, the shim runs the latest LTS.
 - **npm shims and `vp` commands**: These need the path of the executable. If the
   file on PATH has no Node.js headers beside it, Vite+ asks it with
-  `-p process.execPath` and `VP_SYSTEM_NODE_QUERY`, because it can be a version
+  `-p process.execPath` and `VP_SYSTEM_TOOL_QUERY`, because it can be a version
   manager that selects another file for each directory. If the manager comes back
   to the shim, Vite+ skips it and asks the next `node` on PATH. A failure of the
   manager is an error.
@@ -1825,7 +1828,7 @@ With a project integrity hash, new installs use `p-<key>` instead. The key inclu
 | `VP_DEBUG_SHIM`          | Enable extra shim diagnostics                                                                   | unset   |
 | `VP_BYPASS`              | PATH-style list of bin dirs to skip when finding system tools; set `=1` to bypass shim entirely | unset   |
 | `VP_BYPASS_HANDOFF`      | **Internal**: Records the last system tool that a shim ran                                      | unset   |
-| `VP_SYSTEM_NODE_QUERY`   | **Internal**: Marks the run that asks a `node` on PATH for the path of its executable           | unset   |
+| `VP_SYSTEM_TOOL_QUERY`   | **Internal**: Marks the run that asks a tool on PATH for its version or its executable          | unset   |
 | `VP_PATH_INJECTED_TOOLS` | **Internal**: Records tools with real binary directories injected into PATH                     | unset   |
 | `VP_ENV_USE_EVAL_ENABLE` | **Internal**: Set by shell wrappers to signal that `vp env use` output will be eval'd           | unset   |
 
