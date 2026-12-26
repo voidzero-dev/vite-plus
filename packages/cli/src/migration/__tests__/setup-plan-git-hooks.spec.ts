@@ -15,7 +15,11 @@ import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import { log } from '../../utils/terminal.ts';
-import { installGitHooks, isViteHooksSetupComplete } from '../migrator.ts';
+import {
+  disableLifecycleHooksSetup,
+  installGitHooks,
+  isViteHooksSetupComplete,
+} from '../migrator.ts';
 import type { MigrationSetupPlan } from '../setup-plan.ts';
 import { collectMigrationSetupPlan } from '../setup-plan.ts';
 
@@ -433,6 +437,32 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       expect(readPackageJson(tmpDir).scripts).toEqual({
         prepare: expected,
         postinstall: 'node setup.js',
+      });
+    });
+
+    it.each([
+      ['vp config', 'vp config --no-hooks'],
+      ['vp config || true', 'vp config --no-hooks || true'],
+      [
+        'tsc -b && pnpm exec vp config --no-agent && echo ok',
+        'tsc -b && pnpm exec vp config --no-agent --no-hooks && echo ok',
+      ],
+      ['vp config --hooks-dir .config/hooks', 'vp config --hooks-dir .config/hooks --no-hooks'],
+      ['vp config --no-hooks --hooks', 'vp config --no-hooks --hooks --no-hooks'],
+      ['vp config && vp config', 'vp config --no-hooks && vp config --no-hooks'],
+      ['vp config --no-hooks', 'vp config --no-hooks'],
+      ['echo vp config', 'echo vp config'],
+    ])('keeps later installs from setting up hooks: %j', (script, expected) => {
+      writePackageJson(tmpDir, {
+        scripts: { prepare: script, postinstall: script, hooks: script },
+      });
+
+      disableLifecycleHooksSetup(tmpDir);
+
+      expect(readPackageJson(tmpDir).scripts).toEqual({
+        prepare: expected,
+        postinstall: expected,
+        hooks: script,
       });
     });
 

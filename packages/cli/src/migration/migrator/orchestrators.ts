@@ -134,7 +134,7 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -467,7 +467,7 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -712,7 +712,7 @@ export function rewriteMonorepoProject(
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
-      keepsLintStaged: !!skipStagedMigration,
+      keepsHooks: !!skipStagedMigration,
     });
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{

@@ -15,7 +15,11 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { collectLintStagedTools, projectUsesVitestDirectly } from '../migrator.ts';
+import {
+  collectGitHookTools,
+  collectLintStagedTools,
+  projectUsesVitestDirectly,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
@@ -43,20 +47,21 @@ export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProject
 /**
  * Find the managed packages that supply imports the migration leaves alone: Vitest imports
  * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
- * lint-staged commands also need these two tools until the project moves to `vp staged`.
+ * lint-staged commands also need these two tools until the project moves to `vp staged`, and
+ * the current Git hooks need all three until Vite+ hooks replace them.
  */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
   report?: MigrationReport,
-  { keepsLintStaged = true }: { keepsLintStaged?: boolean } = {},
+  { keepsHooks = true }: { keepsHooks?: boolean } = {},
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
   const projectPaths = getWorkspaceProjectPaths(workspace);
   const declarations = new Map(projectPaths.map((dir) => [dir, readDeclarations(dir)]));
 
-  function retainSuppliers(packageDir: string, name: string): void {
+  function retainSuppliers(packageDir: string, name: string, canRepair = true): void {
     // Unmanaged templates resolve imports through their workspace ancestors.
     // Keep peer contracts on the way to the nearest install declaration.
     for (let dir = packageDir; ; dir = path.dirname(dir)) {
@@ -64,7 +69,7 @@ export function collectRetainedImportDependencies(
       const installed = pkg?.installed.has(name);
       if (name === 'vitest') {
         // A known rule can also repair a missing install in the importing package.
-        if (installed || (dir === packageDir && pkg && importRuleConfig !== null)) {
+        if (installed || (canRepair && dir === packageDir && pkg && importRuleConfig !== null)) {
           retained.vitest.add(dir);
           return;
         }
@@ -87,14 +92,21 @@ export function collectRetainedImportDependencies(
     }
   }
 
+  const declares = (...names: Array<string>) =>
+    [...declarations.values()].some(({ installed }) => names.some((name) => installed.has(name)));
+  if (keepsHooks && declares('oxlint', 'oxfmt', 'vitest')) {
+    const hookTools = collectGitHookTools(projectPaths);
+    for (const name of ['oxlint', 'oxfmt', 'vitest']) {
+      for (const dir of hookTools.get(name) ?? []) {
+        retainSuppliers(dir, name, false);
+      }
+    }
+  }
   // Without a declaration there is nothing to keep, so skip the scan of the source tree.
-  const declaresOxcTool = [...declarations.values()].some(
-    ({ installed }) => installed.has('oxlint') || installed.has('oxfmt'),
-  );
-  if (!declaresOxcTool) {
+  if (!declares('oxlint', 'oxfmt')) {
     return retained;
   }
-  for (const [dir, tools] of keepsLintStaged ? collectLintStagedTools(projectPaths) : []) {
+  for (const [dir, tools] of keepsHooks ? collectLintStagedTools(projectPaths) : []) {
     for (const name of ['oxlint', 'oxfmt'].filter((tool) => tools.has(tool))) {
       retainSuppliers(dir, name);
     }

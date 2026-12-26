@@ -6,11 +6,17 @@ import type { Argument, ArrayExpression, Node } from '@oxc-project/types';
 import { isMap, isScalar, isSeq, parseAllDocuments } from 'yaml';
 
 import { listShellCommands } from '../../../binding/index.js';
+import { findGitRoot } from '../../utils/git.ts';
 import type { JsonValue } from '../../utils/json-value.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
 import { isString, memberName, objectProperty, parseSource } from '../ast-utils.ts';
-import { collectInstallDependencyNames, sourceTreeMatches } from '../migrator.ts';
+import {
+  collectInstallDependencyNames,
+  findGitHookScripts,
+  findHookToolConfigs,
+  sourceTreeMatches,
+} from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { isNode } from '../vitest-v5/ast.ts';
 import type { DependencyBag } from './shared.ts';
@@ -137,7 +143,8 @@ const wordsOf = (nodes: ArrayExpression['elements'] | Array<Argument>) =>
 
 /** The tools that the commands in a file run and install in the workspace. */
 class ToolUses {
-  readonly used = new Set<string>();
+  /** Each tool, with the packages that it runs in. */
+  readonly used = new Map<string, Set<string>>();
   readonly installed = new Set<string>();
 
   constructor(
@@ -195,8 +202,9 @@ class ToolUses {
   }
 
   private use(tool: string, place: Place): void {
-    if (this.packagesAt(place).length > 0) {
-      this.used.add(tool);
+    const packages = this.packagesAt(place);
+    if (packages.length > 0) {
+      this.used.set(tool, new Set([...(this.used.get(tool) ?? []), ...packages]));
     }
   }
 
@@ -562,9 +570,45 @@ export function collectLintStagedTools(
         // Most packages have no such file, and lint-staged cannot use an invalid one.
       }
     }
-    tools.set(dir, uses.used);
+    tools.set(dir, new Set(uses.used.keys()));
   }
   return tools;
+}
+
+/** Read the current Git hooks. Git starts each one at the root of the repository. */
+function readGitHooks(rootDir: string, read: (file: string, content: string, cwd: string) => void) {
+  const cwd = findGitRoot(rootDir) ?? rootDir;
+  for (const file of findGitHookScripts(rootDir)) {
+    try {
+      read(file, fs.readFileSync(file, 'utf8'), cwd);
+    } catch {
+      // A hook that cannot be read must not stop the migration.
+    }
+  }
+}
+
+/**
+ * The tools that the current Git hooks run, with the packages that each tool runs in. A hook
+ * tool such as Lefthook has the commands in its config file.
+ */
+export function collectGitHookTools(
+  projectPaths: ReadonlyArray<string>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const [rootDir] = projectPaths;
+  const uses = new ToolUses(readManifests(projectPaths), rootDir);
+  readGitHooks(rootDir, (file, content, cwd) => {
+    // A hook can add `node_modules/.bin` to its `PATH`.
+    uses.readFile(file, content, { cwd, hasBin: true });
+  });
+  for (const { file } of findHookToolConfigs(rootDir)) {
+    const config = path.join(rootDir, file);
+    try {
+      uses.readFile(config, fs.readFileSync(config, 'utf8'), { cwd: rootDir });
+    } catch {
+      // The hook tool cannot use an invalid config either.
+    }
+  }
+  return uses.used;
 }
 
 const readManifests = (projectPaths: Iterable<string>): Manifests =>
@@ -634,6 +678,11 @@ export function warnRemovedToolUses(
     };
     sourceTreeMatches(dir, readFile, SCAN_OPTIONS);
   }
+  readGitHooks(rootDir, (file, content, cwd) => {
+    collectUses(file, (uses) => {
+      uses.readFile(file, content, { cwd });
+    });
+  });
   for (const { tool, replacement, files } of removed) {
     if (files.size > 0) {
       const names = [...files].toSorted().slice(0, 3).join(', ');

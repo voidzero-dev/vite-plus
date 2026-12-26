@@ -44,3 +44,29 @@ the original pre-commit hook still runs
 ```
 original pre-commit hook
 ```
+
+## `vpt grep-file install-repo/package.json 'vp config --no-hooks'`
+
+the prepare script of the template no longer sets up hooks
+
+```
+install-repo/package.json: found "vp config --no-hooks"
+```
+
+## `vpt rm -r install-repo/node_modules`
+
+
+## `cd install-repo && vp install --silent`
+
+another install runs the prepare script
+
+```
+```
+
+## `cd install-repo && git hook run pre-commit`
+
+the original pre-commit hook still runs after another install
+
+```
+original pre-commit hook
+```

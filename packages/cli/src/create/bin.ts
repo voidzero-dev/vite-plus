@@ -15,6 +15,7 @@ import {
   hasFrameworkShim,
   injectCreateDefaultTemplate,
   ignoreTanStackRouteTrees,
+  disableLifecycleHooksSetup,
   installGitHooks,
   promptEslintMigration,
   promptPrettierMigration,
@@ -1039,6 +1040,10 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       shouldSetupHooks &&
       canSetUpHooks(merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
+    // `skipLifecycleSetup` covers only the install below. The user owns a kept manifest.
+    if (!hooksSetUp && merged?.written.includes('package.json')) {
+      disableLifecycleHooksSetup(fullPath);
+    }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
       fullPath,

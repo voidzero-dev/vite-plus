@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -536,6 +537,20 @@ describe('warnRemovedToolUses', () => {
   it('ignores the directories above the project', () => {
     rootDir = path.join(rootDir, 'src', 'tests', 'app');
     expect(warnings({ 'package.json': tools, 'a.sh': 'npx oxfmt .\n' })).toHaveLength(1);
+  });
+
+  it('reports a use in a Git hook that stays active', () => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write('.git/hooks/pre-commit', '#!/bin/sh\nnpx eslint --cache .\n');
+    fs.chmodSync(path.join(rootDir, '.git/hooks/pre-commit'), 0o755);
+
+    expect(warnings({ 'package.json': tools })).toEqual([
+      'Migration removed eslint, but these files still use it: .git/hooks/pre-commit. Use `vp lint` in them instead, or install eslint again.',
+    ]);
+
+    // Git no longer runs the hook.
+    execFileSync('git', ['config', 'core.hooksPath', '.vite-hooks/_'], { cwd: rootDir });
+    expect(warnings({ 'package.json': tools })).toEqual([]);
   });
 
   it('ignores a tool that the project never had', () => {

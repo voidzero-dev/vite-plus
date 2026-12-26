@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,11 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
   };
+  const writeHook = (file: string, content: string, mode = 0o755) => {
+    write(file, content);
+    fs.chmodSync(path.join(root, file), mode);
+  };
+  const git = (...args: Array<string>) => execFileSync('git', args, { cwd: root });
   const read = (filename: string) => fs.readFileSync(path.join(root, filename), 'utf8');
   const devDependencies = (dir = '.') =>
     readJsonFile(path.join(root, dir, 'package.json')).devDependencies;
@@ -271,6 +277,120 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
 
       expect(read('vite.config.ts')).toContain('vp lint --fix');
       expect(devDependencies()).not.toHaveProperty('oxlint');
+    });
+  });
+
+  describe('that a kept Git hook runs', () => {
+    beforeEach(() => {
+      git('init', '-q');
+      write('package.json', { devDependencies: { oxfmt: '^0.84.0', oxlint: '^1.0.0' } });
+    });
+
+    it.each([
+      ['a path', './node_modules/.bin/oxfmt --check index.js', ['oxfmt']],
+      [
+        'a path from the root',
+        '"$(git rev-parse --show-toplevel)"/node_modules/.bin/oxlint',
+        ['oxlint'],
+      ],
+      ['npx', 'npx --no-install oxfmt --check . && npx oxlint', ['oxfmt', 'oxlint']],
+      ['a name', 'export PATH="$PWD/node_modules/.bin:$PATH"\noxlint .', ['oxlint']],
+      ['no tool', 'npm test\necho oxfmt', []],
+    ])('keeps the tools that it runs by %s', (_name, command, expected) => {
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+      expect(tools()).toEqual(expected);
+
+      // An upgrade keeps them too.
+      const retained = collectRetainedImportDependencies({ rootDir: root }, undefined);
+      ensureVitePlusBootstrap(workspace(), undefined, retained);
+      expect(tools()).toEqual(expected);
+    });
+
+    it('keeps the tools in the config file of a hook tool', () => {
+      write('lefthook.yml', 'pre-commit:\n  jobs:\n    - run: npx oxfmt --check {staged_files}\n');
+      write(
+        '.pre-commit-config.yaml',
+        'repos:\n  - repo: local\n    hooks:\n      - { id: lint, language: system, entry: npx oxlint }\n',
+      );
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt', 'oxlint']);
+    });
+
+    it('keeps Vitest where the project declares it', () => {
+      writeHook('.git/hooks/pre-push', '#!/bin/sh\nnpx vitest run\n');
+
+      expect(collectRetainedImportDependencies({ rootDir: root }, undefined).vitest).toEqual(
+        new Set(),
+      );
+
+      write('package.json', { devDependencies: { vitest: '^5.0.0' } });
+      rewriteStandaloneProject(root, workspace(), true, true);
+      expect(devDependencies()).toHaveProperty('vitest');
+
+      // An upgrade keeps it too.
+      const retained = collectRetainedImportDependencies({ rootDir: root }, undefined);
+      expect(retained.vitest).toEqual(new Set([root]));
+      ensureVitePlusBootstrap(workspace(), undefined, retained);
+      expect(devDependencies()).toHaveProperty('vitest');
+    });
+
+    it('reads the directory in core.hooksPath instead of .git/hooks', () => {
+      git('config', 'core.hooksPath', '.githooks');
+      writeHook('.githooks/pre-push', '#!/bin/sh\nnpx oxlint\n');
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx oxfmt\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxlint']);
+    });
+
+    it.each([
+      ['.husky/_', '.husky'],
+      ['.config/husky/_', '.config/husky'],
+      ['.vite-hooks/_', '.vite-hooks'],
+      // Git does not use the hooks before the first install in a clone.
+      [undefined, '.husky'],
+    ])('reads the hooks next to the launchers (core.hooksPath: %s)', (hooksPath, directory) => {
+      if (hooksPath) {
+        git('config', 'core.hooksPath', hooksPath);
+        writeHook(`${hooksPath}/pre-commit`, '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n');
+      }
+      // The launcher runs the hook with `sh`, so it needs no execute bit.
+      writeHook(`${directory}/pre-commit`, 'npx oxfmt --check .\n', 0o644);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('keeps the tool in the workspace package that it runs in', () => {
+      write('packages/app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\ncd packages/app\nnpx oxfmt --check .\n');
+
+      rewriteMonorepo(workspace(['packages/app']), true, true);
+
+      expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
+      expect(tools()).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')('ignores a hook that is not executable', () => {
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx oxfmt\n', 0o644);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual([]);
+    });
+
+    it('removes the tool when Vite+ hooks replace the hook', () => {
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx oxfmt\n');
+
+      rewriteStandaloneProject(root, workspace(), false, true);
+
+      expect(tools()).toEqual([]);
     });
   });
 });

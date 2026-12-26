@@ -185,12 +185,17 @@ function hasVpConfigLifecycleScript(scripts: Record<string, string> | undefined)
 
 interface VpConfigHookCommand {
   args: Array<LiteralCommandToken>;
+  /** Where the command ends in the script. */
+  end: number;
   hooksEnabled: boolean;
 }
 
 /** Only recognize literal invocations in the project directory. Text passed
  * to echo, node, or another command must not count as a dispatcher refresh. */
-function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCommand> {
+function vpConfigHookCommands(
+  script: string | undefined,
+  { anyHooksDir = false }: { anyHooksDir?: boolean } = {},
+): Array<VpConfigHookCommand> {
   if (!script) {
     return [];
   }
@@ -229,10 +234,15 @@ function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCom
     const parsed = parseConfigArgs(args.map(({ value }) => value));
     if (
       parsed.status === 'ok' &&
-      (parsed.value.hooksDir === undefined ||
+      (anyHooksDir ||
+        parsed.value.hooksDir === undefined ||
         normalizeGitHooksPath(parsed.value.hooksDir) === '.vite-hooks')
     ) {
-      result.push({ args, hooksEnabled: parsed.value.hooks !== false });
+      result.push({
+        args,
+        end: tokens.at(-1)?.end ?? 0,
+        hooksEnabled: parsed.value.hooks !== false,
+      });
     }
   }
   return result;
@@ -254,6 +264,34 @@ function enableVpConfigHooks(script: string): string | null {
     script = script.slice(0, flag.start).trimEnd() + script.slice(flag.end);
   }
   return script;
+}
+
+/**
+ * Add `--no-hooks` to each `vp config` that an install runs, so that later
+ * installs also leave the current Git hooks active.
+ */
+export function disableLifecycleHooksSetup(projectPath: string): void {
+  editJsonFile<{ scripts?: Record<string, string> }>(
+    path.join(projectPath, 'package.json'),
+    (pkg) => {
+      const { scripts = {} } = pkg;
+      let changed = false;
+      for (const name of ['prepare', 'postinstall']) {
+        // The last command comes first, so that the positions of the others stay correct.
+        for (const command of vpConfigHookCommands(scripts[name], {
+          anyHooksDir: true,
+        }).toReversed()) {
+          if (command.hooksEnabled) {
+            const script = scripts[name];
+            scripts[name] =
+              `${script.slice(0, command.end)} --no-hooks${script.slice(command.end)}`;
+            changed = true;
+          }
+        }
+      }
+      return changed ? pkg : undefined;
+    },
+  );
 }
 
 function findNonRegularViteHookPath(projectPath: string): string | null {
@@ -304,15 +342,57 @@ function findWorkspacePackageHookPolicy(
   return null;
 }
 
+/** Find the config files of hook tools in the project. */
+export function findHookToolConfigs(projectPath: string): Array<{ tool: string; file: string }> {
+  return HOOK_TOOL_CONFIG_FILES.flatMap(({ tool, files }) =>
+    files.flatMap((file) => (fs.existsSync(path.join(projectPath, file)) ? [{ tool, file }] : [])),
+  );
+}
+
 /** Describe the hook tool that a config file in the project selects, if any. */
 function findConfiguredHookTool(projectPath: string): string | null {
-  for (const { tool, files } of HOOK_TOOL_CONFIG_FILES) {
-    const file = files.find((name) => fs.existsSync(path.join(projectPath, name)));
-    if (file) {
-      return `${tool} (${file})`;
+  const [config] = findHookToolConfigs(projectPath);
+  return config ? `${config.tool} (${config.file})` : null;
+}
+
+/** Find the hook files that Git runs now, from `core.hooksPath` or its own hooks directory. */
+export function findActiveGitHooks(projectPath: string): Array<string> {
+  // Linked worktrees use the hooks directory of the main repository.
+  const result = spawn.sync('git', ['rev-parse', '--git-path', 'hooks'], {
+    cwd: projectPath,
+    stdio: 'pipe',
+  });
+  if (result.status !== 0) {
+    return [];
+  }
+  const hooksDir = path.resolve(projectPath, result.stdout.toString().trim());
+  // Git ignores hooks that are not executable. Windows has no execute bits to check.
+  return listGitHookFiles(hooksDir).filter(
+    (file) => process.platform === 'win32' || (fs.statSync(file).mode & 0o111) !== 0,
+  );
+}
+
+function listGitHookFiles(hooksDir: string): Array<string> {
+  return [...SUPPORTED_GIT_HOOK_NAMES, ...UNSUPPORTED_GIT_HOOK_NAMES].flatMap((hookName) => {
+    const file = path.join(hooksDir, hookName);
+    return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? [file] : [];
+  });
+}
+
+/**
+ * Find the hook files with the commands that the current Git hooks run. For Husky and Vite+,
+ * `core.hooksPath` selects a `_` directory, and its launchers run the hooks next to it.
+ */
+export function findGitHookScripts(projectPath: string): Array<string> {
+  const activeHooks = findActiveGitHooks(projectPath);
+  // A new clone does not have `core.hooksPath` before the first install.
+  const directories = ['.husky', '.vite-hooks'].map((dir) => path.join(projectPath, dir));
+  for (const hooksDir of activeHooks.map((file) => path.dirname(file))) {
+    if (path.basename(hooksDir) === '_') {
+      directories.push(path.dirname(hooksDir));
     }
   }
-  return null;
+  return [...new Set([...activeHooks, ...directories.flatMap(listGitHookFiles)])];
 }
 
 /**
@@ -325,22 +405,7 @@ export function describeReplacedGitHooks(projectPath: string): string | null {
   if (hasExistingViteHooksPolicy(projectPath) || getConfiguredHooksPath(projectPath)) {
     return null;
   }
-  // Linked worktrees use the hooks directory of the main repository.
-  const result = spawn.sync('git', ['rev-parse', '--git-path', 'hooks'], {
-    cwd: projectPath,
-    stdio: 'pipe',
-  });
-  if (result.status !== 0) {
-    return null;
-  }
-  const hooksDir = path.resolve(projectPath, result.stdout.toString().trim());
-  const hookNames = [...SUPPORTED_GIT_HOOK_NAMES, ...UNSUPPORTED_GIT_HOOK_NAMES].filter(
-    (hookName) => {
-      const stats = fs.statSync(path.join(hooksDir, hookName), { throwIfNoEntry: false });
-      // Git ignores hooks that are not executable. Windows has no execute bits to check.
-      return stats?.isFile() && (process.platform === 'win32' || (stats.mode & 0o111) !== 0);
-    },
-  );
+  const hookNames = findActiveGitHooks(projectPath).map((file) => path.basename(file));
   return hookNames.length > 0
     ? `Detected existing Git hooks (${hookNames.join(', ')}) — skipping git hooks setup, because Git would no longer run them. Pass --hooks to replace them, see ${gitHookToolsUrl()}`
     : null;
