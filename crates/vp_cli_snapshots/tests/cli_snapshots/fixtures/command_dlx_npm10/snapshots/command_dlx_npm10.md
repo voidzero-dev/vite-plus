@@ -63,6 +63,14 @@ should run with multiple packages
 hello
 ```
 
+## `vp dlx -s -p vp-test-echo vp-test-echo-alias hello`
+
+should run a command whose name differs from its package
+
+```
+hello
+```
+
 ## `vp dlx -s -p vp-test-echo -p vp-test-upper -c 'echo hello-from-shell | vp-test-echo | vp-test-upper'`
 
 should run shell mode command (vp's own shell handles the pipe)

@@ -18,12 +18,16 @@ pub struct ScriptRewriteConfig {
     pub(crate) source_command: &'static str,
     /// The `vp` subcommand to emit (e.g. `"fmt"`, `"lint"`).
     pub(crate) target_subcommand: &'static str,
-    /// Boolean flags to strip (consumed alone, e.g. `"--cache"`).
+    /// Boolean flags to strip (consumed alone, e.g. `"--cache"`), also in their
+    /// `--flag=true` and `--flag=false` forms.
     pub(crate) boolean_flags: &'static [&'static str],
     /// Value flags to strip (consume the next token, e.g. `"--config"`).
     pub(crate) value_flags: &'static [&'static str],
     /// Flags to convert to a different flag.
     pub(crate) flag_conversions: &'static [FlagConversion],
+    /// Boolean flags that `vp` cannot honor. A command that turns one on, as
+    /// `--flag` or `--flag=true`, is left unchanged.
+    pub(crate) kept_flags: &'static [&'static str],
 }
 
 // Shell keywords after which a newline is cosmetic (not a statement terminator).
@@ -439,6 +443,9 @@ fn rewrite_in_simple_command(cmd: &mut ast::SimpleCommand, config: &ScriptRewrit
     let cmd_name = cmd.word_or_name.as_ref().map(|w| w.value.as_str());
 
     if cmd_name == Some(config.source_command) {
+        if cmd.suffix.as_ref().is_some_and(|suffix| sets_kept_flag(&suffix.0, config)) {
+            return false;
+        }
         if let Some(word) = &mut cmd.word_or_name {
             word.value = "vp".to_owned();
         }
@@ -469,6 +476,9 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
     let Some(idx) = cross_env_command_index(suffix) else {
         return false;
     };
+    if sets_kept_flag(&suffix.0[idx + 1..], config) {
+        return false;
+    }
     let ast::CommandPrefixOrSuffixItem::Word(w) = &mut suffix.0[idx] else {
         return false;
     };
@@ -481,6 +491,28 @@ fn rewrite_in_cross_env(cmd: &mut ast::SimpleCommand, config: &ScriptRewriteConf
 
     strip_flags_from_suffix(cmd, idx + 2, config);
     true
+}
+
+/// Whether the arguments turn on one of the flags that `vp` cannot honor.
+fn sets_kept_flag(args: &[ast::CommandPrefixOrSuffixItem], config: &ScriptRewriteConfig) -> bool {
+    args.iter()
+        .map_while(|item| match item {
+            ast::CommandPrefixOrSuffixItem::Word(w) if w.value == "--" => None,
+            ast::CommandPrefixOrSuffixItem::Word(w) => Some(Some(w.value.as_str())),
+            _ => Some(None),
+        })
+        .flatten()
+        .any(|val| {
+            config.kept_flags.iter().any(|flag| {
+                val.strip_prefix(flag).is_some_and(|rest| rest.is_empty() || rest == "=true")
+            })
+        })
+}
+
+/// Whether `val` is a boolean flag, alone or with an explicit `=true`/`=false`.
+fn is_boolean_flag(val: &str, config: &ScriptRewriteConfig) -> bool {
+    let name = val.strip_suffix("=true").or_else(|| val.strip_suffix("=false")).unwrap_or(val);
+    config.boolean_flags.contains(&name)
 }
 
 /// Strip tool-specific flags from the suffix, starting at `start_idx`.
@@ -516,7 +548,7 @@ fn strip_flags_from_suffix(
             let val = w.value.as_str();
 
             // Boolean flags: strip just this token
-            if config.boolean_flags.contains(&val) {
+            if is_boolean_flag(val, config) {
                 continue;
             }
 
@@ -656,6 +688,7 @@ mod tests {
             boolean_flags: &["--cache"],
             value_flags: &[],
             flag_conversions: &[],
+            kept_flags: &[],
         };
         for (input, expected) in [
             ("coproc eslint --cache .", "coproc vp lint ."),
