@@ -7,7 +7,7 @@ import { LINT_STAGED_JSON_CONFIG_FILES } from '../migration/migrator/shared.ts';
 import { hasStagedConfigInViteConfig } from '../migration/migrator/vite-config.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { displayRelative } from '../utils/path.ts';
-import { replaceFileInTsconfig, TSCONFIG_FILE_RE } from '../utils/tsconfig.ts';
+import { replaceConfigReferences } from './config-references.ts';
 import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
 
 const DEFAULT_EXCEPTION_PATHS = new Set(['.env.example', '.vscode/', ...VSCODE_CONFIG_PATHS]);
@@ -102,7 +102,8 @@ export interface MergeResult {
  * An existing `.gitignore` gets the template patterns that it does not have,
  * except negations that would re-include an entry that the target already had.
  * Next to an existing Vite config, the template's config gets a name that Vite
- * does not load, and each new tsconfig refers to the existing config instead.
+ * does not load, and new tsconfig files, scripts, and imports refer to the
+ * existing config instead.
  * Symbolic links in the target are not followed.
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
@@ -156,10 +157,8 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
   fs.mkdirSync(targetDir, { recursive: true });
   mergeDir('');
 
-  for (const file of createdFiles.filter((file) => TSCONFIG_FILE_RE.test(path.basename(file)))) {
-    for (const { from, to } of replacedViteConfigs) {
-      replaceFileInTsconfig(file, from, to);
-    }
+  for (const { from, to } of replacedViteConfigs) {
+    replaceConfigReferences(createdFiles, from, to);
   }
 
   const isCreated = (relativePath: string) =>

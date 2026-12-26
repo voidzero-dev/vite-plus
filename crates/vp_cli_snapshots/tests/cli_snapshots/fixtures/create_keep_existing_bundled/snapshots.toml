@@ -92,6 +92,21 @@ steps = [
   { argv = ["git", "status", "--porcelain", "--", "vite.config*", ".vite-hooks"], cwd = "mts-repo", comment = "only the renamed config of the template is new", continue-on-failure = true },
 ]
 
+# The migration points the lint and format scripts at `vite.config.ts`, and the `vitest.config.ts` of the template imports it.
+[[case]]
+name = "create_keep_existing_vite_config_references"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["vpt", "write-file", "oxc-repo/vite.config.mts", "export default { define: { __CONFIG__: '\"existing\"' }, lint: {}, fmt: { singleQuote: true } };\n"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:oxc-config", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", ".", "--keep-existing"], cwd = "oxc-repo", comment = "the existing vite.config.mts stays in use", continue-on-failure = true },
+  { argv = ["vpt", "rm", "oxc-repo/vite.config.template.ts"], comment = "the output tells the user to delete this file", continue-on-failure = true },
+  { argv = ["vp", "run", "lint"], cwd = "oxc-repo", comment = "`-c` names the existing config", continue-on-failure = true },
+  { argv = ["vp", "run", "format"], cwd = "oxc-repo", comment = "`--config=` names the existing config", continue-on-failure = true },
+  { argv = ["vp", "test", "run"], cwd = "oxc-repo", comment = "vitest.config.ts imports the existing config", continue-on-failure = true },
+]
+
 # For a lint-staged config of the template, the Git hook setup moves the rules to `vite.config.ts` and deletes the file.
 [[case]]
 name = "create_keep_existing_lint_staged"

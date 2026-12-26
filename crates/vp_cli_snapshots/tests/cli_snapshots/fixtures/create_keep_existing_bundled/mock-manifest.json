@@ -9,7 +9,7 @@
         "version": "1.0.0",
         "dist": {
           "tarball": "{REGISTRY}/@your-org/create/-/create-1.0.0.tgz",
-          "integrity": "sha512-u1/cKvFBSQLrAVT+AhXzQNzh/4WQ5N3zsL2oWPV/3YGbYIFMzClsZm5iykmIz2IpoylUAp91e+vBS10RbJEcow=="
+          "integrity": "sha512-Qyk6haPXCPeI/RvSTqjHHC5/8TpnP+L4ATvpYyCSdeTGlnk0Y3JDu9NBDu7VY1PNRfoVMD/UmMcoF6FN+HW5AQ=="
         },
         "createConfig": {
           "templates": [
@@ -34,6 +34,11 @@
               "name": "lint-staged",
               "description": "Bundled application with a lint-staged config",
               "template": "./templates/lint-staged"
+            },
+            {
+              "name": "oxc-config",
+              "description": "Bundled application with Oxlint, Oxfmt, and Vitest configs",
+              "template": "./templates/oxc-config"
             }
           ]
         }
