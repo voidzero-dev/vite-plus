@@ -1468,18 +1468,19 @@ fn newer_npm_copy<'a>(
     package: &PackageMetadata,
     node_modules: &'a [PathBuf],
 ) -> Option<(js_semver::Version, js_semver::Version, &'a PathBuf)> {
-    let recorded = js_semver::Version::parse(&package.version).ok()?;
+    let recorded = js_semver::Version::parse(&package.version).ok();
+    // A tool can change its version in the folder that Vite+ installed it to.
+    let own = get_node_modules_dir(&package.installation_dir().ok()?, &package.name);
+    let current = npm_package_version(own.as_path(), &package.name).or_else(|| recorded.clone())?;
     let (newest, dir) = node_modules
         .iter()
         .filter_map(|dir| {
             Some((npm_package_version(&dir.join(&package.name), &package.name)?, dir))
         })
-        .filter(|(v, _)| v.pre_release.is_empty() && *v > recorded)
+        // `vp update -g` does nothing for a version that is in the record.
+        .filter(|(v, _)| v.pre_release.is_empty() && *v > current && Some(v) > recorded.as_ref())
         .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
-    // A tool can update itself in the folder that Vite+ installed it to.
-    let own = get_node_modules_dir(&package.installation_dir().ok()?, &package.name);
-    let current = npm_package_version(own.as_path(), &package.name).max(Some(recorded))?;
-    (newest > current).then_some((current, newest, dir))
+    Some((current, newest, dir))
 }
 
 fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
@@ -2655,7 +2656,10 @@ mod tests {
             let folder = temp.path().join("piped");
             std::fs::create_dir(&folder).unwrap();
             let pipe = folder.join("package.json");
-            assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+            let status = vp_shared::EnvConfig::with_path_tools(|| {
+                std::process::Command::new("mkfifo").arg(pipe).status().unwrap()
+            });
+            assert!(status.success());
             assert_eq!(npm_package_version(&folder, "piped"), None);
         }
     }
@@ -2695,6 +2699,10 @@ mod tests {
             assert_eq!(newer(["1.0.2", "1.0.1", "1.0.2"]), None);
             assert_eq!(newer(["2.0.0-beta.1", "1.0.1", "1.0.0"]), None);
             assert_eq!(newer(["1.0.1", "1.0.2", "1.0.0"]), copy(["1.0.1", "1.0.2", "a"]));
+            assert_eq!(newer(["0.9.0", "1.0.0", "0.9.0"]), None);
+            assert_eq!(newer(["0.9.0", "1.0.0", "1.0.1"]), copy(["0.9.0", "1.0.1", "b"]));
+            // Without a version in the folder, the record is all there is.
+            assert_eq!(newer(["", "1.0.1", "1.0.0"]), copy(["1.0.0", "1.0.1", "a"]));
         });
     }
 
