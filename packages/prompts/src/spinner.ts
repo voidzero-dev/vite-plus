@@ -70,6 +70,8 @@ const endBySignal = (signal: ProcessSignal, pid: number): void => {
 
 // clack's block() exits with 0 on Ctrl+C. This copy reports Ctrl+C and ignores other keys.
 const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  // First, so that the input is not held if the output throws.
+  output.write(cursor.hide);
   const input = process.stdin;
   const rl = readline.createInterface({ input, output, prompt: '', tabSize: 1 });
   readline.emitKeypressEvents(input, rl);
@@ -86,7 +88,6 @@ const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
     readline.moveCursor(output, dx, dy);
     readline.clearLine(output, 1);
   };
-  output.write(cursor.hide);
   input.on('keypress', onKeypress);
   return () => {
     input.off('keypress', onKeypress);
@@ -109,14 +110,19 @@ let releaseInput: (() => void) | undefined;
 
 const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
   const hold = () => holdInput(output, onInterrupt);
-  inputHolds.push(hold);
   releaseInput ??= hold();
+  inputHolds.push(hold);
   return () => {
-    const isHolder = inputHolds[0] === hold;
-    inputHolds.splice(inputHolds.indexOf(hold), 1);
-    if (isHolder) {
+    const index = inputHolds.indexOf(hold);
+    if (index === -1) {
+      return;
+    }
+    inputHolds.splice(index, 1);
+    if (index === 0) {
+      const release = releaseInput;
+      releaseInput = undefined;
       try {
-        releaseInput?.();
+        release?.();
       } finally {
         releaseInput = inputHolds[0]?.();
       }

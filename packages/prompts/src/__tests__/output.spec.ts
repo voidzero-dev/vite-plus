@@ -335,6 +335,28 @@ describe('spinner', () => {
       expect(second.kill).toHaveBeenCalledExactlyOnceWith(0, 'SIGINT');
       expect(process.stdin.listenerCount('keypress')).toBe(before);
     });
+
+    it('releases the input when the outputs of both spinners throw', () => {
+      const before = process.stdin.listenerCount('keypress');
+      const first = spinInTerminal();
+      const second = spinInTerminal();
+      failWrites(first.c.output);
+      failWrites(second.c.output);
+      expect(() => first.s.stop('Built')).toThrow('output failed');
+      expect(() => second.s.stop('Built')).toThrow('output failed');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
+
+    it('does not hold the input when the output throws as a spinner starts', () => {
+      vi.stubEnv('CI', '');
+      const before = process.stdin.listenerCount('keypress');
+      const { output } = capture(52, true);
+      failWrites(output);
+      expect(() => spinner({ output }).start('Building')).toThrow('output failed');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+      spinInTerminal().s.stop('Built');
+      expect(process.stdin.listenerCount('keypress')).toBe(before);
+    });
   });
 });
 
