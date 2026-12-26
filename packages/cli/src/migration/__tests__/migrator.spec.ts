@@ -13705,7 +13705,7 @@ export default { define: { RULES: JSON.stringify(rules) } };
     expect(readJson(path.join(tmpDir, 'package.json'))).toEqual({});
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
     expect(report.warnings).toEqual([
-      'Skipped the pre-commit hook because another object in vite.config.ts can also set the staged config. Add a staged config after that object, then run `vp migrate --hooks`.',
+      'Skipped the pre-commit hook because another object in vite.config.ts can also set the staged config. If that object does not set it, add `staged: {"*":"vp check --fix"}` after it. If it does, add its value there, such as `staged: shared.staged`. Then run `vp migrate --hooks`.',
     ]);
   });
 
@@ -13718,6 +13718,18 @@ export default { define: { RULES: JSON.stringify(rules) } };
     expect(fs.readFileSync(path.join(tmpDir, 'vite.config.js'), 'utf8')).toMatch(
       /staged: \{[^}]*\},\s*\.\.\.preset/,
     );
+  });
+
+  it('adds no default staged config after an assignment', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    const viteConfig = `import { defineConfig } from 'vite-plus';\nimport { load } from '@repo/preset';\nexport default defineConfig(() => {\n  const config = load();\n  config.staged = { '*.ts': 'vp check' };\n  return config;\n});\n`;
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'))).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([]);
   });
 
   it('asks for a manual step if a branch returns an object that a merge cannot edit', () => {
@@ -13847,8 +13859,6 @@ export default { define: { RULES: JSON.stringify(rules) } };
       expect(installGitHooks(tmpDir, true)).toBe(true);
       expect(warn.mock.calls).toEqual([
         [expect.stringContaining('can also set the staged config')],
-        [skippedDefaultWarning(tmpDir, 'lint')],
-        [skippedDefaultWarning(tmpDir, 'fmt')],
       ]);
     } finally {
       warn.mockRestore();

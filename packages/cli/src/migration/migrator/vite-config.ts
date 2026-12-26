@@ -72,6 +72,7 @@ import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
+  collectProjectDependencyNames,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   oxlintMigrationMarker,
@@ -6511,7 +6512,8 @@ function injectConfigDefaults(
     fs.writeFileSync(fullViteConfigPath, result.content);
     return fullViteConfigPath;
   }
-  if (canAddLater) {
+  // `vp create` has no report. It decides again after the install, see `injectSkippedDefaults`.
+  if (canAddLater && report) {
     // The message names only the options of the default lint config.
     const settings = 'options' in defaults ? { options: defaults.options } : defaults;
     warnMigration(
@@ -6520,6 +6522,39 @@ function injectConfigDefaults(
     );
   }
   return undefined;
+}
+
+/**
+ * Decide again about the default blocks that a new project does not have, because another object can
+ * also set them. That object can come from a package, which the migration can read only after the
+ * install.
+ */
+export function injectSkippedDefaults(
+  projectPath: string,
+  silent = false,
+  createScope?: string,
+): void {
+  const { viteConfig } = detectConfigs(projectPath);
+  if (!viteConfig) {
+    return;
+  }
+  const viteConfigPath = path.join(projectPath, viteConfig);
+  const isSkipped = (key: string) =>
+    !hasConfigKey(viteConfigPath, key) && configKeyOverride(viteConfigPath, key) === 'possible';
+  const report = createMigrationReport();
+  if (isSkipped('lint') && !hasBaseUrlInTsconfig(projectPath)) {
+    injectLintTypeCheckDefaults(projectPath, silent, report);
+  }
+  if (isSkipped('fmt')) {
+    const dependencies = collectProjectDependencyNames(projectPath).get(projectPath);
+    injectFmtDefaults(projectPath, silent, report, dependencies);
+  }
+  if (createScope && isSkipped('create')) {
+    injectCreateDefaultTemplate(projectPath, createScope, silent, report);
+  }
+  for (const warning of report.warnings) {
+    promptLog.warn(warning);
+  }
 }
 
 /**
@@ -7290,7 +7325,7 @@ export function mergeStagedConfigToViteConfig(
     return !keepSource;
   } else if (canAddLater) {
     warnMigration(
-      `Skipped the pre-commit hook because another object in ${viteConfig} can also set the staged config. Add a staged config after that object, then run \`vp migrate --hooks\`.`,
+      `Skipped the pre-commit hook because another object in ${viteConfig} can also set the staged config. If that object does not set it, add \`staged: ${JSON.stringify(stagedConfig)}\` after it. If it does, add its value there, such as \`staged: shared.staged\`. Then run \`vp migrate --hooks\`.`,
       report,
     );
     return false;

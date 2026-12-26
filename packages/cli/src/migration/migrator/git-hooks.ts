@@ -47,6 +47,7 @@ import {
   LINT_STAGED_ALL_CONFIG_FILES,
   LINT_STAGED_JSON_CONFIG_FILES,
   LINT_STAGED_OTHER_CONFIG_FILES,
+  readPackageJsonIfExists,
   removeReplacedDevDependency,
   SHELL_STATE_COMMANDS,
   warnMigration,
@@ -819,6 +820,21 @@ function rewriteStagedRules(rules: StagedConfig, pkg: DependencyBag): StagedConf
 /** Whether `vp staged` finds a config, in the Vite config itself or in a shared object. */
 function hasEffectiveStagedConfig(projectPath: string): boolean {
   return hasStagedConfigInViteConfig(projectPath) || stagedOverride(projectPath) === 'always';
+}
+
+/**
+ * Whether only the packages that the Vite config uses show if a new project needs the default
+ * `staged` config. The hook setup must then wait for the install.
+ */
+export function needsPackagesForHooks(projectPath: string): boolean {
+  const pkg: LintStagedPackage =
+    readPackageJsonIfExists(path.join(projectPath, 'package.json')) ?? {};
+  return (
+    pkg['lint-staged'] === undefined &&
+    !hasStandaloneLintStagedConfig(projectPath) &&
+    !hasStagedConfigInViteConfig(projectPath) &&
+    stagedOverride(projectPath) === 'possible'
+  );
 }
 
 /** Whether a shared object of the Vite config supplies `staged`, so that a block has no effect. */

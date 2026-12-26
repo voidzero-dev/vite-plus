@@ -429,7 +429,7 @@ pub(super) fn exported_value<'a, D: Doc>(export: &Node<'a, D>) -> Node<'a, D> {
 /// The local function that `value` is or refers to, without a `defineConfig` call around it.
 pub(super) fn find_function<'a, D: Doc>(value: &Node<'a, D>) -> Option<Node<'a, D>> {
     let value = without_wrappers(value);
-    if value.kind() != "identifier" {
+    if !matches!(value.kind().as_ref(), "identifier" | "shorthand_property_identifier") {
         return function_literal(&value);
     }
     let declaration = find_declaration(&value)?;
@@ -705,8 +705,8 @@ fn statement_source<D: Doc>(statement: &Node<'_, D>) -> Option<Source> {
 /// The part of an object that an object pattern reads.
 pub(super) enum Destructured {
     Property(String),
-    /// The properties without these ones, for `...rest`.
-    Rest(Vec<String>),
+    /// The properties without these ones, for `...rest`. `None` for a computed key.
+    Rest(Vec<Option<String>>),
 }
 
 /// The node that binds `name` in the object pattern of `declaration`, and the value that it gets.
@@ -719,13 +719,14 @@ pub(super) fn destructured<'a, D: Doc>(
     let properties = named_children(&pattern);
     let key = |property: &Node<'a, D>| {
         let key = property.field("key").or_else(|| property.field("left"));
-        string_value(&key.unwrap_or_else(|| property.clone()))
+        let key = key.unwrap_or_else(|| property.clone());
+        (key.kind() != "computed_property_name").then(|| string_value(&key))
     };
     let node = properties.iter().find(|property| pattern_binds_name(property, name))?;
     let value = match node.kind().as_ref() {
         "shorthand_property_identifier_pattern" => Destructured::Property(name.to_owned()),
         "pair_pattern" if node.field("value")?.kind() == "identifier" => {
-            Destructured::Property(key(node))
+            Destructured::Property(key(node)?)
         }
         "rest_pattern" => Destructured::Rest(properties.iter().map(key).collect()),
         _ => return None,
@@ -850,6 +851,8 @@ pub(super) enum Change<'a, D: Doc> {
     Copy(Node<'a, D>),
     /// The call has the object as the argument with this index.
     Call(Node<'a, D>, usize),
+    /// `config.key = value`
+    Set(String),
     /// `config[key] = value`, or a call that can set any key
     UnknownKey,
     /// `delete config.key`. `None` for `delete config[key]`
@@ -920,29 +923,37 @@ pub(super) fn variable_values<'a, D: Doc>(
     let mut changes = Vec::new();
     let is_variable = |node: &Node<'a, D>| is_variable(node, declaration, name);
     let block = declaring_block(declaration);
+    // Whether the statement of `node` is in the block that declares the variable
+    let is_in_block = |node: &Node<'a, D>| {
+        block.as_ref().is_some_and(|block| {
+            statement_of(node)
+                .and_then(|statement| statement.parent())
+                .is_some_and(|parent| parent.range() == block.range())
+        })
+    };
     let root = declaration.ancestors().last()?;
     let aliases = Aliases::find(declaration, name, &root);
     for node in root.dfs() {
         match node.kind().as_ref() {
             "assignment_expression" | "augmented_assignment_expression" => {
-                // `config[key] = value`
-                let left = node.field("left").map(|left| without_wrappers(&left));
-                if left.is_some_and(|left| {
-                    left.field("index").is_some_and(|index| index.kind() != "string")
-                        && left.field("object").is_some_and(|object| aliases.is_object(&object))
-                }) {
-                    changes.push((Change::UnknownKey, false));
+                let Some(left) = node.field("left").map(|left| without_wrappers(&left)) else {
+                    continue;
+                };
+                if let Some(object) = left.field("object").filter(|o| aliases.is_object(o)) {
+                    let always = node.kind() == "assignment_expression"
+                        && is_variable(&without_wrappers(&object))
+                        && is_in_block(&node);
+                    changes.push(
+                        accessed_key(&left)
+                            .map_or((Change::UnknownKey, false), |key| (Change::Set(key), always)),
+                    );
                 }
             }
             "unary_expression" if node.field("operator").is_some_and(|o| o.text() == "delete") => {
                 let Some(target) = node.field("argument") else { continue };
                 let target = without_wrappers(&target);
                 if target.field("object").is_some_and(|object| aliases.is_object(&object)) {
-                    let index = target.field("index").filter(|index| index.kind() == "string");
-                    let key = index.as_ref().map(string_value).or_else(|| {
-                        target.field("property").map(|property| property.text().into_owned())
-                    });
-                    changes.push((Change::Delete(key), false));
+                    changes.push((Change::Delete(accessed_key(&target)), false));
                 }
             }
             "call_expression" => {
@@ -953,13 +964,7 @@ pub(super) fn variable_values<'a, D: Doc>(
                         continue;
                     }
                     if name == "assign" {
-                        // Whether the statement is in the block of the variable
-                        let always = is_variable(&arguments[0])
-                            && block.as_ref().is_some_and(|block| {
-                                statement_of(&node)
-                                    .and_then(|statement| statement.parent())
-                                    .is_some_and(|parent| parent.range() == block.range())
-                            });
+                        let always = is_variable(&arguments[0]) && is_in_block(&node);
                         let values = arguments.into_iter().skip(1);
                         changes.extend(values.map(|value| (Change::Copy(value), always)));
                     } else if name.starts_with("defineProp") {
@@ -1013,6 +1018,14 @@ pub(super) fn variable_values<'a, D: Doc>(
         })
     };
     Some(VariableValues { assigned, changes, replaced_at })
+}
+
+/// The key in `config.key` or `config['key']`. `None` for `config[key]`.
+pub(super) fn accessed_key<D: Doc>(target: &Node<'_, D>) -> Option<String> {
+    target.field("index").map_or_else(
+        || target.field("property").map(|property| property.text().into_owned()),
+        |index| (index.kind() == "string").then(|| string_value(&index)),
+    )
 }
 
 /// The levels at which a value contains an object: bit 0 if the value is the object, bit 1 if a
