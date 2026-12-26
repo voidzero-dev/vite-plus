@@ -2,6 +2,8 @@
 
 `vp env` manages the complete JavaScript environment: one Node.js runtime and one selected package manager. npm, pnpm, Yarn, and Bun are peer package-manager families. It belongs to the [global CLI](/guide/global-cli) and is not included in the project-local `vite-plus` package.
 
+Looking for `.env` files and environment variables? See [Env Files](/guide/dotenv).
+
 ## Overview
 
 Think of the project environment as two independently selected components:

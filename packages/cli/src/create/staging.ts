@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DOTENV_SCHEMA_FILE } from '../dotenv/varlock.ts';
 import { displayRelative } from '../utils/path.ts';
 import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
 
@@ -90,7 +91,8 @@ export interface MergeResult {
  * Copy the scaffolded project at `sourceDir` into `targetDir` and never replace
  * an entry that `targetDir` already has. Directories on both sides are merged.
  * An existing `.gitignore` gets the template patterns that it does not have,
- * except negations that would re-include an entry that the target already had.
+ * except negations that would re-include an entry that the target already had,
+ * other than a `.env.schema`.
  * Symbolic links in the target are not followed.
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
@@ -132,7 +134,6 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     const sourcePath = path.join(sourceDir, displayPath);
     const targetPath = path.join(targetDir, displayPath);
     const gitignoreDir = path.posix.dirname(displayPath);
-    let nestedExamples: Array<string> = [];
     const template = fs.readFileSync(sourcePath, 'utf8');
     const content = template
       .split('\n')
@@ -143,6 +144,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
         }
         const name = pattern.slice(pattern.startsWith('!/') ? 2 : 1);
         if (isNew && !DEFAULT_EXCEPTION_PATHS.has(name)) {
+          return line;
+        }
+        // A schema has no local values, so Git can also have one that the target had.
+        if (path.posix.basename(name) === DOTENV_SCHEMA_FILE) {
           return line;
         }
         if (name.startsWith('.vscode/')) {
@@ -159,8 +164,8 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
           fs.lstatSync(path.join(targetDir, relative), { throwIfNoEntry: false }) === undefined;
         // Git matches a bare name at every depth, even with a trailing slash.
         if (pattern === '!.env.example') {
-          nestedExamples = nestedExampleExceptions(path.dirname(targetPath), createdExamples);
-          const examples = available ? ['!/.env.example'].concat(nestedExamples) : nestedExamples;
+          const nested = nestedExampleExceptions(path.dirname(targetPath), createdExamples);
+          const examples = available ? ['!/.env.example'].concat(nested) : nested;
           return line.endsWith('\r') ? examples.map((example) => `${example}\r`) : examples;
         }
         if (!available) {
@@ -177,7 +182,7 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
       }
       continue;
     }
-    const patterns = appendMissingGitignorePatterns(targetPath, content, nestedExamples);
+    const patterns = appendMissingGitignorePatterns(targetPath, content);
     if (patterns.length > 0) {
       result.gitignorePatterns.push({ path: displayPath, patterns });
     }

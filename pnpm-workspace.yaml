@@ -29,6 +29,10 @@ catalog:
   '@types/node': 24.10.3
   '@types/validate-npm-package-name': ^4.0.2
   '@typescript/native-preview': 7.0.0-dev.20260707.2
+  # Bundled into vite-plus: the CI detection that varlock has in its bundle.
+  '@varlock/ci-env-info': 0.1.2
+  # Bundled into vite-plus; its varlock imports resolve to the project's varlock.
+  '@varlock/vite-integration': 1.5.7
   '@vitest/browser': 5.1.2
   '@vitest/browser-playwright': 5.1.2
   '@vitest/browser-preview': 5.1.2
@@ -76,6 +80,10 @@ catalog:
   typescript: ~7.1.2
   valibot: 1.5.0
   validate-npm-package-name: ^8.0.0
+  # A project dependency, and an optional peer of vite-plus at the peer range
+  # of @varlock/vite-integration. Tests run against this version, the newest
+  # in that range. upgrade-deps.ts updates both entries and the peer range.
+  varlock: 1.26.0
   verkit: ^0.5.0
   vitest: 5.1.2
   yaml: ^2.9.1
@@ -102,6 +110,7 @@ minimumReleaseAgeExclude:
   - '@tsdown/*'
   - '@tsrs/*'
   - '@types/*'
+  - '@varlock/*'
   - '@vitejs/*'
   - '@vitest/*'
   - '@void/*'
@@ -123,6 +132,7 @@ minimumReleaseAgeExclude:
   - tsrs
   - tsx
   - unrun
+  - varlock
   - verkit
   - vitest
   - '@rolldown/binding-*'

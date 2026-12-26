@@ -48,7 +48,11 @@ export function formatDuration(durationMs: number) {
 }
 
 // Standard message prefix functions matching the Rust CLI convention.
-// Diagnostics go to stderr.
+// pass goes to stdout (results); note/warn/error go to stderr (diagnostics).
+
+export function passMsg(msg: string) {
+  log(`${styleText(['blueBright', 'bold'], 'pass:')} ${msg}`);
+}
 
 export function noteMsg(msg: string): void {
   console.error(styleText(['dim', 'bold'], 'note:'), msg);

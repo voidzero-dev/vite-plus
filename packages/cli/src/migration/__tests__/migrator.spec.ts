@@ -12464,6 +12464,21 @@ describe('Vite config migration — merging standalone configs', () => {
       '{"ignorePatterns": ["fixtures/**", "!src/routeTree.gen.ts"]}',
       ['fixtures/**', '!src/routeTree.gen.ts'],
     ],
+    [
+      'explicit negation in any directory',
+      '{"ignorePatterns": ["*.gen.ts", "!**/routeTree.gen.ts", "!src/**"]}',
+      ['*.gen.ts', '!**/routeTree.gen.ts', '!src/**'],
+    ],
+    [
+      'explicit negation with a glob in the file name',
+      '{"ignorePatterns": ["**/*.gen.ts", "!**/routeTree.gen.*"]}',
+      ['**/*.gen.ts', '!**/routeTree.gen.*'],
+    ],
+    [
+      'negation of a whole directory',
+      '{"ignorePatterns": ["*", "!src/**"]}',
+      ['*', '!src/**', 'src/routeTree.gen.ts'],
+    ],
   ])('preserves the TanStack ignore when merging a config with %s', (_name, input, expected) => {
     const configPath = path.join(tmpDir, 'vite.config.ts');
     const oxfmtPath = path.join(tmpDir, '.oxfmtrc.jsonc');
@@ -12487,6 +12502,32 @@ describe('Vite config migration — merging standalone configs', () => {
     expect(retained.filter((entry) => config.includes(entry))).toEqual(
       retained.filter((entry) => input.includes(entry)),
     );
+  });
+
+  it.each([
+    { files: ['env.d.ts', 'src/env.ts'], patterns: ['*', '!*.ts'] },
+    // The negation is for each declaration file, not for `src/env.d.ts` alone.
+    { files: ['src/env.d.ts'], patterns: ['**/*.d.ts', '!src/**/*.d.ts'] },
+  ])('keeps the types files $files of `vp dotenv init` when merging $patterns', (test) => {
+    const { files: ignorePatterns, patterns } = test;
+    const configPath = path.join(tmpDir, 'vite.config.ts');
+    fs.writeFileSync(
+      configPath,
+      `export default { fmt: ${JSON.stringify({ ignorePatterns })} };\n`,
+    );
+    const decorators = ignorePatterns.map((file) => `# @generateTsTypes(path=./${file})\n`);
+    fs.writeFileSync(path.join(tmpDir, '.env.schema'), `${decorators.join('')}# ---\n`);
+    fs.writeFileSync(
+      path.join(tmpDir, '.oxfmtrc.json'),
+      JSON.stringify({ semi: false, ignorePatterns: patterns }),
+    );
+
+    rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.pnpm), true, true);
+
+    const config: unknown = JSON.parse(readLiteralConfig(configPath, ['fmt']) ?? 'null');
+    expect(config).toEqual({
+      fmt: { semi: false, ignorePatterns: [...patterns, ...ignorePatterns] },
+    });
   });
 
   it('does not duplicate fmt block when vite.config.ts already has one and .oxfmtrc.jsonc exists', () => {
@@ -12920,6 +12961,18 @@ export default { fmt: { ...shared }, lint: { ignorePatterns: [], ...shared } };`
     rewriteMonorepo(workspace, true, true);
     expect(fs.readFileSync(config, 'utf8')).toBe(source);
   });
+
+  // An addition before `...shared` would have no effect, and each run would add one more.
+  it.each(["['*', '!apps/**']", "['*', ...shared, '!apps/**']", "['*.ts', '!**/routeTree.gen.*']"])(
+    'leaves the ignore list %s alone',
+    (list) => {
+      const source = `const shared = ['vendor/**'];
+export default { fmt: { ignorePatterns: ${list} }, lint: { ignorePatterns: ${list} } };`;
+      fs.writeFileSync(config, source);
+      rewriteMonorepo(workspace, true, true);
+      expect(fs.readFileSync(config, 'utf8')).toBe(source);
+    },
+  );
 
   it('keeps the route tree ignores when later tool migrations replace defaults', () => {
     rewriteMonorepo(workspace, true, true);
@@ -13591,6 +13644,8 @@ export default { define: { RULES: JSON.stringify(rules) } };
 
   it.each([
     ['a config', true, {}, '{ fmt: {} }', true],
+    ['a types file of varlock', true, {}, '{ fmt: { ignorePatterns: ["env.d.ts"] } }', true],
+    ['another types file', true, {}, '{ fmt: { ignorePatterns: ["worker.d.ts"] } }', false],
     ['a script', false, { format: 'npx prettier --write .' }, '{}', true],
     ['a quoted command', false, { dev: 'concurrently "prettier@3 -w ." vite' }, '{}', true],
     ['neither', false, null, '{}', false],
@@ -13609,6 +13664,10 @@ export default { define: { RULES: JSON.stringify(rules) } };
     fs.writeFileSync(
       viteConfigPath,
       `import shared from './shared.ts';\nexport default ${config};\n`,
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.env.schema'),
+      '# @generateTsTypes(path=env.d.ts)\n# ---\n',
     );
     if (hasFile) {
       fs.writeFileSync(path.join(tmpDir, '.prettierrc.yaml'), 'semi: false\n');

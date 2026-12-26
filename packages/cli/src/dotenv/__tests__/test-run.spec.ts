@@ -1,0 +1,602 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { Plugin } from 'vite';
+import { loadEnv, normalizePath } from 'vite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TestProjectInlineConfiguration, ViteUserConfig } from 'vitest/config';
+import type { Vitest, VitestPluginContext } from 'vitest/node';
+import { createVitest } from 'vitest/node';
+
+import { displayRelative } from '../../utils/path.ts';
+import type { VarlockPluginOptions } from '../integration.ts';
+import { BUILD_PHASE, TEST_ENV_MARK } from '../integration.ts';
+import type { VarlockModules } from '../varlock-modules.ts';
+import type { FakeVarlock } from './fake-integration.ts';
+import { resetProcessState } from './fake-integration.ts';
+
+type CacheKey = Parameters<VitestPluginContext['defineCacheKeyGenerator']>[0];
+
+const warnings = vi.hoisted(() => [] as Array<string>);
+
+vi.mock(import('../warn-once.ts'), () => ({
+  warnOnce: (_, message) => void warnings.push(message),
+}));
+
+const importModules = async () => ({
+  ...(await import('../load-schema.ts')),
+  ...(await import('../own-env.ts')),
+  ...(await import('../process-schema.ts')),
+  ...(await import('../test-env-setup.ts')),
+  ...(await import('../test-run.ts')),
+  ...(await import('./fake-integration.ts')),
+});
+
+let root: string;
+let modules: Awaited<ReturnType<typeof importModules>>;
+let varlock: FakeVarlock;
+let options: VarlockPluginOptions;
+/** The roots of the configs that got the env. */
+let applied: Array<string>;
+let cacheKeys: Array<CacheKey>;
+/** The variables of the shell. */
+let userEnv: NodeJS.ProcessEnv;
+/** The modules that the integration transformed as server code. */
+let serverCode: Array<string>;
+/** The value of `ENV.STAGE` for each module that the integration transformed. */
+let stages: Array<unknown>;
+
+beforeEach(async () => {
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vp-dotenv-test-run-')));
+  // A run with a schema sets it.
+  vi.stubEnv(TEST_ENV_MARK, undefined);
+  resetProcessState();
+  modules = await importModules();
+  // vite.config.ts imports vite-plus first.
+  modules.startEnvironment();
+  varlock = modules.createFakeVarlock();
+  options = { ssrEntryModuleIds: [] };
+  applied = [];
+  cacheKeys = [];
+  serverCode = [];
+  stages = [];
+  userEnv = {};
+  warnings.length = 0;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetProcessState();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+const recordCacheKey = (key: CacheKey) => void cacheKeys.push(key);
+
+function write(file: string, text = ''): void {
+  const target = path.join(root, file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, text);
+}
+
+function varlockModules(): VarlockModules {
+  return {
+    integration: varlock.integration,
+    userEnv: () => userEnv,
+    forgetEnv() {},
+    directory: '/app',
+  };
+}
+
+/**
+ * Start Vitest for `projects`, each with the hooks of a config that has a
+ * schema. No test runs. `rootTest` has options of the root config.
+ */
+async function startVitest(
+  projects: Array<TestProjectInlineConfiguration>,
+  rootTest: Pick<NonNullable<ViteUserConfig['test']>, 'env' | 'globalSetup'> = {},
+): Promise<Vitest> {
+  const { main, adaptTransform } = modules.testHooks(
+    varlockModules(),
+    options,
+    (config) => void applied.push(path.relative(root, config.root)),
+  );
+  const plugins: Array<Plugin> = [
+    {
+      ...main,
+      name: 'dotenv',
+      configureVitest(context: VitestPluginContext) {
+        main.configureVitest({ ...context, defineCacheKeyGenerator: recordCacheKey });
+      },
+    },
+    {
+      name: 'integration',
+      enforce: 'post',
+      // `schema-plugins.ts` runs each hook of the integration in this way.
+      transform: adaptTransform((_, id, context) =>
+        modules.runWithTestEnv(() => {
+          stages.push(varlock.integration.varlockLoadedEnv?.config.STAGE?.value);
+          if (context?.ssr === true) {
+            serverCode.push(displayRelative(id, root));
+          }
+        }),
+      ),
+    },
+  ];
+  for (const { root: directory } of projects) {
+    fs.mkdirSync(path.join(root, directory ?? '.'), { recursive: true });
+  }
+  return createVitest('test', {
+    root,
+    config: false,
+    watch: false,
+    ...rootTest,
+    projects: projects.map((project, index) => ({
+      plugins,
+      ...project,
+      test: { name: `${index}`, ...project.test },
+    })),
+  });
+}
+
+async function run(projects: Array<TestProjectInlineConfiguration>): Promise<void> {
+  const vitest = await startVitest(projects);
+  await vitest.close();
+}
+
+const loadedRoots = () => varlock.loads.map((load) => path.relative(root, load.root ?? ''));
+
+describe('the schema of a test run', () => {
+  it('is the one of the projects that have one', async () => {
+    write('app/.env.schema');
+    await run([{ root: 'lib' }, { root: 'app' }, { root: 'app' }]);
+    expect(varlock.loads).toEqual([{ root: path.join(root, 'app'), environment: 'test' }]);
+    expect(options.rootDir).toBe(path.join(root, 'app'));
+    expect(applied.toSorted()).toEqual(['app', 'app', 'lib']);
+  });
+
+  it('has the mode of the root config, unless no project that runs has it', async () => {
+    write('app/.env.schema');
+    modules.recordRootConfig({ isSchemaOff: false, schemaRoot: undefined, mode: 'test' });
+    const staging = { root: 'app', mode: 'staging' };
+    await run([staging, { root: 'app' }]);
+    await run([staging]);
+    // The mode of a project without a schema does not count.
+    await run([staging, { root: 'lib' }]);
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual(['test', 'staging']);
+  });
+
+  it.each([
+    ['app', 'env'],
+    ['env', 'app'],
+  ])('is the one that imports the others, for the projects %s and %s', async (...names) => {
+    write('app/.env.schema', '# @import(../env/)\n# ---\n');
+    write('env/.env.schema');
+    await run(names.map((name) => ({ root: name })));
+    expect(loadedRoots()).toEqual(['app']);
+  });
+
+  it('is an error when the one that imports the others takes only some items', async () => {
+    write('app/.env.schema', '# @import(../env/, pick=[TOKEN])\n# ---\n');
+    write('env/.env.schema');
+    await expect(run([{ root: 'app' }, { root: 'env' }])).rejects.toThrow('different schemas');
+  });
+
+  it('replaces the one of a project that does not run', async () => {
+    write('app/.env.schema');
+    write('other/.env.schema');
+    await run([{ root: 'other' }]);
+    await run([{ root: 'app' }]);
+    expect(loadedRoots()).toEqual(['other', 'app']);
+    expect(options.rootDir).toBe(path.join(root, 'app'));
+  });
+
+  it('is an error when the projects that run have different ones', async () => {
+    write('app/.env.schema');
+    write('other/.env.schema');
+    await expect(run([{ root: 'app' }, { root: 'other' }])).rejects.toThrow(
+      /^The projects of this test run have different schemas: .*app\/\.env\.schema, .*other\/\.env\.schema\.[^]+`vp run -r test`/,
+    );
+  });
+
+  it('is the one of the root config for projects without their own', async () => {
+    write('.env.schema');
+    write('app/.env.schema');
+    modules.recordRootConfig({ isSchemaOff: false, schemaRoot: root, mode: 'test' });
+    await run([{ root: 'lib' }]);
+    expect(loadedRoots()).toEqual(['']);
+    // The root config itself does not run.
+    await run([{ root: 'app' }]);
+    expect(loadedRoots()).toEqual(['', 'app']);
+    await expect(run([{ root: 'lib' }, { root: 'app' }])).rejects.toThrow('different schemas');
+    write('.env.schema', '# @import(./app/)\n# ---\n');
+    await run([{ root: 'lib' }, { root: 'app' }]);
+    expect(loadedRoots()).toEqual(['', 'app', '']);
+    // The one that the root config has also counts for a project with its own.
+    await run([{ root: 'app' }]);
+    expect(loadedRoots()).toHaveLength(3);
+  });
+
+  it('leaves the process when no project that runs uses it', async () => {
+    write('app/.env.schema');
+    const app = await startVitest([{ root: 'app' }]);
+    const lib = await startVitest([{ root: 'lib' }]);
+    await Promise.all([app.close(), lib.close()]);
+    modules.unloadUnusedSchema([...lib.projects, ...app.projects]);
+    expect(modules.loadedSchemaRoot()).toBe(path.join(root, 'app'));
+    modules.unloadUnusedSchema(lib.projects);
+    expect(modules.loadedSchemaRoot()).toBeUndefined();
+  });
+
+  it('is not the one of a project with `dotenv.schema: false`', async () => {
+    write('app/.env.schema');
+    write('other/.env.schema');
+    await run([{ root: 'other', dotenv: { schema: false } }, { root: 'app' }]);
+    expect(loadedRoots()).toEqual(['app']);
+  });
+});
+
+/** A test project with variables, in a directory of the same name. */
+const projectWith = (name: string, env: NodeJS.ProcessEnv) => ({ root: name, test: { name, env } });
+
+describe('the variables of `test.env`', () => {
+  beforeEach(() => {
+    write('app/.env.schema');
+    varlock.graph = { config: { STAGE: { value: 'x' }, FLAG: {}, SHARED: {} } };
+  });
+
+  it('count as variables of the shell, those of the root config for each project', async () => {
+    const app = projectWith('app', { STAGE: 'app' });
+    const vitest = await startVitest([app], { env: { STAGE: 'root', SHARED: 'root', TZ: 'UTC' } });
+    await vitest.close();
+    const testEnv = { STAGE: 'app', SHARED: 'root', TZ: 'UTC' };
+    expect(varlock.loads).toEqual([{ root: path.join(root, 'app'), environment: 'test', testEnv }]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('win over the shell also when an env file has the same text', async () => {
+    write('app/.env.test', 'STAGE=test\nFLAG=exec("get-flag")\n');
+    userEnv = { STAGE: 'live', FLAG: 'live', SHARED: 'live' };
+    const app = projectWith('app', { STAGE: 'test', FLAG: 'exec("get-flag")', SHARED: undefined });
+    await run([app]);
+    const testEnv = { STAGE: 'test', FLAG: undefined, SHARED: undefined };
+    expect(varlock.loads.map((load) => load.testEnv)).toStrictEqual([testEnv]);
+    expect(warnings).toEqual([]);
+    await run([app, { root: 'app', test: { name: 'without' } }]);
+    expect(warnings).toEqual([
+      expect.stringContaining('have the same STAGE, FLAG, SHARED in `test.env`'),
+    ]);
+  });
+
+  it('come from the first project when the projects do not agree, with a warning', async () => {
+    const lib = projectWith('lib', { STAGE: 'lib', FLAG: 'lib' });
+    const first = projectWith('app', { STAGE: 'first', SHARED: 'on', TZ: 'UTC' });
+    const second = { ...first, test: { name: 'second', env: { ...lib.test.env, SHARED: 'on' } } };
+    const vitest = await startVitest([lib, first, second]);
+    await vitest.close();
+    const testEnv = { STAGE: 'first', FLAG: 'lib', SHARED: 'on', TZ: 'UTC' };
+    // The project without a schema gets its own ones from Vitest.
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([testEnv]);
+    expect(warnings).toEqual([
+      'Not all test projects have the same STAGE, FLAG in `test.env`. A test run has one env, so each test gets the value of the first project that sets it. To test a project with its own values, run it alone: `vp test --project <name>`.',
+    ]);
+  });
+});
+
+describe('the result of `loadEnv` in `test.env`', () => {
+  it('leaves the env files to varlock', async () => {
+    write('app/.env.schema');
+    write('app/.env.test', 'STAGE=exec("get-stage")\nFLAG=on\n');
+    vi.stubEnv('SHARED', 'shell');
+    userEnv = { SHARED: 'shell' };
+    varlock.graph = { config: { STAGE: { value: 'x' }, FLAG: {}, SHARED: {} } };
+    const { FLAG, SHARED, STAGE } = loadEnv('test', path.join(root, 'app'), '');
+    const vitest = await startVitest([
+      projectWith('app', { FLAG, SHARED, STAGE }),
+      { root: 'app', test: { name: 'without' } },
+    ]);
+    await vitest.close();
+    expect(varlock.loads.map((load) => load.testEnv)).toEqual([{ SHARED: 'shell' }]);
+    expect(warnings).toEqual([]);
+  });
+});
+
+/** The global setups of the root config, which Vitest runs last. */
+const setupsOfRoot = (vitest: Vitest) =>
+  [vitest.getRootProject().config.globalSetup].flat().map((file) => path.basename(file));
+
+/** The end of the global setups: Vitest loads the added file with its own module runner. */
+async function endSetups(): Promise<void> {
+  vi.resetModules();
+  const addedFile = await import('../test-env-setup.ts');
+  addedFile.default();
+}
+
+/** What `build()` in a global setup does. */
+function buildInSetup(): void {
+  const options = { mode: 'production', isBuild: true };
+  modules.loadSchema(varlockModules(), path.join(root, 'app'), options);
+  vi.stubEnv(BUILD_PHASE, 'build');
+}
+const stageAndPhase = () => ({ stage: process.env.STAGE, phase: process.env[BUILD_PHASE] });
+
+/** The graph from which the test workers get their env. */
+const graphForWorkers = () => process.env['__VARLOCK_ENV'];
+
+describe('the env of a test run', () => {
+  beforeEach(() => {
+    write('app/.env.schema');
+    write('app/a.test.ts');
+    write('setup.ts');
+    varlock.injectsEnv = true;
+    varlock.graphs = {
+      test: { config: { STAGE: { value: 'test' } } },
+      production: { config: { STAGE: { value: 'production' } } },
+    };
+    vi.stubEnv('STAGE', undefined);
+    vi.stubEnv(BUILD_PHASE, undefined);
+  });
+
+  it('has a mark for the workers, which can have the one of `varlock run` without it', async () => {
+    const lib = await startVitest([{ root: 'lib', plugins: [] }]);
+    await lib.close();
+    expect(process.env).not.toHaveProperty(TEST_ENV_MARK);
+    const app = await startVitest([{ root: 'app', mode: 'staging' }]);
+    await app.close();
+    expect(process.env[TEST_ENV_MARK]).toBe('staging');
+  });
+
+  const ofProject = { globalSetup: [path.join('..', 'setup.ts')] };
+  it.each([
+    ['a project', { root: 'app', test: ofProject }, []],
+    ['a project without a schema', { root: 'lib', plugins: [], test: ofProject }, []],
+    ['the root config', { root: 'app' }, ['setup.ts']],
+  ])('comes back after the global setup of %s', async (_, project, ofRoot) => {
+    const vitest = await startVitest([project, { root: 'app' }], { globalSetup: ofRoot });
+    expect(setupsOfRoot(vitest)).toEqual([...ofRoot, 'test-env-setup.js']);
+    buildInSetup();
+    expect(stageAndPhase()).toEqual({ stage: 'production', phase: 'build' });
+    // Then Vitest starts the workers.
+    await endSetups();
+    expect(stageAndPhase()).toEqual({ stage: 'test' });
+    expect(varlock.loads).toHaveLength(2);
+    await vitest.close();
+  });
+
+  it.each([
+    ['', ['test', 'test']],
+    [' and calls `build()`', ['test', 'production', 'test']],
+  ])('has the variables that a global setup sets%s', async (name, environments) => {
+    write('app/.env.test', 'KEY=exec("get-key")\n');
+    const config = { STAGE: { value: 'test' }, KEY: { value: 'k' }, MODE: { value: 'test' } };
+    varlock.graphs.test = { config };
+    const vitest = await startVitest([{ root: 'app' }]);
+    // varlock writes the values.
+    for (const [key, { value }] of Object.entries(config)) {
+      vi.stubEnv(key, value);
+    }
+    // For example the address of a container, and the text of an env file.
+    vi.stubEnv('STAGE', 'container');
+    vi.stubEnv('KEY', 'exec("get-key")');
+    varlock.graphs.test = { config: { ...config, STAGE: { value: 'container' } } };
+    if (name !== '') {
+      buildInSetup();
+    }
+    await endSetups();
+    expect(varlock.loads.map(({ environment }) => environment)).toEqual(environments);
+    expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: 'container' });
+    expect(process.env).toMatchObject({ STAGE: 'container', KEY: 'k' });
+    // The next modules of the run have it too.
+    buildInSetup();
+    const { ssr } = vitest.projects[0].vite.environments;
+    await ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    expect(stages).toEqual(['container']);
+    await vitest.close();
+  });
+
+  it('has the last value that a global setup sets between two builds', async () => {
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    for (const value of ['one', 'two']) {
+      vi.stubEnv('STAGE', value);
+      varlock.graphs = {
+        production: { config: { STAGE: { value } } },
+        test: { config: { STAGE: { value } } },
+      };
+      buildInSetup();
+      modules.ensureTestEnv();
+      expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: value });
+      expect(stageAndPhase()).toEqual({ stage: value });
+    }
+    const { length } = varlock.loads;
+    await endSetups();
+    expect(varlock.loads).toHaveLength(length);
+    await vitest.close();
+  });
+
+  it('comes back after a command with an invalid env', async () => {
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    varlock.error = 'invalid';
+    buildInSetup();
+    varlock.error = undefined;
+    expect(graphForWorkers()).toBe(JSON.stringify(varlock.graphs.production));
+    const { ssr } = vitest.projects[0].vite.environments;
+    await ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    await endSetups();
+    expect(graphForWorkers()).toBe(JSON.stringify(varlock.graphs.test));
+    expect(varlock.loads).toHaveLength(2);
+    await vitest.close();
+  });
+
+  it('stays as a global setup leaves it while Vitest transforms a module', async () => {
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    // The setup starts a container, and then builds the app with its address.
+    vi.stubEnv('STAGE', 'container');
+    const container = { config: { STAGE: { value: 'container' } } };
+    varlock.graphs = { production: container, test: container };
+    buildInSetup();
+    const before = { ...process.env };
+    const { ssr } = vitest.projects[0].vite.environments;
+    await ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    const key = cacheKeys[0]({ environment: ssr, id: '/main.ts', sourceCode: 'ENV.STAGE' });
+    expect({ ...process.env }).toEqual(before);
+    expect(stages).toEqual(['test']);
+    expect(key).toBe('[["STAGE","test"]]');
+    // The build ends, and the setup goes on.
+    modules.ensureTestEnv();
+    expect(stageAndPhase()).toEqual({ stage: 'container' });
+    vi.stubEnv('STAGE', 'other container');
+    await endSetups();
+    expect(varlock.loads.at(-1)).toMatchObject({
+      environment: 'test',
+      variables: { STAGE: 'other container' },
+    });
+    await vitest.close();
+  });
+
+  it('keeps a variable that its config sets, unless a global setup changes it', async () => {
+    vi.stubEnv('STAGE', 'by the config');
+    varlock.graphs.test = { config: { STAGE: { value: 'by the config' } } };
+    // varlock copies the variables after the config set it.
+    userEnv = { STAGE: 'by the config' };
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    vi.stubEnv('STAGE', 'by the config of a build');
+    varlock.graphs.production = { config: { STAGE: { value: 'by the config of a build' } } };
+    buildInSetup();
+    modules.ensureTestEnv();
+    expect(stageAndPhase()).toEqual({ stage: 'by the config' });
+    expect(varlock.loads).toHaveLength(2);
+    vi.stubEnv('STAGE', 'by the setup');
+    await endSetups();
+    expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: 'by the setup' });
+    await vitest.close();
+  });
+
+  it.each([
+    ['turns the value of an item off', { value: 'of the shell' }, [{ STAGE: '' }]],
+    ['is a copy of an env file for an item without a value', {}, []],
+  ])('gets the empty text of a global setup, which %s', async (_, item, expected) => {
+    // A placeholder in Git, for the names that a developer has to set.
+    write('app/.env', 'STAGE=\n');
+    varlock.graphs.test = { config: { STAGE: item } };
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    vi.stubEnv('STAGE', '');
+    varlock.graphs.test = { config: { STAGE: {} } };
+    await endSetups();
+    expect(varlock.loads.slice(1).map(({ variables }) => variables)).toEqual(expected);
+    await vitest.close();
+  });
+
+  it('has its value after a build whose plugin copies an empty text', async () => {
+    write('app/.env', 'STAGE=\n');
+    varlock.graphs.production = { basePath: path.join(root, 'app'), config: { STAGE: {} } };
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    buildInSetup();
+    vi.stubEnv('STAGE', loadEnv('production', path.join(root, 'app'), '').STAGE);
+    expect(process.env.STAGE).toBe('');
+    await endSetups();
+    expect(stageAndPhase()).toEqual({ stage: 'test' });
+    expect(varlock.loads).toHaveLength(2);
+    await vitest.close();
+  });
+
+  it('keeps a copy of its value when a global setup sets another variable', async () => {
+    const config = { STAGE: { value: 'test' }, TOKEN: { value: 'token' } };
+    const settings = { disableProcessEnvInjection: true };
+    varlock.graphs.test = { config, settings };
+    vi.stubEnv('TOKEN', undefined);
+    const vitest = await startVitest([{ root: 'app' }], { globalSetup: ['setup.ts'] });
+    // As in `process.env.TOKEN = ENV.TOKEN`.
+    vi.stubEnv('TOKEN', 'token');
+    vi.stubEnv('STAGE', 'by the setup');
+    buildInSetup();
+    expect(process.env).not.toHaveProperty('TOKEN');
+    varlock.graphs.test = { config: { ...config, STAGE: { value: 'by the setup' } }, settings };
+    await endSetups();
+    expect(process.env).toMatchObject({ STAGE: 'by the setup', TOKEN: 'token' });
+    expect(varlock.loads.at(-1)?.variables).toEqual({ STAGE: 'by the setup' });
+    await vitest.close();
+  });
+
+  it('stops for an invalid variable of a global setup', async () => {
+    const vitest = await startVitest([{ root: 'app' }]);
+    vi.stubEnv('STAGE', 'invalid');
+    varlock.error = 'STAGE is invalid';
+    await expect(endSetups()).rejects.toThrow('A global setup sets STAGE');
+    await vitest.close();
+  });
+
+  it('needs no global setup when the run has none', async () => {
+    const vitest = await startVitest([{ root: 'app' }]);
+    await vitest.close();
+    expect(setupsOfRoot(vitest)).toEqual([]);
+  });
+});
+
+describe('the modules of a test run', () => {
+  it('make every test file and setup file set up `ENV`', async () => {
+    const files = ['a.test.ts', 'main.ts', 'b.test.ts', 'setup.ts'];
+    for (const file of ['.env.schema', ...files]) {
+      write(path.join('app', file));
+    }
+    const vitest = await startVitest([{ root: 'app', test: { setupFiles: ['./setup.ts'] } }]);
+    const { ssr } = vitest.projects[0].vite.environments;
+    const ids = files.map((file) => normalizePath(path.join(root, 'app', file)));
+    for (const id of [...ids, `${ids[0]}?v=1`]) {
+      await ssr.transformRequest(id);
+      ssr.moduleGraph.invalidateAll();
+      await ssr.transformRequest(id);
+    }
+    await vitest.close();
+    const [a, , b, setup] = ids;
+    expect(options.ssrEntryModuleIds).toEqual([a, b, setup, `${a}?v=1`]);
+  });
+
+  it.each([
+    ['as server code for a test with a DOM library', false, ['app/a.test.ts']],
+    ['as client code for a test in a browser', true, []],
+  ])('are transformed %s', async (_, isBrowser, expected) => {
+    for (const file of ['.env.schema', 'a.test.ts', 'main.ts']) {
+      write(path.join('app', file));
+    }
+    const vitest = await startVitest([{ root: 'app' }]);
+    vi.spyOn(vitest.projects[0], 'isBrowserEnabled').mockReturnValue(isBrowser);
+    // Vitest uses this environment for both.
+    const { client } = vitest.projects[0].vite.environments;
+    await client.transformRequest(path.join(root, 'app/a.test.ts'));
+    await client.transformRequest(path.join(root, 'app/main.ts'));
+    await vitest.close();
+    expect(serverCode).toEqual(expected);
+  });
+
+  it('cause no warning about an option of Vite that Vite+ uses', async () => {
+    write('app/.env.schema');
+    write('app/a.test.ts');
+    const vitest = await startVitest([{ root: 'app', future: 'warn' }]);
+    const { config, environments } = vitest.projects[0].vite;
+    const warn = vi.spyOn(config.logger, 'warnOnce').mockReturnValue();
+    await environments.ssr.transformRequest(path.join(root, 'app/a.test.ts'));
+    await vitest.close();
+    expect(serverCode).toEqual(['app/a.test.ts']);
+    expect(warn.mock.calls.filter(([message]) => message.includes('"integration"'))).toEqual([]);
+  });
+
+  it('have the public values of `ENV` in their cache key', async () => {
+    write('app/.env.schema');
+    const vitest = await startVitest([{ root: 'app' }]);
+    const { ssr } = vitest.projects[0].vite.environments;
+    await vitest.close();
+    const keyFor = (sourceCode: string) =>
+      cacheKeys[0]({ environment: ssr, id: '/main.ts', sourceCode });
+    varlock.integration.varlockLoadedEnv = {
+      config: {
+        API_URL: { value: 'https://api' },
+        TOKEN: { value: 'secret', isSensitive: true },
+        PORT: { value: 1, isDynamic: true },
+      },
+    };
+    expect(keyFor('export const a = 1;')).toBeUndefined();
+    expect(keyFor('fetch(ENV.API_URL)')).toBe('[["API_URL","https://api"]]');
+    varlock.integration.varlockLoadedEnv = { config: { API_URL: { value: 'https://new' } } };
+    expect(keyFor('fetch(ENV.API_URL)')).toBe('[["API_URL","https://new"]]');
+  });
+});

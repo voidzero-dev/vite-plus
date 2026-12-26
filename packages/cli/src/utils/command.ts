@@ -1,4 +1,6 @@
+import type { ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
+import { isatty } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 import spawn from 'cross-spawn';
@@ -15,19 +17,23 @@ export interface RunCommandOptions {
   timeoutMs?: number;
 }
 
-/** Options of `runCommand`, which shows the output of the child in the terminal. */
+/** Options of the runners that keep the child attached to the terminal. */
 export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
   /**
-   * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
-   * child runs, so the caller can clean up after the child exits. The terminal
-   * sends Ctrl-C to the child too; SIGTERM and SIGHUP pass on to the child.
+   * Keep this process alive when it gets a signal while the child runs, so the
+   * caller can clean up after the child exits. The signal passes on to the
+   * child, except for Ctrl-C, which a terminal sends to the child too.
    */
   outliveSignals?: boolean;
 }
 
-const FORWARDED_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
-// A SIGINT listener stops Node.js from exiting on Ctrl-C.
-function ignoreInterrupt() {}
+/** Whether this process has a terminal. `process.stdin` would change a pipe that the child gets too. */
+function hasTerminal(): boolean {
+  return [0, 1, 2].some((descriptor) => isatty(descriptor));
+}
+
+// A listener stops Node.js from exiting on the signal.
+function ignoreSignal() {}
 
 export interface ExecutionResult {
   exitCode: number;
@@ -119,35 +125,68 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
-export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
+/** Install the `outliveSignals` handlers for `child`. Returns the function that removes them. */
+export function outliveSignalsWith(
+  child: Pick<ChildProcess, 'kill'>,
+  isInTerminal: boolean = hasTerminal(),
+): () => void {
+  const forward = (signal: NodeJS.Signals) => {
+    child.kill(signal);
+  };
+  // A terminal sends SIGINT and SIGQUIT to the whole process group. Another
+  // sender, such as `docker stop`, sends a signal to this process only.
+  const fromTerminal = isInTerminal ? ignoreSignal : forward;
+  const listeners: ReadonlyArray<[NodeJS.Signals, NodeJS.SignalsListener]> = [
+    ['SIGINT', fromTerminal],
+    ['SIGQUIT', fromTerminal],
+    ['SIGTERM', forward],
+    ['SIGHUP', forward],
+  ];
+  for (const [signal, listener] of listeners) {
+    process.on(signal, listener);
+  }
+  return () => {
+    for (const [signal, listener] of listeners) {
+      process.off(signal, listener);
+    }
+  };
+}
+
+export async function runCommand(
+  options: RunInteractiveCommandOptions,
+  onStdout?: (data: Buffer) => void,
+): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
-    stdio: 'inherit',
+    stdio: ['inherit', onStdout ? 'pipe' : 'inherit', 'inherit'],
     cwd: options.cwd,
     env: options.envs,
   });
-  const forward = (signal: NodeJS.Signals) => child.kill(signal);
-  if (options.outliveSignals) {
-    process.on('SIGINT', ignoreInterrupt);
-    for (const signal of FORWARDED_SIGNALS) {
-      process.on(signal, forward);
-    }
+  if (onStdout) {
+    child.stdout?.on('data', onStdout);
   }
-  const stopOutliving = () => {
-    process.off('SIGINT', ignoreInterrupt);
-    for (const signal of FORWARDED_SIGNALS) {
-      process.off(signal, forward);
-    }
-  };
+  const stopOutliving = options.outliveSignals ? outliveSignalsWith(child) : undefined;
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
-      stopOutliving();
+      stopOutliving?.();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
-      stopOutliving();
+      stopOutliving?.();
       reject(err);
     });
   });
+}
+
+/**
+ * Capture stdout and keep stdin and stderr attached, so the child can still
+ * prompt (for example, a secret-manager sign-in) and report errors live.
+ */
+export async function runCommandCapturingStdout(
+  options: RunInteractiveCommandOptions,
+): Promise<ExecutionResult & { stdout: Buffer }> {
+  const stdout: Array<Buffer> = [];
+  const { exitCode } = await runCommand(options, (data) => stdout.push(data));
+  return { exitCode, stdout: Buffer.concat(stdout) };
 }
 
 // Keep each argument list of a command that takes many paths, such as

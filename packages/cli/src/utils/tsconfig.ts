@@ -720,6 +720,20 @@ export function readTsconfigOption(
   return result === UNREADABLE ? undefined : result;
 }
 
+/**
+ * Finds the effective value of a top-level setting that `extends` passes on,
+ * such as `include` or `files`, and the file that sets it. Returns `undefined`
+ * when no file in the chain sets it, and `unreadable` when a file in the chain
+ * cannot be read or resolved.
+ */
+export function findTsconfigSetting(
+  tsconfigPath: string,
+  key: string,
+): OptionSource | 'unreadable' | undefined {
+  const result = readOption(tsconfigPath, key, (tsconfig) => tsconfig, new Set());
+  return result === UNREADABLE ? 'unreadable' : result;
+}
+
 type OptionsReader = (tsconfig: JsonObject) => JsonValue | undefined;
 
 function compilerOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
@@ -734,7 +748,7 @@ export function tsNodeOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
 
 const UNREADABLE = Symbol('unreadable');
 
-interface OptionSource {
+export interface OptionSource {
   value: JsonValue;
   file: string;
 }

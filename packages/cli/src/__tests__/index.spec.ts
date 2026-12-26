@@ -2,7 +2,9 @@ import type { PluginOption } from 'vite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { withConfigMetadataResolution } from '../define-config.ts';
-import { defineConfig, lazyPlugins } from '../index.ts';
+import { loadEnv as loadDotenv } from '../dotenv/own-env.ts';
+import { dotenvEntry } from '../dotenv/vite-plugin.ts';
+import { defineConfig, lazyPlugins, loadEnv } from '../index.ts';
 
 let originalMetadataEnv: string | undefined;
 
@@ -17,6 +19,10 @@ afterEach(() => {
   } else {
     process.env.VP_RESOLVING_CONFIG_METADATA = originalMetadataEnv;
   }
+});
+
+test('exports the loadEnv that knows the values of varlock, not the one of Vite', () => {
+  expect(loadEnv).toBe(loadDotenv);
 });
 
 // lazyPlugins tests — plugins load by default, and are skipped only while a
@@ -101,8 +107,8 @@ test('lazyPlugins wraps sync function returning a Promise into array', async () 
 // defineConfig auto-injects four internal plugins before user-supplied
 // plugins: vite-plus:vitest-resolver, vite-plus:auto-inline-matcher-deps,
 // vite-plus:coverage-version-guard, and vite-plus:vitest-cache-paths. The
-// helper below strips those prefix entries so tests can assert on
-// user-supplied plugins only.
+// dotenv entry comes after them. The helper below strips these entries so
+// tests can assert on user-supplied plugins only.
 const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
 const AUTO_INLINE_PLUGIN_NAME = 'vite-plus:auto-inline-matcher-deps';
 const COVERAGE_GUARD_PLUGIN_NAME = 'vite-plus:coverage-version-guard';
@@ -117,7 +123,8 @@ const userPlugins = (plugins: unknown): Array<unknown> => {
   expect(arr[1]).toHaveProperty('name', AUTO_INLINE_PLUGIN_NAME);
   expect(arr[2]).toHaveProperty('name', COVERAGE_GUARD_PLUGIN_NAME);
   expect(arr[3]).toHaveProperty('name', CACHE_PATHS_PLUGIN_NAME);
-  return arr.slice(4);
+  expect(arr.at(-1)).toBe(dotenvEntry);
+  return arr.slice(4, -1);
 };
 
 // lazyPlugins type compatibility tests — these verify at compile time that

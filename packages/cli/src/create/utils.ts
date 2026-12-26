@@ -6,6 +6,7 @@ import { parseDocument } from 'yaml';
 
 import type { PackageManagerOverride } from '../../binding/index.js';
 import { effectivePackageManagerVersion } from '../../binding/index.js';
+import { DOTENV_SCHEMA_FILE } from '../dotenv/varlock.ts';
 import { loadUserConfig } from '../load-user-config.ts';
 import { declaresPackageManager } from '../migration/migrator/setup.ts';
 import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
@@ -307,12 +308,15 @@ export function renameFiles(projectDir: string): void {
   }
 }
 
+/** The exceptions for the env files that belong in Git. */
+const TRACKED_ENV_FILES = ['!.env.example', `!${DOTENV_SCHEMA_FILE}`];
+
 const DOTENV_GITIGNORE_LINES = [
   '# dotenv environment variable files',
   '.env',
   '.env.*',
-  '!.env.example',
-] as const;
+  ...TRACKED_ENV_FILES,
+];
 
 /**
  * Make sure the scaffolded project's `.gitignore` excludes default generated
@@ -336,18 +340,20 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
     lines.push('node_modules');
   }
 
-  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter(
-    (line) => !hasGitignoreLine(content, line),
-  );
+  const existing = gitignoreLines(content);
+  const missingDotenvLines = DOTENV_GITIGNORE_LINES.filter((line) => !existing.includes(line));
   if (missingDotenvLines.length > 0) {
     const startsDotenvSection = missingDotenvLines[0] === DOTENV_GITIGNORE_LINES[0];
     if (lines.length > 0 || (startsDotenvSection && content.trim() !== '')) {
       lines.push('');
     }
     lines.push(...missingDotenvLines);
+    if (missingDotenvLines.some(isEnvFileRule)) {
+      lines.push(...envFileExceptions(content));
+    }
   }
 
-  appendGitignoreLines(gitignorePath, content, lines);
+  appendGitignoreLines(gitignorePath, content, withoutRepeats(lines));
 }
 
 /**
@@ -369,17 +375,51 @@ export function ensureGitignoreFolder(projectDir: string, name: string): void {
   }
 }
 
-// Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
-// ending. Other whitespace is part of the pattern, so that line has no effect.
-function hasNodeModulesGitignoreLine(content: string): boolean {
+/**
+ * The lines of a `.gitignore` as Git reads them. Git ignores a byte order mark,
+ * trailing spaces without a backslash, and the CR of a CRLF line ending. Other
+ * whitespace around a rule is part of the pattern: ` .env` does not match
+ * `.env`. Such lines are left out, because a copy without the whitespace would
+ * be another rule.
+ */
+function gitignoreLines(content: string): Array<string> {
   return content
     .replace(/^\uFEFF/, '')
     .split('\n')
-    .some((line) => /^(?:\*\*\/)?node_modules\/? *\r?$/.test(line));
+    .map((line) => line.replace(/(?<!\\) *\r?$/, ''))
+    .filter((line) => line === line.trim());
 }
 
-function hasGitignoreLine(content: string, line: string): boolean {
-  return content.split(/\r?\n/).some((entry) => entry.trim() === line);
+function hasNodeModulesGitignoreLine(content: string): boolean {
+  return gitignoreLines(content).some((line) => /^(?:\*\*\/)?node_modules\/?$/.test(line));
+}
+
+function isEnvFileRule(line: string): boolean {
+  return line === '.env' || line === '.env.*';
+}
+
+/** `lines` without the ones that come again. The last matching pattern decides. */
+function withoutRepeats(lines: ReadonlyArray<string>): Array<string> {
+  return lines.filter((line, index) => lines.lastIndexOf(line) === index);
+}
+
+/**
+ * The rules for env files in a `.gitignore`, from the first exception on, such
+ * as `!.env.example`. The last matching pattern decides, so a new `.env` or
+ * `.env.*` needs the exceptions after it. The rules behind an exception come
+ * with it: after `!.env.*`, only its own rule keeps `.env.local` out of Git.
+ * Such a rule can be `.env*`, so the tracked files get their exceptions again.
+ */
+function envFileExceptions(content: string): Array<string> {
+  const lines = gitignoreLines(content);
+  const first = lines.findIndex((line) => /^!(?:.*\/)?\.env(?:\.|$)/.test(line));
+  const rules = first === -1 ? [] : lines.slice(first);
+  const ofEnvFiles = rules.filter((line) =>
+    /^!?(?:.*\/)?(?:\.env(?:[.*]|$)|\*\.local$)/.test(line),
+  );
+  return ofEnvFiles.every((line) => line.startsWith('!'))
+    ? ofEnvFiles
+    : [...ofEnvFiles, ...TRACKED_ENV_FILES];
 }
 
 function appendGitignoreLines(
@@ -395,26 +435,24 @@ function appendGitignoreLines(
 }
 
 /**
- * Append missing template patterns and repeat generated example exceptions
- * when a new `.env.*` rule would override them.
+ * Append missing template patterns, and repeat the exceptions for env files
+ * when a new `.env` or `.env.*` rule would override them.
  *
  * Returns the appended patterns.
  */
 export function appendMissingGitignorePatterns(
   gitignorePath: string,
   templateContent: string,
-  nestedExamples: ReadonlyArray<string> = [],
 ): Array<string> {
   const content = fs.readFileSync(gitignorePath, 'utf8');
-  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const existing = new Set(gitignoreLines(content));
   const hasNodeModules = hasNodeModulesGitignoreLine(content);
   const hasCoverage = [...existing].some((entry) =>
     /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
   );
-  const missing = new Set<string>();
-  for (const rawLine of templateContent.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === '' || line.startsWith('#') || missing.has(line)) {
+  const added: Array<string> = [];
+  for (const line of gitignoreLines(templateContent)) {
+    if (line === '' || line.startsWith('#')) {
       continue;
     }
     // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
@@ -422,15 +460,15 @@ export function appendMissingGitignorePatterns(
       continue;
     }
     const present = hasNodeModulesGitignoreLine(line) ? hasNodeModules : existing.has(line);
-    // A new .env.* rule takes precedence over an earlier example exception.
-    if (
-      !present ||
-      (missing.has('.env.*') && (line === '!/.env.example' || nestedExamples.includes(line)))
-    ) {
-      missing.add(line);
+    if (!present) {
+      added.push(line);
     }
   }
-  if (missing.size > 0) {
+  if (added.some(isEnvFileRule)) {
+    added.push(...envFileExceptions(content));
+  }
+  const missing = withoutRepeats(added);
+  if (missing.length > 0) {
     const separator = content.trim() === '' ? [] : [''];
     appendGitignoreLines(gitignorePath, content, [
       ...separator,
@@ -438,7 +476,7 @@ export function appendMissingGitignorePatterns(
       ...missing,
     ]);
   }
-  return [...missing];
+  return missing;
 }
 
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';

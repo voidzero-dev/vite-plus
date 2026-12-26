@@ -1,0 +1,11 @@
+{
+  "name": "migration-varlock",
+  "type": "module",
+  "dependencies": {
+    "varlock": "file:.fixture/varlock"
+  },
+  "devDependencies": {
+    "@varlock/vite-integration": "file:.fixture/vite-integration",
+    "vite": "^7.0.0"
+  }
+}

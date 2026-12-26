@@ -92,6 +92,7 @@ const guideSidebar = [
         ],
       },
       { text: 'Commit Hooks', link: '/guide/commit-hooks' },
+      { text: 'Env Files', link: '/guide/dotenv' },
       { text: 'Monorepo Guide', link: '/guide/monorepo' },
     ],
   },
@@ -311,6 +312,7 @@ export default extendConfig(
                 { text: 'Build', link: '/config/build' },
                 { text: 'Pack', link: '/config/pack' },
                 { text: 'Staged', link: '/config/staged' },
+                { text: 'Dotenv', link: '/config/dotenv' },
               ],
             },
           ],
@@ -372,6 +374,8 @@ export default extendConfig(
         ];
       },
       markdown: {
+        // The highlighter has no grammar for the schema of `vp dotenv`.
+        languageAlias: { env: 'dotenv', 'env-spec': 'dotenv' },
         config(md) {
           md.use(groupIconMdPlugin);
           if (siteOrigin) {

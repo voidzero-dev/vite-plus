@@ -166,9 +166,15 @@ console.log(typeof createRequire(import.meta.url)('vite-plus/pack').build);
   it('keeps the peers of the bundle out of the CLI entries', () => {
     const specifiers = [...packageImports(distDir, /^(?:client|test|tsdown)\//)];
     expect(specifiers).toContain('vite');
+    const provided = new Set([
+      ...Object.keys(cliPkg.dependencies),
+      // A project with a schema installs these.
+      'varlock',
+      '@varlock/cloudflare-integration',
+    ]);
     const undeclared = specifiers.filter((specifier) => {
       const name = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
-      return !specifier.startsWith('#') && !(name in cliPkg.dependencies);
+      return !specifier.startsWith('#') && !provided.has(name);
     });
     expect(undeclared).toEqual([]);
   });

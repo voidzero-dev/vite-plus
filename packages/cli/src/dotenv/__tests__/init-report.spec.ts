@@ -1,0 +1,314 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { Exposure } from '../classify.ts';
+import type { EnvFiles, EnvFileValues } from '../env-files.ts';
+import {
+  changedValuesWarning,
+  copiedValuesNote,
+  createdMessage,
+  defaultsNotes,
+  describeExposures,
+  environmentNote,
+  exampleValuesNote,
+  listsWarning,
+  loadErrorWarning,
+  printReport,
+  secretWarnings,
+  trackedSecretsWarning,
+  unloadableWarning,
+} from '../init-report.ts';
+
+const NO_FILES: EnvFiles = { loaded: [], examples: [], directories: [], unloadable: [] };
+const NO_VALUES: EnvFileValues = {
+  texts: new Map(),
+  values: new Map(),
+  lists: [],
+  examples: new Map(),
+  problems: [],
+};
+
+function exposures(...groups: Array<[Exposure, ReadonlyArray<string>]>): Array<[string, Exposure]> {
+  return groups.flatMap(([exposure, keys]) =>
+    keys.map((key): [string, Exposure] => [key, exposure]),
+  );
+}
+
+describe('createdMessage', () => {
+  it('names the sources of the items', () => {
+    const files = { ...NO_FILES, loaded: ['.env', '.env.local'], examples: ['.env.example'] };
+    expect(createdMessage(2, files, false)).toBe(
+      'Created .env.schema with 2 items from .env.example, .env, and .env.local',
+    );
+    expect(createdMessage(1, NO_FILES, true)).toBe(
+      'Created .env.schema with 1 item from the source code',
+    );
+    expect(createdMessage(2, { ...NO_FILES, loaded: ['.env'] }, true)).toBe(
+      'Created .env.schema with 2 items from .env and the source code',
+    );
+  });
+
+  it('names no source for the items of a draft', () => {
+    expect(createdMessage(1, NO_FILES, false)).toBe('Created .env.schema with 1 item');
+  });
+});
+
+/** Names such as `K1`. */
+function names(count: number): Array<string> {
+  return Array.from({ length: count }, (_, index) => `K${index + 1}`);
+}
+
+describe('describeExposures', () => {
+  it('groups the items of a client app, and explains the groups that need it', () => {
+    const { rows, notes } = describeExposures(
+      exposures(['public', ['APP_A']], ['server', ['PORT']], ['unclear', ['REF']]),
+      'APP_',
+    );
+    expect(rows).toEqual([
+      '  public           APP_A',
+      '  public, dynamic  PORT',
+      '  unclear          REF',
+    ]);
+    expect(notes).toEqual([
+      expect.stringContaining('Server code reads public dynamic items at run time.'),
+      'Unclear items are sensitive, as each item without the `APP_` prefix. Mark those that are no secret `@public`.',
+    ]);
+    expect(describeExposures(exposures(['public', ['APP_A']]), 'APP_').notes).toEqual([]);
+  });
+
+  it('tells for a server that the items are public', () => {
+    const { rows, notes } = describeExposures(
+      exposures(['sensitive', ['KEY']], ['server', ['PORT']], ['unclear', ['REF']]),
+      undefined,
+    );
+    expect(rows).toEqual([
+      '  sensitive        KEY',
+      '  public           PORT',
+      '  unclear          REF',
+    ]);
+    expect(notes).toEqual([
+      'varlock masks only the values of sensitive items in logs.',
+      'Unclear items are public. Mark the secrets among them `@sensitive`.',
+    ]);
+  });
+
+  it('shortens a long list of names', () => {
+    const seven = describeExposures(exposures(['sensitive', names(7)]), 'VITE_');
+    expect(seven.rows).toEqual(['  sensitive        K1, K2, K3, K4, K5, K6, K7']);
+    const nine = describeExposures(exposures(['sensitive', names(9)]), 'VITE_');
+    expect(nine.rows).toEqual(['  sensitive        K1, K2, K3, K4, K5, K6, and 3 more']);
+  });
+});
+
+describe('exampleValuesNote', () => {
+  it('names the items whose value was an example', () => {
+    expect(exampleValuesNote([], [])).toEqual([]);
+    expect(exampleValuesNote(['A'], [])).toEqual([
+      'The example value of A is an `@example` now, because varlock uses a value in the schema as the default.',
+    ]);
+    expect(exampleValuesNote(['A', 'B', 'C'], [])[0]).toMatch(
+      /^The example values of A, B, and C are `@example` now/,
+    );
+  });
+
+  it('names the items that lost the value', () => {
+    expect(exampleValuesNote([], ['A'])).toEqual([
+      'The schema has no example value for A, because it does not fit into an `@example`.',
+    ]);
+    expect(exampleValuesNote(['A'], ['B', 'C'])).toEqual([
+      expect.stringMatching(/^The example value of A is/),
+      'The schema has no example values for B and C, because they do not fit into an `@example`.',
+    ]);
+  });
+});
+
+/** The env files `files`, with the variables that each one sets. */
+function settings(files: Record<string, ReadonlyArray<string>>): Pick<EnvFileValues, 'texts'> {
+  const texts = new Map<string, Map<string, string>>();
+  for (const [file, keys] of Object.entries(files)) {
+    for (const key of keys) {
+      texts.set(key, new Map([...(texts.get(key) ?? []), [file, '1']]));
+    }
+  }
+  return { texts };
+}
+
+describe('defaultsNotes', () => {
+  it('names the items that only the schema gives a value', () => {
+    expect(defaultsNotes([], NO_VALUES, [])).toEqual([]);
+    expect(defaultsNotes(['VITE_MOCK'], NO_VALUES, [])).toEqual([
+      'No env file here sets VITE_MOCK, so the app now gets its value in .env.schema.',
+    ]);
+    const env = settings({ '.env': ['C'], '.env.local': ['D'] });
+    expect(defaultsNotes(['A', 'B', 'C', 'D'], env, [])).toEqual([
+      'No env file here sets A and B, so the app now gets their values in .env.schema.',
+    ]);
+  });
+
+  it('names the environments in which no env file sets an item', () => {
+    const env = settings({
+      '.env.development': ['A', 'B', 'C', 'D'],
+      '.env.staging.local': ['A', 'B'],
+      '.env.production': ['A'],
+    });
+    expect(defaultsNotes(['A', 'B', 'C', 'D', 'E'], env, ['development', 'staging'])).toEqual([
+      'In production, no env file sets B, so the app now gets its value in .env.schema.',
+      'In production and staging, no env file sets C and D, so the app now gets their values in .env.schema.',
+      'No env file here sets E, so the app now gets its value in .env.schema.',
+    ]);
+  });
+});
+
+describe('copiedValuesNote', () => {
+  it('names the items that a public one gives to client code', () => {
+    expect(copiedValuesNote(new Map())).toEqual([]);
+    expect(copiedValuesNote(new Map([['APP_KEY', 'VITE_APP_KEY']]))).toEqual([
+      'APP_KEY is public, because VITE_APP_KEY gives its value to client code. If it is a secret, remove VITE_APP_KEY, and replace the secret.',
+    ]);
+    const copied = new Map([
+      ['APP_KEY', 'VITE_APP_KEY'],
+      ['DSN', 'VITE_DSN'],
+    ]);
+    expect(copiedValuesNote(copied)).toEqual([
+      'APP_KEY and DSN are public, because VITE_APP_KEY and VITE_DSN give their values to client code. If one of them is a secret, remove the variable for client code, and replace the secret.',
+    ]);
+  });
+});
+
+describe('environmentNote', () => {
+  it('tells which commands load the env files of an environment', () => {
+    expect(environmentNote(['.env.development', 'env/.env.production'], true)).toEqual([
+      'The Vite commands load .env.development and env/.env.production in the Vite mode of the same name. The `vp dotenv` commands load them with `--env`, as in `vp dotenv check --env production`.',
+    ]);
+    expect(environmentNote(['.env.staging'], false)).toEqual([
+      'The `vp dotenv` commands load .env.staging with `--env`, as in `vp dotenv check --env staging`.',
+    ]);
+    expect(environmentNote([], true)).toEqual([]);
+  });
+});
+
+describe('secretWarnings', () => {
+  it('warns about a public prefix and about a short value', () => {
+    const env = {
+      ...NO_VALUES,
+      values: new Map([
+        ['VITE_KEY', ['sk_live_51H8x9k2eZvKYlo2C']],
+        ['DB_PASSWORD', ['hunter2']],
+        ['EMPTY_KEY', []],
+      ]),
+    };
+    const secrets = exposures(['sensitive', ['VITE_KEY', 'DB_PASSWORD', 'EMPTY_KEY']]);
+    expect(secretWarnings(secrets, env, ['REACT_APP_'])).toEqual([
+      expect.stringMatching(/^VITE_KEY has a public prefix/),
+      expect.stringMatching(/^DB_PASSWORD has a short value\./),
+    ]);
+    expect(secretWarnings(exposures(['sensitive', ['EMPTY_KEY', 'OTHER_KEY']]), env, [])).toEqual(
+      [],
+    );
+  });
+
+  it('warns about a short value of an unclear item, which is a secret too', () => {
+    const values = new Map([['DB_HOST', ['localhost', 'db.internal.shop.test']]]);
+    const items = exposures(['unclear', ['DB_HOST', 'SHOP_ID']]);
+    expect(secretWarnings(items, { ...NO_VALUES, values }, [])).toEqual([
+      expect.stringMatching(/^DB_HOST has a short value\./),
+    ]);
+  });
+
+  it('warns about a public variable with the name of a secret', () => {
+    const values = new Map([['VITE_SHOW_PASSWORD', ['true']]]);
+    const items = exposures(['public', ['VITE_APP_SECRET', 'VITE_API_KEY', 'VITE_SHOW_PASSWORD']]);
+    expect(secretWarnings(items, { ...NO_VALUES, values }, ['VITE_'])).toEqual([
+      'VITE_APP_SECRET has the name of a secret, but the prefix makes it public, so the build puts the value into client code. If it is a secret, use it only in server code, under a name without the prefix, and replace it.',
+    ]);
+  });
+});
+
+describe('trackedSecretsWarning', () => {
+  it('names the files that Git has, and the secrets in them', () => {
+    expect(trackedSecretsWarning([], ['A'])).toEqual([]);
+    expect(trackedSecretsWarning(['.env'], ['API_KEY'])).toEqual([
+      'Git does not ignore .env, which has the value of API_KEY. Add the file to .gitignore, or keep the value in a file that Git ignores. If a commit has it already, also run `git rm --cached .env`, and replace the secret.',
+    ]);
+    expect(trackedSecretsWarning(['.env', '.env.production'], names(9))).toEqual([
+      'Git does not ignore .env and .env.production, which have the values of K1, K2, K3, K4, K5, K6, and 3 more. Add the files to .gitignore, or keep the values in a file that Git ignores. If a commit has them already, also run `git rm --cached .env .env.production`, and replace the secrets.',
+    ]);
+  });
+});
+
+describe('listsWarning', () => {
+  it('names the variables whose text changes', () => {
+    expect(listsWarning([])).toEqual([]);
+    expect(listsWarning(['VITE_LANGS'])).toEqual([
+      'varlock reads the value of VITE_LANGS as a list, which has another text. To keep the text, put it in single quotes.',
+    ]);
+    expect(listsWarning(['A', 'B'])).toEqual([
+      'varlock reads the values of A and B as lists, which have other texts. To keep the text, put it in single quotes.',
+    ]);
+  });
+});
+
+describe('unloadableWarning', () => {
+  it('says how to rename the files', () => {
+    expect(unloadableWarning([], true)).toEqual([]);
+    expect(unloadableWarning(['.env.prod.eu'], true)).toEqual([
+      'varlock cannot load .env.prod.eu, because the name of an environment has no dot. Rename it and the Vite mode, as in .env.prod-eu.',
+    ]);
+    expect(unloadableWarning(['.env.a.b.c.local', '.env.prod.eu'], false)).toEqual([
+      'varlock cannot load .env.a.b.c.local and .env.prod.eu, because the name of an environment has no dot. Rename them, as in .env.a-b-c.',
+    ]);
+  });
+});
+
+describe('changedValuesWarning', () => {
+  it('names the variables that have another value now, and the environment', () => {
+    expect(changedValuesWarning([])).toEqual([]);
+    const [warning] = changedValuesWarning(['VITE_A'], 'staging');
+    expect(warning).toMatch(
+      /^varlock reads VITE_A in the env files of staging in another way than Vite, so the app gets another value now\./,
+    );
+    expect(changedValuesWarning(['VITE_A', 'VITE_B'])[0]).toMatch(
+      /^varlock reads VITE_A and VITE_B in another way than Vite, so the app gets other values now\./,
+    );
+  });
+});
+
+describe('loadErrorWarning', () => {
+  it('names the items with an error, and not the text, which can have a part of a value', () => {
+    const graph = {
+      config: {},
+      errors: { configItems: { A: 'ref(): invalid dependency: word1', B: 'Value is empty' } },
+    };
+    const [warning] = loadErrorWarning(graph, 'production');
+    expect(warning).toMatch(
+      /^varlock reports errors for A and B in the env files of production\. Run `vp dotenv check --env production` to see them\. Put a value with a plain `\$` in single quotes\./,
+    );
+    expect(warning).not.toContain('word1');
+    const call = { config: {}, errors: { configItems: { A: 'Unknown resolver function: fn()' } } };
+    expect(loadErrorWarning(call)).toEqual([
+      'varlock reports errors for A. Run `vp dotenv check` to see them. Put a text with `(` in single quotes, or varlock runs it as a function.',
+    ]);
+    expect(loadErrorWarning({ config: {}, errors: { root: ['.env: Parse error'] } })).toEqual([
+      'varlock reports errors. Run `vp dotenv check` to see them.',
+    ]);
+    expect(loadErrorWarning({ config: {} })).toEqual([]);
+    expect(loadErrorWarning(undefined)).toHaveLength(1);
+  });
+});
+
+describe('printReport', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('prints the rows, each changed file once, the notes, and the warnings', () => {
+    const lines: Array<string> = [];
+    const collect = (...text: Array<unknown>) => {
+      lines.push(text.join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(collect);
+    vi.spyOn(console, 'error').mockImplementation(collect);
+    printReport({ changed: ['a', 'b', 'a'], notes: ['note'], warnings: ['careful'] }, ['  row']);
+    expect(lines.slice(0, 3)).toEqual(['  row', '  changed          a, b', 'note']);
+    expect(lines[3]).toContain('careful');
+  });
+});

@@ -81,7 +81,7 @@ vp migrate my-app
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
 - `--strict` changes a successful exit code from `0` to `1` if the migration report contains warnings. The command prints the report first and keeps all changes.
-- `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
+- `--full` - Also run full setup (ESLint, Prettier, tsup, tsx, oxnode, ts-node, varlock, hooks, agent) when `vite-plus` is already in `package.json`; without `--full`, existing Vite+ projects run upgrade-only
 
 By default, warnings do not change the exit code. `--strict` counts warnings in the current migration report, including unsupported object-form `manualChunks`, Vitest `REVIEW` items, and pending build approvals. Warnings recorded on an up-to-date project still count. Existing failures keep their exit codes.
 

@@ -1,0 +1,13 @@
+{
+  "name": "dotenv-init-shop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build"
+  },
+  "dependencies": {
+    "varlock": "1.26.0"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

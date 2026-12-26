@@ -389,16 +389,20 @@
     "@cloudflare/oxlint-config": "catalog:",
     "@emnapi/core": "catalog:",
     "@emnapi/runtime": "catalog:",
+    "@jridgewell/sourcemap-codec": "^1.6.0",
     "@napi-rs/cli": "catalog:",
     "@nkzw/safe-word-list": "catalog:",
     "@tsdown/css": "catalog:",
     "@tsdown/exe": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/validate-npm-package-name": "catalog:",
+    "@varlock/ci-env-info": "catalog:",
+    "@varlock/vite-integration": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/browser-webdriverio": "catalog:",
     "@voidzero-dev/vite-plus-prompts": "workspace:*",
     "@voidzero-dev/vite-task-client": "0.2.0",
+    "ast-matcher": "^1.2.0",
     "bingo": "catalog:",
     "cac": "catalog:",
     "cross-spawn": "catalog:",
@@ -407,6 +411,7 @@
     "es-module-lexer": "^3.0.0",
     "jsonc-parser": "catalog:",
     "lint-staged": "catalog:",
+    "magic-string": "^0.30.21",
     "minimatch": "catalog:",
     "nanotar": "catalog:",
     "oxc-parser": "catalog:",
@@ -421,6 +426,7 @@
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",
+    "varlock": "catalog:",
     "verkit": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
@@ -443,6 +449,7 @@
     "typescript": "*",
     "unplugin-unused": "*",
     "unrun": "*",
+    "varlock": "^1.26.0",
     "vue-tsc": "*",
     "yaml": "*"
   },
@@ -454,6 +461,9 @@
       "optional": true
     },
     "playwright": {
+      "optional": true
+    },
+    "varlock": {
       "optional": true
     },
     "@volar/typescript": {

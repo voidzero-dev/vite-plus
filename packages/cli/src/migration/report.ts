@@ -43,6 +43,7 @@ export interface MigrationReport {
   tsxMigrated: boolean;
   oxnodeMigrated: boolean;
   tsNodeMigrated: boolean;
+  varlockMigrated: boolean;
   nodeVersionFileMigrated: boolean;
   setupVpVersionUpdatedFileCount: number;
   gitHooksConfigured: boolean;
@@ -82,6 +83,7 @@ export function createMigrationReport(): MigrationReport {
     tsxMigrated: false,
     oxnodeMigrated: false,
     tsNodeMigrated: false,
+    varlockMigrated: false,
     prettierMigrated: false,
     nodeVersionFileMigrated: false,
     setupVpVersionUpdatedFileCount: 0,

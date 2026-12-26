@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,6 +33,11 @@ test.each([false, true])(
       vi.resetModules();
     });
 
+    // The snapshot fixtures that install the real varlock package.
+    const varlockManifests = globSync(
+      'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/dotenv_*/**/package.json',
+      { cwd: root },
+    ).filter((file) => readFileSync(join(root, file), 'utf8').includes('"varlock"'));
     for (const file of [
       'pnpm-workspace.yaml',
       'packages/tools/.upstream-versions.json',
@@ -41,10 +47,13 @@ test.each([false, true])(
       'crates/vp_pm_cli/tests/package_manager_pin_verification.rs',
       'packages/cli/install-legacy.sh',
       'packages/cli/install-legacy.ps1',
+      'docs/guide/dotenv.md',
+      ...varlockManifests,
     ]) {
       mkdirSync(dirname(join(tempDir, file)), { recursive: true });
       copyFileSync(join(root, file), join(tempDir, file));
     }
+    writeJson(cliPath, { ...readJson(cliPath), peerDependencies: { varlock: '^1.26.0' } });
     const nodeVersionPath = join(tempDir, '.node-version');
     writeFileSync(nodeVersionPath, '24.9.0\n');
     const packageJsonPath = join(tempDir, 'package.json');
@@ -125,6 +134,15 @@ test.each([false, true])(
           rc: '7.1.1-rc',
           beta: '7.1.0-beta',
           next: '7.1.0-dev.20261201.1',
+        });
+      }
+      if (url === 'https://registry.npmjs.org/@varlock/vite-integration/latest') {
+        return Response.json({ version: '1.6.0', peerDependencies: { varlock: '^1.27.0' } });
+      }
+      if (url === 'https://registry.npmjs.org/varlock') {
+        // The newest stable version in the peer range of the integration.
+        return Response.json({
+          versions: { '1.26.3': {}, '1.27.0': {}, '1.27.4': {}, '1.28.0-beta.1': {}, '2.0.0': {} },
         });
       }
       if (url === 'https://registry.npmjs.org/@tsdown/css/latest') {
@@ -208,6 +226,19 @@ test.each([false, true])(
     expect(readFileSync(workspacePath, 'utf8')).toContain("\n  '@oxlint/plugins': =1.88.0\n");
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  oxlint: =1.88.0\n');
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  tsrs: =7.1.0-beta.tsrs3\n');
+    expect(readFileSync(workspacePath, 'utf8')).toContain(
+      "\n  '@varlock/vite-integration': 1.6.0\n",
+    );
+    expect(readFileSync(workspacePath, 'utf8')).toContain('\n  varlock: 1.27.4\n');
+    // The peer range of vite-plus, the guide, and the fixtures follow the integration.
+    expect(readJson(cliPath)).toHaveProperty(['peerDependencies', 'varlock'], '^1.27.0');
+    expect(readFileSync(join(tempDir, 'docs/guide/dotenv.md'), 'utf8')).toContain(
+      '`vp add "varlock@^1.27.0"`',
+    );
+    expect(varlockManifests).toHaveLength(6);
+    for (const file of varlockManifests) {
+      expect(readJson(join(tempDir, file))).toHaveProperty(['dependencies', 'varlock'], '1.27.4');
+    }
     expect(readFileSync(nodeVersionPath, 'utf8')).toBe('24.10.2\n');
     expect(readFileSync(constantsPath, 'utf8')).toContain(
       `export const NATIVE_DTS_TYPESCRIPT_VERSION = '${failInstall ? oldNativeDtsTypeScript : '7.1.0-beta'}';`,
@@ -239,6 +270,10 @@ test.each([false, true])(
     expect(versions['@oxlint/plugins'].new).toBe('1.88.0');
     expect(versions['@oxlint/plugins'].new).toBe(versions.oxlint.new);
     expect(versions.tsrs.new).toBe('7.1.0-beta.tsrs3');
+    expect(versions['@varlock/ci-env-info'].new).toBe('1.2.3');
+    expect(versions['@varlock/vite-integration'].new).toBe('1.6.0');
+    expect(versions.varlock.new).toBe('1.27.4');
+    expect(versions['varlock (peer range)'].new).toBe('^1.27.0');
     expect(versions).not.toHaveProperty('oxc-minify');
     expect(versions).not.toHaveProperty('oxc-transform');
     expect(versions['oxc-node']).toEqual(

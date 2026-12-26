@@ -1,0 +1,117 @@
+[[case]]
+name = "command_dotenv_help"
+vp = ["local", "global"]
+steps = [
+  { argv = ["vp", "dotenv", "-h"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--help"], continue-on-failure = true },
+  { argv = ["vp", "help", "dotenv"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_errors"
+vp = "global"
+steps = [
+  { argv = ["vp", "dotenv", "check"], comment = "fails without a schema instead of passing an empty config", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--mode", "production", "--", "node"], comment = "an unknown option before the command is rejected, not run as the command", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "yaml"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--staged", "dist"], comment = "a staged scan covers the whole index", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_schema"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "the required secret has no value", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.local", "STRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print"], comment = "the secret is masked", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "json"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n\n# @sensitive\nLOG_LEVEL=info\n\nGREETING='it is $(date), `whoami`'\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "varlock has a warning for a short sensitive value", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "print", "--format", "shell"], comment = "a shell runs nothing of a value", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_env"
+vp = "global"
+comment = "--env selects the env files of an environment, for the values and for a command."
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production", "API_URL=https://api.example.com\nSTRIPE_SECRET_KEY=sk_live_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "print-env.mjs", "console.log(process.env.API_URL, process.env.STRIPE_SECRET_KEY);\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], continue-on-failure = true },
+  { argv = ["vp", "dotenv", "check", "--env", "prod"], comment = "no env file has this name, and the secret has no value", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "explain", "API_URL", "--env", "prod"], comment = "the same warning, before the value of another environment", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--", "node", "print-env.mjs"], comment = "the command does not run with an invalid config", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], tty = false, comment = "varlock masks the secret in piped output", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--no-redact", "--", "node", "print-env.mjs"], tty = false, comment = "--no-redact leaves the output as it is", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"filter\": \"API_*\" } }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], comment = "varlock cannot filter the env that it gets", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultRequired=infer\n# ---\n\n# @public @type=url\nAPI_URL=http://localhost:3000\n\n# @required\nSTRIPE_SECRET_KEY=\n\nDOOR_CODE=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.production.local", "DOOR_CODE=482913\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--env", "production", "--", "node", "print-env.mjs"], tty = false, comment = "varlock masks no number", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_scan"
+vp = "global"
+comment = "vp dotenv scan looks for plaintext copies of sensitive values and never prints one."
+steps = [
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "*.local\ndist\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n\n# @required @sensitive\nSTRIPE_SECRET_KEY=\n\n# @required @sensitive\nDEPLOY_TOKEN=\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".env.local", "STRIPE_SECRET_KEY=sk_test_1234567890abcdef\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "src/main.ts", "export const key = process.env.STRIPE_SECRET_KEY;\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "dist/main.js", "const key = 'sk_test_1234567890abcdef';\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "without .env.local and dist, which Git ignores", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "dist"], comment = "a directory that the user names", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--include-ignored"], comment = ".env.local holds the value and is not a copy", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "build"], comment = "a path that does not exist is an error", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "packages/app/config.ts", "export const key = 'sk_test_1234567890abcdef';\n"], snapshot = false },
+  { argv = ["git", "add", "packages"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/config.ts", "export const key = process.env.STRIPE_SECRET_KEY;\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "the file in the working tree is clean", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "scan", "--staged"], comment = "the next commit still has the value", continue-on-failure = true },
+  { argv = ["git", "add", "packages"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan", "--staged"], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultRequired=infer\n# ---\n\nDOOR_CODE=482913\n\nDEPLOY_TOKEN=\n"], snapshot = false },
+  { argv = ["vpt", "rm", ".env.local"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "without a value to look for, there is no `pass` line", continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".varlock-frozen-env", "{ \"config\": {} }\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "scan"], comment = "a file of `varlock freeze` has every value, unless it is encrypted", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_load_path"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./config/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "config"], snapshot = false },
+  { argv = ["vpt", "write-file", "config/.env.schema", "# @defaultSensitive=false @currentEnv=$APP_ENV\n# ---\n\n# @type=enum(development, production)\nAPP_ENV=development\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "loads the schema at varlock.loadPath", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "the schema at varlock.loadPath selects the environment", continue-on-failure = true },
+  { argv = ["vp", "dotenv", "init"], comment = "varlock init would write a schema that varlock does not load", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": [\"./shared/\", \"./config/\"] } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "shared"], snapshot = false },
+  { argv = ["vpt", "write-file", "shared/.env.schema", "# @defaultSensitive=false\n# ---\n\nSHARED_VALUE=base\n"], snapshot = false },
+  { argv = ["vp", "dotenv", "check", "--env", "production"], comment = "one entry with @currentEnv makes varlock ignore --env for every entry", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "package.json", "{ \"name\": \"app\", \"varlock\": { \"loadPath\": \"./empty/\" } }\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "empty"], snapshot = false },
+  { argv = ["vp", "dotenv", "check"], comment = "fails when varlock loads no file", continue-on-failure = true },
+]
+
+[[case]]
+name = "command_dotenv_exec_local_bin"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "vp dotenv exec finds a command of node_modules/.bin by name, as vp exec does."
+steps = [
+  { argv = ["vpt", "write-file", ".env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:3000\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/.bin/print-api-url", "#!/usr/bin/env node\nconsole.log(process.env.API_URL, ...process.argv.slice(2));\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "node_modules/.bin/print-api-url"], snapshot = false },
+  { argv = ["vp", "dotenv", "exec", "--", "print-api-url", "--deploy"], comment = "the command gets the value of the schema and its own arguments", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "packages/app/.env.schema", "# @defaultSensitive=false\n# ---\n\n# @type=url\nAPI_URL=http://localhost:4000\n"], snapshot = false },
+  { argv = ["vp", "-C", "packages/app", "dotenv", "exec", "--", "print-api-url"], comment = "a workspace package finds the command of the root", continue-on-failure = true },
+]

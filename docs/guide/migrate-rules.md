@@ -18,7 +18,7 @@ Migration is idempotent: running it again after a successful migration should no
 
 On a project that already depends on `vite-plus`, `vp migrate` performs an upgrade only: it updates dependencies and package-manager configuration and finalizes imports. It does not touch project setup.
 
-- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, and tsx migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
+- `--full` also runs the setup actions: git hooks, editor config, agent files, ESLint, Prettier, tsup, tsx, and varlock migration, framework shims, the tsconfig `baseUrl` fix, and the Volta to `.node-version` conversion.
 - `--full` checks an existing Renovate config for the `group:vitePlus` preset. See [Dependency Bots](./upgrade-project.md#dependency-bots).
 - `--hooks`, `--agent`, and `--editor` opt into a single setup action without `--full`.
 
@@ -577,6 +577,39 @@ Custom compilers, transpilers, SWC, ts-node compiler overrides, unsupported conf
 Entries with static imports or re-exports of CommonJS values also stay unchanged. This includes named, namespace, and default bindings, `.js` files in CommonJS packages, and package entry points. Migration checks both import and require resolution without executing dependencies. Unresolved targets and targets that differ between these modes stay unchanged for manual review. Even `esModuleInterop: true` can unwrap a CommonJS `__esModule.default` value differently from Node.js, so that setting alone does not make a default import safe. Type-only imports and exports, imports used only for side effects, checked ES module targets, and named Node.js built-in bindings do not trigger this check.
 
 As with oxnode, migration rewrites package scripts, JSON lint-staged tasks, and supported env shebangs. Shebangs that need a pinned config stay unchanged because the config path depends on the caller's working directory. Existing Vite+ projects use `vp migrate --full`. The `ts-node` development dependency is removed only when no remaining command, loader, API import, or config reference needs it. Runtime and peer dependencies remain, and `typescript` is not removed.
+
+## varlock Rules
+
+The varlock support in Vite+ is experimental (see [Env Files](/guide/dotenv)). A package can use [varlock](https://varlock.dev) through its Vite integration: `@varlock/vite-integration` is in `package.json`, or `vite.config.*` or `vitest.config.*` imports it. Migration then offers to move the setup to Vite+, which adds the integration for `.env.schema` itself. The prompt defaults to yes, and `--no-interactive` migrates without asking. A project that already uses Vite+ needs `vp migrate --full` for this step. Migration:
+
+- Removes the `varlockVitePlugin()` calls from the `plugins` list of the config, and their import when nothing else uses it. A call can also be in a nested list, or in the list of `lazyPlugins(() => [...])`. A `plugins` property with no plugin left goes too, unless the list has comments.
+- Moves the options of the calls when `ssrInjectMode` is their only option, such as `varlockVitePlugin({ ssrInjectMode: 'resolved-env' })`, to [`dotenv.ssrInjectMode`](/config/dotenv#ssrinjectmode).
+- Puts `import 'varlock/auto-load'` in place of the removed import when the config reads a value of the schema as it loads. The import of the integration loaded the schema before the config ran, and `varlock/auto-load` keeps that. A warning names the reason and [the cost](/guide/dotenv#using-env-in-vite-config-ts). These reads count, also in the local modules and workspace packages that the config imports, and in the `svelte.config.js` of `sveltekit()`:
+  - An import of `varlock/env`.
+  - A variable that the env files set, such as `process.env.API_PORT`, from `process.env`, `import.meta.env`, or the `env` of `node:process`. A read of another variable, such as `process.env.CI`, does not count. Code that only sets or deletes a variable does not count either.
+  - Code that migration cannot decide. The warning then says to remove the import if the config needs no value of the schema:
+    - A computed key, such as `process.env[name]`, the whole `process.env` object, or a `loadEnv` call.
+    - A read that also sets the variable, such as `process.env.API_PORT ??= '3000'`.
+    - A read in a function of an object, such as a plugin hook, which can run later.
+    - A schema with `@import` or `@setValuesBulk(..., createMissing=true)`, a `.env` that is a named pipe (1Password), a module that migration cannot find or parse, or more than 100 modules.
+
+  Migration does not read the packages in `node_modules`. Add the import yourself for a plugin that reads `process.env` as the config calls it, such as `sentryVitePlugin()` without `authToken`.
+
+- Removes the `@varlock/vite-integration` dependency when no source file imports it. In a workspace, migration rewrites the configs of every package first, so a root that declares the dependency for the config of a package loses it in the same run.
+- Keeps the `varlock` dependency, which the project uses for the CLI, `varlock/env`, and the server runtime. When the project had `varlock` only as the integration's peer dependency, migration adds it to `dependencies` with the range that Vite+ supports. When the project's range allows older versions, such as `^1.10.0`, migration keeps it and warns, with the `vp add` command that updates it.
+
+Migration removes the calls only all together. It keeps every call, with a warning, in these cases:
+
+- A call is not an item of the `plugins` list of the one config object, such as a call under a condition or in a variable. `mode === 'production' ? [varlockVitePlugin({ ssrInjectMode: 'resolved-env' })] : [varlockVitePlugin()]` would apply the options of one call to every mode. The same applies to calls with different options, an option other than `ssrInjectMode`, or options next to a `dotenv` block. Both integrations then run. Move `ssrInjectMode` to `dotenv.ssrInjectMode` and remove the calls, or set `dotenv: { schema: false }` to keep only yours.
+- The config does not `export default defineConfig(...)` from `vite-plus` after the import rewrite, for example a plain object export. Vite+ adds its integration only through `defineConfig`, so the call stays the only integration. To move it, export the config through `defineConfig`, then run `vp migrate --full`.
+- The root of the config (`root`, or the package directory) and Vite's `envDir` have no `.env.schema`, and no `package.json` there sets `varlock.loadPath`. Vite+ adds no integration then, so the call stays the only one. To move it, run `vp dotenv init` in that directory, then `vp migrate --full`.
+- Migration cannot read the default export of the config, such as `mergeConfig(...)`, or its `root`, `envDir`, or `dotenv`, such as a variable or a spread.
+
+A config that sets [`dotenv: { schema: false }`](/config/dotenv#schema) stays as it is, without a warning: the project keeps its own `varlockVitePlugin()`. Vite+ then does not look for secrets in `import.meta.env` and in the build output. Migration does not offer the varlock step for a package whose configs all do so.
+
+`.env.schema` stays unchanged, and code that imports `varlock/env` keeps working. When the schema has no `@currentEnv`, the Vite commands also load the env files of the Vite mode, such as `.env.production` in `vp build` and `.env.test` in `vp test`. `varlockVitePlugin()` did not load them, so a warning names these files.
+
+To add the types file to the tsconfig and to the formatter ignores, run `vp dotenv init`, which leaves an existing schema unchanged. The migration summary names this command.
 
 ## Continuous Integration Rules
 

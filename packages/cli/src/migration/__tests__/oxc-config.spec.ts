@@ -896,6 +896,63 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).toBe(connected);
   });
 
+  it('keeps the types file of varlock out of the formatter', () => {
+    write('package.json', { name: 'app', devDependencies: { 'vite-plus': '^1.0.0' } });
+    write('.env.schema', '# @generateTsTypes(path=env.d.ts)\n# ---\n');
+    // `vp dotenv init` writes this block.
+    write('vite.config.ts', VITE_CONFIG.replace('{}', `{ fmt: { ignorePatterns: ['env.d.ts'] } }`));
+    write('oxfmt.config.ts', `export default { semi: false, ignorePatterns: ['*.gen.ts'] };\n`);
+    const report = createMigrationReport();
+
+    expect(connectOxcConfigs([root], true, report)).toBe(true);
+
+    expect(report.warnings).toEqual([]);
+    expect(read('vite.config.ts')).toContain(
+      `fmt: { ...fmtConfig, ignorePatterns: ["env.d.ts", ...(fmtConfig.ignorePatterns ?? [])] }`,
+    );
+  });
+
+  it.each([
+    // The last match decides in Oxfmt.
+    ['!**/*.d.ts', `[...(fmtConfig.ignorePatterns ?? []), "env.d.ts"]`],
+    ['!env.d.ts', `["env.d.ts", ...(fmtConfig.ignorePatterns ?? [])]`],
+  ])('keeps it out also next to %s, unless that names the file', (pattern, expected) => {
+    write('package.json', { name: 'app', devDependencies: { 'vite-plus': '^1.0.0' } });
+    write('.env.schema', '# @generateTsTypes(path=env.d.ts)\n# ---\n');
+    write('vite.config.ts', VITE_CONFIG.replace('{}', `{ fmt: { ignorePatterns: ['env.d.ts'] } }`));
+    write('oxfmt.config.ts', `export default { ignorePatterns: ['*.ts', '${pattern}'] };\n`);
+
+    expect(connectOxcConfigs([root], true, createMigrationReport())).toBe(true);
+
+    expect(read('vite.config.ts')).toContain(`ignorePatterns: ${expected}`);
+  });
+
+  it.each([
+    [
+      'a config in a constant',
+      `import { defineConfig } from 'oxfmt';\n\nconst config = defineConfig({ ignorePatterns: ['*.ts', '!**/*.d.ts'] });\nexport default config;\n`,
+    ],
+    [
+      'a list in a constant',
+      `const ignorePatterns = ['*.ts', '!**/*.d.ts'];\nexport default { ignorePatterns };\n`,
+    ],
+    [
+      'a list with another one',
+      `const shared = ['*.ts', '!**/*.d.ts'] as const;\nexport default { ignorePatterns: ['dist', ...shared] };\n`,
+    ],
+  ])('reads the patterns that bring the file back from %s', (_, source) => {
+    write('package.json', { name: 'app', devDependencies: { 'vite-plus': '^1.0.0' } });
+    write('.env.schema', '# @generateTsTypes(path=env.d.ts)\n# ---\n');
+    write('vite.config.ts', VITE_CONFIG.replace('{}', `{ fmt: { ignorePatterns: ['env.d.ts'] } }`));
+    write('oxfmt.config.ts', source);
+
+    expect(connectOxcConfigs([root], true, createMigrationReport())).toBe(true);
+
+    expect(read('vite.config.ts')).toMatch(
+      /ignorePatterns: \[\.\.\..* \?\? \[\]\), "env\.d\.ts"\]/,
+    );
+  });
+
   it('accepts a config that the user added to vite.config.ts', () => {
     write('package.json', { name: 'app', devDependencies: { 'vite-plus': '^1.0.0' } });
     write(

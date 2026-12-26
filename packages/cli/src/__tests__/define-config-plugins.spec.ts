@@ -21,6 +21,7 @@ import {
   defineProject,
   resolveCoverageProviderToCheck,
 } from '../define-config.ts';
+import { dotenvEntry } from '../dotenv/vite-plugin.ts';
 import { VITEST_VERSION } from '../utils/constants.ts';
 
 // Capture the runner notifications so the cache-paths plugin can be asserted
@@ -34,12 +35,14 @@ vi.mock('@voidzero-dev/vite-task-client', () => taskClientMocks);
 const RESOLVER_PLUGIN_NAME = 'vite-plus:vitest-resolver';
 const COVERAGE_GUARD_PLUGIN_NAME = 'vite-plus:coverage-version-guard';
 const CACHE_PATHS_PLUGIN_NAME = 'vite-plus:vitest-cache-paths';
+// The dotenv plugins are one entry without a name, and Vite awaits it.
+const DOTENV_ENTRY_NAME = 'the dotenv entry';
 
 function pluginName(p: unknown): string | undefined {
   if (p && typeof p === 'object' && 'name' in p && typeof p.name === 'string') {
     return p.name;
   }
-  return undefined;
+  return p === dotenvEntry ? DOTENV_ENTRY_NAME : undefined;
 }
 
 describe('defineConfig project plugin injection', () => {
@@ -134,7 +137,7 @@ describe('defineConfig project plugin injection', () => {
     const project = result.test!.projects![0];
     assert(project && typeof project === 'object' && 'plugins' in project && project.plugins);
     expect(project.test?.name).toBe('no-plugins');
-    expect(project.plugins).toHaveLength(4);
+    expect(project.plugins).toHaveLength(5);
     expect(pluginName(project.plugins[0])).toBe(RESOLVER_PLUGIN_NAME);
     expect(pluginName(project.plugins[1])).toBe(AUTO_INLINE_PLUGIN_NAME);
     expect(pluginName(project.plugins[2])).toBe(COVERAGE_GUARD_PLUGIN_NAME);
@@ -172,6 +175,7 @@ describe('defineConfig project plugin injection', () => {
       AUTO_INLINE_PLUGIN_NAME,
       COVERAGE_GUARD_PLUGIN_NAME,
       CACHE_PATHS_PLUGIN_NAME,
+      DOTENV_ENTRY_NAME,
     ]);
   });
 
@@ -183,6 +187,7 @@ describe('defineConfig project plugin injection', () => {
       COVERAGE_GUARD_PLUGIN_NAME,
       CACHE_PATHS_PLUGIN_NAME,
       'user',
+      DOTENV_ENTRY_NAME,
     ]);
   });
 
@@ -202,9 +207,9 @@ describe('defineConfig project plugin injection', () => {
         projects: [{ extends: false, test: { name: 'child' } }, { test: { name: 'inherited' } }],
       },
     });
-    expect(config.plugins).toHaveLength(4);
+    expect(config.plugins).toHaveLength(5);
     const [independent, inherited] = config.test!.projects!;
-    expect(independent).toHaveProperty('plugins.length', 4);
+    expect(independent).toHaveProperty('plugins.length', 5);
     expect(inherited).not.toHaveProperty('plugins');
   });
 });

@@ -5,7 +5,12 @@ import { PassThrough } from 'node:stream';
 import spawn from 'cross-spawn';
 import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { runCommand, runCommandSilently } from '../command.ts';
+import {
+  outliveSignalsWith,
+  runCommand,
+  runCommandCapturingStdout,
+  runCommandSilently,
+} from '../command.ts';
 
 vi.mock('cross-spawn', { spy: true });
 
@@ -124,4 +129,40 @@ describe('command runners', () => {
       expect(result.exitCode).toBe(132);
     },
   );
+
+  it('captures stdout while stderr stays attached', async () => {
+    const result = await runCommandCapturingStdout({
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write("{}"); process.exit(2)'],
+      cwd: process.cwd(),
+      envs: process.env,
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout.toString()).toBe('{}');
+  });
+});
+
+const SIGNALS = ['SIGINT', 'SIGQUIT', 'SIGTERM', 'SIGHUP'] as const;
+
+function signalListenerCounts(): Array<number> {
+  return SIGNALS.map((signal) => process.listenerCount(signal));
+}
+
+describe('outliveSignalsWith', () => {
+  it.each<[string, boolean, Array<NodeJS.Signals>]>([
+    ['only the signals that the terminal does not send to the child', true, ['SIGTERM', 'SIGHUP']],
+    ['every signal without a terminal', false, [...SIGNALS]],
+  ])('passes on %s, and removes its handlers', (_, isInTerminal, forwarded) => {
+    const before = signalListenerCounts();
+    const child = { kill: vi.fn<(signal?: NodeJS.Signals | number) => boolean>(() => true) };
+
+    const stop = outliveSignalsWith(child, isInTerminal);
+    for (const signal of SIGNALS) {
+      process.emit(signal, signal);
+    }
+    stop();
+
+    expect(child.kill.mock.calls.flat()).toEqual(forwarded);
+    expect(signalListenerCounts()).toEqual(before);
+  });
 });
