@@ -1,0 +1,13 @@
+[[case]]
+name = "command_env_doctor_npm_copy"
+vp = "global"
+skip-platforms = ["windows"]
+comment = "A tool that upgrades itself with `npm install -g` updates the copy of npm, but its command keeps running the copy of `vp install -g`. Doctor names both versions and the command that helps."
+steps = [
+  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false, comment = "source the env file so the output has no platform-specific IDE guidance" },
+  { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
+  { argv = ["npm", "install", "-g", "testnpm2@1.0.1"], snapshot = false },
+  { argv = ["vp", "env", "doctor", "node"] },
+  { argv = ["vp", "update", "-g", "--latest", "testnpm2"] },
+  { argv = ["vp", "env", "doctor", "node"], comment = "no warning" },
+]

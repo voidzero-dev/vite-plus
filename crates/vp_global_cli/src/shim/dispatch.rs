@@ -182,7 +182,7 @@ fn resolve_package_name(spec: &str) -> Option<String> {
 ///
 /// Runs `npm config get prefix` to determine the global prefix, which respects
 /// `NPM_CONFIG_PREFIX` env var and `.npmrc` settings. Falls back to `node_dir`.
-fn get_npm_global_prefix(
+pub(crate) fn get_npm_global_prefix(
     npm_path: &AbsolutePath,
     node_dir: &AbsolutePathBuf,
     env: &ToolPathEnv,
