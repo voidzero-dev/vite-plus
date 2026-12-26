@@ -11,7 +11,10 @@ use ast_grep_language::{LanguageExt, SupportLang};
 use regex::Regex;
 use vp_error::Error;
 
-use crate::ast_grep;
+use crate::{
+    ast_grep,
+    create_template::{isolated_initializer, property, unwrap_expression},
+};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -88,11 +91,6 @@ fn merge_json_config_content(
     ts_config: &str,
     config_key: &str,
 ) -> Result<MergeResult, Error> {
-    // A branch the merge rules cannot rewrite would silently lose the merged config.
-    if has_unsupported_direct_return(vite_config_content) {
-        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
-    }
-
     // The rules insert a shorthand property on its own line. Choose a name absent
     // from the source so only properties inserted by the rules are expanded.
     let mut placeholder = String::from("__VITE_PLUS_CONFIG__");
@@ -100,10 +98,18 @@ fn merge_json_config_content(
         placeholder.push('_');
     }
     let rules = MERGE_CONFIG_RULES.replace("__PROPERTY__", &placeholder);
-    let (content, updated) = ast_grep::apply_rules(vite_config_content, &rules)?;
-    if !updated {
-        return Ok(MergeResult { content, updated });
-    }
+    // A branch the merge rules cannot rewrite would silently lose the merged config.
+    let merged = if has_unsupported_direct_return(vite_config_content) {
+        None
+    } else {
+        let (content, updated) = ast_grep::apply_rules(vite_config_content, &rules)?;
+        updated.then_some(content)
+    };
+    let Some(content) =
+        merged.or_else(|| add_to_exported_config(vite_config_content, config_key, &placeholder))
+    else {
+        return Ok(MergeResult { content: vite_config_content.to_owned(), updated: false });
+    };
 
     // Config values can contain ast-grep metavariables such as `$200` and
     // `$$$CONFIG`. Insert them as text after all the rules have run.
@@ -129,7 +135,96 @@ fn merge_json_config_content(
         }
         merged.push_str(suffix);
     }
-    Ok(MergeResult { content: merged, updated })
+    Ok(MergeResult { content: merged, updated: true })
+}
+
+/// Add a line with `property` to the exported config where the merge rules cannot, such as in an
+/// exported function. `None` if a returned object is not a literal or can have `config_key`.
+fn add_to_exported_config(content: &str, config_key: &str, property_line: &str) -> Option<String> {
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    let value = default_export(&grep.root())?;
+    let indent_at = |offset: usize| {
+        let line = &content[content[..offset].rfind('\n').map_or(0, |end| end + 1)..];
+        &line[..line.len() - line.trim_start().len()]
+    };
+    let mut result = content.to_owned();
+    if let Some(constant) = exported_constant(value.clone()) {
+        let indent = indent_at(constant.range().start);
+        let name = constant.text();
+        result.replace_range(
+            constant.range(),
+            &format!("{{\n{indent}  {property_line},\n{indent}  ...{name},\n{indent}}}"),
+        );
+        return Some(result);
+    }
+    let objects = config_literals(value)?;
+    if !objects.iter().all(|object| matches!(property(object, config_key), Ok(None))) {
+        return None;
+    }
+    for object in objects.iter().rev() {
+        let start = object.range().start;
+        let indent = indent_at(start);
+        result.insert_str(start + 1, &format!("\n{indent}  {property_line},"));
+    }
+    Some(result)
+}
+
+/// The value of `export default <value>`.
+fn default_export<'a, D: Doc>(root: &Node<'a, D>) -> Option<Node<'a, D>> {
+    let statement = root.children().find(|node| {
+        node.kind() == "export_statement" && node.children().any(|child| child.kind() == "default")
+    })?;
+    statement.field("value").or_else(|| statement.field("declaration"))
+}
+
+/// The constant in `export default config` and `defineConfig(config)`, if `{ ...config }` can
+/// replace it.
+///
+/// The object must have no other use and no getter, because a spread misses later changes, and no
+/// key that would override a merged one.
+fn exported_constant<D: Doc>(value: Node<'_, D>) -> Option<Node<'_, D>> {
+    let mut value = unwrap_expression(value)?;
+    if is_define_config_call(&value) {
+        value = unwrap_expression(first_value(&value.field("arguments")?)?)?;
+    }
+    if value.kind() != "identifier" {
+        return None;
+    }
+    let object = isolated_initializer(&value)?;
+    let is_plain = object.kind() == "object"
+        && !object.children().any(|member| {
+            member.children().any(|child| matches!(child.kind().as_ref(), "get" | "set"))
+        })
+        && ["create", "fmt", "lint", "pack", "staged"]
+            .iter()
+            .all(|key| matches!(property(&object, key), Ok(None)));
+    is_plain.then_some(value)
+}
+
+/// Every object that a config value can be, looking through `defineConfig` and functions. `None`
+/// unless all of them are object literals.
+fn config_literals<D: Doc>(value: Node<'_, D>) -> Option<Vec<Node<'_, D>>> {
+    let value = unwrap_expression(value)?;
+    match value.kind().as_ref() {
+        "object" => Some(vec![value]),
+        "call_expression" if is_define_config_call(&value) => {
+            config_literals(first_value(&value.field("arguments")?)?)
+        }
+        "arrow_function" | "function_expression" | "function_declaration" => {
+            let body = value.field("body")?;
+            if body.kind() != "statement_block" {
+                return config_literals(body);
+            }
+            let mut objects = Vec::new();
+            for node in body.dfs().filter(|node| node.kind() == "return_statement") {
+                if enclosing_function(&node).is_some_and(|owner| owner.range() == value.range()) {
+                    objects.extend(config_literals(first_value(&node)?)?);
+                }
+            }
+            (!objects.is_empty()).then_some(objects)
+        }
+        _ => None,
+    }
 }
 
 /// Set the value of a top-level config key in vite.config.ts/js (upsert).
@@ -137,13 +232,13 @@ fn merge_json_config_content(
 /// Unlike [`merge_json_config`], which *prepends* a new key (and duplicates it
 /// when the key already exists), this function targets only **direct** config
 /// objects — `defineConfig({...})`, `defineConfig(() => ({...}))`, direct
-/// `return {...}` in a `defineConfig` callback, `export default {...}`, and
-/// the `satisfies` variants. In each such object it replaces the value of an
-/// existing `config_key` (pair or shorthand property) or inserts the key when
-/// absent. Objects nested deeper (e.g. a plugin's `config()` return) are never
-/// touched, and unrecognized shapes (`module.exports`, `return someVar`)
-/// report `updated: false` so the caller can surface the failure instead of
-/// writing a key that is dead at runtime.
+/// `return {...}` in a `defineConfig` callback, `export default {...}`, the
+/// `satisfies` variants, and what an exported function returns. In each such
+/// object it replaces the value of an existing `config_key` (pair or shorthand
+/// property) or inserts the key when absent. Objects nested deeper (e.g. a
+/// plugin's `config()` return) are never touched, and unrecognized shapes
+/// (`module.exports`, `return someVar`) report `updated: false` so the caller
+/// can surface the failure instead of writing a key that is dead at runtime.
 ///
 /// This is intended for the case where the JS side wants to write back a fully
 /// recomputed key (e.g. regenerate `create:`) and must not corrupt anything
@@ -314,7 +409,8 @@ fn strip_schema_property(config: &str) -> Cow<'_, str> {
 /// Mirrors the six shapes the merger understands (see `MERGE_CONFIG_RULES`):
 /// `defineConfig({...})`, `defineConfig((p) => ({...}))`, `return {...}`
 /// inside a `defineConfig` callback, `export default {...}`, and the
-/// `satisfies` export variant. The `return $VAR` variant cannot be inspected
+/// `satisfies` export variant, plus the exported functions that
+/// `add_to_exported_config` edits. The `return $VAR` variant cannot be inspected
 /// statically — for that shape we conservatively report `false`, which is
 /// safe because the merger uses object spread (`{ key: ..., ...$VAR }`) so
 /// duplicate keys are resolved at runtime by JS spread semantics.
@@ -350,7 +446,10 @@ pub fn has_config_key(vite_config_content: &str, config_key: &str) -> Result<boo
         }
     }
 
-    Ok(false)
+    // In the other forms that the merger understands, each returned object needs the key.
+    Ok(default_export(&root).and_then(config_literals).is_some_and(|objects| {
+        objects.iter().all(|object| matches!(property(object, config_key), Ok(Some(_))))
+    }))
 }
 
 /// Remove a top-level key from each recognized Vite config object.
@@ -659,11 +758,12 @@ static RE_NAMESPACE_LAZY_PLUGINS_IMPORT: LazyLock<Regex> =
 /// A **direct** config object: the object literal that *is* the config —
 /// `defineConfig({...})`'s argument, an `export default {...}`, a
 /// `defineConfig` arrow body, or a direct `return` in a `defineConfig`
-/// callback. Parentheses and type wrappers around the object and the callback
-/// are transparent. Unlike [`is_recognized_config_object`], returns inside
-/// nested functions (e.g. an inline plugin's `config()` hook) do NOT match, so
-/// destructive edits never touch them. Used by transforms that rewrite in
-/// place (`wrap_lazy_plugins`, `upsert_json_config`).
+/// callback. An exported function counts as such a callback. Parentheses and
+/// type wrappers around the object and the callback are transparent. Unlike
+/// [`is_recognized_config_object`], returns inside nested functions (e.g. an
+/// inline plugin's `config()` hook) do NOT match, so destructive edits never
+/// touch them. Used by transforms that rewrite in place (`wrap_lazy_plugins`,
+/// `upsert_json_config`).
 pub(crate) fn is_direct_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
     let outer = outermost_wrapper(object_node);
     let Some(parent) = outer.parent() else { return false };
@@ -672,9 +772,9 @@ pub(crate) fn is_direct_recognized_config_object<D: Doc>(object_node: &Node<'_, 
         "arguments" => parent.parent().is_some_and(|c| is_define_config_call(&c)),
         "arrow_function" => {
             parent.field("body").is_some_and(|body| body.range() == outer.range())
-                && is_define_config_callback(&parent)
+                && is_config_function(&parent)
         }
-        "return_statement" => is_direct_return_in_define_config_callback(&parent),
+        "return_statement" => is_direct_config_return(&parent),
         _ => false,
     }
 }
@@ -706,6 +806,16 @@ fn is_define_config_callback<D: Doc>(function: &Node<'_, D>) -> bool {
             .filter(|node| node.kind() == "arguments")
             .and_then(|node| node.parent())
             .is_some_and(|call| is_define_config_call(&call))
+}
+
+/// Whether `function` returns the Vite config: a callback passed to `defineConfig` or the default
+/// export, looking through parentheses and type wrappers.
+fn is_config_function<D: Doc>(function: &Node<'_, D>) -> bool {
+    is_define_config_callback(function)
+        || outermost_wrapper(function).parent().is_some_and(|parent| {
+            parent.kind() == "export_statement"
+                && parent.children().any(|child| child.kind() == "default")
+        })
 }
 
 fn is_recognized_config_object<D: Doc>(object_node: &Node<'_, D>) -> bool {
@@ -747,13 +857,17 @@ fn is_inside_define_config_callback<D: Doc>(node: &Node<'_, D>) -> bool {
     false
 }
 
+fn first_value<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    node.children().find(|child| child.is_named() && child.kind() != "comment")
+}
+
 /// Whether a direct `defineConfig` callback returns something other than an
 /// object literal or an identifier, which the merge return rules cannot rewrite.
 fn has_unsupported_direct_return(content: &str) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(content);
     grep.root().dfs().any(|node| {
         node.kind() == "return_statement"
-            && is_direct_return_in_define_config_callback(&node)
+            && enclosing_function(&node).is_some_and(|owner| is_define_config_callback(&owner))
             && !node
                 .children()
                 .find(|child| child.is_named() && child.kind() != "comment")
@@ -1289,26 +1403,25 @@ fn apply_default_export_merge_rules(
     Ok((current, updated))
 }
 
-/// Whether the nearest enclosing function of `return_node` is a `defineConfig`
-/// callback. Mirrors the function boundary and wrapper rules of
+/// Whether a `return` belongs to the function that returns the config, not to a nested one.
+pub(crate) fn is_direct_config_return<D: Doc>(return_node: &Node<'_, D>) -> bool {
+    enclosing_function(return_node).is_some_and(|function| is_config_function(&function))
+}
+
+/// The nearest function around `node`. Mirrors the function boundary of
 /// `merge-json-config-return`.
-pub(crate) fn is_direct_return_in_define_config_callback<D: Doc>(
-    return_node: &Node<'_, D>,
-) -> bool {
-    return_node
-        .ancestors()
-        .find(|node| {
-            matches!(
-                node.kind().as_ref(),
-                "arrow_function"
-                    | "function_expression"
-                    | "function_declaration"
-                    | "generator_function"
-                    | "generator_function_declaration"
-                    | "method_definition"
-            )
-        })
-        .is_some_and(|function| is_define_config_callback(&function))
+fn enclosing_function<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    node.ancestors().find(|node| {
+        matches!(
+            node.kind().as_ref(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "generator_function"
+                | "generator_function_declaration"
+                | "method_definition"
+        )
+    })
 }
 
 fn node_has_descendant_kind<D: Doc>(node: &Node<'_, D>, kind: &str) -> bool {
@@ -1806,6 +1919,109 @@ export default defineConfig(({ mode }) => {
 "#;
         assert!(has_config_key(cfg, "fmt").unwrap());
         assert!(!has_config_key(cfg, "lint").unwrap());
+    }
+
+    #[test]
+    fn test_merge_json_config_function_forms() {
+        for (source, expected) in [
+            // The template of Tauri
+            ("defineConfig(() => ({ base: '/' }))", "defineConfig(() => ({ fmt: {}, base: '/' }))"),
+            (
+                "defineConfig(async () => ({ base: '/' }))",
+                "defineConfig(async () => ({ fmt: {}, base: '/' }))",
+            ),
+            (
+                "defineConfig(({ mode }: ConfigEnv) => ({ base: mode }) as UserConfig)",
+                "defineConfig(({ mode }: ConfigEnv) => ({ fmt: {}, base: mode }) as UserConfig)",
+            ),
+            (
+                "async ({ mode }: ConfigEnv): Promise<UserConfig> => { return { base: mode } }",
+                "async ({ mode }: ConfigEnv): Promise<UserConfig> => { return { fmt: {}, base: mode } }",
+            ),
+            (
+                "() => { return defineConfig({ base: '/' }) }",
+                "() => { return defineConfig({ fmt: {}, base: '/' }) }",
+            ),
+            (
+                "(({ mode }) => ({ base: mode })) as UserConfigFn",
+                "(({ mode }) => ({ fmt: {}, base: mode })) as UserConfigFn",
+            ),
+            (
+                "function config() { return { base: '/' } }",
+                "function config() { return { fmt: {}, base: '/' } }",
+            ),
+            (
+                "() => { if (dev) return { base: '/' }; return defineConfig(() => ({})) }",
+                "() => { if (dev) return { fmt: {}, base: '/' }; return defineConfig(() => ({ fmt: {},})) }",
+            ),
+        ] {
+            let source = format!("export default {source}");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            let content = result.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let expected = format!("export default {expected}");
+            assert_eq!(content, expected);
+            assert!(result.updated);
+            assert!(has_config_key(&result.content, "fmt").unwrap(), "{content}");
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_exported_constant() {
+        for (before, after) in [("export default ", ""), ("export default defineConfig(", ")")] {
+            let constant = "const config = <UserConfig>{ base: '/', 'server': { fmt } };\n";
+            let source = format!("{constant}{before}config{after}");
+            let lint = merge_json_config_content(&source, "{}", "lint").unwrap();
+            let both = merge_json_config_content(&lint.content, "{}", "fmt").unwrap();
+            assert_eq!(
+                both.content.split_whitespace().collect::<Vec<_>>().join(" "),
+                format!("{constant}{before}{{ fmt: {{}}, lint: {{}}, ...config, }}{after}")
+                    .replace('\n', " ")
+            );
+
+            for source in [
+                source.replace("base: '/'", "fmt: {}"),
+                source.replace("base: '/'", "create: {}"),
+                source.replace("base: '/'", "get base() { return base }"),
+                source.replace("base: '/'", "['fmt']: {}"),
+                source.replace("base: '/'", "...shared"),
+                source.replace("const config", "export const config"),
+                source.replace("export", "config.fmt = {};\nexport"),
+                source.replace("export", "const change = () => { config.base = '/a/' };\nexport"),
+                format!("{source};\nconfig.base = '/a/';"),
+            ] {
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert!(!result.updated, "{source}\n{}", result.content);
+                assert_eq!(result.content, source);
+            }
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_keeps_unsupported_forms() {
+        for source in [
+            "const config = createConfig();\nexport default config;",
+            "const config = () => ({});\nexport default config;",
+            "let config = {};\nif (dev) config = createConfig();\nexport default config;",
+            "import config from './shared';\nexport default config;",
+            "const config = { base: '/' };\nmodule.exports = config;",
+            "export default () => { return createConfig() };",
+            // The variable can hold a promise, and a spread loses it.
+            "export default () => {\n  const config = createConfig() as Promise<object>;\n  return config;\n};",
+            "export default () => { return defineConfig(createConfig()) };",
+            // A returned object can have the key already.
+            "export default () => ({ base: '/', ...shared });",
+            "export default () => ({ ['fmt']: {} });",
+            "export default () => { if (dev) return { fmt: {} }; return { base: '/' } };",
+            "export default createConfig({ base: '/' });",
+            "export default createConfig(() => ({ base: '/' }));",
+            "export const helper = () => ({ base: '/' });\nexport default helper();",
+            "export function helper() { return { base: '/' } }\nexport default helper();",
+        ] {
+            let result = merge_json_config_content(source, "{}", "fmt").unwrap();
+            assert!(!result.updated, "{source}\n{}", result.content);
+            assert_eq!(result.content, source);
+            assert!(!has_config_key(source, "fmt").unwrap(), "{source}");
+        }
     }
 
     #[test]
