@@ -86,7 +86,8 @@ steps = [
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "hook-repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
 ]
 
-# The template ships `vite.config.ts`. Vite and the Git hook setup select the first name in Vite's lookup order.
+# The template ships `vite.config.ts`. Vite loads a `vite.config.js` before it, and a `vite.config.mts` after it.
+# The existing config must stay in use in both cases.
 [[case]]
 name = "create_keep_existing_vite_config"
 vp = "local"
@@ -97,16 +98,62 @@ steps = [
   { argv = ["git", "init", "--quiet"], cwd = "js-repo", snapshot = false },
   { argv = ["git", "add", "-A"], cwd = "js-repo", snapshot = false },
   { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "js-repo", snapshot = false },
-  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "js-repo", comment = "the existing vite.config.js wins over the vite.config.ts of the template, so the hook setup is skipped", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "js-repo", comment = "the existing vite.config.js stays in use, the config of the template gets another name, and the hook setup is skipped", continue-on-failure = true },
   { argv = ["vpt", "print-file", "js-repo/vite.config.js"], comment = "the existing config is unchanged", continue-on-failure = true },
-  { argv = ["git", "status", "--porcelain", "--", "vite.config.js", "vite.config.ts", ".vite-hooks"], cwd = "js-repo", comment = "only the config of the template is new", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", "vite.config*", ".vite-hooks"], cwd = "js-repo", comment = "only the renamed config of the template is new", continue-on-failure = true },
   { argv = ["vpt", "write-file", "mts-repo/vite.config.mts", "export default   { server: { port: 4000 } }\n"], snapshot = false },
   { argv = ["git", "init", "--quiet"], cwd = "mts-repo", snapshot = false },
   { argv = ["git", "add", "-A"], cwd = "mts-repo", snapshot = false },
   { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "mts-repo", snapshot = false },
-  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "mts-repo", comment = "the vite.config.ts of the template wins over the existing vite.config.mts, so the hooks are set up", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "mts-repo/vite.config.ts"], comment = "the staged config goes into the config of the template", continue-on-failure = true },
-  { argv = ["git", "status", "--porcelain", "--", "vite.config.mts", "vite.config.ts", ".vite-hooks"], cwd = "mts-repo", comment = "the existing config is unchanged", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "mts-repo", comment = "the existing vite.config.mts stays in use too", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "mts-repo/vite.config.mts"], comment = "the existing config is unchanged", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "mts-repo/vite.config.template.ts"], comment = "the settings of the template are available for a manual merge", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", "vite.config*", ".vite-hooks"], cwd = "mts-repo", comment = "only the renamed config of the template is new", continue-on-failure = true },
+]
+
+# The migration points the lint and format scripts at `vite.config.ts`, and the `vitest.config.ts` of the template imports it.
+[[case]]
+name = "create_keep_existing_vite_config_references"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["vpt", "write-file", "oxc-repo/vite.config.mts", "export default { define: { __CONFIG__: '\"existing\"' }, lint: {}, fmt: { singleQuote: true } };\n"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:oxc-config", "--no-interactive", "--no-agent", "--no-editor", "--no-git", "--no-hooks", "--directory", ".", "--keep-existing"], cwd = "oxc-repo", comment = "the existing vite.config.mts stays in use", continue-on-failure = true },
+  { argv = ["vpt", "rm", "oxc-repo/vite.config.template.ts"], comment = "the output tells the user to delete this file", continue-on-failure = true },
+  { argv = ["vp", "run", "lint"], cwd = "oxc-repo", comment = "`-c` names the existing config", continue-on-failure = true },
+  { argv = ["vp", "run", "format"], cwd = "oxc-repo", comment = "`--config=` names the existing config", continue-on-failure = true },
+  { argv = ["vp", "test", "run"], cwd = "oxc-repo", comment = "vitest.config.ts imports the existing config", continue-on-failure = true },
+]
+
+# For a lint-staged config of the template, the Git hook setup moves the rules to `vite.config.ts` and deletes the file.
+[[case]]
+name = "create_keep_existing_lint_staged"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["vpt", "write-file", "json-repo/.lintstagedrc.json", "{ \"*.py\":   \"ruff check\" }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "json-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "json-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "json-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "json-repo", comment = "the hook setup is skipped, because it would delete the existing .lintstagedrc.json", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "json-repo/.lintstagedrc.json"], comment = "the existing config is unchanged", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", ".lintstagedrc.json", "vite.config.ts", ".vite-hooks"], cwd = "json-repo", comment = "only the Vite config of the template is new", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "rc-repo/.lintstagedrc", "{ \"*.py\":   \"ruff check\" }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "rc-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "rc-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "rc-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "rc-repo", comment = "an existing .lintstagedrc with JSON content gets the same protection", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "rc-repo/.lintstagedrc"], comment = "the existing config is unchanged", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", ".lintstagedrc", "vite.config.ts", ".vite-hooks"], cwd = "rc-repo", comment = "only the Vite config of the template is new", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "template-repo/main.py", "print()\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "template-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "template-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "template-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:lint-staged", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "template-repo", comment = "the lint-staged config of the template still migrates", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "template-repo/vite.config.ts"], comment = "the rules of the template are in its Vite config", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", ".lintstagedrc.json", "vite.config.ts", ".vite-hooks"], cwd = "template-repo", comment = "the hooks are set up and the lint-staged config is gone", continue-on-failure = true },
 ]
 
 # After `vp env off npm`, the existing `.node-version` selects npm 10.9.9 for the install.

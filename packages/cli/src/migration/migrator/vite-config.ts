@@ -3482,6 +3482,73 @@ export function findStandaloneOxcConfigArgs(
     });
 }
 
+/**
+ * Make the `-c` and `--config` arguments of a script that name the file `from` name `to`, a file in
+ * the same directory. A command whose directory is not clear does not change.
+ */
+export function replaceConfigInScript(
+  script: string,
+  directory: string,
+  from: string,
+  to: string,
+): string {
+  const oldName = path.basename(from);
+  if (!script.includes(oldName)) {
+    return script;
+  }
+  let result = '';
+  let copied = 0;
+  for (const { values, tokens, cwd } of readScriptCommands(script, directory)) {
+    if (!tokens && script.includes('\\')) {
+      // The fallback parser does not support escaped quotes.
+      return script;
+    }
+    const commandCwd = configDirectory(values, cwd);
+    const configArgs = new Map(findConfigArgs(values).map(({ index, value }) => [index, value]));
+    for (const [index, value] of values.entries()) {
+      // The fallback parser has no ranges, but it keeps the order of the source.
+      const start = tokens?.[index].start ?? script.indexOf(value, copied);
+      if (start === -1) {
+        continue;
+      }
+      const end = tokens?.[index].end ?? start + value.length;
+      const text = script.slice(start, end);
+      const config = configArgs.get(index)?.replaceAll('\\', '/');
+      let updated = text;
+      if (commandCwd !== undefined && /\s/.test(value) && value !== script) {
+        // A quoted command, such as an argument of `concurrently`.
+        updated = text.replace(value, () => replaceConfigInScript(value, commandCwd, from, to));
+      } else if (commandCwd !== undefined && config && path.resolve(commandCwd, config) === from) {
+        const position = text.lastIndexOf(oldName);
+        if (position !== -1) {
+          updated =
+            text.slice(0, position) + path.basename(to) + text.slice(position + oldName.length);
+        }
+      }
+      result += script.slice(copied, start) + updated;
+      copied = end;
+    }
+  }
+  return result + script.slice(copied);
+}
+
+/** The directory from which a command resolves its config path, or `undefined` if it is not clear. */
+function configDirectory(
+  values: ReadonlyArray<string>,
+  cwd: string | undefined,
+): string | undefined {
+  const runner = skipCommandRunners(values, 0, cwd);
+  const name = normalizeCommandName(values[runner.start] ?? '');
+  const isVp = name === 'vp';
+  const command = isVp ? skipVpOptions(values, runner.start + 1, runner.cwd) : runner;
+  // A script runner can forward the argument to another package. Vitest resolves it from `--root`.
+  return SCRIPT_RUNNER_NAMES.some((runnerName) => runnerName === name) ||
+    (isVp && values[command.start] === 'run') ||
+    values.slice(command.start).some((value) => /^(?:--root|-r)(?:=|$)/.test(value))
+    ? undefined
+    : command.cwd;
+}
+
 const MAX_OXLINT_EXTENDS_DEPTH = 32;
 const SCRIPT_RUNNER_NAMES = ['pnpm', 'npm', 'yarn', 'bun', 'vpr'] as const;
 

@@ -15,10 +15,11 @@
 
 ## `cd js-repo && vp create @your-org:workspace --no-interactive --no-agent --no-editor --directory . --keep-existing --hooks`
 
-the existing vite.config.js wins over the vite.config.ts of the template, so the hook setup is skipped
+the existing vite.config.js stays in use, the config of the template gets another name, and the hook setup is skipped
 
 ```
 ● Using package name: js-repo
+▲ Kept your vite.config.js. The template's Vite config is saved as vite.config.template.ts, which Vite does not load. Copy the settings that you need, then delete it
 ▲ Skipped Git hooks setup to leave the existing vite.config.js unchanged
 ◇ Scaffolded .
 • Node <version>  pnpm <version>
@@ -33,12 +34,12 @@ the existing config is unchanged
 export default   { server: { port: 4000 } }
 ```
 
-## `cd js-repo && git status --porcelain -- vite.config.js vite.config.ts .vite-hooks`
+## `cd js-repo && git status --porcelain -- vite.config* .vite-hooks`
 
-only the config of the template is new
+only the renamed config of the template is new
 
 ```
-?? vite.config.ts
+?? vite.config.template.ts
 ```
 
 ## `vpt write-file mts-repo/vite.config.mts 'export default   { server: { port: 4000 } }
@@ -56,26 +57,33 @@ only the config of the template is new
 
 ## `cd mts-repo && vp create @your-org:workspace --no-interactive --no-agent --no-editor --directory . --keep-existing --hooks`
 
-the vite.config.ts of the template wins over the existing vite.config.mts, so the hooks are set up
+the existing vite.config.mts stays in use too
 
 ```
 ● Using package name: mts-repo
+▲ Kept your vite.config.mts. The template's Vite config is saved as vite.config.template.ts, which Vite does not load. Copy the settings that you need, then delete it
+▲ Skipped Git hooks setup to leave the existing vite.config.mts unchanged
 ◇ Scaffolded .
 • Node <version>  pnpm <version>
 → Next: vp run
 ```
 
-## `vpt print-file mts-repo/vite.config.ts`
+## `vpt print-file mts-repo/vite.config.mts`
 
-the staged config goes into the config of the template
+the existing config is unchanged
+
+```
+export default   { server: { port: 4000 } }
+```
+
+## `vpt print-file mts-repo/vite.config.template.ts`
+
+the settings of the template are available for a manual merge
 
 ```
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  staged: {
-    "*": "vp check --fix",
-  },
   create: { defaultTemplate: "@your-org" },
   fmt: {},
   lint: {
@@ -90,11 +98,10 @@ export default defineConfig({
 });
 ```
 
-## `cd mts-repo && git status --porcelain -- vite.config.mts vite.config.ts .vite-hooks`
+## `cd mts-repo && git status --porcelain -- vite.config* .vite-hooks`
 
-the existing config is unchanged
+only the renamed config of the template is new
 
 ```
-?? .vite-hooks/
-?? vite.config.ts
+?? vite.config.template.ts
 ```
