@@ -71,6 +71,7 @@ import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
   cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
+  findPackagesLoadingVitestTypes,
   hasDirectVitePlusInstallEntry,
   hasMergedConfigMarker,
   oxlintMigrationMarker,
@@ -7262,6 +7263,7 @@ export function rewriteAllImports(
     options.oxlintOwnerDirs ?? [],
     options.importRuleConfig,
     options.projectPaths,
+    findPackagesLoadingVitestTypes(projectPath, options.projectPaths),
   );
   const modified = result.modifiedFiles.length;
   const preserved = result.preservedVitestFiles.length;

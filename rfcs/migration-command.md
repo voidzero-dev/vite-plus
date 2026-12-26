@@ -293,7 +293,7 @@ Projects that already have a `pnpm` field in `package.json` (e.g., with `overrid
 - rewrite `import from '@vitest/browser/{name}'` to `import from 'vite-plus/test/browser/{name}'`, e.g.: `import from '@vitest/browser/context'` to `import from 'vite-plus/test/browser/context'`
 - rewrite `import from '@vitest/browser-playwright'` to `import from 'vite-plus/test/browser-playwright'`
 - rewrite `import from '@vitest/browser-playwright/{name}'` to `import from 'vite-plus/test/browser-playwright/{name}'`
-- `declare module 'vitest'`, `declare module 'vitest/{name}'`, and `declare module '@vitest/browser*'` are intentionally **not** rewritten — `vite-plus/test*` is a thin re-export of upstream `vitest*`, so type augmentations have to target the upstream module identity to merge correctly
+- rewrite `declare module 'vitest'`, `'vitest/node'`, and `'vitest/browser'` to `'vite-plus/test'`, `'vite-plus/test/node'`, and `'vite-plus/test/browser'`. With pnpm, a package can have another copy of `vitest` than the one that `vite-plus/test` re-exports, and a declaration that stays on `vitest` then adds its types to that copy. `declare module '@vitest/browser*'` stays. The others stay in packages that list `vitest` in `dependencies` or `peerDependencies`, load `vitest` types through a TypeScript config, or declare `@nuxt/test-utils`, and in files without imports or exports, where they can replace the whole module
 
 **Note**: For Yarn, use `resolutions` instead of `overrides`.
 

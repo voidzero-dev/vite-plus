@@ -247,7 +247,7 @@ declare module 'vitest' {
   }
 }
 
-// After (Vitest 5 without a direct vitest dependency)
+// After (Vitest 5)
 import 'vite-plus/test';
 declare module 'vite-plus/test' {
   interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
@@ -256,11 +256,11 @@ declare module 'vite-plus/test' {
 }
 ```
 
-To remove the direct `vitest` dependency, change both the import and the matcher augmentation to `vite-plus/test` as shown above. `vp migrate` rewrites the import but preserves `declare module 'vitest'`. If you keep that target, the package containing the declaration needs a direct `vitest` dependency pinned to Vite+'s exact bundled version. See [When Vitest Is Directly Required](./migrate-rules.md#when-vitest-is-directly-required).
+`vp migrate` changes the import and the module name, but you must update the interfaces yourself. [Some packages keep `declare module 'vitest'`](./migrate-rules.md#what-is-never-rewritten) and need a [direct `vitest` dependency](./migrate-rules.md#when-vitest-is-directly-required) at Vite+'s exact bundled version.
 
 When a `vite.config.*` has a `lint` block, `vite-plus/vitest-matcher-types` checks these declarations by default and reports legacy Jest namespaces, wrong generic shapes, and matcher methods that return the received type instead of the result type. This supplements ordinary `tsc --noEmit`, which can accept a discarded `unknown` matcher result. See [the lint guide](/guide/lint#vitest-custom-matcher-types) for the opt-out and compatibility-package behavior.
 
-**Globals types.** When tests use globals (`test.globals: true`), replace `'vitest/globals'` in `tsconfig.json` `compilerOptions.types` with `'vite-plus/test/globals'` (exported by `vite-plus` as `dist/test/globals.d.ts`). Keeping `'vitest/globals'` requires a direct `vitest` dependency at the bundled version.
+**Globals types.** When tests use globals (`test.globals: true`), replace `'vitest/globals'` in `tsconfig.json` `compilerOptions.types` with `'vite-plus/test/globals'` (exported by `vite-plus` as `dist/test/globals.d.ts`). `vp migrate` keeps `declare module 'vitest'` in a package with this entry, so change the declaration to `vite-plus/test` too and import `vite-plus/test` in its file. Keeping `'vitest/globals'` requires a direct `vitest` dependency at the bundled version.
 
 | Area                  | Required review                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

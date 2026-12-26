@@ -545,6 +545,23 @@ export function hasVitestTypesInTsconfig(filePath: string): boolean {
   );
 }
 
+/** Whether one of the files, or a config that it extends, loads `vitest` types. */
+export function extendsVitestTypes(files: Iterable<string>): boolean {
+  const configs = new Set(files);
+  for (const file of configs) {
+    if (hasVitestTypesInTsconfig(file)) {
+      return true;
+    }
+    for (const specifier of [readTsconfig(file)?.extends].flat()) {
+      const base = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
+      if (base) {
+        configs.add(base);
+      }
+    }
+  }
+  return false;
+}
+
 export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): boolean {
   let text: string;
   try {
