@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +22,7 @@ import { runCommandSilently } from '../../utils/command.ts';
 import { LINT_CONFIG_RESULT_PREFIX } from '../compat/protocol.ts';
 import type { CompatResult } from '../compat/runner.ts';
 import {
+  checkProjects,
   checkRolldownCompatibility,
   readLintConfigInWorker,
   ROLLDOWN_COMPAT_RESULT_PREFIX,
@@ -44,6 +46,27 @@ beforeEach(() => {
   mockRunCommandSilently.mockReset();
 });
 
+describe('checkProjects', () => {
+  it('checks every project and runs two checks at once', async () => {
+    const projects = Array.from({ length: 5 }, (_, index) => `/project-${index}`);
+    let running = 0;
+    let mostRunning = 0;
+
+    const results = await checkProjects(projects, async (projectPath) => {
+      running += 1;
+      mostRunning = Math.max(mostRunning, running);
+      await setImmediate();
+      running -= 1;
+      return `${projectPath} checked`;
+    });
+
+    expect(mostRunning).toBe(2);
+    expect(projects.map((project) => results.get(project))).toEqual(
+      projects.map((project) => `${project} checked`),
+    );
+  });
+});
+
 describe('checkRolldownCompatibility', () => {
   it('returns the warnings from the isolated config worker', async () => {
     mockWorkerOutput(
@@ -59,7 +82,11 @@ describe('checkRolldownCompatibility', () => {
       // The worker must resolve as the emitted sibling `migration/compat/worker.js`,
       // never the doubled `migration/compat/compat/worker.js` that `./compat/worker.js`
       // produces relative to this module's own directory.
-      args: [expect.stringMatching(/migration[/\\]compat[/\\]worker\.js$/), '/project'],
+      args: [
+        '--max-semi-space-size=1',
+        expect.stringMatching(/migration[/\\]compat[/\\]worker\.js$/),
+        '/project',
+      ],
       cwd: '/project',
       envs: process.env,
       // A wedged config worker (e.g. a blocking plugin factory in a project
@@ -69,7 +96,7 @@ describe('checkRolldownCompatibility', () => {
     });
 
     const [{ args }] = mockRunCommandSilently.mock.calls[0];
-    expect(args[0]).not.toMatch(/compat[/\\]compat/);
+    expect(args[1]).not.toMatch(/compat[/\\]compat/);
   });
 
   it('does not start a worker for a project without a Vite config', async () => {
@@ -104,7 +131,7 @@ describe('checkRolldownCompatibility', () => {
         // The runner loader cannot run CommonJS, and a retry in the same
         // process would run the config twice.
         expect(mockRunCommandSilently).toHaveBeenCalledTimes(1);
-        expect(mockRunCommandSilently.mock.calls[0][0].args.slice(1)).toEqual([
+        expect(mockRunCommandSilently.mock.calls[0][0].args.slice(2)).toEqual([
           rootDir,
           ...loaderArgs,
         ]);
@@ -132,7 +159,7 @@ describe('checkRolldownCompatibility', () => {
 
       await checkRolldownCompatibility(rootDir);
 
-      expect(mockRunCommandSilently.mock.calls.map(([{ args }]) => args.slice(1))).toEqual(
+      expect(mockRunCommandSilently.mock.calls.map(([{ args }]) => args.slice(2))).toEqual(
         ssr ? [[rootDir], [rootDir, 'ssr']] : [[rootDir]],
       );
     } finally {
@@ -227,7 +254,12 @@ describe('readLintConfigInWorker', () => {
       expect(await readLintConfigInWorker('/project')).toEqual(lint ?? undefined);
       expect(mockRunCommandSilently).toHaveBeenCalledWith({
         command: process.execPath,
-        args: [expect.stringMatching(/migration[/\\]compat[/\\]worker\.js$/), '/project', 'lint'],
+        args: [
+          '--max-semi-space-size=1',
+          expect.stringMatching(/migration[/\\]compat[/\\]worker\.js$/),
+          '/project',
+          'lint',
+        ],
         cwd: '/project',
         envs: process.env,
         timeoutMs: 30_000,

@@ -29,6 +29,7 @@ import {
   esbuildMinifierPaths,
   isEsbuildMinifySetting,
 } from '../compat/esbuild-minify.ts';
+import { checkProjects } from '../compat/runner.ts';
 import type { MigrationReport } from '../report.ts';
 import { isNode, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
@@ -553,16 +554,13 @@ export function reportEsbuildMinifiers(
 export async function resolveBeforeEsbuildSwitch<T>(
   projectPaths: ReadonlyArray<string>,
   plan: EsbuildMinifierPlan | undefined,
-  resolve: (projectPath: string, index: number) => Promise<T | undefined>,
+  resolve: (projectPath: string) => Promise<T | undefined>,
 ): Promise<Map<string, T | undefined>> {
-  const before = new Map<string, T | undefined>();
   if (!plan || plan.keepEsbuild || plan.projects.length === 0) {
-    return before;
+    return new Map();
   }
-  for (const [index, projectPath] of projectPaths.entries()) {
-    if (findViteConfig(projectPath)) {
-      before.set(projectPath, await resolve(projectPath, index));
-    }
-  }
-  return before;
+  return checkProjects(
+    projectPaths.filter((projectPath) => findViteConfig(projectPath)),
+    resolve,
+  );
 }

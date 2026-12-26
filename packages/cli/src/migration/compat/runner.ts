@@ -40,7 +40,8 @@ function resolveWorkerPath(): string {
 async function runConfigWorker(rootDir: string, ...args: Array<string>): Promise<Buffer> {
   const { exitCode, stdout } = await runCommandSilently({
     command: process.execPath,
-    args: [resolveWorkerPath(), rootDir, ...args],
+    // A smaller young generation uses less memory at almost the same speed.
+    args: ['--max-semi-space-size=1', resolveWorkerPath(), rootDir, ...args],
     cwd: rootDir,
     envs: process.env,
     timeoutMs: 30_000,
@@ -208,6 +209,26 @@ export async function checkRolldownCompatibility(
     // Config resolution is best-effort. Skip failures silently.
     return undefined;
   }
+}
+
+// Each check loads Vite and the project's plugins in a new process, so more
+// checks at once use much more memory.
+const MAX_CONCURRENT_CHECKS = 2;
+
+/** Check several projects at the same time and return the result of each one. */
+export async function checkProjects<T>(
+  projectPaths: ReadonlyArray<string>,
+  check: (projectPath: string) => Promise<T>,
+): Promise<Map<string, T>> {
+  const results = new Map<string, T>();
+  const queue = projectPaths.values();
+  const checkNext = async () => {
+    for (const projectPath of queue) {
+      results.set(projectPath, await check(projectPath));
+    }
+  };
+  await Promise.all(Array.from({ length: MAX_CONCURRENT_CHECKS }, checkNext));
+  return results;
 }
 
 /** Read only serializable lint metadata without running project code in migration. */
