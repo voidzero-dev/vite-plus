@@ -158,6 +158,8 @@ describe('vitePlusVitestResolverPlugin', () => {
     }
     const resolver = {
       ...plugin,
+      // The plugin skips builds, but only a build has the native filter.
+      apply: undefined,
       resolveId: {
         ...hook,
         // The stub's external id shows which resolver answered.
