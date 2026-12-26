@@ -36,7 +36,11 @@ export interface ScriptLoad {
   required?: boolean;
   /** The tsconfig the command selects for every file, relative to its working directory. */
   tsconfig?: string;
+  /** The `--conditions` of the command, for `exports` and `imports` in package.json. */
+  conditions?: ReadonlyArray<string>;
 }
+
+type LoadOptions = Omit<ScriptLoad, 'required'>;
 
 /** Runner-specific behavior; parsing, file edits, and dependency retention are shared. */
 export interface ScriptRunnerMigration {
@@ -277,8 +281,7 @@ function rewriteSegment(
     rewrite.cwd,
     environment.preloads,
     [],
-    (directRunner ? scanRunner(runner, tokens, start).tsconfig : undefined) ??
-      environmentTsconfig(assignments),
+    loadOptions(runner, directRunner ? scanRunner(runner, tokens, start) : undefined, assignments),
   );
   // Nested wrappers can reveal another environment command whose assignments
   // and options were not inspected above.
@@ -451,6 +454,7 @@ function literalEdit(command: string, token: LiteralCommandToken, value: string)
 interface EnvironmentOptions {
   replacements: Array<{ index: number; value: string }>;
   preloads: Array<Preload>;
+  conditions: Array<string>;
   args?: Array<string>;
   keepReason?: string;
 }
@@ -460,7 +464,7 @@ function scanEnvironmentOptions(
   runner: ScriptRunnerMigration,
   assignments: ReadonlyArray<string>,
 ): EnvironmentOptions {
-  const result: EnvironmentOptions = { replacements: [], preloads: [], args: [] };
+  const result: EnvironmentOptions = { replacements: [], preloads: [], conditions: [], args: [] };
   for (const [index, assignment] of assignments.entries()) {
     if (!/^NODE_OPTIONS=/i.test(assignment)) {
       continue;
@@ -480,6 +484,7 @@ function scanEnvironmentOptions(
     result.args?.push(...segments[0].map(({ value }) => value));
     const scanned = scanOptions(runner, segments[0], 0, false);
     result.preloads.push(...scanned.preloads);
+    result.conditions.push(...scanned.conditions);
     result.keepReason ??= scanned.registerKeepReason;
     if (scanned.loaders !== scanned.imports.length || scanned.entryIndex !== segments[0].length) {
       if (runner.commandPattern.test(value)) {
@@ -528,19 +533,34 @@ function environmentTsconfig(assignments: ReadonlyArray<string>): string | undef
   ).find(Boolean);
 }
 
+/** What the scanned options and literal assignments select for the Vite+ loader. */
+function loadOptions(
+  runner: ScriptRunnerMigration,
+  scanned: ScannedOptions | undefined,
+  environment: ReadonlyArray<string>,
+): LoadOptions {
+  return {
+    tsconfig: scanned?.tsconfig ?? environmentTsconfig(environment),
+    conditions: [
+      ...scanEnvironmentOptions(runner, environment).conditions,
+      ...(scanned?.conditions ?? []),
+    ],
+  };
+}
+
 /** Why the Vite+ loader cannot run the preloads or the scripts after them. */
 function scriptsKeepReason(
   runner: ScriptRunnerMigration,
   cwd: string | undefined,
   preloads: ReadonlyArray<Preload>,
   scripts: ReadonlyArray<string>,
-  tsconfig: string | undefined,
+  load: LoadOptions,
 ): string | undefined {
   for (const { script, required } of [
     ...preloads,
     ...scripts.map((script) => ({ script, required: false })),
   ]) {
-    const reason = runner.scriptKeepReason?.(cwd, script, { required, tsconfig });
+    const reason = runner.scriptKeepReason?.(cwd, script, { ...load, required });
     if (reason) {
       return reason;
     }
@@ -559,7 +579,7 @@ function runKeepReason(
   test: boolean,
   positionals: ReadonlyArray<string>,
   preloads: ReadonlyArray<Preload>,
-  tsconfig: string | undefined,
+  load: LoadOptions,
 ): string | undefined {
   const [entry] = positionals;
   if (entry === undefined) {
@@ -570,7 +590,7 @@ function runKeepReason(
     return `\`${entry}\` has no file extension, which \`vpx\` needs to run it as a script`;
   }
   const scripts = test ? positionals.filter((value) => !value.startsWith('-')) : [entry];
-  return scriptsKeepReason(runner, cwd, preloads, scripts, tsconfig);
+  return scriptsKeepReason(runner, cwd, preloads, scripts, load);
 }
 
 function rewriteRunner(
@@ -651,7 +671,7 @@ function rewriteNodeLoader(
       rewrite.cwd,
       scanned.preloads,
       scanned.test ? scripts : scripts.slice(0, 1),
-      environmentTsconfig(environment),
+      loadOptions(runner, scanned, environment),
     );
     if (reason) {
       rewrite.kept.push(reason);
@@ -804,6 +824,7 @@ interface ScannedOptions {
   preloads: Array<Preload>;
   /** The value of the runner's `--tsconfig`. */
   tsconfig?: string;
+  conditions: Array<string>;
   keepReason?: string;
   test: boolean;
   watch: boolean;
@@ -835,6 +856,7 @@ function scanOptions(
     imports: [],
     inlineCode: false,
     preloads: [],
+    conditions: [],
     test: false,
     watch: false,
   };
@@ -914,6 +936,9 @@ function scanOptions(
     if (directRunner && name === '--tsconfig') {
       scanned.tsconfig = argument;
     }
+    if ((name === '--conditions' || name === '-C') && argument) {
+      scanned.conditions.push(argument);
+    }
     if (
       !inline &&
       (NODE_OPTIONS_WITH_VALUE.has(name) || (directRunner && runner.optionsWithValue?.has(name)))
@@ -963,7 +988,7 @@ function runReason(
     scanned.test,
     tokens.slice(scanned.entryIndex).map(({ value }) => value),
     scanned.preloads,
-    scanned.tsconfig ?? environmentTsconfig(environment),
+    loadOptions(runner, scanned, environment),
   );
 }
 
@@ -1160,11 +1185,14 @@ function rewriteRunnerShebang(
   } else if (tokens && executable === 'node') {
     scanned = scanOptions(runner, tokens, 1, false);
   }
-  const tsconfig = scanned?.tsconfig && path.resolve(packageDir, scanned.tsconfig);
+  const load: LoadOptions = {
+    tsconfig: scanned?.tsconfig && path.resolve(packageDir, scanned.tsconfig),
+    conditions: scanned?.conditions,
+  };
   const reason =
     result.kept[0] ??
-    scriptsKeepReason(runner, packageDir, scanned?.preloads ?? [], [], tsconfig) ??
-    scriptsKeepReason(runner, path.dirname(file), [], [`./${path.basename(file)}`], tsconfig);
+    scriptsKeepReason(runner, packageDir, scanned?.preloads ?? [], [], load) ??
+    scriptsKeepReason(runner, path.dirname(file), [], [`./${path.basename(file)}`], load);
   if (reason) {
     return { reason };
   }
