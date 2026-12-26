@@ -2350,6 +2350,9 @@ const PM_SCOPE_FLAGS_WITH_VALUE = new Set(['-F', '--filter', '--filter-prod', '-
 
 const PM_DIR_FLAGS_WITH_VALUE = new Set(['-C', '--dir', '--prefix', '--cwd']);
 
+// `pnpm --parallel` also implies `--recursive`.
+const PM_ALL_WORKSPACES_FLAGS = new Set(['-r', '--recursive', '--parallel', '-ws', '--workspaces']);
+
 const NPM_VALUE_FLAGS = new Set([
   '--loglevel',
   '--script-shell',
@@ -2367,6 +2370,12 @@ function normalizeCommandName(token: string): string {
     return base.slice(0, -4);
   }
   return base;
+}
+
+/** Split a flag and its attached value, such as in `--dir=a`, `-C=a`, or `-Ca`. */
+function splitPmFlag(option: string): { flag: string; value?: string } {
+  const match = /^(-[CF])=?(.+)$/.exec(option) ?? /^(--?[^=]+)=(.*)$/.exec(option);
+  return match ? { flag: match[1], value: match[2] } : { flag: option };
 }
 
 function resolvePmDirArg(
@@ -2480,77 +2489,45 @@ function skipLeadingPackageManagerWrapper(
     let i = startIndex + 1;
     let cwd = currentCwd;
     let sawFlags = false;
+    let hasDirFlag = false;
     let isWorkspaceRoot = false;
     let scopeFilterCount = 0;
     while (i < values.length && values[i].startsWith('-')) {
       sawFlags = true;
-      const flag = values[i];
-      if (flag === '--') {
-        i++;
+      const option = values[i++];
+      if (option === '--') {
         break;
       }
-      if (pm === 'pnpm' && (flag === '-w' || flag === '--workspace-root')) {
-        isWorkspaceRoot = true;
-        i++;
-        continue;
-      }
+      const { flag, value } = splitPmFlag(option);
       if (PM_DIR_FLAGS_WITH_VALUE.has(flag)) {
+        hasDirFlag = true;
+        const directory = value ?? values[i++];
         // `npm --prefix a exec` finds the packages in `a`, but runs in the current directory.
         if (pm !== 'npm') {
-          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(values[i + 1], cwd);
+          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(directory, cwd);
         }
-        i += 2;
-        continue;
-      }
-      if (
-        flag.startsWith('-C=') ||
-        flag.startsWith('--dir=') ||
-        flag.startsWith('--prefix=') ||
-        flag.startsWith('--cwd=')
-      ) {
-        if (pm !== 'npm') {
-          const eqIdx = flag.indexOf('=');
-          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
-        }
-        i++;
-        continue;
-      }
-      if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
+      } else if (pm === 'pnpm' && (flag === '-w' || flag === '--workspace-root')) {
+        isWorkspaceRoot = true;
+      } else if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
         scopeFilterCount++;
-        if (scopeFilterCount === 1 && scriptContext) {
-          const resolved = resolveWorkspaceFilter(values[i + 1], cwd, scriptContext);
-          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
-        } else {
-          cwd = undefined;
-        }
-        i += 2;
-        continue;
-      }
-      if (flag === '--workspaces' || flag === '-ws' || flag === '-r' || flag === '--recursive') {
+        const filter = value ?? values[i++];
+        const resolved =
+          scopeFilterCount === 1 && scriptContext
+            ? resolveWorkspaceFilter(filter, cwd, scriptContext)
+            : undefined;
+        cwd = resolved?.kind === 'dir' ? resolved.dir : undefined;
+      } else if (
+        PM_ALL_WORKSPACES_FLAGS.has(flag) ||
+        // Combined short options, such as `-rw` or `-wC../..`, can also select a directory.
+        (pm === 'pnpm' && /^-[^-]./.test(flag))
+      ) {
         scopeFilterCount++;
         cwd = undefined;
-        i++;
-        continue;
       }
-      if (
-        flag.startsWith('--filter=') ||
-        flag.startsWith('--filter-prod=') ||
-        flag.startsWith('--workspace=') ||
-        flag.startsWith('-F=') ||
-        flag.startsWith('-w=')
-      ) {
-        scopeFilterCount++;
-        const eqIdx = flag.indexOf('=');
-        if (scopeFilterCount === 1 && scriptContext) {
-          const resolved = resolveWorkspaceFilter(flag.slice(eqIdx + 1), cwd, scriptContext);
-          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
-        } else {
-          cwd = undefined;
-        }
-        i++;
-        continue;
-      }
-      i++;
+    }
+    if (pm === 'yarn' && values[i] === 'exec' && hasDirFlag) {
+      // Yarn 1 runs the command in the current directory, and later versions in the given one.
+      cwd = undefined;
     }
     if (pm === 'yarn' && values[i] === 'workspace' && i + 1 < values.length) {
       sawFlags = true;

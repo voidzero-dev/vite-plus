@@ -571,7 +571,15 @@ describe('cleanup of merged Oxc configs', () => {
       ['packages/a', 'command cd ../.. && npx oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'cd ../..; vp exec oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'pnpm -C ../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -C../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -wC../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -F root exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -Froot exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -Fmissing exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --parallel exec oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'pnpm --workspace-root exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --workspace-root=true exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -rw exec oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'pnpm -w oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'vp -C ../.. exec oxfmt -c .oxfmtrc.json'],
       ['.', 'npx oxfmt -c .oxfmtrc.json'],
@@ -586,6 +594,8 @@ describe('cleanup of merged Oxc configs', () => {
       ['.', 'test -d dist || cd packages/a && npx oxfmt -c .oxfmtrc.json'],
       ['.', 'npm --prefix packages/a exec -- oxfmt -c .oxfmtrc.json'],
       ['.', 'pnpm -w -C packages/a exec oxfmt -c .oxfmtrc.json'],
+      // Yarn 1 runs `exec` in the current directory, and Yarn 4 in `packages/a`.
+      ['.', 'yarn --cwd packages/a exec oxfmt -c .oxfmtrc.json'],
     ])('does not merge the root config when a script in %s runs `%s`', (directory, command) => {
       const manifest = writeManifest(directory, { scripts: { check: command } });
 
@@ -594,6 +604,7 @@ describe('cleanup of merged Oxc configs', () => {
 
       expect(readJsonFile(path.join(project, directory, 'package.json'))).toEqual(manifest);
       expect(readJsonFile(path.join(project, '.oxfmtrc.json'))).toEqual({ singleQuote: true });
+      expect(readJsonFile(path.join(project, 'packages/a/.oxfmtrc.json'))).toEqual({ semi: false });
       // The cleanup reads the same script, and must not take the root config for the package config.
       const selected = findSelectedOxcConfigs(command, path.join(project, directory));
       expect(selected.map(({ file }) => file)).not.toContain(
