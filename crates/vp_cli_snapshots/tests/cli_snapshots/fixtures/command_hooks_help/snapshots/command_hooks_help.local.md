@@ -74,6 +74,9 @@ Options:
   -h, --help          Show this help message
   --replace-husky     Replace a local Husky hooks path after removing husky from package.json and creating migrated hooks under .vite-hooks (old files are preserved but no longer run)
 
+Environment:
+  VP_GIT_HOOKS=0  Skip hook dispatcher installation
+
 Documentation: https://viteplus.dev/guide/commit-hooks
 ```
 

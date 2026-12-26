@@ -252,6 +252,10 @@ pub fn parse_create_args(argv: Vec<String>) -> ParseCreateArgsOutcome {
                 *command,
                 Some(vp_shared::documentation_url("/guide/create").into()),
             );
+            doc.add_environment_variable(
+                vp_shared::env_vars::VP_PACKAGE_MANAGER,
+                "Override --package-manager (e.g. pnpm@10)",
+            );
             doc.sections.push(HelpSection::Lines {
                 title: "Examples".into(),
                 lines: vec![

@@ -36,6 +36,13 @@ Options:
   --last-details           Display the detailed summary of the last run
   -h, --help               Print help
 
+Environment:
+  VP_RUN_CONCURRENCY_LIMIT       Limit the number of concurrent tasks
+  VP_RUN_BAIL                    Stop on the first failure (true or false)
+  VP_REMOTE_CACHE                Set remote cache mode (off, read, read-write)
+  VP_REMOTE_CACHE_URL            Set the remote cache endpoint URL
+  VP_REMOTE_CACHE_HEADER_<NAME>  Set a cache request header (_ maps to -)
+
 Filter Patterns:
   --filter <pattern>        Select by package name (e.g. foo, @scope/*)
   --filter ./<dir>          Select packages under a directory
@@ -83,6 +90,13 @@ Options:
   --json                   Print JSON: every package and task without a task, or the run plan with `--dry-run`
   --last-details           Display the detailed summary of the last run
   -h, --help               Print help
+
+Environment:
+  VP_RUN_CONCURRENCY_LIMIT       Limit the number of concurrent tasks
+  VP_RUN_BAIL                    Stop on the first failure (true or false)
+  VP_REMOTE_CACHE                Set remote cache mode (off, read, read-write)
+  VP_REMOTE_CACHE_URL            Set the remote cache endpoint URL
+  VP_REMOTE_CACHE_HEADER_<NAME>  Set a cache request header (_ maps to -)
 
 Filter Patterns:
   --filter <pattern>        Select by package name (e.g. foo, @scope/*)

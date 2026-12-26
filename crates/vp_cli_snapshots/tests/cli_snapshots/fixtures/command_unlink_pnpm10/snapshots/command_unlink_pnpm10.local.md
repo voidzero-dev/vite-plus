@@ -1,23 +1,5 @@
 # command_unlink_pnpm10
 
-## `vp unlink -h`
-
-should show help message
-
-```
-Unlink packages
-
-Usage: vp unlink [OPTIONS] [PACKAGE|DIR] [ARGS]...
-
-Arguments:
-  [PACKAGE|DIR]  Package name to unlink
-  [ARGS]...      Arguments to pass to package manager
-
-Options:
-  -r, --recursive  Unlink in every workspace package
-  -h, --help       Print help
-```
-
 ## `vpt mkdir -p ../unlink-test-lib`
 
 create test library

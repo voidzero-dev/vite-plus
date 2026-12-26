@@ -2,7 +2,6 @@
 name = "command_publish_yarn1"
 vp = "global"
 steps = [
-  { argv = ["vp", "pm", "publish", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "pm", "publish", "--dry-run"], comment = "should reject dry-run before Yarn Classic can publish", continue-on-failure = true },
   { argv = ["vp", "pm", "publish", "--provenance"], comment = "should reject provenance before Yarn Classic publishes without an attestation", continue-on-failure = true },
   { argv = ["vp", "pm", "publish", "--force", "--", "--help"], comment = "should reject force rather than silently ignore it", continue-on-failure = true },

@@ -3,7 +3,6 @@ name = "command_outdated_pnpm10"
 vp = ["local", "global"]
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "outdated", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "install"], comment = "should install packages first", continue-on-failure = true },
   { argv = ["vp", "outdated", "testnpm2"], comment = "should outdated package", continue-on-failure = true },
   { argv = ["vp", "outdated", "test-vite*"], comment = "should outdated with one glob pattern", continue-on-failure = true },

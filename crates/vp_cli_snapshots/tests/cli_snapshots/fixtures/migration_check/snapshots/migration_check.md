@@ -27,6 +27,9 @@ Options:
   --strict          Exit nonzero if the migration report contains warnings (changes are kept)
   -h, --help        Show this help message
 
+Environment:
+  VP_GIT_HOOKS=0  Skip Git hooks setup
+
 Before You Start:
   Run `vp migrate --no-interactive` before installing vite-plus.
   Use the same command to upgrade an existing Vite+ project.

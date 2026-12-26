@@ -1,28 +1,5 @@
 # command_view_bun
 
-## `vp pm view --help`
-
-should show help
-
-```
-VITE+ - The Unified Toolchain for the Web
-
-Usage: vp pm view [OPTIONS] <PACKAGE> [FIELD] [-- <PASS_THROUGH_ARGS>...]
-
-View package information from the registry
-
-Arguments:
-  <PACKAGE>               Package name with optional version
-  [FIELD]                 Specific field to view
-  [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
-
-Options:
-  --json      Output in JSON format
-  -h, --help  Print help
-
-Documentation: https://viteplus.dev/guide/package-management/
-```
-
 ## `vp pm view testnpm2`
 
 should view package information

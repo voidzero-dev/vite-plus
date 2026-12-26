@@ -15,6 +15,11 @@ Arguments:
 Options:
   -h, --help  Print help
 
+Environment:
+  VP_NODE_DIST_MIRROR  Set the Node.js distribution mirror
+  VP_PM_REGISTRY       Set the registry for package manager downloads
+  VP_DOWNLOAD_TIMEOUT  Set the timeout per download in seconds (default 600)
+
 Examples:
   vp env install          # Install the project environment
   vp env install 22       # Install the latest Node.js 22
