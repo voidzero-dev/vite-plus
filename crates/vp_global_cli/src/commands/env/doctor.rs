@@ -1400,20 +1400,16 @@ async fn newer_npm_copies() -> BTreeMap<String, (js_semver::Version, js_semver::
     for prefix in npm_prefixes() {
         let dir = prefix.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" });
         let bin = if cfg!(windows) { prefix } else { prefix.join("bin") };
+        let Ok(real_dir) = dunce::canonicalize(&dir) else { continue };
         // `/bin` is often a link to `/usr/bin`.
-        let real = (dunce::canonicalize(&dir), dunce::canonicalize(&bin));
-        let (Ok(real_dir), Ok(real_bin)) = real else { continue };
-        if !seen.insert((real_dir, real_bin)) {
+        if !seen.insert((real_dir, dunce::canonicalize(&bin).ok())) {
             continue;
         }
-        // A project can link its own commands in `bin`. npm also links those in `.bin`.
-        let local = linked_packages(&dir.join(".bin"), LOCAL_LINK);
         for name in linked_packages(&bin, GLOBAL_LINK) {
-            if local.contains(&name) {
-                continue;
-            }
             let Some((ver, newer)) = newer_npm_copy(&name, &dir).await else { continue };
-            if copies.get(&name).is_none_or(|(_, other, _)| newer > *other) {
+            if copies.get(&name).is_none_or(|(_, other, _)| newer > *other)
+                && !is_project_copy(&dir, &name, &newer)
+            {
                 copies.insert(name, (ver, newer, dir.clone()));
             }
         }
@@ -1515,12 +1511,25 @@ async fn newer_npm_copy(
     (newer > current).then_some((current, newer))
 }
 
+/// Returns whether npm's copy belongs to a project, which can link its own commands in `bin`.
+fn is_project_copy(node_modules: &Path, name: &str, version: &js_semver::Version) -> bool {
+    // npm 7 and later lists only the packages that it installs without `-g` here.
+    if let Some(lock) = read_json(&node_modules.join(".package-lock.json")) {
+        return lock["packages"][format!("node_modules/{name}")]["version"] == version.to_string();
+    }
+    // npm 6 and other package managers link the commands of a project in `.bin`. pnpm can write
+    // scripts there instead.
+    linked_packages(&node_modules.join(".bin"), LOCAL_LINK).contains(name)
+        || node_modules.join(".modules.yaml").is_file()
+}
+
+fn read_json(file: &Path) -> Option<serde_json::Value> {
+    // Reading a named pipe would wait for a writer.
+    file.is_file().then(|| std::fs::read_to_string(file).ok())??.parse().ok()
+}
+
 fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
-    let manifest = folder.join("package.json");
-    let manifest: serde_json::Value = (!folder.is_symlink() && manifest.is_file())
-        .then(|| std::fs::read_to_string(manifest).ok())??
-        .parse()
-        .ok()?;
+    let manifest = (!folder.is_symlink()).then(|| read_json(&folder.join("package.json")))??;
     (manifest.get("name")?.as_str()? == package)
         .then(|| js_semver::Version::parse(manifest.get("version")?.as_str()?).ok())?
 }
@@ -2765,15 +2774,31 @@ mod tests {
                 link_command(&bin.join("demo"), GLOBAL_LINK, "@demo/tool/cli.js");
                 link_command(&bin.join("piped"), GLOBAL_LINK, "piped/cli.js");
             }
-            // The folder of the global packages can have `.bin` for another package.
+            // A project can link its own command. The folder of the global packages can also have
+            // packages that npm installed without `-g`.
+            let is_project = async || newer_npm_copies().await[NAME].2 == npm[1];
             let local = npm[0].join(".bin");
             std::fs::create_dir(&local).unwrap();
             link_command(&local.join("other"), LOCAL_LINK, "other/cli.js");
-            assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
-            // A project can link its own command under another name.
+            assert!(!is_project().await);
             link_command(&local.join("demo-cli"), LOCAL_LINK, "@demo/tool/cli.js");
-            assert_eq!(newer_npm_copies().await[NAME].2, npm[1]);
+            assert!(is_project().await);
+            let lock = npm[0].join(".package-lock.json");
+            for (package, version, expected) in
+                [("other", "1.0.1", false), (NAME, "1.0.0", false), (NAME, "1.0.1", true)]
+            {
+                let key = format!("node_modules/{package}");
+                let content = serde_json::json!({ "packages": { key: { "version": version } } });
+                std::fs::write(&lock, content.to_string()).unwrap();
+                assert_eq!(is_project().await, expected, "{package} {version}");
+            }
+            std::fs::remove_file(lock).unwrap();
             std::fs::remove_dir_all(local).unwrap();
+            assert!(!is_project().await);
+            let modules = npm[0].join(".modules.yaml");
+            std::fs::write(&modules, "nodeLinker: hoisted").unwrap();
+            assert!(is_project().await);
+            std::fs::remove_file(modules).unwrap();
 
             // The record says 1.0.0, but the tool can change the version in Vite+'s folder.
             let own = package.installation_dir().unwrap().join("lib/node_modules");
@@ -2802,6 +2827,21 @@ mod tests {
 
             write(&npm[0], "3.0.0");
             assert_eq!(newer_npm_copies().await.len(), 1);
+            #[cfg(not(windows))]
+            {
+                // Two prefixes can share one of their folders.
+                let [a, b] = ["a/bin", "b/bin"].map(|dir| root.join(dir));
+                std::fs::remove_file(a.join("demo")).unwrap();
+                std::fs::remove_dir_all(&npm[1]).unwrap();
+                std::os::unix::fs::symlink(&npm[0], &npm[1]).unwrap();
+                assert_eq!(newer_npm_copies().await[NAME].2, npm[1]);
+                std::fs::remove_file(&npm[1]).unwrap();
+                std::fs::rename(&npm[0], &npm[1]).unwrap();
+                std::fs::create_dir(&npm[0]).unwrap();
+                std::fs::remove_dir_all(&a).unwrap();
+                std::os::unix::fs::symlink(b, a).unwrap();
+                assert_eq!(newer_npm_copies().await[NAME].2, npm[1]);
+            }
             package.source_spec = Some("file:/tmp/demo-tool.tgz".into());
             package.save().await.unwrap();
             assert_eq!(newer_npm_copies().await, BTreeMap::new());
