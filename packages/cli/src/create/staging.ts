@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { displayRelative } from '../utils/path.ts';
 import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
 
@@ -183,6 +184,18 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
     }
   }
   return result;
+}
+
+/**
+ * Return the Vite config that Vite and the hook setup select in `targetDir`,
+ * when that file is the user's and not one that the merge created. It can have
+ * another extension than the template's config, so `skipped` may not list it.
+ */
+export function findKeptViteConfig(targetDir: string, merged: MergeResult): string | undefined {
+  const selected = VITE_CONFIG_FILES.find(
+    (name) => fs.lstatSync(path.join(targetDir, name), { throwIfNoEntry: false }) !== undefined,
+  );
+  return selected && !merged.written.includes(selected) ? selected : undefined;
 }
 
 function nestedExampleExceptions(

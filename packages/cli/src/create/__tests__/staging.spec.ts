@@ -5,9 +5,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import {
   createStagingArea,
   findExistingProjectMarker,
+  findKeptViteConfig,
   hasOnlyIgnorableEntries,
   mergeIntoTarget,
   relativeStagingDir,
@@ -327,5 +329,58 @@ describe('mergeIntoTarget', () => {
     mergeIntoTarget(sourceDir, targetDir);
 
     expect(fs.statSync(path.join(targetDir, 'bin/run.sh')).mode & 0o777).toBe(0o755);
+  });
+});
+
+describe('findKeptViteConfig', () => {
+  let sourceDir: string;
+  let targetDir: string;
+
+  beforeEach(() => {
+    sourceDir = path.join(rootDir, 'source');
+    targetDir = path.join(rootDir, 'target');
+    write(sourceDir, 'vite.config.ts', 'template');
+  });
+
+  it.each(['vite.config.js', 'vite.config.mjs', 'vite.config.ts'])(
+    'finds an existing %s that wins over the config of the template',
+    (name) => {
+      write(targetDir, name, 'mine');
+
+      expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
+    },
+  );
+
+  it.each(['vite.config.cjs', 'vite.config.mts', 'vite.config.cts'])(
+    'ignores an existing %s that loses to the config of the template',
+    (name) => {
+      write(targetDir, name, 'mine');
+
+      const merged = mergeIntoTarget(sourceDir, targetDir);
+      expect(findKeptViteConfig(targetDir, merged)).toBeUndefined();
+      expect(findViteConfig(targetDir)).toBe(path.join(targetDir, 'vite.config.ts'));
+    },
+  );
+
+  it('finds an existing config when the template has none', () => {
+    fs.rmSync(path.join(sourceDir, 'vite.config.ts'));
+    write(targetDir, 'vite.config.mts', 'mine');
+
+    expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(
+      'vite.config.mts',
+    );
+  });
+
+  it('finds a dangling symlink, which a write would follow', () => {
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(path.join(rootDir, 'missing.ts'), path.join(targetDir, 'vite.config.ts'));
+
+    expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(
+      'vite.config.ts',
+    );
+  });
+
+  it('returns undefined when only the template has a config', () => {
+    expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBeUndefined();
   });
 });

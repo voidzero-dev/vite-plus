@@ -67,6 +67,29 @@ steps = [
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs after another install", continue-on-failure = true },
 ]
 
+# The template ships `vite.config.ts`. Vite and the Git hook setup select the first name in Vite's lookup order.
+[[case]]
+name = "create_keep_existing_vite_config"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+steps = [
+  { argv = ["vpt", "write-file", "js-repo/vite.config.js", "export default   { server: { port: 4000 } }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "js-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "js-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "js-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "js-repo", comment = "the existing vite.config.js wins over the vite.config.ts of the template, so the hook setup is skipped", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "js-repo/vite.config.js"], comment = "the existing config is unchanged", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", "vite.config.js", "vite.config.ts", ".vite-hooks"], cwd = "js-repo", comment = "only the config of the template is new", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "mts-repo/vite.config.mts", "export default   { server: { port: 4000 } }\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "mts-repo", snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "mts-repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "existing repository"], cwd = "mts-repo", snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", ".", "--keep-existing", "--hooks"], cwd = "mts-repo", comment = "the vite.config.ts of the template wins over the existing vite.config.mts, so the hooks are set up", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "mts-repo/vite.config.ts"], comment = "the staged config goes into the config of the template", continue-on-failure = true },
+  { argv = ["git", "status", "--porcelain", "--", "vite.config.mts", "vite.config.ts", ".vite-hooks"], cwd = "mts-repo", comment = "the existing config is unchanged", continue-on-failure = true },
+]
+
 # After `vp env off npm`, the existing `.node-version` selects npm 10.9.9 for the install.
 # The `engines.node` of the template alone would select a newer Node.js and npm.
 [[case]]
