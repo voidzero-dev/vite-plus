@@ -9,7 +9,7 @@ use console::style;
 use vp_js_runtime::NodeProvider;
 use vp_pm_cli::{package_manager_bin_path, resolve_package_manager_install_dir};
 use vp_shared::{env_vars, output};
-use vt_path::{AbsolutePathBuf, current_dir};
+use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
     config::{self, ShimMode, get_bin_dir, load_config, resolve_version},
@@ -164,13 +164,9 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     // Section: Version Resolution
     let resolution = if scope.includes_node() {
         print_section("Node.js Resolution");
-        let (ok, resolution) = check_current_resolution(
-            &cwd,
-            environment_config.node_shim_mode,
-            system_node_path,
-            config_readable,
-        )
-        .await;
+        let (ok, resolution) =
+            check_current_resolution(&cwd, &environment_config, system_node_path, config_readable)
+                .await;
         has_errors |= !ok;
         resolution
     } else {
@@ -185,7 +181,10 @@ pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<Exit
     check_dev_engines(&cwd, resolution.as_ref(), scope).await;
 
     // Section: Conflicts (conditional)
-    check_conflicts();
+    // The default `system` can select the Node.js of another version manager.
+    if !config::has_managed_system_default(&environment_config) {
+        check_conflicts();
+    }
 
     // Section: IDE Setup (conditional - when env not found in IDE-relevant profiles)
     match &env_status {
@@ -839,37 +838,32 @@ fn format_version_source(source: &str, source_path: Option<&vt_path::AbsolutePat
 /// and the managed resolution, if any.
 async fn check_current_resolution(
     cwd: &AbsolutePathBuf,
-    shim_mode: ShimMode,
+    config: &config::Config,
     system_node_path: Option<AbsolutePathBuf>,
     config_readable: bool,
 ) -> (bool, Option<config::VersionResolution>) {
     print_check(" ", "Directory", &cwd.as_path().display().to_string());
 
     // In system-first mode, show system Node.js info instead of managed resolution
-    if shim_mode == ShimMode::SystemFirst {
+    if config.node_shim_mode == ShimMode::SystemFirst {
         if let Some(system_node) = system_node_path {
-            print_check(" ", "Source", "system PATH");
-            let Some(version) = try_get_tool_version(&system_node).await else {
-                print_check(
-                    &style(output::CROSS).red().to_string(),
-                    "Node binary",
-                    &style(format!("{} (could not execute)", system_node.as_path().display()))
-                        .red()
-                        .to_string(),
-                );
-                return (false, None);
-            };
-            print_check(" ", "Version", &style(&version).green().bright().to_string());
-            print_check(
-                &style(output::CHECK).green().to_string(),
-                "Node binary",
-                &system_node.as_path().display().to_string(),
-            );
-        } else {
-            print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
-            print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
+            return (print_system_node(&system_node).await, None);
         }
+        print_warning("System Node.js", &style("not found in PATH").yellow().to_string());
+        print_hint("Install Node.js or run 'vp env on' to use managed Node.js.");
         return (true, None);
+    }
+    match config::select_default_system_node(config, cwd).await {
+        Ok(Some(system_node)) => return (print_system_node(&system_node).await, None),
+        Ok(None) => {}
+        Err(error) => {
+            print_check(
+                &style(output::CROSS).red().to_string(),
+                "Resolution",
+                &style(format!("failed: {error}")).red().to_string(),
+            );
+            return (false, None);
+        }
     }
 
     match resolve_version(cwd).await {
@@ -911,6 +905,28 @@ async fn check_current_resolution(
             (false, None)
         }
     }
+}
+
+/// Print the system Node.js that runs in the current directory. Returns whether it runs.
+async fn print_system_node(system_node: &AbsolutePath) -> bool {
+    print_check(" ", "Source", "system PATH");
+    let Some(version) = try_get_tool_version(system_node).await else {
+        print_check(
+            &style(output::CROSS).red().to_string(),
+            "Node binary",
+            &style(format!("{} (could not execute)", system_node.as_path().display()))
+                .red()
+                .to_string(),
+        );
+        return false;
+    };
+    print_check(" ", "Version", &style(&version).green().bright().to_string());
+    print_check(
+        &style(output::CHECK).green().to_string(),
+        "Node binary",
+        &system_node.as_path().display().to_string(),
+    );
+    true
 }
 
 async fn try_get_tool_version(tool_path: &vt_path::AbsolutePath) -> Option<String> {

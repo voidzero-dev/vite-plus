@@ -196,19 +196,22 @@ pub const VP_GLOBAL_CLI_JS_SCRIPTS_DIR: &str = "VP_GLOBAL_CLI_JS_SCRIPTS_DIR";
 /// Value is a `PATH`-style list of directories to bypass.
 pub const VP_BYPASS: &str = "VP_BYPASS";
 
-/// The system tool that the last shim ran under `VP_BYPASS`, as JSON.
+/// The system tool that the last shim ran under `VP_BYPASS` or for
+/// `vp env default system`, as JSON.
 ///
 /// The next shim reads it to detect a version manager that ran the shim again.
 /// It describes one chain of processes, so `vp run` must not pass it to cached
 /// tasks.
 pub const VP_BYPASS_HANDOFF: &str = "VP_BYPASS_HANDOFF";
 
-/// Set when a shim runs a tool with `--version` to ask whether it is a version
-/// manager that runs the shim again. The shim then prints a fixed answer.
+/// Set when Vite+ asks a tool on `PATH` for its version, to find out whether it is
+/// a version manager that runs the shim again, or asks a `node` for the path of its
+/// executable. The shim then prints a fixed answer.
 ///
-/// The value is a JSON object with the name of the asked tool, and the directories
-/// that the shim skips for every other command of that tool. Only the processes of
-/// the question have the variable, so `vp run` must not pass it to cached tasks.
+/// The value is a JSON object with the name of the asked tool, the arguments of the
+/// question, and the directories that the shim skips for every other command of that
+/// tool. Only the processes of the question have the variable, so `vp run` must not
+/// pass it to cached tasks.
 pub const VP_SYSTEM_TOOL_QUERY: &str = "VP_SYSTEM_TOOL_QUERY";
 
 /// Comma-separated tools whose real binary directories have been injected into PATH.

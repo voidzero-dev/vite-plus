@@ -147,7 +147,8 @@ impl SystemFirstPackageManager {
 }
 
 /// Package manager commands use the CLI runtime outside a package directory,
-/// even when a parent directory declares a project runtime.
+/// even when a parent directory declares a project runtime. The default `system`
+/// also applies there, because it needs no managed runtime.
 fn uses_project_runtime(cwd: &AbsolutePath) -> bool {
     cwd.join("package.json").as_path().exists()
 }
@@ -175,10 +176,15 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
         // A system directory keeps its position because it can also contain
         // unrelated tools.
         path_env.prepend(bin_dir, &["node"], PrependOptions { dedupe_anywhere: true })?;
+    } else if let Some(node) =
+        env::config::select_default_system_node(&config, project_path).await?
+    {
+        crate::shim::system_node::prepend(&mut path_env, &node)?;
     } else {
         let mut executor = JsExecutor::new(None);
         let runtime = if uses_project_runtime(project_path) {
-            executor.ensure_project_runtime(project_path).await?
+            // The selection above found no system Node.js.
+            executor.ensure_managed_project_runtime(project_path).await?
         } else {
             executor.ensure_cli_runtime().await?
         };
