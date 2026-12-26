@@ -199,7 +199,8 @@ export function rewriteLintStagedConfigFile(
         rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
       );
       const finalConfig = updated ?? config;
-      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report)) {
+      const source = { source: filename };
+      if (!mergeStagedConfigToViteConfig(projectPath, finalConfig, true, report, source)) {
         // Merge failed — preserve the original config file so the user doesn't lose their rules
         continue;
       }
@@ -4836,7 +4837,10 @@ function tryReadInjectedDefaults(
   }
 }
 
-function withoutSchema(config: ObjectExpression): ObjectExpression {
+function withoutSchema(config: Node): Node {
+  if (config.type !== 'ObjectExpression') {
+    return config;
+  }
   return {
     ...config,
     properties: config.properties.filter(
@@ -5097,8 +5101,8 @@ function readsWholeImport(
   if (bindings.length === 0) {
     return false;
   }
-  const value = existingConfigValue(viteConfigPath, configKey);
-  return value !== undefined && bindings.includes(value.text.trim());
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return !!existing?.values.every(({ text }) => bindings.includes(text.trim()));
 }
 
 function isAstNode(value: unknown): value is Node {
@@ -6720,6 +6724,16 @@ function parseConfigObject(source: string): ObjectExpression | undefined {
   return value?.type === 'ObjectExpression' ? value : undefined;
 }
 
+/** Parse the text of a config value, such as `{ semi: false }` or a list. */
+function tryParseConfigValue(text: string): Node | undefined {
+  try {
+    const statement = parseSource('config.ts', `(${text}\n)`).program.body[0];
+    return statement?.type === 'ExpressionStatement' ? statement.expression : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Only Vite+ defaults can be replaced during a later tool migration.
  * Keep the generated route tree paths so the new settings can inherit them.
@@ -6736,50 +6750,127 @@ export function readInjectedDefaults(
   if (!allowOverride && configKeyOverride(viteConfigPath, configKey) !== 'never') {
     return undefined;
   }
-  const value = existingConfigValue(viteConfigPath, configKey);
-  if (!value) {
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  if (!existing) {
     return undefined;
   }
+  const ignorePatterns = new Set<string>();
   try {
-    const existing = findInjectedBlock(viteConfigPath, value.source, value.start);
-    if (!existing) {
-      return undefined;
-    }
-    const patterns = objectProperty(existing, 'ignorePatterns')?.value;
-    const ignorePatterns: Array<string> = [];
-    if (patterns) {
-      if (patterns.type !== 'ArrayExpression' || !patterns.elements.length) {
+    for (const { start } of existing.values) {
+      const routes = injectedRouteTreePaths(viteConfigPath, existing.source, start, configKey);
+      if (!routes) {
         return undefined;
       }
-      for (const entry of patterns.elements) {
-        if (!isString(entry) || !isRouteTreePath(entry.value)) {
-          return undefined;
-        }
-        ignorePatterns.push(entry.value);
-      }
+      routes.forEach((route) => ignorePatterns.add(route));
     }
-    // Adding an app can create a block with just the ignores. A fresh
-    // migration also installs the default lint rules and type checks.
-    const onlyIgnores = patterns && existing.properties.length === 1;
-    const defaults =
-      configKey === 'lint' && !onlyIgnores
-        ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
-        : {};
-    if (defaults.rules) {
-      // Older generated lint configs predate the matcher rule. Compare them
-      // against those defaults without treating an explicit override as generated.
-      const rules = objectProperty(existing, 'rules')?.value;
-      if (rules?.type === 'ObjectExpression' && !objectProperty(rules, VITEST_MATCHER_TYPES_RULE)) {
-        delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
-      }
-    }
-    const expected = parseConfigObject(
-      `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
-    );
-    return expected && sameStaticValue(existing, expected) ? { ignorePatterns } : undefined;
   } catch {
     return undefined;
   }
+  return { ignorePatterns: [...ignorePatterns] };
+}
+
+/** The route tree paths of the block at `offset`, or `undefined` if it is not a Vite+ default. */
+function injectedRouteTreePaths(
+  viteConfigPath: string,
+  source: string,
+  offset: number,
+  configKey: ToolKey,
+): Array<string> | undefined {
+  const existing = findInjectedBlock(viteConfigPath, source, offset);
+  if (!existing) {
+    return undefined;
+  }
+  const patterns = objectProperty(existing, 'ignorePatterns')?.value;
+  const ignorePatterns: Array<string> = [];
+  if (patterns) {
+    if (patterns.type !== 'ArrayExpression' || !patterns.elements.length) {
+      return undefined;
+    }
+    for (const entry of patterns.elements) {
+      if (!isString(entry) || !isRouteTreePath(entry.value)) {
+        return undefined;
+      }
+      ignorePatterns.push(entry.value);
+    }
+  }
+  // Adding an app can create a block with just the ignores. A fresh
+  // migration also installs the default lint rules and type checks.
+  const onlyIgnores = patterns && existing.properties.length === 1;
+  const defaults =
+    configKey === 'lint' && !onlyIgnores
+      ? createDefaultVitePlusLintConfig({ includeTypeAwareDefaults: true })
+      : {};
+  if (defaults.rules) {
+    // Older generated lint configs predate the matcher rule. Compare them
+    // against those defaults without treating an explicit override as generated.
+    const rules = objectProperty(existing, 'rules')?.value;
+    if (rules?.type === 'ObjectExpression' && !objectProperty(rules, VITEST_MATCHER_TYPES_RULE)) {
+      delete defaults.rules[VITEST_MATCHER_TYPES_RULE];
+    }
+  }
+  const expected = parseConfigObject(
+    `(${JSON.stringify(patterns ? { ...defaults, ignorePatterns } : defaults)})`,
+  );
+  return expected && sameStaticValue(existing, expected) ? ignorePatterns : undefined;
+}
+
+/**
+ * Read `check.fmt` or `check.lint` from each `check` object in the Vite config file. `default`: the
+ * object does not set it. `undefined`: only running the config tells the value.
+ */
+export function readCheckStep(
+  viteConfigPath: string,
+  step: 'fmt' | 'lint',
+): Array<boolean | 'default' | undefined> {
+  const { program } = parseSource(viteConfigPath, fs.readFileSync(viteConfigPath, 'utf8'));
+  const variables = new Map<string, Node | null>();
+  const checks: Array<Node> = [];
+  walkAstNodes(program, undefined, (node, parent) => {
+    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+      const { name } = node.id;
+      const isConstant = parent?.type === 'VariableDeclaration' && parent.kind === 'const';
+      // Another scope can have a variable with the same name.
+      variables.set(name, isConstant && !variables.has(name) ? node.init : null);
+    } else if (
+      node.type === 'Property' &&
+      parent?.type === 'ObjectExpression' &&
+      propertyName(node.key) === 'check'
+    ) {
+      checks.push(unwrapConfigExpression(node.value));
+    }
+  });
+  return checks.flatMap((check): Array<boolean | 'default' | undefined> => {
+    const value = check.type === 'Identifier' ? variables.get(check.name) : check;
+    const config = value && unwrapConfigExpression(value);
+    if (config?.type === 'Literal') {
+      // The command of a task with the name `check`.
+      return [];
+    }
+    if (config?.type !== 'ObjectExpression') {
+      return [undefined];
+    }
+    const { property, unknown } = lookupProperty(config, step);
+    if (!property) {
+      return [unknown ? undefined : 'default'];
+    }
+    const setting = unwrapConfigExpression(property.value);
+    return [
+      setting.type === 'Literal' && typeof setting.value === 'boolean' ? setting.value : undefined,
+    ];
+  });
+}
+
+/** Whether each `configKey` block of the Vite config has the settings of a JSON text. */
+function hasSameSettings(viteConfigPath: string, configKey: string, json: string): boolean {
+  const expected = tryParseConfigValue(json);
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return (
+    !!expected &&
+    !!existing?.values.every(({ text }) => {
+      const block = tryParseConfigValue(text);
+      return !!block && sameStaticValue(withoutSchema(block), withoutSchema(expected));
+    })
+  );
 }
 
 /** The source text of each existing `configKey` value and where it starts in the file. */
@@ -6817,17 +6908,6 @@ function existingConfigValues(
     start = end + after.length;
   }
   return { source, values };
-}
-
-/** The `configKey` value of a Vite config that has only one. */
-function existingConfigValue(
-  viteConfigPath: string,
-  configKey: string,
-): { source: string; start: number; text: string } | undefined {
-  const existing = existingConfigValues(viteConfigPath, configKey);
-  return existing?.values.length === 1
-    ? { source: existing.source, ...existing.values[0] }
-    : undefined;
 }
 
 // Both an exclusion and an explicit exception take precedence over our defaults.
@@ -6951,19 +7031,37 @@ export function appendRouteTreeIgnores(
   configKey: ToolKey,
   routes: ReadonlyArray<string>,
 ): boolean {
-  const existing = existingConfigValue(viteConfigPath, configKey);
+  const existing = existingConfigValues(viteConfigPath, configKey);
   if (!existing) {
     return false;
   }
-  const { source, start, text } = existing;
+  const { source, values } = existing;
   const shared = sharedConfigs(viteConfigPath, source, configKey);
-  const updated = withRouteTreeIgnores(text, routes, shared);
-  if (updated === undefined) {
-    return false;
+  let content = source;
+  for (const { start, text } of values.toReversed()) {
+    const updated = withRouteTreeIgnores(text, routes, shared);
+    if (updated === undefined) {
+      return false;
+    }
+    content = content.slice(0, start) + updated + content.slice(start + text.length);
   }
-  const content = source.slice(0, start) + updated + source.slice(start + text.length);
   fs.writeFileSync(viteConfigPath, content);
   return true;
+}
+
+/**
+ * Merge a file as the `configKey` block of a Vite config. With `afterSpreads`, the block goes after
+ * the last spread of an object, such as `...shared`, and replaces an existing block.
+ */
+function mergeConfigFile(
+  viteConfigPath: string,
+  file: string,
+  configKey: string,
+  { replace, afterSpreads }: { replace: boolean; afterSpreads: boolean },
+): ReturnType<typeof mergeJsonConfig> {
+  return replace && !afterSpreads
+    ? upsertJsonConfig(viteConfigPath, file, configKey)
+    : mergeJsonConfig(viteConfigPath, file, configKey, afterSpreads);
 }
 
 /** Merge an object literal, or another expression, as the `configKey` block of a Vite config. */
@@ -6972,15 +7070,13 @@ export function mergeConfigExpression(
   viteConfigPath: string,
   expression: string,
   configKey: string,
-  { replace, allowOverride }: { replace: boolean; allowOverride?: boolean },
+  { replace, afterSpreads = false }: { replace: boolean; afterSpreads?: boolean },
 ): ReturnType<typeof mergeJsonConfig> {
   const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
   try {
     const tempConfig = path.join(tempDir, 'config.json');
     fs.writeFileSync(tempConfig, expression);
-    return replace
-      ? upsertJsonConfig(viteConfigPath, tempConfig, configKey)
-      : mergeJsonConfig(viteConfigPath, tempConfig, configKey, allowOverride);
+    return mergeConfigFile(viteConfigPath, tempConfig, configKey, { replace, afterSpreads });
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -7005,7 +7101,7 @@ export function mergeConflictReason(viteConfigPath: string, configKey: string): 
 
 /**
  * Merge a JSON config as the `configKey` block and remove the file. `kept` means that the block is
- * in the Vite config, but the file stays, because another object can replace the block.
+ * in the Vite config, but the file stays, because another object can set the same key.
  */
 function mergeAndRemoveJsonConfig(
   projectPath: string,
@@ -7041,8 +7137,9 @@ function mergeAndRemoveJsonConfig(
     keyExists && override !== 'always'
       ? readInjectedDefaults(fullViteConfigPath, configKey, { allowOverride: true })
       : undefined;
-  // Vite+ commands do not read the JSON config, so add the block even if another object can replace
-  // it. After a tsup migration, only a certain `pack` config is enough.
+  // Vite+ commands do not read the JSON config, so add the block even if another object can set the
+  // key. The block goes after that object if they are in the same one. After a tsup migration, only
+  // a certain `pack` config is enough.
   const keepSource =
     override === 'possible' &&
     (!keyExists || !!defaults) &&
@@ -7078,7 +7175,18 @@ function mergeAndRemoveJsonConfig(
       // This run already added the block and printed a warning.
       return undefined;
     }
-    if (preserveExisting || override !== 'never') {
+    // `vp migrate` without `--full` also merges `tsdown.config.json`, so it can find the block of an
+    // earlier migration that kept the file.
+    if (
+      preserveExisting ||
+      override !== 'never' ||
+      (configKey === 'pack' &&
+        !hasSameSettings(
+          fullViteConfigPath,
+          configKey,
+          fs.readFileSync(fullJsonConfigPath, 'utf8'),
+        ))
+    ) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${mergeConflictReason(fullViteConfigPath, configKey)}. Merge it manually.`,
         report,
@@ -7098,7 +7206,7 @@ function mergeAndRemoveJsonConfig(
   }
   // Only delete the original JSON after a successful merge. Resolved lint
   // configs contain object extends, which JSON Oxlint configs do not accept.
-  const mergeConfig = defaults ? upsertJsonConfig : mergeJsonConfig;
+  const position = { replace: defaults !== undefined, afterSpreads: keepSource };
   let input = modulePlan?.configContent;
   if (defaults?.ignorePatterns.length) {
     input =
@@ -7109,11 +7217,9 @@ function mergeAndRemoveJsonConfig(
   }
   let result;
   if (input === undefined) {
-    result = mergeConfig(fullViteConfigPath, fullJsonConfigPath, configKey);
+    result = mergeConfigFile(fullViteConfigPath, fullJsonConfigPath, configKey, position);
   } else {
-    result = mergeConfigExpression(projectPath, fullViteConfigPath, input, configKey, {
-      replace: defaults !== undefined,
-    });
+    result = mergeConfigExpression(projectPath, fullViteConfigPath, input, configKey, position);
   }
   if (!result.updated) {
     warnMigration(
@@ -7193,7 +7299,7 @@ function mergeAndRemoveJsonConfig(
   if (keepSource) {
     report?.keptConfigs.push(fullJsonConfigPath);
     warnMigration(
-      `Preserved ${displayRelative(fullJsonConfigPath)} because another object in ${viteConfigPath} can replace the merged ${configKey} config. Check that the merged config applies, then delete the file.`,
+      `Preserved ${displayRelative(fullJsonConfigPath)} because another object in ${viteConfigPath} can also set the ${configKey} config. Check that the merged config applies, then delete the file.`,
       report,
     );
   }
@@ -7213,32 +7319,55 @@ function mergeAndRemoveJsonConfig(
  * Merge a staged config object into vite.config.ts as `staged: { ... }`.
  * Writes the config to a temp JSON file, calls mergeJsonConfig NAPI, then cleans up.
  *
- * Returns whether the caller can delete the source of the config. If another object can replace the
- * block, the source stays, except for the default config.
+ * Returns whether the caller can delete the source of the config. If another object can also set
+ * `staged`, the source stays, except for the default config.
  */
 export function mergeStagedConfigToViteConfig(
   projectPath: string,
   stagedConfig: JsonObject,
   silent = false,
   report?: MigrationReport,
-  { isDefault = false } = {},
+  { isDefault = false, source = 'package.json' } = {},
 ): boolean {
   const configs = detectConfigs(projectPath);
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
   const fullViteConfigPath = path.join(projectPath, viteConfig);
+  const sourcePath = path.join(projectPath, source);
+  const stagedJson = JSON.stringify(stagedConfig, null, 2);
+  const warnPreserved = (reason: string) => {
+    warnMigration(
+      `Preserved the lint-staged rules in ${displayRelative(sourcePath)} because ${reason}`,
+      report,
+    );
+  };
+  if (
+    hasConfigKey(fullViteConfigPath, 'staged') ||
+    configKeyOverride(fullViteConfigPath, 'staged') === 'always'
+  ) {
+    // An earlier merge already printed a reason to keep the same rules.
+    const isMerged =
+      report?.keptConfigs.includes(sourcePath) ||
+      hasSameSettings(fullViteConfigPath, 'staged', stagedJson);
+    if (!isMerged) {
+      warnPreserved(
+        `${displayRelative(fullViteConfigPath)} already has a staged config. Merge them manually.`,
+      );
+    }
+    return false;
+  }
 
   // Write staged config to a temp JSON file for mergeJsonConfig NAPI
   const tempJsonPath = path.join(projectPath, '.staged-config-temp.json');
-  fs.writeFileSync(tempJsonPath, JSON.stringify(stagedConfig, null, 2));
+  fs.writeFileSync(tempJsonPath, stagedJson);
 
+  const keepSource = !isDefault && canBeReplaced(fullViteConfigPath, 'staged');
   let result;
   try {
-    result = mergeJsonConfig(fullViteConfigPath, tempJsonPath, 'staged');
+    result = mergeJsonConfig(fullViteConfigPath, tempJsonPath, 'staged', keepSource);
   } finally {
     fs.unlinkSync(tempJsonPath);
   }
 
-  const keepSource = !isDefault && canBeReplaced(fullViteConfigPath, 'staged');
   if (result.updated) {
     fs.writeFileSync(fullViteConfigPath, result.content);
     rewriteViteConfigArgs(projectPath, report);
@@ -7249,16 +7378,15 @@ export function mergeStagedConfigToViteConfig(
       promptLog.success(`✔ Merged staged config into ${displayRelative(fullViteConfigPath)}`);
     }
     if (keepSource) {
-      warnMigration(
-        `Preserved the lint-staged rules because another object in ${viteConfig} can replace the merged staged config. Check that the merged config applies, then delete the rules.`,
-        report,
+      report?.keptConfigs.push(sourcePath);
+      warnPreserved(
+        `another object in ${displayRelative(fullViteConfigPath)} can also set the staged config. Check that the merged config applies, then delete the rules.`,
       );
     }
     return !keepSource;
   } else {
-    const isOverridden = configKeyOverride(fullViteConfigPath, 'staged') === 'always';
     warnMigration(
-      `Failed to merge staged config into ${displayRelative(fullViteConfigPath)}${isOverridden ? ` because ${mergeConflictReason(fullViteConfigPath, 'staged')}` : ''}`,
+      `Failed to merge staged config into ${displayRelative(fullViteConfigPath)}`,
       report,
     );
     infoMigration(

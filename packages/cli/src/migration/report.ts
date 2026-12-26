@@ -41,7 +41,10 @@ export interface MigrationReport {
   prettierMigrated: boolean;
   /** This run kept Prettier, because the Vite config cannot take its options. */
   prettierKept: boolean;
-  /** The configs that stay after a merge, because another object can replace the merged block. */
+  /**
+   * The configs that stay after a merge, because another object in the Vite config can set the same
+   * key. A `package.json` or `.lintstagedrc.json` stands for its lint-staged rules.
+   */
   keptConfigs: Array<string>;
   tsupMigrated: boolean;
   tsxMigrated: boolean;

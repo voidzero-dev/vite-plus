@@ -37,6 +37,8 @@ export type InitCommandInspection =
   | {
       handled: true;
       configKey: 'lint' | 'fmt';
+      /** Whether the command converts the settings of another formatter. */
+      isMigration: boolean;
       projectPath: string;
       viteConfigPathWithExistingKey?: string;
       configPathsAbsentBeforeRun: Array<string>;
@@ -136,6 +138,7 @@ export function inspectInitCommand(
   return {
     handled: true,
     configKey: spec.configKey,
+    isMigration: hasTriggerFlag(args, ['--migrate']),
     projectPath,
     viteConfigPathWithExistingKey:
       viteConfigPath && setsConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
@@ -152,7 +155,7 @@ export async function applyToolInitConfigToViteConfig(
   if (!inspection.handled) {
     return { handled: false };
   }
-  const { configKey, projectPath, configPathsAbsentBeforeRun } = inspection;
+  const { configKey, isMigration, projectPath, configPathsAbsentBeforeRun } = inspection;
   const generatedConfigPath = configPathsAbsentBeforeRun.find((file) =>
     fs.lstatSync(file, { throwIfNoEntry: false })?.isFile(),
   );
@@ -181,7 +184,14 @@ export async function applyToolInitConfigToViteConfig(
     fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
   }
 
-  const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey);
+  // A shared object can replace the default settings of `--init`, but not migrated settings.
+  const canBeReplaced = configKeyOverride(viteConfigPath, configKey) === 'possible';
+  const mergeResult = mergeJsonConfig(
+    viteConfigPath,
+    generatedConfigPath,
+    configKey,
+    isMigration && canBeReplaced,
+  );
   if (!mergeResult.updated) {
     throw new Error(
       configKey === 'lint'
@@ -191,7 +201,19 @@ export async function applyToolInitConfigToViteConfig(
   }
 
   fs.writeFileSync(viteConfigPath, mergeResult.content);
-  fs.rmSync(generatedConfigPath, { force: true });
+  const viteConfig = path.basename(viteConfigPath);
+  if (isMigration && configKeyOverride(viteConfigPath, configKey) === 'possible') {
+    warnMsg(
+      `Another object in ${viteConfig} can replace the ${configKey} config. Check that it applies, then delete ${path.basename(generatedConfigPath)}.`,
+    );
+  } else {
+    if (isMigration && canBeReplaced) {
+      warnMsg(
+        `The new ${configKey} config replaces the one that another object in ${viteConfig} can set.`,
+      );
+    }
+    fs.rmSync(generatedConfigPath, { force: true });
+  }
   await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));
   return {
     handled: true,

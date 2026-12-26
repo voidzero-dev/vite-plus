@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
@@ -313,6 +315,54 @@ export default defineConfig({
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(existing);
     expect(fs.existsSync(path.join(projectPath, '.oxlintrc.json'))).toBe(false);
   });
+
+  it.each([
+    [
+      'replaces the settings of a spread',
+      'export default defineConfig(() => ({ ...shared, base: "/" }));',
+      { production: '{"semi":false}', ci: '{"semi":false}' },
+    ],
+    [
+      'keeps the generated file if a call can replace them',
+      'export default Object.assign(defineConfig({ base: "/" }), shared);',
+      { production: '{"semi":false}', ci: '{"printWidth":120}' },
+    ],
+  ])(
+    'adds migrated Prettier settings to a config that depends on CI: %s',
+    async (_, config, fmt) => {
+      const projectPath = createTempDir();
+      const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+      fs.writeFileSync(
+        viteConfigPath,
+        `import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { fmt: { printWidth: 120 } } : {};\n${config}\n`,
+      );
+      const inspection = inspectInitCommand('fmt', ['--migrate=prettier'], projectPath);
+      const generated = path.join(projectPath, '.oxfmtrc.json');
+      fs.writeFileSync(generated, '{ "semi": false }');
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const result = await applyToolInitConfigToViteConfig(inspection);
+
+      const warning = warn.mock.calls.flat().join(' ');
+      warn.mockRestore();
+      const evaluate = (CI: string): string => {
+        const script = `const { default: config } = await import(${JSON.stringify(pathToFileURL(viteConfigPath).href)});
+console.log(JSON.stringify((typeof config === 'function' ? config({}) : config).fmt));`;
+        const args = ['--input-type=module', '-e', script];
+        const env = { ...process.env, CI };
+        return execFileSync(process.execPath, args, { encoding: 'utf8', env }).trim();
+      };
+      expect({ production: evaluate(''), ci: evaluate('1') }).toEqual(fmt);
+      expect(result.action).toBe('added');
+      const isReplaced = fmt.ci.includes('printWidth');
+      expect(fs.existsSync(generated)).toBe(isReplaced);
+      expect(warning).toContain(
+        isReplaced
+          ? 'Another object in vite.config.ts can replace the fmt config. Check that it applies, then delete .oxfmtrc.json.'
+          : 'The new fmt config replaces the one that another object in vite.config.ts can set.',
+      );
+    },
+  );
 
   it.each([
     'export default defineConfig({ fmt: {} });',

@@ -297,14 +297,15 @@ pub fn append_create_template(source: String, entry_json: String) -> MergeJsonCo
 /// * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
 /// * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
 /// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
-/// * `allow_override` - Merge even if `configKeyOverride` is `always`, for a caller that moves the
-///   block afterwards. Otherwise, such a merge reports `updated: false`.
+/// * `after_spreads` - Put the block after the last spread of each config object, so that the spread
+///   cannot replace it. This also replaces an existing block. Otherwise, the block comes first.
 ///
 /// # Returns
 ///
 /// Returns a `MergeJsonConfigResult` containing:
 /// - `content`: The updated vite config content
-/// - `updated`: Whether any changes were made
+/// - `updated`: Whether any changes were made. A block that another object always replaces is not a
+///   change.
 ///
 /// # Example
 ///
@@ -319,13 +320,13 @@ pub fn merge_json_config(
     vite_config_path: String,
     json_config_path: String,
     config_key: String,
-    allow_override: Option<bool>,
+    after_spreads: Option<bool>,
 ) -> Result<MergeJsonConfigResult> {
     let result = vp_migration::merge_json_config(
         Path::new(&vite_config_path),
         Path::new(&json_config_path),
         &config_key,
-        allow_override.unwrap_or(false),
+        after_spreads.unwrap_or(false),
     )
     .map_err(anyhow::Error::from)?;
 

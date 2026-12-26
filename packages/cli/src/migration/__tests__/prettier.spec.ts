@@ -279,14 +279,73 @@ export default defineConfig(config);
   });
 
   it.each([
-    ['a preset can set fmt', "import shared from '@repo/preset';", true],
-    ['a preset sets check', 'const shared = { check: { lint: false } };', false],
-    ['the config sets fmt', 'const shared = { fmt: {} };', false],
-  ])('sets --no-fmt in the hook after it keeps Prettier: %s', async (_, shared, noFmt) => {
+    ['a preset can set fmt', 'process.env.CI ? { fmt: {} } : {}', '{ ...preset }', true],
+    ['the preset sets fmt', '{ fmt: {} }', '{ ...preset }', false],
+    [
+      'the config enables lint',
+      'process.env.CI ? { fmt: {} } : {}',
+      '{ ...preset, check: { lint: true } }',
+      true,
+    ],
+    [
+      'the config enables Oxfmt',
+      'process.env.CI ? { fmt: {} } : {}',
+      '{ ...preset, check: { fmt: true } }',
+      false,
+    ],
+    [
+      'the function has two results',
+      'process.env.CI ? { fmt: {} } : {}',
+      "defineConfig((env) => { if (env.command === 'serve') return { ...preset }; return { ...preset }; })",
+      true,
+    ],
+    [
+      'both results leave lint on',
+      'process.env.CI ? { fmt: {} } : {}',
+      "defineConfig((env) => { if (env.command === 'serve') return { ...preset, check: { fmt: false } }; return { ...preset, check: { lint: true } }; })",
+      true,
+    ],
+    [
+      'only one result has check settings',
+      'process.env.CI ? { fmt: {} } : {}',
+      "defineConfig((env) => { if (env.command === 'serve') return { ...preset, check: { lint: true } }; return { ...preset }; })",
+      true,
+    ],
+    [
+      'a type assertion around check settings',
+      'process.env.CI ? { fmt: {} } : {}',
+      '{ ...preset, check: { lint: true } satisfies object }',
+      true,
+    ],
+    [
+      'a task with the name check',
+      'process.env.CI ? { fmt: {} } : {}',
+      "{ ...preset, run: { tasks: { check: 'vp lint' } } }",
+      true,
+    ],
+    [
+      'a type assertion around the format step',
+      'process.env.CI ? { fmt: {} } : {}',
+      '{ ...preset, check: { fmt: true } as const }',
+      false,
+    ],
+    [
+      'a variable turns on the format step',
+      'process.env.CI ? { fmt: {} } : {}, check = { fmt: true }',
+      '{ ...preset, check }',
+      false,
+    ],
+    [
+      'a spread turns on the format step',
+      'process.env.CI ? { fmt: {} } : {}, shared = { check: { fmt: true } }',
+      '{ ...shared, ...preset }',
+      false,
+    ],
+  ])('sets --no-fmt in the hook after it keeps Prettier: %s', async (_, preset, config, noFmt) => {
     writeProjectFile('package.json', { devDependencies: { prettier: '^3.0.0' } });
     writeProjectFile(
       'vite.config.ts',
-      `${shared}\nimport preset from '@repo/preset';\nexport default { ...preset, ...shared };\n`,
+      `import { defineConfig } from 'vite-plus';\nconst preset = ${preset};\nexport default ${config};\n`,
     );
     writeProjectFile('.prettierrc.json', { semi: false });
     const report = createMigrationReport();
@@ -313,6 +372,77 @@ export default defineConfig(config);
         `"*": "vp check --fix${noFmt ? ' --no-fmt' : ''}"`,
       );
     }
+  });
+
+  it('keeps --no-fmt if only a workspace package has Prettier', async () => {
+    const packages = [{ name: 'app', path: 'packages/app' }];
+    writeProjectFile('package.json', {});
+    writeProjectFile('packages/app/package.json', { devDependencies: { prettier: '^3.0.0' } });
+    writeProjectFile('.prettierrc.json', { semi: false });
+    writeProjectFile(
+      'vite.config.ts',
+      'export default { ...(process.env.CI ? { fmt: { semi: false } } : {}) };\n',
+    );
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', packages, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('skipped');
+    expect(installGitHooks(projectPath, true, report, undefined, packages)).toBe(true);
+
+    expect(fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8')).toContain(
+      '"*": "vp check --fix --no-fmt"',
+    );
+  });
+
+  it.each([
+    [
+      "import preset from '@repo/preset';",
+      '...preset',
+      'another object in vite.config.ts can turn',
+    ],
+    [
+      'const preset = process.env.CI ? { check: { lint: false } } : {};',
+      '...preset',
+      'another object in vite.config.ts can turn',
+    ],
+    [
+      'const preset = { check: { lint: false } };',
+      '...preset',
+      'another object in vite.config.ts can turn',
+    ],
+    ['', 'check: { lint: false }', 'the check config in vite.config.ts turns'],
+    ['', 'check: { lint: !process.env.CI }', 'the check config in vite.config.ts can turn'],
+    ['', 'check: { ...shared }', 'the check config in vite.config.ts can turn'],
+    ['', '', 'another object in vite.config.ts can turn', 'mergeConfig(base, CONFIG)'],
+    ['', 'check: {},', 'another object in vite.config.ts can turn', 'mergeConfig(base, CONFIG)'],
+  ])('adds no hook after it keeps Prettier if lint can be off: %s %s', async (...parameters) => {
+    const [declaration, property, reason, wrapper = 'CONFIG'] = parameters;
+    const pkg = { devDependencies: { prettier: '^3.0.0' } };
+    writeProjectFile('package.json', pkg);
+    const config = wrapper.replace('CONFIG', `{ ...shared, ${property} }`);
+    const viteConfig = `import { mergeConfig } from 'vite-plus';\nimport base from './base.ts';\n${declaration}\nconst shared = process.env.CI ? { fmt: {} } : {};\nexport default ${config};\n`;
+    writeProjectFile('vite.config.ts', viteConfig);
+    writeProjectFile('.prettierrc.json', { semi: false });
+    const report = createMigrationReport();
+    await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+      silent: true,
+      report,
+    });
+    expect(report.prettierKept).toBe(true);
+    report.warnings.length = 0;
+
+    expect(installGitHooks(projectPath, true, report)).toBe(false);
+
+    expect(fs.readFileSync(path.join(projectPath, 'vite.config.ts'), 'utf8')).toBe(viteConfig);
+    expect(readJsonFile(path.join(projectPath, 'package.json'))).toEqual(pkg);
+    expect(fs.existsSync(path.join(projectPath, '.vite-hooks'))).toBe(false);
+    expect(report.warnings).toEqual([
+      `Skipped the pre-commit hook because ${reason} off lint, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to vite.config.ts, then run \`vp migrate --full\` again.`,
+    ]);
   });
 
   it('still fails on other Oxfmt errors and keeps Prettier', async () => {

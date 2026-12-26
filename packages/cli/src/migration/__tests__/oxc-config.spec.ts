@@ -22,6 +22,7 @@ import {
   rewriteMonorepo,
   rewriteStandaloneProject,
 } from '../migrator.ts';
+import { rewriteOxcConfigArgs } from '../migrator/oxc-config.ts';
 import { createMigrationReport } from '../report.ts';
 
 const VITE_CONFIG = `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({});\n`;
@@ -442,8 +443,8 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
   });
 
   it.each([
-    ['a spread', '({ ...shared })', /\{\s*\.\.\.shared,\s*fmt: fmtConfig\s*\}/],
-    ['a default block', '({ fmt: {}, ...shared })', /\{\s*\.\.\.shared,\s*fmt: fmtConfig\s*\}/],
+    ['a spread', '({ ...shared })', /\{\s*\.\.\.shared,\s*fmt: fmtConfig,\s*\}/],
+    ['a default block', '({ fmt: {}, ...shared })', /\{\s*\.\.\.shared,\s*fmt: fmtConfig,\s*\}/],
     ['a variable', '{ return shared; }', /return \{\s*\.\.\.shared,\s*fmt: fmtConfig,?\s*\}/],
   ])('replaces the fmt block of a shared object in %s', (_, body, expected) => {
     write(
@@ -455,6 +456,44 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     connectOxcConfigs([root], true);
 
     expect(read('vite.config.ts')).toMatch(expected);
+  });
+
+  it.each([
+    ['oxlint.config.ts', 'lint', { rules: { 'no-debugger': 'error' } }],
+    ['oxfmt.config.ts', 'fmt', { semi: false }],
+  ])('does not import %s if the exported object replaces the %s block', (file, key, block) => {
+    const viteConfig = `import { defineConfig, type ConfigEnv } from 'vite-plus';\n\nconst app = defineConfig(() => ({ server: { port: 3000 } }));\n\nexport default (env: ConfigEnv) => ({ ...app(env), ${key}: ${JSON.stringify(block)} });\n`;
+    write('vite.config.ts', viteConfig);
+    write(file, 'export default {};\n');
+    const pkg = { name: 'app', scripts: { check: `vp ${key} -c ${file} test.js` } };
+    write('package.json', pkg);
+    const report = createMigrationReport();
+
+    expect(connectOxcConfigs([root], true, report)).toBe(false);
+    rewriteOxcConfigArgs([root], report);
+
+    expect(read('vite.config.ts')).toBe(viteConfig);
+    expect(readJsonFile(path.join(root, 'package.json'))).toEqual(pkg);
+    expect(report.warnings).toEqual([
+      `\`vp ${key}\` does not read ${displayRelative(path.join(root, file))}, and migration could not add it to vite.config.ts. Import it there as the ${key} config.`,
+      `The check command in ${displayRelative(path.join(root, 'package.json'))} passes ${file} with -c. \`vp lint\` and \`vp fmt\` accept only a Vite config there.`,
+    ]);
+  });
+
+  it('warns if another function can still replace the imported config', () => {
+    write(
+      'vite.config.ts',
+      `import { defineConfig } from 'vite-plus';\nimport { withPreset } from '@repo/preset';\n\nexport default withPreset(defineConfig({}));\n`,
+    );
+    write('oxlint.config.ts', 'export default {};\n');
+    const report = createMigrationReport();
+
+    expect(connectOxcConfigs([root], true, report)).toBe(true);
+
+    expect(read('vite.config.ts')).toContain('...lintConfig');
+    expect(report.warnings).toEqual([
+      'Another object in vite.config.ts can replace the lint config that migration added. Check that `vp lint` uses the settings of oxlint.config.ts.',
+    ]);
   });
 
   it('lists the config in the composite project of the Vite config', () => {
@@ -619,6 +658,44 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       expect(warnings).toEqual([expect.stringContaining('`vp lint` does not read')]);
       const [, message] = warnings[0].split(' would report ');
       expect(message.replace(`${displayRelative(fs.realpathSync(root))}/`, '')).toContain(reason);
+    });
+
+    it.each([
+      ['only declarations', undefined, true],
+      ['a module', 'export default { fmt: { printWidth: 120 }, lint: {} };\n', false],
+    ])('keeps .oxfmtrc.json with a typed preset that has %s', (_, module, isMerged) => {
+      fs.rmSync(path.join(root, 'packages/app/oxlint.config.ts'));
+      write('packages/app/.oxfmtrc.json', { semi: false, singleQuote: true });
+      write(
+        'packages/app/vite.config.ts',
+        `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n`,
+      );
+      const isLintTyped = module !== undefined;
+      writePackage('@app/config', {
+        index: `declare const shared: { fmt: { printWidth: number }${isLintTyped ? '; lint: {}' : ''} };\nexport default shared;\n`,
+      });
+      write('node_modules/@app/config/package.json', { name: '@app/config', type: 'module' });
+      if (module) {
+        write('node_modules/@app/config/index.js', module);
+      }
+      writeProject({ noEmit: true, strict: true });
+      expect(compile(NODE_PROJECT)).toEqual([]);
+
+      const { warnings } = migrate(['packages/app']);
+      injectLintTypeCheckDefaults(path.join(root, 'packages/app'), true);
+
+      expect(compile(NODE_PROJECT)).toEqual([]);
+      expect(exists('packages/app/.oxfmtrc.json')).toBe(true);
+      const viteConfig = read('packages/app/vite.config.ts');
+      expect(/\.\.\.shared,\s*fmt: \{[^}]*singleQuote/.test(viteConfig)).toBe(isMerged);
+      expect(viteConfig.includes('lint:')).toBe(!isLintTyped);
+      expect(warnings).toEqual([
+        expect.stringMatching(
+          isMerged
+            ? /^Preserved .*\.oxfmtrc\.json because another object in vite\.config\.ts can also set the fmt config\. /
+            : /^Preserved .*\.oxfmtrc\.json because vite\.config\.ts already has a fmt config\. /,
+        ),
+      ]);
     });
 
     it.each<[string, () => void]>([

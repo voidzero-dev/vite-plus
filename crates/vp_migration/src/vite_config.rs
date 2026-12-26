@@ -40,14 +40,15 @@ pub struct MergeResult {
 /// * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
 /// * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc.json, .oxfmtrc.json)
 /// * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
-/// * `allow_override` - Merge even if the block has no effect, for a caller that moves the block
-///   afterwards
+/// * `after_spreads` - Put the block after the last spread of each config object, so that the spread
+///   cannot replace it. This also replaces an existing block. Without this option, the block is the
+///   first property, so that a spread or another property can replace it.
 ///
 /// # Returns
 ///
 /// Returns a `MergeResult` containing:
 /// - `content`: The updated vite config content
-/// - `updated`: Whether any changes were made
+/// - `updated`: Whether any changes were made. A block that always has no effect is not a change.
 ///
 /// # Example
 ///
@@ -78,47 +79,72 @@ pub fn merge_json_config(
     vite_config_path: &Path,
     json_config_path: &Path,
     config_key: &str,
-    allow_override: bool,
+    after_spreads: bool,
 ) -> Result<MergeResult, Error> {
     // Read the vite config file
     let vite_config_content = std::fs::read_to_string(vite_config_path)?;
-    if !allow_override && !block_applies(vite_config_path, config_key)? {
-        return Ok(MergeResult { content: vite_config_content, updated: false });
-    }
 
     // Read the JSON/JSONC config file directly
     // JSON/JSONC content is valid JS (comments are valid in JS too)
     let js_config = std::fs::read_to_string(json_config_path)?;
 
-    // Merge the config
-    merge_json_config_content(vite_config_path, &vite_config_content, &js_config, config_key)
+    let position = if after_spreads { Position::AfterSpreads } else { Position::First };
+    let result = merge_json_config_content(
+        vite_config_path,
+        &vite_config_content,
+        &js_config,
+        config_key,
+        position,
+    )?;
+    // Another value can replace the whole object with the block, such as in a function around it.
+    if result.updated && !block_applies(vite_config_path, &result.content, config_key)? {
+        return Ok(MergeResult { content: vite_config_content, updated: false });
+    }
+    Ok(result)
 }
 
-/// Prepend the JSON config under `config_key` in each supported Vite config object.
+/// Where a merge puts a block in a config object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    First,
+    /// After the last spread, or first if the object has no spread
+    AfterSpreads,
+}
+
+/// Add the JSON config under `config_key` to each supported Vite config object.
 fn merge_json_config_content(
     vite_config_path: &Path,
     vite_config_content: &str,
     ts_config: &str,
     config_key: &str,
+    position: Position,
 ) -> Result<MergeResult, Error> {
     let mut config = strip_schema_property(ts_config);
     let trimmed = config.trim_end();
     let value_end = value_end_before_line_comments(trimmed).unwrap_or(trimmed.len());
     config.to_mut().insert(value_end, ',');
     // A branch the merge rules cannot rewrite would silently lose the merged config.
-    prepend_config_property(vite_config_path, vite_config_content, config_key, &config, true)
+    insert_config_property(
+        vite_config_path,
+        vite_config_content,
+        config_key,
+        &config,
+        position,
+        true,
+    )
 }
 
-/// Insert `config_key` as the first property of each Vite config object. `value` ends with the
-/// comma of the property and can have a line comment after it.
+/// Insert `config_key` at `position` in each Vite config object. `value` ends with the comma of the
+/// property and can have a line comment after it.
 ///
 /// The insertion keeps the source text of the other properties. A replacement of the whole object
 /// would indent it again, which changes the lines of a template literal.
-fn prepend_config_property(
+fn insert_config_property(
     vite_config_path: &Path,
     content: &str,
     config_key: &str,
     value: &str,
+    position: Position,
     require_complete: bool,
 ) -> Result<MergeResult, Error> {
     let grep = SupportLang::TypeScript.ast_grep(content);
@@ -131,7 +157,7 @@ fn prepend_config_property(
 
     let mut edits: Vec<_> = configs
         .iter()
-        .flat_map(|config| property_insertion(&content, config, config_key, value))
+        .flat_map(|config| property_insertion(&content, config, config_key, value, position))
         .collect();
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     for (range, replacement) in edits {
@@ -151,13 +177,14 @@ fn is_in_projects<D: Doc>(node: &Node<'_, D>) -> bool {
     })
 }
 
-/// The edits that put `config_key` first in `config`: an object literal, or the variable of a
+/// The edits that put `config_key` at `position` in `config`: an object literal, or the variable of a
 /// `return config` statement, which becomes `return { ..., ...config }`.
 fn property_insertion<D: Doc>(
     content: &str,
     config: &Node<'_, D>,
     config_key: &str,
     value: &str,
+    position: Position,
 ) -> Vec<(Range<usize>, String)> {
     let line_start = content[..config.range().start].rfind('\n').map_or(0, |index| index + 1);
     let line = &content[line_start..];
@@ -170,8 +197,12 @@ fn property_insertion<D: Doc>(
 
     let children: Vec<_> = config.children().collect();
     let [open, middle @ .., close] = children.as_slice() else {
-        let variable = config.text();
-        let object = format!("{{\n{inner}{}\n{inner}...{variable},\n{outer}}}", property(&inner));
+        let mut lines = [property(&inner), format!("...{},", config.text())];
+        if position == Position::AfterSpreads {
+            lines.reverse();
+        }
+        let [first, last] = lines;
+        let object = format!("{{\n{inner}{first}\n{inner}{last}\n{outer}}}");
         return vec![(config.range(), object)];
     };
     let (Some(first), Some(last)) = (middle.first(), middle.last()) else {
@@ -180,14 +211,86 @@ fn property_insertion<D: Doc>(
     };
 
     let before = open.range().end..first.range().start;
-    if let Some((_, indent)) = content[before.clone()].rsplit_once('\n') {
+    let after = last.range().end..close.range().start;
+    let indent = content[before.clone()].rsplit_once('\n').map(|(_, indent)| indent);
+    let close_line =
+        (!content[after.clone()].contains('\n')).then(|| (after, format!("\n{outer}")));
+
+    if position == Position::AfterSpreads {
+        // The start of the next property or comment, without the comma after `index`
+        let next = |index: usize| {
+            let comma = middle[index + 1..]
+                .iter()
+                .position(|child| child.kind() != "comment")
+                .map(|offset| index + 1 + offset)
+                .filter(|comma| middle[*comma].kind() == ",");
+            (comma, middle.get(comma.unwrap_or(index) + 1).unwrap_or(close).range().start)
+        };
+        let spread = middle.iter().rposition(|child| child.kind() == "spread_element");
+        let existing = middle.iter().rposition(|child| property_sets_key(child, config_key));
+        if let Some(existing) = existing.filter(|existing| spread.is_none_or(|s| s < *existing)) {
+            let (comma, _) = next(existing);
+            let range = middle[existing].range();
+            let end = comma.map_or(range.end, |comma| middle[comma].range().end);
+            // A comment at the end of the value must not hide the code after it.
+            let last_line = value.trim_end().lines().next_back();
+            let has_comment = last_line.is_some_and(|line| line.contains("//"));
+            let line_break = if has_comment { "\n" } else { "" };
+            return vec![(range.start..end, format!("{}{line_break}", property(&inner)))];
+        }
+        if let Some(spread) = spread {
+            let indent = indent.unwrap_or(&inner);
+            let mut edits = Vec::new();
+            if let Some(existing) = existing {
+                edits.push((middle[existing].range().start..next(existing).1, String::new()));
+            }
+            if !content[before.clone()].contains('\n') {
+                edits.push((before, format!("\n{indent}")));
+            }
+            let (comma, mut following) = next(spread);
+            let mut end =
+                comma.map_or(middle[spread].range().end, |comma| middle[comma].range().end);
+            let mut separator = if comma.is_some() { "" } else { "," };
+            // `...shared, // comment`. On one line, a comment can also be for the next property.
+            let line_end = content[end..].find('\n').map_or(content.len(), |offset| end + offset);
+            let is_on_line = |child: &&Node<'_, D>| (end..line_end).contains(&child.range().start);
+            let on_line: Vec<_> =
+                middle[comma.unwrap_or(spread) + 1..].iter().take_while(is_on_line).collect();
+            if on_line.iter().all(|child| child.kind() == "comment")
+                && let Some(comment) = on_line.first()
+            {
+                if comma.is_none() {
+                    edits.push((end..end, separator.to_owned()));
+                    separator = "";
+                }
+                end = comment.range().end;
+                following = middle
+                    .iter()
+                    .find(|child| child.range().start >= end)
+                    .unwrap_or(close)
+                    .range()
+                    .start;
+            }
+            let block = format!("{separator}\n{indent}{}", property(indent));
+            let is_last = following == close.range().start;
+            if content[end..following].contains('\n') {
+                edits.push((end..end, block));
+            } else {
+                let line_break = if is_last { &outer } else { &indent };
+                edits.push((end..following, format!("{block}\n{line_break}")));
+            }
+            if !is_last {
+                edits.extend(close_line);
+            }
+            return edits;
+        }
+    }
+
+    if let Some(indent) = indent {
         return vec![(before.end..before.end, format!("{}\n{indent}", property(indent)))];
     }
     let mut edits = vec![(before, format!("\n{inner}{}\n{inner}", property(&inner)))];
-    let after = last.range().end..close.range().start;
-    if !content[after.clone()].contains('\n') {
-        edits.push((after, format!("\n{outer}")));
-    }
+    edits.extend(close_line);
     edits
 }
 
@@ -1468,7 +1571,7 @@ fn strip_import_comments(input: &str) -> String {
     output
 }
 
-/// Rules that find these Vite config shapes. `prepend_config_property` adds a property to each:
+/// Rules that find these Vite config shapes. `insert_config_property` adds a property to each:
 /// 1. For object literal: `defineConfig({ ... })`
 /// 2. For arrow function with direct return: `defineConfig((env) => ({ ... }))`, also `async`
 ///    and with any parameters
@@ -1477,7 +1580,6 @@ fn strip_import_comments(input: &str) -> String {
 /// 5. For plain object export: `export default { ... }`
 /// 6. For satisfies pattern: `export default { ... } satisfies Type`
 ///
-/// The property is placed first to avoid trailing comma issues.
 const MERGE_CONFIG_RULES: &str = r"---
 id: merge-json-config-object
 language: TypeScript
@@ -1600,10 +1702,19 @@ pub fn merge_tsdown_config(
     tsdown_config_path: &str,
 ) -> Result<MergeResult, Error> {
     let vite_config_content = std::fs::read_to_string(vite_config_path)?;
-    if !block_applies(vite_config_path, "pack")? {
-        return Ok(MergeResult { content: vite_config_content, updated: false });
-    }
-    merge_tsdown_config_content(vite_config_path, &vite_config_content, tsdown_config_path)
+    let position = match config_key_override(vite_config_path, "pack")? {
+        KeyOverride::Always => {
+            return Ok(MergeResult { content: vite_config_content, updated: false });
+        }
+        KeyOverride::Possible => Position::AfterSpreads,
+        KeyOverride::Never => Position::First,
+    };
+    merge_tsdown_config_content(
+        vite_config_path,
+        &vite_config_content,
+        tsdown_config_path,
+        position,
+    )
 }
 
 /// Merge tsdown config into vite config content
@@ -1617,6 +1728,7 @@ fn merge_tsdown_config_content(
     vite_config_path: &Path,
     vite_config_content: &str,
     tsdown_config_path: &str,
+    position: Position,
 ) -> Result<MergeResult, Error> {
     // Check if already migrated (idempotency check)
     if vite_config_content.contains("import tsdownConfig from") {
@@ -1639,11 +1751,12 @@ fn merge_tsdown_config_content(
         format!("import tsdownConfig from '{import_path}';\n\n{vite_config_content}");
 
     // Step 2: Add pack: tsdownConfig to defineConfig reachable from the default export
-    let result = prepend_config_property(
+    let result = insert_config_property(
         vite_config_path,
         &content_with_import,
         "pack",
         "tsdownConfig,",
+        position,
         false,
     )?;
     if !result.updated {
@@ -1718,7 +1831,13 @@ mod tests {
         config: &str,
         config_key: &str,
     ) -> Result<MergeResult, Error> {
-        super::merge_json_config_content(Path::new(""), content, config, config_key)
+        super::merge_json_config_content(
+            Path::new(""),
+            content,
+            config,
+            config_key,
+            Position::First,
+        )
     }
 
     fn upsert_json_config_content(
@@ -1730,7 +1849,7 @@ mod tests {
     }
 
     fn merge_tsdown_config_content(content: &str, tsdown: &str) -> Result<MergeResult, Error> {
-        super::merge_tsdown_config_content(Path::new(""), content, tsdown)
+        super::merge_tsdown_config_content(Path::new(""), content, tsdown, Position::First)
     }
 
     // ── has_config_key ────────────────────────────────────────────────────
@@ -2188,6 +2307,7 @@ export default defineConfig({callback} ({{
             ("const base = { fmt: {} }; const shared = { ...base };", "() => ({ ...shared })"),
             ("let shared = { fmt: {} }; shared.base = '/';", "() => ({ ...shared })"),
             (shared, "{ ...Object.assign({}, shared) }"),
+            ("const app = {}; const ref = app; Object.assign(app, { fmt: {} });", "{ ...ref }"),
             (shared, "{ ...mergeConfig(shared, {}) }"),
             ("", "() => { const shared = { fmt: {} }; return { ...shared }; }"),
             ("", "() => { switch (1) { case 1: const config = { fmt: {} }; return config; } }"),
@@ -2307,6 +2427,107 @@ function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
                 "",
                 "() => { const config = {}; [apply].forEach((change) => change(config)); return config; }",
             ),
+            // The file changes the variable through another name.
+            (
+                "const app = {}; const lib = {}; for (const config of [app, lib]) { Object.assign(config, { fmt: {} }); }",
+                "(env) => ({ ...(env.mode === 'lib' ? lib : app) })",
+            ),
+            (
+                "const app = {}; let config; for (config of [app]) { Object.assign(config, load()); }",
+                "{ ...app }",
+            ),
+            ("const app = {}; const ref = app; Object.assign(ref, { fmt: {} });", "{ ...app }"),
+            (
+                "const app = {}; const first = app, ref = first as object; Object.assign(ref, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const first = app, other = app; Object.assign(first, { fmt: {} });",
+                "{ ...other }",
+            ),
+            ("const app = {}; let ref; ref = app; Object.assign(ref, { fmt: {} });", "{ ...app }"),
+            ("const app = {}; const ref = ci ? app : {}; ref[key] = {};", "{ ...app }"),
+            ("const app = {}; const ref = app; apply(ref);", "{ ...app }"),
+            (
+                "const app = {}; const ref = Object.assign(app, {}); Object.assign(ref, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; [app].forEach((config) => Object.assign(config, { fmt: {} }));",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const add = (config) => Object.assign(config, { fmt: {} }); [app].map(add);",
+                "{ ...app }",
+            ),
+            ("import { add } from 'preset'; const app = {}; [app].forEach(add);", "{ ...app }"),
+            (
+                "const app = {}; const configs = { app }; Object.assign(configs.app, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const configs = { app }; for (const name in configs) { configs[name][key] = {}; }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; for (const [, config] of Object.entries({ app })) { Object.assign(config, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const { app: ref } = { app }; Object.assign(ref, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const configs = []; configs.push(app); for (const config of configs) { Object.assign(config, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const configs = new Map([['app', app]]); Object.assign(configs.get('app'), { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const registry = {}; registry.app = app; Object.assign(registry.app, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; function find() { return app; } Object.assign(find(), { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const apply = (config) => { const ref = config; Object.assign(ref, { fmt: {} }); }; apply(app);",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; Object.values({ app }).forEach((config) => Object.assign(config, { fmt: {} }));",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; for (const [, config] of Object.entries({ app }).filter(isUsed)) { Object.assign(config, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; Object.keys(shared).reduce((result, key) => { result[key] = shared[key]; return result; }, app);",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const lib = {}; const same = (config) => config; for (const config of [same(lib), same(app)]) { Object.assign(config, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            ("const app = {}; const apply = create(); [app].forEach(apply);", "{ ...app }"),
+            (
+                "const app = {}; const helpers = { apply }; [app].forEach(helpers.apply);",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; function apply({ config }) { Object.assign(config, { fmt: {} }); return []; } const plugins = apply({ config: app });",
+                "{ ...app }",
+            ),
+            ("const app = {}; ci && apply({ app });", "{ ...app }"),
+            ("const app = {}; ci ? apply({ app }) : undefined;", "{ ...app }"),
+            ("const app = {}; void apply({ app });", "{ ...app }"),
+            ("const app = {}; apply({ app }).then(done);", "{ ...app }"),
+            ("const app = {}; await Promise.all([apply({ app })]);", "{ ...app }"),
+            ("const app = {}; steps.forEach((step) => step({ app }));", "{ ...app }"),
         ] {
             let source = format!("{declaration}\nexport default defineConfig({argument});\n");
             assert_eq!(key_override(&source, "fmt"), KeyOverride::Possible, "{source}");
@@ -2378,6 +2599,55 @@ function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
             ),
             // The own property replaces the spread.
             (shared, "{ ...shared, fmt: {} }"),
+            // The statement changes another object, or adds other keys.
+            (
+                "const app = {}; for (const config of [app]) { Object.assign(config, { base: '/' }); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const ref = { ...app }; Object.assign(ref, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const ref = mergeConfig(app, {}); Object.assign(ref, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = { build: {} }; const build = app.build; Object.assign(build, { fmt: {} });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; const other = {}; for (const config of [other]) { Object.assign(config, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; function load(app) { const ref = app; Object.assign(ref, { fmt: {} }); }",
+                "{ ...app }",
+            ),
+            ("const app = {}; const names = [app].map((config) => config.name);", "{ ...app }"),
+            (
+                "const app = {}; const names = [app].map((config) => config.name); for (const name of names) { join('dist', name); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = { build: {} }; for (const [name, config] of Object.entries({ app })) { config.build.outDir = join('dist', name); }",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; Object.entries({ app }).filter(([name]) => name).forEach(([name, config]) => { config.base = join('/', name); });",
+                "{ ...app }",
+            ),
+            (
+                "const app = {}; for (const config of Object.values({ app })) { config.base = join('/', config.name); }",
+                "{ ...app }",
+            ),
+            ("const app = {}; writeFileSync('app.json', JSON.stringify(app));", "{ ...app }"),
+            (
+                "const app = {}; const define = { app: JSON.stringify(app) }; define[key] = '';",
+                "{ ...app }",
+            ),
+            ("const app = {}; const used = [app].filter(Boolean);", "{ ...app }"),
+            ("const app = {}; const env = load({ app });", "{ ...app }"),
         ] {
             let source = format!("{declaration}\nexport default defineConfig({argument});\n");
             assert_eq!(key_override(&source, "fmt"), KeyOverride::Never, "{source}");
@@ -2423,6 +2693,32 @@ function withFmt(config) { const next = config; return { ...next, fmt: {} }; }";
         write("nested/without.ts", "import { base } from '../with-fmt';\nexport default base;\n");
         write("mutated.ts", "export const shared = {};\nshared.fmt = {};\n");
         write("common.cts", "module.exports = { fmt: {} };\n");
+        write("interop.cjs", "exports.fmt = {};\nexports.default = {};\n");
+        write("marked.cjs", "module.exports = { __esModule: true, default: { fmt: {} } };\n");
+        write(
+            "alias.cjs",
+            "const config = (module.exports = {});\nObject.assign(config, { fmt: {} });\n",
+        );
+        write("same-alias.cjs", "const config = (module.exports = {});\nconfig.base = '/';\n");
+        write("escaped.cjs", "module.exports = {};\nrequire('./apply').apply(module.exports);\n");
+        write(
+            "loop.cjs",
+            "module.exports = {};\nfor (const key of keys) { module.exports[key] = load(key); }\n",
+        );
+        write(
+            "chain.cjs",
+            "exports = module.exports = {};\nObject.assign(exports, { fmt: {} });\n",
+        );
+        write(
+            "types.ts",
+            "export const base = '/';
+export type { fmt } from './other';
+export { type fmt } from './other';
+export interface fmt {}
+",
+        );
+        write("named.mjs", "export const fmt = {};\nexport default { base: '/' };\n");
+        write("star.mjs", "export * from './named.mjs';\nexport default {};\n");
         write(
             "create.ts",
             "export function createBase() { return { base: '/' }; }
@@ -2521,7 +2817,39 @@ export function apply(config) { Object.assign(config, { fmt: {} }); }
 
         for (declaration, properties, expected) in [
             ("const shared = require('./common.cjs');", "...shared", KeyOverride::Always),
-            ("import * as shared from './with-fmt';", "...shared", KeyOverride::Possible),
+            ("const shared = require('./marked.cjs').default;", "...shared", KeyOverride::Possible),
+            ("import shared from './marked.cjs';", "...shared", KeyOverride::Possible),
+            ("import shared from './alias.cjs';", "...shared", KeyOverride::Possible),
+            ("import shared from './same-alias.cjs';", "...shared", KeyOverride::Never),
+            ("import shared from './escaped.cjs';", "...shared", KeyOverride::Possible),
+            ("import shared from './loop.cjs';", "...shared", KeyOverride::Possible),
+            ("import shared from './chain.cjs';", "...shared", KeyOverride::Possible),
+            (
+                "let shared = await import('./named.mjs'); if (ci) shared = await import('./with-fmt');",
+                "...shared.default",
+                KeyOverride::Possible,
+            ),
+            (
+                "let { base } = require('./with-fmt.ts'); if (ci) base = load();",
+                "...base",
+                KeyOverride::Possible,
+            ),
+            ("import * as shared from './types.ts';", "...shared", KeyOverride::Never),
+            // `require` returns the exports of an ES module, and not its default export.
+            ("const shared = require('./named.mjs');", "...shared", KeyOverride::Always),
+            ("const shared = require('./named.mjs');", "...shared.default", KeyOverride::Never),
+            ("const shared = require('./with-fmt.ts');", "...shared", KeyOverride::Never),
+            ("const shared = require('./with-fmt.ts');", "...shared.default", KeyOverride::Always),
+            ("const shared = require('./star.mjs');", "...shared", KeyOverride::Possible),
+            ("", "...require('./named.mjs')", KeyOverride::Always),
+            ("const shared = await import('./named.mjs');", "...shared", KeyOverride::Always),
+            ("const shared = await import('./common.cjs');", "...shared", KeyOverride::Possible),
+            ("import shared from './named.mjs';", "...shared", KeyOverride::Never),
+            ("import shared from './interop.cjs';", "...shared", KeyOverride::Possible),
+            ("const shared = require('./interop.cjs');", "...shared", KeyOverride::Possible),
+            ("import * as shared from './named.mjs';", "...shared", KeyOverride::Always),
+            ("import * as shared from './with-fmt';", "...shared", KeyOverride::Never),
+            ("import * as shared from './star.mjs';", "...shared", KeyOverride::Possible),
             ("import * as shared from './with-fmt';", "...shared.base", KeyOverride::Never),
             ("import * as shared from './with-fmt';", "...shared.default", KeyOverride::Always),
             ("import shared from './with-fmt';", "...shared.base", KeyOverride::Possible),
@@ -2593,6 +2921,38 @@ export function apply(config) { Object.assign(config, { fmt: {} }); }
                 let actual = config_key_override(&vite_config, "fmt").unwrap();
                 assert_eq!(actual, expected, "{first} {second}");
             }
+        }
+
+        // An installed package can prove that it sets the key, but not that it never does.
+        write(
+            "node_modules/@app/config/package.json",
+            r#"{ "name": "@app/config", "exports": { ".": "./index.js", "./cjs": "./common.cjs" } }"#,
+        );
+        write(
+            "node_modules/@app/config/index.js",
+            "import { fmt } from './fmt.js';
+const shared = { fmt };
+export { fmt, shared as default };
+export const base = { base: '/' };
+export const inCi = process.env.CI ? shared : {};
+export const create = () => shared;
+",
+        );
+        write("node_modules/@app/config/fmt.js", "export const fmt = {};\n");
+        write("node_modules/@app/config/common.cjs", "module.exports = { fmt: {} };\n");
+        for (declaration, value, expected) in [
+            ("import shared from '@app/config';", "shared", KeyOverride::Always),
+            ("import * as shared from '@app/config';", "shared", KeyOverride::Always),
+            ("import shared from '@app/config/cjs';", "shared", KeyOverride::Always),
+            ("const shared = require('@app/config/cjs');", "shared", KeyOverride::Always),
+            ("import { base } from '@app/config';", "base", KeyOverride::Possible),
+            ("import { inCi } from '@app/config';", "inCi", KeyOverride::Possible),
+            ("import { create } from '@app/config';", "create()", KeyOverride::Possible),
+            ("import shared from '@app/missing';", "shared", KeyOverride::Possible),
+        ] {
+            let source = format!("{declaration}\nexport default defineConfig({{ ...{value} }});\n");
+            let vite_config = write("vite.config.ts", &source);
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
         }
 
         // The package file selects the module.
@@ -2672,7 +3032,108 @@ export default (options) => defineConfig({ build: { lib: options } });
 
         let result = merge_json_config(&vite_config, &json_config, "fmt", true).unwrap();
         assert!(result.updated);
-        assert!(result.content.contains("fmt: {},\n  ...shared"), "{}", result.content);
+        assert!(result.content.contains("...shared,\n  fmt: {},\n}"), "{}", result.content);
+
+        // The spread is in another object, which always sets the key.
+        let source = "const app = defineConfig(() => ({ base: '/' }));\nexport default (env) => ({ ...app(env), fmt: {} });\n";
+        std::fs::write(&vite_config, source).unwrap();
+        let result = merge_json_config(&vite_config, &json_config, "fmt", true).unwrap();
+        assert!(!result.updated);
+        assert_eq!(result.content, source);
+    }
+
+    #[test]
+    fn test_merge_json_config_after_spreads() {
+        for (config, expected) in [
+            ("{ ...shared }", "{\n  ...shared,\n  fmt: {},\n}"),
+            ("{ ...shared, }", "{\n  ...shared,\n  fmt: {},\n}"),
+            ("{ base: '/' }", "{\n  fmt: {},\n  base: '/'\n}"),
+            ("{}", "{\n  fmt: {},\n}"),
+            ("{ ...shared, base: '/' }", "{\n  ...shared,\n  fmt: {},\n  base: '/'\n}"),
+            (
+                "{ ...first, base: '/', ...second, build: {} }",
+                "{\n  ...first, base: '/', ...second,\n  fmt: {},\n  build: {}\n}",
+            ),
+            ("{\n  ...shared\n}", "{\n  ...shared,\n  fmt: {},\n}"),
+            (
+                "{\n    ...shared,\n    base: '/',\n}",
+                "{\n    ...shared,\n    fmt: {},\n    base: '/',\n}",
+            ),
+            (
+                "{\n  ...shared, // Shared by the apps\n  // The base\n  base: '/',\n}",
+                "{\n  ...shared, // Shared by the apps\n  fmt: {},\n  // The base\n  base: '/',\n}",
+            ),
+            (
+                "{\n  ...shared // Shared by the apps\n}",
+                "{\n  ...shared, // Shared by the apps\n  fmt: {},\n}",
+            ),
+            (
+                "{\n  ...shared /* Shared */, /* More */\n  base: '/',\n}",
+                "{\n  ...shared /* Shared */, /* More */\n  fmt: {},\n  base: '/',\n}",
+            ),
+            // The comment is not for the spread.
+            (
+                "{ ...shared, base: '/' /* The base */ }",
+                "{\n  ...shared,\n  fmt: {},\n  base: '/' /* The base */\n}",
+            ),
+            (
+                "{ ...shared, base: '/' /* The base */, build: {} }",
+                "{\n  ...shared,\n  fmt: {},\n  base: '/' /* The base */, build: {}\n}",
+            ),
+            (
+                "{ ...shared, /* The base */ base: '/' }",
+                "{\n  ...shared,\n  fmt: {},\n  /* The base */ base: '/'\n}",
+            ),
+            (
+                "{\n  ...shared, base: '/' // The base\n}",
+                "{\n  ...shared,\n  fmt: {},\n  base: '/' // The base\n}",
+            ),
+            (
+                "{\n    ...shared\n  , base: '/' // The base\n  , build: {}\n}",
+                "{\n    ...shared\n  ,\n    fmt: {},\n    base: '/' // The base\n  , build: {}\n}",
+            ),
+            // The block replaces the one that the spread can replace.
+            ("{ fmt: { semi: true }, ...shared }", "{\n  ...shared,\n  fmt: {},\n}"),
+            ("{\n  fmt: { semi: true },\n  ...shared,\n}", "{\n  ...shared,\n  fmt: {},\n}"),
+            (
+                "{\n  ...shared,\n  fmt: { semi: true },\n  base: '/',\n}",
+                "{\n  ...shared,\n  fmt: {},\n  base: '/',\n}",
+            ),
+            (
+                "() => {\n  return config;\n}",
+                "() => {\n  return {\n    ...config,\n    fmt: {},\n  };\n}",
+            ),
+        ] {
+            let source = format!("const config = {{}};\nexport default defineConfig({config});\n");
+            let result = super::merge_json_config_content(
+                Path::new(""),
+                &source,
+                "{}",
+                "fmt",
+                Position::AfterSpreads,
+            )
+            .unwrap();
+            let expected =
+                format!("const config = {{}};\nexport default defineConfig({expected});\n");
+            assert_eq!(result.content, expected, "{source}");
+        }
+
+        for comment in ["// End", "// End, of the file,"] {
+            let result = super::merge_json_config_content(
+                Path::new(""),
+                "export default defineConfig({ ...shared, fmt, base: '/' });\n",
+                &format!("{{}} {comment}\n"),
+                "fmt",
+                Position::AfterSpreads,
+            )
+            .unwrap();
+            assert_eq!(
+                result.content,
+                format!(
+                    "export default defineConfig({{ ...shared, fmt: {{}}, {comment}\n base: '/' }});\n"
+                )
+            );
+        }
     }
 
     #[test]

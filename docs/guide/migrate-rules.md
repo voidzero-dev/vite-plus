@@ -140,12 +140,16 @@ If another file or script names a merged config, such as a CI workflow, a `preli
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
-The migration also keeps the JSON file and prints a warning if another object in the Vite config can replace the `lint` or `fmt` block, such as `shared` in `defineConfig({ ...shared })`, or a function around the config, such as `withPreset(defineConfig({}))`:
+The migration also keeps the JSON file and prints a warning if another object in the Vite config can set the `lint` or `fmt` block too, such as `shared` in `defineConfig({ ...shared })`, or a function around the config, such as `withPreset(defineConfig({}))`:
 
 - If the object or function always sets the key, the migration adds no block. Move the settings there, or put a block after the spread, then delete the JSON file.
-- If the object or function comes from a package, or sets the key only in some modes, the migration adds the block. Check that the merged config applies, then delete the JSON file.
+- If the object or function sets the key only in some modes, or the migration cannot find its keys, the migration adds the block after the last spread. A function around the config can still replace the block. Check that the merged config applies, then delete the JSON file.
 
-To find the keys, the migration follows variables, local functions, and relative imports. The same rules apply to lint-staged rules and `tsdown.config.json`. A project with Prettier keeps Prettier in both cases.
+To find the keys, the migration follows variables, local functions, and relative imports. It reads an installed package only to find a key that the package always sets. Other packages count as objects that can set the key. The same rules apply to lint-staged rules and `tsdown.config.json`. The migration also keeps the lint-staged rules if the Vite config already has another `staged` config, and `tsdown.config.json` if the `pack` block has other settings.
+
+A project with Prettier keeps Prettier in both cases. Its new pre-commit hook runs `vp check --fix --no-fmt`, unless the Vite config sets `fmt` or `check.fmt: true`. That command fails without lint, so the migration adds no hook and prints a warning if the `check` config or another object can turn off lint.
+
+If the exported config replaces the `lint` or `fmt` block that `oxlint.config.ts` or `oxfmt.config.ts` needs, the migration does not import that file and prints a warning. Import it in the object that sets the block.
 
 ## Pack Configuration
 

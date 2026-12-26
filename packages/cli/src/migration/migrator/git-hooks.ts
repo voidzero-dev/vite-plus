@@ -33,6 +33,7 @@ import { detectConfigs } from '../detector.ts';
 import {
   hasStagedConfigInViteConfig,
   mergeStagedConfigToViteConfig,
+  readCheckStep,
   readInjectedDefaults,
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
@@ -414,11 +415,9 @@ export function installGitHooks(
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
   const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
+  let isMerged = false;
   if (!hasExistingHookPolicy && !hasStagedConfig) {
-    const pkg: DependencyBag & {
-      scripts?: Record<string, string>;
-      'lint-staged'?: Record<string, string | Array<string>>;
-    } = readJsonFile(packageJsonPath);
+    const pkg: LintStagedPackage = readJsonFile(packageJsonPath);
     const standalone = hasStandaloneLintStagedConfig(projectPath);
     if (standalone && pkg['lint-staged'] !== undefined) {
       warnMigration(
@@ -435,23 +434,27 @@ export function installGitHooks(
     }
     if (standalone) {
       rewriteLintStagedConfigFile(projectPath, report, silent);
-      if (!hasStagedConfigInViteConfig(projectPath)) {
+      if (!hasEffectiveStagedConfig(projectPath)) {
         return false;
       }
     } else if (pkg['lint-staged'] !== undefined || stagedOverride(projectPath) !== 'always') {
-      const stagedConfig =
-        pkg['lint-staged'] ??
-        (formatsWithPrettier(projectPath, pkg, report)
-          ? NO_FMT_STAGED_CONFIG
-          : DEFAULT_STAGED_CONFIG);
-      // Keep the commands of tools the package still declares at runtime, as in its scripts.
-      const updated = rewriteScriptMap(stagedConfig, (serialized) =>
-        rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+      let stagedConfig = pkg['lint-staged'];
+      if (stagedConfig === undefined) {
+        const result = defaultStagedConfig(projectPath, pkg, report);
+        if ('problem' in result) {
+          warnMigration(result.problem, report);
+          return false;
+        }
+        stagedConfig = result.config;
+      }
+      isMerged = mergeStagedConfigToViteConfig(
+        projectPath,
+        rewriteStagedRules(stagedConfig, pkg),
+        silent,
+        report,
+        { isDefault: pkg['lint-staged'] === undefined },
       );
-      mergeStagedConfigToViteConfig(projectPath, updated ?? stagedConfig, silent, report, {
-        isDefault: pkg['lint-staged'] === undefined,
-      });
-      if (!hasStagedConfigInViteConfig(projectPath)) {
+      if (!hasEffectiveStagedConfig(projectPath)) {
         return false;
       }
     }
@@ -486,17 +489,13 @@ export function installGitHooks(
   });
 
   if (!hasExistingHookPolicy) {
-    if (stagedOverride(projectPath) !== 'possible') {
+    const pkg: LintStagedPackage = readJsonFile(packageJsonPath);
+    if (isMerged) {
       removeLintStagedFromPackageJson(packageJsonPath);
-    } else if (
-      hasStagedConfig &&
-      !report?.mergedStagedConfigCount &&
-      detectLegacyGitHooksMigrationCandidate(projectPath)
-    ) {
-      warnMigration(
-        `Preserved the lint-staged rules because ${detectConfigs(projectPath).viteConfig} already has a staged config. Merge them manually.`,
-        report,
-      );
+    } else if (hasStagedConfig && pkg['lint-staged'] !== undefined) {
+      // The rules stay. This prints a warning, unless they are the same as the `staged` block.
+      const stagedConfig = rewriteStagedRules(pkg['lint-staged'], pkg);
+      mergeStagedConfigToViteConfig(projectPath, stagedConfig, silent, report);
     }
     createPreCommitHook(projectPath, hooksDir);
   }
@@ -737,46 +736,89 @@ const DEFAULT_STAGED_CONFIG = { '*': 'vp check --fix' };
 const NO_FMT_STAGED_CONFIG = { '*': 'vp check --fix --no-fmt' };
 const RUNS_OXFMT = /\bvp (fmt\b|check\b(?![^\n;&|"'`]*--no-fmt\b))/;
 
-/** Whether Prettier still formats the root project, and nothing in it sets up Oxfmt or `vp check`. */
-function formatsWithPrettier(
+/**
+ * The staged config for a project without lint-staged rules. It skips Oxfmt if Prettier formats the
+ * root project and nothing in it sets up Oxfmt. `problem`: the hook would fail or run Oxfmt.
+ */
+function defaultStagedConfig(
   projectPath: string,
   pkg: DependencyBag & { scripts?: Record<string, string> },
   report?: MigrationReport,
-): boolean {
+): { config: StagedConfig } | { problem: string } {
   const { prettierConfig, viteConfig } = detectConfigs(projectPath);
   const scripts = Object.values(pkg.scripts ?? {}).join('\n');
-  if (
-    !(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) ||
-    !(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)) ||
-    RUNS_OXFMT.test(scripts)
-  ) {
-    return false;
+  // Prettier can also stay for a workspace package.
+  const prettierKept = report?.prettierKept === true;
+  const usesPrettier =
+    prettierKept ||
+    (!!(pkg.devDependencies?.prettier || pkg.dependencies?.prettier) &&
+      !!(prettierConfig || /(^|[\s"'(;&/])prettier(@\S+)?\s/m.test(scripts)));
+  if (!usesPrettier || RUNS_OXFMT.test(scripts)) {
+    return { config: DEFAULT_STAGED_CONFIG };
   }
   if (!viteConfig) {
-    return true;
+    return { config: NO_FMT_STAGED_CONFIG };
   }
   const viteConfigPath = path.join(projectPath, viteConfig);
+  const source = fs.readFileSync(viteConfigPath, 'utf8');
   // A task in `run.tasks` can run Oxfmt too.
-  if (RUNS_OXFMT.test(fs.readFileSync(viteConfigPath, 'utf8'))) {
-    return false;
+  if (RUNS_OXFMT.test(source)) {
+    return { config: DEFAULT_STAGED_CONFIG };
   }
-  const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
-  // `null`: only running the config tells what it sets. If this run kept Prettier, use `--no-fmt`
-  // unless the config is certain to set `check` or `fmt`. `--no-fmt` fails if `check` turns off lint.
-  if (settings === null) {
-    return (
-      report?.prettierKept === true &&
-      !hasConfigKey(viteConfigPath, 'check') &&
-      configKeyOverride(viteConfigPath, 'check') !== 'always' &&
-      configKeyOverride(viteConfigPath, 'fmt') !== 'always' &&
-      (!hasConfigKey(viteConfigPath, 'fmt') ||
-        !!readInjectedDefaults(viteConfigPath, 'fmt', { allowOverride: true }))
-    );
+  if (!prettierKept) {
+    const settings = readLiteralConfig(viteConfigPath, ['check', 'fmt']);
+    // `null`: only running the config tells what it sets. `--no-fmt` fails if `check` turns off lint.
+    const hasDefaults =
+      settings === '{}' ||
+      (settings !== null &&
+        !('check' in JSON.parse(settings)) &&
+        !!readInjectedDefaults(viteConfigPath, 'fmt'));
+    return { config: hasDefaults ? NO_FMT_STAGED_CONFIG : DEFAULT_STAGED_CONFIG };
   }
-  return (
-    settings === '{}' ||
-    (!('check' in JSON.parse(settings)) && !!readInjectedDefaults(viteConfigPath, 'fmt'))
+  const hasFmtSettings =
+    configKeyOverride(viteConfigPath, 'fmt') === 'always' ||
+    (hasConfigKey(viteConfigPath, 'fmt') &&
+      !readInjectedDefaults(viteConfigPath, 'fmt', { allowOverride: true }));
+  if (hasFmtSettings || readCheckStep(viteConfigPath, 'fmt').includes(true)) {
+    return { config: DEFAULT_STAGED_CONFIG };
+  }
+  // This run kept Prettier, so Oxfmt must not change its files. But `--no-fmt` fails without lint.
+  const steps = readCheckStep(viteConfigPath, 'lint');
+  let reason: string | undefined;
+  if (configKeyOverride(viteConfigPath, 'check') !== 'never') {
+    reason = `another object in ${viteConfig} can turn off lint`;
+  } else if (steps.some((step) => step !== true && step !== 'default')) {
+    const turnsOff = steps.every((step) => step === false);
+    reason = `the check config in ${viteConfig} ${turnsOff ? 'turns' : 'can turn'} off lint`;
+  } else if (/\bmergeConfig\s*\(/.test(source) && !steps.includes(true)) {
+    // `mergeConfig` keeps the `check` settings of the first config.
+    reason = `another object in ${viteConfig} can turn off lint`;
+  }
+  return reason === undefined
+    ? { config: NO_FMT_STAGED_CONFIG }
+    : {
+        problem: `Skipped the pre-commit hook because ${reason}, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to ${viteConfig}, then run \`vp migrate --full\` again.`,
+      };
+}
+
+type StagedConfig = Record<string, string | Array<string>>;
+
+type LintStagedPackage = DependencyBag & {
+  scripts?: Record<string, string>;
+  'lint-staged'?: StagedConfig;
+};
+
+/** Keep the commands of tools that the package still declares at runtime, as in its scripts. */
+function rewriteStagedRules(rules: StagedConfig, pkg: DependencyBag): StagedConfig {
+  const updated = rewriteScriptMap(rules, (serialized) =>
+    rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
   );
+  return updated ?? rules;
+}
+
+/** Whether `vp staged` finds a config, in the Vite config itself or in a shared object. */
+function hasEffectiveStagedConfig(projectPath: string): boolean {
+  return hasStagedConfigInViteConfig(projectPath) || stagedOverride(projectPath) === 'always';
 }
 
 /** Whether a shared object of the Vite config supplies `staged`, so that a block has no effect. */
