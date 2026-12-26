@@ -21,57 +21,16 @@ steps = [
 ]
 
 [[case]]
-name = "migration_prettier_rerun_shared_fmt"
+name = "migration_prettier_rerun_shared_config"
 vp = "global"
 skip-platforms = [{ os = "linux", libc = "musl" }]
+comment = "The config spreads a shared object, which can also set the keys. Migration keeps the Oxfmt file for a check, and adds no default blocks and no hook."
 steps = [
   { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = { fmt: { printWidth: 120 } };\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
-  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "The spread would replace a merged fmt block, so Prettier stays" },
-  { argv = ["vpt", "stat-file", ".prettierrc.json", "--assert", "file"] },
-  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "The shared fmt block stays the only one" },
-]
-
-[[case]]
-name = "migration_prettier_rerun_shared_check"
-vp = "global"
-skip-platforms = [{ os = "linux", libc = "musl" }]
-comment = "A shared object can turn off lint, and `vp check --no-fmt` fails without lint. Migration adds no hook that can fail."
-steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { check: { lint: false }, fmt: {} } : {};\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
-  ["vp", "migrate", "--full", "--no-interactive"],
-  ["vpt", "print-file", "package.json", "vite.config.ts"],
-  ["vpt", "stat-file", ".vite-hooks", "--assert", "missing"],
-]
-
-[[case]]
-name = "migration_prettier_rerun_own_check"
-vp = "global"
-skip-platforms = [{ os = "linux", libc = "musl" }]
-comment = "The project keeps Prettier and turns on lint. The hook must not format the staged file with Oxfmt."
-steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { fmt: {} } : {};\n\nexport default defineConfig(() => ({ ...shared, check: { lint: true } }));\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "index.js", "export const name = 'app';\n"], snapshot = false },
   { argv = ["git", "init"], snapshot = false },
   ["vp", "migrate", "--full", "--no-interactive"],
-  ["vpt", "print-file", "vite.config.ts"],
-  { argv = ["git", "add", "index.js"], snapshot = false },
-  ["vp", "staged"],
-  { argv = ["git", "show", ":index.js"], comment = "The staged file keeps the Prettier style." },
-]
-
-[[case]]
-name = "migration_prettier_rerun_own_check_without_lint"
-vp = "global"
-skip-platforms = [{ os = "linux", libc = "musl" }]
-comment = "The project keeps Prettier and turns off lint, so `vp check --no-fmt` fails. Migration adds no hook."
-steps = [
-  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { fmt: {} } : {};\n\nexport default defineConfig(() => ({ ...shared, check: { lint: false } }));\n"], snapshot = false },
-  { argv = ["vpt", "write-file", "index.js", "export const name = 'app';\n"], snapshot = false },
-  { argv = ["git", "init"], snapshot = false },
-  ["vp", "migrate", "--full", "--no-interactive"],
-  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "print-file", "package.json", "vite.config.ts", ".oxfmtrc.json"],
   ["vpt", "stat-file", ".vite-hooks", "--assert", "missing"],
-  { argv = ["git", "add", "index.js"], snapshot = false },
-  { argv = ["vp", "staged"], continue-on-failure = true },
-  { argv = ["git", "show", ":index.js"], comment = "The staged file keeps the Prettier style." },
+  { argv = ["vp", "migrate", "--full", "--no-interactive"], comment = "A second run does not change the merged settings." },
+  ["vpt", "print-file", "vite.config.ts"],
 ]

@@ -4324,17 +4324,6 @@ export interface ConfigArgs {
   agent?: boolean;
 }
 
-/**
- * Whether later values, such as a spread or a returned variable, replace the `config_key` block
- * that `mergeJsonConfig` adds, or the existing block. This follows the variables of the file and
- * its relative imports. `possible`: only in some cases, or the value is not known. `never` also
- * applies if the file has no config object to edit.
- */
-export declare function configKeyOverride(
-  viteConfigPath: string,
-  configKey: string,
-): 'never' | 'possible' | 'always';
-
 export interface CreateArgs {
   templateName?: string;
   directory?: string;
@@ -4511,12 +4500,10 @@ export declare function getPackageManagerOverride(): PackageManagerOverride | nu
 export declare function getVpDirs(): VpDirsJs;
 
 /**
- * Whether `config_key` is already declared as a top-level property in the
- * vite config's `defineConfig({...})` (or equivalent) object literal.
+ * Whether a config object of the default export sets the top-level `config_key`.
  *
- * AST-based check covering the six shapes the merger understands; ignores
- * comments, string literal occurrences, nested keys, and Vitest projects. Returns `false`
- * for unrecognized shapes (e.g. `return $VAR` from a callback).
+ * Ignores comments, string literal occurrences, nested keys, and keys that a
+ * spread sets. A merge cannot edit each config that has the key.
  */
 export declare function hasConfigKey(viteConfigPath: string, configKey: string): boolean;
 
@@ -4547,6 +4534,15 @@ export interface InProcessCommand {
 
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
+
+/**
+ * Whether the config objects of the default export set all properties of the config.
+ *
+ * If not, a spread, a computed key, a function around the config, or a later change of its variable
+ * can set or replace a property. This reads only the syntax of the file, so it does not know which
+ * properties such code sets. A config that a merge cannot edit is not plain.
+ */
+export declare function isPlainViteConfig(viteConfigPath: string): boolean;
 
 export interface JsCheckConfigContext {
   cwd: string;
@@ -4598,16 +4594,12 @@ export interface LiteralCommandToken {
  * * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
  * * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
  * * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
- * * `after_spreads` - Put the block after the last spread of each config object, so that the spread
- *   cannot replace it. This also replaces an existing block. Otherwise, the block comes first.
  *
  * # Returns
  *
  * Returns a `MergeJsonConfigResult` containing:
  * - `content`: The updated vite config content
- * - `updated`: Whether any changes were made. The merge adds no block that another object always
- *   replaces. In a TypeScript config, it also adds no block before a spread that can set the key,
- *   because TypeScript can reject that block.
+ * - `updated`: Whether any changes were made
  *
  * # Example
  *
@@ -4622,7 +4614,6 @@ export declare function mergeJsonConfig(
   viteConfigPath: string,
   jsonConfigPath: string,
   configKey: string,
-  afterSpreads?: boolean | undefined | null,
 ): MergeJsonConfigResult;
 
 /** Result of merging JSON config into vite config */
@@ -4747,7 +4738,7 @@ export declare function readLiteralConfig(configFile: string, fields: Array<stri
 /** JSON for a static lint block; undefined requests normal config resolution. */
 export declare function readStaticLintConfig(root: string): string | null;
 
-/** Remove a top-level key from the config objects that the default export evaluates to. */
+/** Remove a top-level key from a recognized Vite config object. */
 export declare function removeConfigKey(
   viteConfigPath: string,
   configKey: string,
@@ -5020,15 +5011,12 @@ export interface TaskCacheConfigResult {
 /**
  * Set the value of a top-level config key in a vite config file (upsert)
  *
- * Unlike `mergeJsonConfig`, which prepends a new key (and duplicates it when
- * the key already exists), this targets only direct config objects
- * (`defineConfig({...})`, `export default {...}`, direct callback returns):
- * it replaces the value of an existing `config_key` (pair or shorthand
- * property) or inserts the key when absent. Unrecognized shapes (e.g.
- * `module.exports`, `return someVar`) report `updated: false` instead of
- * being corrupted. The file also stays unchanged if the default export has
- * another result, such as `ci ? defineConfig({...}) : load()`. The splice is
- * raw, the JS caller is expected to reformat afterwards.
+ * Unlike `mergeJsonConfig`, which adds a new key (and duplicates it when the
+ * key already exists), this replaces the value of an existing `config_key`
+ * (pair or shorthand property) or inserts the key when absent. It edits each
+ * object that the default export evaluates to. Unrecognized shapes (e.g. an
+ * imported config) report `updated: false` instead of being corrupted. The
+ * splice is raw, the JS caller is expected to reformat afterwards.
  *
  * # Arguments
  *

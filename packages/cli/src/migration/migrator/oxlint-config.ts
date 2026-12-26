@@ -186,8 +186,8 @@ export function removeMergedConfigMarker(
     .join('\n');
 }
 
-/** Identify a completed merge of an Oxfmt config. Later runs compare its settings directly. */
-export function oxfmtMigrationMarker(filename: string, workspaceRoot: string): string {
+/** Identify a completed merge of an Oxfmt or tsdown config. */
+export function mergedConfigMarker(filename: string, workspaceRoot: string): string {
   return `${mergedConfigComment(filename, workspaceRoot)}.`;
 }
 

@@ -259,7 +259,7 @@ if (maybePrintCommandHelp(args)) {
         }
         if (init.action === 'skipped-conflict') {
           log(
-            `Skipped initialization: another object in '${accent(path.basename(init.viteConfigPath))}' can also set '${accent(init.configKey)}'. If that object does not set it, add '${accent(init.configKey)}' after it.`,
+            `Skipped initialization: other code in '${accent(path.basename(init.viteConfigPath))}', such as a spread, can also set '${accent(init.configKey)}'. If no code sets it, add '${accent(init.configKey)}' to the config.`,
           );
         }
       } catch (error) {

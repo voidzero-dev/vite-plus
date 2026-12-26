@@ -12,8 +12,8 @@ import type {
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
 import {
-  configKeyOverride,
   hasConfigKey,
+  isPlainViteConfig,
   parseLiteralCommands,
   ResolverFactory,
 } from '../../../binding/index.js';
@@ -49,7 +49,6 @@ import {
   defaultFmtIgnorePatterns,
   ensureViteConfig,
   mergeConfigExpression,
-  removeSkippedDefaultWarning,
   prependConfigLines,
   readInjectedDefaults,
   tryConfigImports,
@@ -116,7 +115,7 @@ function planOxcConfig(
       return undefined;
     }
     if (hasConfigKey(viteConfigPath, tool.configKey)) {
-      defaults = readInjectedDefaults(viteConfigPath, tool.configKey, { allowOverride: true });
+      defaults = readInjectedDefaults(viteConfigPath, tool.configKey);
       if (!defaults) {
         return {
           problem: `Preserved ${displayRelative(file)} because ${viteConfig} already has a ${tool.configKey} config. Merge it manually.`,
@@ -407,7 +406,6 @@ function connectOxcConfig(
       : name;
   const result = mergeConfigExpression(projectPath, viteConfigPath, block, tool.configKey, {
     replace: defaults !== undefined,
-    afterSpreads: configKeyOverride(viteConfigPath, tool.configKey) !== 'never',
   });
   let content: string | undefined;
   try {
@@ -419,7 +417,7 @@ function connectOxcConfig(
       parseSource(viteConfigPath, content);
     }
   } catch {
-    // The merge matches text, and its result can have a syntax error.
+    // The result of the edits can have a syntax error.
     content = undefined;
   }
   if (content === undefined) {
@@ -428,10 +426,9 @@ function connectOxcConfig(
   }
   fs.writeFileSync(viteConfigPath, content);
   fs.writeFileSync(file, config.content);
-  removeSkippedDefaultWarning(viteConfigPath, tool.configKey, report);
-  if (configKeyOverride(viteConfigPath, tool.configKey) !== 'never') {
+  if (!isPlainViteConfig(viteConfigPath)) {
     warnMigration(
-      `Another object in ${viteConfig} can replace the ${tool.configKey} config that migration added. Check that \`vp ${tool.configKey}\` uses the settings of ${path.basename(file)}.`,
+      `Other code in ${viteConfig}, such as a spread, can also set \`${tool.configKey}\`. Check that \`vp ${tool.configKey}\` uses the settings of ${path.basename(file)}.`,
       report,
     );
   }

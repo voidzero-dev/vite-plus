@@ -1066,6 +1066,10 @@ export function warnRemovedToolUses(
   const collectUses = (file: string, read: (uses: ToolUses) => void) =>
     addFiles(readUses(manifests, rootDir, file, read, false));
 
+  // Another warning names the lint-staged rules of the root that stay after its removal.
+  const hasLintStaged = !had.has('lint-staged') || has.has('lint-staged');
+  const isRemovedRules = (file: string) =>
+    !hasLintStaged && path.dirname(file) === rootDir && isStagedConfig(file);
   for (const [dir, pkg] of manifests) {
     collectUses(path.join(dir, 'package.json'), (uses) => {
       for (const command of stringsIn(pkg?.scripts)) {
@@ -1077,7 +1081,8 @@ export function warnRemovedToolUses(
         content.length <= MAX_FILE_LENGTH &&
         removed.some(({ tool }) => content.includes(tool)) &&
         !content.includes('\0') &&
-        !isSkipped(file)
+        !isSkipped(file) &&
+        !isRemovedRules(file)
       ) {
         collectUses(file, (uses) => {
           uses.readFile(file, content, { cwd: dir });
@@ -1089,7 +1094,9 @@ export function warnRemovedToolUses(
     sourceTreeMatches(dir, readFile, SCAN_OPTIONS);
   }
   for (const uses of readHooks([...manifests.keys()])) {
-    addFiles(uses);
+    if (!isRemovedRules(uses.source)) {
+      addFiles(uses);
+    }
   }
   for (const { tool, replacement, files } of removed) {
     if (files.size > 0) {

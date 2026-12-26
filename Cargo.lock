@@ -8465,7 +8465,6 @@ dependencies = [
  "ignore",
  "js-semver",
  "oxc",
- "oxc_resolver",
  "rayon",
  "regex",
  "serde",

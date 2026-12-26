@@ -53,8 +53,7 @@ overrides:
 vite config should be unchanged (merge failed)
 
 ```
-const config = { plugins: [] };
-module.exports = config;
+module.exports = Object.assign({}, { plugins: [] });
 ```
 
 ## `vpt stat-file .vite-hooks/pre-commit --assert-not file`
