@@ -464,7 +464,7 @@ fn is_unseen_object<D: Doc>(value: &Node<'_, D>, seen: &mut Vec<usize>) -> bool 
 /// `node` without wrappers, or the value of the variable that it reads.
 fn resolve<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
     let node = without_wrappers(node);
-    if node.kind() == "identifier" {
+    if matches!(node.kind().as_ref(), "identifier" | "shorthand_property_identifier") {
         let variable = Variable::find(&node);
         if let [value] = variable.values.as_slice()
             && variable.is_known
@@ -510,6 +510,29 @@ fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
 }
 
 /// `node` without the parentheses and type assertions around it.
+/// Whether an expression has a branch such as `undefined`.
+pub(super) fn can_be_empty<D: Doc>(value: &Node<'_, D>, depth: usize) -> bool {
+    // `const value = value ? value : {};`
+    if depth > 5 {
+        return false;
+    }
+    let value = resolve(value);
+    let branch_can_be_empty =
+        |name| value.field(name).is_some_and(|branch| can_be_empty(&branch, depth + 1));
+    match value.kind().as_ref() {
+        "undefined" | "null" | "false" => true,
+        "ternary_expression" => {
+            branch_can_be_empty("consequence") || branch_can_be_empty("alternative")
+        }
+        "binary_expression" => {
+            // `ci && { ... }`
+            value.field("operator").is_some_and(|operator| operator.text() == "&&")
+                || branch_can_be_empty("right")
+        }
+        _ => false,
+    }
+}
+
 fn without_wrappers<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
     without_wrapper(node).map_or_else(|| node.clone(), |inner| without_wrappers(&inner))
 }

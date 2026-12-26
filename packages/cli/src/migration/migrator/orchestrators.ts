@@ -60,7 +60,7 @@ import {
   rewriteAllImports,
   rewriteBunCatalog,
   rewriteLintStagedConfigFile,
-  passKeptOxcConfigs,
+  findKeptOxcTools,
   rewriteOxcConfigArgs,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
@@ -289,6 +289,7 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      keptTools: findKeptOxcTools(projectPath, projectPath),
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -408,7 +409,6 @@ export function rewriteStandaloneProject(
   });
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   rewriteOxcConfigArgs([projectPath], report);
-  passKeptOxcConfigs([projectPath], projectPath, report);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportPeerDependencyRuleRemoval();
@@ -640,7 +640,6 @@ export function rewriteMonorepo(
     originalDependencies,
   );
   rewriteOxcConfigArgs(projectPaths, report);
-  passKeptOxcConfigs(projectPaths, workspaceInfo.rootDir, report);
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
   for (const pkg of workspaceInfo.packages) {
@@ -759,6 +758,10 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
+      keptTools: findKeptOxcTools(
+        projectPath,
+        isSinglePackage ? projectPath : workspaceContext.rootDir,
+      ),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });
@@ -810,7 +813,6 @@ export function rewriteMonorepoProject(
   }
   if (isSinglePackage) {
     rewriteOxcConfigArgs([projectPath], report);
-    passKeptOxcConfigs([projectPath], workspaceContext?.rootDir ?? projectPath, report);
   }
 
   if (!deferLazyPluginWrapping) {

@@ -7,7 +7,7 @@ use vp_error::Error;
 
 mod config_objects;
 
-use config_objects::{ConfigObjects, is_key_in_all_results, is_object};
+use config_objects::{ConfigObjects, can_be_empty, is_key_in_all_results, is_object};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -354,7 +354,10 @@ pub fn is_plain_vite_config(vite_config_content: &str) -> bool {
 /// unknown.
 pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str) -> bool {
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
-    is_key_in_all_results(&grep.root(), |property| sets_key(property, config_key))
+    is_key_in_all_results(&grep.root(), |property| {
+        sets_key(property, config_key)
+            && !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone()), 0)
+    })
 }
 
 /// Whether TypeScript can reject a block such as `lint` in this config.
@@ -1270,6 +1273,14 @@ export default {
             ("export default defineConfig({ staged: {} });", true),
             ("export default defineConfig({ ...shared, staged });", true),
             ("module.exports = { staged: {} };", true),
+            // `vp staged` finds no config in one of the branches.
+            ("export default { staged: ci ? { '*': 'vp check' } : undefined };", false),
+            ("export default { staged: (ci && {}) as StagedConfig };", false),
+            ("export default { staged: load() ?? null };", false),
+            ("const staged = ci ? {} : undefined;\nexport default { staged };", false),
+            ("export default { staged: ci ? {} : { '*': 'vp check' } };", true),
+            ("export default { staged: load() || {} };", true),
+            ("const staged = staged ? staged : {};\nexport default { staged };", true),
             ("export default ci ? { staged: {} } : defineConfig({ staged: {} });", true),
             ("export default defineConfig(async () => { return { staged: {} }; });", true),
             ("export default withPreset(defineConfig({ staged: {} }));", false),

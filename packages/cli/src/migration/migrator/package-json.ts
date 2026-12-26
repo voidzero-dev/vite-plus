@@ -52,6 +52,8 @@ interface PackageJsonRewriteOptions {
   // Includes catalog entries added for sibling packages.
   catalogAdditions?: ReadonlySet<string>;
   retainedBundledPackages?: ReadonlySet<string>;
+  // Tools that keep their commands, see `findKeptOxcTools`.
+  keptTools?: ReadonlySet<string>;
   // A workspace package without its own tsdown runs the one in the root.
   keepTsdown?: boolean;
 }
@@ -74,12 +76,13 @@ export function rewritePackageJson(
     requiredVitestPeer = false,
     catalogAdditions = new Set(),
     retainedBundledPackages,
+    keptTools,
     keepTsdown = false,
   }: PackageJsonRewriteOptions = {},
 ): Record<string, string | Array<string>> | null {
   if (pkg.scripts) {
     const updated = rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, skipStagedMigration, keptTools)),
     );
     if (updated) {
       pkg.scripts = updated;
@@ -92,7 +95,7 @@ export function rewritePackageJson(
   if (!skipStagedMigration && pkg['lint-staged']) {
     const config = pkg['lint-staged'];
     const updated = rewriteScriptMap(config, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, false, keptTools)),
     );
     extractedStagedConfig = updated ?? config;
   }

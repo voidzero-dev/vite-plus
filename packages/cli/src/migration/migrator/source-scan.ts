@@ -16,7 +16,7 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { collectHookTools, projectUsesVitestDirectly } from '../migrator.ts';
+import { collectHookTools, findKeptOxcTools, projectUsesVitestDirectly } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { KeptHooks } from './removed-tools.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
@@ -114,6 +114,15 @@ export function collectRetainedImportDependencies(
   // Without a declaration there is nothing to keep, so skip the scan of the source tree.
   if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
     return retained;
+  }
+  for (const dir of projectPaths) {
+    for (const name of findKeptOxcTools(dir, workspace.rootDir)) {
+      retainSuppliers(dir, name);
+      if (name === 'oxlint') {
+        // `oxlint --type-aware` runs this package.
+        retainSuppliers(dir, 'oxlint-tsgolint');
+      }
+    }
   }
   const { packages, unreadablePaths } = findRetainedOxcPackages(
     workspace.rootDir,

@@ -32,8 +32,8 @@ vite.config.ts
   3:29 REVIEW [dynamic-config] Review this dynamic config; explicit v4 compatibility settings need manual insertion.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 → Manual follow-up:
-  - Please complete the merge manually and follow the instructions in the documentation: https://viteplus.dev/config/
-  - `vp lint` and `vp fmt` read only the Vite config, so the scripts pass .oxfmtrc.json and .oxlintrc.json with `-c`. Remove this option after you move the settings to the Vite config, or before you run `vp migrate --full` again.
+  - `oxlint` still reads .oxlintrc.json, so its scripts and dependency stay. Move the settings into the `lint` config of vite.config.ts, delete the file, then run `vp migrate` again. See https://viteplus.dev/config/
+  - `oxfmt` still reads .oxfmtrc.json, so its scripts and dependency stay. Move the settings into the `fmt` config of vite.config.ts, delete the file, then run `vp migrate` again. See https://viteplus.dev/config/
   - Please add staged config to vite.config.ts manually, see https://viteplus.dev/guide/migrate#lint-staged
 ```
 
@@ -56,7 +56,7 @@ export default defineConfig(({ command }) => {
 
 ## `vpt print-file package.json`
 
-the scripts pass the kept configs
+the scripts keep Oxlint and Oxfmt
 
 ```
 {
@@ -69,17 +69,19 @@ the scripts pass the kept configs
     "test:coverage": "vp test run --coverage",
     "test:watch": "vp test --watch",
     "test": "vp test",
-    "lint": "vp lint -c .oxlintrc.json",
-    "lint:fix": "vp lint -c .oxlintrc.json --fix",
-    "lint:type-aware": "vp lint -c .oxlintrc.json --type-aware",
-    "fmt": "vp fmt -c .oxfmtrc.json",
-    "fmt:fix": "vp fmt -c .oxfmtrc.json --fix",
-    "fmt:staged": "vp fmt -c .oxfmtrc.json --staged",
-    "fmt:staged:fix": "vp fmt -c .oxfmtrc.json --staged --fix"
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "lint:type-aware": "oxlint --type-aware",
+    "fmt": "oxfmt",
+    "fmt:fix": "oxfmt --fix",
+    "fmt:staged": "oxfmt --staged",
+    "fmt:staged:fix": "oxfmt --staged --fix"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.2.0",
     "@vitest/browser-playwright": "catalog:",
+    "oxfmt": "1",
+    "oxlint": "1",
     "vite": "catalog:",
     "vitest": "catalog:",
     "playwright": "*",

@@ -4743,6 +4743,16 @@ function withoutSchema(config: ObjectExpression): ObjectExpression {
   };
 }
 
+/** Whether each value of the key has no variables, calls, and spreads. */
+function hasStaticConfigKey(viteConfigPath: string, configKey: string): boolean {
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return !!existing?.values.every(({ text }) => {
+    // The value can also be an array.
+    const block = parseConfigObject(`({ value: ${text}\n})`);
+    return !!block && sameStaticValue(block, block);
+  });
+}
+
 /**
  * Whether each `fmt` block has exactly the settings of the Oxfmt JSON config. An earlier run can have
  * merged the file and kept it for a CI workflow or an editor. A config function has one block for each
@@ -5907,8 +5917,6 @@ export interface MergeViteConfigOptions {
   workspacePatterns?: ReadonlyArray<string>;
   /** Record merged JSON configs here and leave their removal to the caller. */
   merged?: MergedOxcConfigs;
-  /** Record the JSON configs here that this call tries to merge. */
-  attempted?: Set<string>;
 }
 
 /**
@@ -5982,7 +5990,6 @@ export function mergeViteConfigFiles(
   }
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
   if (oxlintConfig && !skipOxlint) {
-    options?.attempted?.add(path.join(projectPath, oxlintConfig));
     mergeOxlintConfigFile(
       projectPath,
       viteConfig,
@@ -5997,7 +6004,6 @@ export function mergeViteConfigFiles(
     );
   }
   if (oxfmtConfig && !skipOxfmt) {
-    options?.attempted?.add(path.join(projectPath, oxfmtConfig));
     // merge oxfmt config into vite.config.ts
     mergeAndRemoveJsonConfig(
       projectPath,
@@ -6966,7 +6972,9 @@ function mergeAndRemoveJsonConfig(
     ) {
       return false;
     }
-    if (preserveExisting || !isPlain) {
+    // Another file that the config loads can read the JSON config.
+    const isUnknown = configKey === 'pack' && !hasStaticConfigKey(fullViteConfigPath, configKey);
+    if (preserveExisting || !isPlain || isUnknown) {
       warnMigration(
         `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
         report,
@@ -7008,8 +7016,11 @@ function mergeAndRemoveJsonConfig(
       `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}`,
       report,
     );
+    const tool = configKey === 'lint' ? 'oxlint' : configKey === 'fmt' ? 'oxfmt' : undefined;
     infoMigration(
-      `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
+      tool
+        ? `\`${tool}\` still reads ${displayRelative(fullJsonConfigPath)}, so its scripts and dependency stay. Move the settings into the \`${configKey}\` config of ${displayRelative(fullViteConfigPath)}, delete the file, then run \`vp migrate\` again. See ${documentationUrl('/config/')}`
+        : `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
       report,
     );
     return false;
@@ -7181,13 +7192,21 @@ export function mergeStagedConfigToViteConfig(
  */
 export function canMigrateStagedConfig(projectPath: string): boolean {
   const { viteConfig } = detectConfigs(projectPath);
-  if (!viteConfig) {
-    return true;
-  }
-  const file = path.join(projectPath, viteConfig);
-  return hasConfigKey(file, 'staged')
+  const file = viteConfig && path.join(projectPath, viteConfig);
+  return file && hasConfigKey(file, 'staged')
     ? isConfigKeyInAllResults(file, 'staged')
-    : mergeConfigExpression(projectPath, file, '{}', 'staged', { replace: false }).updated;
+    : canAddConfigKey(projectPath, 'staged');
+}
+
+/** Whether the Vite config has the key, or migration can add it. */
+export function canAddConfigKey(projectPath: string, configKey: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  const file = viteConfig && path.join(projectPath, viteConfig);
+  return (
+    !file ||
+    hasConfigKey(file, configKey) ||
+    mergeConfigExpression(projectPath, file, '{}', configKey, { replace: false }).updated
+  );
 }
 
 /**

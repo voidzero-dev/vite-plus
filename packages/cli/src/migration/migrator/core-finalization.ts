@@ -25,7 +25,7 @@ import {
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
   hasPlainViteConfig,
-  passKeptOxcConfigs,
+  findKeptOxcTools,
   viteConfigNamesFile,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
@@ -117,10 +117,11 @@ const RUNTIME_TOOL_SCRIPT_RULES = [
 export function scriptRulesYamlForPackage(
   pkg: DependencyBag,
   skipStagedMigration?: boolean,
+  keptTools?: ReadonlySet<string>,
 ): string {
   const yaml = getScriptRulesYaml(skipStagedMigration);
   const keptRules = RUNTIME_TOOL_SCRIPT_RULES.flatMap(([name, rule]) =>
-    declaresRuntimeDependency(pkg, name) ? [rule] : [],
+    keptTools?.has(name) || declaresRuntimeDependency(pkg, name) ? [rule] : [],
   );
   if (keptRules.length === 0) {
     return yaml;
@@ -162,11 +163,12 @@ export type CoreMigrationFinalizationResult = {
 /** The scripts of a `package.json` after the migration, or `undefined` if it changes none. */
 export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
+  keptTools?: ReadonlySet<string>,
 ): Record<string, string> | undefined {
   return (
     pkg.scripts &&
     rewriteScriptMap(pkg.scripts, (serialized) =>
-      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true, keptTools)),
     )
   );
 }
@@ -231,16 +233,19 @@ export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>
   }
 }
 
-function hasCorePackageScriptRewrites(projectPath: string): boolean {
+function hasCorePackageScriptRewrites(
+  projectPath: string,
+  keptTools: ReadonlySet<string>,
+): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
   }
   const pkg = readJsonFile(packageJsonPath) as DependencyBag & { scripts?: Record<string, string> };
-  return rewriteCoreScriptsObject(pkg) !== undefined;
+  return rewriteCoreScriptsObject(pkg, keptTools) !== undefined;
 }
 
-function rewriteCorePackageScripts(projectPath: string): boolean {
+function rewriteCorePackageScripts(projectPath: string, keptTools: ReadonlySet<string>): boolean {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return false;
@@ -248,7 +253,7 @@ function rewriteCorePackageScripts(projectPath: string): boolean {
 
   let changed = false;
   editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
-    const updated = rewriteCoreScriptsObject(pkg);
+    const updated = rewriteCoreScriptsObject(pkg, keptTools);
     if (!updated) {
       return undefined;
     }
@@ -263,8 +268,11 @@ export function detectPendingCoreMigration(
   workspaceInfo: CoreMigrationWorkspace,
 ): PendingCoreMigration {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  const { rootDir } = workspaceInfo;
   return {
-    scripts: projectPaths.some((projectPath) => hasCorePackageScriptRewrites(projectPath)),
+    scripts: projectPaths.some((projectPath) =>
+      hasCorePackageScriptRewrites(projectPath, findKeptOxcTools(projectPath, rootDir)),
+    ),
     tsconfigTypes: projectPaths.some((projectPath) =>
       hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
     ),
@@ -292,7 +300,8 @@ export function finalizeCoreMigrationForExistingVitePlus(
 
   if (pending.scripts) {
     for (const projectPath of projectPaths) {
-      result.scripts = rewriteCorePackageScripts(projectPath) || result.scripts;
+      const keptTools = findKeptOxcTools(projectPath, workspaceInfo.rootDir);
+      result.scripts = rewriteCorePackageScripts(projectPath, keptTools) || result.scripts;
     }
   }
 
@@ -5413,9 +5422,7 @@ export function finalizeExistingVitePlusFullConfigs(
       workspaceInfo.isMonorepo === true || (workspaceInfo.packages?.length ?? 0) > 0;
     const oxlintConfigs = usePreparedOxlint ? prepareOxlintConfigs(projectPaths) : undefined;
     const merged: MergedOxcConfigs = new Map();
-    const attempted = new Set<string>();
     const mergeOptions = {
-      attempted,
       preserveExistingLint: !eslintMigrated,
       preserveExistingFmt: true,
       eslintMigrated,
@@ -5436,7 +5443,6 @@ export function finalizeExistingVitePlusFullConfigs(
       keepsHooks,
       stagedProjects: projectPaths.filter((dir) => !canMigrateStagedConfig(dir)),
     });
-    passKeptOxcConfigs(projectPaths, rootDir, report, attempted);
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }

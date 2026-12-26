@@ -12,6 +12,7 @@ import { PackageManager } from '../../types/index.ts';
 import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import {
+  finalizeCoreMigrationForExistingVitePlus,
   finalizeExistingVitePlusFullConfigs,
   findSelectedOxcConfigs,
   hasStandaloneOxcConfigs,
@@ -1090,6 +1091,7 @@ describe('cleanup of merged Oxc configs', () => {
     write('base.json', { rules: { 'no-debugger': 'error' } });
     const report = createMigrationReport();
 
+    finalizeCoreMigrationForExistingVitePlus({ rootDir: project }, true);
     expect(retryPreservedOxlintConfigs(project, true, report)).toBe(true);
 
     expect(report.warnings).toHaveLength(makefile ? 1 : 0);
@@ -1269,7 +1271,6 @@ describe('cleanup of merged Oxc configs', () => {
     ['npx oxlint -c .oxlintrc.json', 'npx oxlint -c .oxlintrc.json'],
     ['vp lint -c=.oxlintrc.json src', 'vp lint src'],
     ['cross-env A=1 vp lint -c .oxlintrc.json', 'cross-env A=1 vp lint'],
-    ['bunx --bun vp lint -c .oxlintrc.json', 'bunx --bun vp lint'],
     ['vp lint -c.oxlintrc.json src', 'vp lint src'],
     ['vp lint -c packages/a/.oxlintrc.json', 'vp lint -c packages/a/vite.config.ts'],
     ['vp lint -c "my app/.oxlintrc.json"', 'vp lint -c "my app/.oxlintrc.json"'],

@@ -13,6 +13,7 @@ import {
   OXLINT_MODULE_CONFIG_FILES,
 } from '../detector.ts';
 import type { MigrationReport } from '../report.ts';
+import { findKeptOxcTools } from './oxc-config.ts';
 import {
   configPathInRealDirectory,
   mergedConfigMarker,
@@ -27,7 +28,7 @@ import type { KeptHooks } from './removed-tools.ts';
 import { collectHookToolRuns, findGitHookFiles } from './removed-tools.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
-import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
+import { getWorkspaceProjectPaths, isInDirectory, sourceTreeMatches } from './source-scan.ts';
 import {
   findConfigArgs,
   findSelectedOxcConfigs,
@@ -382,6 +383,21 @@ export function cleanUpMergedOxcConfigs(
     oxlintGraphPaths(prepared),
     { keepsHooks, stagedProjects },
   );
+  // The kept scripts run `oxlint` and `oxfmt`, which do not read the Vite config. These tools use the
+  // nearest config of each file, so the scripts can also need the configs of packages.
+  for (const directory of projects) {
+    for (const tool of findKeptOxcTools(directory, rootDir)) {
+      // The nearest config of a kept tool did not merge, so nothing removes it.
+      for (const file of configs.filter((config) =>
+        path.basename(config).startsWith(`.${tool}rc.`),
+      )) {
+        if (isInDirectory(file, directory)) {
+          const users = references.get(file) ?? new Set();
+          references.set(file, users.add(path.join(directory, 'package.json')));
+        }
+      }
+    }
+  }
   // Other code in the Vite config, such as a spread, can also set the key. Keep these files, so that
   // the user can check the merged settings.
   const unsure = [...mergedBefore, ...merged].flatMap(([config, viteConfig]) =>

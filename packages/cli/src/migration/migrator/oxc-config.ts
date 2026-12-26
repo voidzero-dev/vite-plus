@@ -44,6 +44,8 @@ import {
   OXLINT_MODULE_CONFIG_FILES,
 } from '../detector.ts';
 import {
+  resolveOxlintConfigExtends,
+  canAddConfigKey,
   appendRouteTreeIgnores,
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
@@ -55,13 +57,7 @@ import {
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
-import {
-  infoMigration,
-  isCommandPrefix,
-  packageDeclaresRuntimeDependency,
-  warnMigration,
-} from './shared.ts';
-import { isInDirectory } from './source-scan.ts';
+import { packageDeclaresRuntimeDependency, warnMigration } from './shared.ts';
 
 const OXC_TOOLS = [
   {
@@ -130,6 +126,11 @@ function planOxcConfig(
     }
     if (!hasDefaultExport(viteConfigPath)) {
       return { problem: manualConnection(file, viteConfig, tool) };
+    }
+    if (!canAddConfigKey(projectPath, tool.configKey)) {
+      return {
+        problem: `${manualConnection(file, viteConfig, tool)} The \`${tool.name}\` scripts and dependency stay until you run \`vp migrate\` again.`,
+      };
     }
   }
   const needsEsm = needsEsModules(file);
@@ -818,35 +819,61 @@ export function findOxcConfigConflicts(
   });
 }
 
-/** Find the `vp lint` and `vp fmt` commands. `start` is the index of `vp`. */
-function* oxcCommands(command: string, cwd: string) {
+/** Whether migration can read the JSON config and the files that it extends. */
+function isReadable(file: string): boolean {
+  try {
+    resolveOxlintConfigExtends(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The tools that keep their commands and dependencies in a package, because `vp lint` and `vp fmt`
+ * cannot get the settings of the standalone config that applies to it.
+ */
+export function findKeptOxcTools(projectPath: string, rootDir: string): Set<string> {
+  const isKept = ({ configKey, jsonFiles, moduleFiles }: OxcTool): boolean => {
+    for (let dir = projectPath; ; dir = path.dirname(dir)) {
+      const find = (names: ReadonlyArray<string>) =>
+        names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
+      const jsonFile = find(jsonFiles);
+      if (jsonFile || find(moduleFiles)) {
+        const { viteConfig } = detectConfigs(dir);
+        if (viteConfig && hasConfigKey(path.join(dir, viteConfig), configKey)) {
+          return false;
+        }
+        return (
+          !canAddConfigKey(dir, configKey) || (jsonFile !== undefined && !isReadable(jsonFile))
+        );
+      }
+      if (dir === rootDir || dir === path.dirname(dir)) {
+        return false;
+      }
+    }
+  };
+  return new Set(OXC_TOOLS.flatMap((tool) => (isKept(tool) ? [tool.name] : [])));
+}
+
+/** Replace a connected Oxc config that a `vp lint` or `vp fmt` command passes with `-c`. */
+function replaceConfigArgs(command: string, cwd: string): string {
   let directory: string | undefined = cwd;
+  let result = command;
+  let offset = 0;
   for (const tokens of parseLiteralCommands(command, true) ?? []) {
     const values = tokens.map(({ value }) => value);
-    const [program, target] = values.slice(values.findIndex((value) => !isCommandPrefix(value)));
-    if (['cd', 'pushd', 'popd'].includes(program)) {
-      // `cd -` and `cd ~` select a directory that the script does not name.
+    if (values[0] === 'cd') {
       directory =
-        directory !== undefined && program === 'cd' && target && !/^[-~]/.test(target)
-          ? path.resolve(directory, target)
+        directory !== undefined && values.length === 2
+          ? path.resolve(directory, values[1])
           : undefined;
       continue;
     }
     const start = values.findIndex(
       (value, index) => value === 'vp' && ['lint', 'fmt'].includes(values[index + 1]),
     );
-    if (start !== -1) {
-      yield { tokens, values, start, directory };
-    }
-  }
-}
-
-/** Replace a connected Oxc config that a `vp lint` or `vp fmt` command passes with `-c`. */
-function replaceConfigArgs(command: string, cwd: string): string {
-  let result = command;
-  let offset = 0;
-  for (const { tokens, values, start, directory } of oxcCommands(command, cwd)) {
-    if (directory === undefined) {
+    if (start === -1 || directory === undefined) {
       continue;
     }
     for (let index = start + 2; index < tokens.length; index++) {
@@ -880,9 +907,13 @@ function connectedViteConfig(file: string): string | undefined {
     : undefined;
 }
 
-function mapCommands(commands: JsonObject, update: (command: string) => string): JsonObject {
+/**
+ * Point `-c oxlint.config.ts` in `vp lint` and `vp fmt` commands at the Vite config that now
+ * imports the file. The commands accept only a config with a `lint` or `fmt` field.
+ */
+function replaceOxcConfigArgs(commands: JsonObject, cwd: string): JsonObject {
   const replace = (value: JsonValue): JsonValue =>
-    typeof value === 'string' ? update(value) : value;
+    typeof value === 'string' ? replaceConfigArgs(value, cwd) : value;
   return Object.fromEntries(
     Object.entries(commands).map(([key, value]) => [
       key,
@@ -905,9 +936,8 @@ function warnConfigArg(source: string, location: string, report?: MigrationRepor
 }
 
 /**
- * Point `-c oxlint.config.ts` in `vp lint` and `vp fmt` commands at the Vite config that now
- * imports the file. The commands accept only a config with a `lint` or `fmt` field. This updates the
- * manifest and the Vite config of each project, and returns whether a file changed.
+ * Apply {@link replaceOxcConfigArgs} to the manifest and the Vite config of each project, and
+ * return whether a file changed.
  */
 export function rewriteOxcConfigArgs(
   projectPaths: ReadonlyArray<string>,
@@ -924,9 +954,7 @@ export function rewriteOxcConfigArgs(
           if (!isJsonObject(commands)) {
             continue;
           }
-          const replaced = mapCommands(commands, (command) =>
-            replaceConfigArgs(command, projectPath),
-          );
+          const replaced = replaceOxcConfigArgs(commands, projectPath);
           if (!isDeepStrictEqual(replaced, commands)) {
             pkg[field] = replaced;
             updated = true;
@@ -947,118 +975,6 @@ export function rewriteOxcConfigArgs(
     changed = rewriteViteConfigArgs(projectPath, report) || changed;
   }
   return changed;
-}
-
-/**
- * Find the JSON config that Oxlint or Oxfmt reads in a directory, if the Vite config next to it does
- * not have the settings.
- */
-function findKeptConfig(command: string, directory: string, rootDir: string): string | undefined {
-  const tool = OXC_TOOLS.find(({ configKey }) => configKey === command);
-  if (!tool || (directory !== rootDir && !isInDirectory(directory, rootDir))) {
-    return undefined;
-  }
-  for (let current = directory; ; current = path.dirname(current)) {
-    const { viteConfig } = detectConfigs(current);
-    const names = [...tool.jsonFiles, ...tool.moduleFiles];
-    const name = names.find((file) => fs.existsSync(path.join(current, file)));
-    if (viteConfig && hasConfigKey(path.join(current, viteConfig), tool.configKey)) {
-      return undefined;
-    }
-    if (name) {
-      return tool.jsonFiles.some((file) => file === name) ? path.join(current, name) : undefined;
-    }
-    if (current === rootDir) {
-      return undefined;
-    }
-  }
-}
-
-// The parser does not read scripts with a pipe or a variable.
-const UNPARSED_COMMAND_RE = /\bvp (lint|fmt)\b(?![^&|;\n]*\s(?:-c|--config))/g;
-
-/**
- * Add `-c` to the `vp lint` and `vp fmt` commands that replace `oxlint` and `oxfmt`, if migration did
- * not merge their JSON config. These commands read only the Vite config, so they ignore the settings
- * without the option. If only some configs can change, `attempted` holds the ones of this run.
- */
-export function passKeptOxcConfigs(
-  projectPaths: ReadonlyArray<string>,
-  rootDir: string,
-  report?: MigrationReport,
-  attempted?: ReadonlySet<string>,
-): void {
-  const passed = new Set<string>();
-  const findConfig = (command: string, directory: string) => {
-    const config = findKeptConfig(command, directory, rootDir);
-    return config && (attempted?.has(config) ?? true) ? config : undefined;
-  };
-  for (const projectPath of projectPaths) {
-    const packageJsonPath = path.join(projectPath, 'package.json');
-    if (!fs.existsSync(packageJsonPath)) {
-      continue;
-    }
-    const addConfigArgs = (command: string): string => {
-      let result = '';
-      let end = 0;
-      const unread = new Set<string>();
-      const commands = [...oxcCommands(command, projectPath)];
-      for (const { tokens, values, start, directory } of commands) {
-        const name = values[start + 1];
-        if (
-          // Other words, such as `pnpm --filter app exec`, can select another directory.
-          !values.slice(0, start).every(isCommandPrefix) ||
-          values.slice(start + 2).some((value) => /^(?:-c|--config(?:=|$))/.test(value))
-        ) {
-          continue;
-        }
-        if (directory === undefined) {
-          unread.add(name);
-          continue;
-        }
-        const config = findConfig(name, directory);
-        if (config) {
-          const relative = path.relative(directory, config).split(path.sep).join('/');
-          result += `${command.slice(end, tokens[start + 1].end)} -c ${relative}`;
-          end = tokens[start + 1].end;
-          passed.add(displayRelative(config, rootDir));
-        }
-      }
-      if (commands.length === 0) {
-        for (const [, name] of command.matchAll(UNPARSED_COMMAND_RE)) {
-          unread.add(name);
-        }
-      }
-      const updated = result + command.slice(end);
-      const configs = [...unread].flatMap((name) => findConfig(name, projectPath) ?? []);
-      if (configs.length > 0) {
-        const names = configs.map((config) => displayRelative(config, rootDir)).join(' and ');
-        warnMigration(
-          `\`${updated}\` in ${displayRelative(packageJsonPath, rootDir)} does not read ${names}. Pass the config with \`-c\`, or move the settings to the Vite config.`,
-          report,
-        );
-      }
-      return updated;
-    };
-    editJsonFile(packageJsonPath, (pkg) => {
-      let updated = false;
-      for (const field of ['scripts', 'lint-staged']) {
-        const commands = pkg[field];
-        const replaced = isJsonObject(commands) ? mapCommands(commands, addConfigArgs) : commands;
-        if (!isDeepStrictEqual(replaced, commands)) {
-          pkg[field] = replaced;
-          updated = true;
-        }
-      }
-      return updated ? pkg : undefined;
-    });
-  }
-  if (passed.size > 0) {
-    infoMigration(
-      `\`vp lint\` and \`vp fmt\` read only the Vite config, so the scripts pass ${[...passed].toSorted().join(' and ')} with \`-c\`. Remove this option after you move the settings to the Vite config, or before you run \`vp migrate --full\` again.`,
-      report,
-    );
-  }
 }
 
 /** Update the commands of `staged` and `run.tasks`. Returns whether the file changed. */

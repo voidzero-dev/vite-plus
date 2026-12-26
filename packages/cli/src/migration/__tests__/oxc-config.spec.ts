@@ -788,18 +788,21 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       'vite.config.ts already has the settings',
       `import { defineConfig } from 'vite-plus';\n\nexport default defineConfig({ lint: { rules: { eqeqeq: 'error' } } });\n`,
       `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
+      'vp lint',
     ],
     [
       'migration cannot edit vite.config.ts',
       `import { createConfig } from './create-config.ts';\n\nexport default createConfig();\n`,
       `import { defineConfig } from 'oxlint';\n\nexport default defineConfig({ rules: {} });\n`,
+      'oxlint',
     ],
     [
       'the config has no default export',
       VITE_CONFIG,
       `import { defineConfig } from 'oxlint';\n\nexport const strict = defineConfig({});\n`,
+      'vp lint',
     ],
-  ])('leaves the config and its tool alone when %s', (_name, viteConfig, source) => {
+  ])('leaves the config and its tool alone when %s', (_name, viteConfig, source, command) => {
     write('package.json', {
       name: 'app',
       scripts: { lint: 'oxlint -c oxlint.config.ts' },
@@ -814,7 +817,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).not.toContain('oxlint.config');
     expect(read('vite.config.ts')).not.toContain('typeAware');
     expect(manifest().devDependencies).toHaveProperty('oxlint');
-    expect(manifest().scripts).toEqual({ lint: 'vp lint -c oxlint.config.ts' });
+    expect(manifest().scripts).toEqual({ lint: `${command} -c oxlint.config.ts` });
     expect([...report.warnings, ...report.manualSteps].join('\n')).toContain('oxlint.config.ts');
   });
 
@@ -888,6 +891,30 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
     expect(read('vite.config.ts')).toContain('...lintConfig');
     expect(exists('.oxlintrc.json')).toBe(true);
     expect(report.warnings).toEqual([expect.stringContaining('.oxlintrc.json')]);
+  });
+
+  it('keeps ESLint when migration cannot edit vite.config.ts', async () => {
+    write('package.json', {
+      name: 'app',
+      scripts: { lint: 'eslint .' },
+      devDependencies: { eslint: '^9.0.0' },
+    });
+    const original = read('package.json');
+    write('eslint.config.js', 'export default [];\n');
+    write('vite.config.ts', "import config from './base.ts';\nexport default config;\n");
+    const report = createMigrationReport();
+
+    await expect(
+      migrateEslintToOxlint(root, false, 'eslint.config.js', undefined, { silent: true, report }),
+    ).resolves.toBe('skipped');
+
+    expect(read('package.json')).toBe(original);
+    expect(exists('eslint.config.js')).toBe(true);
+    expect(exists('.oxlintrc.json')).toBe(false);
+    expect(report.eslintMigrated).toBe(false);
+    expect(report.warnings).toEqual([
+      'Kept ESLint because vp migrate cannot add a lint config to vite.config.ts. Move the ESLint rules into it manually, then remove ESLint.',
+    ]);
   });
 
   it('keeps an ESLint plugin that the config loads, but not ESLint', async () => {

@@ -29,6 +29,7 @@ import {
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  canAddConfigKey,
   collectConfigFiles,
   collectInstallDependencyNames,
   getWorkspaceProjectPaths,
@@ -212,8 +213,16 @@ export async function migrateEslintToOxlint(
   eslintConfigFile?: string,
   packages?: Array<WorkspacePackage>,
   options?: { silent?: boolean; report?: MigrationReport },
-): Promise<boolean> {
+): Promise<'migrated' | 'skipped' | 'failed'> {
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
+
+  if (eslintConfigFile && !canAddConfigKey(projectPath, 'lint')) {
+    warnMigration(
+      `Kept ESLint because vp migrate cannot add a lint config to ${detectConfigs(projectPath).viteConfig}. Move the ESLint rules into it manually, then remove ESLint.`,
+      options?.report,
+    );
+    return 'skipped';
+  }
 
   // Steps 1-2: Only run @oxlint/migrate if there's an eslint config at root
   if (eslintConfigFile) {
@@ -244,7 +253,7 @@ export async function migrateEslintToOxlint(
       `You can run \`vp dlx "${migratePackage}" ${migrateArgs.join(' ')}\` manually later`,
     );
     if (!migrateResult.ok) {
-      return false;
+      return 'failed';
     }
     restoreJsPlugins(projectPath, existingConfig, packages, options?.report);
     reportRemovedExtends(projectPath, existingConfig, options?.report);
@@ -323,7 +332,7 @@ export async function migrateEslintToOxlint(
     rewriteEslintLintStagedConfigFiles(target, options?.report);
   }
 
-  return true;
+  return 'migrated';
 }
 
 type OxlintJsonConfig = Omit<OxlintConfig, 'extends'> & { extends?: Array<string> };
@@ -1596,14 +1605,14 @@ export async function promptEslintMigration(
   if (!confirmed) {
     return false;
   }
-  const ok = await migrateEslintToOxlint(
+  const result = await migrateEslintToOxlint(
     projectPath,
     interactive,
     eslintProject.configFile,
     packages,
   );
-  if (!ok) {
+  if (result === 'failed') {
     cancelAndExit('ESLint migration failed.', 1);
   }
-  return true;
+  return result === 'migrated';
 }

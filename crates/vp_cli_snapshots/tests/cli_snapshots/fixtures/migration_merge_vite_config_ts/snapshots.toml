@@ -68,7 +68,7 @@ export default defineConfig(({ command }) => {
 '''], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "vite.config.ts"], comment = "neither branch receives lint or fmt", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "package.json"], comment = "the scripts pass the kept configs", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the scripts keep Oxlint and Oxfmt", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"], comment = "check .oxlintrc.json is preserved", continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"], comment = "check .oxfmtrc.json is preserved", continue-on-failure = true },
 ]

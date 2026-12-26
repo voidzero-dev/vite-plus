@@ -1014,14 +1014,14 @@ async function executeMigrationPlan(
   // 6. ESLint → Oxlint migration (before main rewrite so .oxlintrc.json gets picked up)
   if (plan.migrateEslint) {
     updateMigrationProgress('Migrating ESLint');
-    const eslintOk = await migrateEslintToOxlint(
+    const eslintResult = await migrateEslintToOxlint(
       workspaceInfo.rootDir,
       interactive,
       plan.eslintConfigFile,
       workspaceInfo.packages,
       { silent: true, report },
     );
-    if (!eslintOk) {
+    if (eslintResult === 'failed') {
       failMigrationProgress('Migration failed');
       cancelAndExit('ESLint migration failed. Fix the issue and re-run `vp migrate`.', 1);
     }
@@ -1635,18 +1635,18 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
     if (plan.migrateEslint) {
       await ensureExistingPackageManager();
       updateMigrationProgress('Migrating ESLint');
-      const eslintOk = await migrateEslintToOxlint(
+      const eslintResult = await migrateEslintToOxlint(
         workspaceInfoOptional.rootDir,
         options.interactive,
         plan.eslintConfigFile,
         workspaceInfoOptional.packages,
         { silent: true, report },
       );
-      if (!eslintOk) {
+      if (eslintResult === 'failed') {
         clearMigrationProgress();
         cancelAndExit('ESLint migration failed. Fix the issue and re-run `vp migrate`.', 1);
       }
-      eslintMigrated = true;
+      eslintMigrated = eslintResult === 'migrated';
     }
 
     // Detect Prettier unconditionally so the formatting gate below skips Oxfmt on

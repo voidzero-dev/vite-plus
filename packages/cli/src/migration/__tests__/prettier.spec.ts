@@ -976,7 +976,7 @@ describe('Prettier migration', () => {
 
       await expect(
         migrateEslintToOxlint(projectPath, false, undefined, undefined, options),
-      ).resolves.toBe(true);
+      ).resolves.toBe('migrated');
       await expect(
         migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, options),
       ).resolves.toBe('migrated');

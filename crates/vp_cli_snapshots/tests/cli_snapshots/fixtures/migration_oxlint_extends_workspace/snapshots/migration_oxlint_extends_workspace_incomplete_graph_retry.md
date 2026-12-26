@@ -93,10 +93,12 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm
+• Node <version>  pnpm <version>
 • Dependencies:
     vite   → <version>
+✓ Dependencies installed in <duration>
 • 1 config update applied
+• Package manager settings configured
 ```
 
 ## `vpt stat-file packages/a/.oxlintrc.json --assert missing`
