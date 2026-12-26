@@ -5,10 +5,12 @@ use vp_pm_cli::{
     package_manager_bin_path, resolve_package_manager_install_dir, resolve_package_manager_version,
     resolve_package_manager_version_for_cwd,
 };
-use vt_path::AbsolutePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    config::{get_config_path, load_config, save_config},
+    config::{
+        SYSTEM_DEFAULT, ShimMode, get_config_path, is_system_default, load_config, save_config,
+    },
     spec::{EnvScope, EnvSpecs},
 };
 use crate::error::Error;
@@ -46,19 +48,31 @@ pub async fn execute(
     }
 
     if values.is_empty() {
-        return show_default(EnvScope::All).await;
+        return show_default(&cwd, EnvScope::All).await;
     }
     if values.len() == 1
         && let Ok(scope) = EnvScope::parse(values.first().map(String::as_str))
     {
-        return show_default(scope).await;
+        return show_default(&cwd, scope).await;
     }
 
     let specs = EnvSpecs::parse(&values)?;
     let mut config = load_config().await?;
     let mut updates = Vec::new();
     let mut node_install = None;
-    if let Some(version) = specs.node {
+    let mut system_node = None;
+    if specs.node.as_deref().is_some_and(is_system_default) {
+        // Nothing to install: the shims search PATH each time they run.
+        let found = find_system_node(&cwd).await;
+        config.default_node_version = Some(SYSTEM_DEFAULT.into());
+        updates.push(match &found {
+            Ok(Some((_, version))) => {
+                format!("Default Node.js version set to {SYSTEM_DEFAULT} (currently {version})")
+            }
+            _ => format!("Default Node.js version set to {SYSTEM_DEFAULT}"),
+        });
+        system_node = Some(found);
+    } else if let Some(version) = specs.node {
         let (stored, resolved) = resolve_node_default(&version).await?;
         let display = if stored == resolved {
             resolved.clone()
@@ -86,6 +100,7 @@ pub async fn execute(
         config.set_default_package_manager_version(package_manager, stored.clone());
         updates.push(format!("Default {package_manager} version set to {stored}"));
     }
+    let has_install = node_install.is_some() || package_manager_install.is_some();
     if !no_install {
         install_defaults(&cwd, node_install.as_deref(), package_manager_install).await?;
     }
@@ -94,17 +109,44 @@ pub async fn execute(
     for update in updates {
         vp_shared::output::print_stdout_line(format_args!("\u{2713} {update}"));
     }
-    if no_install {
+    if no_install && has_install {
         vp_shared::output::note("Defaults will be downloaded on first use.");
+    }
+    if system_node.is_some()
+        && config.node_shim_mode == ShimMode::SystemFirst
+        && !vp_shared::EnvConfig::get().env_forbidden
+    {
+        vp_shared::output::note(
+            "System-first mode uses the system Node.js in pinned projects too. Run `vp env on node` to use managed versions there.",
+        );
+    }
+    match system_node {
+        Some(Ok(None)) => vp_shared::output::note(NO_SYSTEM_NODE),
+        Some(Err(error)) => vp_shared::output::warn(&error.to_string()),
+        Some(Ok(Some(_))) | None => {}
     }
     Ok(ExitStatus::default())
 }
 
-async fn show_default(scope: EnvScope) -> Result<ExitStatus, Error> {
+async fn show_default(cwd: &AbsolutePath, scope: EnvScope) -> Result<ExitStatus, Error> {
     let config = load_config().await?;
     let mut has_configured_default = false;
     if scope.includes_node() {
         match config.default_node_version.as_deref() {
+            Some(version) if is_system_default(version) => {
+                has_configured_default = true;
+                vp_shared::output::print_stdout_line(format_args!(
+                    "Default Node.js version: {SYSTEM_DEFAULT}"
+                ));
+                let resolved = match find_system_node(cwd).await {
+                    Ok(Some((path, version))) => {
+                        format!("Currently resolves to: {version} ({})", path.as_path().display())
+                    }
+                    Ok(None) => NO_SYSTEM_NODE.into(),
+                    Err(error) => error.to_string(),
+                };
+                vp_shared::output::print_stdout_line(format_args!("  {resolved}"));
+            }
             Some(version) => {
                 has_configured_default = true;
                 vp_shared::output::print_stdout_line(format_args!(
@@ -174,6 +216,22 @@ async fn show_default(scope: EnvScope) -> Result<ExitStatus, Error> {
         ));
     }
     Ok(ExitStatus::default())
+}
+
+const NO_SYSTEM_NODE: &str =
+    "No system Node.js found on PATH. Vite+ uses the latest LTS until you install one.";
+
+/// The path and the version of the Node.js that the default `system` selects
+/// without a pin, or `None` when that is the latest LTS.
+async fn find_system_node(cwd: &AbsolutePath) -> Result<Option<(AbsolutePathBuf, String)>, Error> {
+    let Some(path) = crate::shim::system_node::resolve(cwd).await? else {
+        return Ok(None);
+    };
+    let version = super::read_tool_version(&path).await.ok_or_else(|| {
+        let path = path.as_path().display();
+        Error::Other(format!("The system Node.js at {path} does not run.").into())
+    })?;
+    Ok(Some((path, version)))
 }
 
 async fn resolve_node_default(version: &str) -> Result<(String, String), Error> {

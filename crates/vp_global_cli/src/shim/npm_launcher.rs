@@ -12,10 +12,7 @@
 //! on the `node` of PATH. It contains no Node.js version, so a nested command
 //! that selects another Node.js can use it too.
 
-use std::{
-    hash::{Hash, Hasher},
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 use vp_pm_cli::PackageManagerType;
 use vp_shared::EnvConfig;
@@ -30,10 +27,8 @@ pub(super) fn create(npm: &AbsolutePath) -> io::Result<Option<AbsolutePathBuf>> 
         return Ok(None);
     };
     // The launchers depend only on `source`, so concurrent commands can share them.
-    let mut hash = rustc_hash::FxHasher::default();
-    source.as_path().hash(&mut hash);
     let dir =
-        EnvConfig::get().dirs.cache.join("npm-launcher").join(format!("{:016x}", hash.finish()));
+        EnvConfig::get().dirs.cache.join("npm-launcher").join(super::path_key(source.as_path()));
     std::fs::create_dir_all(&dir)?;
     for tool in PackageManagerType::Npm.bin_names() {
         platform::write_launchers(&source, &dir, tool)?;

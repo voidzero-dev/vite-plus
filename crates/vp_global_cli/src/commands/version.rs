@@ -185,6 +185,11 @@ impl SelectedNode {
             if forbidden || crate::homebrew::owns_current_exe() {
                 return None;
             }
+        } else if let Some(config) = config
+            && let Some(node) = config::select_default_system_node(config, cwd).await.ok()?
+        {
+            let version = node_version(&node, cwd).await?;
+            return Some(Self::System { node, version });
         }
         match resolve_version(cwd).await {
             Ok(resolution) => Some(Self::Managed(resolution)),

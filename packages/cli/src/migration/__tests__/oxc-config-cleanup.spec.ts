@@ -13,6 +13,7 @@ import type { JsonObject } from '../../utils/json.ts';
 import { readJsonFile } from '../../utils/json.ts';
 import {
   finalizeExistingVitePlusFullConfigs,
+  findSelectedOxcConfigs,
   hasStandaloneOxcConfigs,
   retryPreservedOxlintConfigs,
   rewriteMergedConfigFlags,
@@ -721,6 +722,15 @@ export default ${root};
       ['.', 'cd packages/a && vp fmt -c .oxfmtrc.json'],
       ['.', 'pnpm -C packages/a exec vp fmt -c .oxfmtrc.json'],
       ['.', 'vp -C packages/a fmt -c .oxfmtrc.json'],
+      ['packages/a', 'env CI=1 oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'npx cross-env CI=1 npx oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --silent exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'npm --prefix ../.. exec -- oxfmt -c .oxfmtrc.json'],
+      ['.', 'rm -rf dist; cd packages/a && oxfmt -c .oxfmtrc.json'],
+      ['.', 'test -d dist || vp build && cd packages/a && oxfmt -c .oxfmtrc.json'],
+      ['.', 'FOO=1 cd packages/a && oxfmt -c .oxfmtrc.json'],
+      ['.', 'pnpm --dir=packages/a exec oxfmt -c .oxfmtrc.json'],
+      ['.', 'vp -Cpackages/a exec oxfmt -c .oxfmtrc.json'],
     ])('removes the root configs when a script in %s runs `%s`', (directory, command) => {
       const manifest = writeManifest(directory, { scripts: { check: command } });
 
@@ -774,25 +784,70 @@ export default ${root};
       expect(exists('packages/a/vite.config.ts')).toBe(false);
     });
 
-    // The merge check cannot resolve some of these commands, so the text scan must protect the file.
+    // Each script selects the root config, or can select it because its directory is not clear.
     it.each<[string, string]>([
       ['packages/a', 'pnpm exec vp fmt -c ../../.oxfmtrc.json --check src'],
       ['packages/a', 'npx oxfmt -c ../../.oxfmtrc.json --check src'],
       ['packages/a', 'cd ../.. && npx oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'pushd ../.. && npx oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'FOO=1 cd ../.. && npx oxfmt -c .oxfmtrc.json'],
-      ['packages/a', 'pnpm -C ../.. exec oxfmt -c .oxfmtrc.json'],
-      ['packages/a', 'pnpm --workspace-root exec oxfmt -c .oxfmtrc.json'],
-      ['packages/a', 'npx oxfmt -c .oxfmtrc.json && node format.js .oxfmtrc.json'],
+      ['packages/a', 'command cd ../.. && npx oxfmt -c .oxfmtrc.json'],
       ['packages/a', 'cd ../..; vp exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -C ../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -C../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -wC../.. exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -F root exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -Froot exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -Fmissing exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --parallel exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --workspace-root exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm --workspace-root=true exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -rw exec oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'pnpm -w oxfmt -c .oxfmtrc.json'],
+      ['packages/a', 'vp -C ../.. exec oxfmt -c .oxfmtrc.json'],
+      ['.', 'npx oxfmt -c .oxfmtrc.json'],
+      ['.', 'npx --yes oxfmt@latest -c .oxfmtrc.json'],
+      ['.', 'vpx oxfmt -c .oxfmtrc.json'],
+      ['.', 'vp exec oxfmt -c .oxfmtrc.json'],
+      ['.', 'vp dlx oxfmt -c .oxfmtrc.json'],
+      ['.', 'pnpm exec vp exec -- oxfmt -c .oxfmtrc.json'],
+      ['.', 'npx cross-env CI=1 npx oxfmt -c .oxfmtrc.json'],
+      ['.', 'CI=1 cross-env-shell FOO=1 "vp exec oxfmt -c .oxfmtrc.json"'],
+      ['.', 'pnpm exec cross-env-shell oxfmt -c .oxfmtrc.json'],
       ['.', 'test -d dist || cd packages/a && npx oxfmt -c .oxfmtrc.json'],
       ['.', 'npm --prefix packages/a exec -- oxfmt -c .oxfmtrc.json'],
-    ])('keeps the root config when a script in %s runs `%s`', (directory, command) => {
+      ['.', 'pnpm -w -C packages/a exec oxfmt -c .oxfmtrc.json'],
+      // Yarn 1 runs `exec` in the current directory, and Yarn 4 in `packages/a`.
+      ['.', 'yarn --cwd packages/a exec oxfmt -c .oxfmtrc.json'],
+    ])('does not merge the root config when a script in %s runs `%s`', (directory, command) => {
       const manifest = writeManifest(directory, { scripts: { check: command } });
 
-      migrateFullAgain(['a']);
+      // The only update is the merge of `.oxlintrc.json`.
+      expect(migrateFullAgain(['a'])).toEqual({ changed: true, updates: 1, warnings: [] });
 
       expect(readJsonFile(path.join(project, directory, 'package.json'))).toEqual(manifest);
+      expect(readJsonFile(path.join(project, '.oxfmtrc.json'))).toEqual({ singleQuote: true });
+      expect(readJsonFile(path.join(project, 'packages/a/.oxfmtrc.json'))).toEqual({ semi: false });
+      // The cleanup reads the same script, and must not take the root config for the package config.
+      const selected = findSelectedOxcConfigs(command, path.join(project, directory));
+      expect(selected.map(({ file }) => file)).not.toContain(
+        path.join(project, 'packages/a/.oxfmtrc.json'),
+      );
+    });
+
+    it('keeps the merged root config when a script names it outside an Oxfmt command', () => {
+      const scripts = { check: 'npx oxfmt -c .oxfmtrc.json && node format.js .oxfmtrc.json' };
+      writeManifest('packages/a', { scripts });
+
+      expect(migrateFullAgain(['a'])).toEqual({
+        changed: true,
+        updates: 2,
+        warnings: [
+          expect.stringContaining('Kept .oxfmtrc.json, still in use by packages/a/package.json.'),
+        ],
+      });
+
+      expect(readJsonFile(path.join(project, 'packages/a/package.json')).scripts).toEqual(scripts);
       expect(exists('.oxfmtrc.json')).toBe(true);
     });
 

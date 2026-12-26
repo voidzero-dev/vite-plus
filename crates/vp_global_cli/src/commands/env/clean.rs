@@ -9,6 +9,7 @@ use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
+    bin_config::BinConfig,
     config,
     list::{
         list_installed_versions, merged_package_manager_versions, package_manager_version_dirs,
@@ -16,7 +17,7 @@ use super::{
     package_manager,
     spec::EnvScope,
 };
-use crate::error::Error;
+use crate::{error::Error, js_executor::JsExecutor};
 
 /// Execute the clean command.
 pub async fn execute(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitStatus, Error> {
@@ -91,11 +92,24 @@ async fn protected_package_manager(
 /// Returns `None` when the default version cannot be resolved, so cleanup cannot remove it.
 async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String>>, Error> {
     let mut versions = Vec::new();
-    push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
-
-    if let Some(default_version) = config::load_config().await?.default_node_version {
+    let config = config::load_config().await?;
+    // With a system Node.js, no managed version is current. The cleanup does not
+    // need that Node.js, so it continues if the Node.js does not run.
+    if !matches!(config::select_default_system_node(&config, cwd).await, Ok(Some(_))) {
+        push_unique_version(&mut versions, config::resolve_version(cwd).await?.version);
+    }
+    if config::has_system_default(&config) {
+        // This default names no version, but global packages and the JavaScript of
+        // the global CLI run on a managed one.
+        for config in BinConfig::list_all().await? {
+            push_unique_version(&mut versions, config.node_version);
+        }
+        if let Some(version) = JsExecutor::new(None).offline_cli_node_version().await {
+            push_unique_version(&mut versions, version.to_string());
+        }
+    } else if let Some(default_version) = &config.default_node_version {
         let provider = vp_js_runtime::NodeProvider::new();
-        match config::resolve_version_alias(&default_version, &provider).await {
+        match config::resolve_version_alias(default_version, &provider).await {
             Ok(version) => push_unique_version(&mut versions, version),
             Err(error) => {
                 output::warn(&format!(
@@ -242,6 +256,66 @@ mod tests {
 
                 assert!(node_dir.join("20.18.0").as_path().exists());
                 assert!(node_dir.join("24.11.0").as_path().exists());
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_keeps_node_runtimes_that_the_system_default_can_use() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use httpmock::prelude::*;
+        use vp_shared::env_vars;
+
+        let server = MockServer::start_async().await;
+        server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200)
+                    .json_body(serde_json::json!([{ "version": "v26.13.0", "lts": "Newer LTS" }]));
+            })
+            .await;
+        let temp_dir = TempDir::new().unwrap();
+        let root = AbsolutePathBuf::new(temp_dir.path().canonicalize().unwrap()).unwrap();
+        // The system Node.js does not start, as with a manager that has no version.
+        let system = root.join("system");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("node"), b"\x7fELF").unwrap();
+        std::fs::set_permissions(system.join("node"), PermissionsExt::from_mode(0o755)).unwrap();
+
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, Some(root.join("home").as_path().as_os_str().to_os_string())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(server.base_url().into())),
+                (env_vars::VP_NODE_VERSION, None),
+                ("PATH", Some(system.as_path().as_os_str().to_os_string())),
+            ],
+            |env| async move {
+                let system_default = config::Config {
+                    default_node_version: Some(config::SYSTEM_DEFAULT.into()),
+                    ..Default::default()
+                };
+                config::save_config(&system_default).await.unwrap();
+                BinConfig::new("a".into(), "a".into(), "1.0.0".into(), "20.18.0".into())
+                    .save()
+                    .await
+                    .unwrap();
+                BinConfig::new_npm("b".into(), "b".into(), "24.11.0".into()).save().await.unwrap();
+                let node_dir = env.dirs.data.join("js_runtime").join("node");
+                for version in ["18.20.0", "20.18.0", "24.11.0", "26.13.0"] {
+                    tokio::fs::create_dir_all(node_dir.join(version)).await.unwrap();
+                }
+
+                execute(root.join("system"), Some("node".into())).await.unwrap();
+
+                // The latest LTS is current. `vp install -g` and `npm install -g`
+                // record the versions that their packages run on.
+                assert_eq!(
+                    list_installed_versions(node_dir.as_path()),
+                    ["20.18.0", "24.11.0", "26.13.0"]
+                );
             },
         )
         .await;

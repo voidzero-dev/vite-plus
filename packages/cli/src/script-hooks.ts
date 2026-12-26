@@ -5,14 +5,20 @@
 import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 
-import type { WatchGlob, WatchGlobSink } from '../../../oxc-node/packages/core/watch-report.mjs';
-import { watchSink } from '../../../oxc-node/packages/core/watch-report.mjs';
+import type { WatchGlob } from '../../../oxc-node/packages/core/watch-report.mjs';
 import type { FrozenTsconfig, oxcNode } from '../binding/index.js';
 
 // oxc-node's watch reporting for a loader of its own (`@oxc-node/core/watch-report`),
 // bundled from the vendored source, so it matches the binding. `script-preload.ts` also
-// imports `@oxc-node/core/signal-ack` this way.
-export { createRelay, flush, withFlush } from '../../../oxc-node/packages/core/watch-report.mjs';
+// imports `@oxc-node/core/signal-ack` this way. The preload and the `--import` entry are
+// separate bundles, and `watchSink()` gives both the one sink of their thread.
+export {
+  createRelay,
+  flush,
+  reportLoads,
+  watchSink,
+  withFlush,
+} from '../../../oxc-node/packages/core/watch-report.mjs';
 
 // The generated N-API types merge Node's synchronous and asynchronous hooks.
 // The native functions follow nextLoad/nextResolve and preserve their return mode.
@@ -51,7 +57,6 @@ export function createGlobMatcher(
   return new GlobMatcher(glob.include, glob.exclude, glob.dot, glob.nocase);
 }
 
-const WATCH_SINK = Symbol.for('vite-plus:script-watch-sink');
 const SCRIPT_CONFIG = Symbol.for('vite-plus:script-config');
 
 /**
@@ -74,19 +79,6 @@ export function threadScriptConfig(): FrozenTsconfig {
     };
   }
   return holder[SCRIPT_CONFIG];
-}
-
-/**
- * Where this thread reports the files watch mode restarts on, or `null` when nobody is
- * watching (see oxc-node's `watchSink()`). It opens a channel, so it runs once per thread:
- * the preload and the `--import` entry are separate bundles and share it here.
- */
-export function threadWatchSink(): WatchGlobSink | null {
-  const holder: typeof globalThis & { [WATCH_SINK]?: WatchGlobSink | null } = globalThis;
-  if (holder[WATCH_SINK] === undefined) {
-    holder[WATCH_SINK] = watchSink();
-  }
-  return holder[WATCH_SINK];
 }
 
 /** Must match `engines.node` in package.json; `__tests__/vpx-script.spec.ts` checks it. */

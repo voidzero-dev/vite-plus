@@ -104,7 +104,7 @@ A template from npm can declare the Node.js versions that it supports in `engine
 
 After the template finishes, the version comes from the new project. If its files declare none, the summary suggests a [`vp env pin`](/guide/env#manage) command, because `vp` commands in the project would use your global default. After `vp env off npm`, and without a system npm, a template can declare an npm version that only the npm of your global default matches. `vp create` then uses your global default to install and format the project, and suggests no pin.
 
-`vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. In an existing monorepo, it runs the template on the version of that monorepo.
+`vp create` runs the template on your version if you select one with `vp env use` or `VP_NODE_VERSION`, or if the current directory declares one. With the default [`system`](/guide/env#system-node-js-as-the-default), it runs the template on the Node.js of your system. In an existing monorepo, it runs the template on the version of that monorepo.
 
 ## Package Manager Selection
 
