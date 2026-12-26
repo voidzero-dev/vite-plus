@@ -1,6 +1,6 @@
 # vpx_script_tsconfig_transforms
 
-tsconfig options that change the transform, standard decorators, and the parameter decorator error.
+tsconfig options that change the transform, standard and legacy decorators, accessor fields, and the parameter decorator error.
 
 ## `cd jsx-classic && vpx ./main.tsx`
 
@@ -34,6 +34,36 @@ Decorators without experimentalDecorators are standard ones; accessor fields run
 ```
 decorating method run
 [running service]
+```
+
+## `cd plain && vpx ./accessors.ts`
+
+Accessor fields with and without decorators: public, private, computed, static, and inherited
+
+```
+undecorated [ 2, 3, 4, 5, 6 ] own keys []
+inherited [ 10, 1 ] 5
+decorating accessor shared { isPrivate: false, isStatic: true }
+decorating accessor #own { isPrivate: true, isStatic: true }
+decorating accessor open { isPrivate: false, isStatic: false }
+decorating accessor #closed { isPrivate: true, isStatic: false }
+decorating accessor computed { isPrivate: false, isStatic: false }
+decorated [ 20, 40, 60, 80, 100 ] after a write of 0 [ 2, 2, 2, 2, 2 ]
+```
+
+## `cd plain && VP_NODE_VERSION=22.18.0 vpx ./accessors.ts`
+
+The off-thread hooks give the same values
+
+```
+undecorated [ 2, 3, 4, 5, 6 ] own keys []
+inherited [ 10, 1 ] 5
+decorating accessor shared { isPrivate: false, isStatic: true }
+decorating accessor #own { isPrivate: true, isStatic: true }
+decorating accessor open { isPrivate: false, isStatic: false }
+decorating accessor #closed { isPrivate: true, isStatic: false }
+decorating accessor computed { isPrivate: false, isStatic: false }
+decorated [ 20, 40, 60, 80, 100 ] after a write of 0 [ 2, 2, 2, 2, 2 ]
 ```
 
 ## `cd plain && vpx ./field-names.ts`
@@ -235,4 +265,34 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
 }
 
 Node.js <version>
+```
+
+## `cd legacy && vpx ./metadata.ts`
+
+experimentalDecorators keeps the legacy decorators, with emitDecoratorMetadata and accessor fields
+
+```
+design:type table [ 'String' ]
+column table undefined
+design:type size [ 'Number' ]
+column size [ 'get', 'set', 'enumerable', 'configurable' ]
+design:paramtypes class [ 'Database' ]
+inject parameter 0
+service Users
+users 3 no decorator Database {}
+```
+
+## `cd legacy && VP_NODE_VERSION=22.18.0 vpx ./metadata.ts`
+
+The off-thread hooks give the same metadata
+
+```
+design:type table [ 'String' ]
+column table undefined
+design:type size [ 'Number' ]
+column size [ 'get', 'set', 'enumerable', 'configurable' ]
+design:paramtypes class [ 'Database' ]
+inject parameter 0
+service Users
+users 3 no decorator Database {}
 ```
