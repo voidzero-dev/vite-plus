@@ -13680,6 +13680,26 @@ export default { define: { RULES: JSON.stringify(rules) } };
   });
 
   it.each([
+    ['no spread', 'export default {};\n', false],
+    ['a spread', `import shared from './shared.ts';\nexport default { ...shared };\n`, true],
+  ])(
+    'keeps the tools of the current Git hook if no other hook replaces it: %s',
+    (_, config, kept) => {
+      execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+      const hook = path.join(tmpDir, '.git', 'hooks', 'pre-commit');
+      fs.mkdirSync(path.dirname(hook), { recursive: true });
+      fs.writeFileSync(hook, '#!/bin/sh\nnpx oxlint\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), config);
+      writePkgAt(tmpDir, { devDependencies: { oxlint: '^1.0.0' } });
+
+      rewriteStandaloneProject(tmpDir, makeWorkspaceInfo(tmpDir, PackageManager.npm), false, true);
+
+      const pkg = fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8');
+      expect(pkg.includes('"oxlint"')).toBe(kept);
+    },
+  );
+
+  it.each([
     ['package.json', 'the first migration'],
     ['package.json', 'the hook setup'],
     ['.lintstagedrc.json', 'the first migration'],

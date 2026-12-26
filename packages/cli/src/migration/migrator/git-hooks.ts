@@ -37,6 +37,8 @@ import {
   removeLintStagedFromPackageJson,
   rewriteLintStagedConfigFile,
   scriptRulesYamlForPackage,
+  canMigrateConfigKey,
+  hasPlainViteConfig,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
@@ -608,6 +610,26 @@ export function shouldSkipStagedMigrationForHooks(
     !shouldSetupHooks ||
     hasExistingViteHooksPolicy(projectPath) ||
     preflightGitHooksSetup(projectPath, packageManager, packages) !== null
+  );
+}
+
+/**
+ * Whether hook setup can leave a `staged` config that `vp staged` accepts. If not, it adds no hook, and
+ * the current Git hooks stay active.
+ */
+export function canSetStagedConfig(projectPath: string): boolean {
+  const packageJsonPath = path.join(projectPath, 'package.json');
+  const pkg: { 'lint-staged'?: unknown } = fs.existsSync(packageJsonPath)
+    ? readJsonFile(packageJsonPath)
+    : {};
+  const hasRules =
+    pkg['lint-staged'] !== undefined ||
+    hasStandaloneLintStagedConfig(projectPath) ||
+    hasStagedConfigInViteConfig(projectPath);
+  return (
+    canMigrateConfigKey(projectPath, 'staged') &&
+    // The default rules can replace the ones of a spread, so setup does not add them there.
+    (hasRules || hasPlainViteConfig(projectPath))
   );
 }
 

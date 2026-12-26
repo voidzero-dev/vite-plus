@@ -55,6 +55,7 @@ import {
   addVitePlusForYarnScripts,
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
+  canSetStagedConfig,
   checkElectronViteVersion,
   checkVitestVersion,
   checkViteVersion,
@@ -1070,7 +1071,9 @@ async function executeMigrationPlan(
   );
 
   // 6c. tsx → vpx (before main rewrite so rewritten lint-staged tasks get merged)
-  const runnerOptions = { keepsHooks: skipStagedMigration };
+  const runnerOptions = {
+    keepsHooks: skipStagedMigration || !canSetStagedConfig(workspaceInfo.rootDir),
+  };
   if (plan.migrateTsx) {
     updateMigrationProgress('Migrating tsx scripts');
     migrateTsxToVpx(workspaceInfo.rootDir, workspaceInfo.packages, report, runnerOptions);
@@ -1718,12 +1721,13 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       }
     }
 
-    const keepsHooks = shouldSkipStagedMigrationForHooks(
-      workspaceInfoOptional.rootDir,
-      plan.shouldSetupHooks,
-      packageManager,
-      workspaceInfoOptional.packages,
-    );
+    const keepsHooks =
+      shouldSkipStagedMigrationForHooks(
+        workspaceInfoOptional.rootDir,
+        plan.shouldSetupHooks,
+        packageManager,
+        workspaceInfoOptional.packages,
+      ) || !canSetStagedConfig(workspaceInfoOptional.rootDir);
     if (
       fullSetup &&
       detectTsxProject(workspaceInfoOptional.rootDir, workspaceInfoOptional.packages)

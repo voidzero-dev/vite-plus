@@ -11,6 +11,7 @@ import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
   canMigrateConfigKey,
+  canSetStagedConfig,
   cleanupDeprecatedTsconfigOptions,
   replaceNode10ModuleResolution,
   collectCatalogAdditions,
@@ -108,7 +109,7 @@ export function rewriteStandaloneProject(
   // the source tree below.
   connectOxcConfigs([projectPath], silent, report);
   dropDefaultTsdownConfigFlags([projectPath]);
-  skipStagedMigration ||= !canMigrateConfigKey(projectPath, 'staged');
+  skipStagedMigration ||= !canSetStagedConfig(projectPath);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -430,7 +431,7 @@ export function rewriteMonorepo(
   // the source tree below.
   connectOxcConfigs(projectPaths, silent, report);
   dropDefaultTsdownConfigFlags(projectPaths);
-  skipStagedMigration ||= !canMigrateConfigKey(workspaceInfo.rootDir, 'staged');
+  skipStagedMigration ||= !canSetStagedConfig(workspaceInfo.rootDir);
   const stagedProjects = projectPaths.filter((dir) => !canMigrateConfigKey(dir, 'staged'));
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
