@@ -22,6 +22,7 @@ describe('resolve-test', () => {
 
   it.each([
     { args: ['--filesOnly', 'list'], skipRunPrefix: true },
+    { args: ['--globals', 'dev'], skipRunPrefix: true },
     { args: ['--filesOnly', 'list', '--bogus'], skipRunPrefix: false },
     { args: ['--globals', 'list', '--staticParseConcurrency'], skipRunPrefix: false },
     { args: ['--pass-with-no-tests', 'run'], skipRunPrefix: false },
