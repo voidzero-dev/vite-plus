@@ -22,7 +22,7 @@ exit 1
 preserve non-empty Husky directory and explain recovery
 
 ```
-core.hooksPath is already set to ".husky/_", skipping. Vite+ hooks at .vite-hooks are not active. Migrate any custom Husky checks, then run `vp hooks enable --replace-husky` (with the same --hooks-dir if customized). Switching stops running hooks from ".husky/_"; the old files are preserved.
+Vite+ hooks at .vite-hooks are not running in this clone because core.hooksPath is still ".husky/_". Migrate any custom Husky checks, then run `vp hooks enable --replace-husky` (with the same --hooks-dir if customized). Switching stops running hooks from ".husky/_"; the old files are preserved.
 ```
 
 ## `vp hooks enable`
@@ -30,7 +30,7 @@ core.hooksPath is already set to ".husky/_", skipping. Vite+ hooks at .vite-hook
 ordinary enable also preserves old hooks
 
 ```
-core.hooksPath is already set to ".husky/_", skipping. Vite+ hooks at .vite-hooks are not active. Migrate any custom Husky checks, then run `vp hooks enable --replace-husky` (with the same --hooks-dir if customized). Switching stops running hooks from ".husky/_"; the old files are preserved.
+Vite+ hooks at .vite-hooks are not running in this clone because core.hooksPath is still ".husky/_". Migrate any custom Husky checks, then run `vp hooks enable --replace-husky` (with the same --hooks-dir if customized). Switching stops running hooks from ".husky/_"; the old files are preserved.
 ```
 
 ## `git config --local core.hooksPath`

@@ -34,3 +34,44 @@ steps = [
   { argv = ["vp", "config", "--no-agent"], tty = false, comment = "recover an empty old directory automatically" },
   { argv = ["git", "config", "--local", "core.hooksPath"], comment = "Vite+ hooks are active without an explicit override" },
 ]
+
+[[case]]
+name = "command_hooks_recover_generated_husky"
+vp = ["local", "global"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "config", "core.hooksPath", ".husky/_"], snapshot = false },
+  { argv = ["vpt", "write-file", ".husky/_/.gitignore", "*"], snapshot = false },
+  { argv = ["vpt", "write-file", ".husky/_/h", '''
+#!/usr/bin/env sh
+[ "$HUSKY" = "2" ] && set -x
+n=$(basename "$0")
+s=$(dirname "$(dirname "$0")")/$n
+
+[ ! -f "$s" ] && exit 0
+
+if [ -f "$HOME/.huskyrc" ]; then
+	echo "husky - '~/.huskyrc' is DEPRECATED, please move your code to ~/.config/husky/init.sh"
+fi
+i="${XDG_CONFIG_HOME:-$HOME/.config}/husky/init.sh"
+[ -f "$i" ] && . "$i"
+
+[ "${HUSKY-}" = "0" ] && exit 0
+
+export PATH="node_modules/.bin:$PATH"
+sh -e "$s" "$@"
+c=$?
+
+[ $c != 0 ] && echo "husky - $n script failed (code $c)"
+[ $c = 127 ] && echo "husky - command not found in PATH=$PATH"
+exit $c
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".husky/_/pre-commit", '''
+#!/usr/bin/env sh
+. "$(dirname "$0")/h"'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".vite-hooks/pre-commit", "echo migrated-check-rejected >&2\nexit 1\n"], snapshot = false },
+  { argv = ["vp", "config", "--no-agent"], tty = false, comment = "replace a setup with only the unchanged files of Husky 9.1.7" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "Vite+ hooks are active without an explicit override" },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "the migrated check runs", continue-on-failure = true },
+  { argv = ["vpt", "list-dir", ".husky/_"], comment = "the old files are preserved" },
+]
