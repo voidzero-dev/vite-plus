@@ -68,6 +68,32 @@ describe('ts-node migration', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('keeps CommonJS globals that the pinned tsconfig would run as an ES module', () => {
+    write('package.json', {});
+    write('scripts/a.ts', 'console.log(__dirname);\n');
+    // ts-node applies the config to a script that `include` leaves out.
+    const config = { include: ['src'], compilerOptions: { target: 'ES2022', module: 'ESNext' } };
+    write('tsconfig.json', config);
+    expect(rewriteTsNodeCommand('ts-node -T scripts/a.ts', root)).toEqual({
+      command: 'ts-node -T scripts/a.ts',
+      kept: [expect.stringContaining('its tsconfig `module` makes `vpx` run it as an ES module')],
+    });
+    config.compilerOptions.module = 'CommonJS';
+    write('tsconfig.json', config);
+    expect(rewriteTsNodeCommand('ts-node -T scripts/a.ts', root).command).toBe(
+      'vpx --tsconfig=tsconfig.json scripts/a.ts',
+    );
+  });
+
+  it('rewrites an ES module that uses `module`, as ts-node does not compile it to CommonJS', () => {
+    write('tsconfig.json', { compilerOptions: { target: 'ES2022', module: 'NodeNext' } });
+    write('scripts/a.ts', "if (typeof module !== 'undefined') module.exports = 1;\n");
+    expect(rewriteTsNodeCommand('ts-node -T scripts/a.ts', root)).toEqual({
+      command: 'vpx --tsconfig=tsconfig.json scripts/a.ts',
+      kept: [],
+    });
+  });
+
   describe('CommonJS interop', () => {
     beforeEach(() => {
       write('package.json', {

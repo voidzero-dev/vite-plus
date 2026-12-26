@@ -1,0 +1,12 @@
+[[case]]
+name = "migration_prettier_shared_config"
+vp = "global"
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/@acme/prettier-config/package.json", '{"name":"@acme/prettier-config","version":"1.0.0","main":"index.json"}'], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/@acme/prettier-config/index.json", '{"semi":false}'], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-agent", "--no-hooks"],
+  { argv = ["vpt", "print-file", "package.json"], comment = "the scoped plugin, the shared config, and the types are removed with prettier" },
+  { argv = ["vpt", "print-file", "packages/app/package.json"], comment = "the copy of the root config is removed" },
+  { argv = ["vpt", "print-file", "packages/docs/package.json"], comment = "another shared config stays, because migration does not convert it" },
+  ["vpt", "print-file", "vite.config.ts"],
+]

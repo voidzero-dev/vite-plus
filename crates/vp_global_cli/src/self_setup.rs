@@ -160,7 +160,7 @@ fn execute_installed(
         if let Some(tool) = shim_tool {
             command.env(env_vars::VP_SHIM_TOOL, tool);
         }
-        let status = command.status()?;
+        let status = vp_command::run_in_place(&mut command)?;
         Ok(Some(ExitCode::from(vp_shared::exit_code_from_status(status) as u8)))
     }
 }

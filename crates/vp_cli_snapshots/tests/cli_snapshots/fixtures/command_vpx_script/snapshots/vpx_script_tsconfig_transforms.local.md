@@ -1,6 +1,6 @@
 # vpx_script_tsconfig_transforms
 
-tsconfig options that change the transform, standard decorators, and the parameter decorator error.
+tsconfig options that change the transform, standard and legacy decorators, accessor fields, and the parameter decorator error.
 
 ## `cd jsx-classic && vpx ./main.tsx`
 
@@ -34,6 +34,36 @@ Decorators without experimentalDecorators are standard ones; accessor fields run
 ```
 decorating method run
 [running service]
+```
+
+## `cd plain && vpx ./accessors.ts`
+
+Accessor fields with and without decorators: public, private, computed, static, and inherited
+
+```
+undecorated [ 2, 3, 4, 5, 6 ] own keys []
+inherited [ 10, 1 ] 5
+decorating accessor shared { isPrivate: false, isStatic: true }
+decorating accessor #own { isPrivate: true, isStatic: true }
+decorating accessor open { isPrivate: false, isStatic: false }
+decorating accessor #closed { isPrivate: true, isStatic: false }
+decorating accessor computed { isPrivate: false, isStatic: false }
+decorated [ 20, 40, 60, 80, 100 ] after a write of 0 [ 2, 2, 2, 2, 2 ]
+```
+
+## `cd plain && VP_NODE_VERSION=22.18.0 vpx ./accessors.ts`
+
+The off-thread hooks give the same values
+
+```
+undecorated [ 2, 3, 4, 5, 6 ] own keys []
+inherited [ 10, 1 ] 5
+decorating accessor shared { isPrivate: false, isStatic: true }
+decorating accessor #own { isPrivate: true, isStatic: true }
+decorating accessor open { isPrivate: false, isStatic: false }
+decorating accessor #closed { isPrivate: true, isStatic: false }
+decorating accessor computed { isPrivate: false, isStatic: false }
+decorated [ 20, 40, 60, 80, 100 ] after a write of 0 [ 2, 2, 2, 2, 2 ]
 ```
 
 ## `cd plain && vpx ./field-names.ts`
@@ -162,13 +192,13 @@ An instance field with a quoted name fails, because Oxc 0.164 loses the name
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:505
+<repo>/packages/cli/dist/script-preload.cjs:1082
         if (typeof source === "string" && source.includes(`${OXC_NODE_HELPERS}decorateElement`) && LOST_FIELD_NAME.test(source)) throw new Error(lostFieldNameMessage(file));
                                                                                                                                        ^
 
 Error: Failed to transform file://<workspace>/plain/quoted-field.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.
-    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:505:129)
-    at load (<repo>/packages/cli/dist/script-preload.cjs:616:2)
+    at rejectLostFieldName (<repo>/packages/cli/dist/script-preload.cjs:1082:129)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1201:2)
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:865:14)
@@ -207,7 +237,7 @@ A parameter decorator without experimentalDecorators fails with an error that na
 **Exit code:** 1
 
 ```
-<repo>/packages/cli/dist/script-preload.cjs:615
+<repo>/packages/cli/dist/script-preload.cjs:1200
         const result = oxcNode.load(url, context, nextLoad, HELPER_MODULE_NAME);
                                ^
 
@@ -221,7 +251,7 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
  5 | }
    `----
   help: Parameter decorators require `experimentalDecorators` (legacy decorators).
-    at load (<repo>/packages/cli/dist/script-preload.cjs:615:25)
+    at load (<repo>/packages/cli/dist/script-preload.cjs:1200:25)
     at nextStep (node:internal/modules/customization_hooks:189:26)
     at loadWithHooks (node:internal/modules/customization_hooks:374:18)
     at #loadSync (node:internal/modules/esm/loader:865:14)
@@ -235,4 +265,34 @@ Error: Failed to transform file://<workspace>/plain/parameter-decorator.ts:
 }
 
 Node.js <version>
+```
+
+## `cd legacy && vpx ./metadata.ts`
+
+experimentalDecorators keeps the legacy decorators, with emitDecoratorMetadata and accessor fields
+
+```
+design:type table [ 'String' ]
+column table undefined
+design:type size [ 'Number' ]
+column size [ 'get', 'set', 'enumerable', 'configurable' ]
+design:paramtypes class [ 'Database' ]
+inject parameter 0
+service Users
+users 3 no decorator Database {}
+```
+
+## `cd legacy && VP_NODE_VERSION=22.18.0 vpx ./metadata.ts`
+
+The off-thread hooks give the same metadata
+
+```
+design:type table [ 'String' ]
+column table undefined
+design:type size [ 'Number' ]
+column size [ 'get', 'set', 'enumerable', 'configurable' ]
+design:paramtypes class [ 'Database' ]
+inject parameter 0
+service Users
+users 3 no decorator Database {}
 ```

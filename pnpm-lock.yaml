@@ -260,6 +260,9 @@ catalogs:
     cac:
       specifier: ^7.1.0
       version: 7.1.1
+    cjs-module-lexer:
+      specifier: ^2.3.0
+      version: 2.3.0
     cross-spawn:
       specifier: ^7.1.2
       version: 7.1.2
@@ -613,6 +616,9 @@ importers:
       cac:
         specifier: 'catalog:'
         version: 7.1.1
+      cjs-module-lexer:
+        specifier: 'catalog:'
+        version: 2.3.0
       cross-spawn:
         specifier: 'catalog:'
         version: 7.1.2

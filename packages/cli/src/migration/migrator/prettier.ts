@@ -34,11 +34,15 @@ import {
   collectWorkspaceDirs,
   createEsmViteConfig,
   getWorkspaceProjectPaths,
-  keepImportedDevDependencies,
+  keepPackagesLoadedByName,
   mergeConfigExpression,
   readInjectedDefaults,
   removeEslintPeers,
+  removeSharedConfigCopies,
+  resolveSharedConfig,
+  RetainedDevDependencies,
   rewriteToolLintStagedConfigFiles,
+  scanPrettierUsage,
   sourceTreeMatches,
   warnKeptConfig,
 } from '../migrator.ts';
@@ -52,6 +56,18 @@ import {
   rewritePackageScriptFields,
   warnMigration,
 } from './shared.ts';
+
+// `prettier`, the official scope, and plugins and shareable configs with or without a scope.
+const PRETTIER_PACKAGE_RE =
+  /^(?:prettier$|@prettier\/|(?:@[^/]+\/)?prettier-(?:plugin|config)-|@[^/]+\/prettier-(?:plugin|config)$)/;
+
+/**
+ * Whether a package only supports Prettier, so that it has no use without it. `@types/<X>` counts as `<X>`.
+ * Tools that run Prettier themselves, such as `eslint-plugin-prettier` and `pretty-quick`, do not match.
+ */
+export function isPrettierEcosystemDep(name: string): boolean {
+  return PRETTIER_PACKAGE_RE.test(name.replace(/^@types\//, ''));
+}
 
 const PRETTIER_RULE_DISABLE_RE =
   /\b(?:eslint|oxlint)-disable(?:(?!--|\*\/)[^\n])*?[\s,]prettier\/prettier\b/;
@@ -317,6 +333,10 @@ export async function migratePrettierToOxfmt(
   const eslintMigrated = options?.eslintMigrated ?? options?.report?.eslintMigrated;
   const eslintUsesPrettier = !eslintMigrated && isPrettierUsedByEslint(projectPath, packages);
   const keepPrettier = eslintUsesPrettier || keptCommands.length > 0;
+  const convertedSharedConfig =
+    prettierConfigFile === PRETTIER_PACKAGE_JSON_CONFIG
+      ? resolveSharedConfig(projectPath, readJsonFile(path.join(projectPath, 'package.json')))
+      : undefined;
   let pluginReplaced = false;
   if (eslintUsesPrettier) {
     warnMigration(
@@ -331,13 +351,29 @@ export async function migratePrettierToOxfmt(
       !!eslintMigrated && removePrettierLintRule(projectPath, packages, options?.report);
   }
 
-  // Step 3: Remove prettier dependencies that no file imports and rewrite prettier scripts
+  // Step 3: Remove prettier dependencies that no file uses and rewrite prettier scripts
   const isReplaced = (dep: string) =>
-    (!keepPrettier && (dep === 'prettier' || dep.startsWith('prettier-plugin-'))) ||
+    (!keepPrettier && isPrettierEcosystemDep(dep)) ||
     (pluginReplaced && dep === PRETTIER_ESLINT_PLUGIN);
-  const imported = keepImportedDevDependencies(workspace, 'Prettier', isReplaced, options?.report);
+  const retained = new RetainedDevDependencies(workspace);
+  retained.scanImports(isReplaced);
+  const usage =
+    !keepPrettier && retained.importers.size > 0
+      ? scanPrettierUsage(workspace, retained.importers)
+      : undefined;
+  const sharedConfigs = keepPrettier
+    ? []
+    : removeSharedConfigCopies(workspace, convertedSharedConfig, usage, options?.report);
+  if (usage) {
+    keepPackagesLoadedByName(usage, retained);
+  }
+  retained.report('Prettier', options?.report);
+  // The warning about a shared config that stays already names its package.
+  for (const { file, name } of sharedConfigs) {
+    retained.keepFor(file, name);
+  }
   for (const dir of getWorkspaceProjectPaths(workspace)) {
-    rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, imported.get(dir));
+    rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, retained.get(dir));
   }
 
   if (!collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)) {
