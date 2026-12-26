@@ -20,10 +20,21 @@ const commands = {
     // Vitest cleans up on both signals and exits by itself.
     status: { SIGTERM: [143, null], SIGINT: [130, null] },
   },
+  'test-options-first': {
+    args: ['test', '--globals', 'dev'],
+    ready: /Waiting for file changes/,
+    status: { SIGTERM: [143, null], SIGINT: [130, null] },
+  },
   pack: {
     args: ['pack', 'src/watched.js', '--watch', '--out-dir', 'pack-output'],
     ready: /Rebuilt in /,
     // tsdown has no signal handler. The signal ends the process.
+    status: { SIGTERM: [null, 'SIGTERM'], SIGINT: [null, 'SIGINT'] },
+  },
+  'pack-false-path': {
+    // `--watch [path]` takes a path, so this still watches.
+    args: ['pack', 'src/watched.js', '--watch=false', '--out-dir', 'pack-output'],
+    ready: /Rebuilt in /,
     status: { SIGTERM: [null, 'SIGTERM'], SIGINT: [null, 'SIGINT'] },
   },
 };

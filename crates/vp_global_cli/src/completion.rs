@@ -120,6 +120,34 @@ pub(crate) fn with_test_completion(
     root.mut_subcommand("test", |_| command)
 }
 
+/// The first word of `vp test <args>` that is neither an option nor its value.
+/// Vitest reads this word as its subcommand, also after options.
+#[cfg(unix)]
+pub(crate) fn first_test_word<'a>(
+    args: &'a [String],
+    cwd: &Path,
+    scripts_dir: &Path,
+) -> Option<&'a str> {
+    let metadata = read_metadata(scripts_dir, cwd)?;
+    let takes_no_value = |flag: &str| {
+        flag.starts_with("--no-")
+            || metadata.global_options.iter().any(|option| {
+                option.value_mode == ValueMode::None && option.flags.iter().any(|f| f == flag)
+            })
+    };
+    let mut args = args.iter().map(String::as_str).take_while(|arg| *arg != "--").peekable();
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            return Some(arg);
+        }
+        // Like Vitest's parser, give the next word to an unknown option too.
+        if !arg.contains('=') && !takes_no_value(arg) {
+            args.next_if(|value| !value.starts_with('-'));
+        }
+    }
+    None
+}
+
 fn read_metadata(scripts_dir: &Path, cwd: &Path) -> Option<Metadata> {
     // Node resolves dependency lookups from the real package location (not pnpm's link).
     let scripts_dir = fs::canonicalize(scripts_dir).ok()?;
@@ -374,4 +402,4 @@ fn option_command(
 
 #[cfg(test)]
 #[path = "completion/tests.rs"]
-mod tests;
+pub(crate) mod tests;

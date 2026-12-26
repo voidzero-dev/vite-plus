@@ -55,6 +55,13 @@ pub fn transforms_dep(path: String) -> bool {
     ::oxc_node::transforms_dep(path)
 }
 
+/// Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+/// is off.
+#[napi(namespace = "oxcNode")]
+pub fn set_import_glob(enabled: bool) {
+    ::oxc_node::set_import_glob(enabled);
+}
+
 #[napi(namespace = "oxcNode")]
 pub fn enable_watch_report() {
     ::oxc_node::enable_watch_report();

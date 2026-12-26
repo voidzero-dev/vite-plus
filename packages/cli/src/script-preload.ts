@@ -28,12 +28,13 @@ import {
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
+  reportLoads,
   resolveWithOxcNode,
   routeHelperRequires,
   SUPPORTED_NODE_RANGE,
   threadScriptConfig,
-  threadWatchSink,
   unsupportedNodeHint,
+  watchSink,
   withFlush,
   withRequireAsyncModuleCode,
 } from './script-hooks.ts';
@@ -58,7 +59,7 @@ const oxcNode = loadOxcNode();
 // Under `vpx --watch`, report what Node.js does not: the tsconfig files oxc-node read,
 // the paths a failed resolve looked for, and the globs a transform expanded. Turned on
 // before the first transform or resolve, which is when tsconfig files are read.
-const watch = threadWatchSink();
+const watch = watchSink();
 if (watch) {
   oxcNode.enableWatchReport();
 }
@@ -70,6 +71,8 @@ oxcNode.initializeLoader(tsconfig.path, tsconfig.source);
 // Dependencies run as published, except TypeScript, which Node.js refuses to strip
 // under `node_modules`. Set the same way, before the first transform or resolve.
 oxcNode.setTransformDeps('typescript');
+// `import.meta.glob` is Vite's syntax, so oxc-node expands it only when asked to.
+oxcNode.setImportGlob(true);
 
 setSourceMapsSupport(true, { nodeModules: true, generatedCode: true });
 // Node exposes this resolver on Module at runtime, but omits it from its public declarations.
@@ -138,12 +141,18 @@ const load: LoadHookSync = (url, context, nextLoad) => {
 
 if (canRegisterSyncHooks(process.versions.node)) {
   // Each hook reports what it read or looked for, even when it throws. Only a load
-  // expands globs.
+  // expands globs. It also reports the file before it loads it: Node.js can miss one with
+  // an error or one that a worker thread loads.
   registerHooks(
     watch
       ? {
           resolve: withFlush(resolve, watch, oxcNode.takeWatchDependencies),
-          load: withFlush(load, watch, oxcNode.takeWatchDependencies, oxcNode.takeWatchGlobs),
+          load: withFlush(
+            reportLoads(load, watch),
+            watch,
+            oxcNode.takeWatchDependencies,
+            oxcNode.takeWatchGlobs,
+          ),
         }
       : { resolve, load },
   );
