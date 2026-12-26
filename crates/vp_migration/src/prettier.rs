@@ -67,38 +67,37 @@ const PRETTIER_CONFIG: ScriptRewriteConfig = ScriptRewriteConfig {
         target_flag: "--check",
         dedup_flag: "--check",
     }],
-    // Oxfmt has no such option, so `vp fmt` would format files marked `@noformat` or `@noprettier`.
-    kept_flags: &["--check-ignore-pragma"],
+    keeps_command: needs_prettier,
 };
 
 /// Rewrite a single script: rename `prettier` → `vp fmt`, strip Prettier-only flags,
-/// and convert `--list-different`/`-l` → `--check`. A command with `--check-ignore-pragma`
-/// stays on Prettier.
-///
-/// Keep a script that prints formatted code to a pipe or a file, because `vp fmt` writes to the
-/// source files instead, unless it has `--stdin-filepath`.
+/// and convert `--list-different`/`-l` → `--check`. Commands that `needs_prettier` matches stay.
 pub fn rewrite_prettier_script(script: &str) -> String {
-    if prints_formatted_code(script) {
-        return script.to_owned();
-    }
     rewrite_script(script, &PRETTIER_CONFIG)
 }
 
-fn prints_formatted_code(script: &str) -> bool {
-    let Some(mut program) = parse_program(script) else {
+/// Whether a script has a command that stays on Prettier.
+pub fn keeps_prettier(script: &str) -> bool {
+    parse_program(script)
+        .is_some_and(|mut program| visit_simple_commands(&mut program, &mut needs_prettier))
+}
+
+/// Whether a command uses Prettier in a way that `vp fmt` does not support.
+fn needs_prettier(cmd: &mut SimpleCommand, is_piped: bool) -> bool {
+    let Some(words) = words_of_command(cmd, "prettier") else {
         return false;
     };
-    visit_simple_commands(&mut program, &mut |cmd, is_piped| {
-        (is_piped || redirects_stdin_or_stdout(cmd))
-            && words_of_command(cmd, "prettier").is_some_and(|words| {
-                !words.iter().any(|word| {
-                    matches!(
-                        word.as_str(),
-                        "--write" | "-w" | "--check" | "-c" | "--list-different" | "-l"
-                    ) || word.starts_with("--stdin-filepath")
-                })
-            })
-    })
+    let has_flag = |flags: &[&str]| words.iter().any(|word| flags.contains(&word.as_str()));
+    let checks = has_flag(&["--check", "-c", "--list-different", "-l"]);
+    // Oxfmt would format files marked `@noformat` or `@noprettier`.
+    has_flag(&["--check-ignore-pragma", "--check-ignore-pragma=true"])
+        || if words.iter().any(|word| word.starts_with("--stdin-filepath")) {
+            // Oxfmt rejects `--stdin-filepath` with `--check`.
+            checks
+        } else {
+            // Prettier prints the code here, but Oxfmt writes to the source files.
+            (is_piped || redirects_stdin_or_stdout(cmd)) && !checks && !has_flag(&["--write", "-w"])
+        }
 }
 
 fn redirects_stdin_or_stdout(cmd: &SimpleCommand) -> bool {
@@ -215,9 +214,8 @@ mod tests {
         }
     }
 
-    // Without `--stdin-filepath`, `vp fmt` would write to the source files instead of stdout.
     #[test]
-    fn test_keep_prettier_that_prints_formatted_code() {
+    fn test_keep_prettier_that_uses_stdin_or_stdout() {
         for script in [
             "prettier src/a.json > dist/a.json",
             "prettier src/a.json >> dist/a.json",
@@ -227,15 +225,22 @@ mod tests {
             "cross-env A=1 prettier src/a.json > dist/a.json",
             "json2ts a.json | bunx --bun prettier --parser typescript",
             "dotenv -e .env -- bunx prettier src/a.json > dist/a.json",
-            "prettier --write . && prettier src/a.json > dist/a.json",
+            "git show :a.ts | prettier --check --stdin-filepath a.ts",
+            "prettier -l --stdin-filepath=a.ts < a.ts",
         ] {
             assert_eq!(rewrite_prettier_script(script), script);
+            assert!(keeps_prettier(script), "{script}");
         }
+        assert!(!keeps_prettier("prettier --write . | tee report.txt"));
         for (script, expected) in [
             ("prettier --check . > report.txt", "vp fmt --check . > report.txt"),
             ("prettier -l . | wc -l", "vp fmt --check . | wc -l"),
             ("prettier . 2> errors.txt", "vp fmt . 2> errors.txt"),
             ("cat a | grep b && prettier .", "cat a | grep b && vp fmt ."),
+            (
+                "prettier --write . && prettier a.json > b.json",
+                "vp fmt . && prettier a.json > b.json",
+            ),
         ] {
             assert_eq!(rewrite_prettier_script(script), expected);
         }
