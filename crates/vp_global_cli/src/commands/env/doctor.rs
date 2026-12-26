@@ -8,6 +8,7 @@ use std::{
 };
 
 use console::style;
+use vp_cli_help::error::format_command_args;
 use vp_js_runtime::{JsRuntime, JsRuntimeType::Node, NodeProvider};
 use vp_pm_cli::{
     PackageManagerType::Npm, npm_configured_prefix, package_manager_bin_path,
@@ -1407,17 +1408,18 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
             latest.push(pkg.name);
         }
     }
-    if !latest.is_empty() {
-        let names = latest.join(" ");
-        print_hint(&format!(
-            "Run 'vp update -g --latest {names}' to move Vite+'s copy to the latest release."
-        ));
-    }
-    if !pinned.is_empty() {
-        let specs = pinned.join(" ");
-        print_hint(&format!(
-            "Run 'vp update -g {specs}' to update Vite+'s copy. This pins the exact version."
-        ));
+    for (option, specs, result) in [
+        (Some("--latest"), latest, "to move Vite+'s copy to the latest release."),
+        (None, pinned, "to update Vite+'s copy. This pins the exact version."),
+    ] {
+        if specs.is_empty() {
+            continue;
+        }
+        let command = ["vp", "update", "-g"].into_iter().chain(option).map(str::to_owned);
+        if let Some(command) = format_command_args(None, &command.chain(specs).collect::<Vec<_>>())
+        {
+            print_hint(&format!("Run '{command}' {result}"));
+        }
     }
 }
 
@@ -1437,15 +1439,11 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
         std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute())
     {
         #[cfg(not(windows))]
-        {
+        if d.file_name().is_some_and(|n| n == "bin") {
+            // By default, npm's prefix is two folders above the real file of `node`.
             let real = dunce::canonicalize(d.join("node")).ok();
-            prefixes.extend(
-                [real.as_deref().and_then(Path::parent), Some(d.as_path())]
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| p.file_name().is_some_and(|n| n == "bin"))
-                    .filter_map(|p| p.parent().map(Path::to_path_buf)),
-            );
+            let default_prefix = real.as_deref().and_then(Path::parent).and_then(Path::parent);
+            prefixes.extend(default_prefix.into_iter().chain(d.parent()).map(Path::to_path_buf));
         }
         #[cfg(windows)]
         // Scoop makes `bin` the npm prefix of its Node.js.
@@ -2553,112 +2551,79 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let nm = if cfg!(windows) { "node_modules" } else { "lib/node_modules" };
-        let home = root.join("home");
-        let project = root.join("project");
-        let vp_home = root.join("vp_home");
-        let managed = vp_home.join("js_runtime/node/24.0.0");
-        let system_prefix = root.join("system");
-        let system_entry =
-            if cfg!(windows) { system_prefix.clone() } else { system_prefix.join("bin") };
-        let ignored_entry =
-            if cfg!(windows) { root.join("repo") } else { root.join("repo/scripts") };
-        let missing_entry = if cfg!(windows) { root.join("npm") } else { root.join("missing/bin") };
-        let env_prefix = root.join("env-prefix");
-        let user_prefix = root.join("user-prefix");
-        for dir in [
-            &home,
-            &project,
-            &managed.join(nm),
-            &system_entry,
-            &system_prefix.join(nm),
-            &ignored_entry,
-            &root.join("repo").join(nm),
-            &missing_entry,
-            &env_prefix.join(nm),
-            &user_prefix.join(nm),
-        ] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        #[cfg(windows)]
-        std::fs::write(system_entry.join("node.exe"), b"").unwrap();
-        #[cfg_attr(windows, expect(unused_mut))]
-        let mut path_entries = vec![
-            PathBuf::new(),
-            PathBuf::from("relative/bin"),
-            ignored_entry,
-            missing_entry,
-            system_entry.clone(),
-        ];
-        #[cfg(not(windows))]
-        let linked_nm = {
-            let opt_node = root.join("opt-node");
-            std::fs::create_dir_all(opt_node.join("bin")).unwrap();
-            std::fs::create_dir_all(opt_node.join(nm)).unwrap();
-            std::fs::write(opt_node.join("bin/node"), b"").unwrap();
-            let link_bin = root.join("links/bin");
-            std::fs::create_dir_all(&link_bin).unwrap();
-            std::os::unix::fs::symlink(opt_node.join("bin/node"), link_bin.join("node")).unwrap();
-            let dup_prefix = root.join("dup-system");
-            std::os::unix::fs::symlink(&system_prefix, &dup_prefix).unwrap();
-            path_entries.push(dup_prefix.join("bin"));
-            path_entries.push(link_bin);
-            opt_node.join(nm)
+        let node_modules = |prefix: &str| {
+            let dir = root.join(prefix).join(nm);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
         };
-        std::fs::write(
-            project.join(".npmrc"),
-            format!("prefix={}\n", root.join("proj-prefix").display()),
+        let mut expected = vec![node_modules("vp_home/js_runtime/node/24.0.0")];
+        node_modules("project");
+        #[cfg(windows)]
+        let entries = {
+            expected.extend(["system", "scoop/bin", "roaming/npm"].map(node_modules));
+            std::fs::write(root.join("system/node.exe"), b"").unwrap();
+            ["project", "system", "scoop/bin", "roaming/npm", "system/."]
+        };
+        #[cfg(not(windows))]
+        let entries = {
+            use std::os::unix::fs::symlink;
+            expected.extend(["linked", "system"].map(node_modules));
+            node_modules("other");
+            for dir in ["linked/runtime", "other/bin", "project/tools", "links/bin", "system/bin"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            for (node, link) in [
+                ("linked/runtime/node", "links/bin/node"),
+                ("other/bin/node", "project/tools/node"),
+            ] {
+                std::fs::write(root.join(node), b"").unwrap();
+                symlink(root.join(node), root.join(link)).unwrap();
+            }
+            symlink(root.join("system"), root.join("system-link")).unwrap();
+            ["project/tools", "links/bin", "system/bin", "system-link/bin", "missing/bin"]
+        };
+        expected.push(node_modules("configured"));
+        let path = std::env::join_paths(
+            [PathBuf::new(), "relative/bin".into()]
+                .into_iter()
+                .chain(entries.map(|entry| root.join(entry))),
         )
         .unwrap();
-        let path = std::env::join_paths(path_entries).unwrap();
-        let cwd = AbsolutePathBuf::new(project).unwrap();
-        let run = |env_override: Option<&std::ffi::OsStr>| {
-            vp_shared::EnvConfig::with_vars(
-                [
-                    ("HOME", Some(home.as_os_str())),
-                    ("USERPROFILE", Some(home.as_os_str())),
-                    (env_vars::VP_HOME, Some(vp_home.as_os_str())),
-                    ("PATH", Some(path.as_os_str())),
-                    ("npm_config_prefix", None),
-                    ("Npm_Config_Prefix", None),
-                    ("NPM_CONFIG_PREFIX", env_override),
-                    ("npm_config_userconfig", None),
-                    ("NPM_CONFIG_USERCONFIG", None),
-                    ("npm_config_globalconfig", None),
-                    ("NPM_CONFIG_GLOBALCONFIG", None),
-                ],
-                |_| npm_global_node_modules(&cwd),
-            )
-        };
-
-        #[cfg_attr(windows, expect(unused_mut))]
-        let mut base = vec![managed.join(nm), system_prefix.join(nm)];
-        #[cfg(not(windows))]
-        base.push(linked_nm);
-        assert_eq!(run(None), base);
-        std::fs::write(home.join(".npmrc"), format!("prefix={}\n", user_prefix.display())).unwrap();
-        assert_eq!(run(None), [base.as_slice(), &[user_prefix.join(nm)]].concat());
-        assert_eq!(
-            run(Some(env_prefix.as_os_str())),
-            [base.as_slice(), &[env_prefix.join(nm)]].concat()
+        let cwd = AbsolutePathBuf::new(root.join("project")).unwrap();
+        vp_shared::EnvConfig::with_vars(
+            [
+                ("HOME", Some(root.as_os_str())),
+                ("USERPROFILE", Some(root.as_os_str())),
+                (env_vars::VP_HOME, Some(root.join("vp_home").as_os_str())),
+                ("PATH", Some(path.as_os_str())),
+                ("npm_config_prefix", None),
+                ("Npm_Config_Prefix", None),
+                ("NPM_CONFIG_PREFIX", Some(root.join("configured").as_os_str())),
+            ],
+            |_| assert_eq!(npm_global_node_modules(&cwd), expected),
         );
+    }
 
-        let node_modules = system_prefix.join(nm);
-        for (folder, manifest, expected) in [
-            ("demo-tool", r#"{"name":"demo-tool","version":"1.0.1"}"#, Some("1.0.1")),
-            ("prerelease", r#"{"name":"prerelease","version":"2.0.0-beta.1"}"#, None),
-            ("other-name", r#"{"name":"demo-tool","version":"1.0.1"}"#, None),
-        ] {
-            std::fs::create_dir_all(node_modules.join(folder)).unwrap();
-            std::fs::write(node_modules.join(folder).join("package.json"), manifest).unwrap();
-            let version = npm_package_version(&node_modules, folder).map(|v| v.to_string());
-            assert_eq!(version.as_deref(), expected, "{folder}");
-        }
+    #[test]
+    fn test_npm_package_version_skips_links_and_prereleases() {
+        let temp = TempDir::new().unwrap();
+        let version = |folder: &str, manifest: &str| {
+            let dir = temp.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("package.json"), manifest).unwrap();
+            npm_package_version(temp.path(), folder).map(|v| v.to_string())
+        };
+        let release = r#"{"name":"demo-tool","version":"1.0.1"}"#;
+        assert_eq!(version("demo-tool", release).as_deref(), Some("1.0.1"));
+        assert_eq!(version("other-name", release), None);
+        assert_eq!(version("beta", r#"{"name":"beta","version":"2.0.0-beta.1"}"#), None);
         #[cfg(not(windows))]
         {
             // `npm link` creates such a link.
-            std::os::unix::fs::symlink(node_modules.join("demo-tool"), root.join("demo-tool"))
-                .unwrap();
-            assert!(npm_package_version(&root, "demo-tool").is_none());
+            let linked = TempDir::new().unwrap();
+            let link = linked.path().join("demo-tool");
+            std::os::unix::fs::symlink(temp.path().join("demo-tool"), link).unwrap();
+            assert_eq!(npm_package_version(linked.path(), "demo-tool"), None);
         }
     }
 

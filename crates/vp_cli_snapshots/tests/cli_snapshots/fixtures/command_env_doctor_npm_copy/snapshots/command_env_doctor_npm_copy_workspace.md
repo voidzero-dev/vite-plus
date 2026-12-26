@@ -1,6 +1,6 @@
 # command_env_doctor_npm_copy_workspace
 
-Doctor finds a newer copy installed to a custom npm prefix from both a workspace root and a workspace member, and skips the check for scope pnpm.
+A workspace member installs the newer copy with a custom `NPM_CONFIG_PREFIX`. Doctor runs in the workspace root and in the member.
 
 ## `vpt write-file .node-version 22.23.4`
 
@@ -17,13 +17,7 @@ Doctor finds a newer copy installed to a custom npm prefix from both a workspace
 ## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0"}'`
 
 
-## `vpt mkdir -p $HOME/custom-prefix`
-
-
 ## `vp install -g testnpm2@1.0.0`
-
-
-## `vpt json-edit $VP_HOME/packages/testnpm2.json versionSpec null`
 
 
 ## `cd packages/app && NPM_CONFIG_PREFIX=${HOME}/custom-prefix npm install -g testnpm2@1.0.1`
@@ -59,7 +53,7 @@ Node.js Resolution
 
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
+  note: Run 'vp update -g "testnpm2@1.0.1"' to update Vite+'s copy. This pins the exact version.
 
 ⚠ Some warnings found.
 ```
@@ -94,7 +88,7 @@ Node.js Resolution
 
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
+  note: Run 'vp update -g "testnpm2@1.0.1"' to update Vite+'s copy. This pins the exact version.
 
 ⚠ Some warnings found.
 ```

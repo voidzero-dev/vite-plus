@@ -1,13 +1,11 @@
 # command_env_doctor_npm_copy
 
-Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package. Doctor names the folder and update commands, and clears after updating.
+Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package.
 
 ## `vpt write-file .node-version 22.23.4`
 
 
 ## `vpt write-file $HOME/.profile '. "$HOME/.vite-plus/env"'`
-
-source the env file so the output has no platform-specific IDE guidance
 
 
 ## `vp install -g yocto-queue@0.1.0`
@@ -54,7 +52,7 @@ Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but <npm-prefix>/lib/node_modules has 1.0.1
   ⚠ Vite+ has yocto-queue 0.1.0, but <npm-prefix>/lib/node_modules has 1.0.0
   note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
-  note: Run 'vp update -g yocto-queue@1.0.0' to update Vite+'s copy. This pins the exact version.
+  note: Run 'vp update -g "yocto-queue@1.0.0"' to update Vite+'s copy. This pins the exact version.
 
 ⚠ Some warnings found.
 ```
