@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { hasExistingViteHooksPolicy } from '../migration/migrator/git-hooks.ts';
+import { LINT_STAGED_JSON_CONFIG_FILES } from '../migration/migrator/shared.ts';
+import { hasStagedConfigInViteConfig } from '../migration/migrator/vite-config.ts';
 import { VITE_CONFIG_FILES } from '../utils/constants.ts';
 import { displayRelative } from '../utils/path.ts';
 import { appendMissingGitignorePatterns, VSCODE_CONFIG_PATHS } from './utils.ts';
@@ -196,6 +199,23 @@ export function findKeptViteConfig(targetDir: string, merged: MergeResult): stri
     (name) => fs.lstatSync(path.join(targetDir, name), { throwIfNoEntry: false }) !== undefined,
   );
   return selected && !merged.written.includes(selected) ? selected : undefined;
+}
+
+/**
+ * Return the user's lint-staged config that the hook setup would delete after
+ * it moves the rules to the Vite config. The setup keeps the file when the
+ * project already has `staged` rules or hooks, for example from the template.
+ */
+export function findKeptLintStagedConfig(
+  targetDir: string,
+  merged: MergeResult,
+): string | undefined {
+  if (hasExistingViteHooksPolicy(targetDir) || hasStagedConfigInViteConfig(targetDir)) {
+    return undefined;
+  }
+  return LINT_STAGED_JSON_CONFIG_FILES.find(
+    (name) => !merged.written.includes(name) && fs.existsSync(path.join(targetDir, name)),
+  );
 }
 
 function nestedExampleExceptions(
