@@ -1,0 +1,59 @@
+[[case]]
+name = "migration_hook_tool_config_file"
+vp = "global"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".pre-commit-config.yaml", "repos: []\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "hooks should be skipped because of the pre-commit config file, also with --hooks" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should stay unset", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".vite-hooks", "--assert", "missing"], comment = "no Vite+ hooks were added" },
+]
+
+[[case]]
+name = "migration_existing_git_hooks"
+vp = "global"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "hooks should be skipped because Git already runs a pre-commit hook" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should stay unset", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "the original pre-commit hook still runs" },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "--hooks replaces the existing hooks" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should be set to .vite-hooks/_" },
+]
+
+[[case]]
+name = "migration_existing_git_hook_local_tool"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The pre-commit hook that stays active runs the local `oxfmt`, so migration must keep that dependency and its config."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "existing-hook-local-tool",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "oxfmt": "latest",
+    "vite": "^7.0.0"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", "{ \"semi\": false }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "index.js", "export const answer = 42\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/pre-commit", "#!/bin/sh\n./node_modules/.bin/oxfmt --check index.js\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "the hook passes before the migration" },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the migrated project keeps `oxfmt`" },
+  { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"], comment = "and the config that the hook reads" },
+  { argv = ["vpt", "rm", "-rf", "node_modules"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "after the migration and a clean install, the hook still finds its tool", continue-on-failure = true },
+]

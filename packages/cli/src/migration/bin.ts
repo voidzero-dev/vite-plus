@@ -1839,6 +1839,12 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         prettierMigrated,
         tsupMigrated,
         mergeStandaloneOxc: fullSetup,
+        keepsHooks: shouldSkipStagedMigrationForHooks(
+          workspaceInfoOptional.rootDir,
+          plan.shouldSetupHooks,
+          packageManager,
+          workspaceInfoOptional.packages,
+        ),
         report,
         importRuleConfig,
         oxlintOwnerDirs,
@@ -1868,7 +1874,7 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
       ) {
         didMigrate = true;
         needsInstall = true;
-        // Only the lint-staged commands that moved to `vp staged` can have needed a tool.
+        // Only the replaced hooks and lint-staged commands can have needed a tool.
         retainedImportDependencies = collectRetainedImportDependencies(
           workspaceInfoOptional,
           importRuleConfig,

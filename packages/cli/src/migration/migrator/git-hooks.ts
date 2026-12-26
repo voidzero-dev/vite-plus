@@ -50,6 +50,26 @@ import {
 } from './shared.ts';
 
 const OTHER_HOOK_TOOLS = ['simple-git-hooks', 'lefthook', 'yorkie'] as const;
+/** Hook tools that a project can use through a config file, without an npm dependency. */
+const HOOK_TOOL_CONFIG_FILES: ReadonlyArray<{ tool: string; files: ReadonlyArray<string> }> = [
+  {
+    tool: 'lefthook',
+    files: ['lefthook', 'lefthook-local'].flatMap((name) =>
+      [name, `.${name}`, `.config/${name}`].flatMap((base) =>
+        ['yml', 'yaml', 'json', 'jsonc', 'toml'].map((extension) => `${base}.${extension}`),
+      ),
+    ),
+  },
+  { tool: 'pre-commit', files: ['.pre-commit-config.yaml', '.pre-commit-config.yml'] },
+  { tool: 'prek', files: ['prek.toml'] },
+];
+/** Hooks that Git also runs from its own hooks directory, but Vite+ has no support for. */
+const UNSUPPORTED_GIT_HOOK_NAMES = [
+  'post-index-change',
+  'push-to-checkout',
+  'reference-transaction',
+  'sendemail-validate',
+];
 const SUPPORTED_GIT_HOOK_NAME_SET = new Set<string>(SUPPORTED_GIT_HOOK_NAMES);
 
 function removeReplacedStagedPackage(packageJsonPath: string): void {
@@ -165,12 +185,17 @@ function hasVpConfigLifecycleScript(scripts: Record<string, string> | undefined)
 
 interface VpConfigHookCommand {
   args: Array<LiteralCommandToken>;
+  /** Where the command ends in the script. */
+  end: number;
   hooksEnabled: boolean;
 }
 
 /** Only recognize literal invocations in the project directory. Text passed
  * to echo, node, or another command must not count as a dispatcher refresh. */
-function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCommand> {
+function vpConfigHookCommands(
+  script: string | undefined,
+  { anyHooksDir = false }: { anyHooksDir?: boolean } = {},
+): Array<VpConfigHookCommand> {
   if (!script) {
     return [];
   }
@@ -209,10 +234,15 @@ function vpConfigHookCommands(script: string | undefined): Array<VpConfigHookCom
     const parsed = parseConfigArgs(args.map(({ value }) => value));
     if (
       parsed.status === 'ok' &&
-      (parsed.value.hooksDir === undefined ||
+      (anyHooksDir ||
+        parsed.value.hooksDir === undefined ||
         normalizeGitHooksPath(parsed.value.hooksDir) === '.vite-hooks')
     ) {
-      result.push({ args, hooksEnabled: parsed.value.hooks !== false });
+      result.push({
+        args,
+        end: tokens.at(-1)?.end ?? 0,
+        hooksEnabled: parsed.value.hooks !== false,
+      });
     }
   }
   return result;
@@ -234,6 +264,34 @@ function enableVpConfigHooks(script: string): string | null {
     script = script.slice(0, flag.start).trimEnd() + script.slice(flag.end);
   }
   return script;
+}
+
+/**
+ * Add `--no-hooks` to each `vp config` that an install runs, so that later
+ * installs also leave the current Git hooks active.
+ */
+export function disableLifecycleHooksSetup(projectPath: string): void {
+  editJsonFile<{ scripts?: Record<string, string> }>(
+    path.join(projectPath, 'package.json'),
+    (pkg) => {
+      const { scripts = {} } = pkg;
+      let changed = false;
+      for (const name of ['prepare', 'postinstall']) {
+        // The last command comes first, so that the positions of the others stay correct.
+        for (const command of vpConfigHookCommands(scripts[name], {
+          anyHooksDir: true,
+        }).toReversed()) {
+          if (command.hooksEnabled) {
+            const script = scripts[name];
+            scripts[name] =
+              `${script.slice(0, command.end)} --no-hooks${script.slice(command.end)}`;
+            changed = true;
+          }
+        }
+      }
+      return changed ? pkg : undefined;
+    },
+  );
 }
 
 function findNonRegularViteHookPath(projectPath: string): string | null {
@@ -284,6 +342,87 @@ function findWorkspacePackageHookPolicy(
   return null;
 }
 
+/** Find the config files of hook tools in the project. */
+export function findHookToolConfigs(projectPath: string): Array<{ tool: string; file: string }> {
+  return HOOK_TOOL_CONFIG_FILES.flatMap(({ tool, files }) =>
+    files.flatMap((file) => (fs.existsSync(path.join(projectPath, file)) ? [{ tool, file }] : [])),
+  );
+}
+
+/** Describe the hook tool that a config file in the project selects, if any. */
+function findConfiguredHookTool(projectPath: string): string | null {
+  const [config] = findHookToolConfigs(projectPath);
+  return config ? `${config.tool} (${config.file})` : null;
+}
+
+/** Find the hook files that Git runs now, from `core.hooksPath` or its own hooks directory. */
+export function findActiveGitHooks(projectPath: string): Array<string> {
+  // Linked worktrees use the hooks directory of the main repository.
+  const result = spawn.sync('git', ['rev-parse', '--git-path', 'hooks'], {
+    cwd: projectPath,
+    stdio: 'pipe',
+  });
+  if (result.status !== 0) {
+    return [];
+  }
+  const hooksDir = path.resolve(projectPath, result.stdout.toString().trim());
+  // Git ignores hooks that are not executable. Windows has no execute bits to check.
+  return listGitHookFiles(hooksDir).filter(
+    (file) => process.platform === 'win32' || (fs.statSync(file).mode & 0o111) !== 0,
+  );
+}
+
+function listGitHookFiles(hooksDir: string): Array<string> {
+  return [...SUPPORTED_GIT_HOOK_NAMES, ...UNSUPPORTED_GIT_HOOK_NAMES].flatMap((hookName) => {
+    const file = path.join(hooksDir, hookName);
+    return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? [file] : [];
+  });
+}
+
+/**
+ * Find the hook files with the commands that the current Git hooks run. For Husky and Vite+,
+ * `core.hooksPath` selects a `_` directory, and its launchers run the hooks next to it.
+ */
+export function findGitHookScripts(projectPath: string): Array<string> {
+  const activeHooks = findActiveGitHooks(projectPath);
+  // A new clone does not have `core.hooksPath` before the first install.
+  const directories = ['.husky', '.vite-hooks'].map((dir) => path.join(projectPath, dir));
+  for (const hooksDir of activeHooks.map((file) => path.dirname(file))) {
+    if (path.basename(hooksDir) === '_') {
+      directories.push(path.dirname(hooksDir));
+    }
+  }
+  // A `scripts` entry in the config of Lefthook runs a file from the directory of its hook.
+  const lefthookScripts = globSync('{.lefthook,.lefthook-local}/*/*', {
+    cwd: findGitRoot(projectPath) ?? projectPath,
+    absolute: true,
+    dot: true,
+  }).map((file) => path.resolve(file));
+  return [
+    ...new Set([...activeHooks, ...directories.flatMap(listGitHookFiles), ...lefthookScripts]),
+  ];
+}
+
+/**
+ * Explain which hooks in Git's own hooks directory setup would replace, or
+ * return `null` if there are none. Git ignores that directory as soon as
+ * `core.hooksPath` selects another one.
+ */
+export function describeReplacedGitHooks(projectPath: string): string | null {
+  // The project already chose Vite+ hooks, or Git already ignores its own directory.
+  if (hasExistingViteHooksPolicy(projectPath) || getConfiguredHooksPath(projectPath)) {
+    return null;
+  }
+  const hookNames = findActiveGitHooks(projectPath).map((file) => path.basename(file));
+  return hookNames.length > 0
+    ? `Detected existing Git hooks (${hookNames.join(', ')}) — skipping git hooks setup, because Git would no longer run them. Pass --hooks to replace them, see ${gitHookToolsUrl()}`
+    : null;
+}
+
+function gitHookToolsUrl(): string {
+  return documentationUrl('/guide/migrate#git-hook-tools');
+}
+
 function getConfiguredHooksPath(projectPath: string): string {
   const result = spawn.sync('git', ['config', '--get', 'core.hooksPath'], {
     cwd: projectPath,
@@ -331,10 +470,12 @@ export function preflightGitHooksSetup(
   ) {
     return 'Detected Husky — leaving its hooks, configuration, and dependencies unchanged. Migrate Husky manually before enabling Vite+ hooks.';
   }
-  for (const tool of OTHER_HOOK_TOOLS) {
-    if (deps?.[tool] || prodDeps?.[tool] || pkgContent[tool]) {
-      return `Detected ${tool} — skipping git hooks setup. Please configure git hooks manually, see ${documentationUrl('/guide/migrate#git-hook-tools')}`;
-    }
+  const otherHookTool =
+    OTHER_HOOK_TOOLS.find((tool) => deps?.[tool] || prodDeps?.[tool] || pkgContent[tool]) ??
+    // A project that already has Vite+ hooks can keep such a config for CI only.
+    (hasExistingViteHooksPolicy(projectPath) ? null : findConfiguredHookTool(projectPath));
+  if (otherHookTool) {
+    return `Detected ${otherHookTool} — skipping git hooks setup. Please configure git hooks manually, see ${gitHookToolsUrl()}`;
   }
   const workspacePackageReason = findWorkspacePackageHookPolicy(projectPath, packages);
   if (workspacePackageReason) {

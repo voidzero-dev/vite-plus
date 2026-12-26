@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -536,6 +537,71 @@ describe('warnRemovedToolUses', () => {
   it('ignores the directories above the project', () => {
     rootDir = path.join(rootDir, 'src', 'tests', 'app');
     expect(warnings({ 'package.json': tools, 'a.sh': 'npx oxfmt .\n' })).toHaveLength(1);
+  });
+
+  it('reports a use in a Git hook that stays active', () => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    write('.git/hooks/pre-commit', '#!/bin/sh\nnpx eslint --cache .\n');
+    fs.chmodSync(path.join(rootDir, '.git/hooks/pre-commit'), 0o755);
+
+    expect(warnings({ 'package.json': tools })).toEqual([
+      'Migration removed eslint, but these files still use it: .git/hooks/pre-commit. Use `vp lint` in them instead, or install eslint again.',
+    ]);
+
+    // Git no longer runs the hook.
+    execFileSync('git', ['config', 'core.hooksPath', '.vite-hooks/_'], { cwd: rootDir });
+    expect(warnings({ 'package.json': tools })).toEqual([]);
+  });
+
+  it.each([
+    ['lefthook.toml', '[pre-commit.commands.lint]\nrun = "npx eslint {staged_files}"\n'],
+    ['lefthook.json', { 'pre-commit': { jobs: [{ run: 'npx eslint .' }] } }],
+    [
+      'lefthook.yml',
+      'pre-commit:\n  commands:\n    lint:\n      env: { PATH: "./node_modules/.bin:$PATH" }\n      run: eslint .\n',
+    ],
+    ['.lefthook.yml', 'pre-commit: { jobs: [{ run: PATH="node_modules/.bin:$PATH" eslint . }] }\n'],
+    [
+      '.pre-commit-config.yaml',
+      'repos:\n  - repo: local\n    hooks:\n      - { id: lint, language: system, entry: eslint, args: [--fix] }\n',
+    ],
+    [
+      'prek.toml',
+      '[[repos]]\nrepo = "local"\n[[repos.hooks]]\nid = "lint"\nentry = "npx eslint"\n',
+    ],
+  ])('reports a use in the hook tool config %s', (file, config) => {
+    expect(warnings({ 'package.json': tools, [file]: config })).toEqual([
+      `Migration removed eslint, but these files still use it: ${file}. Use \`vp lint\` in them instead, or install eslint again.`,
+    ]);
+  });
+
+  it('names only the file with the command', () => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    const files = {
+      'package.json': tools,
+      'lefthook.yml': 'pre-commit: { jobs: [{ run: sh scripts/check.sh }] }\n',
+      'scripts/check.sh': 'npx eslint .\n',
+    };
+    expect(warnings(files)).toEqual([
+      expect.stringContaining(
+        'Migration removed eslint, but these files still use it: scripts/check.sh. ',
+      ),
+    ]);
+  });
+
+  it('reports a use in a hook field of package.json', () => {
+    const pkg = { 'simple-git-hooks': { 'pre-commit': 'npx eslint .' } };
+    expect(warnings({ 'package.json': tools }, { 'package.json': pkg })).toEqual([
+      expect.stringContaining(
+        'Migration removed eslint, but these files still use it: package.json. ',
+      ),
+    ]);
+  });
+
+  it('ignores a tool that pre-commit installs itself', () => {
+    const config =
+      'repos:\n  - repo: https://github.com/pre-commit/mirrors-eslint\n    hooks:\n      - id: eslint\n  - repo: local\n    hooks:\n      - { id: lint, language: node, entry: eslint, additional_dependencies: [eslint] }\n';
+    expect(warnings({ 'package.json': tools, '.pre-commit-config.yaml': config })).toEqual([]);
   });
 
   it('ignores a tool that the project never had', () => {

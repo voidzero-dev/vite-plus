@@ -134,7 +134,7 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -387,7 +387,9 @@ export function rewriteStandaloneProject(
   mergeViteConfigFiles(projectPath, silent, report, workspaceInfo.packages, undefined, undefined, {
     merged,
   });
-  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report);
+  cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report, {
+    keepsHooks: !!skipStagedMigration,
+  });
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
   injectFmtDefaults(projectPath, silent, report, directDependencies);
@@ -467,7 +469,7 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsLintStaged: !!skipStagedMigration },
+    { keepsHooks: !!skipStagedMigration },
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -611,13 +613,10 @@ export function rewriteMonorepo(
     workspaceInfo.rootDir,
     workspaceContext.oxlintConfigs,
   );
-  cleanUpMergedOxcConfigs(
-    workspaceInfo.rootDir,
-    workspaceInfo.packages,
-    merged,
-    report,
-    workspaceContext.oxlintConfigs,
-  );
+  cleanUpMergedOxcConfigs(workspaceInfo.rootDir, workspaceInfo.packages, merged, report, {
+    prepared: workspaceContext.oxlintConfigs,
+    keepsHooks: !!skipStagedMigration,
+  });
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
   ignoreTanStackRouteTrees(workspaceInfo, originalDependencies, silent, report);
@@ -712,7 +711,7 @@ export function rewriteMonorepoProject(
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
-      keepsLintStaged: !!skipStagedMigration,
+      keepsHooks: !!skipStagedMigration,
     });
   let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
   editJsonFile<{

@@ -2268,7 +2268,9 @@ function configArgMatchesTarget(
 }
 
 /** Find the config paths in the arguments, and the index of the argument that holds each path. */
-function findConfigArgs(args: ReadonlyArray<string>): Array<{ index: number; value: string }> {
+export function findConfigArgs(
+  args: ReadonlyArray<string>,
+): Array<{ index: number; value: string }> {
   const configArgs: Array<{ index: number; value: string }> = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -6012,14 +6014,10 @@ export function retryPreservedOxlintConfigs(
     );
     updated ||= !(migration instanceof Error) && migration.migrated === true;
   }
-  const removed = cleanUpMergedOxcConfigs(
-    workspaceRoot,
-    packages,
-    merged,
-    report,
+  const removed = cleanUpMergedOxcConfigs(workspaceRoot, packages, merged, report, {
     prepared,
     mergedBefore,
-  );
+  });
   return removed || updated;
 }
 

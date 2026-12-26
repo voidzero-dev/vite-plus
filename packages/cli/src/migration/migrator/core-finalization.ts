@@ -155,7 +155,8 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
-function rewriteCoreScriptsObject(
+/** The scripts of a `package.json` after the migration, or `undefined` if it changes none. */
+export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
 ): Record<string, string> | undefined {
   return (
@@ -5356,6 +5357,8 @@ export interface ExistingVitePlusFullConfigOptions {
   prettierMigrated: boolean;
   tsupMigrated: boolean;
   mergeStandaloneOxc?: boolean;
+  /** Set to `false` when Vite+ hooks replace the current Git hooks. */
+  keepsHooks?: boolean;
   report?: MigrationReport;
   // null defers import rewriting until dynamic lint settings can be resolved.
   importRuleConfig?: string | null;
@@ -5382,6 +5385,7 @@ export function finalizeExistingVitePlusFullConfigs(
     prettierMigrated,
     tsupMigrated,
     mergeStandaloneOxc = false,
+    keepsHooks,
     report,
     importRuleConfig,
     oxlintOwnerDirs,
@@ -5421,7 +5425,10 @@ export function finalizeExistingVitePlusFullConfigs(
       oxlintConfigs,
       mergeOptions,
     );
-    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, oxlintConfigs);
+    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, {
+      prepared: oxlintConfigs,
+      keepsHooks,
+    });
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }

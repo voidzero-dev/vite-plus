@@ -39,6 +39,20 @@ describe('cleanup of merged Oxc configs', () => {
     return fs.existsSync(path.join(project, filename));
   }
 
+  /** The JSON configs that are still on disk, in the root and in the packages `a` and `b`. */
+  function configs() {
+    return ['.', 'packages/a', 'packages/b']
+      .flatMap((dir) =>
+        ['.oxfmtrc.json', '.oxlintrc.json'].map((name) => path.posix.join(dir, name)),
+      )
+      .filter(exists);
+  }
+
+  function writeHook(command: string) {
+    write('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+    fs.chmodSync(path.join(project, '.git/hooks/pre-commit'), 0o755);
+  }
+
   function readViteConfig() {
     return fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
   }
@@ -1024,6 +1038,147 @@ describe('cleanup of merged Oxc configs', () => {
     expect(report.warnings).toHaveLength(makefile ? 1 : 0);
     expect(readJsonFile(path.join(project, 'package.json')).scripts).toEqual({ lint });
     expect(exists('.oxlintrc.json')).toBe(!!makefile);
+  });
+
+  describe('with Git hooks', () => {
+    beforeEach(() => {
+      execFileSync('git', ['init', '-q'], { cwd: project });
+      write('package.json', {
+        name: 'cleanup-test',
+        devDependencies: { oxfmt: '^0.84.0', oxlint: '^1.0.0' },
+      });
+    });
+
+    it.each([
+      ['./node_modules/.bin/oxfmt --check index.js', ['.oxfmtrc.json']],
+      ['npx oxfmt --config .oxfmtrc.json --check index.js', ['.oxfmtrc.json']],
+      ['npx oxfmt -c "$PWD/.oxfmtrc.json" --check index.js', ['.oxfmtrc.json']],
+      ['cd src && npx --no-install oxlint .', ['.oxlintrc.json']],
+      ['npx oxfmt && npx oxlint', ['.oxfmtrc.json', '.oxlintrc.json']],
+      ['npx oxfmt -c format.json --check index.js', []],
+      ['npx vp fmt --check index.js', []],
+    ])('keeps the configs that the hook reads: %s', (command, expected) => {
+      write('src/index.js', '');
+      writeHook(command);
+
+      const { warnings } = migrate();
+
+      expect(configs()).toEqual(expected);
+      expect(warnings.map((warning) => warning.split('. ')[0])).toEqual(
+        expected.length > 0
+          ? [`Kept ${expected.toReversed().join(', ')}, still in use by .git/hooks/pre-commit`]
+          : [],
+      );
+      expect(readViteConfig()).toContain('singleQuote');
+      // A later run keeps them too.
+      expect(rerunFull()).toEqual(NO_UPDATE);
+      expect(retryPreservedOxlintConfigs(project, true)).toBe(false);
+      expect(configs()).toEqual(expected);
+    });
+
+    it.each([
+      ['lefthook.toml', '[pre-commit.commands.fmt]\nrun = "npx oxfmt --check {staged_files}"\n'],
+      [
+        'package.json',
+        {
+          name: 'cleanup-test',
+          devDependencies: { oxfmt: '^0.84.0' },
+          'lint-staged': { '*.js': 'oxfmt --check' },
+        },
+      ],
+      [
+        '.pre-commit-config.yaml',
+        'repos:\n  - repo: https://github.com/oxc-project/mirrors-oxfmt\n    hooks:\n      - id: oxfmt\n',
+      ],
+    ])('keeps the config that a command in %s reads', (file, content) => {
+      write(file, content);
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining(`Kept .oxfmtrc.json, still in use by ${file}.`),
+      ]);
+
+      expect(configs()).toEqual(['.oxfmtrc.json']);
+    });
+
+    it.each([
+      ['npx oxfmt --check .', ['.oxfmtrc.json', 'packages/a/.oxfmtrc.json']],
+      ['npx oxfmt --check --disable-nested-config .', ['.oxfmtrc.json']],
+      ['cd packages/a && npx oxfmt --check .', ['packages/a/.oxfmtrc.json']],
+      ['cd packages/b && npx oxfmt --check .', ['.oxfmtrc.json']],
+      // The tool of a package runs in the root here.
+      [
+        './packages/a/node_modules/.bin/oxfmt --check .',
+        ['.oxfmtrc.json', 'packages/a/.oxfmtrc.json'],
+      ],
+      ['pnpm --filter a exec oxfmt --check .', ['packages/a/.oxfmtrc.json']],
+      ['cd "$DIR" && npx oxfmt --check .', ['.oxfmtrc.json', 'packages/a/.oxfmtrc.json']],
+    ])('keeps the configs in a workspace that the hook finds: %s', (command, expected) => {
+      write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
+      write('packages/a/package.json', { name: 'a' });
+      write('packages/a/.oxfmtrc.json', { semi: false });
+      write('packages/b/package.json', { name: 'b' });
+      writeHook(command);
+
+      migrate(['a', 'b']);
+
+      expect(configs()).toEqual(expected);
+    });
+
+    it('keeps the config that a local script of the hook reads', () => {
+      write('scripts/check.sh', '#!/bin/sh\ncd src\nnpx oxfmt --check .\n');
+      write('src/index.js', '');
+      writeHook('sh scripts/check.sh');
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by scripts/check.sh.'),
+      ]);
+
+      expect(configs()).toEqual(['.oxfmtrc.json']);
+    });
+
+    it('names the package.json whose script the hook runs', () => {
+      write('package.json', { scripts: { check: 'npx oxfmt --check .' } });
+      writeHook('npm run check');
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by package.json.'),
+      ]);
+    });
+
+    it.each([
+      ['args: [-c, format.json]', []],
+      ['args: [--check]', ['.oxfmtrc.json']],
+    ])('reads the arguments of a pre-commit hook: %s', (args, expected) => {
+      write(
+        '.pre-commit-config.yaml',
+        `repos:\n  - repo: local\n    hooks:\n      - { id: fmt, language: system, entry: npx oxfmt, ${args} }\n`,
+      );
+
+      migrate();
+
+      expect(configs()).toEqual(expected);
+    });
+
+    it('keeps the config that a hook of the repository finds in a subdirectory project', () => {
+      fs.renameSync(path.join(project, '.git'), path.join(directory, '.git'));
+      const hook = path.join(directory, '.git/hooks/pre-commit');
+      fs.mkdirSync(path.dirname(hook), { recursive: true });
+      fs.writeFileSync(hook, '#!/bin/sh\nnpx oxfmt --check .\n', { mode: 0o755 });
+
+      migrate();
+
+      expect(configs()).toEqual(['.oxfmtrc.json']);
+    });
+
+    it('removes the configs when Vite+ hooks replace the hook', () => {
+      writeHook('npx oxfmt --check index.js');
+      const report = createMigrationReport();
+
+      rewriteStandaloneProject(project, workspace(), false, true, report);
+
+      expect(report.warnings).toEqual([]);
+      expect(configs()).toEqual([]);
+    });
   });
 
   it('removes all workspace configs when only migration comments name them', () => {
