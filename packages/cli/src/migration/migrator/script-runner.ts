@@ -29,7 +29,10 @@ import {
 
 /** What decides the module format that the Vite+ loader gives a script. */
 export interface ScriptLoad {
-  /** `require()` loads the script, so neither a tsconfig nor package.json makes it an ES module. */
+  /**
+   * `require()` loads the script. A tsconfig or package.json then makes it an ES module only
+   * when it imports or exports a type.
+   */
   required?: boolean;
   /** The tsconfig the command selects for every file, relative to its working directory. */
   tsconfig?: string;
