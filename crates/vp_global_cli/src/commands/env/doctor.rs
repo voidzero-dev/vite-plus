@@ -1,6 +1,7 @@
 //! Doctor command implementation for environment diagnostics.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::atomic::{AtomicBool, Ordering},
@@ -9,7 +10,7 @@ use std::{
 use console::style;
 use vp_js_runtime::{JsRuntime, JsRuntimeType::Node, NodeProvider};
 use vp_pm_cli::{
-    PackageManagerType::Npm, npm_global_prefix, package_manager_bin_path,
+    PackageManagerType::Npm, npm_configured_prefix, package_manager_bin_path,
     resolve_package_manager_install_dir,
 };
 use vp_shared::{env_vars, output};
@@ -1374,7 +1375,6 @@ fn check_conflicts() {
     }
 }
 
-/// Warn when npm has a newer copy of a `vp install -g` package.
 async fn check_npm_copies(cwd: &AbsolutePath) {
     let mut packages = PackageMetadata::list_all().await.unwrap_or_default();
     packages.retain(|p| {
@@ -1386,25 +1386,23 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
     if packages.is_empty() {
         return;
     }
-    let prefixes = npm_global_prefixes(cwd);
+    let node_modules = npm_global_node_modules(cwd);
     let (mut latest, mut pinned) = (Vec::new(), Vec::new());
     for pkg in packages {
         let Ok(ver) = js_semver::Version::parse(&pkg.version) else { continue };
-        let Some(npm) = prefixes
+        let best = node_modules
             .iter()
-            .filter_map(|p| npm_package_version(p, &pkg.name))
-            .max()
-            .filter(|npm| ver < *npm)
-        else {
-            continue;
-        };
+            .filter_map(|d| npm_package_version(d, &pkg.name).map(|v| (v, d)))
+            .reduce(|a, b| if b.0 > a.0 { b } else { a });
+        let Some((newer, dir)) = best.filter(|(v, _)| ver < *v) else { continue };
         if latest.is_empty() && pinned.is_empty() {
             print_section("Global Packages");
         }
-        let msg = format!("Vite+ has {} {ver}, but npm installed {npm}", pkg.name);
+        let folder = abbreviate_home(&dir.display().to_string());
+        let msg = format!("Vite+ has {} {ver}, but {folder} has {newer}", pkg.name);
         print_warning("", &style(msg).yellow().to_string());
         if pkg.version_spec.is_some() {
-            pinned.push(format!("{}@{npm}", pkg.name));
+            pinned.push(format!("{}@{newer}", pkg.name));
         } else {
             latest.push(pkg.name);
         }
@@ -1420,39 +1418,51 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
     }
 }
 
-/// Candidate npm global prefixes: installed Node.js runtimes, `PATH` entries, and npm's `prefix`.
-fn npm_global_prefixes(cwd: &AbsolutePath) -> Vec<PathBuf> {
+fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
     let mut prefixes: Vec<_> = list_installed_versions(JsRuntime::managed_dir(Node).as_path())
-        .iter()
-        .map(|v| JsRuntime::managed(Node, v).install_dir.into_path_buf())
+        .into_iter()
+        .map(|v| JsRuntime::managed(Node, &v).install_dir.into_path_buf())
         .collect();
-    let path_prefixes = std::env::var_os("PATH").into_iter().flat_map(|p| {
-        std::env::split_paths(&p)
-            .filter(|d| d.is_absolute())
-            .filter_map(|d| if cfg!(windows) { Some(d) } else { d.parent().map(Path::to_path_buf) })
-            .collect::<Vec<_>>()
-    });
-    for prefix in path_prefixes.chain(npm_global_prefix(cwd)) {
-        if prefix.is_absolute() && !prefixes.contains(&prefix) {
-            prefixes.push(prefix);
+    for d in
+        std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute())
+    {
+        #[cfg(not(windows))]
+        {
+            let real = dunce::canonicalize(d.join("node")).ok();
+            prefixes.extend(
+                [real.as_deref().and_then(Path::parent), Some(d.as_path())]
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p.file_name().is_some_and(|n| n == "bin"))
+                    .filter_map(|p| p.parent().map(Path::to_path_buf)),
+            );
+        }
+        #[cfg(windows)]
+        if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("npm"))
+            || d.join("node.exe").is_file()
+        {
+            prefixes.push(d);
         }
     }
+    prefixes.extend(npm_configured_prefix(cwd));
+    let mut seen = HashSet::new();
     prefixes
+        .into_iter()
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }))
+        .filter(|dir| dunce::canonicalize(dir).is_ok_and(|real| real.is_dir() && seen.insert(real)))
+        .collect()
 }
 
-fn npm_package_version(prefix: &Path, package: &str) -> Option<js_semver::Version> {
-    let folder =
-        prefix.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }).join(package);
-    if folder.is_symlink() {
-        return None;
-    }
-    let manifest: serde_json::Value =
-        std::fs::read_to_string(folder.join("package.json")).ok()?.parse().ok()?;
-    if manifest.get("name")?.as_str()? != package {
-        return None;
-    }
-    let version = js_semver::Version::parse(manifest.get("version")?.as_str()?).ok()?;
-    version.pre_release.is_empty().then_some(version)
+fn npm_package_version(node_modules: &Path, package: &str) -> Option<js_semver::Version> {
+    let folder = node_modules.join(package);
+    let manifest: serde_json::Value = (!folder.is_symlink())
+        .then(|| std::fs::read_to_string(folder.join("package.json")).ok())??
+        .parse()
+        .ok()?;
+    (manifest.get("name")?.as_str()? == package)
+        .then(|| js_semver::Version::parse(manifest.get("version")?.as_str()?).ok())?
+        .filter(|v| v.pre_release.is_empty())
 }
 
 #[cfg(test)]
@@ -2526,10 +2536,10 @@ mod tests {
     }
 
     #[test]
-    #[serial]
-    fn test_npm_global_prefixes_from_path_and_config() {
+    fn test_npm_global_node_modules_from_path_and_config() {
         let temp = TempDir::new().unwrap();
         let root = temp.path().canonicalize().unwrap();
+        let nm = if cfg!(windows) { "node_modules" } else { "lib/node_modules" };
         let home = root.join("home");
         let project = root.join("project");
         let vp_home = root.join("vp_home");
@@ -2537,19 +2547,55 @@ mod tests {
         let system_prefix = root.join("system");
         let system_entry =
             if cfg!(windows) { system_prefix.clone() } else { system_prefix.join("bin") };
+        let ignored_entry =
+            if cfg!(windows) { root.join("repo") } else { root.join("repo/scripts") };
+        let missing_entry = if cfg!(windows) { root.join("npm") } else { root.join("missing/bin") };
         let env_prefix = root.join("env-prefix");
         let user_prefix = root.join("user-prefix");
-        for dir in [&home, &project, &managed, &system_entry, &env_prefix, &user_prefix] {
+        for dir in [
+            &home,
+            &project,
+            &managed.join(nm),
+            &system_entry,
+            &system_prefix.join(nm),
+            &ignored_entry,
+            &root.join("repo").join(nm),
+            &missing_entry,
+            &env_prefix.join(nm),
+            &user_prefix.join(nm),
+        ] {
             std::fs::create_dir_all(dir).unwrap();
         }
+        #[cfg(windows)]
+        std::fs::write(system_entry.join("node.exe"), b"").unwrap();
+        let mut path_entries = vec![
+            PathBuf::new(),
+            PathBuf::from("relative/bin"),
+            ignored_entry,
+            missing_entry,
+            system_entry.clone(),
+        ];
+        #[cfg(not(windows))]
+        let linked_nm = {
+            let opt_node = root.join("opt-node");
+            std::fs::create_dir_all(opt_node.join("bin")).unwrap();
+            std::fs::create_dir_all(opt_node.join(nm)).unwrap();
+            std::fs::write(opt_node.join("bin/node"), b"").unwrap();
+            let link_bin = root.join("links/bin");
+            std::fs::create_dir_all(&link_bin).unwrap();
+            std::os::unix::fs::symlink(opt_node.join("bin/node"), link_bin.join("node")).unwrap();
+            let dup_prefix = root.join("dup-system");
+            std::os::unix::fs::symlink(&system_prefix, &dup_prefix).unwrap();
+            path_entries.push(dup_prefix.join("bin"));
+            path_entries.push(link_bin);
+            opt_node.join(nm)
+        };
         std::fs::write(
             project.join(".npmrc"),
             format!("prefix={}\n", root.join("proj-prefix").display()),
         )
         .unwrap();
-        let path =
-            std::env::join_paths([PathBuf::new(), PathBuf::from("relative/bin"), system_entry])
-                .unwrap();
+        let path = std::env::join_paths(path_entries).unwrap();
         let cwd = AbsolutePathBuf::new(project).unwrap();
         let run = |env_override: Option<&std::ffi::OsStr>| {
             vp_shared::EnvConfig::with_vars(
@@ -2558,8 +2604,6 @@ mod tests {
                     ("USERPROFILE", Some(home.as_os_str())),
                     (env_vars::VP_HOME, Some(vp_home.as_os_str())),
                     ("PATH", Some(path.as_os_str())),
-                    (env_vars::VP_NODE_VERSION, None),
-                    (env_vars::VP_NPM_VERSION, None),
                     ("npm_config_prefix", None),
                     ("NPM_CONFIG_PREFIX", env_override),
                     ("npm_config_userconfig", None),
@@ -2567,38 +2611,28 @@ mod tests {
                     ("npm_config_globalconfig", None),
                     ("NPM_CONFIG_GLOBALCONFIG", None),
                 ],
-                |_| npm_global_prefixes(&cwd),
+                |_| npm_global_node_modules(&cwd),
             )
         };
 
-        assert_eq!(run(None), vec![managed.clone(), system_prefix.clone()]);
+        let mut base = vec![managed.join(nm), system_prefix.join(nm)];
+        #[cfg(not(windows))]
+        base.push(linked_nm);
+        assert_eq!(run(None), base);
         std::fs::write(home.join(".npmrc"), format!("prefix={}\n", user_prefix.display())).unwrap();
-        assert_eq!(run(None), vec![managed.clone(), system_prefix.clone(), user_prefix]);
+        assert_eq!(run(None), [base.as_slice(), &[user_prefix.join(nm)]].concat());
         assert_eq!(
             run(Some(env_prefix.as_os_str())),
-            vec![managed, system_prefix.clone(), env_prefix]
+            [base.as_slice(), &[env_prefix.join(nm)]].concat()
         );
 
-        let pkg_dir = system_prefix
-            .join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" })
-            .join("demo-tool");
+        let pkg_dir = system_prefix.join(nm).join("demo-tool");
         std::fs::create_dir_all(&pkg_dir).unwrap();
         std::fs::write(pkg_dir.join("package.json"), r#"{"name":"demo-tool","version":"1.0.1"}"#)
             .unwrap();
         assert_eq!(
-            npm_package_version(&system_prefix, "demo-tool"),
+            npm_package_version(&system_prefix.join(nm), "demo-tool"),
             Some(js_semver::Version::parse("1.0.1").unwrap())
         );
-        #[cfg(not(windows))]
-        {
-            let local_pkg = root.join("local/node_modules/demo-tool");
-            std::fs::create_dir_all(&local_pkg).unwrap();
-            std::fs::write(
-                local_pkg.join("package.json"),
-                r#"{"name":"demo-tool","version":"1.0.1"}"#,
-            )
-            .unwrap();
-            assert_eq!(npm_package_version(&root.join("local"), "demo-tool"), None);
-        }
     }
 }

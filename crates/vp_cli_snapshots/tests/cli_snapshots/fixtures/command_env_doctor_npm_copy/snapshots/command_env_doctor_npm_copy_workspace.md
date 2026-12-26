@@ -14,7 +14,7 @@ Doctor finds a newer copy installed to a custom npm prefix from both a workspace
 ## `vpt write-file packages/app/package.json '{"name":"app","version":"1.0.0"}'`
 
 
-## `vpt mkdir -p $VP_HOME/../custom-prefix`
+## `vpt mkdir -p $HOME/custom-prefix`
 
 
 ## `vp install -g testnpm2@1.0.0`
@@ -23,12 +23,10 @@ Doctor finds a newer copy installed to a custom npm prefix from both a workspace
 ## `vpt json-edit $VP_HOME/packages/testnpm2.json versionSpec null`
 
 
-## `cd packages/app && NPM_CONFIG_PREFIX=${VP_HOME}/../custom-prefix npm install -g testnpm2@1.0.1`
+## `cd packages/app && NPM_CONFIG_PREFIX=${HOME}/custom-prefix npm install -g testnpm2@1.0.1`
 
 
-## `NPM_CONFIG_PREFIX=${VP_HOME}/../custom-prefix vp env doctor node`
-
-workspace root
+## `NPM_CONFIG_PREFIX=${HOME}/custom-prefix vp env doctor node`
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -57,15 +55,13 @@ Node.js Resolution
   ✓ Node binary       installed
 
 Global Packages
-  ⚠ Vite+ has testnpm2 1.0.0, but npm installed 1.0.1
+  ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
   note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
 
 ⚠ Some warnings found.
 ```
 
-## `cd packages/app && NPM_CONFIG_PREFIX=${VP_HOME}/../custom-prefix vp env doctor node`
-
-workspace member
+## `cd packages/app && NPM_CONFIG_PREFIX=${HOME}/custom-prefix vp env doctor node`
 
 ```
 VITE+ - The Unified Toolchain for the Web
@@ -94,15 +90,13 @@ Node.js Resolution
   ✓ Node binary       installed
 
 Global Packages
-  ⚠ Vite+ has testnpm2 1.0.0, but npm installed 1.0.1
+  ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
   note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
 
 ⚠ Some warnings found.
 ```
 
-## `NPM_CONFIG_PREFIX=${VP_HOME}/../custom-prefix vp env doctor pnpm`
-
-pnpm scope skips global package check
+## `NPM_CONFIG_PREFIX=${HOME}/custom-prefix vp env doctor pnpm`
 
 ```
 VITE+ - The Unified Toolchain for the Web

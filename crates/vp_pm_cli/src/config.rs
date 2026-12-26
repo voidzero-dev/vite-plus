@@ -448,9 +448,9 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
     NpmConfig::load_for_cwd(cwd).registry_for_scope(scope)
 }
 
-/// Resolve npm's global `prefix` from environment and user config (ignoring project `.npmrc`).
+/// Resolve npm's configured global `prefix` from environment and user config (ignoring project `.npmrc`).
 #[must_use]
-pub fn npm_global_prefix(cwd: &AbsolutePath) -> Option<PathBuf> {
+pub fn npm_configured_prefix(cwd: &AbsolutePath) -> Option<PathBuf> {
     let config = NpmConfig::load_for_project_with_cwd(None, Some(cwd));
     config.values.get("prefix").filter(|v| !v.is_empty()).map(|v| config_path(v, Some(cwd)))
 }
@@ -605,21 +605,21 @@ mod tests {
             ("NPM_CONFIG_GLOBALCONFIG", None),
         ];
         EnvConfig::with_vars(base_vars, |_| {
-            assert_eq!(npm_global_prefix(cwd), None);
+            assert_eq!(npm_configured_prefix(cwd), None);
 
             fs::write(home.path().join(".npmrc"), "prefix=~/${TEST_NPM_PREFIX_DIR}\n").unwrap();
             EnvConfig::with_vars([("TEST_NPM_PREFIX_DIR", "user-prefix")], |_| {
-                assert_eq!(npm_global_prefix(cwd), Some(home.path().join("user-prefix")));
+                assert_eq!(npm_configured_prefix(cwd), Some(home.path().join("user-prefix")));
             });
 
             fs::write(home.path().join(".npmrc"), "prefix=rel-user\n").unwrap();
-            assert_eq!(npm_global_prefix(cwd), Some(project.path().join("rel-user")));
+            assert_eq!(npm_configured_prefix(cwd), Some(project.path().join("rel-user")));
 
             EnvConfig::with_vars([("NPM_CONFIG_PREFIX", "~/env-prefix")], |_| {
-                assert_eq!(npm_global_prefix(cwd), Some(home.path().join("env-prefix")));
+                assert_eq!(npm_configured_prefix(cwd), Some(home.path().join("env-prefix")));
             });
             EnvConfig::with_vars([("Npm_Config_Prefix", "rel-env")], |_| {
-                assert_eq!(npm_global_prefix(cwd), Some(project.path().join("rel-env")));
+                assert_eq!(npm_configured_prefix(cwd), Some(project.path().join("rel-env")));
             });
         });
     }

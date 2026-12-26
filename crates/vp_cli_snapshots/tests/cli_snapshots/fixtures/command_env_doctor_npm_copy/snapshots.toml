@@ -2,23 +2,9 @@
 name = "command_env_doctor_npm_copy"
 vp = "global"
 skip-platforms = ["windows"]
-comment = "A tool that upgrades itself with `npm install -g` updates the copy of npm, but its command keeps running the copy of `vp install -g`. Doctor names both versions and the command that helps."
+comment = "Installs older copies with `vp install -g`, then newer copies with `npm install -g` for an unpinned package and a pinned package. Doctor names the folder and update commands, and clears after updating."
 steps = [
   { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false, comment = "source the env file so the output has no platform-specific IDE guidance" },
-  { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
-  { argv = ["vpt", "json-edit", "$VP_HOME/packages/testnpm2.json", "versionSpec", "null"], snapshot = false },
-  { argv = ["npm", "install", "-g", "testnpm2@1.0.1"], snapshot = false },
-  { argv = ["vp", "env", "doctor", "node"] },
-  { argv = ["vp", "update", "-g", "--latest", "testnpm2"] },
-  { argv = ["vp", "env", "doctor", "node"], comment = "no warning" },
-]
-
-[[case]]
-name = "command_env_doctor_npm_copy_pinned"
-vp = "global"
-skip-platforms = ["windows"]
-steps = [
-  { argv = ["vpt", "write-file", "$HOME/.profile", ". \"$HOME/.vite-plus/env\""], snapshot = false },
   { argv = ["vp", "install", "-g", "yocto-queue@0.1.0"], snapshot = false },
   { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
   { argv = ["vpt", "json-edit", "$VP_HOME/packages/testnpm2.json", "versionSpec", "null"], snapshot = false },
@@ -40,14 +26,14 @@ steps = [
   { argv = ["vpt", "write-file", "package.json", '{"name":"ws","private":true,"workspaces":["packages/*"]}'], snapshot = false },
   { argv = ["vpt", "mkdir", "-p", "packages/app"], snapshot = false },
   { argv = ["vpt", "write-file", "packages/app/package.json", '{"name":"app","version":"1.0.0"}'], snapshot = false },
-  { argv = ["vpt", "mkdir", "-p", "$VP_HOME/../custom-prefix"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "$HOME/custom-prefix"], snapshot = false },
   { argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
   { argv = ["vpt", "json-edit", "$VP_HOME/packages/testnpm2.json", "versionSpec", "null"], snapshot = false },
-  { argv = ["npm", "install", "-g", "testnpm2@1.0.1"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${VP_HOME}/../custom-prefix"]], snapshot = false },
-  { argv = ["vp", "env", "doctor", "node"], envs = [["NPM_CONFIG_PREFIX", "${VP_HOME}/../custom-prefix"]], comment = "workspace root" },
-  { argv = ["vp", "env", "doctor", "node"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${VP_HOME}/../custom-prefix"]], comment = "workspace member" },
-  { argv = ["vp", "env", "doctor", "pnpm"], envs = [["NPM_CONFIG_PREFIX", "${VP_HOME}/../custom-prefix"]], comment = "pnpm scope skips global package check" },
+  { argv = ["npm", "install", "-g", "testnpm2@1.0.1"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]], snapshot = false },
+  { argv = ["vp", "env", "doctor", "node"], envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
+  { argv = ["vp", "env", "doctor", "node"], cwd = "packages/app", envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
+  { argv = ["vp", "env", "doctor", "pnpm"], envs = [["NPM_CONFIG_PREFIX", "${HOME}/custom-prefix"]] },
 ]
 after = [
-  { argv = ["vpt", "rm", "-rf", "$VP_HOME/../custom-prefix"], continue-on-failure = true },
+  { argv = ["vpt", "rm", "-rf", "$HOME/custom-prefix"], continue-on-failure = true },
 ]
