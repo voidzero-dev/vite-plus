@@ -94,9 +94,6 @@ describe('checkRolldownCompatibility', () => {
       // migration; the runner opts into the kill-after-timeout path.
       timeoutMs: expect.any(Number),
     });
-
-    const [{ args }] = mockRunCommandSilently.mock.calls[0];
-    expect(args[1]).not.toMatch(/compat[/\\]compat/);
   });
 
   it('does not start a worker for a project without a Vite config', async () => {

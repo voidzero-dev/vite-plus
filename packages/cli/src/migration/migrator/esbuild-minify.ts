@@ -9,7 +9,7 @@ import type {
 } from '@oxc-project/types';
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
 
-import { findViteConfig } from '../../resolve-vite-config.ts';
+import { findViteConfig, hasViteConfig } from '../../resolve-vite-config.ts';
 import { select as promptSelect } from '../../utils/cli-prompts.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -559,8 +559,5 @@ export async function resolveBeforeEsbuildSwitch<T>(
   if (!plan || plan.keepEsbuild || plan.projects.length === 0) {
     return new Map();
   }
-  return checkProjects(
-    projectPaths.filter((projectPath) => findViteConfig(projectPath)),
-    resolve,
-  );
+  return checkProjects(projectPaths.filter(hasViteConfig), resolve);
 }

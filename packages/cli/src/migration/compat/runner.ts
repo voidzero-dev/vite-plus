@@ -215,7 +215,6 @@ export async function checkRolldownCompatibility(
 // checks at once use much more memory.
 const MAX_CONCURRENT_CHECKS = 2;
 
-/** Check several projects at the same time and return the result of each one. */
 export async function checkProjects<T>(
   projectPaths: ReadonlyArray<string>,
   check: (projectPath: string) => Promise<T>,
