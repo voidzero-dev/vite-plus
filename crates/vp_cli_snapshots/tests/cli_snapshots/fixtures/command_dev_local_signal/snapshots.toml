@@ -70,5 +70,7 @@ comment = "Global vp build, vp test, and vp pack in watch mode hand their PID to
 steps = [
   { argv = ["node", "probe-watch.mjs", "build"], tty = false, timeout = 80000 },
   { argv = ["node", "probe-watch.mjs", "test"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "test-options-first"], tty = false, timeout = 80000 },
   { argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "pack-false-path"], tty = false, timeout = 80000 },
 ]

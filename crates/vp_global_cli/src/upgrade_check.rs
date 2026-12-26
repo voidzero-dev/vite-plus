@@ -632,6 +632,9 @@ mod tests {
             (&["build"][..], true),
             (&["test"], true),
             (&["pack"], true),
+            (&["test", "--mode", "dev"], true),
+            (&["test", "run", "watch"], true),
+            (&["pack", "--no-watch"], true),
             // On Unix, a server or a watcher replaces the launcher.
             (&["dev"], cfg!(windows)),
             (&["preview"], cfg!(windows)),

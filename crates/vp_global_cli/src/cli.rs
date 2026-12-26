@@ -309,7 +309,8 @@ impl Commands {
             Self::Pack { args } => ("pack", args),
             _ => return false,
         };
-        crate::js_executor::runs_until_stopped(command, args)
+        vt_path::current_dir()
+            .is_ok_and(|cwd| crate::js_executor::runs_until_stopped(&cwd, command, args))
     }
 }
 

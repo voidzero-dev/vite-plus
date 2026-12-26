@@ -415,7 +415,7 @@ impl JsExecutor {
         #[cfg(unix)]
         {
             let pid = std::process::id();
-            if replaces_launcher(args, pid) {
+            if replaces_launcher(project_path, args, pid) {
                 return Err(vp_command::exec_in_place(cmd).into());
             }
             if pid == 1 {
@@ -450,28 +450,68 @@ impl JsExecutor {
 /// parent. Ctrl+C ends Vite through the default action of SIGINT, and the kernel
 /// discards that signal for PID 1.
 #[cfg(unix)]
-fn replaces_launcher(args: &[String], pid: u32) -> bool {
-    pid != 1 && args.split_first().is_some_and(|(command, rest)| runs_until_stopped(command, rest))
+fn replaces_launcher(project_path: &AbsolutePath, args: &[String], pid: u32) -> bool {
+    pid != 1
+        && args
+            .split_first()
+            .is_some_and(|(command, rest)| runs_until_stopped(project_path, command, rest))
 }
 
 /// Whether `vp <command> <args>` is a server or a watcher, which runs until it is stopped.
 ///
-/// The local CLI runs all these commands in its own process. A watcher that only the
-/// config turns on is not recognized, and it runs as a child.
+/// The local CLI runs all these commands in its own process. A watcher that the arguments
+/// do not ask for is not recognized, and it runs as a child. The config can start one, and
+/// so can `vp test related` and `vp test bench` in a terminal.
 #[cfg(unix)]
-pub(crate) fn runs_until_stopped(command: &str, args: &[String]) -> bool {
-    let mut args = args.iter().map(String::as_str).take_while(|arg| *arg != "--");
-    let is_watch_flag = |arg: &str| {
-        matches!(arg, "-w" | "--watch")
-            || arg.strip_prefix("--watch=").is_some_and(|value| value != "false")
-    };
+pub(crate) fn runs_until_stopped(
+    project_path: &AbsolutePath,
+    command: &str,
+    args: &[String],
+) -> bool {
     match command {
         "dev" | "preview" => true,
-        "build" | "pack" => args.any(is_watch_flag),
-        // Vitest accepts its subcommand after options.
-        "test" => args.any(|arg| matches!(arg, "watch" | "dev") || is_watch_flag(arg)),
+        "build" => has_watch_flag(args, |value| value != "false"),
+        // The flag takes a path here, so `--watch=false` watches the path `false`.
+        "pack" => has_watch_flag(args, |_| true),
+        "test" => {
+            // Vitest runs once with `--run`, also after `watch`.
+            !args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--run")
+                && (has_watch_flag(args, |value| value != "false")
+                    || matches!(test_subcommand(project_path, args), Some("watch" | "dev")))
+        }
         _ => false,
     }
+}
+
+/// Whether the last watch flag turns on watch mode. `enables` decides for `--watch=<value>`.
+#[cfg(unix)]
+fn has_watch_flag(args: &[String], enables: impl Fn(&str) -> bool) -> bool {
+    args.iter()
+        .map(String::as_str)
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| match arg {
+            "-w" | "--watch" => Some(true),
+            "--no-watch" => Some(false),
+            _ => arg.strip_prefix("--watch=").map(&enables),
+        })
+        .last()
+        .unwrap_or(false)
+}
+
+/// The word that Vitest reads as its subcommand in `vp test <args>`, or a file filter.
+#[cfg(unix)]
+fn test_subcommand<'a>(project_path: &AbsolutePath, args: &'a [String]) -> Option<&'a str> {
+    let first = args.first()?;
+    if !first.starts_with('-') {
+        return Some(first);
+    }
+    // Only the option metadata can tell `--globals dev` from `--mode dev`. Do not read it
+    // for arguments that cannot hold the subcommand.
+    if !args.iter().any(|arg| matches!(arg.as_str(), "watch" | "dev")) {
+        return None;
+    }
+    let scripts_dir = JsExecutor::new(None).resolve_project_scripts_dir(project_path).ok()?;
+    crate::completion::first_test_word(args, project_path.as_path(), scripts_dir.as_path())
 }
 
 /// Resolve the version of the project-local `vite-plus`, if one is installed.
@@ -599,26 +639,39 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_a_server_or_a_watcher_outside_pid_1_replaces_the_launcher() {
+        let (project, dist) = crate::completion::tests::fixture();
+        std::fs::write(dist.join("bin.js"), "").unwrap();
+        let project_path = AbsolutePath::new(project.path()).unwrap();
         for (args, expected) in [
             (&["dev"][..], true),
             (&["preview", "--port", "80"], true),
             (&["build", "--watch"], true),
             (&["build", "--outDir", "out", "-w"], true),
             (&["pack", "src/index.ts", "--watch=src"], true),
+            (&["pack", "--watch=false"], true),
             (&["test", "watch"], true),
-            (&["test", "--globals", "dev"], true),
+            (&["test", "dev", "--mode", "ci"], true),
+            (&["test", "--coverage", "dev"], true),
             (&["test", "--watch"], true),
+            (&["test", "run", "--watch"], true),
             (&[], false),
             (&["build"], false),
             (&["build", "watch"], false),
-            (&["pack", "--watch=false"], false),
-            (&["test", "run"], false),
+            (&["build", "--watch=false"], false),
+            (&["build", "--watch", "--no-watch"], false),
+            (&["pack", "--no-watch"], false),
+            (&["test"], false),
+            (&["test", "run", "watch"], false),
+            (&["test", "src/dev.test.ts", "dev"], false),
+            (&["test", "--project", "dev"], false),
+            (&["test", "watch", "--run"], false),
             (&["test", "--", "watch"], false),
             (&["lint", "--watch"], false),
         ] {
             let args: Vec<String> = args.iter().copied().map(String::from).collect();
-            assert_eq!(replaces_launcher(&args, 100), expected, "vp {}", args.join(" "));
-            assert!(!replaces_launcher(&args, 1), "vp {} as PID 1", args.join(" "));
+            let command = args.join(" ");
+            assert_eq!(replaces_launcher(project_path, &args, 100), expected, "vp {command}");
+            assert!(!replaces_launcher(project_path, &args, 1), "vp {command} as PID 1");
         }
     }
 

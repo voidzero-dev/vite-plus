@@ -16,7 +16,21 @@ SIGTERM to the launch PID left no process
 SIGINT to the launch PID left no process
 ```
 
+## `node probe-watch.mjs test-options-first`
+
+```
+SIGTERM to the launch PID left no process
+SIGINT to the launch PID left no process
+```
+
 ## `node probe-watch.mjs pack`
+
+```
+SIGTERM to the launch PID left no process
+SIGINT to the launch PID left no process
+```
+
+## `node probe-watch.mjs pack-false-path`
 
 ```
 SIGTERM to the launch PID left no process
