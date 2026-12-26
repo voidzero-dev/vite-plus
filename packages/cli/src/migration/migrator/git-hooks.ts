@@ -63,6 +63,13 @@ const HOOK_TOOL_CONFIG_FILES: ReadonlyArray<{ tool: string; files: ReadonlyArray
   { tool: 'pre-commit', files: ['.pre-commit-config.yaml', '.pre-commit-config.yml'] },
   { tool: 'prek', files: ['prek.toml'] },
 ];
+/** Hooks that Git also runs from its own hooks directory, but Vite+ has no support for. */
+const UNSUPPORTED_GIT_HOOK_NAMES = [
+  'post-index-change',
+  'push-to-checkout',
+  'reference-transaction',
+  'sendemail-validate',
+];
 const SUPPORTED_GIT_HOOK_NAME_SET = new Set<string>(SUPPORTED_GIT_HOOK_NAMES);
 
 function removeReplacedStagedPackage(packageJsonPath: string): void {
@@ -327,11 +334,13 @@ export function describeReplacedGitHooks(projectPath: string): string | null {
     return null;
   }
   const hooksDir = path.resolve(projectPath, result.stdout.toString().trim());
-  const hookNames = SUPPORTED_GIT_HOOK_NAMES.filter((hookName) => {
-    const stats = fs.statSync(path.join(hooksDir, hookName), { throwIfNoEntry: false });
-    // Git ignores hooks that are not executable. Windows has no execute bits to check.
-    return stats?.isFile() && (process.platform === 'win32' || (stats.mode & 0o111) !== 0);
-  });
+  const hookNames = [...SUPPORTED_GIT_HOOK_NAMES, ...UNSUPPORTED_GIT_HOOK_NAMES].filter(
+    (hookName) => {
+      const stats = fs.statSync(path.join(hooksDir, hookName), { throwIfNoEntry: false });
+      // Git ignores hooks that are not executable. Windows has no execute bits to check.
+      return stats?.isFile() && (process.platform === 'win32' || (stats.mode & 0o111) !== 0);
+    },
+  );
   return hookNames.length > 0
     ? `Detected existing Git hooks (${hookNames.join(', ')}) — skipping git hooks setup, because Git would no longer run them. Pass --hooks to replace them, see ${gitHookToolsUrl()}`
     : null;

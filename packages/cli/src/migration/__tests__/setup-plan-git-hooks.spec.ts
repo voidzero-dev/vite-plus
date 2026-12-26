@@ -146,6 +146,12 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       );
     });
 
+    it('keeps an active hook that Vite+ does not support', async () => {
+      writeGitHook('reference-transaction');
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(false);
+    });
+
     it('replaces active hooks with an explicit --hooks', async () => {
       writeGitHook('pre-commit');
 
