@@ -4517,9 +4517,6 @@ export interface HooksArgs {
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
 
-/** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
-export declare function keepsPrettier(script: string): boolean;
-
 export interface JsCheckConfigContext {
   cwd: string;
   noFmt: boolean;
@@ -4537,6 +4534,9 @@ export interface JsCommandResolvedResult {
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
 }
+
+/** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
+export declare function keepsPrettier(script: string): boolean;
 
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
