@@ -1,6 +1,6 @@
 # migration_typescript_prerelease_pin_npm_upgrade
 
-Vite+ 1.10 migration pinned typescript@7.1.0-beta, which core no longer accepts as a peer. The root also pins it in overrides, which npm requires to match the direct dependency. Migration upgrades both, so the next install without --force succeeds.
+Vite+ 1.10 migration pinned typescript@7.1.0-beta, which the core of Vite+ 1.12.0 did not accept as a peer. The root also pins it in overrides, which npm requires to match the direct dependency. Migration upgrades both, so the next install without --force succeeds.
 
 ## `npm install --ignore-scripts --force`
 

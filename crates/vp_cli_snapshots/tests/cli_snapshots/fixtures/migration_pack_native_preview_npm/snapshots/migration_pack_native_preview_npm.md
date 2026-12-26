@@ -1,6 +1,6 @@
 # migration_pack_native_preview_npm
 
-The library inherits the root CLI. After `npm ci`, core must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency.
+The library inherits the root CLI. After `npm ci`, `vp pack` must load the upgraded compiler while a tool keeps its own TypeScript 5 dependency.
 
 ## `npm pack ./compiler-tool --ignore-scripts`
 

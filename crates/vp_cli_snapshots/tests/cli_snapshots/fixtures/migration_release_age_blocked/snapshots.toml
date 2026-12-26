@@ -1,4 +1,4 @@
-# `mock-publish-times.json` makes every version of `yuku` too new. Vite+ core pins an exact
+# `mock-publish-times.json` makes every version of `yuku` too new. `vite-plus` pins an exact
 # version of it, and the migration does not exempt it from a release-age policy.
 
 [[case]]

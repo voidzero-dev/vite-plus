@@ -13,6 +13,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
 
+import { getEnv } from '@voidzero-dev/vite-task-client';
+
 import type { InProcessCommand } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
@@ -177,6 +179,17 @@ if (args[0] === 'help' && args[1]) {
 }
 
 const command = args[0];
+
+// A cached task does not see this variable, because it selects the Vite that the
+// task runs. Request it from `vp run`, which then adds its value to the cache key.
+// A nested `vp run` also needs it for its own tasks.
+if (['build', 'dev', 'preview', 'run'].includes(command)) {
+  const useProjectVite = process.env.VP_USE_PROJECT_VITE ?? getEnv('VP_USE_PROJECT_VITE');
+  if (useProjectVite !== undefined) {
+    process.env.VP_USE_PROJECT_VITE = useProjectVite;
+  }
+}
+
 const cliDistDir = import.meta.dirname;
 const vitePlusPackagePath = path.dirname(cliDistDir);
 

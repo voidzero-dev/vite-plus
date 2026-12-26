@@ -280,7 +280,9 @@ pub(crate) fn package_manager_prepend(pm: &vp_pm_cli::PackageManager) -> Prepend
 ///
 /// Explicitly excludes runner-only and secret-bearing variables such as
 /// `VP_REMOTE_CACHE*`, `VP_RUN*`, and one-shot handoff markers like
-/// `VP_RAW_SUBCOMMAND` and `VP_DUMP_DIRS`.
+/// `VP_RAW_SUBCOMMAND` and `VP_DUMP_DIRS`. Also excludes `VP_USE_PROJECT_VITE`,
+/// because it changes the result of a task: `packages/cli/src/bin.ts` requests it
+/// from the runner, which adds it to the cache key.
 ///
 /// Review this list whenever a variable is added to `vp_shared::env_vars`; see
 /// the "Adding a new variable" section in that module's docs.
