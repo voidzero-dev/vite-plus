@@ -48,7 +48,7 @@ A shared config's owner keeps `env`, `globals`, `settings`, and `ignorePatterns`
 
 Generated modules include a source marker. A later migration attempt reuses these modules without replacing user edits, so a preserved consumer can migrate after its conflict is resolved. Existing modules without a matching marker remain conflicts.
 
-Failed merges and existing `lint` blocks record a pending marker in the Vite config, so an isolated failure can be retried after the conflict is resolved. A successful merge removes this marker. Completed workspace merges record a completion marker, including configs merged inline. After fixing an unreadable config, run `vp migrate` again to migrate the remaining consumers and remove JSON files that are no longer needed.
+Failed merges and existing `lint` blocks record a pending marker in the Vite config, so an isolated failure can be retried after the conflict is resolved. A successful merge removes this marker. If a merged JSON file stays on disk, the Vite config records a completion marker. A later run that removes the file also removes this marker. After fixing an unreadable config, run `vp migrate` again to migrate the remaining consumers and remove JSON files that are no longer needed.
 
 Shared config imports use literal paths so Vite and TypeScript can resolve filenames containing `#` or `%`. A relative import path containing `?` or a literal backslash requires a manual migration: Vite treats `?` as a query delimiter, and TypeScript treats backslashes as path separators. Migration preserves the JSON config and reports a warning in these cases.
 
@@ -128,7 +128,7 @@ Oxlint and Oxfmt reject a directory that has two configs for one tool, such as `
 
 ## References to Oxlint and Oxfmt Configs
 
-The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks. If nothing else names a merged config, the migration updates the `package.json` scripts that select it, then deletes the JSON file:
+The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into the `lint` and `fmt` blocks. In an existing Vite+ project, `vp migrate --full` merges only the configs in the root. It does not merge a config that a Vite config, a `package.json` script, a lint-staged config, or a Git hook selects. If nothing else names a merged config, the migration updates the `package.json` scripts that select it, then deletes the JSON file:
 
 | Before                                          | After                                   |
 | ----------------------------------------------- | --------------------------------------- |
@@ -136,9 +136,9 @@ The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into th
 | `oxlint -c ../../.oxlintrc.json` (in a package) | `vp lint -c ../../vite.config.ts`       |
 | `oxfmt -c packages/app/.oxfmtrc.json` (root)    | `vp fmt -c packages/app/vite.config.ts` |
 
-If another file or script names a merged config, such as a CI workflow, a `prelint` script or its Node.js helper, or a custom Oxlint config, the migration keeps the JSON file and the `-c` flags that select it, and lists the files that use it. Such a file or script can write new rules to the JSON file before a tool reads it. Commands in the Vite config, such as `staged` and `run.tasks`, count as other uses because they can run in another directory. The migration searches the project directory and the files that the scripts name, so a match in a code comment also keeps the file. A workflow outside the project directory, other files in gitignored directories, Markdown files, and lockfiles do not count.
+If another file or script names a merged config, such as a CI workflow, a `prelint` script or its Node.js helper, or a custom Oxlint config, the migration keeps the JSON file and the `-c` flags that select it, and lists the files that use it. Such a file or script can write new rules to the JSON file before a tool reads it. Commands in the Vite config, such as `staged` and `run.tasks`, count as other uses because they can run in another directory. The migration searches the project directory and the files that the scripts name, so a match in a code comment also keeps the file. A workflow outside the project directory, other files in gitignored directories, Markdown files, and lockfiles do not count. A `package.json` script that selects the separate config of a workspace package, such as `npx oxfmt -c .oxfmtrc.json`, does not keep the root config. The same command in a lint-staged config does, because lint-staged can run it in the root.
 
-Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first.
+Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
 ## Pack Configuration
 
@@ -198,7 +198,7 @@ Then run the script and compare the output with the previous build.
 
 If a package uses TypeScript 5 or 6 and selects `@typescript/native-preview` for declaration builds, run `vp migrate` when you upgrade Vite+. Migration recognizes `pack.dts.generator: 'tsgo'` and the older `dts.tsgo: true` syntax. It installs TypeScript 7.1 or later in the package that supplies the compiler and removes the preview dependency when it finds no other use. Vite+ selects the stable release that its bundled declaration plugin supports, or a beta or release candidate until that stable release exists. The migration report shows the installed version. Packages that share that compiler also get the new `tsc` command. Projects already building declarations with `typescript@7.0` can keep using it.
 
-`vp migrate` in Vite+ 1.10 installed `typescript@7.1.0-beta`, and in Vite+ 1.11 it installed `typescript@7.1.1-rc`. Vite+ core no longer accepts these prereleases as peers, so npm rejects the install of a project that aliases `vite` to core. Migration upgrades these two exact versions to the stable release in each workspace package, also when a project adopts Vite+ with one of them. A root `overrides.typescript` entry with one of these versions gets the same upgrade, because npm rejects an override that differs from the direct dependency.
+`vp migrate` in Vite+ 1.10 installed `typescript@7.1.0-beta`, and in Vite+ 1.11 it installed `typescript@7.1.1-rc`. The core of Vite+ 1.12.0 did not accept these prereleases as peers, so npm rejected the install of a project that aliases `vite` to core. Migration upgrades these two exact versions to the stable release in each workspace package, also when a project adopts Vite+ with one of them. A root `overrides.typescript` entry with one of these versions gets the same upgrade, because npm rejects an override that differs from the direct dependency.
 
 Migration keeps TypeScript 6 or older when something needs the classic TypeScript API. This applies to a package that imports that API, a package or direct dependency whose `typescript` peer range excludes the new version, and a config that selects `generator: 'tsc'` with the same compiler. Migration then changes `generator: 'tsgo'` to `generator: 'tsc'`, which builds declarations with the existing compiler, and reports the change. When another package already builds the same config with TypeScript 7, which cannot run `tsc`, migration keeps the config and `@typescript/native-preview` unchanged and reports the conflict. To use `tsgo` later, upgrade `typescript` to 7.1 or later and select `generator: 'tsgo'` again.
 
@@ -215,7 +215,7 @@ The selected TypeScript version does not support tsgo. Install TypeScript 7.1, o
 Make the same changes as the migration:
 
 1. In the pack config, replace `dts.tsgo: true` with `dts.generator: 'tsgo'`.
-2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `@voidzero-dev/vite-plus-core`. Usually it belongs to the workspace root. With pnpm, a package that declares its own `vite-plus` and `typescript` loads its own compiler, also when `vp run` starts its `vp pack`.
+2. Find the `typescript` that `vp pack` loads. It is the one that resolves from the installed `vite-plus`. Usually it belongs to the workspace root. With pnpm and with Yarn 2 or later, a package that declares its own `vite-plus` and `typescript` loads its own compiler, also when `vp run` starts its `vp pack`.
 3. If nothing needs the classic TypeScript API, upgrade `typescript` in that package to 7.1 or later and keep `generator: 'tsgo'`.
 4. If code that imports `typescript`, a tool such as `knip` or TypeDoc, or a library peer range needs TypeScript 6 or older, keep that version and change `generator: 'tsgo'` to `generator: 'tsc'`.
 5. Remove `@typescript/native-preview` when no script runs `tsgo` and no code imports the package.
@@ -484,6 +484,8 @@ Migration rewrites commands provided by the Vite+ toolchain in `package.json` sc
 | `tsx`         | `vpx`, when its optional migration runs      |
 | `oxnode`      | `vpx`, when its optional migration runs      |
 | `ts-node`     | `vpx`, for supported transpile-only commands |
+
+Migration keeps a `prettier` command that prints formatted code to a pipe or a file, such as `prettier a.json > b.json`, because `vp fmt` writes to the source files instead. A command with `--stdin-filepath` is rewritten, unless it also has `--check` or `--list-different`. Migration keeps `prettier` and its config for the commands that stay.
 
 `vp pack` has no `--config` option. When a `tsdown` command names the default config file, `tsdown.config.*`, the first migration of a project removes `-c` or `--config` and uses `vp pack`. Every `package.json` script command that still has the option keeps running `tsdown`, even when another command in the same script moves to `vp pack`, and the package keeps its `tsdown` devDependency. This happens when a command names another config file, is inside a quoted string, or runs behind `env`, `pnpm exec`, or `npx`.
 

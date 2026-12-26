@@ -30,9 +30,17 @@ export async function buildCjsDeps(
   const entries = [...entryImporters.keys()];
   const { output } = await build({
     input: entries,
-    plugins: [bundleSbom('core-tsdown-cjs', { entryImporters })],
+    plugins: [bundleSbom('cli-tsdown-cjs', { entryImporters })],
     platform: 'node',
     treeshake: true,
+    onLog(level, log, defaultHandler) {
+      // Rolldown keeps the unresolved `require`, which fails for users. Add the
+      // module to the `devDependencies`.
+      if (log.code === 'UNRESOLVED_IMPORT') {
+        throw new Error(log.message);
+      }
+      defaultHandler(level, log);
+    },
     output: {
       format: 'cjs',
       dir: distDir,

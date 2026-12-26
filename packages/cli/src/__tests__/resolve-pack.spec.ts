@@ -5,9 +5,14 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resolveCore } from '../resolve-core.ts';
 import { pack, resolvePackBin } from '../resolve-pack.ts';
-import { CORE_VERSION, writeCli, writeCore, writePackageJson } from './vite-plus-fixture.ts';
+import {
+  CORE_VERSION,
+  writeCli,
+  writeCore,
+  writePackageJson,
+  writeRolldown,
+} from './vite-plus-fixture.ts';
 
 // A `vite-plus` installation with its pack entry and the core that its `vite` alias selects.
 function writeInstallation(directory: string, coreVersion = CORE_VERSION): void {
@@ -35,6 +40,7 @@ describe('resolvePackBin', () => {
   let pkg: string;
 
   const resolveFrom = (cwd: string) => resolvePackBin(cwd, join(cli, 'dist'));
+  const resolvePack = () => pack(null, { cwd: pkg, args: [], useProjectVite: false });
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'vp-pack-resolver-')));
@@ -89,20 +95,34 @@ describe('resolvePackBin', () => {
     expect(binPath).toBe(packBin(cli));
   });
 
-  it('validates the project core against the selected installation', async () => {
-    writeInstallation(instance, '0.0.0-instance');
-    link(instance, join(pkg, 'node_modules', 'vite-plus'));
-    writePackageJson(pkg, {
-      devDependencies: { vite: 'npm:@voidzero-dev/vite-plus-core@0.0.0-instance' },
+  describe('the Vite that supplies Rolldown', () => {
+    beforeEach(() => {
+      link(instance, join(pkg, 'node_modules', 'vite-plus'));
     });
-    writeCore(join(pkg, 'node_modules', 'vite'), undefined, '0.0.0-instance');
 
-    await expect(pack(null, { cwd: pkg, args: [] })).resolves.toMatchObject({
-      binPath: packBin(instance),
+    it('checks core against the alias of the selected installation', async () => {
+      writeInstallation(instance, '0.0.0-instance');
+      await expect(resolvePack()).resolves.toMatchObject({ binPath: packBin(instance) });
+
+      writeCore(join(instance, 'node_modules', 'vite'), undefined, '0.0.0-stale');
+      await expect(resolvePack()).rejects.toThrow('found @voidzero-dev/vite-plus-core@0.0.0-stale');
     });
-    // The running installation's core does not match the package's alias.
-    expect(() => resolveCore('/pack', pkg, packBin(cli))).toThrow(
-      'found @voidzero-dev/vite-plus-core@0.0.0-instance',
-    );
+
+    it('accepts an upstream Vite that depends on Rolldown', async () => {
+      const vite = join(instance, 'node_modules', 'vite');
+      writeCore(vite, 'vite', '8.4.6');
+      writeRolldown(join(vite, 'node_modules', 'rolldown'));
+      await expect(resolvePack()).resolves.toMatchObject({ binPath: packBin(instance) });
+    });
+
+    it('rejects a stale core in the project but accepts another Vite', async () => {
+      const vite = join(pkg, 'node_modules', 'vite');
+      writePackageJson(pkg, { devDependencies: { vite: '7.3.8' } });
+      writeCore(vite, 'vite', '7.3.8');
+      await expect(resolvePack()).resolves.toMatchObject({ binPath: packBin(instance) });
+
+      writeCore(vite, undefined, '0.0.0-stale');
+      await expect(resolvePack()).rejects.toThrow('found @voidzero-dev/vite-plus-core@0.0.0-stale');
+    });
   });
 });

@@ -83,11 +83,12 @@ impl VersionRule {
 pub(crate) struct PmSupportRule {
     name: &'static str,
     versions: Vec<VersionRule>,
+    hint: Option<&'static str>,
 }
 
 impl PmSupportRule {
     pub(crate) fn manager(name: &'static str) -> Self {
-        Self { name, versions: Vec::new() }
+        Self { name, versions: Vec::new(), hint: None }
     }
 
     pub(crate) fn with_version(
@@ -100,6 +101,11 @@ impl PmSupportRule {
         self
     }
 
+    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
+    }
+
     pub(crate) fn first_matching<'a, Dialect: PackageManagerDialect>(
         rules: &'a [Self],
         dialect: &Dialect,
@@ -109,6 +115,10 @@ impl PmSupportRule {
 
     pub(crate) fn manager_name(&self) -> &'static str {
         self.name
+    }
+
+    pub(crate) fn hint(&self) -> Option<&'static str> {
+        self.hint
     }
 
     pub(crate) fn version_rules(&self) -> &[VersionRule] {

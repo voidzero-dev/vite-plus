@@ -349,8 +349,9 @@ lines), plus task payloads for `vp run` tests:
 self-tests), `vpt check-tty`, `vpt read-stdin`, `vpt exit <code>`,
 `vpt exit-on-ctrlc`, `vpt barrier`, and the Unix-only `vpt check-blocking`
 (prints whether the inherited stdin is non-blocking) and
-`vpt backpressure-run [--digest <head>,<tail>] -- <argv...>`
-for running a command with deliberately backpressured, non-blocking stdout.
+`vpt backpressure-run [--digest <head>,<tail>] [--merge-stderr] -- <argv...>`
+for running a command with deliberately backpressured, non-blocking stdout
+(`--merge-stderr` sends stderr to the same pipe).
 
 ## Interactive cases
 
