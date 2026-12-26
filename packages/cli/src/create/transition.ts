@@ -102,8 +102,9 @@ export function parseGitStatus(output: string): Array<GitStatusEntry> {
       continue;
     }
     const entry: GitStatusEntry = { code: field.slice(0, 2), path: field.slice(3) };
-    // `-z` prints the source path of a rename or copy as the next field.
-    if (entry.code[0] === 'R' || entry.code[0] === 'C') {
+    // `-z` prints the source path of a rename or copy as the next field. The
+    // second column has the code if it is unstaged, such as after `git add -N`.
+    if (/[RC]/.test(entry.code)) {
       index++;
     }
     entries.push(entry);
