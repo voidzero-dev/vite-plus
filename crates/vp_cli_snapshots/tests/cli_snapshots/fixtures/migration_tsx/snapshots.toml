@@ -24,6 +24,10 @@ comment = "tsx comes from a local stub package so the install stays offline"
 steps = [
   { argv = ["vpt", "json-edit", "package.json", "scripts.repl", "tsx"], snapshot = false },
   { argv = ["vpt", "json-edit", "package.json", "scripts.calc", "tsx -e 'console.log(1 + 1)'"], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/package.json", '{ "type": "commonjs" }'], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/config.js", "module.exports = { port: 3000, host: 'x' };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/names.ts", "import { host } from './config';\nconsole.log(host);\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.names", "tsx lib/names.ts"], snapshot = false },
   { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "scripts vpx cannot run keep tsx, with a warning for each", continue-on-failure = true },
   { argv = ["vpt", "print-file", "package.json"], comment = "the other scripts run vpx, and the tsx devDependency stays", continue-on-failure = true },
 ]

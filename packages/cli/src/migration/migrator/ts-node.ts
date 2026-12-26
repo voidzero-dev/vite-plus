@@ -19,7 +19,7 @@ import {
   migrateScriptRunnerToVpx,
   prepareTsNodeRun,
   rewriteScriptRunnerCommand,
-  typescriptScriptKeepReason,
+  typescriptScriptProblems,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 
@@ -166,9 +166,9 @@ const TS_NODE_RUNNER: ScriptRunnerMigration = {
   },
   prepareRun: (args, context) => prepareTsNodeRun(args, context),
   scriptKeepReason(cwd, script, load) {
-    const reason = typescriptScriptKeepReason(cwd, script, load);
-    if (reason) {
-      return reason;
+    const problems = typescriptScriptProblems(cwd, script, load);
+    if (problems.format) {
+      return problems.format;
     }
     if (cwd !== undefined && !/[*?[{]/.test(script)) {
       try {
@@ -187,7 +187,7 @@ const TS_NODE_RUNNER: ScriptRunnerMigration = {
         return `\`${script}\` cannot be read or parsed, so vp migrate cannot check its CommonJS interop`;
       }
     }
-    return undefined;
+    return problems.names;
   },
   detectKeptUses: true,
 };

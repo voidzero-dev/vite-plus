@@ -20,6 +20,11 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 import { detectTsxProject, migrateTsxToVpx, rewriteTsxCommand } from '../migrator/tsx.ts';
 import { createMigrationReport } from '../report.ts';
 
+/** The start of the reason for a name that Node.js does not find in a CommonJS module. */
+function missingName(file: string, name: string, request: string, verb = 'imports'): string {
+  return `\`${file}\` ${verb} \`${name}\` from \`${request}\`, a CommonJS module in which Node.js does not find that name, and \`vpx\` runs the importing file as an ES module; `;
+}
+
 describe('rewriteTsxCommand', () => {
   it.each([
     ['tsx ./src/seed.ts --flag', 'vpx ./src/seed.ts --flag'],
@@ -1062,6 +1067,244 @@ describe('rewriteTsxCommand', () => {
             kept: [],
           });
         }
+      });
+    });
+
+    describe('with names that Node.js does not find', () => {
+      const lodash = `;(function () {
+  function lodash(value) { return value; }
+  lodash.groupBy = function (list) { return list; };
+  (module.exports = lodash)._ = lodash;
+}.call(this));
+`;
+
+      beforeEach(() => {
+        write('config.js', "module.exports = { port: 3000, host: 'x' };\n");
+        write('types.ts', 'export interface Options {}\nexport const answer = 42;\n');
+        write('node_modules/lodash/package.json', '{ "name": "lodash", "main": "lodash.js" }\n');
+        write('node_modules/lodash/lodash.js', lodash);
+      });
+
+      it.each([
+        [
+          "import { host } from './config';\nconsole.log(host);",
+          missingName('main.ts', 'host', './config') +
+            'import the default export and read `host` from it',
+        ],
+        [
+          "export { host } from './config';",
+          `${missingName('main.ts', 'host', './config', 'exports')}import the default export and read \`host\` from it, or add \`type\` if it is a type`,
+        ],
+        [
+          "import { groupBy } from 'lodash';\nconsole.log(groupBy([]));",
+          missingName('main.ts', 'groupBy', 'lodash') +
+            'import the default export and read `groupBy` from it',
+        ],
+        [
+          "import * as _ from 'lodash';\nconsole.log(_.groupBy([]));",
+          missingName('main.ts', 'groupBy', 'lodash', 'reads') +
+            'import the default export instead of `* as _`',
+        ],
+        [
+          "import * as _ from 'lodash';\nconst { groupBy } = _;\nconsole.log(groupBy([]));",
+          missingName('main.ts', 'groupBy', 'lodash', 'reads') +
+            'import the default export instead of `* as _`',
+        ],
+        [
+          "export { Options } from './types';",
+          '`main.ts` exports `Options` from `./types`, where it is only a type, and `vpx` runs the importing file as an ES module; add `type` to that export',
+        ],
+        [
+          "import { answer, Options } from './types';\nexport { answer, Options };",
+          '`main.ts` imports `Options` from `./types`, where it is only a type, and `vpx` runs the importing file as an ES module; add `type` to that import',
+        ],
+        [
+          "import answer from './types';\nconsole.log(answer);",
+          '`main.ts` imports `default` from `./types`, which does not export it, and `vpx` runs the importing file as an ES module; use a name that it exports',
+        ],
+      ])('keeps a script with %j', (source, reason) => {
+        write('main.ts', `${source}\n`);
+        for (const type of [{}, { type: 'commonjs' }]) {
+          write('package.json', JSON.stringify(type));
+          tsconfig('tsconfig.json', { compilerOptions: { module: 'commonjs' } });
+          expect(rewriteTsxCommand('tsx main.ts', dir)).toEqual({
+            command: 'tsx main.ts',
+            kept: [reason],
+          });
+        }
+      });
+
+      it('checks the files that a script loads', () => {
+        write('lib/index.ts', "export { Options, answer } from '../types';\n");
+        write('main.ts', "import { answer } from './lib';\nconsole.log(answer);\n");
+        write('main.mts', "import { answer } from './lib';\nconsole.log(answer);\n");
+        write('dynamic.ts', "import('./lib').then(console.log);\n");
+        write('require.ts', "console.log(require('./lib'));\n");
+        for (const [script, verb] of [
+          ['main.ts', 'imports'],
+          ['main.mts', 'imports'],
+          ['dynamic.ts', 'imports'],
+          ['require.ts', 'requires'],
+        ]) {
+          expect(rewriteTsxCommand(`tsx ${script}`, dir).kept).toEqual([
+            `\`lib/index.ts\`, which \`${script}\` ${verb}, exports \`Options\` from \`../types\`, where it is only a type, and \`vpx\` runs the importing file as an ES module; add \`type\` to that export`,
+          ]);
+        }
+      });
+
+      it.each([
+        "import config from './config';\nconsole.log(config.host);",
+        "import * as config from './config';\nconsole.log(config.default.host);",
+        "import { default as config } from './config';\nconsole.log(config.host);",
+        "import _ from 'lodash';\nconsole.log(_.groupBy([]));",
+        "import * as _ from 'lodash';\nconsole.log(_);",
+        "import { host } from './config';",
+        "import { Options } from './types';\nlet options: Options | undefined;",
+        "import type { Options } from './types';\nexport { type Options };",
+        "export type { Options } from './types';",
+        "export { type Options, answer } from './types';",
+        "export * from './types';",
+        "export * from './config';",
+        "import * as types from './types';\nconsole.log('Options' in types, (types as any).Options);",
+        "import('./config').then(({ host }) => console.log(host));",
+        "import { host } from './missing';\nconsole.log(host);",
+        "import { readFileSync } from 'fs';\nconsole.log(readFileSync);",
+        "import { name } from './data.json';\nconsole.log(name);",
+      ])('rewrites a script with %j', (source) => {
+        write('data.json', '{ "name": "x" }\n');
+        write('main.ts', `${source}\n`);
+        expect(rewriteTsxCommand('tsx main.ts', dir)).toEqual({
+          command: 'vpx main.ts',
+          kept: [],
+        });
+      });
+
+      it('reads JSX', () => {
+        write('ui.js', 'module.exports = Object.assign({}, { Button: () => null });\n');
+        write(
+          'types.tsx',
+          "import { Options } from './types';\nexport const a = <b x={{} as Options} />;\n",
+        );
+        write('named.tsx', "import { Button } from './ui';\nconsole.log(<Button />);\n");
+        write('member.tsx', "import * as ui from './ui';\nconsole.log(<ui.Button />);\n");
+        expect(rewriteTsxCommand('tsx types.tsx', dir).kept).toEqual([]);
+        for (const [script, verb] of [
+          ['named.tsx', 'imports'],
+          ['member.tsx', 'reads'],
+        ]) {
+          expect(rewriteTsxCommand(`tsx ${script}`, dir).kept).toEqual([
+            expect.stringContaining(missingName(script, 'Button', './ui', verb)),
+          ]);
+        }
+      });
+
+      it('leaves an ES module, for which tsx fails too', () => {
+        write('main.mts', "import { host } from './config';\nconsole.log(host);\n");
+        write('esm/package.json', '{ "type": "module" }\n');
+        write('esm/main.ts', "export { Options } from '../types';\n");
+        for (const script of ['main.mts', 'esm/main.ts']) {
+          expect(rewriteTsxCommand(`tsx ${script}`, dir).kept).toEqual([]);
+        }
+      });
+
+      it('checks each name that JavaScript imports or that the tsconfig keeps', () => {
+        const source = "import { Options } from './types';\n";
+        write('main.js', source);
+        write('main.ts', source);
+        const kept = [expect.stringContaining('`Options` from `./types`, where it is only a type')];
+        expect(rewriteTsxCommand('tsx main.js', dir).kept).toEqual(kept);
+        expect(rewriteTsxCommand('tsx main.ts', dir).kept).toEqual([]);
+        tsconfig('tsconfig.json', { compilerOptions: { verbatimModuleSyntax: true } });
+        expect(rewriteTsxCommand('tsx main.ts', dir).kept).toEqual(kept);
+      });
+
+      it.each([
+        ['class C {}\nexport { C as value };', true],
+        ['export const { a: value } = { a: 1 };', true],
+        ['export const { a: { value = 1 } = {}, ...rest } = {} as any;', true],
+        ['export import value = NodeJS.a;', true],
+        ['export const [value = 1] = [];', true],
+        ['export enum value { A }', true],
+        ['export const enum value { A }', true],
+        ['export abstract class value {}', true],
+        ['export namespace value { export const a = 1; }', true],
+        ['export type value = 1;\nexport const value = 1;', true],
+        ['type value = 1;\nconst { value } = { value: 1 };\nexport { value };', true],
+        ['interface value {}\nclass value {}\nexport { value };', true],
+        ['export function value(): void;\nexport function value(a?: 1) {}', true],
+        ["export * as value from './config';", true],
+        ["export { default as value } from './config';", true],
+        ["export * from './star';", true],
+        ["export * from './exports-value';", true],
+        ["export * from 'missing';", true],
+        ["module.exports = require('./dist/missing');", true],
+        ['exports.value = 1;', true],
+        ['const value = 1;\nmodule.exports = { value };', true],
+        ["module.exports = require('./exports-value');", true],
+        ["module.exports = { ...require('./exports-value'), other: 1 };", true],
+        ['export type value = 1;', false],
+        ['export interface value {}\nexport {};', false],
+        ['type value = 1;\nexport { value };', false],
+        ["import type { Options } from './types';\nexport { Options as value };", false],
+        ['export declare const value: 1;', false],
+        ['declare function value(): void;\nexport { value };', false],
+        ['type value = 1;\nexport const other: value = 1;\nexport { value };', false],
+        ['export namespace value.inner { export type A = 1; }', false],
+        ["export type * as value from './value';", false],
+        ['export namespace value { export type A = 1; }', false],
+        ["export * from './config';", false],
+        ["export * from './types';", false],
+        ['export default 1;', false],
+        ["module.exports = { other: 1, value: 'x' };", false],
+        ['const value = 1;\nexport = { value };', false],
+        ['(module.exports as any).value = 1;', false],
+        // The loader registers `.ts` with Node.js, which then does not read such a re-export.
+        ["module.exports = require('./value');", false],
+        ['console.log(1);', false],
+      ])('finds the exports of %j', (source, exported) => {
+        write('star.ts', "export * from './value';\nexport * from './star';\n");
+        write('value.ts', 'export const value = 1;\n');
+        write('exports-value.js', 'exports.value = 1;\n');
+        write('lib.ts', `${source}\n`);
+        write('main.ts', "import { value } from './lib';\nconsole.log(value);\n");
+        const { kept } = rewriteTsxCommand('tsx main.ts', dir);
+        expect(kept.map((reason) => reason.split(',')[0])).toEqual(
+          exported ? [] : ['`main.ts` imports `value` from `./lib`'],
+        );
+      });
+
+      it.each([
+        ['{ "main": "./i.js" }', 'exports.value = 1;', true],
+        ['{ "main": "./i.js" }', "module.exports = require('./value.js');", true],
+        ['{ "main": "./i.js" }', 'export const value = 1;', true],
+        ['{ "main": "./i.js", "type": "module" }', "export * from './value.js';", true],
+        [
+          '{ "exports": { "import": "./value.mjs", "require": "./i.js" } }',
+          'module.exports = {};',
+          true,
+        ],
+        ['{ "main": "./i.js" }', 'module.exports = { [name]: 1 };', false],
+        ['{ "main": "./i.js" }', 'export const other = 1;', false],
+        ['{ "main": "./i.js", "type": "module" }', "export * from './other.js';", false],
+        [
+          '{ "exports": { "import": "./i.js", "require": "./value.js" } }',
+          'exports.other = 1;',
+          false,
+        ],
+      ])('finds the exports of a package with %s and %j', (manifest, source, exported) => {
+        write('node_modules/pkg/package.json', manifest);
+        write('node_modules/pkg/i.js', `${source}\n`);
+        write('node_modules/pkg/value.js', 'exports.value = 1;\n');
+        write('node_modules/pkg/value.mjs', 'export const value = 1;\n');
+        write('node_modules/pkg/other.js', 'export const other = 1;\n');
+        if (manifest.includes('module')) {
+          write('node_modules/pkg/value.js', 'export const value = 1;\n');
+        }
+        write('main.ts', "export { value } from 'pkg';\n");
+        const { kept } = rewriteTsxCommand('tsx main.ts', dir);
+        expect(kept.map((reason) => reason.split(',')[0])).toEqual(
+          exported ? [] : ['`main.ts` exports `value` from `pkg`'],
+        );
       });
     });
 

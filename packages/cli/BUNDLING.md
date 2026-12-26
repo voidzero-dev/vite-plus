@@ -386,7 +386,7 @@ A binding built by `pnpm build` contains:
 - `src/register.ts` exposes `vite-plus/register` for `node --import`. It loads the emitted `script-preload.cjs` and then `script-register.js` by runtime path, so Node.js caches the same registrations used by `vpx`. Keep those paths external to the bundle and list `dist/register.js` in the package's `sideEffects`. The entry skips Node.js internal loader threads to avoid recursively registering a loader through `NODE_OPTIONS`. See the [preload RFC](../../rfcs/script-import-loader.md).
 - oxc-node's `packages/core/watch-report.mjs`, `signal-ack.mjs`, and `cjs-resolve.mjs` (`@oxc-node/core/watch-report`, `/signal-ack`, and `/cjs-resolve`) are imported from the vendored source and bundled into the loader. Watch mode then gets the reports in the format the binding records them, and `require()` resolves as the binding resolves `import`.
 - `src/script-watch.ts` (`dist/script-watch.js`, `vpx --watch`) bundles oxc-node's watcher, `packages/cli/src/watch` (`@oxc-node/cli/watch`), from the vendored source the same way, and runs it with the loader entries next to it. It imports upstream's `watch.d.ts` for types, and a `tsdown.config.ts` plugin swaps in the sources, so type checking never reaches code written against upstream's `@types/node`.
-- `pirates`, the CommonJS hook, is bundled into `dist`.
+- `pirates`, the CommonJS hook, is bundled into `dist`. So is `cjs-module-lexer`, with which `vp migrate` finds the names that Node.js exports from a CommonJS module.
 
 ### Export Chain
 
