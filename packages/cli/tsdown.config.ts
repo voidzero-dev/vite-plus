@@ -1,15 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import lintStagedPackageJson from 'lint-staged/package.json' with { type: 'json' };
 import { defineConfig } from 'tsdown';
 
 import { bundleSbom } from '../../scripts/bundle-sbom.ts';
 import { packPeerNames } from './build/bundle-tsdown.ts';
-
-if (typeof lintStagedPackageJson?.version !== 'string') {
-  throw new Error('Expected lint-staged to have a package version');
-}
 
 const oxcNodeCli = fileURLToPath(new URL('../../oxc-node/packages/cli/', import.meta.url));
 
@@ -44,22 +39,6 @@ const fixVersionsPathPlugin = {
   resolveId(source: string) {
     if (source === '../versions.js') {
       return { id: './versions.js', external: true };
-    }
-    return undefined;
-  },
-};
-
-/**
- * Replace lint-staged's lib/version.js with a build-time version value.
- *
- * The original module reads ../package.json at runtime when debug logging is enabled,
- * but that file does not exist in the bundled dist/staged/bin.js.
- */
-const inlineLintStagedVersionPlugin = {
-  name: 'inline-lint-staged-version',
-  load(id: string) {
-    if (id.replaceAll('\\', '/').endsWith('/lint-staged/lib/version.js')) {
-      return `export const getVersion = async () => ${JSON.stringify(lintStagedPackageJson.version)};\n`;
     }
     return undefined;
   },
@@ -135,12 +114,7 @@ export default defineConfig([
         mainFields: ['module', 'main'],
       },
     },
-    plugins: [
-      fixVersionsPathPlugin,
-      inlineLintStagedVersionPlugin,
-      vendoredWatcherPlugin,
-      bundleSbom('cli'),
-    ],
+    plugins: [fixVersionsPathPlugin, vendoredWatcherPlugin, bundleSbom('cli')],
   },
 
   // `vpx <script>` `--require` preload. CommonJS, so it loads before any user

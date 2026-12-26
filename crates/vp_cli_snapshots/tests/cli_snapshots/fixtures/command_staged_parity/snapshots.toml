@@ -1,0 +1,29 @@
+[[case]]
+name = "command_staged_parity"
+vp = ["local", "global"]
+comment = "Skipped commands print ↓, --no-stash hides partial edits and stages succeeded fixes on failure, empty commits do not roll back, and --diff-filter works without --diff."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "line1\nline2\nline3\nline4\nline5\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "note.md", "original\n"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "line1-staged\nline2\nline3\nline4\nline5\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "b.fail", "fail\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt", "b.fail"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "line1-staged\nline2\nline3\nline4\nunstaged-line\n"], snapshot = false },
+  { argv = ["vp", "staged", "--no-stash", "--no-concurrent"], comment = "Runs a.txt fix then fails b.fail, printing ↓ for skipped command, staging a.txt fix, and restoring unstaged hunk.", continue-on-failure = true },
+  { argv = ["git", "show", ":a.txt"], comment = "Succeeded task fix was staged even though a later task failed under --no-stash." },
+  { argv = ["vpt", "print-file", "a.txt"], comment = "Hidden unstaged line was merged back cleanly." },
+  { argv = ["git", "reset", "--hard", "HEAD"], snapshot = false },
+  { argv = ["vpt", "write-file", "note.md", "dirty\n"], snapshot = false },
+  { argv = ["git", "add", "note.md"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "Reverting the only staged change prevents an empty commit without rolling back.", continue-on-failure = true },
+  { argv = ["git", "show", ":note.md"], comment = "The index keeps the formatter's revert (matches HEAD)." },
+  { argv = ["vpt", "write-file", "a.txt", "line1-staged\nline2\nline3\nline4\nline5\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "fresh.txt", "line1-staged\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt", "fresh.txt"], snapshot = false },
+  { argv = ["vp", "staged", "--diff-filter=A"], comment = "--diff-filter=A runs only on newly added fresh.txt, leaving modified a.txt untouched." },
+  { argv = ["git", "show", ":fresh.txt"], comment = "Added file was formatted." },
+  { argv = ["git", "show", ":a.txt"], comment = "Modified file was skipped by --diff-filter=A." },
+]

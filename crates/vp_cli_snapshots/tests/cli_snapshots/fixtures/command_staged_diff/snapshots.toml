@@ -1,0 +1,25 @@
+[[case]]
+name = "command_staged_diff"
+vp = ["local", "global"]
+comment = "--diff checks the files of a range. It stages the fixes, but no changes that the user did not stage."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "committed.txt", "old\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "partial.txt", "one\ntwo\nthree\nfour\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "draft.txt", "one\ntwo\nthree\nfour\n"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-q", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "committed.txt", "changed\n"], snapshot = false },
+  { argv = ["git", "add", "committed.txt"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-q", "-m", "change"], snapshot = false },
+  { argv = ["vpt", "write-file", "partial.txt", "staged\ntwo\nthree\nfour\n"], snapshot = false },
+  { argv = ["git", "add", "partial.txt"], snapshot = false },
+  { argv = ["vpt", "write-file", "partial.txt", "staged\ntwo\nthree\nnot staged\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "draft.txt", "one\ntwo\nthree\nnot staged\n"], snapshot = false },
+  { argv = ["vp", "staged", "--diff=HEAD~1"], comment = "Finds all three files." },
+  { argv = ["git", "status", "--short"], comment = "The fix of a committed file is staged." },
+  { argv = ["git", "show", ":partial.txt"], comment = "The fix is staged, and the unstaged line is not." },
+  { argv = ["vpt", "print-file", "partial.txt"], comment = "The unstaged line is back." },
+  { argv = ["git", "show", ":draft.txt"], comment = "A file that only has unstaged changes is not staged." },
+  { argv = ["vpt", "print-file", "draft.txt"], comment = "It has the fix on disk." },
+]

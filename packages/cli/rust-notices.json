@@ -181,6 +181,9 @@
     "Rust standard library": [
       "https://github.com/rust-lang/rust/blob/1.100.1/LICENSE-MIT"
     ],
+    "staged-core 0.3.1": [
+      "https://github.com/afonsojramos/staged-rs/blob/f098e32917a2b7fd8e6cab74e5f67b96b446c113/LICENSE"
+    ],
     "tree-sitter-typescript 0.23.2": [
       "https://github.com/tree-sitter/tree-sitter-typescript/blob/f975a621f4e7f532fe322e13c4f79495e0a7b2e7/LICENSE"
     ],
@@ -210,6 +213,34 @@
       ],
       "text": [
         "utf8-chars has no license file and no copyright notice. Its Cargo.toml declares the license \"MIT OR Apache-2.0\" and names warlock as the author."
+      ]
+    },
+    {
+      "sources": [
+        "https://github.com/afonsojramos/staged-rs/blob/f098e32917a2b7fd8e6cab74e5f67b96b446c113/LICENSE"
+      ],
+      "text": [
+        "MIT License",
+        "",
+        "Copyright (c) 2026 Afonso Jorge Ramos",
+        "",
+        "Permission is hereby granted, free of charge, to any person obtaining a copy",
+        "of this software and associated documentation files (the \"Software\"), to deal",
+        "in the Software without restriction, including without limitation the rights",
+        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
+        "copies of the Software, and to permit persons to whom the Software is",
+        "furnished to do so, subject to the following conditions:",
+        "",
+        "The above copyright notice and this permission notice shall be included in all",
+        "copies or substantial portions of the Software.",
+        "",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR",
+        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,",
+        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,",
+        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+        "SOFTWARE."
       ]
     },
     {

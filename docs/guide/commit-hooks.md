@@ -100,12 +100,13 @@ Project-owned hook scripts such as `.vite-hooks/pre-commit` should be committed 
 
 ### `vp staged`
 
-`vp staged` runs staged-file checks using the `staged` config from `vite.config.ts`. It bundles `lint-staged` 17 and requires:
+`vp staged` runs staged-file checks using the `staged` config from `vite.config.ts`. A native engine runs the checks. It accepts the same rules as `lint-staged` 17 and requires Git `2.32.0` or later on developer machines and CI runners.
 
-- Node.js `22.22.1` or later in the `22.x` line, or `24.11.0` or later
-- Git `2.32.0` or later
+Before tasks run, `vp staged` backs up the index and working tree to a private ref, `refs/staged-backup/<id>`, and hides the unstaged changes of partially staged files. After the tasks, it stages the changes they made to tracked files, including files outside the matched set such as generated files, and merges the unstaged changes back. When a task fails or you press Ctrl+C, it restores the original index and working tree. With `--fail-on-changes`, the task changes stay in the working tree for review instead, unless you also pass `--revert`. Rules run in parallel, like in `lint-staged`. Rules that match the same file and look like fixers, such as `vp fmt` and `eslint --fix`, take turns in declaration order, so that one does not overwrite the changes of another.
 
-Node.js `20.x` is no longer supported for staged checks. These requirements also apply when a pre-commit hook runs `vp staged`. Upgrade the project's Node.js runtime and the Git installation on developer machines and CI runners before using the command. See the [lint-staged 17 release notes](https://github.com/lint-staged/lint-staged/releases/tag/v17.0.0) for the upstream changes.
+If the process is killed before it can restore the original state, the next `vp staged` puts the hidden changes back. When a file has changed since then, it leaves the file alone, keeps the backup, and prints how to compare and delete it. List the backups with `git for-each-ref refs/staged-backup/`.
+
+To check the files of a Git range instead, pass `--diff`, for example `vp staged --diff=main...HEAD`. It makes no backup. A file that only has unstaged changes gets its fixes on disk, but is not staged.
 
 To run it before each commit, add it to the project-owned pre-commit hook:
 
@@ -154,7 +155,7 @@ When you opt into hooks during `vp create`, Vite+ scaffolds this configuration a
 
 If you [migrate from Husky](./migrate.md#git-hook-tools), copy your `lint-staged` rules into `staged` and switch the pre-commit hook to `vp staged`. Verify that `vp hooks status` reports the new hooks directory and that `git hook run pre-commit` and any other migrated hooks pass. Then remove `.husky/`, the `lint-staged` dependency, and its old configuration (`.lintstagedrc*`, `lint-staged.config.*`, or the `lint-staged` field in `package.json`).
 
-`vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function and passes task functions to `lint-staged`. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
+`vp staged` reads literal commands without evaluating the config when possible. For dynamic rules, it runs the config function. Node.js runs function commands and `{ title, task }` objects, and the native engine runs everything else. It skips Vite plugin hooks in both cases. If a plugin supplies your rules, move them to the exported [`staged` block](/config/staged). Setting `VP_SKIP_STATIC_CONFIG=1` forces config evaluation but does not enable plugin hooks.
 
 ## Disabling Hooks in Specific Environments
 

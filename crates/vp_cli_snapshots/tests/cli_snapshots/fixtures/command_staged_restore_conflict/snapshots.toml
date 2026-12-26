@@ -13,6 +13,6 @@ steps = [
   { argv = ["vp", "staged", "--cwd", "linked"], continue-on-failure = true },
   { argv = ["vpt", "print-file", "linked/file.txt"], comment = "The working tree retains the unstaged change." },
   { argv = ["git", "-C", "linked", "show", ":file.txt"], comment = "The index retains the staged change." },
-  { argv = ["vpt", "list-dir", ".git/worktrees/linked/lint-staged"], comment = "The temporary recovery directory is empty." },
+  { argv = ["git", "for-each-ref", "refs/staged-backup/"], comment = "The backup ref was removed after successful rollback." },
   { argv = ["git", "stash", "list"], comment = "The backup stash was cleaned up after successful rollback." },
 ]

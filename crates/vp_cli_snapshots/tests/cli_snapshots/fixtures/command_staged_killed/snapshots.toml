@@ -1,0 +1,19 @@
+[[case]]
+name = "command_staged_killed"
+vp = ["local", "global"]
+skip-platforms = ["windows"] # Windows has no SIGKILL, so the exit code differs.
+comment = "The next run puts back the unstaged changes that a killed run had hidden."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "one\ntwo\n"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "commit", "-m", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "ONE\ntwo\n"], snapshot = false },
+  { argv = ["git", "add", "a.txt"], snapshot = false },
+  { argv = ["vpt", "write-file", "a.txt", "ONE\ntwo\nunstaged\n"], snapshot = false },
+  { argv = ["vp", "staged"], snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "print-file", "a.txt"], comment = "The killed run left the unstaged line hidden." },
+  { argv = ["vp", "staged"], comment = "The next run restores it before it runs the tasks." },
+  { argv = ["vpt", "print-file", "a.txt"], comment = "The unstaged line is back." },
+  { argv = ["git", "show", ":a.txt"], comment = "The index keeps only the staged change." },
+]

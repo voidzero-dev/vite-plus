@@ -59,9 +59,9 @@ staged
 c
 ```
 
-## `vpt list-dir .git/worktrees/linked/lint-staged`
+## `git for-each-ref refs/staged-backup/`
 
-The temporary recovery directory is empty.
+The backup ref was removed after successful rollback.
 
 ```
 ```
