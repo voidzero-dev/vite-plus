@@ -718,6 +718,12 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       // npm runs this in the root, with the program of the package.
       ['npx --prefix packages/app lint-staged --config packages/web/checks.json', ['app']],
       ['npx --prefix packages/app lint-staged --config checks.json', []],
+      // `--cwd` moves the commands, but not the path of the config.
+      ['npx lint-staged --cwd packages/app --config packages/web/checks.json', ['app']],
+      ['npx lint-staged -c packages/app/script.json --cwd=packages/app', ['app']],
+      ['npm exec lint-staged -- --cwd packages/app --config packages/web/checks.json', ['app']],
+      ['npx lint-staged --cwd packages/app --config checks.json', []],
+      ['cd packages && npx lint-staged --cwd web --config app/checks.json', ['web']],
     ])('keeps the tool in the packages where the hook runs %s', (command, expected) => {
       const packages = ['app', 'lib', 'web'];
       write('package.json', { name: 'root', private: true });
@@ -726,6 +732,7 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       }
       for (const name of ['app', 'web']) {
         write(`packages/${name}/checks.json`, { '*.js': 'oxfmt --check' });
+        write(`packages/${name}/script.json`, { '*.js': 'sh check.sh' });
         write(`packages/${name}/check.sh`, 'npx oxfmt --check .\n');
       }
       writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
@@ -736,6 +743,37 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
         read(`packages/${name}/package.json`).includes('"oxfmt":'),
       );
       expect(declaring).toEqual(expected);
+    });
+
+    // Below `tools`, two directories have a config. The commands in the other one are never used.
+    it.each([
+      ['cd tools && npx lint-staged', ['tools/a', 'tools/b']],
+      ['npx lint-staged --cwd tools', ['tools']],
+      ['npx lint-staged --cwd tools/a', ['tools/a']],
+      ['npx lint-staged --cwd tools/c', ['tools/c']],
+    ])('runs the lint-staged configs that %s finds in %j', (command, expected) => {
+      const packages = ['tools', 'tools/a', 'tools/b', 'tools/c'];
+      write('package.json', { name: 'root', private: true });
+      for (const dir of packages) {
+        write(`${dir}/package.json`, { name: dir, devDependencies: { oxfmt: '^0.84.0' } });
+      }
+      const config = { '*.js': 'sh check.sh' };
+      for (const file of ['tools/a/lib/.lintstagedrc', 'tools/b/lib/.lintstagedrc']) {
+        write(file, config);
+      }
+      if (command.endsWith('tools/c')) {
+        write('.lintstagedrc', config);
+      }
+      for (const dir of [...packages, 'tools/a/lib', 'tools/b/lib']) {
+        write(`${dir}/check.sh`, 'npx oxfmt --check .\n');
+      }
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+      rewriteMonorepo(workspace(packages), true, true);
+
+      expect(packages.filter((dir) => read(`${dir}/package.json`).includes('"oxfmt":'))).toEqual(
+        expected,
+      );
     });
 
     it('ignores a local script that the hook only names', () => {

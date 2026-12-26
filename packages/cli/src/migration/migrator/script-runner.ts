@@ -11,7 +11,7 @@ import { editJsonFile, isJsonFile, readJsonValue, writeJsonFile } from '../../ut
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { NODE_OPTIONS_WITH_VALUE, SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
-import { collectHookToolRuns, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
+import { collectHookUses, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
@@ -28,7 +28,13 @@ import {
   warnMigration,
 } from './shared.ts';
 
-/** What decides the module format that the Vite+ loader gives a script. */
+/** A module that `--require` or `--import` loads before the scripts. */
+export interface Preload {
+  script: string;
+  required: boolean;
+}
+
+/** What decides how the Vite+ loader runs a script. */
 export interface ScriptLoad {
   /**
    * `require()` loads the script. A tsconfig or package.json then makes it an ES module only
@@ -39,6 +45,8 @@ export interface ScriptLoad {
   tsconfig?: string;
   /** The `--conditions` of the command, for `exports` and `imports` in package.json. */
   conditions?: ReadonlyArray<string>;
+  /** The preloads of the command, which can add handlers of their own to Node.js. */
+  preloads?: ReadonlyArray<Preload>;
 }
 
 type LoadOptions = Omit<ScriptLoad, 'required'>;
@@ -557,16 +565,20 @@ function loadOptions(
   scanned: ScannedOptions | undefined,
   environment: ReadonlyArray<string>,
 ): LoadOptions {
+  const inherited = scanEnvironmentOptions(runner, environment);
   return {
     tsconfig: scanned?.tsconfig ?? environmentTsconfig(environment),
-    conditions: [
-      ...scanEnvironmentOptions(runner, environment).conditions,
-      ...(scanned?.conditions ?? []),
-    ],
+    conditions: [...inherited.conditions, ...(scanned?.conditions ?? [])],
+    preloads: [...inherited.preloads, ...(scanned?.preloads ?? [])],
   };
 }
 
-/** Why the Vite+ loader cannot run the preloads or the scripts after them. */
+/** Whether a preload is a file of the project, not a package. */
+export function isLocalPreload({ script }: Preload): boolean {
+  return script.startsWith('.') || path.isAbsolute(script);
+}
+
+/** Why the Vite+ loader cannot run the local preloads or the scripts after them. */
 function scriptsKeepReason(
   runner: ScriptRunnerMigration,
   cwd: string | undefined,
@@ -575,7 +587,7 @@ function scriptsKeepReason(
   load: LoadOptions,
 ): string | undefined {
   for (const { script, required } of [
-    ...preloads,
+    ...preloads.filter(isLocalPreload),
     ...scripts.map((script) => ({ script, required: false })),
   ]) {
     const reason = runner.scriptKeepReason?.(cwd, script, { ...load, required });
@@ -588,7 +600,7 @@ function scriptsKeepReason(
 
 /**
  * Why `vpx` cannot run an invocation: `positionals` are the entry
- * and its arguments, or with `--test`, the test files; `preloads` are local `--require`
+ * and its arguments, or with `--test`, the test files; `preloads` are the `--require`
  * and `--import` modules, which load first.
  */
 function runKeepReason(
@@ -821,12 +833,6 @@ function quoteArgument(value: string): string | undefined {
   return /^[\w./:=@+ -]+$/.test(value) ? `"${value}"` : undefined;
 }
 
-/** A local module that `--require` or `--import` loads before the scripts. */
-interface Preload {
-  script: string;
-  required: boolean;
-}
-
 /** The options before the script entry. */
 interface ScannedOptions {
   /** Where the entry, or with `--test` the test files, start. */
@@ -923,12 +929,10 @@ function scanOptions(
         if (directRunner) {
           scanned.keepReason ??= reason;
         }
-        if (loader.startsWith('.') || path.isAbsolute(loader)) {
-          scanned.preloads.push({
-            script: loader,
-            required: name === '--require' || name === '-r',
-          });
-        }
+        scanned.preloads.push({
+          script: loader,
+          required: name === '--require' || name === '-r',
+        });
       }
       if (!inline) {
         index++;
@@ -1230,6 +1234,11 @@ function rewriteRunnerShebang(
   const load: LoadOptions = {
     tsconfig: scanned?.tsconfig && path.resolve(packageDir, scanned.tsconfig),
     conditions: scanned?.conditions,
+    preloads: scanned?.preloads.map((preload) =>
+      isLocalPreload(preload)
+        ? { ...preload, script: path.resolve(packageDir, preload.script) }
+        : preload,
+    ),
   };
   const reason =
     result.kept[0] ??
@@ -1520,9 +1529,11 @@ function findHookUses(
     return pkg && runner.dependencies.some((name) => findDeclaredSpec(pkg, name) !== undefined);
   });
   const names = new Set([runner.name, ...(runner.aliases ?? [])]);
-  const runs = collectHookToolRuns(dirs).filter(({ tool }) => names.has(tool));
+  const hooks = collectHookUses(dirs);
+  const runs = hooks.runs.filter(({ tool }) => names.has(tool));
+  const files = new Set([...findGitHookFiles(dirs[0]).map(({ file }) => file), ...hooks.loaded]);
   // Forms such as `node --import tsx` and a shebang do not tell which package has the runner.
-  const others = findGitHookFiles(dirs[0]).filter(({ file }) => {
+  const others = [...files].filter((file) => {
     try {
       return (
         !runs.some((run) => run.file === file) &&
@@ -1539,7 +1550,7 @@ function findHookUses(
       uses.set(dir, `${displayRelative(file)} still uses ${runner.name}`);
     }
   };
-  for (const { file } of others) {
+  for (const file of others) {
     add(file, declaring);
   }
   for (const { file, packages } of runs) {

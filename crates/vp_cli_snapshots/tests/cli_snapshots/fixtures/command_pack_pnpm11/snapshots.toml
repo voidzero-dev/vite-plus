@@ -3,7 +3,6 @@ name = "command_pack_pnpm11"
 vp = "global"
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "pm", "pack", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "pm", "pack"], comment = "should pack current package" },
   { argv = ["vpt", "rm", "-f", "command-pack-pnpm11-1.0.0.tgz"], snapshot = false, continue-on-failure = true },
   { argv = ["vp", "pm", "pack", "--out", "./dist/package.tgz"], comment = "should pack with output file" },

@@ -130,6 +130,13 @@ interface HookFile {
   place: Place;
 }
 
+/** A start of lint-staged without `--config`, which searches for its configs from `place`. */
+interface StagedStart {
+  place: Place;
+  /** Whether each config has its commands run in `place`, as after `--cwd`. */
+  isExplicit: boolean;
+}
+
 /** A run of a tool, with what decides which config files the tool finds. */
 interface ToolRun {
   tool: string;
@@ -157,6 +164,10 @@ const CHECKOUT_VARIABLE =
   /^\$[{(]?(?:GITHUB_WORKSPACE|CI_PROJECT_DIR|Build\.SourcesDirectory)\b[})]?/;
 const WORKING_DIRECTORY = /^\$(?:\{?PWD\b\}?|\(pwd\))/;
 const GIT_ROOT_COMMAND = /^\$\(git rev-parse --show-toplevel\)/;
+const SCRIPT_DIRECTORY =
+  /\$\{0%\/\*\}|\$\(dirname (?:-- )?"?\$(?:0|\{?BASH_SOURCE(?:\[0\]\})?)"?\)/;
+// `$(cd "$(dirname "$0")/.." && pwd)`, with the inner directory replaced
+const CD_COMMAND = /^\$\(cd (?:-- )?"?([^$"]+)"? && pwd(?: -P)?\)/;
 // Temporary directories, and where global packages and other programs are.
 const OUTSIDE_DIRECTORY =
   /^(?:\$\{?RUNNER_TEMP\b|\$\(mktemp\b|\/(?:(?:var\/)?tmp|opt|usr\/(?:local\/)?lib)\b)/;
@@ -195,6 +206,14 @@ function scriptsIn(program: string, args: ReadonlyArray<string>): Array<string> 
   return program === 'node' && args[0] === '--run' ? args.slice(1, 2) : [];
 }
 
+/** The `--cwd` in the arguments of lint-staged. */
+function findStagedDirectory(args: ReadonlyArray<string>): string | undefined {
+  const end = args.indexOf('--');
+  const options = end < 0 ? args : args.slice(0, end);
+  const index = options.findLastIndex((arg) => /^--cwd(?:=|$)/.test(arg));
+  return index < 0 ? undefined : options[index].slice('--cwd='.length) || options[index + 1];
+}
+
 /** The text of a string, with `$x` for each part that is not literal. */
 function textOf(node: Node | null | undefined): string | undefined {
   if (isString(node)) {
@@ -212,8 +231,9 @@ const wordsOf = (nodes: ArrayExpression['elements'] | Array<Argument>) =>
 class ToolUses {
   readonly runs: Array<ToolRun> = [];
   readonly installed = new Set<string>();
-  /** Where lint-staged starts without `--config`, and so searches for its configs. */
-  readonly stagedStarts: Array<Place> = [];
+  readonly stagedStarts: Array<StagedStart> = [];
+  /** The local scripts and the selected configs that were read. */
+  readonly loaded = new Set<string>();
 
   /** The local scripts that were read, with the directory that each one ran in. */
   private readonly scripts = new Set<string>();
@@ -324,10 +344,11 @@ class ToolUses {
     const fileDir = path.dirname(this.file);
     const name = word
       .replace(GIT_ROOT_COMMAND, () => gitRoot)
-      .replace(/^\$\(dirname (?:-- )?"?\$0"?\)/, () => fileDir)
+      .replace(SCRIPT_DIRECTORY, () => fileDir)
+      .replace(CD_COMMAND, '$1')
       .replace(WORKING_DIRECTORY, () => cwd);
-    // `$ROOT/check.sh` and `$DIR/check.sh`
-    const [variable = ''] = /^\$\{?\w+\}?\//.exec(name) ?? [];
+    // `$ROOT/check.sh`, `$DIR/check.sh`, and `$(git rev-parse --git-path hooks)/check.sh`
+    const [variable = ''] = /^\$(?:\{?\w+\}?|\((?:[^()]|\([^()]*\))*\))\//.exec(name) ?? [];
     const files = [cwd, gitRoot, fileDir].map((dir) =>
       path.resolve(dir, name.slice(variable.length)),
     );
@@ -343,6 +364,7 @@ class ToolUses {
         const content = fs.readFileSync(file, 'utf8');
         if (!content.includes('\0')) {
           this.file = file;
+          this.loaded.add(file);
           this.readFile(file, content, place);
         }
       }
@@ -447,13 +469,17 @@ class ToolUses {
       if (STAGED_PROGRAM.test(word)) {
         // Its commands find the programs in `node_modules/.bin`, even if it is from elsewhere.
         const { cwd, isGuess, tools } = place;
-        const start = { cwd, isGuess, tools };
-        const configs = findConfigArgs(args.slice(index));
+        const start: Place = { cwd, isGuess, tools };
+        const options = args.slice(index);
+        // `--cwd` moves the commands and the search for configs, but not the path in `--config`.
+        const dir = findStagedDirectory(options);
+        const target = dir === undefined ? start : this.enter(start, dir);
+        const configs = findConfigArgs(options);
         for (const { value } of configs) {
-          this.readScript(this.findScript(value, start), { ...start, isCommands: true });
+          this.readScript(this.findScript(value, start), { ...target, isCommands: true });
         }
         if (configs.length === 0) {
-          this.stagedStarts.push(start);
+          this.stagedStarts.push({ place: target, isExplicit: dir !== undefined });
         }
       }
     }
@@ -537,7 +563,13 @@ class ToolUses {
       }
     }
     if (script !== undefined) {
-      this.readRunnerCommand([script, ...words], places, { runner, isExec, isRun });
+      const rest = [...words];
+      // npm removes the first `--`, as in `npm exec eslint -- --fix`.
+      const separator = args.indexOf('--') - (args.length - rest.length);
+      if (runner === 'npm' && separator >= 0) {
+        rest.splice(separator, 1);
+      }
+      this.readRunnerCommand([script, ...rest], places, { runner, isExec, isRun });
       return;
     }
     if (places.some((place) => this.packagesAt(place).length > 0)) {
@@ -896,6 +928,27 @@ function isStagedConfig(file: string): boolean {
   }
 }
 
+/**
+ * The configs that lint-staged finds when it starts in a directory: each one below it, or else the
+ * closest one above it.
+ */
+function findStagedConfigs(
+  { cwd, isGuess }: Place,
+  configs: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  if (isGuess) {
+    return configs;
+  }
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const found = configs.filter((file) =>
+      dir === cwd ? isInside(dir, file) : path.dirname(file) === dir,
+    );
+    if (found.length > 0 || dir === path.dirname(dir)) {
+      return found;
+    }
+  }
+}
+
 /** Read the commands of the current Git hooks, and of lint-staged, which the hooks start. */
 function readHooks(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
   const manifests = readManifests(projectPaths);
@@ -929,12 +982,14 @@ function readHooks(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
   const configs = [...new Set([...inPackages, ...found])].filter(isStagedConfig);
   return [
     ...hooks,
-    ...configs.flatMap((file) =>
-      // With a single config, it runs the commands in its own directory.
-      (configs.length === 1 ? starts : [{ cwd: path.dirname(file) }]).map((place) =>
-        read({ file, place }),
-      ),
-    ),
+    ...starts.flatMap(({ place, isExplicit }) => {
+      const found = findStagedConfigs(place, configs);
+      // With a single config or `--cwd`, it runs the commands in its own directory.
+      const isShared = isExplicit || found.length === 1;
+      return found.map((file) =>
+        read({ file, place: isShared ? place : { cwd: path.dirname(file) } }),
+      );
+    }),
   ];
 }
 
@@ -951,7 +1006,19 @@ export function collectHookTools(
 
 /** Each run of a tool in the current Git hooks. */
 export const collectHookToolRuns = (projectPaths: ReadonlyArray<string>): Array<ToolRun> =>
-  readHooks(projectPaths).flatMap(({ runs }) => runs);
+  collectHookUses(projectPaths).runs;
+
+/** Each run of a tool in the current Git hooks, and the local scripts and configs that they load. */
+export function collectHookUses(projectPaths: ReadonlyArray<string>): {
+  runs: Array<ToolRun>;
+  loaded: ReadonlySet<string>;
+} {
+  const uses = readHooks(projectPaths);
+  return {
+    runs: uses.flatMap(({ runs }) => runs),
+    loaded: new Set(uses.flatMap(({ loaded }) => Array.from(loaded))),
+  };
+}
 
 const readManifests = (projectPaths: Iterable<string>): Manifests =>
   new Map(
