@@ -1,7 +1,6 @@
 //! Per-user setup receipts for binaries owned by an external installer.
 
 use std::{
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -50,8 +49,6 @@ impl SetupState {
 
     pub(super) fn new(binary: &Path, local_version: Option<&str>) -> Result<Self, Error> {
         let metadata = std::fs::metadata(binary)?;
-        let mut hash = rustc_hash::FxHasher::default();
-        binary.hash(&mut hash);
         Ok(Self {
             source: Source {
                 path: binary.to_path_buf(),
@@ -63,7 +60,7 @@ impl SetupState {
                 .dirs
                 .state
                 .join("self-setup")
-                .join(format!("{:016x}.json", hash.finish())),
+                .join(format!("{}.json", crate::shim::path_key(binary))),
         })
     }
 

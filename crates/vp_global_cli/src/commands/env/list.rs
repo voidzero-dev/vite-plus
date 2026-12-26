@@ -55,7 +55,7 @@ pub async fn execute(
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
     let config = config::load_config().await?;
     let current_node = if scope.includes_node() {
-        config::resolve_version(&cwd).await.ok().map(|resolution| resolution.version)
+        config::resolve_managed_version(&config, &cwd).await
     } else {
         None
     };
@@ -76,7 +76,7 @@ pub async fn execute(
         None
     };
     let default_node = if scope.includes_node() {
-        match config.default_node_version.as_deref() {
+        match config::default_managed_version(&config) {
             Some(alias)
                 if alias.eq_ignore_ascii_case("lts")
                     || vp_js_runtime::NodeProvider::is_latest_alias(alias) =>
