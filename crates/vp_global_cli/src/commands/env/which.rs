@@ -19,7 +19,9 @@ use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     bin_config::{BinConfig, BinSource},
-    config::{ShimMode, VERSION_ENV_VAR, get_bin_dir, get_node_modules_dir, resolve_version},
+    config::{
+        Config, ShimMode, VERSION_ENV_VAR, get_bin_dir, get_node_modules_dir, resolve_version,
+    },
     package_manager,
     package_metadata::PackageMetadata,
 };
@@ -51,7 +53,7 @@ pub async fn execute(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatus, Err
 
     // Check if this is a core tool
     if CORE_TOOLS.contains(&tool) {
-        return execute_core_tool(cwd, tool).await;
+        return execute_core_tool(&config, cwd, tool).await;
     }
 
     // Check if this is a global package binary
@@ -208,8 +210,11 @@ async fn execute_package_manager_tool(
 }
 
 /// Execute which for a core tool (node, npm, npx).
-async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatus, Error> {
-    let config = super::config::load_config().await?;
+async fn execute_core_tool(
+    config: &Config,
+    cwd: AbsolutePathBuf,
+    tool: &str,
+) -> Result<ExitStatus, Error> {
     if matches!(tool, "npm" | "npx")
         && config.node_shim_mode == ShimMode::SystemFirst
         && let Some(path) = shim::dispatch::find_system_tool(tool)
@@ -217,7 +222,7 @@ async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatu
         vp_shared::output::print_stdout_line(format_args!("{}", path.as_path().display()));
         return Ok(ExitStatus::default());
     }
-    if let Some(node) = super::config::select_default_system_node(&config, &cwd).await? {
+    if let Some(node) = super::config::select_default_system_node(config, &cwd).await? {
         return execute_default_system_tool(node, tool).await;
     }
 
@@ -254,15 +259,11 @@ async fn execute_default_system_tool(
     tool: &str,
 ) -> Result<ExitStatus, Error> {
     let version = super::read_tool_version(&node).await.unwrap_or_else(|| "unknown".into());
-    let tool_path = if tool == "node" {
-        node
-    } else {
-        match shim::dispatch::resolve_bundled_tool(node, tool, false) {
-            Ok((_, tool_path)) => tool_path,
-            Err(error) => {
-                output::error(&error);
-                return Ok(exit_status(1));
-            }
+    let tool_path = match shim::dispatch::resolve_bundled_tool(node, tool, false) {
+        Ok((_, tool_path)) => tool_path,
+        Err(error) => {
+            output::error(&error);
+            return Ok(exit_status(1));
         }
     };
     print_core_tool(&tool_path, &version, "system PATH");

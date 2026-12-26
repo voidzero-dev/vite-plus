@@ -183,7 +183,8 @@ pub(crate) async fn prepend_js_runtime_to_path_env(
     } else {
         let mut executor = JsExecutor::new(None);
         let runtime = if uses_project_runtime(project_path) {
-            executor.ensure_project_runtime(project_path).await?
+            // The selection above found no system Node.js.
+            executor.ensure_managed_project_runtime(project_path).await?
         } else {
             executor.ensure_cli_runtime().await?
         };

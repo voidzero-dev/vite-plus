@@ -219,19 +219,23 @@ impl JsExecutor {
         &mut self,
         project_path: &AbsolutePath,
     ) -> Result<&JsRuntime, Error> {
+        if self.project_runtime.is_none()
+            && let Ok(config) = config::load_config().await
+            && let Some(node) = config::select_system_node(&config, project_path).await?
+        {
+            tracing::info!("Using the system Node.js at {node:?}");
+            self.project_runtime = Some(JsRuntime::from_system(JsRuntimeType::Node, node));
+        }
+        self.ensure_managed_project_runtime(project_path).await
+    }
+
+    /// Like [`Self::ensure_project_runtime`], but does not look for a system Node.js.
+    pub(crate) async fn ensure_managed_project_runtime(
+        &mut self,
+        project_path: &AbsolutePath,
+    ) -> Result<&JsRuntime, Error> {
         if self.project_runtime.is_none() {
             tracing::debug!("Resolving project runtime from {:?}", project_path);
-
-            if let Some(system_runtime) = find_system_node_runtime().await {
-                return Ok(self.project_runtime.insert(system_runtime));
-            }
-            if let Ok(config) = config::load_config().await
-                && let Some(node) =
-                    config::select_default_system_node(&config, project_path).await?
-            {
-                let runtime = JsRuntime::from_system(JsRuntimeType::Node, node);
-                return Ok(self.project_runtime.insert(runtime));
-            }
 
             // 1–2. Session overrides: env var (from `vp env use`), then file
             if let Some(session) = config::resolve_session_version().await? {
@@ -537,20 +541,17 @@ async fn prepare_child_path(
     project_path: &AbsolutePath,
 ) -> Result<ToolPathEnv, Error> {
     let mut env = ToolPathEnv::from_env();
-    // As in `find_system_node_runtime`, an unreadable config selects no system tool.
-    let config = config::load_config().await.ok();
-    if runtime.is_system()
-        && config.as_ref().is_some_and(|config| config.node_shim_mode == ShimMode::Managed)
-    {
-        shim::system_node::prepend(&mut env, &runtime.get_binary_path())?;
-        return Ok(env);
-    }
-    let system_npm = if runtime.is_system() {
-        None
-    } else {
-        config.and_then(|config| {
+    let system_npm = match config::load_config().await {
+        Ok(config) if !runtime.is_system() => {
             shim::dispatch::find_system_first_npm(&config, env.path(), project_path)
-        })
+        }
+        // The default `system` selected this Node.js.
+        Ok(config) if config.node_shim_mode == ShimMode::Managed => {
+            shim::system_node::prepend(&mut env, &runtime.get_binary_path())?;
+            return Ok(env);
+        }
+        // As in `find_system_node_runtime`, an unreadable config selects no system tool.
+        _ => None,
     };
     if system_npm.is_some() {
         shim::dispatch::keep_selected_node_first(

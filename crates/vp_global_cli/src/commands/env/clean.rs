@@ -101,15 +101,13 @@ async fn protected_node_versions(cwd: &AbsolutePath) -> Result<Option<Vec<String
     if config::has_system_default(&config) {
         // This default names no version, but global packages and the JavaScript of
         // the global CLI run on a managed one.
-        for version in BinConfig::node_versions().await? {
-            push_unique_version(&mut versions, version);
+        for config in BinConfig::list_all().await? {
+            push_unique_version(&mut versions, config.node_version);
         }
         if let Some(version) = JsExecutor::new(None).offline_cli_node_version().await {
             push_unique_version(&mut versions, version.to_string());
         }
-    }
-
-    if let Some(default_version) = config::default_managed_version(&config) {
+    } else if let Some(default_version) = &config.default_node_version {
         let provider = vp_js_runtime::NodeProvider::new();
         match config::resolve_version_alias(default_version, &provider).await {
             Ok(version) => push_unique_version(&mut versions, version),

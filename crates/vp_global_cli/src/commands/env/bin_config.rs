@@ -170,11 +170,6 @@ impl BinConfig {
         Self::find_bins_where(|config| config.package == package_name).await
     }
 
-    /// The Node.js versions that the installed binaries run on.
-    pub async fn node_versions() -> Result<Vec<String>, Error> {
-        Ok(Self::list_all().await?.into_iter().map(|config| config.node_version).collect())
-    }
-
     /// Scan `<DATA>/bins` and return names of binaries matching a predicate.
     async fn find_bins_where(predicate: impl Fn(&BinConfig) -> bool) -> Result<Vec<String>, Error> {
         let mut bins = Vec::new();
@@ -188,7 +183,7 @@ impl BinConfig {
     }
 
     /// Read the configs in `<DATA>/bins`, except those that are not valid.
-    async fn list_all() -> Result<Vec<Self>, Error> {
+    pub async fn list_all() -> Result<Vec<Self>, Error> {
         let bins_dir = Self::bins_dir()?;
         if !tokio::fs::try_exists(&bins_dir).await.unwrap_or(false) {
             return Ok(Vec::new());

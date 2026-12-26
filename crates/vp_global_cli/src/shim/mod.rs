@@ -15,7 +15,11 @@ pub(crate) mod exec;
 mod npm_launcher;
 pub(crate) mod system_node;
 
-use std::fs;
+use std::{
+    fs,
+    hash::{Hash, Hasher},
+    path::Path,
+};
 
 pub(crate) use cache::invalidate_cache;
 pub use dispatch::dispatch;
@@ -27,6 +31,13 @@ pub const DEFAULT_SHIM_TOOLS: &[&str] = &[
     "node", "npm", "npx", "pnpm", "pnpx", "pn", "pnx", "yarn", "yarnpkg", "bun", "bunx", "vpx",
     "vpr",
 ];
+
+/// A name for the files that belong to `path`, so all commands find the same files.
+pub(crate) fn path_key(path: &Path) -> String {
+    let mut hash = rustc_hash::FxHasher::default();
+    path.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
 
 /// Extract the tool name from argv[0].
 /// Core tool shims can live in either the main or fallback bin directory.

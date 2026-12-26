@@ -4,13 +4,13 @@
 //! `node` shim runs the next `node` on PATH as it is. The other commands need the
 //! path of the executable, and ask a version manager for it.
 
-use std::{fs::File, io::Read, path::Path, process::Output};
+use std::{fs::File, io::Read, path::Path};
 
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
-    bypass::{self, Outcome},
+    bypass::{self, Answer, Outcome},
     dispatch::is_outside_vite_plus,
 };
 use crate::error::Error;
@@ -45,20 +45,21 @@ pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf
         if cfg!(unix) && is_installation(&node) {
             return Ok(Some(link_target(node)));
         }
-        skipped.push(bypass::directory_of(&node));
+        skipped.push(bypass::directory_of(node.as_path()));
         let question = bypass::question(node.as_path(), &skipped, cwd);
-        let output = tokio::process::Command::from(question).output().await;
-        match output.map_err(|error| error.to_string()).and_then(|output| parse_answer(&output)) {
-            Ok(Some(executable)) => return Ok(Some(executable)),
-            // A manager without a version runs the next `node` on PATH.
-            Ok(None) => {}
-            Err(error) => {
-                let node = node.as_path().display();
-                return Err(Error::Other(
-                    format!("The system Node.js at {node} does not run: {error}").into(),
-                ));
-            }
-        }
+        let error = match tokio::process::Command::from(question).output().await {
+            Ok(output) => match bypass::read_answer(&output) {
+                Answer::Node(executable) => return Ok(Some(executable)),
+                // A manager without a version runs the next `node` on PATH.
+                Answer::Shim => continue,
+                Answer::Failed(error) => error,
+            },
+            Err(error) => error.to_string(),
+        };
+        let node = node.as_path().display();
+        return Err(Error::Other(
+            format!("The system Node.js at {node} does not run: {error}").into(),
+        ));
     }
     Ok(None)
 }
@@ -80,27 +81,6 @@ fn is_installation(node: &AbsolutePath) -> bool {
         && start != *b"#!"
 }
 
-/// Read the answer of a `node` to [`bypass::question`]. `None` means that it is a
-/// manager that runs the shim again.
-fn parse_answer(output: &Output) -> Result<Option<AbsolutePathBuf>, String> {
-    if bypass::came_back(output) == Some(true) {
-        return Ok(None);
-    }
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(match stderr.trim() {
-            "" => output.status.to_string(),
-            stderr => stderr.to_owned(),
-        });
-    }
-    // A wrapper can print other lines before it runs Node.js.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let executable = stdout.trim().lines().last().unwrap_or_default();
-    AbsolutePathBuf::new(executable.into())
-        .map(Some)
-        .ok_or_else(|| format!("it reports the invalid path '{executable}'"))
-}
-
 /// Put `node` first on the child PATH.
 ///
 /// The managed shims come before the system Node.js, and select a Node.js for
@@ -109,20 +89,24 @@ fn parse_answer(output: &Output) -> Result<Option<AbsolutePathBuf>, String> {
 /// The directory of `node` can contain unrelated tools, so only a link to `node`
 /// goes on PATH.
 pub(crate) fn prepend(env: &mut ToolPathEnv, node: &AbsolutePath) -> std::io::Result<()> {
-    let directory = platform::node_directory(node).unwrap_or_else(|error| {
-        // The shims still select the system Node.js in a directory without a pin.
-        tracing::debug!("Failed to link {node:?}: {error}");
-        None
-    });
-    match directory {
-        Some(directory) => env.prepend(directory, &["node"], PrependOptions::default()),
-        None => Ok(()),
+    match platform::node_directory(node) {
+        Ok(directory) => env.prepend(directory, &["node"], PrependOptions::default()),
+        Err(error) => {
+            // The shims still select the system Node.js in a directory without a pin.
+            tracing::debug!("Failed to link {node:?}: {error}");
+            Ok(())
+        }
     }
 }
 
-/// The Node.js behind a link from [`prepend`], which a child process finds first.
+/// Whether `node` is a link from [`prepend`], which a child process finds first.
+pub(super) fn is_link(node: &AbsolutePath) -> bool {
+    node.as_path().starts_with(links_directory())
+}
+
+/// The Node.js behind `node`, if it is a link from [`prepend`].
 fn link_target(node: AbsolutePathBuf) -> AbsolutePathBuf {
-    if !node.as_path().starts_with(links_directory()) {
+    if !is_link(&node) {
         return node;
     }
     std::fs::read_link(&node).ok().and_then(AbsolutePathBuf::new).unwrap_or(node)
@@ -148,25 +132,20 @@ pub(crate) fn project_directory(cwd: &AbsolutePath) -> &AbsolutePath {
 
 #[cfg(unix)]
 mod platform {
-    use std::{
-        hash::{Hash, Hasher},
-        io,
-    };
+    use std::io;
 
     use vt_path::{AbsolutePath, AbsolutePathBuf};
 
     /// Create a directory that contains only a link to `node`.
-    pub(super) fn node_directory(node: &AbsolutePath) -> io::Result<Option<AbsolutePathBuf>> {
+    pub(super) fn node_directory(node: &AbsolutePath) -> io::Result<AbsolutePathBuf> {
         // One directory for each `node`, so concurrent commands can share it. Some
         // managers put a new link to the same Node.js on PATH for each shell.
         let node = node.as_path().canonicalize()?;
-        let mut hash = rustc_hash::FxHasher::default();
-        node.hash(&mut hash);
-        let directory = super::links_directory().join(format!("{:016x}", hash.finish()));
+        let directory = super::links_directory().join(crate::shim::path_key(&node));
         std::fs::create_dir_all(&directory)?;
         match std::os::unix::fs::symlink(node, directory.join("node")) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-            _ => Ok(Some(directory)),
+            _ => Ok(directory),
         }
     }
 }
@@ -180,8 +159,8 @@ mod platform {
     /// Use the install directory of Node.js. A link needs a privilege on Windows,
     /// and a hard link keeps the old version after an upgrade. The directory can
     /// also contain global packages, which then come before the managed shims.
-    pub(super) fn node_directory(node: &AbsolutePath) -> io::Result<Option<AbsolutePathBuf>> {
-        Ok(node.parent().map(AbsolutePath::to_absolute_path_buf))
+    pub(super) fn node_directory(node: &AbsolutePath) -> io::Result<AbsolutePathBuf> {
+        Ok(node.parent().unwrap_or(node).to_absolute_path_buf())
     }
 }
 
@@ -229,28 +208,6 @@ mod tests {
         assert!(!is_installation(&root.join("script/bin/node")));
         assert!(!is_installation(&root.join("manager/bin/node")));
         assert!(!is_installation(&root.join("no-headers/bin/node")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_answer_is_a_path_or_a_manager_that_comes_back() {
-        use std::os::unix::process::ExitStatusExt;
-
-        let answer = |code: i32, stdout: &str, stderr: &str| {
-            let status = std::process::ExitStatus::from_raw(code << 8);
-            parse_answer(&Output { status, stdout: stdout.into(), stderr: stderr.into() })
-        };
-        let node = AbsolutePathBuf::new("/usr/bin/node".into()).unwrap();
-        assert_eq!(answer(0, "Now using node v22\n/usr/bin/node\n", ""), Ok(Some(node)));
-        assert_eq!(answer(0, "\nvite-plus-shim\n", ""), Ok(None));
-        assert_eq!(answer(3, "\nvite-plus-shim\n", ""), Ok(None));
-        assert!(answer(0, "", "").is_err());
-        assert!(answer(0, "Now using node v22\n", "").is_err());
-        assert_eq!(
-            answer(1, "", "node 23 is not installed\n").unwrap_err(),
-            "node 23 is not installed"
-        );
-        assert_eq!(answer(1, "", "").unwrap_err(), "exit status: 1");
     }
 
     #[cfg(unix)]

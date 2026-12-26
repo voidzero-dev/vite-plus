@@ -76,7 +76,7 @@ pub async fn execute(
         None
     };
     let default_node = if scope.includes_node() {
-        match config.default_node_version.as_deref() {
+        match config::default_managed_version(&config) {
             Some(alias)
                 if alias.eq_ignore_ascii_case("lts")
                     || vp_js_runtime::NodeProvider::is_latest_alias(alias) =>

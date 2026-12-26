@@ -66,7 +66,7 @@ pub async fn execute(
         let found = find_system_node(&cwd).await;
         config.default_node_version = Some(SYSTEM_DEFAULT.into());
         updates.push(match &found {
-            SystemNode::Found { version, .. } => {
+            Ok(Some((_, version))) => {
                 format!("Default Node.js version set to {SYSTEM_DEFAULT} (currently {version})")
             }
             _ => format!("Default Node.js version set to {SYSTEM_DEFAULT}"),
@@ -118,9 +118,9 @@ pub async fn execute(
         );
     }
     match system_node {
-        Some(SystemNode::NotFound) => vp_shared::output::note(NO_SYSTEM_NODE),
-        Some(SystemNode::Failed(error)) => vp_shared::output::warn(&error),
-        Some(SystemNode::Found { .. }) | None => {}
+        Some(Ok(None)) => vp_shared::output::note(NO_SYSTEM_NODE),
+        Some(Err(error)) => vp_shared::output::warn(&error.to_string()),
+        Some(Ok(Some(_))) | None => {}
     }
     Ok(ExitStatus::default())
 }
@@ -136,11 +136,11 @@ async fn show_default(cwd: &AbsolutePath, scope: EnvScope) -> Result<ExitStatus,
                     "Default Node.js version: {SYSTEM_DEFAULT}"
                 ));
                 let resolved = match find_system_node(cwd).await {
-                    SystemNode::Found { path, version } => {
+                    Ok(Some((path, version))) => {
                         format!("Currently resolves to: {version} ({})", path.as_path().display())
                     }
-                    SystemNode::NotFound => NO_SYSTEM_NODE.into(),
-                    SystemNode::Failed(error) => error,
+                    Ok(None) => NO_SYSTEM_NODE.into(),
+                    Err(error) => error.to_string(),
                 };
                 vp_shared::output::print_stdout_line(format_args!("  {resolved}"));
             }
@@ -218,26 +218,17 @@ async fn show_default(cwd: &AbsolutePath, scope: EnvScope) -> Result<ExitStatus,
 const NO_SYSTEM_NODE: &str =
     "No system Node.js found on PATH. Vite+ uses the latest LTS until you install one.";
 
-/// The Node.js that the default `system` selects without a pin.
-enum SystemNode {
-    Found { path: AbsolutePathBuf, version: String },
-    NotFound,
-    Failed(String),
-}
-
-async fn find_system_node(cwd: &AbsolutePath) -> SystemNode {
-    let path = match crate::shim::system_node::resolve(cwd).await {
-        Ok(Some(path)) => path,
-        Ok(None) => return SystemNode::NotFound,
-        Err(error) => return SystemNode::Failed(error.to_string()),
+/// The path and the version of the Node.js that the default `system` selects
+/// without a pin, or `None` when that is the latest LTS.
+async fn find_system_node(cwd: &AbsolutePath) -> Result<Option<(AbsolutePathBuf, String)>, Error> {
+    let Some(path) = crate::shim::system_node::resolve(cwd).await? else {
+        return Ok(None);
     };
-    match super::read_tool_version(&path).await {
-        Some(version) => SystemNode::Found { path, version },
-        None => SystemNode::Failed(format!(
-            "The system Node.js at {} does not run.",
-            path.as_path().display()
-        )),
-    }
+    let version = super::read_tool_version(&path).await.ok_or_else(|| {
+        let path = path.as_path().display();
+        Error::Other(format!("The system Node.js at {path} does not run.").into())
+    })?;
+    Ok(Some((path, version)))
 }
 
 async fn resolve_node_default(version: &str) -> Result<(String, String), Error> {

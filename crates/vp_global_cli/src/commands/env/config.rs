@@ -106,6 +106,20 @@ pub async fn read_session_version() -> Option<String> {
     if trimmed.is_empty() { None } else { Some(trimmed) }
 }
 
+/// The session version from `VP_NODE_VERSION` or the session file, as written.
+pub(super) async fn read_session_override() -> Option<String> {
+    let environment = vp_shared::EnvConfig::get().node_version.clone();
+    current_override(read_session_version().await, environment)
+}
+
+/// The value of a session variable, or of its session file if the variable is blank.
+pub(super) fn current_override(
+    session: Option<String>,
+    environment: Option<String>,
+) -> Option<String> {
+    environment.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).or(session)
+}
+
 pub async fn read_session_package_manager(kind: PackageManagerType) -> Option<String> {
     let path = get_session_package_manager_path(kind).ok()?;
     let content = tokio::fs::read_to_string(path).await.ok()?;
@@ -312,13 +326,13 @@ pub(crate) async fn uses_system_default(
     config: &Config,
     cwd: &AbsolutePath,
 ) -> Result<bool, Error> {
+    // Every call of the `node` shim gets here, so read the session file only for
+    // this default.
+    if !has_managed_system_default(config) {
+        return Ok(false);
+    }
     // A session version also applies where the project files are not valid.
-    let has_session_version = vp_shared::EnvConfig::get()
-        .node_version
-        .as_deref()
-        .is_some_and(|version| !version.trim().is_empty())
-        || read_session_version().await.is_some();
-    Ok(!has_session_version && files_use_system_default(config, cwd).await?)
+    Ok(read_session_override().await.is_none() && files_use_system_default(config, cwd).await?)
 }
 
 /// Like [`uses_system_default`], but without the session version.
