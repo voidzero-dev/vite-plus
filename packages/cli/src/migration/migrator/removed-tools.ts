@@ -880,7 +880,9 @@ function readHooks(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
     });
   const inPackages = [...new Set([gitRoot, ...projectPaths])]
     .flatMap((cwd) =>
-      globSync(COMMAND_FILES, { cwd, absolute: true, dot: true, expandDirectories: false }),
+      globSync(COMMAND_FILES, { cwd, dot: true, expandDirectories: false }).map((file) =>
+        path.join(cwd, file),
+      ),
     )
     .filter((file) =>
       [COMMAND_CONFIG, PACKAGE_FILE].some((names) => names.test(path.basename(file))),
