@@ -356,7 +356,7 @@ pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str)
     let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
     is_key_in_all_results(&grep.root(), |property| {
         sets_key(property, config_key)
-            && !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone()), 0)
+            .then(|| !can_be_empty(&property.field("value").unwrap_or_else(|| property.clone())))
     })
 }
 
@@ -1278,6 +1278,21 @@ export default {
             ("export default { staged: (ci && {}) as StagedConfig };", false),
             ("export default { staged: load() ?? null };", false),
             ("const staged = ci ? {} : undefined;\nexport default { staged };", false),
+            ("export default { ...{ staged: {} }, staged: ci ? {} : undefined };", false),
+            ("export default { staged: ci ? {} : undefined, ...{ staged: {} } };", true),
+            ("let staged;\nif (ci) staged = {};\nexport default { staged };", false),
+            (
+                "let staged;\nif (ci) staged = {}; else staged = {};\nexport default { staged };",
+                true,
+            ),
+            ("let staged;\nstaged = {};\nexport default { staged };", true),
+            ("let config;\nif (ci) config = { staged: {} };\nexport default config;", false),
+            (
+                "let config;\nif (ci) config = { staged: {} }; else config = { staged: {} };\nexport default config;",
+                true,
+            ),
+            ("let staged = {};\nif (ci) staged = undefined;\nexport default { staged };", false),
+            ("let staged = {};\nif (ci) staged = load();\nexport default { staged };", true),
             ("export default { staged: ci ? {} : { '*': 'vp check' } };", true),
             ("export default { staged: load() || {} };", true),
             ("const staged = staged ? staged : {};\nexport default { staged };", true),

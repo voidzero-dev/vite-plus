@@ -1225,6 +1225,7 @@ export function rewriteRootWorkspacePackageJson(
   usesWebdriverioProvider = false,
   silent = false,
   report?: MigrationReport,
+  keptTools?: ReadonlySet<string>,
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -1351,6 +1352,7 @@ export function rewriteRootWorkspacePackageJson(
           packages,
           oxlintConfigs: preparedOxlintConfigs,
           retainedImportDependencies,
+          keptTools,
         }
       : undefined,
     deferLazyPluginWrapping: true,

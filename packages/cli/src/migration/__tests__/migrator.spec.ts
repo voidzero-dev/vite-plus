@@ -14843,10 +14843,9 @@ export default defineConfig(() => {
         readJson(path.join(directory, 'package.json')),
       );
       expect(root).toMatchObject({ scripts: { lint: 'oxlint' }, devDependencies });
-      expect(own.scripts).toEqual({ lint: 'vp lint', fmt: 'oxfmt' });
-      // `oxlint` in the root also reads this file.
+      // `oxlint` in the root also reads the config of this package.
+      expect(own).toMatchObject({ scripts: { lint: 'oxlint', fmt: 'oxfmt' }, devDependencies });
       expect(fs.existsSync(path.join(ownConfig, '.oxlintrc.json'))).toBe(true);
-      expect(own.devDependencies).toEqual({ oxfmt: '^0.1.0', 'vite-plus': 'latest' });
       expect(inherited).toMatchObject({
         scripts: { lint: 'oxlint', fmt: 'oxfmt' },
         devDependencies,
@@ -14855,10 +14854,83 @@ export default defineConfig(() => {
         expect.any(String),
         expect.any(String),
         expect.stringMatching(
-          /^Kept packages\/own\/\.oxlintrc\.json, still in use by package\.json\./,
+          /^Kept packages\/own\/\.oxlintrc\.json, still in use by package\.json, packages\/(own|root)\/package\.json/,
         ),
       ]);
       expectFailedMerges(report);
+    });
+
+    it.each([
+      'cd packages/web && TOOL input.ts',
+      'TOOL -c packages/web/TOOL.config.ts packages/web/input.ts',
+    ])('keeps a root script that uses the config of a package: %s', (script) => {
+      const directory = path.join(tmpDir, 'packages/web');
+      fs.mkdirSync(directory, { recursive: true });
+      const pkg = {
+        scripts: {
+          lint: script.replaceAll('TOOL', 'oxlint'),
+          fmt: script.replaceAll('TOOL', 'oxfmt'),
+        },
+        devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+      };
+      writePkgAt(tmpDir, pkg);
+      writePkgAt(directory, { name: 'web' });
+      fs.writeFileSync(path.join(directory, 'vite.config.ts'), viteConfig);
+      for (const tool of ['oxlint', 'oxfmt']) {
+        fs.writeFileSync(path.join(directory, `${tool}.config.ts`), 'export default {};\n');
+      }
+      const workspaceInfo = {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
+        isMonorepo: true,
+        packages: [{ name: 'web', path: 'packages/web' }],
+      };
+
+      rewriteMonorepo(workspaceInfo, true, true, createMigrationReport());
+      expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject(pkg);
+
+      finalizeCoreMigrationForExistingVitePlus(workspaceInfo, true);
+      expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject(pkg);
+    });
+
+    it('keeps Oxlint and Oxfmt if only some results of the Vite config have the settings', () => {
+      writeOxcConfigs();
+      fs.writeFileSync(
+        path.join(tmpDir, 'vite.config.ts'),
+        `import { defineConfig } from 'vite';
+
+export default defineConfig(({ command }) => {
+  const config =
+    command === 'serve'
+      ? { lint: { rules: { 'no-debugger': 'error' } }, fmt: { semi: true } }
+      : { build: { sourcemap: true } };
+  return config;
+});
+`,
+      );
+      const pkg = {
+        scripts: { lint: 'oxlint input.ts', fmt: 'oxfmt --check' },
+        devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+      };
+      writePkgAt(tmpDir, pkg);
+      const report = createMigrationReport();
+
+      rewriteStandaloneProject(
+        tmpDir,
+        makeWorkspaceInfo(tmpDir, PackageManager.npm),
+        true,
+        true,
+        report,
+      );
+
+      expect(readJson(path.join(tmpDir, 'package.json'))).toMatchObject(pkg);
+      expect(report.warnings).toEqual([
+        expect.stringContaining('.oxlintrc.json because vite.config.ts already has a lint config.'),
+        expect.stringContaining('.oxfmtrc.json because vite.config.ts already has a fmt config.'),
+      ]);
+      expect(report.manualSteps).toEqual([
+        expect.stringContaining('`oxlint` still reads '),
+        expect.stringContaining('`oxfmt` still reads '),
+      ]);
     });
 
     it('keeps Oxlint if migration cannot find a config that .oxlintrc.json extends', () => {

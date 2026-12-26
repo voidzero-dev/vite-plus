@@ -6931,9 +6931,22 @@ function mergeAndRemoveJsonConfig(
   const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
   // Other code in the Vite config can also set the key, or only one of its results has the key. The
   // user must check the result.
-  const isPlain =
-    isPlainViteConfig(fullViteConfigPath) &&
-    (!keyExists || isConfigKeyInAllResults(fullViteConfigPath, configKey));
+  const isInAllResults = !keyExists || isConfigKeyInAllResults(fullViteConfigPath, configKey);
+  const isPlain = isInAllResults && isPlainViteConfig(fullViteConfigPath);
+  const explainKeptTool = () =>
+    infoMigration(
+      `\`${configKey === 'lint' ? 'oxlint' : 'oxfmt'}\` still reads ${displayRelative(fullJsonConfigPath)}, so its scripts and dependency stay. Move the settings into the \`${configKey}\` config of ${displayRelative(fullViteConfigPath)}, delete the file, then run \`vp migrate\` again. See ${documentationUrl('/config/')}`,
+      report,
+    );
+  const warnPreserved = () => {
+    warnMigration(
+      `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
+      report,
+    );
+    if (!isInAllResults && configKey !== 'pack') {
+      explainKeptTool();
+    }
+  };
   const isLoaded = viteConfigNamesFile(projectPath, jsonConfigPath);
   if (isLoaded && !silent) {
     promptLog.info(
@@ -6953,10 +6966,7 @@ function mergeAndRemoveJsonConfig(
         viteConfigSource.split(/\r?\n/).includes(pendingOxlintMigrationMarker(jsonConfigPath))) &&
       !readsWholeImport(fullViteConfigPath, configKey, imports)
     ) {
-      warnMigration(
-        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
-        report,
-      );
+      warnPreserved();
       return false;
     }
     if (isLoaded) {
@@ -6975,10 +6985,7 @@ function mergeAndRemoveJsonConfig(
     // Another file that the config loads can read the JSON config.
     const isUnknown = configKey === 'pack' && !hasStaticConfigKey(fullViteConfigPath, configKey);
     if (preserveExisting || !isPlain || isUnknown) {
-      warnMigration(
-        `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} already has a ${configKey} config. Merge it manually.`,
-        report,
-      );
+      warnPreserved();
       return false;
     }
     if (!deferRemoval) {
@@ -7016,13 +7023,14 @@ function mergeAndRemoveJsonConfig(
       `Failed to merge ${displayRelative(fullJsonConfigPath)} into ${displayRelative(fullViteConfigPath)}`,
       report,
     );
-    const tool = configKey === 'lint' ? 'oxlint' : configKey === 'fmt' ? 'oxfmt' : undefined;
-    infoMigration(
-      tool
-        ? `\`${tool}\` still reads ${displayRelative(fullJsonConfigPath)}, so its scripts and dependency stay. Move the settings into the \`${configKey}\` config of ${displayRelative(fullViteConfigPath)}, delete the file, then run \`vp migrate\` again. See ${documentationUrl('/config/')}`
-        : `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
-      report,
-    );
+    if (configKey === 'pack') {
+      infoMigration(
+        `Please complete the merge manually and follow the instructions in the documentation: ${documentationUrl('/config/')}`,
+        report,
+      );
+    } else {
+      explainKeptTool();
+    }
     return false;
   }
 
@@ -7187,26 +7195,18 @@ export function mergeStagedConfigToViteConfig(
 }
 
 /**
- * Whether the migration can move the rules of lint-staged to the Vite config. If not, the rules and the
- * scripts that run lint-staged must stay, because `vp staged` fails without a `staged` config.
+ * Whether each result of the Vite config has the key, or migration can add it. If not, the current
+ * tool must stay, because `vp lint`, `vp fmt`, and `vp staged` read only the Vite config.
  */
-export function canMigrateStagedConfig(projectPath: string): boolean {
+export function canMigrateConfigKey(projectPath: string, configKey: string): boolean {
   const { viteConfig } = detectConfigs(projectPath);
-  const file = viteConfig && path.join(projectPath, viteConfig);
-  return file && hasConfigKey(file, 'staged')
-    ? isConfigKeyInAllResults(file, 'staged')
-    : canAddConfigKey(projectPath, 'staged');
-}
-
-/** Whether the Vite config has the key, or migration can add it. */
-export function canAddConfigKey(projectPath: string, configKey: string): boolean {
-  const { viteConfig } = detectConfigs(projectPath);
-  const file = viteConfig && path.join(projectPath, viteConfig);
-  return (
-    !file ||
-    hasConfigKey(file, configKey) ||
-    mergeConfigExpression(projectPath, file, '{}', configKey, { replace: false }).updated
-  );
+  if (!viteConfig) {
+    return true;
+  }
+  const file = path.join(projectPath, viteConfig);
+  return hasConfigKey(file, configKey)
+    ? isConfigKeyInAllResults(file, configKey)
+    : mergeConfigExpression(projectPath, file, '{}', configKey, { replace: false }).updated;
 }
 
 /**

@@ -44,8 +44,9 @@ import {
   OXLINT_MODULE_CONFIG_FILES,
 } from '../detector.ts';
 import {
+  getWorkspaceProjectPaths,
   resolveOxlintConfigExtends,
-  canAddConfigKey,
+  canMigrateConfigKey,
   appendRouteTreeIgnores,
   collectProjectDependencyNames,
   defaultFmtIgnorePatterns,
@@ -127,7 +128,7 @@ function planOxcConfig(
     if (!hasDefaultExport(viteConfigPath)) {
       return { problem: manualConnection(file, viteConfig, tool) };
     }
-    if (!canAddConfigKey(projectPath, tool.configKey)) {
+    if (!canMigrateConfigKey(projectPath, tool.configKey)) {
       return {
         problem: `${manualConnection(file, viteConfig, tool)} The \`${tool.name}\` scripts and dependency stay until you run \`vp migrate\` again.`,
       };
@@ -819,6 +820,8 @@ export function findOxcConfigConflicts(
   });
 }
 
+type OxcWorkspace = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
+
 /** Whether migration can read the JSON config and the files that it extends. */
 function isReadable(file: string): boolean {
   try {
@@ -829,31 +832,39 @@ function isReadable(file: string): boolean {
   }
 }
 
+/** Whether the directory has a config of the tool that cannot move to the Vite config. */
+function isStandalone(dir: string, { configKey, jsonFiles, moduleFiles }: OxcTool): boolean {
+  const find = (names: ReadonlyArray<string>) =>
+    names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
+  const jsonFile = find(jsonFiles);
+  if (!jsonFile && !find(moduleFiles)) {
+    return false;
+  }
+  const { viteConfig } = detectConfigs(dir);
+  const hasKey = viteConfig && hasConfigKey(path.join(dir, viteConfig), configKey);
+  return !canMigrateConfigKey(dir, configKey) || (!hasKey && !!jsonFile && !isReadable(jsonFile));
+}
+
 /**
- * The tools that keep their commands and dependencies in a package, because `vp lint` and `vp fmt`
- * cannot get the settings of the standalone config that applies to it.
+ * The tools that keep their commands and dependencies in the whole workspace, because `vp lint` or
+ * `vp fmt` cannot get the settings of a standalone config. A command can use the config of another
+ * package, such as `cd packages/web && oxlint`. Call this before the merge of the configs.
  */
-export function findKeptOxcTools(projectPath: string, rootDir: string): Set<string> {
-  const isKept = ({ configKey, jsonFiles, moduleFiles }: OxcTool): boolean => {
-    for (let dir = projectPath; ; dir = path.dirname(dir)) {
-      const find = (names: ReadonlyArray<string>) =>
-        names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
-      const jsonFile = find(jsonFiles);
-      if (jsonFile || find(moduleFiles)) {
-        const { viteConfig } = detectConfigs(dir);
-        if (viteConfig && hasConfigKey(path.join(dir, viteConfig), configKey)) {
-          return false;
-        }
-        return (
-          !canAddConfigKey(dir, configKey) || (jsonFile !== undefined && !isReadable(jsonFile))
-        );
-      }
-      if (dir === rootDir || dir === path.dirname(dir)) {
-        return false;
+export function findKeptOxcTools(workspace: OxcWorkspace): Set<string> {
+  const directories = new Set<string>();
+  for (const project of getWorkspaceProjectPaths(workspace)) {
+    for (let dir = project; !directories.has(dir); dir = path.dirname(dir)) {
+      directories.add(dir);
+      if (dir === workspace.rootDir) {
+        break;
       }
     }
-  };
-  return new Set(OXC_TOOLS.flatMap((tool) => (isKept(tool) ? [tool.name] : [])));
+  }
+  return new Set(
+    OXC_TOOLS.flatMap((tool) =>
+      [...directories].some((dir) => isStandalone(dir, tool)) ? [tool.name] : [],
+    ),
+  );
 }
 
 /** Replace a connected Oxc config that a `vp lint` or `vp fmt` command passes with `-c`. */

@@ -10,7 +10,7 @@ import { editJsonFile } from '../../utils/json.ts';
 import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
-  canMigrateStagedConfig,
+  canMigrateConfigKey,
   cleanupDeprecatedTsconfigOptions,
   replaceNode10ModuleResolution,
   collectCatalogAdditions,
@@ -108,7 +108,7 @@ export function rewriteStandaloneProject(
   // the source tree below.
   connectOxcConfigs([projectPath], silent, report);
   dropDefaultTsdownConfigFlags([projectPath]);
-  skipStagedMigration ||= !canMigrateStagedConfig(projectPath);
+  skipStagedMigration ||= !canMigrateConfigKey(projectPath, 'staged');
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -289,7 +289,7 @@ export function rewriteStandaloneProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
-      keptTools: findKeptOxcTools(projectPath, projectPath),
+      keptTools: findKeptOxcTools({ rootDir: projectPath }),
     });
 
     // ensure vite-plus is in devDependencies — but only when it isn't already a
@@ -430,8 +430,8 @@ export function rewriteMonorepo(
   // the source tree below.
   connectOxcConfigs(projectPaths, silent, report);
   dropDefaultTsdownConfigFlags(projectPaths);
-  skipStagedMigration ||= !canMigrateStagedConfig(workspaceInfo.rootDir);
-  const stagedProjects = projectPaths.filter((dir) => !canMigrateStagedConfig(dir));
+  skipStagedMigration ||= !canMigrateConfigKey(workspaceInfo.rootDir, 'staged');
+  const stagedProjects = projectPaths.filter((dir) => !canMigrateConfigKey(dir, 'staged'));
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -504,6 +504,7 @@ export function rewriteMonorepo(
   const merged: MergedOxcConfigs = new Map();
   const workspaceContext = {
     retainedImportDependencies,
+    keptTools: findKeptOxcTools(workspaceInfo),
     rootDir: workspaceInfo.rootDir,
     packages: workspaceInfo.packages,
     oxlintConfigs: { ...prepareOxlintConfigs(projectPaths), merged },
@@ -535,6 +536,7 @@ export function rewriteMonorepo(
     usesWebdriverio,
     silent,
     report,
+    workspaceContext.keptTools,
   );
   if (workspaceInfo.packageManager === PackageManager.pnpm) {
     rewritePnpmWorkspaceYaml(
@@ -623,6 +625,7 @@ export function rewriteMonorepo(
     prepared: workspaceContext.oxlintConfigs,
     keepsHooks: skipStagedMigration,
     stagedProjects,
+    keptTools: workspaceContext.keptTools,
   });
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
@@ -662,6 +665,7 @@ interface MonorepoProjectOptions {
     packages: Array<WorkspacePackage>;
     oxlintConfigs?: PreparedOxlintConfigs;
     retainedImportDependencies?: RetainedImportDependencies;
+    keptTools?: ReadonlySet<string>;
   };
   deferLazyPluginWrapping?: boolean;
   supportCatalog?: boolean;
@@ -715,7 +719,7 @@ export function rewriteMonorepoProject(
       ? findYarnWorkspaceHoisting(workspaceContext?.rootDir ?? projectPath)
       : undefined;
 
-  const keepsLintStaged = !!skipStagedMigration || !canMigrateStagedConfig(projectPath);
+  const keepsLintStaged = !!skipStagedMigration || !canMigrateConfigKey(projectPath, 'staged');
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
@@ -758,10 +762,7 @@ export function rewriteMonorepoProject(
       requiredVitestPeer,
       catalogAdditions,
       retainedBundledPackages: retainedImportDependencies.bundled.get(projectPath),
-      keptTools: findKeptOxcTools(
-        projectPath,
-        isSinglePackage ? projectPath : workspaceContext.rootDir,
-      ),
+      keptTools: workspaceContext?.keptTools ?? findKeptOxcTools({ rootDir: projectPath }),
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });

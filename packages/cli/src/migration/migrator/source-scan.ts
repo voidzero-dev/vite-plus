@@ -115,11 +115,10 @@ export function collectRetainedImportDependencies(
   if (declaring('oxlint').length + declaring('oxfmt').length === 0) {
     return retained;
   }
-  for (const dir of projectPaths) {
-    for (const name of findKeptOxcTools(dir, workspace.rootDir)) {
+  for (const name of findKeptOxcTools(workspace)) {
+    for (const dir of projectPaths) {
       retainSuppliers(dir, name);
       if (name === 'oxlint') {
-        // `oxlint --type-aware` runs this package.
         retainSuppliers(dir, 'oxlint-tsgolint');
       }
     }

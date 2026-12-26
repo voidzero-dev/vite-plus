@@ -29,7 +29,7 @@ import {
 } from '../ast-utils.ts';
 import { detectConfigs } from '../detector.ts';
 import {
-  canAddConfigKey,
+  canMigrateConfigKey,
   collectConfigFiles,
   collectInstallDependencyNames,
   getWorkspaceProjectPaths,
@@ -216,7 +216,7 @@ export async function migrateEslintToOxlint(
 ): Promise<'migrated' | 'skipped' | 'failed'> {
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
 
-  if (eslintConfigFile && !canAddConfigKey(projectPath, 'lint')) {
+  if (eslintConfigFile && !canMigrateConfigKey(projectPath, 'lint')) {
     warnMigration(
       `Kept ESLint because vp migrate cannot add a lint config to ${detectConfigs(projectPath).viteConfig}. Move the ESLint rules into it manually, then remove ESLint.`,
       options?.report,

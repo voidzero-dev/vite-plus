@@ -18,7 +18,7 @@ import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import { detectConfigs } from '../detector.ts';
 import {
-  canMigrateStagedConfig,
+  canMigrateConfigKey,
   cleanUpMergedOxcConfigs,
   dropDeadOxlintPluginsDependency,
   getExistingOxcConfigPreserveReason,
@@ -268,10 +268,10 @@ export function detectPendingCoreMigration(
   workspaceInfo: CoreMigrationWorkspace,
 ): PendingCoreMigration {
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  const { rootDir } = workspaceInfo;
+  const keptTools = findKeptOxcTools(workspaceInfo);
   return {
     scripts: projectPaths.some((projectPath) =>
-      hasCorePackageScriptRewrites(projectPath, findKeptOxcTools(projectPath, rootDir)),
+      hasCorePackageScriptRewrites(projectPath, keptTools),
     ),
     tsconfigTypes: projectPaths.some((projectPath) =>
       hasTsconfigTypesToRewrite(projectPath, workspaceInfo),
@@ -299,8 +299,8 @@ export function finalizeCoreMigrationForExistingVitePlus(
   };
 
   if (pending.scripts) {
+    const keptTools = findKeptOxcTools(workspaceInfo);
     for (const projectPath of projectPaths) {
-      const keptTools = findKeptOxcTools(projectPath, workspaceInfo.rootDir);
       result.scripts = rewriteCorePackageScripts(projectPath, keptTools) || result.scripts;
     }
   }
@@ -5441,7 +5441,7 @@ export function finalizeExistingVitePlusFullConfigs(
     cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, {
       prepared: oxlintConfigs,
       keepsHooks,
-      stagedProjects: projectPaths.filter((dir) => !canMigrateStagedConfig(dir)),
+      stagedProjects: projectPaths.filter((dir) => !canMigrateConfigKey(dir, 'staged')),
     });
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;

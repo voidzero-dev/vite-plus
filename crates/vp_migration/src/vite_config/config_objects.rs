@@ -208,6 +208,8 @@ struct Variable<'a, D: Doc> {
     values: Vec<Node<'a, D>>,
     /// Whether `values` has each value. A parameter or a destructured variable has another one.
     is_complete: bool,
+    /// Whether the variable can stay `undefined`, as in `let config; if (ci) config = {};`.
+    can_be_unassigned: bool,
     /// Whether the variable always has the one value in `values`.
     is_known: bool,
     ty: Option<Node<'a, D>>,
@@ -242,6 +244,8 @@ impl<'a, D: Doc> Variable<'a, D> {
         let mut count = 0;
         let mut ty = None;
         let mut is_complete = true;
+        let mut uninitialized = None;
+        let mut assignments = Vec::new();
         let mut values = Vec::new();
         for node in declarations {
             let scope = node.ancestors().find(|ancestor| {
@@ -256,7 +260,10 @@ impl<'a, D: Doc> Variable<'a, D> {
                 node.parent().filter(|parent| parent.kind() == "variable_declarator")
             {
                 ty = declarator.field("type");
-                values.extend(declarator.field("value"));
+                match declarator.field("value") {
+                    Some(value) => values.push(value),
+                    None => uninitialized = Some(declarator),
+                }
             } else {
                 is_complete = false;
             }
@@ -270,23 +277,46 @@ impl<'a, D: Doc> Variable<'a, D> {
             match node.parent().filter(|parent| {
                 parent.kind() == "assignment_expression" && is_field(&node, parent, "left")
             }) {
-                Some(assignment) => values.extend(assignment.field("right")),
+                Some(assignment) => {
+                    values.extend(assignment.field("right"));
+                    assignments.push(assignment);
+                }
                 None => reads += 1,
             }
         }
         is_complete &= !values.is_empty();
+        let can_be_unassigned = uninitialized.is_some_and(|declarator| {
+            let block = |node: &Node<'_, D>| node.ancestors().nth(1).map(|block| block.range());
+            !assignments.iter().any(|assignment| block(assignment) == block(&declarator))
+                && !assignments.iter().all(is_in_if_with_else)
+        });
         let is_known = is_complete && count == 1 && values.len() == 1;
         let is_user_config = count == 1
             && ty.as_ref().is_some_and(|ty: &Node<'_, D>| {
                 ty.text().trim_start_matches(':').trim() == "UserConfig"
             });
         let is_used_once = reads == 1;
-        Variable { values, is_complete, is_known, ty, is_user_config, is_used_once }
+        Variable {
+            values,
+            is_complete,
+            can_be_unassigned,
+            is_known,
+            ty,
+            is_user_config,
+            is_used_once,
+        }
     }
 }
 
 fn is_field<D: Doc>(node: &Node<'_, D>, parent: &Node<'_, D>, name: &str) -> bool {
     parent.field(name).is_some_and(|field| field.range() == node.range())
+}
+
+/// Whether the nearest `if` around `node` has an `else`.
+fn is_in_if_with_else<D: Doc>(node: &Node<'_, D>) -> bool {
+    node.ancestors()
+        .find(|ancestor| ancestor.kind() == "if_statement")
+        .is_some_and(|statement| statement.field("alternative").is_some())
 }
 
 /// Whether the identifier `node` declares a variable or a parameter.
@@ -354,9 +384,11 @@ fn is_closed_type<D: Doc>(ty: &Node<'_, D>, depth: usize) -> bool {
 /// Whether each result of the default export sets the key that `sets_key` finds in an object.
 ///
 /// A result with unknown properties, such as `load()`, does not count.
+///
+/// `sets_key` returns `None` for a property with another key.
 pub(super) fn is_key_in_all_results<D: Doc>(
     root: &Node<'_, D>,
-    sets_key: impl Fn(&Node<'_, D>) -> bool,
+    sets_key: impl Fn(&Node<'_, D>) -> Option<bool>,
 ) -> bool {
     let mut results = HashMap::new();
     let exports = default_export_seed_nodes(root);
@@ -370,18 +402,24 @@ pub(super) fn is_key_in_all_results<D: Doc>(
 /// `results` has the answer for each value of a variable, by its offset.
 fn has_key_in_all_results<D: Doc>(
     value: &Node<'_, D>,
-    sets_key: &impl Fn(&Node<'_, D>) -> bool,
+    sets_key: &impl Fn(&Node<'_, D>) -> Option<bool>,
     results: &mut HashMap<usize, bool>,
 ) -> bool {
     let value = without_wrappers(value);
     let mut check = |value: &Node<'_, D>| has_key_in_all_results(value, sets_key, results);
     match value.kind().as_ref() {
-        // `config = { ...config, base: '/' }` keeps the key.
-        "object" => value.children().any(|property| {
-            sets_key(&property)
-                || property.kind() == "spread_element"
-                    && named_children(&property).first().is_some_and(&mut check)
-        }),
+        // `config = { ...config, base: '/' }` keeps the key. A later property replaces an earlier one.
+        "object" => named_children(&value)
+            .iter()
+            .rev()
+            .find_map(|property| {
+                if property.kind() == "spread_element" {
+                    named_children(property).first().is_some_and(&mut check).then_some(true)
+                } else {
+                    sets_key(property)
+                }
+            })
+            .unwrap_or(false),
         "ternary_expression" => ["consequence", "alternative"]
             .iter()
             .all(|branch| value.field(branch).is_some_and(|branch| check(&branch))),
@@ -407,6 +445,7 @@ fn has_key_in_all_results<D: Doc>(
         "identifier" => {
             let variable = Variable::find(&value);
             variable.is_complete
+                && !variable.can_be_unassigned
                 && variable.values.iter().all(|value| {
                     let offset = value.range().start;
                     if let Some(result) = results.get(&offset) {
@@ -464,7 +503,7 @@ fn is_unseen_object<D: Doc>(value: &Node<'_, D>, seen: &mut Vec<usize>) -> bool 
 /// `node` without wrappers, or the value of the variable that it reads.
 fn resolve<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
     let node = without_wrappers(node);
-    if matches!(node.kind().as_ref(), "identifier" | "shorthand_property_identifier") {
+    if node.kind() == "identifier" {
         let variable = Variable::find(&node);
         if let [value] = variable.values.as_slice()
             && variable.is_known
@@ -509,30 +548,44 @@ fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
     node.children().filter(|child| child.is_named() && child.kind() != "comment").collect()
 }
 
-/// `node` without the parentheses and type assertions around it.
-/// Whether an expression has a branch such as `undefined`.
-pub(super) fn can_be_empty<D: Doc>(value: &Node<'_, D>, depth: usize) -> bool {
-    // `const value = value ? value : {};`
-    if depth > 5 {
-        return false;
-    }
-    let value = resolve(value);
-    let branch_can_be_empty =
-        |name| value.field(name).is_some_and(|branch| can_be_empty(&branch, depth + 1));
-    match value.kind().as_ref() {
-        "undefined" | "null" | "false" => true,
-        "ternary_expression" => {
-            branch_can_be_empty("consequence") || branch_can_be_empty("alternative")
-        }
-        "binary_expression" => {
-            // `ci && { ... }`
-            value.field("operator").is_some_and(|operator| operator.text() == "&&")
-                || branch_can_be_empty("right")
-        }
-        _ => false,
-    }
+/// Whether an expression can be `undefined`, as far as this file shows.
+pub(super) fn can_be_empty<D: Doc>(value: &Node<'_, D>) -> bool {
+    is_unseen_empty(value, &mut Vec::new())
 }
 
+/// `seen` has the offsets of the values of variables that this already checked.
+fn is_unseen_empty<D: Doc>(value: &Node<'_, D>, seen: &mut Vec<usize>) -> bool {
+    let value = without_wrappers(value);
+    let branches = |names: &[&str]| names.iter().filter_map(|name| value.field(name)).collect();
+    let values: Vec<_> = match value.kind().as_ref() {
+        "undefined" | "null" | "false" => return true,
+        "ternary_expression" => branches(&["consequence", "alternative"]),
+        // `ci && { ... }`
+        "binary_expression"
+            if value.field("operator").is_some_and(|operator| operator.text() == "&&") =>
+        {
+            return true;
+        }
+        "binary_expression" => branches(&["right"]),
+        "identifier" | "shorthand_property_identifier" => {
+            let variable = Variable::find(&value);
+            if variable.can_be_unassigned {
+                return true;
+            }
+            variable.values
+        }
+        _ => return false,
+    };
+    values.iter().any(|value| {
+        let offset = value.range().start;
+        !seen.contains(&offset) && {
+            seen.push(offset);
+            is_unseen_empty(value, seen)
+        }
+    })
+}
+
+/// `node` without the parentheses and type assertions around it.
 fn without_wrappers<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
     without_wrapper(node).map_or_else(|| node.clone(), |inner| without_wrappers(&inner))
 }

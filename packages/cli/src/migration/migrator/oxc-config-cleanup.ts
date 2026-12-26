@@ -28,7 +28,7 @@ import type { KeptHooks } from './removed-tools.ts';
 import { collectHookToolRuns, findGitHookFiles } from './removed-tools.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
-import { getWorkspaceProjectPaths, isInDirectory, sourceTreeMatches } from './source-scan.ts';
+import { getWorkspaceProjectPaths, sourceTreeMatches } from './source-scan.ts';
 import {
   findConfigArgs,
   findSelectedOxcConfigs,
@@ -349,12 +349,23 @@ function readScriptFile(file: string): string {
   }
 }
 
+/** Whether a script of the package runs the tool. */
+function hasScriptWith(packageJsonPath: string, tool: string): boolean {
+  if (!fs.existsSync(packageJsonPath)) {
+    return false;
+  }
+  const { scripts } = readJsonFile(packageJsonPath);
+  // `oxlint.config.ts` is not a command.
+  return new RegExp(`\\b${tool}(?![\\w.-])`).test(JSON.stringify(scripts ?? {}));
+}
+
 /**
  * Remove the merged configs that nothing else names, and update the scripts that select them. If
  * another file or script names a config, it can write new rules to it, so all scripts keep the flag.
  * `mergedBefore` holds the kept configs from earlier runs, which already printed a warning.
  * `keepsHooks` is `false` when Vite+ hooks replace the current Git hooks. `stagedProjects` holds the
- * projects whose lint-staged rules stay even then.
+ * projects whose lint-staged rules stay even then. `keptTools` holds the result of `findKeptOxcTools`
+ * before the merge.
  */
 export function cleanUpMergedOxcConfigs(
   rootDir: string,
@@ -366,9 +377,11 @@ export function cleanUpMergedOxcConfigs(
     mergedBefore = new Map(),
     keepsHooks = true,
     stagedProjects,
+    keptTools = findKeptOxcTools({ rootDir, packages }),
   }: {
     prepared?: PreparedOxlintConfigs;
     mergedBefore?: MergedOxcConfigs;
+    keptTools?: ReadonlySet<string>;
   } & KeptHooks = {},
 ): boolean {
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
@@ -383,18 +396,16 @@ export function cleanUpMergedOxcConfigs(
     oxlintGraphPaths(prepared),
     { keepsHooks, stagedProjects },
   );
-  // The kept scripts run `oxlint` and `oxfmt`, which do not read the Vite config. These tools use the
-  // nearest config of each file, so the scripts can also need the configs of packages.
-  for (const directory of projects) {
-    for (const tool of findKeptOxcTools(directory, rootDir)) {
-      // The nearest config of a kept tool did not merge, so nothing removes it.
-      for (const file of configs.filter((config) =>
-        path.basename(config).startsWith(`.${tool}rc.`),
-      )) {
-        if (isInDirectory(file, directory)) {
-          const users = references.get(file) ?? new Set();
-          references.set(file, users.add(path.join(directory, 'package.json')));
-        }
+  // The kept scripts run `oxlint` and `oxfmt`, which do not read the Vite config. A script can start in
+  // another directory, so it can use each config of its tool.
+  for (const tool of keptTools) {
+    const names = DISCOVERED_CONFIG_FILES.get(tool) ?? [];
+    const users = projects
+      .map((directory) => path.join(directory, 'package.json'))
+      .filter((file) => hasScriptWith(file, tool));
+    for (const config of configs.filter((file) => names.includes(path.basename(file)))) {
+      if (users.length > 0) {
+        references.set(config, new Set([...(references.get(config) ?? []), ...users]));
       }
     }
   }
