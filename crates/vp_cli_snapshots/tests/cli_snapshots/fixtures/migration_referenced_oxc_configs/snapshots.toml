@@ -42,3 +42,24 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A helper can write the config later, so the script keeps its flag" },
   { argv = ["vp", "run", "lint"], comment = "The script reports the rule that the helper wrote", continue-on-failure = true },
 ]
+
+[[case]]
+name = "migration_referenced_oxc_configs_full"
+vp = "local"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "rm", ".oxlintrc.json", ".oxfmtrc.json"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '{"private":true,"type":"module","devDependencies":{"vite":"^8.0.0"}}'], comment = "A script that names the configs would protect them before the merge", snapshot = false },
+  { argv = ["vpt", "write-file", ".github/workflows/ci.yml", "run: npx oxlint -c .oxlintrc.json src && npx oxfmt -c .oxfmtrc.json --check src"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "The project uses Vite+ before it gets the configs", snapshot = false },
+  { argv = ["vpt", "write-file", ".oxlintrc.json", '{"rules":{"no-console":"error"}}'], snapshot = false },
+  { argv = ["vpt", "write-file", ".oxfmtrc.json", '{"semi":false,"singleQuote":true}'], snapshot = false },
+  { argv = ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "Both configs merge, and the CI workflow keeps them" },
+  { argv = ["vpt", "print-file", "vite.config.ts"] },
+  { argv = ["vp", "lint", "-c", ".oxlintrc.json", "src"], comment = "The lint command in the CI workflow still works", continue-on-failure = true },
+  { argv = ["vp", "fmt", "-c", ".oxfmtrc.json", "--check", "src"], comment = "The format command in the CI workflow still works" },
+  { argv = ["vp", "migrate", "--full", "--strict", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks"], comment = "A second full run changes nothing and has no warnings" },
+  { argv = ["vpt", "stat-file", ".oxlintrc.json", "--assert", "file"] },
+  { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "file"] },
+]
