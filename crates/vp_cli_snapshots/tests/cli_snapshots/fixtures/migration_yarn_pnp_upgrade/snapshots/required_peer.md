@@ -64,6 +64,7 @@ npmPreapprovedPackages:
   - "@tsrs/*"
   - oxfmt
   - "@oxfmt/*"
+  - "@oxc-project/*"
   - vitest
   - "@vitest/*"
 catalog:

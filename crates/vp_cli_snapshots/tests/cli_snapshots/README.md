@@ -174,7 +174,11 @@ release. Their upstream metadata is fetched once per run and merged with the
 local version. The standalone registry tool and ecosystem tests retain the same
 upstream version merging without the snapshot response cache. Fixture
 `mock-manifest.json` entries override shared metadata, and fixture tarballs
-override shared tarballs. Explicit case and step registry settings still take
+override shared tarballs. A fixture's `mock-publish-times.json` maps a package, or
+a scope such as `@oxc-project/*`, to one publish time for the versions that the
+registry proxies from upstream. Use it in cases with a release-age policy: without
+it, a new release of a package that Vite+ pins can fail the case. Set
+`isolated-registry = true` too, unless the fixture has a dedicated server. Explicit case and step registry settings still take
 precedence over runner defaults.
 
 With artifacts enabled, the shared server writes `registry.jsonl` in the run
@@ -198,7 +202,8 @@ response cache. `VP_SNAP_REGISTRY_MODE=direct` restores the original routing for
 an independent wall-time baseline, but cannot log traffic that bypasses the
 local registry. Keep builds unchanged and use fresh response directories.
 Local tarball URLs can cause snapshot differences in comparison modes.
-Fixture overlays remain active in both comparison modes. Cases with a
+Fixture overlays remain active in both comparison modes, except that `direct`
+ignores `mock-publish-times.json`. Cases with a
 `mock-manifest.json` or `tarballs/` start a private registry even in `direct`
 mode, so fixed templates remain the same test inputs. Cases that use shared
 locally authored packages must set `local-registry = true` so `direct` mode
@@ -231,6 +236,11 @@ including when a milestone wait ends at EOF. Artifacts survive temporary
 workspace cleanup. CI uploads these files and timings on successful and failed
 runs. Listing tests with `--list` neither packs packages nor creates artifacts.
 
+When a macOS job fails, CI also uploads the crash reports of the last day in
+`crash-reports/`. If a command stops without an error message, look there for the
+signal and the process that sent it. A `JetsamEvent` report records a process
+that macOS stopped because of memory pressure.
+
 ## Case-specific project files
 
 Put shared inputs in the fixture root. For a case that needs several different
@@ -253,6 +263,7 @@ comment = "What this proves." # rendered into the snapshot
 cwd = "packages/app"          # optional, relative to the fixture root
 skip-platforms = ["windows"]  # or { os = "linux", libc = "musl" }
 requires = ["bash"]           # "sh" | "bash" | "zsh" | "cmd" | "fish" | "nu" | "pwsh"
+requires-js-build = false     # true: ignored when `packages/cli/dist` is not built
 ignore = false                # true: only runs with `-- --ignored`
 serial = false                # true: run alone across cargo test/nextest workers
 seed-runtime = true           # false: start from an empty VP_HOME
@@ -339,8 +350,9 @@ lines), plus task payloads for `vp run` tests:
 self-tests), `vpt check-tty`, `vpt read-stdin`, `vpt exit <code>`,
 `vpt exit-on-ctrlc`, `vpt barrier`, and the Unix-only `vpt check-blocking`
 (prints whether the inherited stdin is non-blocking) and
-`vpt backpressure-run [--digest <head>,<tail>] -- <argv...>`
-for running a command with deliberately backpressured, non-blocking stdout.
+`vpt backpressure-run [--digest <head>,<tail>] [--merge-stderr] -- <argv...>`
+for running a command with deliberately backpressured, non-blocking stdout
+(`--merge-stderr` sends stderr to the same pipe).
 
 ## Interactive cases
 

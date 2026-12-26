@@ -6,8 +6,11 @@ permissions:
 
 on:
   workflow_dispatch:
+  # A label event would cancel the run in progress and rebuild everything, also
+  # for a label that CI does not use. detect-changes reads the labels instead,
+  # and ci-label-rerun.yml re-runs CI when a label that CI uses arrives later.
   pull_request:
-    types: [opened, synchronize, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches:
       - main
@@ -51,6 +54,8 @@ jobs:
       android-changed: ${{ steps.android-filter.outputs.android }}
       node-version: ${{ steps.node-version.outputs.version }}
       homebrew-published: ${{ steps.homebrew.outputs.required }}
+      install-e2e-label: ${{ steps.labels.outputs.install-e2e }}
+      sfw-label: ${{ steps.labels.outputs.sfw }}
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       # Only the two nightly branches pin unreleased upstream commits
@@ -96,6 +101,9 @@ jobs:
           filters: |
             android:
               - 'crates/vp_shared/**'
+              - 'crates/vp_js_runtime/**'
+              - 'crates/vp_command/**'
+              - 'crates/*/Cargo.toml'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -103,6 +111,27 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/clone/**'
               - '.github/actions/setup-rust/**'
+
+      # Read the labels from the API, not from the event payload: a re-run
+      # keeps the payload of the original event, which lacks labels added
+      # later. An API error fails this job and therefore `done`. Keep the
+      # label names in step with ci-label-rerun.yml.
+      - name: Read CI labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.labels[].name')
+          has_label() {
+            if grep -Fxq -- "$1" <<< "$labels"; then echo true; else echo false; fi
+          }
+          {
+            echo "homebrew-release=$(has_label 'ci: homebrew-release')"
+            echo "install-e2e=$(has_label 'test: install-e2e')"
+            echo "sfw=$(has_label 'test: sfw')"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Select Homebrew release checks
         id: homebrew
@@ -112,10 +141,10 @@ jobs:
           FORMULA_CHANGED: ${{ steps.filter.outputs.homebrew }}
           # Explicit installation tests need the CLI build even on release PRs.
           PUBLISHED_ONLY_REQUESTED: >-
-            ${{ contains(github.event.pull_request.labels.*.name, 'ci: homebrew-release') &&
+            ${{ steps.labels.outputs.homebrew-release == 'true' &&
                 steps.filter.outputs.non-formula == 'false' &&
-                !contains(github.event.pull_request.labels.*.name, 'test: install-e2e') &&
-                !contains(github.event.pull_request.labels.*.name, 'test: sfw') }}
+                steps.labels.outputs.install-e2e == 'false' &&
+                steps.labels.outputs.sfw == 'false' }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
@@ -185,7 +214,7 @@ jobs:
         include:
           - os: namespace-profile-linux-x64-default
             target: x86_64-unknown-linux-gnu
-          - os: namespace-profile-mac-default
+          - os: macos-latest
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -264,13 +293,60 @@ jobs:
           path: windows-tests.tar.zst
           retention-days: 7
 
-      # Separate archive for the PTY snapshot suite (excluded from the
-      # unit-test archive above): its suite needs vp, node, and a built
-      # packages/cli/dist at runtime, which only cli-snapshot-test-windows
-      # provides. The archive carries the cli_snapshots test binary plus the
-      # vpt helper; nextest rewrites CARGO_MANIFEST_DIR/CARGO_BIN_EXE_vpt at
-      # run time so the relocated binaries find fixtures and helpers.
+  # Separate archive for the PTY snapshot suite (excluded from the
+  # unit-test archive above): its suite needs vp, node, and a built
+  # packages/cli/dist at runtime, which only cli-snapshot-test-windows
+  # provides. The archive carries the cli_snapshots test binary plus the
+  # vpt helper; nextest rewrites CARGO_MANIFEST_DIR/CARGO_BIN_EXE_vpt at
+  # run time so the relocated binaries find fixtures and helpers.
+  # Most changes leave the runner alone, so this job caches the archive and
+  # the snapshot shards do not wait for the unit-test build.
+  build-windows-snapshot-tests:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code-changed == 'true'
+    name: Build Windows snapshot tests
+    runs-on: namespace-profile-linux-x64-default
+    timeout-minutes: 20
+    env:
+      XWIN_ACCEPT_LICENSE: '1'
+      # See build-windows-tests.
+      CXXFLAGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
+
+      # The runner reads its fixtures at run time. The key covers all other
+      # files in the crate, and Cargo.lock covers its dependencies, which are
+      # all external. Raise the version when the build step below changes.
+      - name: Restore snapshot test archive
+        id: archive-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: windows-snapshot-tests.tar.zst
+          key: >-
+            windows-snapshot-tests-v1-${{
+              hashFiles(
+                'Cargo.lock',
+                'Cargo.toml',
+                'rust-toolchain.toml',
+                '.cargo/config.toml',
+                'crates/vp_cli_snapshots/**',
+                '!crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**',
+                '.github/actions/setup-xwin/action.yml'
+              )
+            }}
+
+      - uses: ./.github/actions/clone
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+
+      # Restore only: build-windows-tests saves this Rust cache.
+      - uses: ./.github/actions/setup-xwin
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        with:
+          cache-key: windows-cross
+          tools: cargo-nextest
+
       - name: Build snapshot test archive
+        if: steps.archive-cache.outputs.cache-hit != 'true'
         run: |
           eval "$(cargo xwin env --target x86_64-pc-windows-msvc | grep '^export ')"
           unset RUSTFLAGS
@@ -284,7 +360,14 @@ jobs:
         with:
           name: windows-snapshot-test-archive
           path: windows-snapshot-tests.tar.zst
+          if-no-files-found: error
           retention-days: 7
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        with:
+          path: windows-snapshot-tests.tar.zst
+          key: ${{ steps.archive-cache.outputs.cache-primary-key }}
 
   test-windows:
     needs: build-windows-tests
@@ -388,9 +471,9 @@ jobs:
 
   # vp publishes no Android build, but Termux users compile it, and on Android
   # crates/vp_shared/src/http.rs loads the CA roots itself. No other job
-  # compiles or runs that code. The runner's NDK cross-compiles the vp_shared
-  # test binary, and adb runs it in an emulator as the shell user, against the
-  # CA directories of a real Android system image.
+  # compiles or runs that code. The runner's NDK cross-compiles the test binaries
+  # of vp_shared and vp_js_runtime, and adb runs them in an emulator as the shell
+  # user, against the CA directories of a real Android system image.
   test-android:
     needs: detect-changes
     if: >-
@@ -414,19 +497,24 @@ jobs:
 
       # aws-lc-sys compiles C for the target, and rustc links through the
       # NDK's clang. API level 24 is the oldest Android that Termux supports.
-      - name: Build vp_shared tests
+      - name: Build tests
         run: |
           ndk_bin="${ANDROID_NDK_LATEST_HOME:?the runner image has no Android NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_x86_64_linux_android="$ndk_bin/x86_64-linux-android24-clang"
           export AR_x86_64_linux_android="$ndk_bin/llvm-ar"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
-          test_binary=$(
-            cargo test -p vp_shared --lib --target x86_64-linux-android --no-run \
-              --message-format=json-render-diagnostics |
-              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "vp_shared") | .executable'
-          )
-          test -f "$test_binary"
-          echo "TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+          test_dir="$RUNNER_TEMP/vp_tests"
+          mkdir "$test_dir"
+          cargo test -p vp_shared -p vp_js_runtime --lib --target x86_64-linux-android --no-run \
+            --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test) | "\(.target.name) \(.executable)"' |
+            while read -r name binary; do
+              install -m 755 "$binary" "$test_dir/$name"
+            done
+          echo "TEST_DIR=$test_dir" >> "$GITHUB_ENV"
+          # A dependency that does not build on Android, such as fspy, must not
+          # reach the global CLI.
+          cargo check -p vp_global_cli --target x86_64-linux-android
 
       - name: Enable KVM
         run: |
@@ -438,15 +526,16 @@ jobs:
       # directory, so the image has both directories that http.rs reads. The
       # action runs each script line in its own shell, and adb shell exits
       # with the status of the test binary.
-      - name: Run HTTP client tests in the emulator
+      - name: Run tests in the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: aosp_atd
           arch: x86_64
           script: |
-            adb push "$TEST_BINARY" /data/local/tmp/vp_shared_tests
-            adb shell "cd /data/local/tmp && chmod 755 vp_shared_tests && TMPDIR=/data/local/tmp ./vp_shared_tests http:: --test-threads=1"
+            adb push "$TEST_DIR" /data/local/tmp/
+            adb shell "cd /data/local/tmp/vp_tests && TMPDIR=/data/local/tmp ./vp_shared http:: --test-threads=1"
+            adb shell "cd /data/local/tmp/vp_tests && TMPDIR=/data/local/tmp ./vp_js_runtime --test-threads=1"
 
   lint:
     needs: detect-changes
@@ -505,6 +594,10 @@ jobs:
           exit 1
 
       - wait: rust-lint
+
+      # Some crates ship without a license file, so a new version needs a reviewed notice.
+      - name: Check Rust license notices
+        run: node packages/cli/update-rust-notices.ts --check
 
   # Cross-compiles the Windows release NAPI binding (vite-plus .node) and CLI
   # binaries (vp.exe, vp-shim.exe, vp-setup.exe) on a fast Linux runner with
@@ -1105,6 +1198,8 @@ jobs:
         with:
           save-cache: ${{ github.ref_name == 'main' }}
           cache-key: cli-snapshot-test-${{ matrix.target }}-ci
+          # The Linux GNU build generates the binding types.
+          reuse-rolldown-crates: ${{ matrix.target == 'aarch64-apple-darwin' }}
 
       - uses: ./.github/actions/setup-ci-node
 
@@ -1279,6 +1374,17 @@ jobs:
           VP_SNAP_ARTIFACTS_DIR: ${{ runner.temp }}/snapshot-artifacts
           VP_SNAP_REGISTRY_CACHE_DIR: ${{ runner.temp }}/snapshot-registry-cache
 
+      # A process that a signal stops prints no error. The macOS report names
+      # the signal, its sender, and the stack.
+      - name: Collect macOS crash reports
+        if: ${{ failure() && runner.os == 'macOS' }}
+        run: |
+          reports="$RUNNER_TEMP/snapshot-artifacts/crash-reports"
+          mkdir -p "$reports"
+          # One of the directories can be absent or hold files that the runner user cannot read.
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports \
+            -name '*.ips' -mtime -1 -print -exec cp {} "$reports/" \; || true
+
       - name: Upload snapshot diagnostics and timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1291,13 +1397,14 @@ jobs:
   # Runs the PTY snapshot suite (crates/vp_cli_snapshots) on Windows with
   # BOTH vp flavors, without a Rust toolchain on the runner: the test binary
   # and vpt arrive cross-compiled in the nextest archive from
-  # build-windows-tests, the global vp comes prebuilt from build-windows-cli,
-  # and the JS CLI is built here (skip-native) for the local flavor.
+  # build-windows-snapshot-tests, the global vp comes prebuilt from
+  # build-windows-cli, and the JS CLI is built here (skip-native) for the
+  # local flavor.
   cli-snapshot-test-windows:
     name: CLI snapshot test (Windows, shard ${{ matrix.shard }}/3)
     needs:
       - build-windows-cli
-      - build-windows-tests
+      - build-windows-snapshot-tests
     strategy:
       fail-fast: false
       matrix:
@@ -1670,13 +1777,14 @@ jobs:
   install-e2e-test:
     name: Local CLI `vp install` E2E test
     needs:
+      - detect-changes
       - build-cli-test-binaries
     runs-on: namespace-profile-linux-x64-default
     timeout-minutes: 20
     # Run if: not a PR, OR PR has 'test: install-e2e' label
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: install-e2e')
+      needs.detect-changes.outputs.install-e2e-label == 'true'
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: ./.github/actions/clone
@@ -1744,12 +1852,13 @@ jobs:
       # Override vp's project pins; sfw's embedded Node runtime is separate.
       VP_NODE_VERSION: '24.22.1'
     needs:
+      - detect-changes
       - build-cli-test-binaries
     # Run if: not a PR (push-to-main / workflow_dispatch), OR PR has 'test: sfw' label.
     # Heavy job (real registry traffic) — gated to avoid running on every PR.
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'test: sfw')
+      needs.detect-changes.outputs.sfw-label == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1872,6 +1981,7 @@ jobs:
       - docs-fmt
       - test
       - build-windows-tests
+      - build-windows-snapshot-tests
       - test-windows
       - build-windows-cli
       - test-musl

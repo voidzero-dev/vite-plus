@@ -86,6 +86,25 @@ describe('handleInstallResult', () => {
     expect(consoleError).toHaveBeenCalledWith(expect.any(String), failureMessage(7));
   });
 
+  it('tells the user what to do before the next install when a release-age policy blocks it', () => {
+    const report = createMigrationReport();
+
+    handleInstallResult(
+      {
+        status: 'failed',
+        durationMs: 1234,
+        exitCode: 1,
+        releaseAgeBlock: 'Your release-age policy blocks yuku@0.30.2. Wait.',
+      },
+      rootDir,
+      report,
+    );
+    expect(report.warnings).toEqual([
+      `Dependency installation failed (exit code 1). Your release-age policy blocks yuku@0.30.2. Wait. Then run \`vp install\` in ${rootDir}.`,
+    ]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it('records each pending build once across installs', () => {
     const report = createMigrationReport();
 

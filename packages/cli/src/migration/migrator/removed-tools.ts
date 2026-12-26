@@ -1,0 +1,647 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { Argument, ArrayExpression, Node } from '@oxc-project/types';
+import { isMap, isScalar, isSeq, parseAllDocuments } from 'yaml';
+
+import { listShellCommands } from '../../../binding/index.js';
+import type { JsonValue } from '../../utils/json-value.ts';
+import { displayRelative } from '../../utils/path.ts';
+import { SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
+import { isString, memberName, objectProperty, parseSource } from '../ast-utils.ts';
+import { collectInstallDependencyNames, sourceTreeMatches } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
+import { isNode } from '../vitest-v5/ast.ts';
+import type { DependencyBag } from './shared.ts';
+import {
+  COMMAND_LAUNCHERS,
+  LINT_STAGED_ALL_CONFIG_FILES,
+  readPackageJsonIfExists,
+  warnMigration,
+} from './shared.ts';
+
+type Manifest = DependencyBag & {
+  name?: string;
+  scripts?: Record<string, string>;
+  'lint-staged'?: JsonValue;
+};
+
+/** The package.json of the root, which comes first, and of each workspace package. */
+type Manifests = ReadonlyMap<string, Manifest | undefined>;
+
+const REPLACEMENTS = {
+  oxlint: 'vp lint',
+  eslint: 'vp lint',
+  oxfmt: 'vp fmt',
+  prettier: 'vp fmt',
+  tsdown: 'vp pack',
+  tsup: 'vp pack',
+  vitest: 'vp test',
+};
+const SCAN_OPTIONS = {
+  extensions: new Set([...SCRIPT_EXTENSIONS, '.yml', '.yaml', '.sh']),
+  fileNamePattern: /^\.lintstagedrc\.json$/,
+  includeExtensionless: true,
+  skipGitignoredDirs: true,
+};
+// Shipped code cannot rely on devDependencies, so a tool in it is another project's.
+// In tests a command or path is often data, as in `expect(parse('npx eslint .'))`.
+// Files such as `.cursorrules` are Markdown, and `.dockerignore` lists paths.
+const SKIPPED_FILE =
+  /^(?!\.github\/actions\/).*(?:(?:^|\/)(?:src|__\w+__|tests?|fixtures?)\/|\.(?:test|spec)\.\w+$)|(?:^|\/)(?:pnpm-lock\.yaml|\.\w+(?:ignore|rules))$/;
+// A larger file is generated.
+const MAX_FILE_LENGTH = 500_000;
+
+const EXECUTORS = new Set(['npx', 'bunx', 'pnpx']);
+const RUNNERS = new Set([...EXECUTORS, 'npm', 'pnpm', 'yarn', 'bun']);
+// Programs that run the command in their arguments. `RUN` is a Dockerfile instruction.
+const WRAPPERS = new Set(
+  'CMD command corepack cross-env cross-env-shell docker docker-compose dotenv ENTRYPOINT env exec find nice nohup RUN sudo time timeout xargs xvfb-run'.split(
+    ' ',
+  ),
+);
+// Programs that run commands given as quoted arguments.
+const LAUNCHERS = new Map([
+  ...COMMAND_LAUNCHERS,
+  ...['cross-env-shell', 'eval', 'run-p', 'run-s', 'start-server-and-test'].map(
+    (name): [string, () => boolean] => [name, () => true],
+  ),
+]);
+// Programs whose arguments are a script and what it gets.
+const RUNTIMES = new Set(['deno', 'node', 'tsx']);
+// Programs that only name a tool or remove its files.
+const INERT = new Set(['echo', 'git', 'printf', 'rm']);
+
+/** Where a command runs. */
+interface Place {
+  cwd: string;
+  /** Whether a part of `cwd` is unknown, as after `cd "$DIR"`. */
+  isGuess?: boolean;
+  /** The directories of the packages that `pnpm --filter` selects, instead of the one of `cwd`. */
+  packages?: Array<string>;
+  /** Whether a program in `node_modules/.bin` runs by its name alone, as after `npx`. */
+  hasBin?: boolean;
+  /** Whether strings are text for people, as in `console.log('npx eslint . failed')`. */
+  isText?: boolean;
+}
+
+const isAssignment = (word: string) => /^\w+=/.test(word);
+
+const isTool = (name: string) => Object.hasOwn(REPLACEMENTS, name);
+
+/** The name in `/usr/bin/env`, `npx.cmd`, or `eslint@9`. */
+const programName = (word: string) =>
+  word.replace(/^\/(?:\S*\/)?bin\//, '').replace(/(?<=.)(?:@[^/]*|\.cmd|\.exe)$/, '');
+
+/** Variables for the directory that a CI service checks the project out to. */
+const CHECKOUT_VARIABLE =
+  /^\$[{(]?(?:GITHUB_WORKSPACE|CI_PROJECT_DIR|Build\.SourcesDirectory)\b[})]?/;
+// Temporary directories, and where global packages and other programs are.
+const OUTSIDE_DIRECTORY =
+  /^(?:\$\{?RUNNER_TEMP\b|\$\(mktemp\b|\/(?:(?:var\/)?tmp|opt|usr\/(?:local\/)?lib)\b)/;
+
+const isInside = (parent: string, dir: string) =>
+  dir === parent || dir.startsWith(parent + path.sep);
+
+/** Write the GitHub Actions expressions in shell text as variables. */
+const expressionsToVariables = (text: string) =>
+  text
+    .replaceAll(/\$\{\{\s*github\.workspace\s*\}\}/g, '$GITHUB_WORKSPACE')
+    .replaceAll(/\$\{\{\s*runner\.temp\s*\}\}/g, '$RUNNER_TEMP')
+    .replaceAll(/\$\{\{.*?\}\}/g, '$x');
+
+const DIRECTORY_KEYS = ['working-directory', 'working_directory', 'workingDirectory'];
+// The YAML keys whose value is a command, in CI services, Lefthook, pre-commit, and Task.
+const COMMAND_KEY = /^(?:bash|cmds?|entry(?:point)?|run|.*commands?|.*script)$/;
+
+// Functions that run a command, such as `execSync` and the `$` of zx.
+const RUNS_COMMAND = /^(?:\$|exec|run|spawn|sh(?:ell)?\b)/;
+// Each line of these files has its own shell.
+const LINE_SHELLS = /^(?:Dockerfile|Containerfile|(?:GNU)?[Mm]akefile|[Jj]ustfile)/;
+const LINT_STAGED_CONFIG = /^(?:\.lintstagedrc|lint-staged\.config)\b/;
+const TOOL_NAME = new RegExp(Object.keys(REPLACEMENTS).join('|'));
+
+/** The text of a string, with `$x` for each part that is not literal. */
+function textOf(node: Node | null | undefined): string | undefined {
+  if (isString(node)) {
+    return node.value;
+  }
+  return node?.type === 'TemplateLiteral'
+    ? node.quasis.map(({ value }) => value.cooked ?? '').join('$x')
+    : undefined;
+}
+
+const wordsOf = (nodes: ArrayExpression['elements'] | Array<Argument>) =>
+  Array.from(nodes, (node) => textOf(node) ?? '$x');
+
+/** The tools that the commands in a file run and install in the workspace. */
+class ToolUses {
+  readonly used = new Set<string>();
+  readonly installed = new Set<string>();
+
+  constructor(
+    private readonly manifests: Manifests,
+    private readonly root: string,
+  ) {}
+
+  /** Enter a directory. After an unknown part, such as a variable, it is a guess. */
+  private enter({ cwd, isGuess = false, hasBin }: Place, dir: string): Place {
+    if (OUTSIDE_DIRECTORY.test(dir) && !isInside(this.root, dir)) {
+      return { cwd: os.tmpdir(), hasBin };
+    }
+    const target = dir
+      .replace(CHECKOUT_VARIABLE, () => this.root)
+      .replace(/^\$\{?PWD\b\}?/, () => cwd);
+    const [known] = target.split(/(?:^|[\\/])[^\\/]*[$*]/, 1);
+    const next = path.resolve(cwd, known);
+    // `~/repo` and `/app` are where CI and a container have this project.
+    const isCheckout = /^~./.test(known) || (path.isAbsolute(known) && !isInside(this.root, next));
+    // `cd "packages/$NAME"` and then `cd ../..`
+    const isAbove = isGuess && isInside(this.root, cwd) && !isInside(this.root, next);
+    return {
+      cwd: isCheckout || isAbove ? this.root : next,
+      isGuess: isGuess || isCheckout || known !== target,
+      hasBin,
+    };
+  }
+
+  /** The workspace packages that a command can run in, or none in another project. */
+  private packagesAt({ cwd, isGuess, packages }: Place): Array<string> {
+    // Nothing in the workspace is in a directory that a CI job creates, such as a second checkout.
+    if (!isGuess && !fs.existsSync(cwd)) {
+      return [];
+    }
+    for (let dir = cwd; ; dir = path.dirname(dir)) {
+      if (this.manifests.has(dir)) {
+        return packages ?? (isGuess ? [...this.manifests.keys()] : [dir]);
+      }
+      if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, 'package.json'))) {
+        return [];
+      }
+    }
+  }
+
+  /** The packages that a name or path selects. A pattern can select any package. */
+  private selectPackages(selector: string, cwd: string): Array<string> {
+    const named = [...this.manifests].flatMap(([dir, pkg]) =>
+      pkg?.name === selector || pkg?.name?.endsWith(`/${selector}`) ? [dir] : [],
+    );
+    if (named.length > 0) {
+      return named;
+    }
+    const dir = path.resolve(cwd, selector);
+    return this.manifests.has(dir) ? [dir] : [...this.manifests.keys()];
+  }
+
+  private use(tool: string, place: Place): void {
+    if (this.packagesAt(place).length > 0) {
+      this.used.add(tool);
+    }
+  }
+
+  /** Read a path such as `node_modules/.bin/eslint` or `node_modules/vitest/vitest.mjs`. */
+  private readPath(word: string, place: Place): void {
+    const [, parent = '', bin, tool = bin] =
+      /^(?:[^\s*]*=)?([^\s*]*?)(?:(?:node_modules[\\/]+)?\.bin[\\/]+([\w-]+)(?:\.cmd|\.exe)?|node_modules[\\/]+([\w-]+)[\\/](?:[^\s*]*\.[cm]?js|bin[\\/][\w-]+))$/.exec(
+        // `$(cd "$(dirname "$0")" && pwd)/node_modules/.bin/eslint`
+        word.replaceAll(/\$\((?:[^()]|\([^()]*\))*\)/g, '$x'),
+      ) ?? [];
+    if (tool) {
+      this.use(tool, this.enter(place, parent));
+    }
+  }
+
+  /** Read shell text. A `cd` applies to the commands after it. */
+  readShell(text: string, start: Place): void {
+    let place = start;
+    let previous = start;
+    const outer: Array<Place> = [];
+    const pushed: Array<Place> = [];
+    for (const command of listShellCommands(text)) {
+      const start = command.findIndex((word) => !isAssignment(word));
+      // `BIN=node_modules/.bin/eslint`
+      for (const assignment of start < 0 ? command : command.slice(0, start)) {
+        this.readPath(assignment, place);
+      }
+      if (start < 0) {
+        continue;
+      }
+      const words = command.slice(start);
+      // Make runs `@npx eslint` without printing the command.
+      const program = words[0].replace(/^[@-]+/, '');
+      if (program === '(') {
+        outer.push(place);
+      } else if (program === ')') {
+        place = outer.pop() ?? place;
+      } else if (program === 'popd') {
+        place = pushed.pop() ?? place;
+      } else if (program === 'cd' || program === 'pushd') {
+        const dir = words.slice(1).find((word) => !/^-./.test(word));
+        if (program === 'pushd') {
+          pushed.push(place);
+        }
+        const home = { cwd: os.homedir(), hasBin: place.hasBin };
+        const next = dir === '-' ? previous : dir ? this.enter(place, dir) : home;
+        [place, previous] = [next, place];
+      } else {
+        this.readCommand([program, ...words.slice(1)], place);
+      }
+    }
+  }
+
+  readCommand([program, ...args]: ReadonlyArray<string>, place: Place): void {
+    const name = programName(program);
+    if (INERT.has(name)) {
+      return;
+    }
+    if (RUNNERS.has(name)) {
+      this.readRunner(name, args, place);
+      return;
+    }
+    if (place.hasBin && isTool(name)) {
+      this.use(name, place);
+      return;
+    }
+    const isCommand = LAUNCHERS.get(name);
+    for (const [index, arg] of args.entries()) {
+      // `run-p eslint` and `concurrently npm:eslint` run package.json scripts.
+      if (/\s/.test(arg) && isCommand?.(args[index - 1] ?? '')) {
+        this.readShell(arg, place);
+      }
+    }
+    // The name of an image or of a file, as in `docker stop vitest` and `find . -name eslint`, runs nothing.
+    const canRunTool = (index: number) =>
+      name === 'find' ? /^-(?:exec|ok)/.test(args[index - 1]) : !/^(?:command|docker)/.test(name);
+    // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
+    const next = args.findIndex((arg, index) => {
+      const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
+      const isKnown = names.some((known) => known.has(programName(arg)));
+      return WRAPPERS.has(name)
+        ? isKnown || (place.hasBin && isTool(programName(arg)) && canRunTool(index))
+        : LAUNCHERS.has(programName(arg)) ||
+            (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
+    });
+    const isWrapper = next >= 0;
+    for (const word of [program, ...(isWrapper ? args.slice(0, next) : args)]) {
+      this.readPath(word, place);
+    }
+    if (isWrapper) {
+      this.readCommand(args.slice(next), place);
+    }
+  }
+
+  /** Read the arguments of a package manager, or of an executor such as `npx`. */
+  private readRunner(runner: string, args: ReadonlyArray<string>, start: Place): void {
+    const isNpm = runner === 'npm' || runner === 'npx';
+    let place: Place = { ...start, hasBin: true };
+    let isExec = EXECUTORS.has(runner);
+    let isRun = false;
+    const installed: Array<string> = [];
+    let isInstall = false;
+    const words = args.values();
+    // The options of the runner end at the script or program. After that, `-w` can mean `--write`.
+    for (const word of words) {
+      const [, option = word, inline] = /^(-[^=]*)=(.*)$/s.exec(word) ?? [];
+      const value = () => inline ?? words.next().value ?? '';
+      if (/^(?:-C|--cwd|--dir|--prefix)$/.test(option)) {
+        place = this.enter(place, value());
+      } else if (
+        isNpm ? /^(?:-w|--workspace)$/.test(option) : /^(?:-F|--filter|workspace)$/.test(option)
+      ) {
+        place = { ...place, packages: this.selectPackages(value(), place.cwd) };
+      } else if (/^(?:-r|--recursive|-ws|--workspaces|workspaces|foreach)$/.test(option)) {
+        place = { ...place, packages: [...this.manifests.keys()] };
+      } else if (/^(?:-w|--workspace-root)$/.test(option)) {
+        place = { ...place, packages: [this.root] };
+      } else if ((isNpm || isExec) && /^(?:-c|--call|--shell-mode)$/.test(option)) {
+        this.readShell(value(), place);
+      } else if (
+        /^(?:-p|--(?:package|loglevel|registry|reporter|workspace-concurrency|include|exclude|from))$/.test(
+          option,
+        )
+      ) {
+        value();
+      } else if (option.startsWith('-') || /^\$\w+$/.test(option)) {
+        continue;
+      } else if (isInstall) {
+        installed.push(programName(word));
+      } else if (!isExec && !isRun && /^(?:add|install|i)$/.test(option)) {
+        isInstall = true;
+      } else if (!isExec && !isRun && /^(?:exec|x|dlx)$/.test(option)) {
+        isExec = true;
+      } else if (!isExec && !isRun && option === 'run') {
+        isRun = true;
+      } else {
+        this.readRunnerCommand([word, ...words], place, { runner, isExec, isRun });
+        return;
+      }
+    }
+    if (this.packagesAt(place).length > 0) {
+      for (const tool of installed) {
+        this.installed.add(tool);
+      }
+    }
+  }
+
+  private readRunnerCommand(
+    words: Array<string>,
+    place: Place,
+    { runner, isExec, isRun }: { runner: string; isExec: boolean; isRun: boolean },
+  ): void {
+    const packages = this.packagesAt(place);
+    // `pnpm eslint` and `yarn run eslint` run a script of that name first.
+    const isShorthand =
+      runner !== 'npm' &&
+      !(isRun && runner === 'pnpm') &&
+      !packages.some((dir) => this.manifests.get(dir)?.scripts?.[words[0]] !== undefined);
+    if (isExec || isShorthand) {
+      this.readCommand(words, place);
+    }
+  }
+
+  /**
+   * Read the strings of a YAML file that are commands. As in GitHub Actions, a step runs in its
+   * `working-directory`, or in the default of its job or workflow, and each path starts at the root.
+   */
+  readYaml(node: unknown, place: Place, key: string): void {
+    if (isMap(node)) {
+      const dir = [
+        ...DIRECTORY_KEYS.map((name) => node.get(name)),
+        node.getIn(['defaults', 'run', 'working-directory']),
+      ].find((value) => typeof value === 'string');
+      const inner =
+        typeof dir === 'string'
+          ? this.enter({ cwd: this.root }, expressionsToVariables(dir))
+          : place;
+      for (const { key: name, value } of node.items) {
+        // Each value in a lint-staged config is a command.
+        this.readYaml(value, inner, place.hasBin ? key : String(name));
+      }
+      return;
+    }
+    const items = isSeq(node) ? node.items : [node];
+    if (COMMAND_KEY.test(key)) {
+      const words = items.flatMap((item) =>
+        isScalar(item) ? [expressionsToVariables(String(item.value))] : [],
+      );
+      if (words.length > 0 && isSeq(node) && /^(?:command|entrypoint)$/.test(key)) {
+        // `command: [npx, eslint, .]`
+        this.readCommand(words, place);
+      } else {
+        // The commands in a list run one after another in the same shell.
+        this.readShell(words.join('\n'), place);
+      }
+    }
+    for (const item of items) {
+      if (isMap(item) || isSeq(item)) {
+        this.readYaml(item, place, key);
+      }
+    }
+  }
+
+  /**
+   * Read the commands and paths in a script: each string, and arguments such as
+   * `spawn('pnpm', ['exec', 'eslint'])` and `path.join('node_modules', '.bin', 'eslint')`.
+   */
+  readCode(file: string, code: string, start: Place): void {
+    let program: Node;
+    try {
+      ({ program } = parseSource(file, code));
+    } catch {
+      // A CommonJS script can `return` at its top level.
+      code = `() => {${code.replace(/^#!.*/, '')}\n}`;
+      ({ program } = parseSource(file, code));
+    }
+    const nodes: Array<[Node, Place]> = [[program, start]];
+    for (let item = nodes.pop(); item; item = nodes.pop()) {
+      const [node, outer] = item;
+      let place = outer;
+      let read: Array<Node | null> = [];
+      if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+        const { callee, arguments: args } = node;
+        const name = callee.type === 'Identifier' ? callee.name : (memberName(callee) ?? '');
+        const object =
+          callee.type === 'MemberExpression'
+            ? code.slice(callee.object.start, callee.object.end)
+            : '';
+        const options = args.find((arg) => arg.type === 'ObjectExpression');
+        const cwd = options && objectProperty(options, 'cwd');
+        if (cwd) {
+          place = this.enter(place, textOf(cwd.value) ?? '$x');
+        }
+        const [first, list] = args;
+        if (RUNS_COMMAND.test(name)) {
+          place = { ...place, isText: false };
+        }
+        if (/^(?:console|process\.std\w+)$/.test(object) || name.endsWith('Error')) {
+          place = { ...place, isText: true };
+        } else if (name === 'resolve' && /require|import\.meta/i.test(object)) {
+          this.use(textOf(first)?.split('/')[0] ?? '', place);
+        } else if (name === 'join' || name === 'resolve') {
+          if (!place.isText) {
+            this.readPath(wordsOf(args).join('/'), place);
+          }
+          read = args;
+        } else if (list?.type === 'ArrayExpression') {
+          this.readWords([textOf(first) ?? '$x', ...wordsOf(list.elements)], place);
+        } else if (first?.type === 'ArrayExpression' && RUNS_COMMAND.test(name)) {
+          this.readWords(wordsOf(first.elements), place);
+        } else if (RUNS_COMMAND.test(name)) {
+          this.readText(textOf(first), place, true);
+        }
+      } else if (node.type === 'TaggedTemplateExpression') {
+        this.readText(
+          textOf(node.quasi),
+          place,
+          RUNS_COMMAND.test(code.slice(node.tag.start, node.tag.end).replace('Bun.', '')),
+        );
+      } else if (node.type === 'ArrayExpression') {
+        const words = wordsOf(node.elements);
+        // `['yarn', 'eslint']` is a list of names as often as a command.
+        if (!place.isText && (!/^(?:bun|pnpm|yarn)$/.test(words[0]) || !isTool(words[1]))) {
+          this.readWords(words, place);
+        }
+      } else if (node.type === 'BlockStatement') {
+        place = { ...place, isText: false };
+      } else {
+        // In code, a relative path starts at the file as often as at the package.
+        const text = textOf(node);
+        this.readText(text, place, false);
+        if (text?.startsWith('..') && !place.isText) {
+          this.readPath(text, { cwd: path.dirname(file) });
+        }
+      }
+      for (const value of Object.values(node)) {
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (isNode(child) && !(read.includes(child) && textOf(child) !== undefined)) {
+            nodes.push([child, place]);
+          }
+        }
+      }
+    }
+  }
+
+  /** Read a string in code. A text with several lines is only a command where it is executed. */
+  private readText(text: string | undefined, place: Place, isExecuted: boolean): void {
+    const isRead = isExecuted || !(place.isText || text?.trim().includes('\n'));
+    if (text && isRead && TOOL_NAME.test(text)) {
+      // A backtick is Markdown, as in "Error: `npx eslint .` failed".
+      this.readShell(text.replaceAll('`', "'"), place);
+    }
+  }
+
+  /** Read an array of arguments. The program can be a variable, as in `spawn(npm, ['exec', 'eslint'])`. */
+  private readWords(words: Array<string>, place: Place): void {
+    const [name = ''] = words;
+    if (/^(?:exec|dlx)$/.test(name)) {
+      this.readCommand(['npm', ...words], place);
+    } else if (/^(?:-F|--filter)$/.test(name)) {
+      this.readCommand(['pnpm', ...words], place);
+    } else if ([RUNNERS, WRAPPERS, LAUNCHERS].some((names) => names.has(programName(name)))) {
+      this.readCommand(words, place);
+    }
+  }
+
+  readFile(file: string, content: string, place: Place): void {
+    const extension = path.extname(file);
+    const isLintStaged = LINT_STAGED_CONFIG.test(path.basename(file));
+    if (isLintStaged) {
+      place = { ...place, hasBin: true };
+    }
+    // JSON is also YAML.
+    if (/^\.ya?ml$/.test(extension) || (isLintStaged && /^(?:\.json)?$/.test(extension))) {
+      // The check for duplicate keys takes seconds in a large file.
+      for (const document of parseAllDocuments(content, { uniqueKeys: false })) {
+        this.readYaml(document.contents, place, isLintStaged ? 'run' : '');
+      }
+    } else if (SCRIPT_EXTENSIONS.includes(extension)) {
+      this.readCode(file, content, place);
+    } else if (/^#!.*\b(?:node|bun|deno|tsx|zx)\b/.test(content)) {
+      this.readCode(`${file}.ts`, content, place);
+    } else if (LINE_SHELLS.test(path.basename(file))) {
+      const lines = content
+        .replaceAll(/^[ \t]*#.*\n/gm, '')
+        // `CMD ["npx", "eslint"]`
+        .replaceAll(
+          /^(\s*[A-Z]+\s*)\[(.*)\]\s*$/gm,
+          (_, name: string, args: string) => `${name} ${args.replaceAll(',', ' ')}`,
+        )
+        .split(/(?<!\\)\n/);
+      for (const line of lines) {
+        this.readShell(line, place);
+      }
+    } else if (/^(?!#!)|^#!.*sh\b/.test(content)) {
+      this.readShell(content, place);
+    }
+  }
+}
+
+/** The strings in a JSON value, such as the commands of lint-staged. */
+const stringsIn = (value: JsonValue | undefined): Array<string> =>
+  typeof value === 'object' && value !== null
+    ? Object.values(value).flatMap(stringsIn)
+    : [value].filter((item) => typeof item === 'string');
+
+/** The tools that the lint-staged commands of each package run. */
+export function collectLintStagedTools(
+  projectPaths: ReadonlyArray<string>,
+): Map<string, ReadonlySet<string>> {
+  const manifests = readManifests(projectPaths);
+  const tools = new Map<string, ReadonlySet<string>>();
+  for (const [dir, pkg] of manifests) {
+    const uses = new ToolUses(manifests, projectPaths[0]);
+    for (const command of stringsIn(pkg?.['lint-staged'])) {
+      uses.readShell(command, { cwd: dir, hasBin: true });
+    }
+    for (const name of LINT_STAGED_ALL_CONFIG_FILES) {
+      const file = path.join(dir, name);
+      try {
+        uses.readFile(file, fs.readFileSync(file, 'utf8'), { cwd: dir });
+      } catch {
+        // Most packages have no such file, and lint-staged cannot use an invalid one.
+      }
+    }
+    tools.set(dir, uses.used);
+  }
+  return tools;
+}
+
+const readManifests = (projectPaths: Iterable<string>): Manifests =>
+  new Map(
+    Array.from(projectPaths, (dir): [string, Manifest | undefined] => [
+      dir,
+      readPackageJsonIfExists(path.join(dir, 'package.json')),
+    ]),
+  );
+
+/**
+ * Warn about files that still use a tool this migration removed from the workspace.
+ * `before` lists the dependencies of the root and each workspace package at the start.
+ */
+export function warnRemovedToolUses(
+  before: ReadonlyMap<string, ReadonlySet<string>>,
+  report: MigrationReport,
+): void {
+  const [rootDir = ''] = before.keys();
+  const manifests = readManifests(before.keys());
+  const had = new Set([...before.values()].flatMap((names) => Array.from(names)));
+  const has = new Set(
+    [...manifests.values()].flatMap((pkg) => Array.from(collectInstallDependencyNames(pkg))),
+  );
+  const removed = Object.entries(REPLACEMENTS)
+    .filter(([tool]) => had.has(tool) && !has.has(tool))
+    .map(([tool, replacement]) => ({ tool, replacement, files: new Set<string>() }));
+  if (removed.length === 0) {
+    return;
+  }
+
+  function collectUses(file: string, read: (uses: ToolUses) => void) {
+    const uses = new ToolUses(manifests, rootDir);
+    try {
+      read(uses);
+    } catch {
+      // A file that cannot be read must not stop the migration.
+      return;
+    }
+    for (const { tool, files } of removed) {
+      // A file that installs the tool, as an end-to-end test does, runs its own copy.
+      if (uses.used.has(tool) && !uses.installed.has(tool)) {
+        files.add(displayRelative(file));
+      }
+    }
+  }
+
+  for (const [dir, pkg] of manifests) {
+    collectUses(path.join(dir, 'package.json'), (uses) => {
+      for (const command of [pkg?.scripts, pkg?.['lint-staged']].flatMap(stringsIn)) {
+        uses.readShell(command, { cwd: dir, hasBin: true });
+      }
+    });
+    const readFile = (content: string, file: string) => {
+      if (
+        content.length <= MAX_FILE_LENGTH &&
+        removed.some(({ tool }) => content.includes(tool)) &&
+        !content.includes('\0') &&
+        !SKIPPED_FILE.test(displayRelative(file, rootDir))
+      ) {
+        collectUses(file, (uses) => {
+          uses.readFile(file, content, { cwd: dir });
+        });
+      }
+      // Continue with the next file.
+      return false;
+    };
+    sourceTreeMatches(dir, readFile, SCAN_OPTIONS);
+  }
+  for (const { tool, replacement, files } of removed) {
+    if (files.size > 0) {
+      const names = [...files].toSorted().slice(0, 3).join(', ');
+      const more = files.size > 3 ? ` and ${files.size - 3} more` : '';
+      warnMigration(
+        `Migration removed ${tool}, but these files still use it: ${names}${more}. Use \`${replacement}\` in them instead, or install ${tool} again.`,
+        report,
+      );
+    }
+  }
+}

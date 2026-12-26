@@ -114,11 +114,11 @@ Other traps learned from `migrate-vitest-v5` and `migrate-jest`:
 Current cases:
 
 - `migrate-vite-oxlint-oxfmt`: Vite + Oxlint + Oxfmt → `lint`/`fmt` blocks (`reference: true`).
-- `migrate-eslint-prettier`: ESLint v9 flat config + Prettier → `lint`/`fmt` blocks (`reference: true`).
+- `migrate-eslint-prettier`: ESLint v10 flat config + Prettier → `lint`/`fmt` blocks (`reference: true`).
 - `migrate-tsup-tsx-library`: tsup dual ESM/CJS library + tsx scripts → `vp pack` + `vpx` (`reference: false`).
 - `migrate-husky-lint-staged`: Husky + lint-staged → `.vite-hooks/` + `vp staged` (`reference: false`).
 - `migrate-vitest-v5`: Vite 7 + Vitest 4 with V8 coverage, `@testing-library/jest-dom`, and custom matcher augmentations → Vite+ (Vitest 5). `vp migrate` upgrades to Vitest 5 and exits `0` with `REVIEW` items, leaving unawaited `.resolves` assertions failing at runtime, `Assertion<T>` generic declarations conflicting with jest-dom types, and scripts/config cleanup to finish (`reference: false`).
-- `migrate-jest`: Jest 29 + ts-jest + jsdom + `@testing-library/jest-dom` + custom `jest.Matchers` types, `moduleNameMapper` (`@/` alias and `.svg` mock), and `setupFiles`/`setupFilesAfterEnv` → Vite+ `vp test`. `vp migrate` only warns about Jest and leaves Jest tests and packages in place; the agent must port test config, `jest.*` → `vi` calls, matcher type declarations, setup imports (`@testing-library/jest-dom/vitest`), and remove Jest packages (`reference: false`).
+- `migrate-jest`: Jest 30 + ts-jest + jsdom + `@testing-library/jest-dom` + custom `jest.Matchers` types, `moduleNameMapper` (`@/` alias and `.svg` mock), and `setupFiles`/`setupFilesAfterEnv` → Vite+ `vp test`. `vp migrate` only warns about Jest and leaves Jest tests and packages in place; the agent must port test config, `jest.*` → `vi` calls, matcher type declarations, setup imports (`@testing-library/jest-dom/vitest`), and remove Jest packages (`reference: false`).
 
 ### Negative case for Jest setup imports
 

@@ -276,11 +276,14 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>, Error> {
     Ok(content.into())
 }
 
+/// How often to retry a failed download.
+pub const DOWNLOAD_RETRIES: usize = 3;
+
 fn download_backoff(url: &str) -> ExponentialBuilder {
     ExponentialBuilder::default()
         .with_jitter()
         .with_min_delay(vp_shared::retry_min_delay(url, Duration::from_millis(500)))
-        .with_max_times(3)
+        .with_max_times(DOWNLOAD_RETRIES)
 }
 
 /// Whether a failed request can succeed on a retry.
@@ -311,6 +314,7 @@ fn is_retryable_download_error(error: &Error) -> bool {
 pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
     url: &str,
     if_none_match: Option<&str>,
+    retries: usize,
 ) -> Result<CachedFetchResponse<T>, Error> {
     let client = vp_shared::shared_http_client()?;
 
@@ -351,7 +355,7 @@ pub async fn fetch_json_with_cache_headers<T: DeserializeOwned>(
             not_modified: false,
         })
     })
-    .retry(download_backoff(url))
+    .retry(download_backoff(url).with_max_times(retries))
     .when(is_retryable_download_error)
     .await
     .map_err(|e| Error::DownloadFailed {
@@ -813,9 +817,12 @@ mod tests {
             })
             .await;
 
-        let result =
-            fetch_json_with_cache_headers::<serde_json::Value>(&server.url("/index.json"), None)
-                .await;
+        let result = fetch_json_with_cache_headers::<serde_json::Value>(
+            &server.url("/index.json"),
+            None,
+            DOWNLOAD_RETRIES,
+        )
+        .await;
 
         assert!(matches!(result, Err(Error::DownloadFailed { .. })));
         index.assert_hits_async(1).await;
@@ -893,6 +900,7 @@ mod tests {
         let response = fetch_json_with_cache_headers::<serde_json::Value>(
             &server.url("/index.json"),
             Some("\"index\""),
+            DOWNLOAD_RETRIES,
         )
         .await
         .unwrap();

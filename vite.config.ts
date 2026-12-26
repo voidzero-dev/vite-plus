@@ -111,6 +111,7 @@ export default defineConfig({
           'ecosystem-ci/**/*',
           'evals/**/*.ts',
           'packages/*/build.ts',
+          'packages/cli/build/**/*.ts',
           'packages/tools/**/*.ts',
         ],
         rules: {
@@ -134,6 +135,10 @@ export default defineConfig({
     ],
   },
   test: {
+    // The root disk of a macOS CI runner can stop for about 6 s, and tests that
+    // write files wait for it. Vitest's 5 s default is also too short for some
+    // tests on slow runners.
+    testTimeout: 15_000,
     exclude: [
       './ecosystem-ci/**',
       './vite/**',
@@ -155,6 +160,8 @@ export default defineConfig({
       'evals/cases/*/fixture/**',
       'ecosystem-ci/*/**',
       'packages/cli/src/run-config.ts',
+      // Written by packages/cli/update-rust-notices.ts
+      'packages/cli/rust-notices.json',
       'vite',
       'rolldown',
     ],

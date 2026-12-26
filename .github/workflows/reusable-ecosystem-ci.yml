@@ -52,7 +52,7 @@ jobs:
           save-cache: false
           cache-key: cli-snapshot-test-${{ inputs.target }}-ci
 
-      - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+      - uses: ./.github/actions/setup-ci-node
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -390,8 +390,8 @@ jobs:
             # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
             vp-node-version: 24.22.1
             command: |
-              # OPFS setup can exceed the upstream 1-second hook timeout on CI.
-              vp test run --browser.name=chrome --hookTimeout=5000 --api.port="$ECOSYSTEM_VITEST_PORT"
+              # OPFS I/O can exceed the upstream 1-second hook and test timeouts on CI.
+              vp test run --browser.name=chrome --hookTimeout=5000 --testTimeout=5000 --api.port="$ECOSYSTEM_VITEST_PORT"
           - name: brazilian-utils
             node-version: 24
             # The WebDriverIO provider cannot connect to Chrome on Node 26 (see #3266).
@@ -407,6 +407,12 @@ jobs:
               (cd ../.. && vp exec rollup -c)
               vp run build
               vp run test --api.port="$ECOSYSTEM_VITEST_PORT"
+          - name: pkg-pr-registry-bridge
+            node-version: 24
+            command: |
+              vp check --fix
+              vp run build
+              vp test run
         exclude:
           # frm-stack uses Docker (testcontainers) which doesn't work the same way on Windows
           - os: namespace-profile-windows-4c-8g
@@ -450,6 +456,10 @@ jobs:
           - os: namespace-profile-windows-4c-8g
             project:
               name: brazilian-utils
+          # pkg-pr-registry-bridge upstream CI is ubuntu-only
+          - os: namespace-profile-windows-4c-8g
+            project:
+              name: pkg-pr-registry-bridge
 
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2

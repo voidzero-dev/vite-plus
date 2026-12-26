@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'tsdown';
 
 import { bundleSbom } from '../../scripts/bundle-sbom.ts';
+import { packPeerNames } from './build/bundle-tsdown.ts';
 
 const oxcNodeCli = fileURLToPath(new URL('../../oxc-node/packages/cli/', import.meta.url));
 
@@ -42,6 +43,15 @@ const fixVersionsPathPlugin = {
     return undefined;
   },
 };
+
+/**
+ * The bundled tsdown loads its optional peers at run time, so `package.json`
+ * declares them. Without this function, the CLI's own bundles would also import
+ * a peer such as `yaml` at run time, and a user project does not install it.
+ */
+const packPeers = packPeerNames();
+const alwaysBundle = (id: string) =>
+  packPeers.some((name) => id === name || id.startsWith(`${name}/`));
 
 export default defineConfig([
   // ESM — all entry points bundled to dist/
@@ -85,9 +95,17 @@ export default defineConfig([
     fixedExtension: false,
     shims: true,
     dts: true,
-    clean: true,
-    // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
-    deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+    // `build.ts` empties `dist` before it bundles tsdown into `dist/tsdown`.
+    clean: false,
+    deps: {
+      alwaysBundle,
+      neverBundle: [
+        // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
+        /\.\.\/binding\/index\.(js|cjs)/,
+        // The bundled tsdown, see `imports` in package.json
+        /^#tsdown/,
+      ],
+    },
     inputOptions: {
       resolve: {
         // Prefer ESM entry (module field) over CJS/UMD (main field) for bundled deps.
@@ -113,7 +131,7 @@ export default defineConfig([
     shims: true,
     dts: false,
     clean: false,
-    deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+    deps: { alwaysBundle, neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
     outputOptions: {
       codeSplitting: false,
     },
@@ -133,6 +151,7 @@ export default defineConfig([
     fixedExtension: true,
     dts: false,
     clean: false,
+    deps: { alwaysBundle },
     outputOptions: {
       codeSplitting: false,
     },
@@ -158,5 +177,6 @@ export default defineConfig([
     format: 'cjs',
     dts: false,
     clean: false,
+    deps: { alwaysBundle },
   },
 ]);

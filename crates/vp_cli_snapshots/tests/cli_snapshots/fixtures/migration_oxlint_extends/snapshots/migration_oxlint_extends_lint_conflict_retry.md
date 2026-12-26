@@ -83,7 +83,7 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • 1 config update applied
@@ -98,7 +98,6 @@ VITE+ - The Unified Toolchain for the Web
 ## `vpt print-file vite.config.mjs`
 
 ```
-// vp migrate: merged .oxlintrc.json (6e95c926c620f96efc4952a2de4580b0).
 import oxlintConfig1 from "./shared/nested/first.js";
 import oxlintConfig2 from "./shared/second.js";
 export default {

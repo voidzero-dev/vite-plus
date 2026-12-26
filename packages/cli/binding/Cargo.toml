@@ -1,6 +1,6 @@
 [package]
 name = "vite-plus-cli"
-version = "1.11.1"
+version = "1.12.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -30,7 +30,7 @@ staged-core = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }
 vp_app_target = { workspace = true }
-vp_command = { workspace = true }
+vp_command = { workspace = true, features = ["fspy"] }
 vp_cli_help = { workspace = true }
 vp_error = { workspace = true }
 vp_migration = { workspace = true }

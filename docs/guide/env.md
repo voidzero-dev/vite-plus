@@ -41,7 +41,7 @@ To select the project's Node.js version, Vite+ checks the current directory firs
 
 When the version is a range, Vite+ uses the highest installed release that matches, preferring LTS releases. It downloads a release only when none matches. To get a newer one, run `vp env install <version>`.
 
-If no directory declares a version, Vite+ uses the global default (`vp env default`) and then the latest LTS. For a template that does not support this version, `vp create` can [select another one](/guide/create#node-js-version-for-npm-templates).
+If no directory declares a version, Vite+ uses the global default (`vp env default`) and then the latest LTS. The default can also be [the Node.js of your system](#system-node-js-as-the-default). For a template that does not support this version, `vp create` can [select another one](/guide/create#node-js-version-for-npm-templates).
 
 The `lts` alias selects the newest LTS release. The `latest` alias selects the newest stable release, LTS or not, and skips pre-releases such as `27.0.0-alpha.0.0.0`. To use a pre-release, specify its exact version.
 
@@ -64,6 +64,24 @@ pmOnFail: ignore
 `runtimeOnFail: ignore` also affects other declared runtimes, including Bun and Deno. If the project relies on pnpm to manage them, consider that before enabling this setting. Switching an existing project to this policy can change runtime entries in `pnpm-lock.yaml` on the next install; review and commit those changes with the configuration.
 :::
 
+### System Node.js as the Default
+
+To keep the Node.js that you already have, for example from Homebrew or mise, set the default to `system`:
+
+```bash
+vp env default system
+```
+
+- A project that declares a version uses managed Node.js. This also applies to `VP_NODE_VERSION` and `vp env use`.
+- In any other directory, `node` runs the next `node` on `PATH` after the Vite+ shims. Vite+ downloads nothing. The `engines.node` of a package in `node_modules` does not select a version.
+- If `PATH` has no other `node`, Vite+ uses the latest LTS.
+
+npm comes with the selected Node.js, unless a [package-manager version](#package-manager-selection) is set. `vp` commands such as `vp exec`, `vp run`, and `vpx` follow the same rules. [Global packages](/guide/package-management/global-packages#storage-node-js-and-npm) use the latest LTS.
+
+Keep managed mode (`vp env on`) for this default. `vp env off` also prefers the system Node.js in projects that declare a version.
+
+If the next `node` belongs to a version manager, the manager selects the version. When it has none for the directory, the `node` after it on `PATH` runs. A manager that adds arguments to `node` can start the Vite+ shim again without end. The shim then stops with an error. Select a version in the manager, or set another default.
+
 ## Package-Manager Selection
 
 Package-manager selection uses this priority:
@@ -85,7 +103,7 @@ Package-manager selection uses this priority:
 | `VP_YARN_VERSION` | `yarn`, `yarnpkg`           |
 | `VP_BUN_VERSION`  | `bun`, `bunx`               |
 
-These variables accept a version, range, or npm dist-tag, such as `10.18.0`, `10`, `latest`, or `latest-10`, and override the matching shim's project and default versions. They do not change the manager or version selected by `vp install`.
+These variables accept a version, range, or npm dist-tag, such as `10.18.0`, `10`, `latest`, or `latest-10`, and override the matching shim's project and default versions. They do not change the manager or version selected by `vp install`. `VP_NPM_VERSION` also selects the npm for [global packages](/guide/package-management/global-packages#storage-node-js-and-npm).
 
 `vp env use pnpm@10.20.0` sets `VP_PNPM_VERSION` for the current shell, just as `vp env use node@22` sets `VP_NODE_VERSION`. Each package manager has its own override, so switching Yarn does not clear a pnpm override. `vp env use` does not set or clear `VP_PACKAGE_MANAGER`.
 
@@ -211,6 +229,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
 - `vp env default` shows the global Node.js default and each configured package-manager version. Bare versions set Node.js; qualified specs such as `pnpm@10.18.0` set that package manager's shim default without replacing the defaults for Bun, Yarn, or npm. `--unset` clears all defaults unless scoped.
 - `vp env default <version>` installs the selected versions before it saves them, so a failed download leaves the previous defaults unchanged. Use `--no-install` to save the defaults and download them on first use.
 - `vp env default <lts|latest>` and package-manager dist-tags such as `pnpm@latest` or `pnpm@latest-10` re-resolve on each use, so the default follows the tag, including new majors for `latest`. Other versions and ranges, such as `24` or `pnpm@10`, resolve to an exact version when set.
+- `vp env default system` uses the Node.js of your system in directories without a project version. See [System Node.js as the Default](#system-node-js-as-the-default).
 - `vp env pin` shows or writes project pins. Node.js pins use the current directory. Package-manager pins use the workspace root `package.json`, or the current project `package.json` outside a workspace. Pinning both components can update two different files.
 
   Existing `.node-version` and top-level `packageManager` fields keep being updated for compatibility. An existing `.nvmrc` is updated when it is the effective Node source in the current directory. Its comments and other non-version content are preserved. Otherwise Vite+ writes the matching `devEngines` entry.
@@ -228,7 +247,7 @@ The global CLI supports Tab completion in Bash, Zsh, Fish, Nushell, and PowerShe
   If Vite+ cannot confirm the older installation, it downloads and verifies the package manager. To prepare for offline use, run `vp env install pm` in the project while online.
 
 - `vp env uninstall` removes the Node.js version resolved from an explicit version or selector, such as `22` or `lts`. A selector resolves against the Node.js release index, not the installed versions, and ranges prefer LTS releases, so prefer an exact version. Package managers require a qualified exact version, such as `pnpm@10.18.0`. This removes all cached copies of that version across registries and integrity hashes.
-- `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. Cleaning Node.js also removes partial downloads left by interrupted installs.
+- `vp env clean` removes unused installs. Use `clean node`, `clean pm`, or a concrete manager. Current and configured-default versions are preserved. With the default `system`, the Node.js versions that global packages and Vite+ itself run on are preserved too. Cleaning Node.js also removes partial downloads left by interrupted installs.
 - `vp env exec` runs a command in the resolved environment. Use `--node` and `--package-manager`; `--npm` is an alias for `--package-manager npm@…`.
 - `vp node` uses the resolved Node.js runtime and exposes the selected package-manager path to child processes. It runs Node.js as is, so TypeScript files get Node.js type stripping only; [`vpx <file>`](/guide/vpx#running-scripts) runs them on the same runtime with full TypeScript support.
 
@@ -269,6 +288,7 @@ vp env use --unset pm         # Remove all package-manager session versions
 # Manage (global)
 vp env default lts            # Always use the latest LTS, including new majors
 vp env default node@24        # Pin the Node.js default to an exact version
+vp env default system         # Use the system Node.js without a project version
 vp env default pnpm@10        # Pin the pnpm default to an exact version
 vp env clean                  # Remove unused managed Node.js and package manager versions
 
@@ -390,18 +410,19 @@ VP_NODE_SKIP_SIGNATURE_VERIFY=1 vp env install 22
 
 ### Command Equivalents
 
-| Task                               | nvm                       | fnm                               | Vite+                               |
-| ---------------------------------- | ------------------------- | --------------------------------- | ----------------------------------- |
-| Install a version                  | `nvm install 18`          | `fnm install 18`                  | `vp env install 18`                 |
-| Use a version in the current shell | `nvm use 18`              | `fnm use 18`                      | `vp env use 18`                     |
-| Set the default version            | `nvm alias default 18`    | `fnm default 18`                  | `vp env default 18`                 |
-| Pin the project version            | Edit `.nvmrc`             | Edit `.node-version`              | `vp env pin 18`                     |
-| Show the current version           | `nvm current`             | `fnm current`                     | `vp env current`                    |
-| List installed versions            | `nvm ls`                  | `fnm list`                        | `vp env list node`                  |
-| List available versions            | `nvm ls-remote`           | `fnm list-remote`                 | `vp env list-remote node`           |
-| Run a command with a version       | `nvm exec 18 node app.js` | `fnm exec --using=18 node app.js` | `vp env exec --node 18 node app.js` |
-| Show the path of `node`            | `nvm which current`       |                                   | `vp env which node`                 |
-| Uninstall a version                | `nvm uninstall 16.20.2`   | `fnm uninstall 16.20.2`           | `vp env uninstall 16.20.2`          |
+| Task                               | nvm                        | fnm                               | Vite+                               |
+| ---------------------------------- | -------------------------- | --------------------------------- | ----------------------------------- |
+| Install a version                  | `nvm install 18`           | `fnm install 18`                  | `vp env install 18`                 |
+| Use a version in the current shell | `nvm use 18`               | `fnm use 18`                      | `vp env use 18`                     |
+| Set the default version            | `nvm alias default 18`     | `fnm default 18`                  | `vp env default 18`                 |
+| Use the system Node.js by default  | `nvm alias default system` | `fnm default system`              | `vp env default system`             |
+| Pin the project version            | Edit `.nvmrc`              | Edit `.node-version`              | `vp env pin 18`                     |
+| Show the current version           | `nvm current`              | `fnm current`                     | `vp env current`                    |
+| List installed versions            | `nvm ls`                   | `fnm list`                        | `vp env list node`                  |
+| List available versions            | `nvm ls-remote`            | `fnm list-remote`                 | `vp env list-remote node`           |
+| Run a command with a version       | `nvm exec 18 node app.js`  | `fnm exec --using=18 node app.js` | `vp env exec --node 18 node app.js` |
+| Show the path of `node`            | `nvm which current`        |                                   | `vp env which node`                 |
+| Uninstall a version                | `nvm uninstall 16.20.2`    | `fnm uninstall 16.20.2`           | `vp env uninstall 16.20.2`          |
 
 `vp env use` changes only the current shell, and it needs the shell setup from `vp env setup`. In Command Prompt, use `vp-use` instead. See [Setup](#setup).
 

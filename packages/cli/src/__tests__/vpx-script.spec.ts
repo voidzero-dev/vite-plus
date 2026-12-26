@@ -1,16 +1,20 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
 import {
   canRegisterSyncHooks,
+  createGlobMatcher,
+  createHelperResolver,
   HELPER_MODULE_NAME,
   isSupportedNodeVersion,
-  routeHelperRequires,
+  rejectLostFieldName,
   withRequireAsyncModuleCode,
   runtimeHelperSpecifier,
   SUPPORTED_NODE_RANGE,
@@ -289,6 +293,17 @@ describe('packageInvocation', () => {
     });
     expect(runPackage(['./tools'], dir)).toEqual({ command: 'dlx', args: ['./tools'] });
   });
+
+  it('does not take an `@` in an explicit path for a version', () => {
+    const dir = project({ '@scope/deploy.sh': '', 'tools@2/package.json': '{}' });
+    chmodSync(path.join(dir, '@scope/deploy.sh'), 0o755);
+    expect(runPackage(['./@scope/deploy.sh', 'x'], dir)).toEqual({
+      command: 'run',
+      file: path.join(dir, '@scope/deploy.sh'),
+      args: ['x'],
+    });
+    expect(runPackage(['./tools@2'], dir)).toEqual({ command: 'dlx', args: ['./tools@2'] });
+  });
 });
 
 describe('script hooks', () => {
@@ -355,17 +370,58 @@ describe('script hooks', () => {
   });
 
   it('resolves helper requires from this package and leaves other requests alone', () => {
-    /* oxlint-disable no-underscore-dangle -- Node.js' CommonJS resolver */
-    const Module = { _resolveFilename: (request: string) => `original:${request}` };
-    routeHelperRequires(Module);
-    const helper = Module._resolveFilename(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
+    // @ts-expect-error Node.js has `_resolveFilename` at runtime, but its declarations omit it.
+    const { _resolveFilename: resolveFilename }: { _resolveFilename: ResolveFilename } = Module;
+    const resolveHelper = createHelperResolver(resolveFilename);
+    const resolve = (request: string) =>
+      resolveHelper(request, { filename: '/project/main.cts', paths: [] }, false);
+    const helper = resolve(`${HELPER_MODULE_NAME}/helpers/defineProperty`);
     expect(helper).toMatch(/@oxc-project[\\/]runtime[\\/]/);
-    expect(path.isAbsolute(helper)).toBe(true);
-    expect(Module._resolveFilename('./local')).toBe('original:./local');
-    expect(Module._resolveFilename('@oxc-node/core/helpers/defineProperty')).toBe(
-      'original:@oxc-node/core/helpers/defineProperty',
-    );
-    /* oxlint-enable no-underscore-dangle */
+    expect(path.isAbsolute(helper ?? '')).toBe(true);
+    expect(resolve('./local')).toBeUndefined();
+    expect(resolve('@oxc-node/core/helpers/defineProperty')).toBeUndefined();
+  });
+
+  it('rejects a decorated field whose name the transform loses', () => {
+    const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
+    const compile = (element: string) =>
+      transformer.transform(
+        '/project/user.ts',
+        `const column: any = () => {}; const key = 'id'; class User { ${element} }`,
+      ).source;
+    const file = 'file:///project/user.ts';
+
+    for (const field of ["@column 'first-name' = 1;", '@column "name";', "@column 'null' = 1;"]) {
+      expect(() => rejectLostFieldName(file, compile(field))).toThrow(
+        "Failed to transform file:///project/user.ts: vpx does not support a standard decorator on an instance field with a quoted name, such as `@column 'first-name'`. Write the name in brackets: `@column ['first-name']`.",
+      );
+    }
+    for (const element of [
+      "@column ['first-name'] = 1;",
+      '@column name = 1;',
+      '@column null = 1;',
+      '@column [null] = 1;',
+      '@column [key] = 1;',
+      '@column 1 = 1;',
+      '@column #name = 1;',
+      "@column static 'first-name' = 1;",
+      "@column accessor 'first-name' = 1;",
+      "@column 'first-name'() {}",
+      "'first-name' = 1;",
+    ]) {
+      expect(() => rejectLostFieldName(file, compile(element))).not.toThrow();
+    }
+    // An ES module compiled to CommonJS calls the helper under another name.
+    expect(() =>
+      rejectLostFieldName(
+        file,
+        `const a = await __vite_ssr_import__("${HELPER_MODULE_NAME}/helpers/decorateElement"); (0, a.default)(_init2, 5, null, _member_dec, User);`,
+      ),
+    ).toThrow('Failed to transform');
+    // Text in a file without decorators is not a match.
+    expect(() =>
+      rejectLostFieldName(file, "const text = '_decorateElement(_init, 5, null, a, b)';"),
+    ).not.toThrow();
   });
 
   it("gives require() of a module with top-level await Node.js' error code", () => {
@@ -375,5 +431,66 @@ describe('script hooks', () => {
     expect(withRequireAsyncModuleCode(tla)).toMatchObject({ code: 'ERR_REQUIRE_ASYNC_MODULE' });
     const other = new Error('Failed to parse /x/a.ts');
     expect(withRequireAsyncModuleCode(other)).not.toHaveProperty('code');
+  });
+});
+
+const GLOB_PROJECT = {
+  'src/server.ts':
+    "export const routes = import.meta.glob(['./routes/**/*.ts', '!**/*.test.ts']);\n",
+  'src/routes/health.ts': '',
+  'src/routes/health.test.ts': '',
+  'src/routes/admin/users.ts': '',
+  'src/other.ts': '',
+};
+function transformServer(dir: string): string {
+  const file = path.join(dir, 'src/server.ts');
+  return new oxcNode.OxcTransformer(dir, HELPER_MODULE_NAME).transform(
+    file,
+    readFileSync(file, 'utf8'),
+  ).source;
+}
+
+describe('glob imports', () => {
+  // Recording stays on for the rest of this worker, as it does for a watched script.
+  beforeAll(() => oxcNode.enableWatchReport());
+  afterEach(() => {
+    oxcNode.setImportGlob(false);
+    oxcNode.takeWatchGlobs();
+  });
+
+  it('expands import.meta.glob only after the loader turns it on', () => {
+    const dir = project(GLOB_PROJECT);
+    // `OXC_IMPORT_GLOB=1` in the caller's environment turns it on from the start.
+    oxcNode.setImportGlob(false);
+    expect(transformServer(dir)).toContain('import.meta.glob(');
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    oxcNode.setImportGlob(true);
+    const source = transformServer(dir);
+    expect(source).not.toContain('import.meta.glob(');
+    expect(source).toContain('"./routes/health.ts": () => import("./routes/health.ts")');
+    expect(source).not.toContain('health.test.ts');
+  });
+
+  it('matches for the watcher what the transform listed', () => {
+    const dir = project(GLOB_PROJECT);
+    oxcNode.setImportGlob(true);
+    transformServer(dir);
+    const globs = oxcNode.takeWatchGlobs();
+    expect(globs).toHaveLength(1);
+    expect(oxcNode.takeWatchGlobs()).toEqual([]);
+
+    const [glob] = globs;
+    const base = glob.roots[0].base;
+    expect(glob.files).toEqual([`${base}/admin/users.ts`, `${base}/health.ts`]);
+
+    const matcher = createGlobMatcher(glob);
+    expect(glob.files?.every((file) => matcher.matches(file))).toBe(true);
+    expect(matcher.matches(`${base}/new.ts`)).toBe(true);
+    expect(matcher.matches(`${base}/new.test.ts`)).toBe(false);
+    expect(matcher.matches(`${base}/new.js`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/admin`)).toBe(true);
+    expect(matcher.mayEnter(`${base}/node_modules`)).toBe(false);
+    expect(matcher.mayEnter(`${base}/.cache`)).toBe(false);
   });
 });

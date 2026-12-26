@@ -375,6 +375,10 @@ struct Case {
     /// when a tool is unavailable, while invalid explicit overrides still fail.
     #[serde(default)]
     requires: Vec<RequiredTool>,
+    /// Ignore this case when `packages/cli/dist` is not built. Set for a
+    /// global case that runs the JS CLI.
+    #[serde(default, rename = "requires-js-build")]
+    requires_js_build: bool,
     /// Marks the trial `#[ignore]` (runnable with `cargo test -- --ignored`).
     #[serde(default)]
     ignore: bool,
@@ -586,6 +590,17 @@ impl CaseHome {
         // Best-effort: if linking fails, the case downloads the runtime.
         if seed_runtime && let Some(seed) = flavor::js_runtime_seed_dir() {
             flavor::link_dir(&seed, &vp_home.join(flavor::JS_RUNTIME_DIR));
+        }
+        // Yarn 4 unpacks packages with a WebAssembly module in worker threads.
+        // On arm64, V8 in Node.js 26 can publish a wrapper for the imports of
+        // that module before it flushes the instruction cache. Another worker
+        // then stops the process with SIGILL, and Yarn prints no error. The
+        // `async` mode unpacks in the main thread. Yarn 2 and 3 reject the
+        // setting in the environment but ignore it in the home directory.
+        // Remove this file when the Node.js releases of the suite contain the
+        // fix: <https://github.com/nodejs/node/issues/67467>
+        if cfg!(target_arch = "aarch64") {
+            std::fs::write(this.home.join(".yarnrc.yml"), "taskPoolMode: async\n").unwrap();
         }
         this
     }
@@ -1622,7 +1637,13 @@ fn run_case<'a>(
                         let status =
                             result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
                         let output = output.lock().unwrap().clone();
-                        (TerminationState::Exited(i64::from(status.exit_code())), output)
+                        // The PTY library reports 1 for every signal. Report
+                        // Ctrl+C as a shell does.
+                        let exit_code = match status.signal() {
+                            Some(signal) if signal.starts_with("Interrupt") => 130,
+                            _ => status.exit_code(),
+                        };
+                        (TerminationState::Exited(i64::from(exit_code)), output)
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let _ = killer.kill();
@@ -2054,10 +2075,10 @@ fn main() {
     let timings: Arc<Mutex<Vec<(String, Duration)>>> = Arc::new(Mutex::new(Vec::new()));
 
     // local-registry cases pack the checkout, which needs the built JS packages
-    // (`packages/cli/dist`). On a Rust-only checkout, such as
-    // `snapshot-test-global` without a prior `pnpm build`, that build is absent,
-    // so ignore those cases instead of failing the run; the full-build legs
-    // cover them.
+    // (`packages/cli/dist`), and `requires-js-build` cases run the JS CLI. On a
+    // Rust-only checkout, such as `snapshot-test-global` without a prior
+    // `pnpm build`, that build is absent, so ignore those cases instead of
+    // failing the run; the full-build legs cover them.
     let local_build_present = flavor::repo_root().join("packages/cli/dist/bin.js").is_file();
 
     let mut tests: Vec<libtest_mimic::Trial> = Vec::new();
@@ -2100,7 +2121,7 @@ fn main() {
                 let case = Arc::clone(&case);
                 let ignored = case.ignore
                     || required_tool_missing
-                    || (case.local_registry && !local_build_present);
+                    || ((case.local_registry || case.requires_js_build) && !local_build_present);
                 if prewarm_manifest.is_some() && !ignored && case.prewarm_package_managers {
                     archives
                         .env(case.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));

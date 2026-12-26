@@ -321,6 +321,10 @@ jobs:
           profile: ci
           target: x86_64-unknown-linux-gnu
 
+      # The build copies Vite's peer dependency ranges to packages/core/package.json.
+      - name: Update the lockfile
+        run: pnpm install --no-frozen-lockfile
+
       # A failed build keeps its changes, so that somebody can reproduce it.
       - name: Record the changes
         if: ${{ !cancelled() && env.NIGHTLY_BASE_TREE != '' }}
@@ -378,6 +382,7 @@ jobs:
             Cargo.toml \
             packages/cli/binding/index.cjs \
             packages/cli/binding/index.d.cts \
+            packages/cli/package.json \
             packages/core/package.json \
             packages/tools/.upstream-versions.json \
             pnpm-lock.yaml \

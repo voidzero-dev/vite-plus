@@ -68,8 +68,7 @@ pub async fn execute(
     let config = config::load_config().await?;
 
     let node = if scope.includes_node()
-        && config.node_shim_mode == ShimMode::SystemFirst
-        && let Some(bin_path) = crate::shim::dispatch::find_system_tool("node")
+        && let Some(bin_path) = config::select_system_node(&config, &cwd).await?
     {
         Some(NodeInfo {
             version: read_tool_version(&bin_path).await.unwrap_or_else(|| "unknown".into()),
@@ -100,8 +99,15 @@ pub async fn execute(
         None
     };
 
+    let mut unsupported = None;
     let package_manager = if scope.includes_package_managers() {
-        resolve_package_manager_info(&cwd, scope, &config).await?
+        match resolve_package_manager_info(&cwd, scope, &config).await {
+            Err(Error::Install(vp_error::Error::UnsupportedDeclaration(declaration))) => {
+                unsupported = Some(declaration);
+                None
+            }
+            info => info?,
+        }
     } else {
         None
     };
@@ -145,6 +151,19 @@ pub async fn execute(
         ]);
         print_rows("Package Manager", &rows);
     }
+    if let Some(declaration) = unsupported {
+        if scope.includes_node() {
+            vp_shared::output::print_stdout_line(format_args!(""));
+        }
+        print_rows(
+            "Package Manager",
+            &[
+                ("Declared".into(), declaration.declared.to_string()),
+                ("Source".into(), declaration.field.into()),
+                ("Status".into(), "not managed by Vite+".into()),
+            ],
+        );
+    }
 
     Ok(ExitStatus::default())
 }
@@ -158,7 +177,7 @@ async fn resolve_package_manager_info(
     let selected = if scope.package_manager().is_some() {
         None
     } else {
-        package_manager::resolve_current_spec(cwd).await?
+        package_manager::resolve_declared_spec(cwd)?
     };
     let selected_type = selected
         .as_ref()
@@ -218,9 +237,7 @@ async fn resolve_package_manager_info(
     };
     let Some(resolution) = resolution else {
         // A detected npm project without a version pin runs Node's bundled npm.
-        let bin_dir = if config.node_shim_mode == ShimMode::SystemFirst
-            && let Some(node_path) = crate::shim::dispatch::find_system_tool("node")
-        {
+        let bin_dir = if let Some(node_path) = config::select_system_node(config, cwd).await? {
             let node_path = crate::shim::dispatch::resolve_external_node_executable(node_path)
                 .map_err(|error| Error::Other(error.into()))?;
             node_path
@@ -236,34 +253,33 @@ async fn resolve_package_manager_info(
             )
             .get_bin_prefix()
         };
+        let executable = |name: &str| {
+            let path = bin_dir.join(name);
+            if cfg!(windows) { path.with_extension("cmd") } else { path }
+        };
         let bin_paths = selected_type
             .bin_names()
             .iter()
-            .map(|name| {
-                let path = bin_dir.join(name);
-                let path = if cfg!(windows) { path.with_extension("cmd") } else { path };
-                ((*name).to_string(), path.as_path().display().to_string())
-            })
+            .map(|name| ((*name).to_string(), executable(name).as_path().display().to_string()))
             .collect();
-        let manifest = bin_dir.join(if cfg!(windows) {
-            "node_modules/npm/package.json"
-        } else {
-            "../lib/node_modules/npm/package.json"
-        });
-        let version = tokio::fs::read_to_string(&manifest)
-            .await
-            .ok()
-            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-            .and_then(|manifest| manifest["version"].as_str().map(str::to_string));
+        let npm = executable("npm");
+        // `npm` can be a link to a shared package, a script, or a Corepack shim.
+        let version = vp_pm_cli::PackageManager::from_system_executable_offline(
+            vp_pm_cli::PackageManagerType::Npm,
+            &npm,
+            cwd,
+        )
+        .await
+        .map(|npm| npm.get_version().to_string());
         return Ok(Some(PackageManagerInfo {
             name: selected_type.to_string(),
-            version: version.clone().unwrap_or_else(|| "unknown".into()),
+            version: version.unwrap_or_else(|| "unknown".into()),
             source: "Node.js bundled npm".into(),
             source_path: None,
             project_root: selected
                 .and_then(|resolution| resolution.project_root)
                 .map(|path| path.as_path().display().to_string()),
-            installed: version.is_some(),
+            installed: tokio::fs::try_exists(&npm).await.unwrap_or(false),
             bin_paths,
             mode,
         }));

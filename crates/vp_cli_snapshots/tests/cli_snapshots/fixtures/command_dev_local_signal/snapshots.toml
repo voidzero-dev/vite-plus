@@ -21,3 +21,56 @@ skip-platforms = ["windows"]
 env = { NODE_OPTIONS = "--use-openssl-ca" }
 comment = "Node.js options, a preload, --debug, and an IPC channel of the launcher apply once, to Vite in the launcher process."
 steps = [{ argv = ["node", "probe-in-process.mjs"], tty = false, timeout = 60000 }]
+
+[[case]]
+name = "command_preview_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "A signal to the PID of project-local vp preview stops the server."
+steps = [{ argv = ["node", "probe-signals.mjs", "preview"], tty = false, timeout = 60000 }]
+
+# The watch probes start the launcher in its own process group, which the runner
+# does not stop. Each step timeout is longer than all deadlines of the probe, so
+# that the probe always stops that group itself.
+[[case]]
+name = "command_build_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp build --watch leaves no process."
+steps = [{ argv = ["node", "probe-watch.mjs", "build"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_test_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp test watch leaves no process, not even Vitest's watchdog."
+steps = [{ argv = ["node", "probe-watch.mjs", "test"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_pack_watch_local_signal"
+vp = "local"
+skip-platforms = ["windows"]
+comment = "SIGTERM or SIGINT to the PID of project-local vp pack --watch leaves no process."
+steps = [{ argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80000 }]
+
+[[case]]
+name = "command_dev_preview_global_signal"
+vp = "global"
+requires-js-build = true
+skip-platforms = ["windows"]
+comment = "Global vp dev and vp preview hand their PID to the server, so a signal to that PID stops it and frees the port."
+steps = [{ argv = ["node", "probe-signals.mjs", "dev", "preview"], tty = false, timeout = 90000 }]
+
+[[case]]
+name = "command_watch_global_signal"
+vp = "global"
+requires-js-build = true
+skip-platforms = ["windows"]
+comment = "Global vp build, vp test, and vp pack in watch mode hand their PID to the tool, so a signal to that PID leaves no process."
+steps = [
+  { argv = ["node", "probe-watch.mjs", "build"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "test"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "test-options-first"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80000 },
+  { argv = ["node", "probe-watch.mjs", "pack-false-path"], tty = false, timeout = 80000 },
+]

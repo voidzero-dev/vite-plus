@@ -181,7 +181,7 @@ fn qualifies_only_a_finished_chdir_value_that_names_a_subcommand() {
     }
 }
 
-fn fixture() -> (TempDir, std::path::PathBuf) {
+pub(crate) fn fixture() -> (TempDir, std::path::PathBuf) {
     let temp = TempDir::new().unwrap();
     let package = temp.path().join("node_modules/vite-plus");
     fs::create_dir_all(package.join("dist/completion")).unwrap();
@@ -221,6 +221,29 @@ fn checks_both_toolchain_versions_without_running_javascript() {
     )
     .unwrap();
     assert!(read_metadata(&dist, temp.path()).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn finds_the_first_test_word_after_options_and_their_values() {
+    let (temp, dist) = fixture();
+    for (args, expected) in [
+        (&["--coverage", "dev"][..], Some("dev")),
+        (&["--no-color", "--reporter=json", "watch"], Some("watch")),
+        (&["--reporter", "json", "-w", "dev"], Some("dev")),
+        (&["--silent", "--coverage", "dev"], Some("dev")),
+        (&["--project", "dev"], None),
+        (&["--silent", "dev"], None),
+        (&["--unknown", "dev", "watch"], Some("watch")),
+        (&["--project", "dev", "src", "watch"], Some("src")),
+        (&["--coverage", "--", "dev"], None),
+    ] {
+        let args: Vec<String> = args.iter().copied().map(String::from).collect();
+        assert_eq!(first_test_word(&args, temp.path(), &dist), expected, "{args:?}");
+    }
+    fs::remove_file(dist.join("completion/test.json")).unwrap();
+    let args = ["--coverage".to_owned(), "dev".to_owned()];
+    assert_eq!(first_test_word(&args, temp.path(), &dist), None);
 }
 
 #[test]

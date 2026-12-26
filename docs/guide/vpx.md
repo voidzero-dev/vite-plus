@@ -26,7 +26,7 @@ vpx [options] <pkg[@version]> [args...]
 
 ### Options
 
-- `-p, --package <name>` installs one or more additional packages before running the command
+- `-p, --package <name>` installs the named package before running the command. Repeat it for each package, including the one that provides the command
 - `-c, --shell-mode` executes the command inside a shell
 - `-s, --silent` suppresses Vite+ output and only shows the command output
 
@@ -75,13 +75,72 @@ A missing path, or a missing name with a TypeScript extension, is an error: `vpx
 ### Supported Syntax
 
 - TypeScript syntax that Node.js type stripping rejects: enums, namespaces, parameter properties, and JSX
-- Decorators with `"experimentalDecorators": true`, including `emitDecoratorMetadata`; standard decorators and `accessor` fields are not supported yet
-- tsconfig `paths` for `import`, `.js` imports that point at `.ts` files, and extensionless imports
+- Standard (TC39) decorators and `accessor` fields, or legacy decorators with `"experimentalDecorators": true`, including `emitDecoratorMetadata`
+- tsconfig `paths`, `.js` specifiers that point at `.ts` files, and extensionless ones, in `import` and `require()`
 - ESM and CommonJS, including `require()` of `.ts` files; a `.cts` file is CommonJS, so it uses `import x = require('...')` and `export =`, and `import`/`export` declarations there fail with an error that suggests renaming the file to `.mts`
 - TypeScript published in `node_modules`
+- `import.meta.glob` with relative patterns; see [Glob Imports](#glob-imports)
 - tsconfig `jsx`, `jsxImportSource`, `jsxFactory`, `jsxFragmentFactory`, `useDefineForClassFields`, and `verbatimModuleSyntax`; see [JSX](#jsx) and [tsconfig](#tsconfig) for the defaults
 
+::: warning
+Do not put a standard decorator on an instance field with a quoted name, such as `@column 'first-name' = 'Ada'`. `vpx` stops with an error. Write the name in brackets: `@column ['first-name'] = 'Ada'`. `vp build`, `vp pack`, and `vp test` accept the quoted name, but the decorator gets `null` as `context.name`, and `context.access` reads and writes a property named `"null"` instead of the field.
+:::
+
 `vpx` does not type-check. Run [`vp check`](/guide/check) for that.
+
+### Glob Imports
+
+A script can find modules by pattern with Vite's [`import.meta.glob`](https://vite.dev/guide/features.html#glob-import). `vpx` needs no Vite config for it:
+
+```ts
+// src/server.ts, next to src/routes/health.ts
+const routes = import.meta.glob('./routes/*.ts');
+console.log(Object.keys(routes)); // [ './routes/health.ts' ]
+
+for (const load of Object.values(routes)) {
+  const route = await load();
+}
+```
+
+`vpx` supports these forms:
+
+- A relative pattern (`./` or `../`), or an array of them. A pattern that starts with `!` removes matches: `'!**/*.test.ts'` removes the test files, and `'!**/__tests__/**'` removes a folder with all its files.
+- `eager: true`, which puts the modules in the object, in place of functions that import them. An eager call becomes static imports, so the modules run before the file's own imports, also when the call is in a branch that never runs. Set up the environment with `--env-file` or `--import`, not with `import './env.ts'`.
+- `import: '<name>'`, which takes one export of each module.
+- `base: './<folder>'`, which starts the patterns and the keys from another folder.
+- `exhaustive: true`, which also matches names that start with `.` and files in `node_modules`, and `caseSensitive: false`.
+
+The patterns and the options must be literals. An unsupported call throws a `TypeError` with the reason when the script runs it. `vpx` does not support:
+
+- Patterns that start with `/`, and aliases such as `@/routes/*.ts`. Vite resolves them with its project root and its config, which a script does not have.
+- Patterns that start with `**`. Write `'./**/*.ts'` instead of `'**/*.ts'`.
+- `query` and `as`. Node.js loads a matched file as a module, not as text or a URL.
+
+To read text files, take their paths from `Object.keys()`, which imports nothing:
+
+```ts
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const files = Object.keys(import.meta.glob('./sql/*.sql'));
+const sql = files.map((file) => readFileSync(join(import.meta.dirname, file), 'utf8'));
+```
+
+Each entry loads the file that its key names: `./routes/hello.js` loads `hello.js`, also when `hello.ts` is next to it.
+
+A file that uses `import.meta.glob` is an ES module, like any file that uses `import.meta`. `vpx` replaces each direct call with the object before the file runs. So `typeof import.meta.glob` is `'undefined'`, and a call with a cast, such as `(import.meta as any).glob()`, fails. `vpx` does not replace calls in JavaScript dependencies.
+
+A condition does not stop an eager call. If a script that also runs in Vite has an eager glob of `.vue` files behind `typeof import.meta.glob === 'function'`, Node.js still loads the `.vue` files and stops with a `SyntaxError`. Leave out `eager`, or move the call to its own file and import that file in the branch, for example with `await import('./pages.ts')`.
+
+[`vp pack`](/guide/pack) and [`vp build`](/guide/build) do not support every pattern that `vpx` supports, and print no warning when a pattern matches nothing. If you also bundle the script:
+
+- Write `{ts,tsx}` instead of `(ts|tsx)`, and `[1-3]` instead of `{1..3}`.
+- Write `'!**/*.test.ts'` instead of `'!./**/*.test.ts'`, and `'!**/__tests__/**'` instead of `'!**/__tests__'`.
+- Copy the text files that the script reads, for example with `vp pack ./src/server.ts --copy src/sql`.
+
+For the type of `import.meta.glob`, list `vite-plus/client` next to the Node.js types in the tsconfig: `"types": ["node", "vite-plus/client"]`. That entry also declares `import.meta.env`, which a script does not have. Pass the type of the modules as a type argument, such as `import.meta.glob<{ default: Handler }>('./routes/*.ts')`. Without it, each module is `unknown`.
+
+[`vpx --watch`](#watch-mode) runs the script again when a matching file is added, removed, or renamed.
 
 ### Options
 
@@ -115,7 +174,7 @@ node --import vite-plus/register --test ./test/example.test.ts
 NODE_OPTIONS='--import=vite-plus/register' node ./scripts/seed.ts
 ```
 
-Install `vite-plus` in the project first. Node.js resolves `vite-plus/register` from the project. The loader provides the same TypeScript transforms, tsconfig resolution, and source maps as `vpx`, and requires the same Node.js versions as Vite+.
+Install `vite-plus` in the project first. Node.js resolves `vite-plus/register` from the project. The loader provides the same TypeScript transforms, [glob imports](#glob-imports), tsconfig resolution, and source maps as `vpx`, and requires the same Node.js versions as Vite+.
 
 If a tool starts Node.js itself, add `--import vite-plus/register` to its Node.js arguments or `NODE_OPTIONS`. Replace an existing `--import tsx` argument with `--import vite-plus/register`. For example, an AVA configuration can use:
 
@@ -133,7 +192,7 @@ Keep the tool's existing TypeScript file patterns and other settings. A JavaScri
 
 To select a tsconfig, set `VP_SCRIPT_TSCONFIG=tsconfig.scripts.json`. The existing `TSX_TSCONFIG_PATH` variable also works, with `VP_SCRIPT_TSCONFIG` taking precedence. Otherwise the [usual tsconfig discovery](#tsconfig) applies. Each worker selects its config from its own environment, so workers can use different configs without changing their parent.
 
-Node.js owns its flags, test discovery, and native watch mode. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
+Node.js owns its flags, test discovery, and native watch mode. `node --watch` does not know the patterns of `import.meta.glob`, so it does not run the script again for a new file that matches one; [`vpx --watch`](#watch-mode) does. Eval and stdin can import TypeScript files, but their input text is not transformed. Modules loaded with `--require` run before modules loaded with `--import`. To load a TypeScript setup file, put `--import ./setup.ts` after `--import vite-plus/register`. Repeated imports of `vite-plus/register` are harmless, including when a tool already runs under `vpx`.
 
 The [compiler differences from tsx](#coming-from-tsx) also apply when you use `vite-plus/register`.
 
@@ -151,7 +210,17 @@ vpx --watch --include "./config/*.json" --exclude "src/**/*.test.ts" ./src/serve
 vpx --watch --inspect --clear-screen=false ./src/index.ts
 ```
 
-It watches every file the script imports or requires (in worker threads too, on Node.js 24 and later), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. `node_modules` is not watched unless `--include` names it. Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
+It watches every file the script imports or requires (in worker threads too), the tsconfig files `vpx` read and the ones they `extends`, the files a failed import looked for, so creating one reruns the script, and `--env-file` files. Imported files in `node_modules` are not watched unless `--include` names them.
+
+It also reruns the script when a file that matches an [`import.meta.glob`](#glob-imports) pattern is added, removed, or renamed, also in `node_modules`. An edit of a matching file reruns the script only when the script imported that file. For files that the script reads itself, add `--include` with a pattern relative to the working directory, such as `--include "./src/sql/*.sql"`. If each run creates or deletes files that the script's own pattern matches, add `--exclude` for these files. Otherwise, each run can start the next one.
+
+Some imports need an option too:
+
+- Vite bundles a config that the script loads with `loadConfigFromFile()`, so an edit of the config does not rerun the script. Name it with `--include ./vite.config.ts`.
+- A worker that starts from a string (`eval: true`) or with its own `execArgv` or `env` can go unwatched. Name the files it loads with `--include`.
+- A file that the script creates, imports, and deletes can rerun it in a loop too. Name it with `--exclude`.
+
+Press Return to rerun at once. Ctrl+C stops the script and the watcher; press it again to force kill. `vpx --watch --help` lists the options:
 
 - `--include <glob>` also watches matching files, and `--exclude <glob>` never watches them
 - `--clear-screen=false` (or `--no-clear-screen`) keeps the output of earlier runs; the screen is cleared only on a terminal
@@ -164,24 +233,32 @@ It watches every file the script imports or requires (in worker threads too, on 
 
 ### tsconfig
 
-`vpx` reads compiler options from a tsconfig but does not type-check with it. Each file uses the nearest `tsconfig.json` above it that includes it through `files`, `include`, `exclude`, or project `references`, as `tsc` does, and `extends` is followed. Files in `node_modules` use no tsconfig, and neither does a file that no tsconfig includes, so it gets the defaults below. Such a file still resolves `paths` aliases through the nearest `tsconfig.json` above it, as tsx does: with a root tsconfig whose `include` is `["src"]`, a script in `scripts/` can import the same aliases as `src/`. Because the config depends on the file's location, not on the working directory, `vpx` compiles a file the same way wherever it runs from.
+`vpx` reads compiler options from a tsconfig but does not type-check with it. Each file uses the nearest `tsconfig.json` above it that includes it through `files`, `include`, `exclude`, or project `references`, as `tsc` does, and `extends` is followed. `include` covers a JavaScript file only with `"allowJs": true`. Files in `node_modules` use no tsconfig, and neither does a file that no tsconfig includes, so it gets the defaults below. Such a file still resolves `paths` aliases through the nearest `tsconfig.json` above it, as tsx does: with a root tsconfig whose `include` is `["src"]`, a script in `scripts/` can import the same aliases as `src/`. Because the config depends on the file's location, not on the working directory, `vpx` compiles a file the same way wherever it runs from.
 
 `--tsconfig <path>` applies one config to every file instead, including files that config does not include. Without `--tsconfig`, `TSX_TSCONFIG_PATH`, `TS_NODE_PROJECT`, or `OXC_TSCONFIG_PATH` can select a config, in that order. If `--tsconfig` names a file that does not exist, `vpx` exits with an error. If one of these variables does, or a tsconfig fails to parse, `vpx` prints a warning and runs without that config.
 
 A file that no tsconfig applies to runs as if its `compilerOptions` were empty:
 
-| Option                            | Without a tsconfig                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `module`                          | The module format comes from `package.json` `"type"`: ESM with `"module"`, CommonJS otherwise. `.mts` is always ESM and `.cts` always CommonJS. With a tsconfig `module` of `node16`, `node18`, `nodenext`, `es2015`, or later, `.ts` and `.tsx` files run as ESM regardless of `"type"`; for the `node*` values, `tsc` and tsx follow `"type"` instead. |
-| `paths`, `baseUrl`                | None. Imports resolve as in Node.js, plus `.js` to `.ts` or `.tsx`, `.mjs` to `.mts`, `.cjs` to `.cts`, and extensionless imports.                                                                                                                                                                                                                       |
-| `useDefineForClassFields`         | `true`: class fields have `[[Define]]` semantics and run natively, as with a `target` of `ES2022` or later. A lower `target` switches to `[[Set]]` semantics, as in `tsc`.                                                                                                                                                                               |
-| `experimentalDecorators`          | `false`: a decorator fails with an error that asks for this option.                                                                                                                                                                                                                                                                                      |
-| `emitDecoratorMetadata`           | `false`.                                                                                                                                                                                                                                                                                                                                                 |
-| `jsx`, `jsxImportSource`          | The automatic runtime, importing `react/jsx-runtime` (see [JSX](#jsx)).                                                                                                                                                                                                                                                                                  |
-| `verbatimModuleSyntax`            | `false`: imports whose bindings are unused at runtime are removed, with their side effects.                                                                                                                                                                                                                                                              |
-| `rewriteRelativeImportExtensions` | `false`. `./file.ts` imports work either way.                                                                                                                                                                                                                                                                                                            |
+| Option                            | Without a tsconfig                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `module`                          | The module format comes from `package.json` `"type"`: ESM with `"module"`, CommonJS otherwise. `.mts` is always ESM and `.cts` always CommonJS. A file that uses `import` or `export` runs as ESM in any package; a tsconfig `module` can change that (see [CommonJS Packages](#commonjs-packages)). With a tsconfig `module` of `es2015`, `es2020`, `es2022`, or `esnext`, `.ts` and `.tsx` files run as ESM regardless of `"type"`. |
+| `paths`, `baseUrl`                | None. Imports resolve as in Node.js, plus `.js` to `.ts` or `.tsx`, `.mjs` to `.mts`, `.cjs` to `.cts`, and extensionless imports.                                                                                                                                                                                                                                                                                                    |
+| `useDefineForClassFields`         | `true`: class fields have `[[Define]]` semantics and run natively, as with a `target` of `ES2022` or later. In a class with decorators, they are compiled. A lower `target` switches to `[[Set]]` semantics, as in `tsc`.                                                                                                                                                                                                             |
+| `experimentalDecorators`          | `false`: decorators are standard ones, and a parameter decorator fails with an error that asks for this option.                                                                                                                                                                                                                                                                                                                       |
+| `emitDecoratorMetadata`           | `false`.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `jsx`, `jsxImportSource`          | The automatic runtime, importing `react/jsx-runtime` (see [JSX](#jsx)).                                                                                                                                                                                                                                                                                                                                                               |
+| `verbatimModuleSyntax`            | `false`: imports whose bindings are unused at runtime are removed, with their side effects.                                                                                                                                                                                                                                                                                                                                           |
+| `rewriteRelativeImportExtensions` | `false`. `./file.ts` imports work either way.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Types are removed, and enums, namespaces, and parameter properties are compiled, whatever the tsconfig says. `strict`, `lib`, and other type-checking options have no effect, and `target` only changes the class field default.
+
+### CommonJS Packages
+
+`vpx` compiles a `.ts` or `.tsx` file that uses `import` or `export` to CommonJS, as `tsc` does, when its `package.json` has `"type": "commonjs"` and its tsconfig `module` is `commonjs`, `node16`, `node18`, `node20`, or `nodenext`. With `"allowJs": true`, this applies to `.js` and `.jsx` files too. `__filename`, `__dirname`, and `require` work in such a file.
+
+The file runs as an ES module instead when it uses `import.meta` or top-level `await`, when `package.json` has no `"type"`, or on Node.js 22.18.0 to 22.22.2.
+
+`require()` finds the same files as `import`, in both the compiled output and your own calls. `./lib.js` and `./lib` find `lib.ts`, and tsconfig `paths` apply. When a compiled `lib.js` is next to `lib.ts`, a TypeScript file gets `lib.ts`, and a JavaScript file that names `./lib.js` gets `lib.js`. Node.js caches a relative `require()` per folder: if a JavaScript file and a TypeScript file in one folder both require `./lib.js`, both get the file that the first call found.
 
 ### JSX
 
@@ -220,9 +297,16 @@ JSX that depends on a compiler plugin is not supported. `vpx` compiles JSX only 
 `vp migrate` rewrites tsx commands in `package.json` scripts to `vpx` and removes the `tsx` devDependency once nothing uses it; see [tsx to `vpx`](/guide/migrate-rules#tsx-to-vpx). Most scripts that run with tsx run with `vpx` unchanged. These differences can need a change:
 
 - **JSX default**: without a tsconfig `jsx` option, tsx compiles JSX to `React.createElement()`, which needs `React` in scope, while `vpx` uses the automatic runtime. Set `"jsx": "react"` to keep the classic output. Because of its default, tsx also ignores a lone `/** @jsxImportSource … */` comment unless the file has `/** @jsxRuntime automatic */` or the tsconfig sets `"jsx": "react-jsx"`; `vpx` applies the comment on its own.
+- **tsconfig selection**: tsx takes one `tsconfig.json`, the nearest one to the working directory. `vpx` takes, for each file, the nearest one that includes the file (see [tsconfig](#tsconfig)), so a file in a package with its own `tsconfig.json` can get other options. To use one config for every file, pass `--tsconfig tsconfig.json`, or set `TSX_TSCONFIG_PATH=tsconfig.json` for `vite-plus/register`. `vpx` then applies the config to files that it does not include, too. tsx applies transform options such as `experimentalDecorators` only to files that the config includes, but it can still use `paths` and `baseUrl` to resolve imports from other files. With `"include": ["src"]`, for example, `scripts/seed.ts` gets the transform options of the config only under `vpx --tsconfig`.
+- **Legacy and standard decorators**: the selected tsconfig decides the kind. A file that gets another `experimentalDecorators` value under `vpx` changes between legacy and standard decorators, and `vp migrate` does not warn about it. A decorator can then get other arguments without an error from `vpx`. `vpx` rejects parameter decorators when `experimentalDecorators` is disabled.
+- **Decorated fields with a quoted name**: tsx runs a standard decorator on an instance field such as `@column 'first-name' = 'Ada'`, and `vpx` stops with an error. Write the name in brackets (see [Supported Syntax](#supported-syntax)).
 - **`.cts` files with `import` or `export`**: tsx compiles them to CommonJS, and `vpx` reports an error. Rename the file to `.mts`, or write it with `import x = require()` and `export =`.
-- **`import` in a CommonJS package**: in a package without `"type": "module"`, tsx compiles a `.ts` or `.js` file that uses `import`, `export`, or `import.meta` to CommonJS, so `__filename`, `__dirname`, and `require` still work. `vpx` runs such a file as an ES module, as Node.js does, so they are not defined, and a default import of it from an ES module gets its default export rather than the whole module. Use `import.meta.filename`, `import.meta.dirname`, and `createRequire(import.meta.url)` instead.
-- **`require()` resolution**: tsx maps `require('./a.js')` to `a.ts` and applies tsconfig `paths` to `require()`. `vpx` resolves `require()` as Node.js does, so write the `.ts` extension, and use `paths` aliases only with `import`.
+- **`import` in a CommonJS package**: in a package without `"type": "module"`, tsx compiles a `.ts` or `.js` file that uses `import`, `export`, or `import.meta` to CommonJS, so `__filename`, `__dirname`, and `require` still work. `vpx` does so only with `"type": "commonjs"` and a matching tsconfig `module` (see [CommonJS Packages](#commonjs-packages)). It runs other such files as ES modules, as Node.js does, so they are not defined, and a default import of it from an ES module gets its default export rather than the whole module. Use `import.meta.filename`, `import.meta.dirname`, and `createRequire(import.meta.url)` instead.
+- **Names from CommonJS modules**: when `vpx` runs a file as an ES module, Node.js stops the script if an import names something that Node.js cannot find in the source of a CommonJS module. Examples are `import { groupBy } from 'lodash'`, and `import { host } from './config'` when `config.js` contains `module.exports = { port: 3000, host: 'x' }`. With `import * as _ from 'lodash'`, `_.groupBy` is `undefined`. tsx compiles these imports to `require()` and reads the names at run time. Import the default export and read the names from it: `import _ from 'lodash'`.
+- **Types without `type`**: `export { Options } from './types'` fails with `vpx` when `Options` is an interface or a type alias, because the file runs as an ES module and `./types` has no such export. With tsx, the name is `undefined`. Write `export { type Options } from './types'` or `export type { Options }`. The tsconfig option [`isolatedModules`](https://www.typescriptlang.org/tsconfig/#isolatedModules) makes TypeScript report these exports.
+- **Default import of compiled CommonJS**: for a CommonJS module that sets `__esModule`, tsx gives `exports.default` to a default import. `vpx` gives the whole `module.exports`, as Node.js does, so read `.default` from it. `vp migrate` does not look for this difference.
+- **ES tsconfig `module`**: with a tsconfig `module` of `es2015`, `es2020`, `es2022`, or `esnext`, `vpx` runs every `.ts` and `.tsx` script as an ES module, while tsx ignores this option. A script that uses `require()` or `__dirname` without `import` or `export` then fails. A file that uses them and that `require()` or `--require` loads fails too when it imports or exports a type, for example with `import type`. Use `import`, or rename a `.ts` file to `.cts`.
+- **`module.exports` in an ES module**: in an `.mts` file, or a `.ts`, `.tsx`, or `.jsx` file of a `"type": "module"` package, tsx still defines `module` and `exports` when the script uses them, unless it has another `export`, `import.meta`, or a top-level `await`. `vpx` defines neither there, as in Node.js, so `module.exports` and `export =` fail. Use `export`, or rename a `.ts` or `.mts` script without `import` to `.cts`.
 - **Paths without an extension**: `tsx scripts/seed` runs `scripts/seed.ts`, while `vpx` takes `scripts/seed` for a package name (see [Files and Package Names](#files-and-package-names)) and does not find `./scripts/seed`. Write `vpx scripts/seed.ts`.
 - **Signals**: tsx turns `SIGINT` and `SIGTERM` into exit codes 130 and 143 and runs `process.on('exit')` handlers first. Under `vpx` the signal ends the script, as it does under Node.js, so clean up in a `process.on('SIGINT')` or `process.on('SIGTERM')` handler.
 - **Node.js version**: `vpx` needs Node.js `^22.18.0 || ^24.11.0 || >=26.0.0`, while tsx also runs on older releases.

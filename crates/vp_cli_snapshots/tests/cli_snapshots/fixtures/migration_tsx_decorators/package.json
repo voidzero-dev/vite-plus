@@ -1,0 +1,13 @@
+{
+  "name": "migration-tsx-decorators",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "tsx scripts/seed.ts",
+    "preload": "node --import tsx scripts/seed.ts"
+  },
+  "devDependencies": {
+    "tsx": "4.23.15"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

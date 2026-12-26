@@ -215,11 +215,12 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
         bin_dirs.push(resolve_node_bin_dir(&cwd, &modes).await?.as_path().display().to_string());
     }
     if scope.includes_package_managers() {
-        let selected = package_manager::resolve_current_spec(&cwd).await?.filter(|resolution| {
-            scope
-                .package_manager()
-                .is_none_or(|expected| expected == resolution.package_manager_type)
-        });
+        let selected =
+            package_manager::resolve_current_spec_in(&cwd, scope)?.filter(|resolution| {
+                scope
+                    .package_manager()
+                    .is_none_or(|expected| expected == resolution.package_manager_type)
+            });
         let selected_type = selected
             .as_ref()
             .map(|resolution| resolution.package_manager_type)
@@ -259,6 +260,7 @@ async fn print_env(cwd: AbsolutePathBuf, scope: Option<String>) -> Result<ExitSt
                 && !scope.includes_node()
             {
                 // Unpinned npm shares Node's bin directory, including in the pm-only scope.
+                // With the default `system`, the npm shim finds the npm of that Node.js.
                 bin_dirs.push(
                     resolve_node_bin_dir(&cwd, &modes).await?.as_path().display().to_string(),
                 );
@@ -288,6 +290,16 @@ async fn resolve_node_bin_dir(
         && let Some(bin_dir) = path.parent()
     {
         return Ok(bin_dir.to_absolute_path_buf());
+    }
+    if let Some(node) = config::select_default_system_node(config, cwd).await? {
+        return Ok(crate::shim::system_node::node_directory(&node).unwrap_or_else(|error| {
+            let directory = node.parent().unwrap_or(&node);
+            let path = directory.as_path().display();
+            vp_shared::output::warn(&format!(
+                "Failed to create a link to node: {error}. All tools in {path} come before the Vite+ shims."
+            ));
+            directory.to_absolute_path_buf()
+        }));
     }
 
     let resolution = config::resolve_version(cwd).await?;

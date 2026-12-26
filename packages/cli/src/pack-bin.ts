@@ -1,17 +1,19 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 
-import { cac } from 'cac';
 import type {
   InlineConfig,
+  Logger,
   ResolvedConfig,
   TsdownHandle,
   UserConfig,
   UserConfigFnContext,
-} from 'vite/pack';
-import { buildWithConfigs, resolveUserConfig, globalLogger, enableDebug } from 'vite/pack';
-import { camelizeFlags, createConcurrencyExecutor } from 'vite/pack/internal';
+} from '#tsdown';
+import { buildWithConfigs, enableDebug, globalLogger, resolveUserConfig, Rolldown } from '#tsdown';
+import { camelizeFlags, createConcurrencyExecutor } from '#tsdown/internal';
+import { cac } from 'cac';
 
 import { loadUserConfig } from './load-user-config.ts';
 import { resolvePackConfig, resolvePackFunction } from './pack-config.ts';
@@ -22,9 +24,12 @@ import {
   usesBundledTsrs,
   withTsrsWarningSuppressed,
 } from './pack-dts.ts';
+import { addRunnerEnvsPlugin } from './pack-env.ts';
 import { mergeFlags } from './pack-flags.ts';
+import { describeRolldownMismatch } from './pack-rolldown-range.ts';
 import { expandWorkspaceConfigs } from './pack-workspace.ts';
 import { rawConfigScope } from './raw-config-scope.ts';
+import { parseJsonObject } from './utils/json-value.ts';
 import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 // Matches a `.d.ts` / `.d.mts` / `.d.cts` importer.
@@ -84,6 +89,22 @@ function externalDtsTypeOnlyPlugin() {
       },
     },
   };
+}
+
+function isQuiet({ level }: Logger): boolean {
+  return level === 'error' || level === 'silent';
+}
+
+/**
+ * Warn through the loggers of the configs, so that `failOnWarn`, `suppressWarnings`,
+ * and `logLevel` apply. `warnOnce` also records a warning that `logLevel` hides, so
+ * quiet loggers come last.
+ */
+function warnOnceForConfigs(configs: Array<ResolvedConfig>, message: string): void {
+  const loggers = new Set(configs.map((config) => config.logger));
+  for (const logger of [...loggers].toSorted((a, b) => Number(isQuiet(a)) - Number(isQuiet(b)))) {
+    logger.warnOnce(message);
+  }
 }
 
 const cli = cac('vp pack');
@@ -153,6 +174,12 @@ cli
     if (input.length > 0) {
       flags.entry = input;
     }
+
+    const viteManifest = module.createRequire(import.meta.url).resolve('vite/package.json');
+    const rolldownMismatch = describeRolldownMismatch(
+      parseJsonObject(readFileSync(viteManifest, 'utf8')),
+      Rolldown.VERSION,
+    );
 
     async function runBuild(): Promise<TsdownHandle> {
       // The context that tsdown passes to a config function. `watch` acts on this build.
@@ -251,6 +278,8 @@ cli
           if (expanded.dts) {
             expanded.plugins = [expanded.plugins, externalDtsTypeOnlyPlugin()];
           }
+          // Last, so that it sees the changes of the other plugins to the config.
+          addRunnerEnvsPlugin(expanded, flags.filter);
           // --from-vite reads the file again for top-level plugins and aliases.
           // Defer factories so tsdown only initializes the plugins it consumes.
           const resolvedConfig = await rawConfigScope.run('pack', () =>
@@ -292,6 +321,9 @@ cli
       }
       if (flags.concurrency !== undefined && configs.some((config) => config.watch)) {
         globalLogger.warn('`--concurrency` is not supported in watch mode and will be ignored.');
+      }
+      if (rolldownMismatch) {
+        warnOnceForConfigs(configs, rolldownMismatch);
       }
       if (tsrsNotice) {
         tsrsNotice.config.logger.info(tsrsNotice.message());

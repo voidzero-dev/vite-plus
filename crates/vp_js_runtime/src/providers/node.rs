@@ -13,7 +13,7 @@ use vt_str::Str;
 use crate::provider::ShasumsSignature;
 use crate::{
     Error, Platform,
-    download::fetch_json_with_cache_headers,
+    download::{DOWNLOAD_RETRIES, fetch_json_with_cache_headers},
     platform::Os,
     provider::{ArchiveFormat, DownloadInfo, HashVerification, JsRuntimeProvider},
 };
@@ -115,7 +115,10 @@ impl NodeProvider {
             return Ok((version.to_string().into(), None));
         }
 
-        let index = match self.fetch_version_index().await {
+        // Installed matches need the index only to prefer LTS. Retries would delay every offline
+        // command by several seconds.
+        let retries = if matches.is_empty() { DOWNLOAD_RETRIES } else { 0 };
+        let index = match self.version_index(retries).await {
             Ok(index) => index,
             // Without an index, LTS status is unknown, but an installed match beats failing.
             Err(error) => {
@@ -142,6 +145,14 @@ impl NodeProvider {
                 Self::preferred_install(&matches, &cache.versions)
             }
         }
+    }
+
+    /// Find the install that [`Self::resolve_project_range`] selects without a network.
+    /// If no cached index shows which matches are LTS, the highest match wins.
+    pub async fn find_offline_install(&self, version_req: &str) -> Option<Str> {
+        let matches = self.matching_installs(version_req).await.ok()?;
+        let index = load_cache(&index_cache_path()).await.map_or_else(Vec::new, |c| c.versions);
+        Self::preferred_install(&matches, &index)
     }
 
     /// Resolve an LTS or `latest` alias from the cached version index without fetching it.
@@ -211,7 +222,7 @@ impl NodeProvider {
     const fn archive_format(platform: Platform) -> ArchiveFormat {
         match platform.os {
             Os::Windows => ArchiveFormat::Zip,
-            Os::Linux | Os::Darwin => ArchiveFormat::TarGz,
+            Os::Linux | Os::Android | Os::Darwin => ArchiveFormat::TarGz,
         }
     }
 
@@ -225,6 +236,11 @@ impl NodeProvider {
     ///
     /// Returns an error only if the download fails and no local cache exists.
     pub async fn fetch_version_index(&self) -> Result<Vec<NodeVersionEntry>, Error> {
+        self.version_index(DOWNLOAD_RETRIES).await
+    }
+
+    /// As [`Self::fetch_version_index`], with a limit for the retries of a failed request.
+    async fn version_index(&self, retries: usize) -> Result<Vec<NodeVersionEntry>, Error> {
         // VP_ENV_FORBIDDEN resolves no managed versions, even from the cache.
         crate::runtime::ensure_managed_node_allowed()?;
         let cache_path = index_cache_path();
@@ -232,7 +248,7 @@ impl NodeProvider {
         // Try to load from cache
         let Some(cache) = load_cache(&cache_path).await else {
             // No cache - must fetch
-            return self.fetch_and_cache(&cache_path).await;
+            return self.fetch_and_cache(&cache_path, retries).await;
         };
 
         // Another mirror can publish other versions, so only this mirror's cache
@@ -252,7 +268,7 @@ impl NodeProvider {
             // Cache expired - try conditional request with ETag if available
             if let Some(ref etag) = cache.etag {
                 tracing::debug!("Cache expired, trying conditional request with ETag");
-                match self.fetch_with_etag(etag, &cache, &cache_path).await {
+                match self.fetch_with_etag(etag, &cache, &cache_path, retries).await {
                     Ok(versions) => return Ok(versions),
                     Err(e) => {
                         // Network error with ETag request - return cached version
@@ -266,7 +282,7 @@ impl NodeProvider {
         // Full fetch. When the mirror cannot answer, any cached list still resolves
         // installed runtimes, which beats failing.
         tracing::debug!("Fetching the version index without a usable cache entry");
-        match self.fetch_and_cache(&cache_path).await {
+        match self.fetch_and_cache(&cache_path, retries).await {
             Ok(versions) => Ok(versions),
             Err(e) => {
                 tracing::warn!("Failed to fetch version index: {e}, using the cached index");
@@ -281,12 +297,14 @@ impl NodeProvider {
         etag: &str,
         cache: &VersionIndexCache,
         cache_path: &AbsolutePathBuf,
+        retries: usize,
     ) -> Result<Vec<NodeVersionEntry>, Error> {
         let base_url = get_dist_url();
         let index_url = vt_str::format!("{base_url}/index.json");
 
         let response =
-            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, Some(etag)).await?;
+            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, Some(etag), retries)
+                .await?;
 
         if response.not_modified {
             // Server confirmed data hasn't changed, refresh TTL
@@ -319,12 +337,14 @@ impl NodeProvider {
     async fn fetch_and_cache(
         &self,
         cache_path: &AbsolutePathBuf,
+        retries: usize,
     ) -> Result<Vec<NodeVersionEntry>, Error> {
         let base_url = get_dist_url();
         let index_url = vt_str::format!("{base_url}/index.json");
 
         let response =
-            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, None).await?;
+            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, None, retries)
+                .await?;
 
         let versions = response.body.ok_or_else(|| Error::VersionIndexParseFailed {
             reason: "Empty response body".into(),
@@ -651,6 +671,9 @@ impl JsRuntimeProvider for NodeProvider {
     fn platform_string(&self, platform: Platform) -> Str {
         let os = match platform.os {
             Os::Linux => "linux",
+            // Node.js publishes no Android archives, so only a custom mirror can have one.
+            // The Linux archives need glibc or musl and do not run on Android.
+            Os::Android => "android",
             Os::Darwin => "darwin",
             Os::Windows => "win",
         };
@@ -708,14 +731,14 @@ impl JsRuntimeProvider for NodeProvider {
     fn binary_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "node.exe".into(),
-            Os::Linux | Os::Darwin => "bin/node".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin/node".into(),
         }
     }
 
     fn bin_dir_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "".into(),
-            Os::Linux | Os::Darwin => "bin".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin".into(),
         }
     }
 
@@ -788,6 +811,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),
@@ -797,6 +821,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64-musl"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64-musl"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),
@@ -1357,12 +1382,14 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                 tokio::fs::write(path, "node").await.unwrap();
             }
             assert_eq!(provider.find_cached_version_offline("22.x").await, None);
+            assert_eq!(provider.find_offline_install("22.x").await, None);
             assert_eq!(
                 provider.find_cached_version_offline("25.x").await.as_deref(),
                 Some("25.1.0")
             );
             // Without the index, we cannot tell which matching version is LTS.
             assert_eq!(provider.find_cached_version_offline(">=24").await, None);
+            assert_eq!(provider.find_offline_install(">=24").await.as_deref(), Some("25.1.0"));
             assert!(!dir.join("index_cache.json").as_path().exists());
 
             provider.fetch_version_index().await.unwrap();
@@ -1370,6 +1397,7 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                 provider.find_cached_version_offline(">=24").await.as_deref(),
                 Some("24.11.0")
             );
+            assert_eq!(provider.find_offline_install(">=24").await.as_deref(), Some("24.11.0"));
         })
         .await;
     }
@@ -1383,7 +1411,7 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         let index = server
             .mock_async(|when, then| {
                 when.method(GET).path("/index.json");
-                then.status(404);
+                then.status(500);
             })
             .await;
         vp_shared::EnvConfig::with_vars_async(
@@ -1394,7 +1422,7 @@ fedcba987654  node-v22.13.1-win-x64.zip";
             |_| async {
                 let provider = NodeProvider::new();
                 let root = crate::cache::runtime_root();
-                // The index is needed only to rank the second match, and is not available.
+                // Only the second match needs the index. A failed request for it is not retried.
                 for (installed, requests) in [("22.12.0", 0), ("22.13.0", 1)] {
                     let binary = root
                         .join("node")
@@ -1409,6 +1437,7 @@ fedcba987654  node-v22.13.1-win-x64.zip";
                     index.assert_hits_async(requests).await;
                 }
                 assert!(provider.resolve_project_range("^24").await.is_err());
+                index.assert_hits_async(1 + 1 + DOWNLOAD_RETRIES).await;
             },
         )
         .await;

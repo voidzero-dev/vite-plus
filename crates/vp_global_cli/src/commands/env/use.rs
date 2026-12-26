@@ -140,16 +140,22 @@ pub async fn execute(
     let (scope, specs) = EnvSpecs::parse_requests(&requests)?;
     let uses_project_environment = specs.node.is_none() && specs.package_manager.is_none();
     let provider = vp_js_runtime::NodeProvider::new();
-    let node = if scope.includes_node() {
-        let (version, source) = if let Some(selector) = specs.node.as_deref() {
-            (config::resolve_version_alias(selector, &provider).await?, selector.to_string())
-        } else {
-            let resolution = config::resolve_version_from_files(&cwd).await?;
-            (resolution.version, resolution.source)
-        };
-        Some((version, source))
-    } else {
+    // With Node.js in the scope, `None` stands for the default `system`. It names no
+    // version for the session, so the command removes the override.
+    let node = if !scope.includes_node() {
         None
+    } else if let Some(selector) = specs.node.as_deref() {
+        Some((config::resolve_version_alias(selector, &provider).await?, selector.to_string()))
+    } else if let Ok(config) = config::load_config().await
+        && config::files_use_system_default(&config, &cwd).await?
+    {
+        // Warn about an invalid version in a project file.
+        config::resolve_project_version_source(config::pin_directory(&cwd).await, true).await?;
+        None
+    } else {
+        // Also with an unreadable config, because a pinned project does not need it.
+        let resolution = config::resolve_version_from_files(&cwd).await?;
+        Some((resolution.version, resolution.source))
     };
 
     let package_manager = if scope.includes_package_managers() {
@@ -169,16 +175,14 @@ pub async fn execute(
                 resolution.hash.map(|hash| hash.to_string()),
             ))
         } else {
-            package_manager::resolve_from_files_for(&cwd, scope.package_manager()).await?.map(
-                |resolution| {
-                    (
-                        resolution.package_manager_type,
-                        resolution.version.to_string(),
-                        resolution.source.to_string(),
-                        resolution.hash.map(|hash| hash.to_string()),
-                    )
-                },
-            )
+            package_manager::resolve_from_files_in(&cwd, scope).await?.map(|resolution| {
+                (
+                    resolution.package_manager_type,
+                    resolution.version.to_string(),
+                    resolution.source.to_string(),
+                    resolution.hash.map(|hash| hash.to_string()),
+                )
+            })
         }
     } else {
         None
@@ -186,21 +190,13 @@ pub async fn execute(
 
     // Check if already active and suppress output if requested.
     let unchanged = if silent_if_unchanged {
-        let node_unchanged = match &node {
-            Some((version, _)) => {
-                current_override(
-                    config::read_session_version().await,
-                    vp_shared::EnvConfig::get().node_version.clone(),
-                )
-                .as_deref()
-                    == Some(version)
-            }
-            None => true,
-        };
+        let node_unchanged = !scope.includes_node()
+            || config::read_session_override().await.as_ref()
+                == node.as_ref().map(|(version, _)| version);
         let package_manager_unchanged = match &package_manager {
             Some((kind, version, _, hash)) => {
                 let spec = package_manager_spec(version, hash.as_deref())?;
-                current_override(
+                config::current_override(
                     config::read_session_package_manager(*kind).await,
                     package_manager::environment_version(*kind),
                 )
@@ -210,7 +206,7 @@ pub async fn execute(
             None if uses_project_environment && scope.includes_package_managers() => {
                 let mut unchanged = true;
                 for kind in package_manager::selected(scope) {
-                    unchanged &= current_override(
+                    unchanged &= config::current_override(
                         config::read_session_package_manager(kind).await,
                         package_manager::environment_version(kind),
                     )
@@ -245,12 +241,13 @@ pub async fn execute(
     }
 
     if has_eval_wrapper() {
-        if let Some((version, _)) = &node {
+        if scope.includes_node() {
             config::delete_session_version().await?;
-            vp_shared::output::print_stdout_line(format_args!(
-                "{}",
-                format_export(&shell, VERSION_ENV_VAR, version)
-            ));
+            let line = match &node {
+                Some((version, _)) => format_export(&shell, VERSION_ENV_VAR, version),
+                None => format_unset(&shell, VERSION_ENV_VAR),
+            };
+            vp_shared::output::print_stdout_line(format_args!("{line}"));
         }
         if let Some((kind, version, _, hash)) = &package_manager {
             config::delete_session_package_manager(*kind).await?;
@@ -278,6 +275,8 @@ pub async fn execute(
         // No eval wrapper (CI or direct invocation) — write session file so shims can read it
         if let Some((version, _)) = &node {
             config::write_session_version(version).await?;
+        } else if scope.includes_node() {
+            config::delete_session_version().await?;
         }
         if let Some((kind, version, _, hash)) = &package_manager {
             config::write_session_package_manager(
@@ -294,6 +293,8 @@ pub async fn execute(
 
     if let Some((version, source)) = node {
         eprintln!("Using Node.js v{version} (resolved from {source})");
+    } else if scope.includes_node() {
+        eprintln!("Using the default Node.js: system");
     }
     if let Some((kind, version, source, _)) = package_manager {
         eprintln!("Using {kind} v{version} (resolved from {source})");
@@ -316,10 +317,6 @@ async fn ensure_components_installed(
     Ok(())
 }
 
-fn current_override(session: Option<String>, environment: Option<String>) -> Option<String> {
-    environment.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).or(session)
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(windows)]
@@ -330,7 +327,7 @@ mod tests {
     #[test]
     fn empty_environment_override_falls_back_to_session() {
         assert_eq!(
-            current_override(Some("pnpm@10.18.0".into()), Some("   ".into())).as_deref(),
+            config::current_override(Some("pnpm@10.18.0".into()), Some("   ".into())).as_deref(),
             Some("pnpm@10.18.0")
         );
     }

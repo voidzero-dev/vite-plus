@@ -18,6 +18,7 @@ import { parse as parseJsonc, stripComments } from 'jsonc-parser';
 import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
+import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
   hasConfigKey,
@@ -68,21 +69,29 @@ import { readLintConfigInWorker } from '../compat/runner.ts';
 import type { ConfigFiles } from '../detector.ts';
 import { detectConfigs, detectOxlintConfig } from '../detector.ts';
 import {
+  cleanUpMergedOxcConfigs,
   collectInstalledPackageCounts,
   hasDirectVitePlusInstallEntry,
+  hasMergedConfigMarker,
   oxlintMigrationMarker,
   prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
+  rewriteViteConfigArgs,
   resolveOxlintConfigExtends,
   prepareOxlintConfigModules,
   sanitizeMigratedOxlintConfig,
-  sanitizeInheritedJsPlugins,
   scriptRulesYamlForPackage,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import { createMigrationReport } from '../report.ts';
 import { importedName, SourceEditor } from '../vitest-v5/ast.ts';
 import { exportedConfigObjects } from '../vitest-v5/config-object.ts';
-import type { OxlintConfigMigration, OxlintModulePlan, PreparedOxlintConfigs } from './shared.ts';
+import type {
+  MergedOxcConfigs,
+  OxlintConfigFile,
+  OxlintConfigMigration,
+  OxlintModulePlan,
+  PreparedOxlintConfigs,
+} from './shared.ts';
 import {
   getCommandStartIndex,
   packageDeclaresRuntimeDependency,
@@ -235,15 +244,15 @@ export function rewriteLintStagedConfigFile(
  * Ensure vite.config.ts exists, create it if not
  * @returns The vite config filename
  */
-function ensureViteConfig(
+export function ensureViteConfig(
   projectPath: string,
   configs: ConfigFiles,
   silent = false,
   report?: MigrationReport,
-  useDefineConfig = true,
+  { useDefineConfig = true, filename = 'vite.config.ts' } = {},
 ): string {
   if (!configs.viteConfig) {
-    configs.viteConfig = 'vite.config.ts';
+    configs.viteConfig = filename;
     const viteConfigPath = path.join(projectPath, configs.viteConfig);
     const source = useDefineConfig
       ? `import { defineConfig } from '${VITE_PLUS_NAME}';\n\nexport default defineConfig({});\n`
@@ -253,7 +262,7 @@ function ensureViteConfig(
       report.createdViteConfigCount++;
     }
     if (!silent) {
-      promptLog.success(`✔ Created vite.config.ts in ${displayRelative(viteConfigPath)}`);
+      promptLog.success(`✔ Created ${filename} in ${displayRelative(viteConfigPath)}`);
     }
   }
   return configs.viteConfig;
@@ -270,7 +279,7 @@ function configImports(
   );
 }
 
-function tryConfigImports(
+export function tryConfigImports(
   filename: string,
   source: string,
   importPaths: ReadonlyArray<string>,
@@ -1612,7 +1621,8 @@ function collectConditionTargets(
   }
 }
 
-function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
+/** The targets of all conditions for a key of `imports` or `exports` in package.json. */
+export function matchSubpathMapTargets(map: JsonObject, request: string): Array<string> {
   if (Object.hasOwn(map, request)) {
     const exact = map[request];
     if (exact === null) {
@@ -2257,8 +2267,9 @@ function configArgMatchesTarget(
   return matchesResolvedConfigPath(effectiveCwd, normalized, targetRealPath);
 }
 
-function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
-  const configPaths: Array<string> = [];
+/** Find the config paths in the arguments, and the index of the argument that holds each path. */
+function findConfigArgs(args: ReadonlyArray<string>): Array<{ index: number; value: string }> {
+  const configArgs: Array<{ index: number; value: string }> = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') {
@@ -2266,31 +2277,35 @@ function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
     }
     if (arg === '-c' || arg === '--config') {
       if (i + 1 < args.length) {
-        configPaths.push(args[i + 1]);
         i++;
+        configArgs.push({ index: i, value: args[i] });
       }
       continue;
     }
     if (arg.startsWith('--config=')) {
       const value = arg.slice('--config='.length);
       if (value.length > 0) {
-        configPaths.push(value);
+        configArgs.push({ index: i, value });
       }
       continue;
     }
     if (arg.startsWith('-c=')) {
       const value = arg.slice('-c='.length);
       if (value.length > 0) {
-        configPaths.push(value);
+        configArgs.push({ index: i, value });
       }
       continue;
     }
     // `-c<path>` short attached value: `arg.startsWith('-c')` never matches long flags like `--check`.
     if (arg.startsWith('-c') && arg.length > 2) {
-      configPaths.push(arg.slice(2));
+      configArgs.push({ index: i, value: arg.slice(2) });
     }
   }
-  return configPaths;
+  return configArgs;
+}
+
+function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
+  return findConfigArgs(args).map(({ value }) => value);
 }
 
 function applyCdDirectory(
@@ -2335,6 +2350,9 @@ const PM_SCOPE_FLAGS_WITH_VALUE = new Set(['-F', '--filter', '--filter-prod', '-
 
 const PM_DIR_FLAGS_WITH_VALUE = new Set(['-C', '--dir', '--prefix', '--cwd']);
 
+// `pnpm --parallel` also implies `--recursive`.
+const PM_ALL_WORKSPACES_FLAGS = new Set(['-r', '--recursive', '--parallel', '-ws', '--workspaces']);
+
 const NPM_VALUE_FLAGS = new Set([
   '--loglevel',
   '--script-shell',
@@ -2352,6 +2370,12 @@ function normalizeCommandName(token: string): string {
     return base.slice(0, -4);
   }
   return base;
+}
+
+/** Split a flag and its attached value, such as in `--dir=a`, `-C=a`, or `-Ca`. */
+function splitPmFlag(option: string): { flag: string; value?: string } {
+  const match = /^(-[CF])=?(.+)$/.exec(option) ?? /^(--?[^=]+)=(.*)$/.exec(option);
+  return match ? { flag: match[1], value: match[2] } : { flag: option };
 }
 
 function resolvePmDirArg(
@@ -2419,87 +2443,91 @@ function resolveWorkspaceFilter(
   return { kind: 'none' };
 }
 
+/** Skip the options before the command of `vp`, such as in `vp -C packages/a fmt`. */
+function skipVpOptions(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+): PackageManagerWrapperResult {
+  let start = startIndex;
+  let cwd = currentCwd;
+  while (start < values.length && values[start].startsWith('-')) {
+    const option = values[start++];
+    if (option === '--') {
+      break;
+    }
+    if (option === '-C' || option === '--cwd') {
+      cwd = resolvePmDirArg(values[start++], cwd);
+      continue;
+    }
+    const inline = /^(?:-C=?|--cwd=)(.*)$/.exec(option)?.[1];
+    if (inline !== undefined) {
+      cwd = resolvePmDirArg(inline, cwd);
+    }
+  }
+  return { start, cwd };
+}
+
 function skipLeadingPackageManagerWrapper(
   values: ReadonlyArray<string>,
   startIndex: number,
   currentCwd: string | undefined,
   scriptContext?: WorkspaceScriptContext,
 ): PackageManagerWrapperResult {
-  const pm = normalizeCommandName(values[startIndex]);
-  if (pm === 'pnpx') {
-    let next = startIndex + 1;
-    if (values[next] === '-y' || values[next] === '--yes') {
-      next++;
-    }
-    if (values[next] === '--') {
-      next++;
-    }
-    return { start: next, cwd: currentCwd };
+  const name = normalizeCommandName(values[startIndex]);
+  const pm = name === 'pnpx' || name === 'vpx' ? 'npx' : name;
+  // Skip `exec`, `--yes`, and `--` at `index`.
+  const skipExec = (index: number) =>
+    index - 1 + getCommandStartIndex(['npx', ...values.slice(index)]);
+  if (pm === 'vp') {
+    const { start, cwd } = skipVpOptions(values, startIndex + 1, currentCwd);
+    return values[start] === 'exec' || values[start] === 'dlx'
+      ? { start: skipExec(start), cwd }
+      : { start: startIndex, cwd: currentCwd };
   }
   if (pm === 'pnpm' || pm === 'npm' || pm === 'yarn' || pm === 'bun') {
     let i = startIndex + 1;
     let cwd = currentCwd;
     let sawFlags = false;
+    let hasDirFlag = false;
+    let isWorkspaceRoot = false;
     let scopeFilterCount = 0;
     while (i < values.length && values[i].startsWith('-')) {
       sawFlags = true;
-      const flag = values[i];
-      if (flag === '--') {
-        i++;
+      const option = values[i++];
+      if (option === '--') {
         break;
       }
+      const { flag, value } = splitPmFlag(option);
       if (PM_DIR_FLAGS_WITH_VALUE.has(flag)) {
-        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(values[i + 1], cwd);
-        i += 2;
-        continue;
-      }
-      if (
-        flag.startsWith('-C=') ||
-        flag.startsWith('--dir=') ||
-        flag.startsWith('--prefix=') ||
-        flag.startsWith('--cwd=')
-      ) {
-        const eqIdx = flag.indexOf('=');
-        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
-        i++;
-        continue;
-      }
-      if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
-        scopeFilterCount++;
-        if (scopeFilterCount === 1 && scriptContext) {
-          const resolved = resolveWorkspaceFilter(values[i + 1], cwd, scriptContext);
-          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
-        } else {
-          cwd = undefined;
+        hasDirFlag = true;
+        const directory = value ?? values[i++];
+        // `npm --prefix a exec` finds the packages in `a`, but runs in the current directory.
+        if (pm !== 'npm') {
+          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(directory, cwd);
         }
-        i += 2;
-        continue;
-      }
-      if (flag === '--workspaces' || flag === '-ws' || flag === '-r' || flag === '--recursive') {
+      } else if (pm === 'pnpm' && (flag === '-w' || flag === '--workspace-root')) {
+        isWorkspaceRoot = true;
+      } else if (PM_SCOPE_FLAGS_WITH_VALUE.has(flag)) {
+        scopeFilterCount++;
+        const filter = value ?? values[i++];
+        const resolved =
+          scopeFilterCount === 1 && scriptContext
+            ? resolveWorkspaceFilter(filter, cwd, scriptContext)
+            : undefined;
+        cwd = resolved?.kind === 'dir' ? resolved.dir : undefined;
+      } else if (
+        PM_ALL_WORKSPACES_FLAGS.has(flag) ||
+        // Combined short options, such as `-rw` or `-wC../..`, can also select a directory.
+        (pm === 'pnpm' && /^-[^-]./.test(flag))
+      ) {
         scopeFilterCount++;
         cwd = undefined;
-        i++;
-        continue;
       }
-      if (
-        flag.startsWith('--filter=') ||
-        flag.startsWith('--filter-prod=') ||
-        flag.startsWith('--workspace=') ||
-        flag.startsWith('-F=') ||
-        flag.startsWith('-w=')
-      ) {
-        scopeFilterCount++;
-        const eqIdx = flag.indexOf('=');
-        if (scopeFilterCount === 1 && scriptContext) {
-          const resolved = resolveWorkspaceFilter(flag.slice(eqIdx + 1), cwd, scriptContext);
-          cwd = resolved.kind === 'dir' ? resolved.dir : undefined;
-        } else {
-          cwd = undefined;
-        }
-        i++;
-        continue;
-      }
-      i++;
+    }
+    if (pm === 'yarn' && values[i] === 'exec' && hasDirFlag) {
+      // Yarn 1 runs the command in the current directory, and later versions in the given one.
+      cwd = undefined;
     }
     if (pm === 'yarn' && values[i] === 'workspace' && i + 1 < values.length) {
       sawFlags = true;
@@ -2511,17 +2539,12 @@ function skipLeadingPackageManagerWrapper(
       }
       i += 2;
     }
-    if (sawFlags) {
-      if (values[i] === 'exec' || values[i] === 'x' || values[i] === 'dlx') {
-        i++;
-        if (values[i] === '--') {
-          i++;
-        }
-        return { start: i, cwd };
-      }
-      if (i < values.length && values[i] !== 'run' && values[i] !== 'run-script') {
-        return { start: i, cwd };
-      }
+    if (isWorkspaceRoot) {
+      // This also overrides `-C`.
+      cwd = scopeFilterCount > 0 ? undefined : scriptContext?.workspaceRootDir;
+    }
+    if (sawFlags && i < values.length && values[i] !== 'run' && values[i] !== 'run-script') {
+      return { start: skipExec(i), cwd };
     }
   }
   const normalizedStart = [pm, ...values.slice(startIndex + 1)];
@@ -2529,6 +2552,46 @@ function skipLeadingPackageManagerWrapper(
     start: startIndex + getCommandStartIndex(normalizedStart),
     cwd: currentCwd,
   };
+}
+
+const ENVIRONMENT_COMMANDS = new Set(['exec', 'env', 'cross-env']);
+
+/** Skip the environment variables before a command, such as in `FOO=1 cross-env CI=1 oxfmt`. */
+function skipEnvironment(values: ReadonlyArray<string>, startIndex: number): number {
+  let start = startIndex;
+  while (start < values.length) {
+    if (ENVIRONMENT_COMMANDS.has(normalizeCommandName(values[start]))) {
+      start++;
+      if (values[start] === '--') {
+        start++;
+      }
+    } else if (isEnvAssignment(values[start])) {
+      start++;
+    } else {
+      break;
+    }
+  }
+  return start;
+}
+
+/** Find the program that a command runs, such as `oxfmt` in `CI=1 pnpm -C a exec vp exec oxfmt`. */
+function skipCommandRunners(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+  scriptContext?: WorkspaceScriptContext,
+): PackageManagerWrapperResult {
+  let start = skipEnvironment(values, startIndex);
+  let cwd = currentCwd;
+  while (start < values.length) {
+    const wrapper = skipLeadingPackageManagerWrapper(values, start, cwd, scriptContext);
+    if (wrapper.start === start) {
+      break;
+    }
+    start = skipEnvironment(values, wrapper.start);
+    cwd = wrapper.cwd;
+  }
+  return { start, cwd };
 }
 
 interface PackageScriptInvocation {
@@ -3230,6 +3293,116 @@ function isHuskyInitSource(values: ReadonlyArray<string>, headIndex: number): bo
   );
 }
 
+interface ScriptCommand {
+  values: Array<string>;
+  /** The source ranges of `values`, if the shell parser supports the script. */
+  tokens?: Array<LiteralCommandToken>;
+  /** The directory of the command, or `undefined` when an earlier command can have changed it. */
+  cwd: string | undefined;
+}
+
+/** Split a script into commands and follow their directory changes. */
+function readScriptCommands(script: string, directory: string | undefined): Array<ScriptCommand> {
+  const parsed = parseLiteralCommands(script, true);
+  const commands: Array<Omit<ScriptCommand, 'cwd'>> = parsed
+    ? parsed.map((tokens) => ({ values: tokens.map(({ value }) => value), tokens }))
+    : scanFallbackShellSegments(script).map((values) => ({ values }));
+  let cwd = directory;
+  let hasDirectoryChange = false;
+  return commands.map(({ values, tokens }, index) => {
+    const operator =
+      index > 0 && tokens
+        ? script.slice(commands[index - 1].tokens?.at(-1)?.end, tokens[0].start).trim()
+        : undefined;
+    // Only a command after `&&` runs in the new directory for sure.
+    if (hasDirectoryChange && operator !== '&&') {
+      cwd = undefined;
+    }
+    const command = { values, tokens, cwd };
+    const start = values.findIndex(
+      (value) => !SHELL_PREFIX_KEYWORDS.has(value) && !isEnvAssignment(value),
+    );
+    const name = values[start];
+    if (name === 'cd') {
+      hasDirectoryChange = true;
+      // After `||`, the command does not always run.
+      cwd = operator === '||' ? undefined : applyCdDirectory(values.slice(start + 1), cwd);
+    } else if (
+      // `command cd a` and `builtin cd a` also change the directory.
+      values.some((value) => value === 'cd' || value === 'chdir') ||
+      (SHELL_STATE_COMMANDS.includes(name) &&
+        !NON_CWD_SHELL_STATE_COMMANDS.has(name) &&
+        !isHuskyInitSource(values, start))
+    ) {
+      hasDirectoryChange = true;
+      cwd = undefined;
+    }
+    return command;
+  });
+}
+
+interface OxcCommand {
+  tool: 'oxlint' | 'oxfmt';
+  /** The index of the first argument. */
+  index: number;
+  cwd: string | undefined;
+}
+
+/** Read the Oxlint or Oxfmt command that `skipCommandRunners` found. */
+function readOxcCommand(
+  values: ReadonlyArray<string>,
+  { start, cwd }: PackageManagerWrapperResult,
+): OxcCommand | undefined {
+  if (start >= values.length) {
+    return undefined;
+  }
+  const name = normalizeCommandName(values[start]);
+  if (name === 'vp') {
+    const command = skipVpOptions(values, start + 1, cwd);
+    const index = command.start + 1;
+    switch (values[command.start]) {
+      case 'lint':
+        return { tool: 'oxlint', index, cwd: command.cwd };
+      case 'fmt':
+      case 'format':
+        return { tool: 'oxfmt', index, cwd: command.cwd };
+      default:
+        return undefined;
+    }
+  }
+  // `npx oxfmt@latest`
+  const tool = name.split('@')[0];
+  return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
+}
+
+interface SelectedOxcConfig {
+  file: string;
+  /** The range of the path in the script. */
+  start: number;
+  end: number;
+}
+
+/**
+ * Find the config paths that the Oxlint and Oxfmt commands in a script select. The result leaves out
+ * a command whose directory is not clear, such as one behind `pnpm --filter`.
+ */
+export function findSelectedOxcConfigs(
+  script: string,
+  directory: string,
+): Array<SelectedOxcConfig> {
+  return readScriptCommands(script, directory).flatMap(({ values, tokens, cwd }) => {
+    const command = readOxcCommand(values, skipCommandRunners(values, 0, cwd));
+    const commandCwd = command?.cwd;
+    if (!tokens || !command || commandCwd === undefined) {
+      return [];
+    }
+    return findConfigArgs(values.slice(command.index)).map(({ index, value }) => {
+      const { start, end } = tokens[command.index + index];
+      return { file: path.resolve(commandCwd, value.replaceAll('\\', '/')), start, end };
+    });
+  });
+}
+
 const MAX_OXLINT_EXTENDS_DEPTH = 32;
 const SCRIPT_RUNNER_NAMES = ['pnpm', 'npm', 'yarn', 'bun', 'vpr'] as const;
 
@@ -3662,68 +3835,9 @@ function segmentReferencesOxcConfig(
     return false;
   }
 
-  let start = 0;
-  if (values[start] === 'exec') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-  }
-  const skipAssignments = () => {
-    while (start < values.length && isEnvAssignment(values[start])) {
-      start++;
-    }
-  };
-  skipAssignments();
-
-  const isCrossEnvShell = values[start] === 'cross-env-shell';
-  if (values[start] === 'cross-env' || isCrossEnvShell) {
-    start++;
-    skipAssignments();
-  }
-  while (start < values.length && commandBaseName(values[start]) === 'env') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-    if (values[start]?.startsWith('-')) {
-      break;
-    }
-    skipAssignments();
-  }
+  let start = skipEnvironment(values, 0);
   if (start >= values.length) {
     return false;
-  }
-
-  if (isCrossEnvShell) {
-    const remaining = values.slice(start);
-    if (
-      remaining.some((cmd) =>
-        scriptReferencesOxcConfig(
-          cmd,
-          currentCwd,
-          configKey,
-          targetRealPath,
-          targetBasename,
-          depth + 1,
-          scriptContext,
-        ),
-      )
-    ) {
-      return true;
-    }
-    return (
-      remaining.length > 1 &&
-      scriptReferencesOxcConfig(
-        remaining.join(' '),
-        currentCwd,
-        configKey,
-        targetRealPath,
-        targetBasename,
-        depth + 1,
-        scriptContext,
-      )
-    );
   }
 
   const scriptInvocationResult = tryEvaluatePackageScriptInvocation(
@@ -3743,19 +3857,13 @@ function segmentReferencesOxcConfig(
     return false;
   }
 
-  const wrapper = skipLeadingPackageManagerWrapper(values, start, currentCwd, scriptContext);
-  start = wrapper.start;
-  currentCwd = wrapper.cwd;
+  ({ start, cwd: currentCwd } = skipCommandRunners(values, start, currentCwd, scriptContext));
   if (start >= values.length) {
     return false;
   }
 
   if (values[start] === 'cross-env-shell') {
-    let nested = start + 1;
-    while (nested < values.length && isEnvAssignment(values[nested])) {
-      nested++;
-    }
-    const remaining = values.slice(nested);
+    const remaining = values.slice(skipEnvironment(values, start + 1));
     return (
       remaining.some((cmd) =>
         scriptReferencesOxcConfig(
@@ -3780,12 +3888,20 @@ function segmentReferencesOxcConfig(
         ))
     );
   }
-  if (values[start] === 'cross-env') {
-    start++;
-    skipAssignments();
-    if (start >= values.length) {
-      return false;
-    }
+
+  const oxcCommand = readOxcCommand(values, { start, cwd: currentCwd });
+  if (oxcCommand) {
+    return extractConfigPaths(values.slice(oxcCommand.index)).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        oxcCommand.cwd,
+        oxcCommand.tool,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
+    );
   }
 
   const executable = values[start];
@@ -3866,32 +3982,6 @@ function segmentReferencesOxcConfig(
   }
 
   const subArgs = values.slice(start + 1);
-  if (matchesCommandName(executable, 'oxlint')) {
-    return extractConfigPaths(subArgs).some((configArg) =>
-      selectedConfigArgReferencesTarget(
-        configArg,
-        currentCwd,
-        'oxlint',
-        configKey,
-        targetRealPath,
-        targetBasename,
-        scriptContext,
-      ),
-    );
-  }
-  if (matchesCommandName(executable, 'oxfmt')) {
-    return extractConfigPaths(subArgs).some((configArg) =>
-      selectedConfigArgReferencesTarget(
-        configArg,
-        currentCwd,
-        'oxfmt',
-        configKey,
-        targetRealPath,
-        targetBasename,
-        scriptContext,
-      ),
-    );
-  }
   if (matchesCommandName(executable, 'vite') || matchesCommandName(executable, 'tsdown')) {
     return extractConfigPaths(subArgs).some((configArg) =>
       selectedConfigArgReferencesTarget(
@@ -3933,87 +4023,9 @@ function segmentReferencesOxcConfig(
   }
 
   if (matchesCommandName(executable, 'vp')) {
-    let effectiveCwd = currentCwd;
-    let argIndex = start + 1;
-    while (argIndex < values.length) {
-      const arg = values[argIndex];
-      if (arg === '-C' || arg === '--cwd') {
-        const dirArg = values[argIndex + 1];
-        if (dirArg === undefined) {
-          return false;
-        }
-        effectiveCwd =
-          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex += 2;
-        continue;
-      }
-      if (arg.startsWith('-C=')) {
-        const dirArg = arg.slice(3);
-        effectiveCwd =
-          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg.startsWith('-C') && arg.length > 2) {
-        const dirArg = arg.slice(2);
-        effectiveCwd =
-          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg.startsWith('--cwd=')) {
-        const dirArg = arg.slice(6);
-        effectiveCwd =
-          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg === '--') {
-        argIndex++;
-        break;
-      }
-      if (arg.startsWith('-')) {
-        argIndex++;
-        continue;
-      }
-      break;
-    }
+    const { start: argIndex, cwd: effectiveCwd } = skipVpOptions(values, start + 1, currentCwd);
     const subcommand = values[argIndex];
     const vpSubArgs = values.slice(argIndex + 1);
-    if (subcommand === 'lint') {
-      return extractConfigPaths(vpSubArgs).some((configArg) =>
-        selectedConfigArgReferencesTarget(
-          configArg,
-          effectiveCwd,
-          'oxlint',
-          configKey,
-          targetRealPath,
-          targetBasename,
-          scriptContext,
-        ),
-      );
-    }
-    if (subcommand === 'fmt' || subcommand === 'format') {
-      return extractConfigPaths(vpSubArgs).some((configArg) =>
-        selectedConfigArgReferencesTarget(
-          configArg,
-          effectiveCwd,
-          'oxfmt',
-          configKey,
-          targetRealPath,
-          targetBasename,
-          scriptContext,
-        ),
-      );
-    }
     if (
       subcommand === 'build' ||
       subcommand === 'dev' ||
@@ -4078,69 +4090,18 @@ function scriptReferencesOxcConfig(
   ) {
     return false;
   }
-  const parsedSegments = parseLiteralCommands(script, true);
-  const segmentValues: Array<Array<string>> = parsedSegments
-    ? parsedSegments.map((tokens) => tokens.map((token) => token.value))
-    : scanFallbackShellSegments(script);
-
-  let currentCwd = cwd;
-  let hasDirectoryChange = false;
-  for (const [index, rawSegment] of segmentValues.entries()) {
-    const values =
-      extraArgs.length > 0 && index === segmentValues.length - 1
-        ? [...rawSegment, ...extraArgs]
-        : rawSegment;
-    if (index > 0 && hasDirectoryChange) {
-      if (!parsedSegments) {
-        currentCwd = undefined;
-      } else {
-        const prevEnd = parsedSegments[index - 1]?.at(-1)?.end;
-        const currStart = parsedSegments[index]?.[0]?.start;
-        if (
-          prevEnd !== undefined &&
-          currStart !== undefined &&
-          script.slice(prevEnd, currStart).trim() !== '&&'
-        ) {
-          currentCwd = undefined;
-        }
-      }
-    }
-    let headIndex = 0;
-    while (headIndex < values.length && SHELL_PREFIX_KEYWORDS.has(values[headIndex])) {
-      headIndex++;
-    }
-    const name = values[headIndex];
-    if (name === undefined) {
-      continue;
-    }
-    if (name === 'cd') {
-      hasDirectoryChange = true;
-      currentCwd = applyCdDirectory(values.slice(headIndex + 1), currentCwd);
-      continue;
-    }
-    if (isHuskyInitSource(values, headIndex) || NON_CWD_SHELL_STATE_COMMANDS.has(name)) {
-      continue;
-    }
-    if (SHELL_STATE_COMMANDS.includes(name) || name === 'chdir') {
-      hasDirectoryChange = true;
-      currentCwd = undefined;
-      continue;
-    }
-    if (
-      segmentReferencesOxcConfig(
-        values,
-        currentCwd,
-        configKey,
-        targetRealPath,
-        targetBasename,
-        depth,
-        scriptContext,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
+  const commands = readScriptCommands(script, cwd);
+  return commands.some(({ values, cwd: commandCwd }, index) =>
+    segmentReferencesOxcConfig(
+      index === commands.length - 1 ? [...values, ...extraArgs] : values,
+      commandCwd,
+      configKey,
+      targetRealPath,
+      targetBasename,
+      depth,
+      scriptContext,
+    ),
+  );
 }
 
 function collectRecordCommandStrings(record: JsonObject | YamlMapping): Array<string> {
@@ -4728,6 +4689,44 @@ function tryReadInjectedDefaults(
   }
 }
 
+function withoutSchema(config: ObjectExpression): ObjectExpression {
+  return {
+    ...config,
+    properties: config.properties.filter(
+      (property) => property.type !== 'Property' || propertyName(property.key) !== '$schema',
+    ),
+  };
+}
+
+/**
+ * Whether each `fmt` block has exactly the settings of the Oxfmt JSON config. An earlier run can have
+ * merged the file and kept it for a CI workflow or an editor. A config function has one block for each
+ * `return`. A block can have more route trees than the file, because Vite+ also adds them after a merge.
+ */
+function hasMergedOxfmtConfig(viteConfigPath: string, jsonConfigPath: string): boolean {
+  try {
+    const json = fs.readFileSync(jsonConfigPath, 'utf8');
+    const existing = existingConfigValues(viteConfigPath, 'fmt');
+    return !!existing?.values.every(({ text }) => {
+      const block = parseConfigObject(`(${text}\n)`);
+      if (!block) {
+        return false;
+      }
+      const patterns = objectProperty(block, 'ignorePatterns')?.value;
+      const routes =
+        patterns?.type === 'ArrayExpression'
+          ? patterns.elements.flatMap((entry) =>
+              isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
+            )
+          : [];
+      const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
+      return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
+    });
+  } catch {
+    return false;
+  }
+}
+
 function inspectExistingOxcConfigPreserve(
   projectPath: string,
   fullViteConfigPath: string | undefined,
@@ -4848,13 +4847,19 @@ function inspectExistingOxcConfigPreserve(
     return undefined;
   }
   const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-  if (
-    configKey === 'lint' &&
-    hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
-  ) {
+  const isMigrated =
+    configKey === 'lint'
+      ? hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
+      : hasMergedOxfmtConfig(fullViteConfigPath, fullJsonConfigPath);
+  if (isMigrated) {
     return { reason: 'migrated' };
   }
-  if (tryReadInjectedDefaults(fullViteConfigPath, configKey)) {
+  // A new config replaces the default block. The merged settings of a kept config can look the same,
+  // but another merge would apply later edits of that config without a question.
+  if (
+    !hasMergedConfigMarker(viteConfigSource, fullJsonConfigPath, projectPath) &&
+    tryReadInjectedDefaults(fullViteConfigPath, configKey)
+  ) {
     return undefined;
   }
   return { reason: 'existing-config' };
@@ -5012,7 +5017,7 @@ function unwrapSingleDefineConfigCall(node: Node): Node {
   return unwrapped;
 }
 
-function walkAstNodes(
+export function walkAstNodes(
   node: Node,
   parent: Node | undefined,
   visit: (node: Node, parent: Node | undefined) => void,
@@ -5850,6 +5855,8 @@ export interface MergeViteConfigOptions {
   eslintMigrated?: boolean;
   /** Workspace glob patterns for discovering member directories whose Vite configs or scripts may reference root Oxc configs. */
   workspacePatterns?: ReadonlyArray<string>;
+  /** Record merged JSON configs here and leave their removal to the caller. */
+  merged?: MergedOxcConfigs;
 }
 
 /**
@@ -5868,6 +5875,7 @@ export function mergeViteConfigFiles(
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   options?: MergeViteConfigOptions,
 ): void {
+  const merged = options?.merged ?? preparedOxlintConfigs?.merged;
   const configs = detectConfigs(projectPath);
   // A package that declares oxlint or oxfmt at runtime keeps running that tool, which
   // still reads its standalone config.
@@ -5932,11 +5940,23 @@ export function mergeViteConfigFiles(
       workspaceRoot,
       preparedOxlintConfigs,
       options?.eslintMigrated === true,
+      merged,
     );
   }
   if (oxfmtConfig && !skipOxfmt) {
     // merge oxfmt config into vite.config.ts
-    mergeAndRemoveJsonConfig(projectPath, viteConfig, oxfmtConfig, 'fmt', silent, report);
+    mergeAndRemoveJsonConfig(
+      projectPath,
+      viteConfig,
+      oxfmtConfig,
+      'fmt',
+      silent,
+      report,
+      undefined,
+      merged !== undefined,
+      false,
+      merged,
+    );
   }
 }
 
@@ -5955,6 +5975,8 @@ export function retryPreservedOxlintConfigs(
     workspaceRoot,
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
+  const mergedBefore: MergedOxcConfigs = new Map();
+  const merged: MergedOxcConfigs = new Map();
   let updated = false;
   for (const [filename, migration] of prepared.configs) {
     const projectPath = path.dirname(filename);
@@ -5966,6 +5988,9 @@ export function retryPreservedOxlintConfigs(
       if (!(migration instanceof Error)) {
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
+        if (migration.migrated) {
+          mergedBefore.set(filename, existingViteConfig);
+        }
       }
       continue;
     }
@@ -5982,10 +6007,34 @@ export function retryPreservedOxlintConfigs(
       packages,
       workspaceRoot,
       prepared,
+      undefined,
+      merged,
     );
     updated ||= !(migration instanceof Error) && migration.migrated === true;
   }
-  return removeMigratedOxlintConfigs(prepared) || updated;
+  const removed = cleanUpMergedOxcConfigs(
+    workspaceRoot,
+    packages,
+    merged,
+    report,
+    prepared,
+    mergedBefore,
+  );
+  return removed || updated;
+}
+
+/**
+ * npm, Yarn and Bun link all workspace packages into the root node_modules. pnpm and the
+ * isolated installs of Bun link only the packages that a package.json lists.
+ */
+function linksAllWorkspacePackages(rootDir: string): boolean {
+  const exists = (file: string) => fs.existsSync(path.join(rootDir, file));
+  // Isolated installs are the default for new Bun workspaces. Only node_modules shows
+  // which layout the project uses.
+  if (exists('node_modules/.bun') || (exists('bun.lock') && !exists('node_modules'))) {
+    return false;
+  }
+  return !exists('pnpm-workspace.yaml');
 }
 
 function mergeOxlintConfigFile(
@@ -5998,6 +6047,7 @@ function mergeOxlintConfigFile(
   workspaceRoot?: string,
   preparedOxlintConfigs?: PreparedOxlintConfigs,
   preserveExisting = false,
+  merged?: MergedOxcConfigs,
 ): void {
   const fullOxlintPath = path.join(projectPath, oxlintConfig);
   function recordPendingMigration(): void {
@@ -6084,36 +6134,47 @@ function mergeOxlintConfigFile(
   if (preparedOxlintConfigs) {
     preparedOxlintConfigs.installedPackageCounts = availablePackages;
   }
-  // A pre-existing `extends` tree can declare JS plugins in another layer,
-  // whose namespaces are not resolved across inherited files here. The ESLint
-  // migration sanitizer cannot validate those rules independently.
-  if (!oxlintJson.extends?.length) {
+  // A failed merge keeps the original config, so report the removed names only
+  // after a successful merge.
+  const sanitizerReport = createMigrationReport();
+  const workspacePackages = new Set(packages?.map((pkg) => pkg.name));
+  const linksWorkspacePackages = linksAllWorkspacePackages(workspaceRoot ?? projectPath);
+  // `@oxlint/migrate` writes only this config, always as a regular file.
+  const rootConfig = path.join(fs.realpathSync(workspaceRoot ?? projectPath), '.oxlintrc.json');
+  function sanitize(
+    { filename, shared, extends: inherited }: OxlintConfigFile,
+    config: OxlintConfig,
+  ) {
     sanitizeMigratedOxlintConfig(
-      oxlintJson,
+      config,
       availablePackages,
-      path.dirname(file.filename),
-      report,
+      path.dirname(filename),
+      sanitizerReport,
+      {
+        usesExtends: shared || inherited.length > 0,
+        isBaseConfig: shared && fs.realpathSync(filename) !== rootConfig,
+        workspacePackages,
+        linksWorkspacePackages,
+      },
     );
-  } else {
-    sanitizeInheritedJsPlugins(
-      sourceConfig,
-      availablePackages,
-      path.dirname(file.filename),
-      report,
-    );
-  }
-  for (const layer of layers) {
-    ensureSvelteRuneGlobals(layer);
-  }
-  const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
-  for (const rule of VITE_PLUS_LINT_RULES) {
-    const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
-    if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
-      // Keep the shared rule live: copying its value into the root would mask later edits.
-      delete normalizedOxlintConfig.rules?.[rule];
-    }
   }
   try {
+    // A shared config moves into a module. Another workspace package can write the
+    // module first, so it is sanitized when it is written.
+    if (!file.shared) {
+      sanitize(file, sourceConfig);
+    }
+    for (const layer of layers) {
+      ensureSvelteRuneGlobals(layer);
+    }
+    const normalizedOxlintConfig = ensureVitePlusImportRuleDefaults(oxlintJson);
+    for (const rule of VITE_PLUS_LINT_RULES) {
+      const hasInheritedRule = layers.some((layer) => layer.rules?.[rule] !== undefined);
+      if (hasInheritedRule && oxlintJson.rules?.[rule] === undefined) {
+        // Keep the shared rule live: copying its value into the root would mask later edits.
+        delete normalizedOxlintConfig.rules?.[rule];
+      }
+    }
     const plan: OxlintModulePlan =
       file.shared || file.extends.length > 0
         ? prepareOxlintConfigModules(
@@ -6121,19 +6182,13 @@ function mergeOxlintConfigFile(
             normalizedOxlintConfig,
             path.join(projectPath, viteConfig),
             workspaceRoot ?? projectPath,
+            sanitize,
           )
         : {
             configContent: JSON.stringify(normalizedOxlintConfig, null, 2),
             imports: [],
             modules: new Map(),
           };
-    if (preparedOxlintConfigs) {
-      plan.completionMarker = oxlintMigrationMarker(
-        fullOxlintPath,
-        file,
-        workspaceRoot ?? projectPath,
-      );
-    }
     migration.migrated = mergeAndRemoveJsonConfig(
       projectPath,
       viteConfig,
@@ -6142,11 +6197,16 @@ function mergeOxlintConfigFile(
       silent,
       report,
       plan,
-      preparedOxlintConfigs !== undefined,
+      preparedOxlintConfigs !== undefined || merged !== undefined,
       preserveExisting,
+      merged,
     );
     if (!migration.migrated) {
       recordPendingMigration();
+      return;
+    }
+    for (const warning of sanitizerReport.warnings) {
+      warnMigration(warning, report);
     }
   } catch (error) {
     warnPreservedConfig(error);
@@ -6163,10 +6223,11 @@ export function injectLintTypeCheckDefaults(
   silent = false,
   report?: MigrationReport,
 ): void {
-  // An unresolved JSON inheritance tree needs manual attention. Do not mask it
-  // with a new lint block, which would also prevent a later migration retry.
+  // An unresolved JSON inheritance tree or a TypeScript config that migration could not
+  // import needs manual attention. Do not mask it with a new lint block, which would also
+  // prevent a later migration retry.
   const configs = detectConfigs(projectPath);
-  if (configs.oxlintConfig) {
+  if (configs.oxlintConfig || configs.oxlintModuleConfig) {
     return;
   }
   if (hasBaseUrlInTsconfig(projectPath)) {
@@ -6200,16 +6261,25 @@ function usesTanStackRouter(dependencies?: ReadonlySet<string>): boolean {
   );
 }
 
+/** The generated files that a new `fmt` block ignores. */
+export function defaultFmtIgnorePatterns(dependencies?: ReadonlySet<string>): Array<string> {
+  return usesTanStackRouter(dependencies) ? [TANSTACK_ROUTE_TREE] : [];
+}
+
 export function injectFmtDefaults(
   projectPath: string,
   silent = false,
   report?: MigrationReport,
   directDependencies?: ReadonlySet<string>,
 ): void {
-  const defaults = usesTanStackRouter(directDependencies)
-    ? { ignorePatterns: [TANSTACK_ROUTE_TREE] }
-    : {};
+  const configs = detectConfigs(projectPath);
+  if (configs.oxfmtModuleConfig) {
+    return;
+  }
+  const ignorePatterns = defaultFmtIgnorePatterns(directDependencies);
+  const defaults = ignorePatterns.length ? { ignorePatterns } : {};
   injectConfigDefaults(projectPath, 'fmt', defaults, {
+    configs,
     tempFileName: '.vite-plus-fmt-init.oxfmtrc.json',
     silent,
     report,
@@ -6331,7 +6401,9 @@ export function ignoreTanStackRouteTrees(
     }
     // Do not shadow a separate config or undo the lint defaults' baseUrl guard.
     if (
-      key === 'fmt' ? configs.oxfmtConfig : configs.oxlintConfig || hasBaseUrlInTsconfig(rootDir)
+      key === 'fmt'
+        ? configs.oxfmtConfig || configs.oxfmtModuleConfig
+        : configs.oxlintConfig || configs.oxlintModuleConfig || hasBaseUrlInTsconfig(rootDir)
     ) {
       continue;
     }
@@ -6348,7 +6420,9 @@ export function ignoreTanStackRouteTrees(
     if (!configs.viteConfig) {
       // An isolated workspace root cannot import the app's copy of vite-plus.
       const pkg = readPackageJsonIfExists(path.join(rootDir, 'package.json')) ?? {};
-      ensureViteConfig(rootDir, configs, silent, report, hasDirectVitePlusInstallEntry(pkg));
+      ensureViteConfig(rootDir, configs, silent, report, {
+        useDefineConfig: hasDirectVitePlusInstallEntry(pkg),
+      });
     }
     changed =
       injectConfigDefaults(rootDir, key, { ignorePatterns: routes }, { configs, silent, report }) ??
@@ -6453,6 +6527,18 @@ function configImportOffset(filename: string, source: string): number {
   return offset;
 }
 
+/** Insert lines, such as imports, above the first statement and below directives and pragmas. */
+export function prependConfigLines(
+  filename: string,
+  source: string,
+  lines: ReadonlyArray<string>,
+): string {
+  const offset = configImportOffset(filename, source);
+  const header = source.slice(0, offset);
+  const separator = offset && !header.endsWith('\n') ? '\n' : '';
+  return `${header}${separator}${lines.join('\n')}\n${source.slice(offset)}`;
+}
+
 // The native writer identifies the exact property it would replace. A block
 // after a spread is a user override: moving it before the spread could hide it.
 function findInjectedBlock(
@@ -6541,12 +6627,12 @@ export function readInjectedDefaults(
   }
 }
 
-/** The source text of the existing `configKey` value and where it starts in the file. */
-function existingConfigValue(
+/** The source text of each existing `configKey` value and where it starts in the file. */
+function existingConfigValues(
   viteConfigPath: string,
   configKey: string,
-): { source: string; start: number; text: string } | undefined {
-  // Use the native writer to locate exactly the value it would replace.
+): { source: string; values: Array<{ start: number; text: string }> } | undefined {
+  // Use the native writer to locate exactly the values it would replace.
   const placeholder = `"${randomUUID()}"`;
   const placeholderPath = path.join(os.tmpdir(), `vite-plus-config-${randomUUID()}.json`);
   fs.writeFileSync(placeholderPath, placeholder);
@@ -6559,22 +6645,34 @@ function existingConfigValue(
     fs.rmSync(placeholderPath, { force: true });
   }
   const source = fs.readFileSync(viteConfigPath, 'utf8');
-  const [before, after] = marked;
-  // Several config objects, an inserted key, or a shorthand property do not
-  // yield one replaced value.
-  if (
-    marked.length !== 2 ||
-    before.length + after.length > source.length ||
-    !source.startsWith(before) ||
-    !source.endsWith(after)
-  ) {
+  const [before, ...rest] = marked;
+  if (rest.length === 0 || !source.startsWith(before)) {
     return undefined;
   }
-  return {
-    source,
-    start: before.length,
-    text: source.slice(before.length, source.length - after.length),
-  };
+  const values: Array<{ start: number; text: string }> = [];
+  let start = before.length;
+  for (const [index, after] of rest.entries()) {
+    const isLast = index === rest.length - 1;
+    const end = isLast ? source.length - after.length : source.indexOf(after, start);
+    // An inserted key or a shorthand property changes more than the value.
+    if (end < start || !source.startsWith(after, end)) {
+      return undefined;
+    }
+    values.push({ start, text: source.slice(start, end) });
+    start = end + after.length;
+  }
+  return { source, values };
+}
+
+/** The `configKey` value of a Vite config that has only one. */
+function existingConfigValue(
+  viteConfigPath: string,
+  configKey: string,
+): { source: string; start: number; text: string } | undefined {
+  const existing = existingConfigValues(viteConfigPath, configKey);
+  return existing?.values.length === 1
+    ? { source: existing.source, ...existing.values[0] }
+    : undefined;
 }
 
 // Both an exclusion and an explicit exception take precedence over our defaults.
@@ -6586,7 +6684,46 @@ function matchesRouteTree(route: string, pattern: string): boolean {
   });
 }
 
-function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): string | undefined {
+interface SharedConfig {
+  name: string;
+  /** Reads `ignorePatterns`, which the type of an imported config can lack. */
+  ignorePatterns: string;
+}
+
+/** The names that hold `oxlint.config.ts` or `oxfmt.config.ts` in a Vite config. */
+function sharedConfigs(file: string, source: string, configKey: ToolKey): Array<SharedConfig> {
+  const [tool, type] = configKey === 'lint' ? ['oxlint', 'OxlintConfig'] : ['oxfmt', 'OxfmtConfig'];
+  const typed = new RegExp(String.raw`^const (\w+)\b.*\b_?${type}\b`, 'm').exec(source)?.[1];
+  const imported = new RegExp(
+    String.raw`^import (\w+) from ['"]\./${tool}\.config(?:\.m?[jt]s)?['"]`,
+    'm',
+  ).exec(source)?.[1];
+  const configs: Array<SharedConfig> = [];
+  if (typed) {
+    configs.push({ name: typed, ignorePatterns: `${typed}.ignorePatterns` });
+  }
+  if (imported) {
+    const reference = file.endsWith('ts')
+      ? `(${imported} as { ignorePatterns?: Array<string> })`
+      : imported;
+    configs.push({ name: imported, ignorePatterns: `${reference}.ignorePatterns` });
+  }
+  return configs;
+}
+
+function withRouteTreeIgnores(
+  text: string,
+  routes: ReadonlyArray<string>,
+  shared: ReadonlyArray<SharedConfig> = [],
+): string | undefined {
+  const printIgnores = ({ ignorePatterns }: SharedConfig) => {
+    const list = routes.map((route) => JSON.stringify(route)).join(', ');
+    return `ignorePatterns: [${list}, ...(${ignorePatterns} ?? [])]`;
+  };
+  const whole = shared.find(({ name }) => name === text);
+  if (whole) {
+    return `{ ...${whole.name}, ${printIgnores(whole)} }`;
+  }
   const source = `(${text}\n)`;
   const config = parseConfigObject(source);
   if (!config) {
@@ -6594,7 +6731,11 @@ function withRouteTreeIgnores(text: string, routes: ReadonlyArray<string>): stri
   }
   const { property, unknown } = lookupProperty(config, 'ignorePatterns');
   if (unknown) {
-    return undefined;
+    const { start, end } = config.properties[0];
+    const spread = shared.find(({ name }) => source.slice(start, end) === `...${name}`);
+    return spread
+      ? `${text.slice(0, end - 1)}, ${printIgnores(spread)}${text.slice(end - 1)}`
+      : undefined;
   }
 
   const patterns = property?.value;
@@ -6659,14 +6800,33 @@ export function appendRouteTreeIgnores(
   if (!existing) {
     return false;
   }
-  const updated = withRouteTreeIgnores(existing.text, routes);
+  const { source, start, text } = existing;
+  const shared = sharedConfigs(viteConfigPath, source, configKey);
+  const updated = withRouteTreeIgnores(text, routes, shared);
   if (updated === undefined) {
     return false;
   }
-  const { source, start, text } = existing;
   const content = source.slice(0, start) + updated + source.slice(start + text.length);
   fs.writeFileSync(viteConfigPath, content);
   return true;
+}
+
+/** Merge an object literal, or another expression, as the `configKey` block of a Vite config. */
+export function mergeConfigExpression(
+  projectPath: string,
+  viteConfigPath: string,
+  expression: string,
+  configKey: string,
+  { replace }: { replace: boolean },
+): ReturnType<typeof mergeJsonConfig> {
+  const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
+  try {
+    const tempConfig = path.join(tempDir, 'config.json');
+    fs.writeFileSync(tempConfig, expression);
+    return (replace ? upsertJsonConfig : mergeJsonConfig)(viteConfigPath, tempConfig, configKey);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 function mergeAndRemoveJsonConfig(
@@ -6679,9 +6839,14 @@ function mergeAndRemoveJsonConfig(
   modulePlan?: OxlintModulePlan,
   deferRemoval = false,
   preserveExisting = false,
+  merged?: MergedOxcConfigs,
 ): boolean {
   const fullViteConfigPath = path.join(projectPath, viteConfigPath);
   const fullJsonConfigPath = path.join(projectPath, jsonConfigPath);
+  // The workspace root merges twice. Keep the result of the first merge.
+  if (merged?.has(fullJsonConfigPath)) {
+    return true;
+  }
   // Skip merge when the key is already present in vite.config.ts — the Rust
   // merge step always prepends, so without this guard a template that ships
   // both an inline `${configKey}:` block and a standalone JSON file (e.g.
@@ -6731,9 +6896,10 @@ function mergeAndRemoveJsonConfig(
     if (!deferRemoval) {
       fs.unlinkSync(fullJsonConfigPath);
     }
+    merged?.set(fullJsonConfigPath, undefined);
     if (!silent) {
       promptLog.info(
-        `${configKey} config already present in ${displayRelative(fullViteConfigPath)} — ${deferRemoval ? 'deferred removal of' : 'removed redundant'} ${displayRelative(fullJsonConfigPath)}`,
+        `${configKey} config already present in ${displayRelative(fullViteConfigPath)} — ${deferRemoval ? 'did not merge' : 'removed redundant'} ${displayRelative(fullJsonConfigPath)}`,
       );
     }
     return true;
@@ -6753,14 +6919,9 @@ function mergeAndRemoveJsonConfig(
   if (input === undefined) {
     result = mergeConfig(fullViteConfigPath, fullJsonConfigPath, configKey);
   } else {
-    const tempDir = fs.mkdtempSync(path.join(projectPath, `.vite-plus-${configKey}-`));
-    try {
-      const tempConfig = path.join(tempDir, 'config.json');
-      fs.writeFileSync(tempConfig, input);
-      result = mergeConfig(fullViteConfigPath, tempConfig, configKey);
-    } finally {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
+    result = mergeConfigExpression(projectPath, fullViteConfigPath, input, configKey, {
+      replace: defaults !== undefined,
+    });
   }
   if (!result.updated) {
     warnMigration(
@@ -6783,18 +6944,8 @@ function mergeAndRemoveJsonConfig(
         .filter((line) => line !== pendingMarker)
         .join('\n');
     }
-    if (modulePlan && (modulePlan.imports.length || modulePlan.completionMarker)) {
-      const offset = configImportOffset(fullViteConfigPath, content);
-      const prefix = [modulePlan.completionMarker, ...modulePlan.imports]
-        .filter(Boolean)
-        .join('\n');
-      const header = content.slice(0, offset);
-      content =
-        header +
-        (offset && !header.endsWith('\n') ? '\n' : '') +
-        prefix +
-        '\n' +
-        content.slice(offset);
+    if (modulePlan?.imports.length) {
+      content = prependConfigLines(fullViteConfigPath, content, modulePlan.imports);
     }
     parseSource(fullViteConfigPath, content);
   } catch (error) {
@@ -6847,6 +6998,7 @@ function mergeAndRemoveJsonConfig(
   for (const [filename, module] of modulePlan?.modules ?? []) {
     module.file.modulePath = filename;
   }
+  merged?.set(fullJsonConfigPath, fullViteConfigPath);
   if (report) {
     report.mergedConfigCount++;
   }
@@ -6885,6 +7037,7 @@ export function mergeStagedConfigToViteConfig(
 
   if (result.updated) {
     fs.writeFileSync(fullViteConfigPath, result.content);
+    rewriteViteConfigArgs(projectPath, report);
     if (report) {
       report.mergedStagedConfigCount++;
     }

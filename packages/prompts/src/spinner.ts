@@ -68,14 +68,10 @@ const endBySignal = (signal: ProcessSignal, pid: number): void => {
   }
 };
 
-let inputBlocked = false;
-
 // clack's block() exits with 0 on Ctrl+C. This copy reports Ctrl+C and ignores other keys.
-const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
-  if (inputBlocked) {
-    return () => {};
-  }
-  inputBlocked = true;
+const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  // First, so that the input is not held if the output throws.
+  output.write(cursor.hide);
   const input = process.stdin;
   const rl = readline.createInterface({ input, output, prompt: '', tabSize: 1 });
   readline.emitKeypressEvents(input, rl);
@@ -92,12 +88,9 @@ const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => 
     readline.moveCursor(output, dx, dy);
     readline.clearLine(output, 1);
   };
-  output.write(cursor.hide);
   input.on('keypress', onKeypress);
   return () => {
-    inputBlocked = false;
     input.off('keypress', onKeypress);
-    output.write(cursor.show);
     // Windows keeps raw mode: https://github.com/bombshell-dev/clack/issues/176
     if (input.isTTY && process.platform !== 'win32') {
       input.setRawMode(false);
@@ -105,6 +98,35 @@ const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => 
     // @ts-expect-error https://github.com/nodejs/node/issues/31762#issuecomment-1441223907
     rl.terminal = false;
     rl.close();
+    // Last, so that the input is released even if the output throws.
+    output.write(cursor.show);
+  };
+};
+
+// Active spinners in start order. Only the first one holds the input, so that
+// each Ctrl+C is reported once. The next one takes over when it stops.
+const inputHolds: Array<() => () => void> = [];
+let releaseInput: (() => void) | undefined;
+
+const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  const hold = () => holdInput(output, onInterrupt);
+  releaseInput ??= hold();
+  inputHolds.push(hold);
+  return () => {
+    const index = inputHolds.indexOf(hold);
+    if (index === -1) {
+      return;
+    }
+    inputHolds.splice(index, 1);
+    if (index === 0) {
+      const release = releaseInput;
+      releaseInput = undefined;
+      try {
+        release?.();
+      } finally {
+        releaseInput = inputHolds[0]?.();
+      }
+    }
   };
 };
 
@@ -256,9 +278,13 @@ export const spinner = ({
       if (isCI && _prevMessage !== undefined) {
         return;
       }
+      const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
+      // `styleFrame` can stop the spinner, for example when it aborts the signal.
+      if (!isSpinnerActive) {
+        return;
+      }
       clearPrevMessage();
 
-      const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
       let outputMessage: string;
 
       if (isCI) {
@@ -287,7 +313,7 @@ export const spinner = ({
     // operation that would otherwise starve the interval. The interval then
     // drives the ongoing animation.
     renderFrame();
-    if (!isCI) {
+    if (!isCI && isSpinnerActive) {
       loop = setInterval(renderFrame, delay);
     }
     if (signal?.aborted) {
@@ -314,27 +340,30 @@ export const spinner = ({
     isSpinnerActive = false;
     isCancelled = code === 1;
     clearInterval(loop);
-    clearPrevMessage();
-    const step =
-      code === 0
-        ? completeColor(S_STEP_SUBMIT)
-        : code === 1
-          ? color.red(S_STEP_CANCEL)
-          : color.red(S_STEP_ERROR);
-    _message = msg ?? _message;
-    if (!silent) {
-      if (indicator === 'timer') {
-        output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
-      } else {
-        output.write(`${step} ${_message}\n`);
+    try {
+      clearPrevMessage();
+      const step =
+        code === 0
+          ? completeColor(S_STEP_SUBMIT)
+          : code === 1
+            ? color.red(S_STEP_CANCEL)
+            : color.red(S_STEP_ERROR);
+      _message = msg ?? _message;
+      if (!silent) {
+        if (indicator === 'timer') {
+          output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
+        } else {
+          output.write(`${step} ${_message}\n`);
+        }
       }
+    } finally {
+      if (!preserveElapsed) {
+        _elapsedMs = 0;
+      }
+      _prevMessage = undefined;
+      clearHooks();
+      unblock?.();
     }
-    if (!preserveElapsed) {
-      _elapsedMs = 0;
-    }
-    _prevMessage = undefined;
-    clearHooks();
-    unblock?.();
   };
 
   const pause = (): void => {

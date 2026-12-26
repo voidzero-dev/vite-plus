@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  findRetainedOxcPackages,
   findRetainedVitestPackages,
   GitignoreMatcher,
   isDirectoryGitignored,
@@ -14,11 +15,12 @@ import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
-import { projectUsesVitestDirectly } from '../migrator.ts';
+import { collectLintStagedTools, projectUsesVitestDirectly } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
   CODE_EXTENSIONS,
+  collectOxlintOwnerDirs,
   DISABLED_IMPORT_RULE_CONFIG,
   MODULE_REFERENCE_START,
   OPT_IN_BROWSER_PROVIDERS,
@@ -33,37 +35,30 @@ import {
 
 type WorkspaceProjects = { rootDir: string; packages?: ReadonlyArray<{ path: string }> };
 
+/** The root and its workspace packages. A workspace can list the root itself (`packages: ['.']`). */
 export function getWorkspaceProjectPaths({ rootDir, packages }: WorkspaceProjects): Array<string> {
-  return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
+  return [...new Set([rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))])];
 }
 
-/** Find the managed packages that supply imports preserved by the lint rule. */
+/**
+ * Find the managed packages that supply imports the migration leaves alone: Vitest imports
+ * preserved by the lint rule, and `oxlint` or `oxfmt` imports without a Vite+ equivalent.
+ * lint-staged commands also need these two tools until the project moves to `vp staged`.
+ */
 export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
+  report?: MigrationReport,
+  { keepsLintStaged = true }: { keepsLintStaged?: boolean } = {},
 ): RetainedImportDependencies {
-  const retained = { vitest: new Set<string>(), browser: new Map<string, Set<string>>() };
-  if (importRuleConfig === undefined) {
-    return retained;
-  }
-  const imports = findRetainedVitestPackages(
-    workspace.rootDir,
-    importRuleConfig ?? DISABLED_IMPORT_RULE_CONFIG,
-  );
-  if (imports.length === 0) {
-    return retained;
-  }
-
-  const declarations = new Map(
-    getWorkspaceProjectPaths(workspace).map((dir) => {
-      const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-      return [dir, { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies }];
-    }),
-  );
+  const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
+  const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
+  const projectPaths = getWorkspaceProjectPaths(workspace);
+  const declarations = new Map(projectPaths.map((dir) => [dir, readDeclarations(dir)]));
 
   function retainSuppliers(packageDir: string, name: string): void {
     // Unmanaged templates resolve imports through their workspace ancestors.
-    // Keep browser peer contracts on the way to the nearest install declaration.
+    // Keep peer contracts on the way to the nearest install declaration.
     for (let dir = packageDir; ; dir = path.dirname(dir)) {
       const pkg = declarations.get(dir);
       const installed = pkg?.installed.has(name);
@@ -74,9 +69,9 @@ export function collectRetainedImportDependencies(
           return;
         }
       } else if (installed || pkg?.peers?.[name] !== undefined) {
-        const names = retained.browser.get(dir) ?? new Set<string>();
+        const names = retained.bundled.get(dir) ?? new Set<string>();
         names.add(name);
-        retained.browser.set(dir, names);
+        retained.bundled.set(dir, names);
       }
       if (installed || dir === workspace.rootDir || dir === path.dirname(dir)) {
         return;
@@ -84,12 +79,54 @@ export function collectRetainedImportDependencies(
     }
   }
 
-  for (const { packageDir, dependencies } of imports) {
+  const vitestImports =
+    ruleConfig === undefined ? [] : findRetainedVitestPackages(workspace.rootDir, ruleConfig);
+  for (const { packageDir, dependencies } of vitestImports) {
     for (const name of dependencies) {
       retainSuppliers(packageDir, name);
     }
   }
+
+  // Without a declaration there is nothing to keep, so skip the scan of the source tree.
+  const declaresOxcTool = [...declarations.values()].some(
+    ({ installed }) => installed.has('oxlint') || installed.has('oxfmt'),
+  );
+  if (!declaresOxcTool) {
+    return retained;
+  }
+  for (const [dir, tools] of keepsLintStaged ? collectLintStagedTools(projectPaths) : []) {
+    for (const name of ['oxlint', 'oxfmt'].filter((tool) => tools.has(tool))) {
+      retainSuppliers(dir, name);
+    }
+  }
+  const { packages, unreadablePaths } = findRetainedOxcPackages(
+    workspace.rootDir,
+    collectOxlintOwnerDirs(workspace.rootDir, workspace.packages),
+    ruleConfig,
+    projectPaths,
+  );
+  if (unreadablePaths.length > 0) {
+    const paths = unreadablePaths.map((file) => displayRelative(file, workspace.rootDir));
+    warnMigration(
+      `Could not read ${paths.join(', ')}. Files there can import oxlint or oxfmt, so migration keeps these dependencies.`,
+      report,
+    );
+  }
+  for (const { packageDir, dependencies } of packages) {
+    // Migration does not edit a manifest outside the workspace, so its own tools stay.
+    const unmanaged = declarations.has(packageDir) ? undefined : readDeclarations(packageDir);
+    for (const name of dependencies) {
+      if (!unmanaged?.installed.has(name)) {
+        retainSuppliers(packageDir, name);
+      }
+    }
+  }
   return retained;
+}
+
+function readDeclarations(dir: string) {
+  const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+  return { installed: collectInstallDependencyNames(pkg), peers: pkg?.peerDependencies };
 }
 
 // Workspace-wide direct-vitest signal for the SHARED sinks a monorepo root
@@ -436,10 +473,16 @@ function tsconfigListsVitestTypes(
       return scan.tsconfigFiles.some(hasVitestTypesInTsconfig);
     }
     // A source scan may have stopped early. Check configs without reading more sources.
-    return scannedSourceFiles(projectPath, {
+    // A loop, because the generator has no `some()` on Node.js 20, which `vp migrate` upgrades.
+    for (const file of scannedSourceFiles(projectPath, {
       extensions: new Set(),
       fileNamePattern: TSCONFIG_FILE_RE,
-    }).some((file) => hasVitestTypesInTsconfig(file.path));
+    })) {
+      if (hasVitestTypesInTsconfig(file.path)) {
+        return true;
+      }
+    }
+    return false;
   };
   return scan ? (scan.tsconfigListsVitestTypes ??= listsVitestTypes()) : listsVitestTypes();
 }
@@ -607,38 +650,43 @@ export function projectListsRequiredOxlintPluginsPeer(
   const dependencyNames = collectInstallDependencyNames(pkg);
   dependencyNames.delete(OXLINT_PLUGINS_PACKAGE);
   // These toolchain packages do not require an @oxlint/plugins peer.
-  dependencyNames.delete(VITE_PLUS_NAME);
-  dependencyNames.delete('vite');
+  for (const name of [VITE_PLUS_NAME, 'vite', 'oxlint', 'oxfmt']) {
+    dependencyNames.delete(name);
+  }
   for (const name of dependencyNames) {
     if (originalDependencyNames && !originalDependencyNames.has(name)) {
       continue;
     }
-    const metadata = detectPackageMetadata(projectPath, name);
-    if (!metadata) {
-      if (retainUnknownPeers) {
-        return true;
-      }
-      continue;
-    }
-    try {
-      const installedPkg = readJsonFile(path.join(metadata.path, 'package.json')) as {
-        peerDependencies?: Record<string, string>;
-        peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-      };
-      if (
-        typeof installedPkg.peerDependencies?.[OXLINT_PLUGINS_PACKAGE] === 'string' &&
-        installedPkg.peerDependenciesMeta?.[OXLINT_PLUGINS_PACKAGE]?.optional !== true
-      ) {
-        return true;
-      }
-    } catch {
-      // An unknown peer contract is not evidence that the provider is unused.
-      if (retainUnknownPeers) {
-        return true;
-      }
+    // An unknown peer contract is not evidence that the provider is unused.
+    if (
+      readRequiredPeers(projectPath, name)?.includes(OXLINT_PLUGINS_PACKAGE) ??
+      retainUnknownPeers
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/** The required peers of an installed package, or `undefined` if its metadata is not available. */
+export function readRequiredPeers(projectPath: string, name: string): Array<string> | undefined {
+  const metadata = detectPackageMetadata(projectPath, name);
+  if (!metadata) {
+    return undefined;
+  }
+  try {
+    const { peerDependencies, peerDependenciesMeta } = readJsonFile(
+      path.join(metadata.path, 'package.json'),
+    ) as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    return Object.keys(peerDependencies ?? {}).filter(
+      (peer) => peerDependenciesMeta?.[peer]?.optional !== true,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function collectInstallDependencyNames(pkg?: DependencyBag): Set<string> {
@@ -715,12 +763,14 @@ const IMPORTED_PACKAGE = new RegExp(
  * Find the devDependencies of a replaced tool that project files still import, and report
  * them. Maps each package directory to the names to keep, each with a file that imports it.
  * Call this after the tool's config files are deleted, because their imports do not count.
+ * `visitSource` gets each scanned file, so a caller needs no second scan.
  */
 export function keepImportedDevDependencies(
   workspace: WorkspaceProjects,
   tool: string,
   isReplaced: (name: string) => boolean,
   report?: MigrationReport,
+  visitSource?: (content: string, file: string) => void,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
   const projectPaths = getWorkspaceProjectPaths(workspace);
   const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
@@ -759,6 +809,7 @@ export function keepImportedDevDependencies(
   sourceTreeMatches(
     workspace.rootDir,
     (content, file) => {
+      visitSource?.(content, file);
       for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
         for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
           keepSuppliers(name, file);

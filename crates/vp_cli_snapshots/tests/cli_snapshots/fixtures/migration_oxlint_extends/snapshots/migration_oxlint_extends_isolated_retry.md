@@ -67,7 +67,7 @@ VITE+ - The Unified Toolchain for the Web
 ● Formatting code...
 ● Code formatted
 ◇ Updated . to Vite+ <version>
-• Node <version>  pnpm <version>
+• Node <version>  pnpm
 • Dependencies:
     vite   → <version>
 • 1 config update applied
@@ -84,7 +84,6 @@ VITE+ - The Unified Toolchain for the Web
 The successful retry replaces the pending marker with the lint config
 
 ```
-// vp migrate: merged .oxlintrc.json (ddb1d7ee7999d49e4e56c1776d652081).
 import oxlintConfig1 from "./missing.js";
 import { defineConfig } from "vite-plus";
 

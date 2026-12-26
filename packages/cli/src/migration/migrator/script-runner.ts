@@ -16,6 +16,7 @@ import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   CODE_EXTENSIONS,
+  COMMAND_LAUNCHERS,
   declaresRuntimeDependency,
   getCommandStartIndex,
   isPlainRecord,
@@ -25,6 +26,21 @@ import {
   SHELL_STATE_COMMANDS,
   warnMigration,
 } from './shared.ts';
+
+/** What decides the module format that the Vite+ loader gives a script. */
+export interface ScriptLoad {
+  /**
+   * `require()` loads the script. A tsconfig or package.json then makes it an ES module only
+   * when it imports or exports a type.
+   */
+  required?: boolean;
+  /** The tsconfig the command selects for every file, relative to its working directory. */
+  tsconfig?: string;
+  /** The `--conditions` of the command, for `exports` and `imports` in package.json. */
+  conditions?: ReadonlyArray<string>;
+}
+
+type LoadOptions = Omit<ScriptLoad, 'required'>;
 
 /** Runner-specific behavior; parsing, file edits, and dependency retention are shared. */
 export interface ScriptRunnerMigration {
@@ -48,7 +64,11 @@ export interface ScriptRunnerMigration {
   optionsWithValue?: ReadonlySet<string>;
   testWithoutFilesReason: string;
   envKeepReason: (assignments: ReadonlyArray<string>) => string | undefined;
-  scriptKeepReason?: (cwd: string | undefined, script: string) => string | undefined;
+  scriptKeepReason?: (
+    cwd: string | undefined,
+    script: string,
+    load: ScriptLoad,
+  ) => string | undefined;
   isLoader?: (option: string, value: string) => boolean;
   /** Loader imports that can keep Node.js and use the public registration entry. */
   isRegister?: (option: string, value: string) => boolean;
@@ -77,9 +97,22 @@ export interface ScriptRunnerMigration {
     /** Options to add before the existing arguments, without changing their source ranges. */
     prependArgs?: ReadonlyArray<string>;
   };
-  /** Report unsupported uses even when no command can be converted. */
+  /**
+   * Also detect a project where only source, configuration, or a runtime dependency
+   * uses the runner. Without it, only a command or shebang that is kept counts.
+   */
   detectKeptUses?: boolean;
 }
+
+// How a command runs a program in another package: from another directory, or with a package
+// manager that selects a package or directory.
+const RUNS_ELSEWHERE = new RegExp(
+  [
+    /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+      .source,
+  ].join('|'),
+);
 
 const LOADER_OPTIONS = new Set([
   '--import',
@@ -146,18 +179,6 @@ const USE_SCAN_SKIP_DIRS: ReadonlySet<string> = new Set([
   'coverage',
 ]);
 
-// Programs that run commands given as quoted arguments, and which arguments those are,
-// judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
-// only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.
-const shellCommand = (previous: string) => /^-[a-z]*c$/.test(previous);
-const COMMAND_LAUNCHERS = new Map<string, (previous: string) => boolean>([
-  ['bash', shellCommand],
-  ['concurrently', () => true],
-  ['nodemon', (previous) => previous === '--exec' || previous === '-x'],
-  ['sh', shellCommand],
-  ['zsh', shellCommand],
-]);
-
 export interface ScriptRunnerCommandRewrite {
   command: string;
   /** Why the runner stays in part of the command. */
@@ -179,6 +200,10 @@ interface Rewrite {
   kept: Array<string>;
   /** Package scripts already being checked through an inherited preload. */
   checkingScripts: ReadonlySet<string>;
+}
+
+function unknownUseReason(runner: ScriptRunnerMigration): string {
+  return `vp migrate does not rewrite this use of ${runner.name}`;
 }
 
 /**
@@ -212,7 +237,7 @@ export function rewriteScriptRunnerCommand(
   }
   const rewritten = applyEdits(command, rewrite.edits);
   if (!rewrite.kept.length && runner.commandPattern.test(rewritten)) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   }
   return { command: rewritten, kept: rewrite.kept };
 }
@@ -263,19 +288,25 @@ function rewriteSegment(
     environment.keepReason ??= inheritedOptionsKeepReason(runner);
   }
   environment.keepReason ??= runner.registerEnvKeepReason?.(assignments);
-  environment.keepReason ??= environment.preloads
-    .map((script) => runner.scriptKeepReason?.(rewrite.cwd, script))
-    .find((reason) => reason !== undefined);
   const editStart = rewrite.edits.length;
   const keptStart = rewrite.kept.length;
   const start = first + getCommandStartIndex(values.slice(first));
+  const directRunner =
+    values[start] === runner.name || runner.aliases?.includes(values[start]) === true;
+  environment.keepReason ??= scriptsKeepReason(
+    runner,
+    rewrite.cwd,
+    environment.preloads,
+    [],
+    loadOptions(runner, directRunner ? scanRunner(runner, tokens, start) : undefined, assignments),
+  );
   // Nested wrappers can reveal another environment command whose assignments
   // and options were not inspected above.
   if (['env', 'cross-env', 'cross-env-shell'].includes(values[start])) {
     environment.keepReason ??= inheritedOptionsKeepReason(runner);
   }
   const launcher = COMMAND_LAUNCHERS.get(values[start]);
-  if (values[start] === runner.name || runner.aliases?.includes(values[start])) {
+  if (directRunner) {
     // Inherited startup hooks also matter when no register import needs replacing.
     rewriteRunner(
       runner,
@@ -304,7 +335,7 @@ function rewriteSegment(
       );
     }
   } else if (values.slice(start).some((value) => runner.commandPattern.test(value))) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   } else if (environment.replacements.length && runner.registerEnvRequiresNode) {
     rewrite.kept.push(
       `vp migrate only replaces ${runner.name} in NODE_OPTIONS for a literal node command`,
@@ -439,7 +470,8 @@ function literalEdit(command: string, token: LiteralCommandToken, value: string)
 
 interface EnvironmentOptions {
   replacements: Array<{ index: number; value: string }>;
-  preloads: Array<string>;
+  preloads: Array<Preload>;
+  conditions: Array<string>;
   args?: Array<string>;
   keepReason?: string;
 }
@@ -449,7 +481,7 @@ function scanEnvironmentOptions(
   runner: ScriptRunnerMigration,
   assignments: ReadonlyArray<string>,
 ): EnvironmentOptions {
-  const result: EnvironmentOptions = { replacements: [], preloads: [], args: [] };
+  const result: EnvironmentOptions = { replacements: [], preloads: [], conditions: [], args: [] };
   for (const [index, assignment] of assignments.entries()) {
     if (!/^NODE_OPTIONS=/i.test(assignment)) {
       continue;
@@ -469,6 +501,7 @@ function scanEnvironmentOptions(
     result.args?.push(...segments[0].map(({ value }) => value));
     const scanned = scanOptions(runner, segments[0], 0, false);
     result.preloads.push(...scanned.preloads);
+    result.conditions.push(...scanned.conditions);
     result.keepReason ??= scanned.registerKeepReason;
     if (scanned.loaders !== scanned.imports.length || scanned.entryIndex !== segments[0].length) {
       if (runner.commandPattern.test(value)) {
@@ -502,6 +535,56 @@ function removal(tokens: Array<LiteralCommandToken>, index: number): Edit {
   return { start: tokens[index - 1]?.end ?? tokens[index].start, end: tokens[index].end, text: '' };
 }
 
+// The variables that select a tsconfig for the Vite+ loader, in its order.
+const TSCONFIG_VARIABLES = [
+  'VP_SCRIPT_TSCONFIG',
+  'TSX_TSCONFIG_PATH',
+  'TS_NODE_PROJECT',
+  'OXC_TSCONFIG_PATH',
+];
+
+/** The tsconfig that literal assignments select, where the last value of a name applies. */
+function environmentTsconfig(assignments: ReadonlyArray<string>): string | undefined {
+  return TSCONFIG_VARIABLES.map((name) =>
+    assignments.findLast((assignment) => assignment.startsWith(`${name}=`))?.slice(name.length + 1),
+  ).find(Boolean);
+}
+
+/** What the scanned options and literal assignments select for the Vite+ loader. */
+function loadOptions(
+  runner: ScriptRunnerMigration,
+  scanned: ScannedOptions | undefined,
+  environment: ReadonlyArray<string>,
+): LoadOptions {
+  return {
+    tsconfig: scanned?.tsconfig ?? environmentTsconfig(environment),
+    conditions: [
+      ...scanEnvironmentOptions(runner, environment).conditions,
+      ...(scanned?.conditions ?? []),
+    ],
+  };
+}
+
+/** Why the Vite+ loader cannot run the preloads or the scripts after them. */
+function scriptsKeepReason(
+  runner: ScriptRunnerMigration,
+  cwd: string | undefined,
+  preloads: ReadonlyArray<Preload>,
+  scripts: ReadonlyArray<string>,
+  load: LoadOptions,
+): string | undefined {
+  for (const { script, required } of [
+    ...preloads,
+    ...scripts.map((script) => ({ script, required: false })),
+  ]) {
+    const reason = runner.scriptKeepReason?.(cwd, script, { ...load, required });
+    if (reason) {
+      return reason;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Why `vpx` cannot run an invocation: `positionals` are the entry
  * and its arguments, or with `--test`, the test files; `preloads` are local `--require`
@@ -512,7 +595,8 @@ function runKeepReason(
   cwd: string | undefined,
   test: boolean,
   positionals: ReadonlyArray<string>,
-  preloads: ReadonlyArray<string>,
+  preloads: ReadonlyArray<Preload>,
+  load: LoadOptions,
 ): string | undefined {
   const [entry] = positionals;
   if (entry === undefined) {
@@ -523,13 +607,7 @@ function runKeepReason(
     return `\`${entry}\` has no file extension, which \`vpx\` needs to run it as a script`;
   }
   const scripts = test ? positionals.filter((value) => !value.startsWith('-')) : [entry];
-  for (const script of [...preloads, ...scripts]) {
-    const reason = runner.scriptKeepReason?.(cwd, script);
-    if (reason) {
-      return reason;
-    }
-  }
-  return undefined;
+  return scriptsKeepReason(runner, cwd, preloads, scripts, load);
 }
 
 function rewriteRunner(
@@ -551,13 +629,10 @@ function rewriteRunner(
     return;
   }
   tokens = prepared.tokens;
-  let index = start + 1;
-  const watch = runner.watchSubcommand !== false && tokens[index]?.value === 'watch';
-  if (watch) {
-    index++;
-  }
-  const scanned = scanOptions(runner, tokens, index, true);
-  const reason = runReason(runner, rewrite.cwd, tokens, scanned, watch);
+  const watch = usesWatchSubcommand(runner, tokens, start);
+  const index = start + (watch ? 2 : 1);
+  const scanned = scanRunner(runner, tokens, start);
+  const reason = runReason(runner, rewrite.cwd, tokens, scanned, watch, environment);
   if (reason) {
     rewrite.kept.push(reason);
     return;
@@ -608,9 +683,13 @@ function rewriteNodeLoader(
       const name = scanned.entryIndex < prepared.tokens.length ? undefined : scanned.runScript;
       reason = taskKeepReason(runner, rewrite, name, environment, false);
     }
-    reason ??= [...scanned.preloads, ...(scanned.test ? scripts : scripts.slice(0, 1))]
-      .map((script) => runner.scriptKeepReason?.(rewrite.cwd, script))
-      .find((reason) => reason !== undefined);
+    reason ??= scriptsKeepReason(
+      runner,
+      rewrite.cwd,
+      scanned.preloads,
+      scanned.test ? scripts : scripts.slice(0, 1),
+      loadOptions(runner, scanned, environment),
+    );
     if (reason) {
       rewrite.kept.push(reason);
     } else {
@@ -648,7 +727,7 @@ function rewriteNodeLoader(
     }
     return;
   }
-  const reason = keepReason ?? runReason(runner, rewrite.cwd, tokens, scanned, false);
+  const reason = keepReason ?? runReason(runner, rewrite.cwd, tokens, scanned, false, environment);
   if (reason) {
     rewrite.kept.push(reason);
     return;
@@ -741,6 +820,12 @@ function quoteArgument(value: string): string | undefined {
   return /^[\w./:=@+ -]+$/.test(value) ? `"${value}"` : undefined;
 }
 
+/** A local module that `--require` or `--import` loads before the scripts. */
+interface Preload {
+  script: string;
+  required: boolean;
+}
+
 /** The options before the script entry. */
 interface ScannedOptions {
   /** Where the entry, or with `--test` the test files, start. */
@@ -753,8 +838,10 @@ interface ScannedOptions {
   registerKeepReason?: string;
   inlineCode: boolean;
   runScript?: string;
-  /** Local `--require` and `--import` modules, which load before the scripts. */
-  preloads: Array<string>;
+  preloads: Array<Preload>;
+  /** The value of the runner's `--tsconfig`. */
+  tsconfig?: string;
+  conditions: Array<string>;
   keepReason?: string;
   test: boolean;
   watch: boolean;
@@ -786,6 +873,7 @@ function scanOptions(
     imports: [],
     inlineCode: false,
     preloads: [],
+    conditions: [],
     test: false,
     watch: false,
   };
@@ -835,7 +923,10 @@ function scanOptions(
           scanned.keepReason ??= reason;
         }
         if (loader.startsWith('.') || path.isAbsolute(loader)) {
-          scanned.preloads.push(loader);
+          scanned.preloads.push({
+            script: loader,
+            required: name === '--require' || name === '-r',
+          });
         }
       }
       if (!inline) {
@@ -859,6 +950,12 @@ function scanOptions(
     if (name === '--run') {
       scanned.runScript = argument ?? '';
     }
+    if (directRunner && name === '--tsconfig') {
+      scanned.tsconfig = argument;
+    }
+    if ((name === '--conditions' || name === '-C') && argument) {
+      scanned.conditions.push(argument);
+    }
     if (
       !inline &&
       (NODE_OPTIONS_WITH_VALUE.has(name) || (directRunner && runner.optionsWithValue?.has(name)))
@@ -869,6 +966,24 @@ function scanOptions(
   return scanned;
 }
 
+function usesWatchSubcommand(
+  runner: ScriptRunnerMigration,
+  tokens: ReadonlyArray<LiteralCommandToken>,
+  start: number,
+): boolean {
+  return runner.watchSubcommand !== false && tokens[start + 1]?.value === 'watch';
+}
+
+/** The options of a direct runner command such as `tsx watch --tsconfig x.json a.ts`. */
+function scanRunner(
+  runner: ScriptRunnerMigration,
+  tokens: Array<LiteralCommandToken>,
+  start: number,
+): ScannedOptions {
+  const index = start + (usesWatchSubcommand(runner, tokens, start) ? 2 : 1);
+  return scanOptions(runner, tokens, index, true);
+}
+
 /** Why `vpx` cannot run what the scanned options and the scripts after them run. */
 function runReason(
   runner: ScriptRunnerMigration,
@@ -876,6 +991,7 @@ function runReason(
   tokens: Array<LiteralCommandToken>,
   scanned: ScannedOptions,
   watch: boolean,
+  environment: ReadonlyArray<string>,
 ): string | undefined {
   if (scanned.keepReason) {
     return scanned.keepReason;
@@ -889,6 +1005,7 @@ function runReason(
     scanned.test,
     tokens.slice(scanned.entryIndex).map(({ value }) => value),
     scanned.preloads,
+    loadOptions(runner, scanned, environment),
   );
 }
 
@@ -950,14 +1067,14 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
 
 export interface ScriptRunnerDetectionOptions {
   /**
-   * Count uses that migration keeps with a warning, when the profile reports them.
+   * Count uses that migration keeps with a warning.
    * Turn it off to ask only whether migration would change something.
    */
   includeKeptUses?: boolean;
 }
 
 /**
- * Detect supported invocations, or retained uses when the profile requests warnings.
+ * Detect uses that migration changes, or that it keeps and reports with a warning.
  */
 export function detectScriptRunnerProject(
   runner: ScriptRunnerMigration,
@@ -965,10 +1082,20 @@ export function detectScriptRunnerProject(
   packages?: ReadonlyArray<WorkspacePackage>,
   { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
-  const countKeptUses = includeKeptUses && runner.detectKeptUses === true;
-  return packageDirs(rootDir, packages).some((dir) => {
+  const countAllUses = includeKeptUses && runner.detectKeptUses === true;
+  const dirs = packageDirs(rootDir, packages);
+  const isInstalled = dirs.some((dir) => {
+    const devDependencies = readPackageJsonIfExists(
+      path.join(dir, 'package.json'),
+    )?.devDependencies;
+    return runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined);
+  });
+  // These reasons do not prove that the command runs the runner: `esbuild --loader:.js=tsx`.
+  const isReported = (reason: string) =>
+    isInstalled || (reason !== KEEP_SHELL && reason !== unknownUseReason(runner));
+  return dirs.some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!countKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!countAllUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -976,12 +1103,14 @@ export function detectScriptRunnerProject(
       ...lintStagedJsonFiles(dir).flatMap((file) => recordCommands(readJsonValue(file))),
     ];
     return (
-      commands.some((command) =>
-        countKeptUses
-          ? runner.commandPattern.test(command)
-          : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
-      ) ||
-      (countKeptUses &&
+      commands.some((command) => {
+        if (countAllUses) {
+          return runner.commandPattern.test(command);
+        }
+        const result = rewriteScriptRunnerCommand(runner, command, dir);
+        return result.command !== command || (includeKeptUses && result.kept.some(isReported));
+      }) ||
+      (countAllUses &&
         findRunnerUse(runner, dir, {
           retainUnverified:
             ownsRunnerAtRuntime(runner, pkg) ||
@@ -994,7 +1123,10 @@ export function detectScriptRunnerProject(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
-          return result !== undefined && 'content' in result;
+          return (
+            result !== undefined &&
+            ('content' in result || (includeKeptUses && isReported(result.reason)))
+          );
         },
         shebangScanOptions(runner),
       )
@@ -1048,6 +1180,10 @@ function rewriteRunnerShebang(
     return undefined;
   }
   const [line, prefix, command] = match;
+  // The pattern also accepts a plain `node`, and the file can have the name of the runner.
+  if (!runner.commandPattern.test(command)) {
+    return undefined;
+  }
   // The kernel runs the shebang's command with the file appended.
   const entry = quoteArgument(`./${path.basename(file)}`);
   if (entry === undefined) {
@@ -1079,18 +1215,20 @@ function rewriteRunnerShebang(
   const directRunner =
     executable === runner.name ||
     (executable !== undefined && runner.aliases?.includes(executable) === true);
-  const optionsStart =
-    directRunner && runner.watchSubcommand !== false && tokens?.[1]?.value === 'watch' ? 2 : 1;
-  const preloads =
-    tokens && (executable === 'node' || directRunner)
-      ? scanOptions(runner, tokens, optionsStart, directRunner).preloads
-      : [];
+  let scanned: ScannedOptions | undefined;
+  if (tokens && directRunner) {
+    scanned = scanRunner(runner, tokens, 0);
+  } else if (tokens && executable === 'node') {
+    scanned = scanOptions(runner, tokens, 1, false);
+  }
+  const load: LoadOptions = {
+    tsconfig: scanned?.tsconfig && path.resolve(packageDir, scanned.tsconfig),
+    conditions: scanned?.conditions,
+  };
   const reason =
     result.kept[0] ??
-    preloads
-      .map((script) => runner.scriptKeepReason?.(packageDir, script))
-      .find((reason) => reason !== undefined) ??
-    runner.scriptKeepReason?.(path.dirname(file), `./${path.basename(file)}`);
+    scriptsKeepReason(runner, packageDir, scanned?.preloads ?? [], [], load) ??
+    scriptsKeepReason(runner, path.dirname(file), [], [`./${path.basename(file)}`], load);
   if (reason) {
     return { reason };
   }
@@ -1332,6 +1470,40 @@ function jsonUsesRunner(runner: ScriptRunnerMigration, value: unknown, commands:
   );
 }
 
+/** The command of another package that can run the runner in `dir`, or undefined. */
+function findCommandFromElsewhere(
+  runner: ScriptRunnerMigration,
+  dirs: ReadonlyArray<string>,
+  dir: string,
+): string | undefined {
+  const pattern = new RegExp(runner.commandPattern, `${runner.commandPattern.flags}g`);
+  for (const other of dirs) {
+    const packageJsonPath = path.join(other, 'package.json');
+    const pkg = other === dir ? undefined : readPackageJsonIfExists(packageJsonPath);
+    if (!pkg) {
+      continue;
+    }
+    const sources: Array<[string, Array<string>]> = [
+      [packageJsonPath, packageCommands(pkg)],
+      ...lintStagedJsonFiles(other).map((file): [string, Array<string>] => [
+        file,
+        recordCommands(readJsonValue(file)),
+      ]),
+    ];
+    for (const [file, commands] of sources) {
+      const command = commands.find((text) => {
+        const last = [...text.matchAll(pattern)].at(-1);
+        // The arguments after the runner do not select a package.
+        return last !== undefined && RUNS_ELSEWHERE.test(text.slice(0, last.index + 1));
+      });
+      if (command !== undefined) {
+        return `\`${command}\` in ${displayRelative(file)} can run ${runner.name} there`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Rewrite known command surfaces, then remove dependencies with no remaining uses. */
 export function migrateScriptRunnerToVpx(
   runner: ScriptRunnerMigration,
@@ -1341,7 +1513,8 @@ export function migrateScriptRunnerToVpx(
 ) {
   let changed = false;
   const migrated: Array<string> = [];
-  for (const dir of packageDirs(rootDir, packages)) {
+  const dirs = packageDirs(rootDir, packages);
+  for (const dir of dirs) {
     const packageJsonPath = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(packageJsonPath);
     if (!pkg) {
@@ -1401,12 +1574,16 @@ export function migrateScriptRunnerToVpx(
     if (!runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined)) {
       continue;
     }
-    const use = findRunnerUse(runner, dir);
+    const use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
     if (use) {
       warnMigration(
         `Kept the ${runner.dependencies.join(' / ')} devDependency in ${displayRelative(packageJsonPath)}: ${use}.`,
         report,
       );
+      continue;
+    }
+    if (!changed) {
+      // This run only reports the uses that it keeps.
       continue;
     }
     editJsonFile<DependencyBag>(packageJsonPath, (json) => {

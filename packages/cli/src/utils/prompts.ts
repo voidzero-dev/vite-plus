@@ -11,6 +11,7 @@ import { cancelAndExit, confirm, select } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
+import { describeReleaseAgeBlock } from './release-age.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
 
@@ -24,6 +25,8 @@ export interface CommandRunSummary {
    * See {@link runViteInstall}.
    */
   pendingBuilds?: Array<string>;
+  /** What to do when a release-age policy blocked the install. */
+  releaseAgeBlock?: string;
 }
 
 // npm comes before yarn: it ships with Node.js, while a yarn on PATH is often Yarn Classic.
@@ -170,6 +173,7 @@ export async function runViteInstall(
       durationMs: Date.now() - startTime,
       exitCode,
       status: 'failed',
+      releaseAgeBlock: describeReleaseAgeBlock(combinedOutput),
     } satisfies CommandRunSummary;
   }
 }
@@ -219,11 +223,18 @@ export async function runViteFmt(
   }
 }
 
-export async function upgradeYarn(cwd: string, interactive?: boolean, silent = false) {
+/** Upgrade the Yarn of the project, and return whether that succeeded. */
+export async function upgradeYarn(
+  cwd: string,
+  // The executable, because PATH can have another Yarn than the project, or none.
+  launcher: string,
+  interactive?: boolean,
+  silent = false,
+): Promise<boolean> {
   const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`Running yarn set version stable...`);
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    command: 'yarn',
+    command: launcher,
     args: ['set', 'version', 'stable'],
     cwd,
     envs: process.env,
@@ -235,6 +246,7 @@ export async function upgradeYarn(cwd: string, interactive?: boolean, silent = f
     log.info(stdout.toString());
     log.error(stderr.toString());
   }
+  return exitCode === 0;
 }
 
 export async function promptGitHooks(options: {

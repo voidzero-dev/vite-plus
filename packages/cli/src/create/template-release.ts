@@ -19,9 +19,10 @@ import { isYamlMapping, readYamlFile } from '../utils/yaml.ts';
 export function getPackageManagerSpecifier(workspaceInfo: WorkspaceInfo): string {
   // Reuse the version and any integrity hash that `vp create` resolved.
   // The new workspace's registry could resolve a tag differently.
+  const { packageManagerHash } = workspaceInfo;
   return (
     workspaceInfo.packageManagerOverride ??
-    `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}`
+    `${workspaceInfo.packageManager}@${workspaceInfo.packageManagerVersion}${packageManagerHash ? `+${packageManagerHash}` : ''}`
   );
 }
 

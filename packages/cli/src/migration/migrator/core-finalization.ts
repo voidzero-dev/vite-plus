@@ -18,20 +18,21 @@ import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  cleanUpMergedOxcConfigs,
   dropDeadOxlintPluginsDependency,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
+  hasPendingOxcModuleConfig,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
   migrateTaskCacheConfigInViteConfig,
   prepareOxlintConfigs,
-  removeMigratedOxlintConfigs,
   rewriteAllImports,
   rewriteTsconfigTypes,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
-import type { DependencyBag } from './shared.ts';
+import type { DependencyBag, MergedOxcConfigs } from './shared.ts';
 import {
   DISABLED_IMPORT_RULE_CONFIG,
   SHELL_STATE_COMMANDS,
@@ -157,62 +158,72 @@ export type CoreMigrationFinalizationResult = {
 function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
 ): Record<string, string> | undefined {
-  if (!pkg.scripts) {
-    return undefined;
-  }
-  const fullRulesYaml = scriptRulesYamlForPackage(pkg, true);
-  const hasTsdownScript = Object.hasOwn(pkg.scripts, 'tsdown');
-  const bulkCandidates: Record<string, string> = {};
-  const guardedCandidates: Record<string, string> = {};
-  let hasBulk = false;
-  let hasGuarded = false;
+  return (
+    pkg.scripts &&
+    rewriteScriptMap(pkg.scripts, (serialized) =>
+      rewriteScripts(serialized, scriptRulesYamlForPackage(pkg, true)),
+    )
+  );
+}
 
-  for (const [name, script] of Object.entries(pkg.scripts)) {
-    if (typeof script !== 'string') {
+/** Whether a script runs tsdown with a config file, which `vp pack` cannot take. */
+export function scriptsNeedTsdown(
+  pkg: DependencyBag & { scripts?: Record<string, string> },
+): boolean {
+  return Object.values(pkg.scripts ?? {}).some(
+    (script) => typeof script === 'string' && scriptHasTsdownConfigFlag(script),
+  );
+}
+
+/** Whether a workspace package has such a script. It can use the tsdown of the root. */
+export function workspacePackagesNeedTsdown(workspace: {
+  rootDir: string;
+  packages: ReadonlyArray<WorkspacePackage>;
+}): boolean {
+  return workspace.packages.some((pkg) =>
+    scriptsNeedTsdown(
+      readPackageJsonIfExists(path.join(workspace.rootDir, pkg.path, 'package.json')) ?? {},
+    ),
+  );
+}
+
+// Only the commands that become `vp pack`. Behind `env` or `pnpm exec`, or in quotes, tsdown keeps running with its flag.
+const DEFAULT_TSDOWN_CONFIG_FLAG =
+  /((?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:cross-env\s+(?:\w+=\S*\s+)+)?(?:bunx\s+)?tsdown(?=\s)[^;&|]*?)\s+(?:-c\s+|--config(?:=|\s+))(["']?)(?:\.\/)?tsdown\.config\.(?:[cm]?[jt]s|json)\2(?=[\s;&|)]|$)/g;
+
+/**
+ * Remove a flag that names the default config file, before scripts and dependencies are migrated.
+ * Migration connects that file to `pack` in vite.config.ts, and `vp pack` has no such flag.
+ */
+export function dropDefaultTsdownConfigFlags(projectPaths: ReadonlyArray<string>): void {
+  for (const projectPath of projectPaths) {
+    const packageJsonPath = path.join(projectPath, 'package.json');
+    if (!fs.existsSync(packageJsonPath)) {
       continue;
     }
-    const parsed = parseLiteralCommands(script, true);
-    if (parsed && parsed.some((segment) => segmentHasTsdownConfigFlag(segment, hasTsdownScript))) {
-      guardedCandidates[name] = script;
-      hasGuarded = true;
-    } else {
-      bulkCandidates[name] = script;
-      hasBulk = true;
-    }
-  }
-
-  let changed = false;
-  const merged = { ...pkg.scripts };
-  if (hasBulk) {
-    const rewrittenBulk = rewriteScriptMap(bulkCandidates, (serialized) =>
-      rewriteScripts(serialized, fullRulesYaml),
-    );
-    if (rewrittenBulk) {
-      for (const [name, value] of Object.entries(rewrittenBulk)) {
-        if (typeof value === 'string' && value !== merged[name]) {
-          merged[name] = value;
+    editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
+      if (declaresRuntimeDependency(pkg, 'tsdown')) {
+        return undefined;
+      }
+      const scripts = pkg.scripts ?? {};
+      let changed = false;
+      for (const [name, script] of Object.entries(scripts)) {
+        if (typeof script !== 'string') {
+          continue;
+        }
+        const rewritten = script.replaceAll(
+          DEFAULT_TSDOWN_CONFIG_FLAG,
+          (match: string, command: string, _quote: string, offset: number) =>
+            /^(?:[^"']|"[^"]*"|'[^']*')*$/.test(script.slice(0, offset)) ? command : match,
+        );
+        if (rewritten !== script) {
+          scripts[name] = rewritten;
           changed = true;
         }
       }
-    }
+      return changed ? pkg : undefined;
+    });
   }
-  if (hasGuarded) {
-    const noTsdownRulesYaml = splitRuleDocuments(fullRulesYaml)
-      .filter((document) => !document.includes('id: replace-tsdown'))
-      .join('\n');
-    const rewrittenGuarded = rewriteScriptMap(guardedCandidates, (serialized) =>
-      rewriteScripts(serialized, noTsdownRulesYaml),
-    );
-    if (rewrittenGuarded) {
-      for (const [name, value] of Object.entries(rewrittenGuarded)) {
-        if (typeof value === 'string' && value !== merged[name]) {
-          merged[name] = value;
-          changed = true;
-        }
-      }
-    }
-  }
-  return changed ? merged : undefined;
 }
 
 function hasCorePackageScriptRewrites(projectPath: string): boolean {
@@ -303,6 +314,28 @@ export function finalizeCoreMigrationForExistingVitePlus(
   // tsdown.config.* undiscoverable by vp pack. Finalize those configs on the
   // existing-Vite+ path just as the fresh migration path does, without unlinking
   // JSON configs still used by surviving standalone tsdown commands.
+  result.tsdownConfig = mergeWorkspaceTsdownConfigs(workspaceInfo, silent, report);
+
+  for (const projectPath of projectPaths) {
+    result.taskCacheConfig =
+      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.manualWarnings) ||
+      result.taskCacheConfig;
+  }
+
+  return result;
+}
+
+/**
+ * Connect the tsdown config of each package to `pack`. The scripts must be migrated first,
+ * because a JSON config that a remaining tsdown command reads is kept.
+ */
+export function mergeWorkspaceTsdownConfigs(
+  workspaceInfo: CoreMigrationWorkspace,
+  silent = false,
+  report?: MigrationReport,
+): boolean {
+  const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
+  let changed = false;
   const hasJsonTsdownConfig = projectPaths.some(
     (projectPath) => detectConfigs(projectPath).tsdownConfig?.endsWith('.json') === true,
   );
@@ -332,22 +365,15 @@ export function finalizeCoreMigrationForExistingVitePlus(
     ) {
       continue;
     }
-    result.tsdownConfig =
+    changed =
       mergeTsdownConfigFile(
         projectPath,
         silent,
         report,
         keepJsonTsdown ? { deferJsonRemoval: true } : undefined,
-      ) || result.tsdownConfig;
+      ) || changed;
   }
-
-  for (const projectPath of projectPaths) {
-    result.taskCacheConfig =
-      migrateTaskCacheConfigInViteConfig(projectPath, silent, report, result.manualWarnings) ||
-      result.taskCacheConfig;
-  }
-
-  return result;
+  return changed;
 }
 
 function safeRealpath(targetPath: string): string {
@@ -411,12 +437,11 @@ export interface StandaloneOxcDetectionOptions {
   includeConflicts?: boolean;
 }
 
-function collectStandaloneOxcConfigFiles(
+function hasStandaloneOxcConfigFile(
   workspaceInfo: CoreMigrationWorkspace,
   mode: 'all' | 'mergeable' | 'actionable' = 'all',
-): Array<string> {
+): boolean {
   const { rootDir, packages, workspacePatterns } = workspaceInfo;
-  const files: Array<string> = [];
   const configs = detectConfigs(rootDir);
   const fullViteConfigPath = configs.viteConfig
     ? path.join(rootDir, configs.viteConfig)
@@ -434,33 +459,27 @@ function collectStandaloneOxcConfigFiles(
     packages,
     workspacePatterns,
   };
-  for (const { file, tool, configKey } of candidates) {
+  return candidates.some(({ file, tool, configKey }) => {
     if (!file || packageDeclaresRuntimeDependency(rootDir, tool)) {
-      continue;
+      return false;
     }
-    if (mode !== 'all') {
-      const reason = getExistingOxcConfigPreserveReason(
-        rootDir,
-        fullViteConfigPath,
-        file,
-        configKey,
-        referenceContext,
-      );
-      if (mode === 'mergeable' && reason !== undefined) {
-        continue;
-      }
-      if (mode === 'actionable' && reason !== undefined && reason !== 'existing-config') {
-        continue;
-      }
+    if (mode === 'all') {
+      return true;
     }
-    files.push(path.join(rootDir, file));
-  }
-  return files;
+    const reason = getExistingOxcConfigPreserveReason(
+      rootDir,
+      fullViteConfigPath,
+      file,
+      configKey,
+      referenceContext,
+    );
+    return reason === undefined || (mode === 'actionable' && reason === 'existing-config');
+  });
 }
 
 /**
- * Whether the workspace root has a standalone `.oxlintrc.json(c)` or
- * `.oxfmtrc.json(c)` file that can be merged into `vite.config.*` (or, with
+ * Whether the workspace root has a standalone Oxlint or Oxfmt config that can be merged into
+ * `vite.config.*`, or imported there for `oxlint.config.ts` and `oxfmt.config.ts` (or, with
  * `includeConflicts`, needs a manual-merge warning on `--full`).
  */
 export function hasStandaloneOxcConfigs(
@@ -468,7 +487,10 @@ export function hasStandaloneOxcConfigs(
   options?: StandaloneOxcDetectionOptions,
 ): boolean {
   const mode = options?.includeConflicts ? 'actionable' : 'mergeable';
-  return collectStandaloneOxcConfigFiles(workspaceInfo, mode).length > 0;
+  return (
+    hasStandaloneOxcConfigFile(workspaceInfo, mode) ||
+    hasPendingOxcModuleConfig(workspaceInfo.rootDir, options?.includeConflicts)
+  );
 }
 
 type PackageManifestWithScripts = DependencyBag & {
@@ -712,96 +734,6 @@ function findSupportedWrappedTsdownMatch(
   return { wrapperStart, tsdownIndex };
 }
 
-function segmentHasTsdownConfigFlag(
-  tokens: ReadonlyArray<LiteralCommandToken>,
-  hasTsdownScript: boolean,
-): boolean {
-  const values = tokens.map((token) => token.value);
-  let start = 0;
-  const skipAssignments = () => {
-    while (start < values.length && isEnvAssignment(values[start])) {
-      start++;
-    }
-  };
-  skipAssignments();
-  if (values[start] === 'cross-env') {
-    start++;
-    skipAssignments();
-  }
-  while (start < values.length && values[start] === 'env') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-    if (values[start]?.startsWith('-')) {
-      return false;
-    }
-    skipAssignments();
-  }
-  if (start >= values.length) {
-    return false;
-  }
-
-  const cmd = values[start];
-  let tsdownIndex: number | undefined;
-  if (cmd === 'tsdown') {
-    tsdownIndex = start;
-  } else if (cmd === 'bunx') {
-    let next = start + 1;
-    while (values[next] === '--bun') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  } else if (cmd === 'pnpm' || cmd === 'yarn') {
-    if (values[start + 1] === 'exec') {
-      let next = start + 2;
-      if (values[next] === '--') {
-        next++;
-      }
-      if (values[next] === 'tsdown') {
-        tsdownIndex = next;
-      }
-    } else if (values[start + 1] === 'tsdown' && !hasTsdownScript) {
-      tsdownIndex = start + 1;
-    }
-  } else if (cmd === 'npm' && values[start + 1] === 'exec') {
-    let next = start + 2;
-    if (values[next] === '--') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  } else if (cmd === 'bun') {
-    if (values[start + 1] === 'x') {
-      let next = start + 2;
-      if (values[next] === '--') {
-        next++;
-      }
-      if (values[next] === 'tsdown') {
-        tsdownIndex = next;
-      }
-    } else if (values[start + 1] === 'tsdown' && !hasTsdownScript) {
-      tsdownIndex = start + 1;
-    }
-  } else if (cmd === 'npx' || cmd === 'pnpx') {
-    let next = start + 1;
-    if (values[next] === '-y' || values[next] === '--yes') {
-      next++;
-    }
-    if (values[next] === '--') {
-      next++;
-    }
-    if (values[next] === 'tsdown') {
-      tsdownIndex = next;
-    }
-  }
-
-  return tsdownIndex !== undefined && hasUnsupportedTsdownConfigFlag(values.slice(tsdownIndex + 1));
-}
-
 function applyTextEdits(
   source: string,
   edits: ReadonlyArray<{ start: number; end: number; text: string }>,
@@ -969,13 +901,11 @@ function rewriteSegmentsWithTsdownGuards(
     const inConnectedTarget = cwd !== undefined && connectedTargetRealPaths.has(safeRealpath(cwd));
     const effectiveHasTsdownScript =
       cwd !== undefined ? manifestHasTsdownScript(cwd, projectPath, hasTsdownScript) : true;
-    const allowTsdownRewrite =
-      inConnectedTarget && !segmentHasTsdownConfigFlag(tokens, effectiveHasTsdownScript);
     const segStart = tokens[0].start;
     const segEnd = lastToken.end;
     const originalSegment = script.slice(segStart, segEnd);
     const values = tokens.map((token) => token.value);
-    const match = allowTsdownRewrite
+    const match = inConnectedTarget
       ? findSupportedWrappedTsdownMatch(values, effectiveHasTsdownScript)
       : undefined;
     const afterWrapped = match
@@ -983,7 +913,7 @@ function rewriteSegmentsWithTsdownGuards(
         'vp pack' +
         originalSegment.slice(tokens[match.tsdownIndex].end - segStart)
       : originalSegment;
-    const segmentRules = allowTsdownRewrite ? rulesYaml : rulesWithoutTsdown;
+    const segmentRules = inConnectedTarget ? rulesYaml : rulesWithoutTsdown;
     const rewrittenMap = rewriteScriptMap({ s: afterWrapped }, (serialized) =>
       rewriteScripts(serialized, segmentRules),
     );
@@ -1084,7 +1014,7 @@ function containsStandaloneTsdownToken(script: string): boolean {
   return false;
 }
 
-function fallbackScriptHasTsdownConfigFlag(script: string): boolean {
+function scriptHasTsdownConfigFlag(script: string): boolean {
   if (!containsStandaloneTsdownToken(script)) {
     return false;
   }
@@ -5264,7 +5194,7 @@ function packageDirRequiresTsdown(projectPath: string): boolean {
   const pkg: PackageManifestWithScripts | undefined = readPackageJsonIfExists(
     path.join(projectPath, 'package.json'),
   );
-  return pkg !== undefined && packageRequiresTsdown(pkg);
+  return pkg !== undefined && (packageRequiresTsdown(pkg) || scriptsNeedTsdown(pkg));
 }
 
 function rewriteTsdownPackageScripts(
@@ -5297,10 +5227,7 @@ function rewriteTsdownPackageScripts(
     const segments = parseLiteralCommands(original, true);
     if (segments) {
       const { cwds, hasDirectoryChange } = computeSegmentCwds(original, segments, projectPath);
-      const hasConfigFlagSegment = segments.some((tokens) =>
-        segmentHasTsdownConfigFlag(tokens, hasTsdownScript),
-      );
-      if (hasConfigFlagSegment || hasDirectoryChange) {
+      if (hasDirectoryChange) {
         const rewritten = rewriteSegmentsWithTsdownGuards(
           original,
           projectPath,
@@ -5324,10 +5251,7 @@ function rewriteTsdownPackageScripts(
         bulkCandidates[name] = rewritten;
         hasBulkCandidates = true;
       }
-    } else if (
-      fallbackScriptHasTsdownConfigFlag(original) ||
-      fallbackScriptMayChangeDirectory(original)
-    ) {
+    } else if (fallbackScriptMayChangeDirectory(original)) {
       const rewrittenMap = rewriteScriptMap({ [name]: original }, (serialized) =>
         rewriteScripts(serialized, getRulesWithoutTsdown()),
       );
@@ -5465,28 +5389,28 @@ export function finalizeExistingVitePlusFullConfigs(
   } = options;
   const rootDir = workspaceInfo.rootDir;
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
-  const beforeOxcFiles = collectStandaloneOxcConfigFiles(workspaceInfo);
   const toolMigrated = eslintMigrated || prettierMigrated || tsupMigrated;
-  const hasStandaloneOxc = mergeStandaloneOxc && beforeOxcFiles.length > 0;
+  const hasStandaloneOxc = mergeStandaloneOxc && hasStandaloneOxcConfigFile(workspaceInfo);
   if (!toolMigrated && !hasStandaloneOxc) {
     return { changed: false, needsInstall: false };
   }
 
   let oxcConfigChanged = false;
   if (eslintMigrated || prettierMigrated || hasStandaloneOxc) {
-    const beforeConfigCount =
-      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
+    const createdBefore = report?.createdViteConfigCount ?? 0;
     // Full setup only merges the root here; untouched workspace packages still
     // need their JSON dependencies, so prepareOxlintConfigs still inspects the
     // full workspace graph to preserve shared root JSON files.
     const usePreparedOxlint =
       workspaceInfo.isMonorepo === true || (workspaceInfo.packages?.length ?? 0) > 0;
     const oxlintConfigs = usePreparedOxlint ? prepareOxlintConfigs(projectPaths) : undefined;
+    const merged: MergedOxcConfigs = new Map();
     const mergeOptions = {
       preserveExistingLint: !eslintMigrated,
       preserveExistingFmt: true,
       eslintMigrated,
       workspacePatterns: workspaceInfo.workspacePatterns,
+      merged,
     };
     mergeViteConfigFiles(
       rootDir,
@@ -5497,20 +5421,9 @@ export function finalizeExistingVitePlusFullConfigs(
       oxlintConfigs,
       mergeOptions,
     );
-    const removedOxlintConfigs = oxlintConfigs ? removeMigratedOxlintConfigs(oxlintConfigs) : false;
-    const migratedPreparedOxlint = oxlintConfigs
-      ? Array.from(oxlintConfigs.configs.values()).some(
-          (entry) => !(entry instanceof Error) && entry.migrated === true,
-        )
-      : false;
-
-    const afterConfigCount =
-      (report?.mergedConfigCount ?? 0) + (report?.createdViteConfigCount ?? 0);
-    oxcConfigChanged =
-      afterConfigCount > beforeConfigCount ||
-      removedOxlintConfigs ||
-      migratedPreparedOxlint ||
-      beforeOxcFiles.some((filePath) => !fs.existsSync(filePath));
+    cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, oxlintConfigs);
+    // A merged config can stay on disk, so a missing file does not show each merge.
+    oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }
 
   if (tsupMigrated) {

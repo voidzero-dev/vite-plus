@@ -59,13 +59,12 @@ Finished in <duration> on 2 files with <n> rules using <n> threads.
 VITE+ - The Unified Toolchain for the Web
 
 ▲ No package manager is declared in package.json; using pnpm for this migration without adding a pin. Run `vp env pin` to declare it explicitly.
-◆ ✔ Merged .oxlintrc.json into vite.config.mjs
 ● Formatting code...
 ● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
-• 2 config updates applied
+• 3 config updates applied
 ```
 
 ## `vpt print-file vite.config.mjs`
@@ -73,7 +72,6 @@ VITE+ - The Unified Toolchain for the Web
 The owner's top-level ignore patterns reference its shared module
 
 ```
-// vp migrate: merged .oxlintrc.json (4d2ecd8da8b74c19aab2ebbba9d98fe6).
 import oxlintConfig1 from "./.oxlintrc.js";
 export default {
   fmt: {},
@@ -95,7 +93,6 @@ export default {
 The dependent does not receive top-level ignore patterns
 
 ```
-// vp migrate: merged packages%2Fa%2F.oxlintrc.json (b829c0806f4ea2e6444bd91df0061b20).
 import oxlintConfig1 from "./.oxlintrc.js";
 export default {
   lint: {

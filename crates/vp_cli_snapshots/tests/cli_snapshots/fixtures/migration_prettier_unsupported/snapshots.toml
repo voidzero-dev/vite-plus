@@ -22,3 +22,16 @@ steps = [
   ["vpt", "print-file", "index.js"],
   ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"],
 ]
+
+[[case]]
+name = "migration_prettier_unsupported_hook"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent"], snapshot = false },
+  { argv = ["git", "add", "index.js"], snapshot = false },
+  { argv = ["vp", "staged"], comment = "the hook leaves formatting to the Prettier that stays" },
+  ["vpt", "print-file", "index.js"],
+]

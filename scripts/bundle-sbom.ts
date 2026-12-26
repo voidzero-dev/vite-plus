@@ -16,6 +16,8 @@ const root = resolve(import.meta.dirname, '..');
 const manifests = new Map<string, JsonObject>();
 
 interface ModulePackage {
+  name: string;
+  dir: string;
   key: string;
   inlined: JsonValue | undefined;
 }
@@ -34,7 +36,12 @@ export function modulePackage(id: string): ModulePackage | undefined {
     const manifest = manifests.get(path) ?? readJsonObject(path);
     manifests.set(path, manifest);
     if (typeof manifest.name === 'string' && typeof manifest.version === 'string') {
-      return { key: `${manifest.name}@${manifest.version}`, inlined: manifest.inlinedDependencies };
+      return {
+        name: manifest.name,
+        dir,
+        key: `${manifest.name}@${manifest.version}`,
+        inlined: manifest.inlinedDependencies,
+      };
     }
   }
   return undefined;

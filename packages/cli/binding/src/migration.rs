@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use napi::{anyhow, bindgen_prelude::*};
 use napi_derive::napi;
@@ -43,9 +46,21 @@ pub fn read_static_lint_config(root: String) -> Result<Option<String>> {
 }
 
 #[napi(object)]
-pub struct RetainedVitestPackage {
+pub struct RetainedImportPackage {
     pub package_dir: String,
     pub dependencies: Vec<String>,
+}
+
+fn to_retained_import_packages(
+    owners: BTreeMap<PathBuf, BTreeSet<&'static str>>,
+) -> Vec<RetainedImportPackage> {
+    owners
+        .into_iter()
+        .map(|(dir, dependencies)| RetainedImportPackage {
+            package_dir: dir.to_string_lossy().into_owned(),
+            dependencies: dependencies.into_iter().map(str::to_owned).collect(),
+        })
+        .collect()
 }
 
 /// Upstream Vitest and browser imports preserved in files under each manifest.
@@ -53,18 +68,53 @@ pub struct RetainedVitestPackage {
 pub fn find_retained_vitest_packages(
     root: String,
     import_rule_config: String,
-) -> Result<Vec<RetainedVitestPackage>> {
+) -> Result<Vec<RetainedImportPackage>> {
     let import_rule =
         ImportRuleConfig::from_json(&import_rule_config).map_err(anyhow::Error::from)?;
     let owners = vp_migration::find_retained_vitest_packages(Path::new(&root), &import_rule)
         .map_err(anyhow::Error::from)?;
-    Ok(owners
-        .into_iter()
-        .map(|(dir, dependencies)| RetainedVitestPackage {
-            package_dir: dir.to_string_lossy().into_owned(),
-            dependencies: dependencies.into_iter().map(str::to_owned).collect(),
-        })
-        .collect())
+    Ok(to_retained_import_packages(owners))
+}
+
+#[napi(object)]
+pub struct RetainedOxcImports {
+    pub packages: Vec<RetainedImportPackage>,
+    /// Paths outside the import rewrite that could not be read. `packages` counts both tools
+    /// for them.
+    pub unreadable_paths: Vec<String>,
+}
+
+/// `oxlint` and `oxfmt` imports that `rewriteImportsInDirectory` leaves alone when it gets the
+/// same options, in files under each manifest.
+#[napi]
+pub fn find_retained_oxc_packages(
+    root: String,
+    oxlint_owner_dirs: Vec<String>,
+    import_rule_config: Option<String>,
+    project_dirs: Vec<String>,
+) -> Result<RetainedOxcImports> {
+    let import_rule = match import_rule_config.as_deref() {
+        Some(json) => ImportRuleConfig::from_json(json).map_err(anyhow::Error::from)?,
+        None => ImportRuleConfig::default(),
+    };
+    let retained = vp_migration::find_retained_oxc_packages(
+        Path::new(&root),
+        &vp_migration::RewriteImportsOptions {
+            import_rule,
+            preserve_vitest_in_nuxt_packages: true,
+            oxlint_owner_dirs: oxlint_owner_dirs.into_iter().map(PathBuf::from).collect(),
+            project_dirs: Some(project_dirs.into_iter().map(PathBuf::from).collect()),
+        },
+    )
+    .map_err(anyhow::Error::from)?;
+    Ok(RetainedOxcImports {
+        packages: to_retained_import_packages(retained.owners),
+        unreadable_paths: retained
+            .unreadable
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    })
 }
 
 /// A literal argument with its original JavaScript UTF-16 source range.
@@ -108,6 +158,13 @@ pub fn parse_literal_commands(
                 .collect()
         })
         .collect()
+}
+
+/// List the simple commands in shell text at any depth, in source order, to find the
+/// programs that a script runs. `(` and `)` surround the commands of a subshell.
+#[napi]
+pub fn list_shell_commands(source: String) -> Vec<Vec<String>> {
+    vp_migration::list_shell_commands(&source)
 }
 
 /// Parse source and resolve lexical bindings for the TypeScript migration rules.
@@ -206,6 +263,12 @@ pub fn rewrite_eslint(scripts_json: String) -> Result<Option<String>> {
 pub fn rewrite_prettier(scripts_json: String) -> Result<Option<String>> {
     let updated = vp_migration::rewrite_prettier(&scripts_json).map_err(anyhow::Error::from)?;
     Ok(updated)
+}
+
+/// Whether a script has a command that `rewrite_prettier` leaves on Prettier.
+#[napi]
+pub fn keeps_prettier(script: String) -> bool {
+    vp_migration::keeps_prettier(&script)
 }
 
 /// Result of merging JSON config into vite config

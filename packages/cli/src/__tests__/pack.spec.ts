@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 
-// `vite-plus/pack` re-exports the tsdown build bundled into core, so it must keep tsdown's runtime API.
+// `vite-plus/pack` re-exports the tsdown build that `vite-plus` bundles, so it must keep tsdown's runtime API.
 test('exposes every tsdown value export from vite-plus/pack', async () => {
   const [pack, tsdown] = await Promise.all([import('../pack.ts'), import('tsdown')]);
   const expected = Object.keys(tsdown).filter((key) => key !== 'default');

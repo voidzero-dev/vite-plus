@@ -1,16 +1,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
 use ast_grep_config::RuleConfig;
 use ast_grep_language::{LanguageExt, SupportLang};
-use rayon::prelude::*;
+use rayon::{iter::Either, prelude::*};
 use regex::Regex;
 use vp_error::Error;
 
-use crate::{ImportRuleConfig, ast_grep, file_walker, import_merge, pack_config};
+use crate::{
+    ImportRuleConfig, ast_grep,
+    file_walker::{self, ImportingFile, ImportingFiles},
+    import_merge, pack_config,
+};
 
 /// ast-grep rules for rewriting vite imports and declare module statements
 ///
@@ -1801,6 +1806,16 @@ static PARSED_OXLINT_PLUGIN_RULES: LazyLock<Vec<RuleConfig<SupportLang>>> = Lazy
         .expect("failed to parse oxlint plugin rewrite rules")
 });
 
+/// A module reference to `oxlint` or `oxfmt`, with or without a subpath. It also matches the
+/// forms that no rule rewrites, such as `require.resolve('oxlint')` and JSDoc `import('oxlint')`.
+/// A match in other text only keeps a dependency that the project already declares.
+static RE_OXC_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?s)(?:\b(?:from|import|require|resolve|module)|\btypes\s*=)\s*\(?\s*(?:/\*.*?\*/\s*)*['"`](oxlint|oxfmt)(?:/[^'"`]*)?['"`]"#,
+    )
+    .unwrap()
+});
+
 // Regex patterns for rewriting `/// <reference types="..." />` directives.
 // These cannot be handled by ast-grep because triple-slash references are parsed as comments.
 
@@ -2235,6 +2250,26 @@ struct PackageRewriteContext {
     uses_nuxt_test_utils: bool,
     /// The package has its own dependencies, and migration does not edit them.
     installed_separately: bool,
+    inherits_fixed_extension: bool,
+}
+
+impl PackageRewriteContext {
+    /// The skips for one file of the package. The lint rule covers Vite, Vitest, and Oxlint
+    /// plugin imports. Migration handles tsdown and oxfmt independently of this rule.
+    fn skip_packages_for_file(
+        &self,
+        import_rule: &ImportRuleConfig,
+        root: &Path,
+        file_path: &Path,
+    ) -> SkipPackages {
+        let mut skip_packages = self.skip_packages;
+        if !import_rule.is_enabled_for(root, file_path) {
+            skip_packages.skip_vite = true;
+            skip_packages.skip_vitest = true;
+            skip_packages.skip_oxlint = true;
+        }
+        skip_packages
+    }
 }
 
 /// Options controlling directory-wide import rewriting.
@@ -2367,6 +2402,74 @@ pub fn find_retained_vitest_packages(
     Ok(owners)
 }
 
+/// The `oxlint` and `oxfmt` references that the import rewrite leaves alone.
+#[derive(Debug)]
+pub struct RetainedOxcPackages {
+    /// The packages that files under each manifest directory still need.
+    pub owners: BTreeMap<PathBuf, BTreeSet<&'static str>>,
+    /// Paths outside the rewrite that could not be read. Their owners keep both packages,
+    /// because a file there can import them.
+    pub unreadable: Vec<PathBuf>,
+}
+
+/// Group the `oxlint` and `oxfmt` references that the import rewrite leaves alone by their
+/// nearest manifest. Vite+ does not export every name of these packages, such as
+/// `defineConfig`, so these files still need the package. Call this before migration edits
+/// the manifests, with the options of the rewrite.
+pub fn find_retained_oxc_packages(
+    root: &Path,
+    options: &RewriteImportsOptions,
+) -> Result<RetainedOxcPackages, Error> {
+    let ImportingFiles { files, mut unreadable } = file_walker::find_importing_files(root)?;
+    let (referencing, denied): (Vec<_>, Vec<_>) = files
+        .into_par_iter()
+        .filter_map(|file| match std::fs::read_to_string(&file.path) {
+            Ok(content) => {
+                RE_OXC_REFERENCE.is_match(&content).then_some(Either::Left((file, content)))
+            }
+            Err(error) => (!file.rewritable && error.kind() == ErrorKind::PermissionDenied)
+                .then_some(Either::Right(file.path)),
+        })
+        .partition_map(|result| result);
+    unreadable.extend(denied);
+
+    let mut owners: BTreeMap<PathBuf, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut retain = |path: &Path, packages: BTreeSet<&'static str>| {
+        if !packages.is_empty()
+            && let Some(manifest) = find_nearest_package_json(path, root)
+            && let Some(owner) = manifest.parent()
+        {
+            owners.entry(owner.to_path_buf()).or_default().extend(packages);
+        }
+    };
+    for path in &unreadable {
+        retain(path, BTreeSet::from(["oxlint", "oxfmt"]));
+    }
+    let mut contexts = PackageContexts::new(root, options);
+    for (ImportingFile { path, rewritable }, content) in referencing {
+        // Every reference stays in a file that the rewrite does not cover.
+        let skip_packages = rewritable
+            .then(|| contexts.for_file(&path))
+            .flatten()
+            .map(|context| context.skip_packages_for_file(&options.import_rule, root, &path));
+        retain(&path, retained_oxc_packages(&content, skip_packages.as_ref()));
+    }
+    Ok(RetainedOxcPackages { owners, unreadable })
+}
+
+/// The packages that `content` still names after a rewrite with `skip_packages`, or without
+/// a rewrite for `None`.
+fn retained_oxc_packages(
+    content: &str,
+    skip_packages: Option<&SkipPackages>,
+) -> BTreeSet<&'static str> {
+    let rewritten = skip_packages.map(|skip| rewrite_oxc_imports(content, skip));
+    RE_OXC_REFERENCE
+        .captures_iter(rewritten.as_deref().unwrap_or(content))
+        .map(|captures| if &captures[1] == "oxlint" { "oxlint" } else { "oxfmt" })
+        .collect()
+}
+
 /// Canonical Vite/Vitest config entry basenames, the single source shared with
 /// the `prefer-vite-plus-imports` oxlint rule. The list lives in
 /// `packages/cli/src/vite-config-entry-basenames.json` and is embedded here at
@@ -2384,10 +2487,14 @@ static VITE_CONFIG_FILE_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// `vite` imports are rewritten ONLY in these files; every other file keeps its
 /// `vite` imports, since vite-plus is not a guaranteed superset of vite's exposed
 /// surface. Matched by basename, so it covers configs at any monorepo depth.
-fn is_vite_config_file(path: &Path) -> bool {
+pub(crate) fn is_vite_config_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| VITE_CONFIG_FILE_NAMES.iter().any(|config_name| config_name == name))
+}
+
+pub(crate) fn is_tsdown_config_file(path: &Path) -> bool {
+    path.file_stem().is_some_and(|stem| stem == "tsdown.config")
 }
 
 /// Returns whether the package follows a published-plugin naming convention
@@ -2482,6 +2589,7 @@ fn get_package_rewrite_context(package_json_path: &Path, covered: bool) -> Packa
             && ["dependencies", "devDependencies"]
                 .into_iter()
                 .any(|key| pkg.get(key).and_then(|v| v.as_object()).is_some_and(|d| !d.is_empty())),
+        inherits_fixed_extension: false,
     }
 }
 
@@ -2557,59 +2665,79 @@ pub fn rewrite_imports_in_directory(root: &Path) -> Result<BatchRewriteResult, E
     rewrite_imports_in_directory_with_options(root, RewriteImportsOptions::default())
 }
 
+/// Reads the context of each package once.
+struct PackageContexts<'a> {
+    root: &'a Path,
+    oxlint_owner_dirs: HashSet<&'a Path>,
+    project_dirs: Option<HashSet<&'a Path>>,
+    cache: HashMap<PathBuf, PackageRewriteContext>,
+    scanned: HashMap<PathBuf, bool>,
+}
+
+impl<'a> PackageContexts<'a> {
+    fn new(root: &'a Path, options: &'a RewriteImportsOptions) -> Self {
+        Self {
+            root,
+            oxlint_owner_dirs: options.oxlint_owner_dirs.iter().map(PathBuf::as_path).collect(),
+            project_dirs: options
+                .project_dirs
+                .as_ref()
+                .map(|dirs| dirs.iter().map(PathBuf::as_path).collect()),
+            cache: HashMap::new(),
+            scanned: HashMap::new(),
+        }
+    }
+
+    /// The context for the package of `file_path`, or `None` if the rewrite skips the file.
+    fn for_file(&mut self, file_path: &Path) -> Option<PackageRewriteContext> {
+        let Self { root, oxlint_owner_dirs, project_dirs, cache, scanned } = self;
+        let context = find_nearest_package_json(file_path, root).map_or_else(
+            PackageRewriteContext::default,
+            |package_json_path| {
+                *cache.entry(package_json_path.clone()).or_insert_with(|| {
+                    let package_dir = package_json_path.parent();
+                    let covered = project_dirs.as_ref().is_none_or(|dirs| {
+                        package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
+                    });
+                    let mut context = get_package_rewrite_context(&package_json_path, covered);
+                    if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
+                        context.skip_packages.skip_oxlint = true;
+                    }
+                    // Read the root config now, because migration edits the files in parallel.
+                    context.inherits_fixed_extension = package_dir.is_some_and(|dir| {
+                        pack_config::inherits_fixed_extension(dir, root, scanned)
+                    });
+                    context
+                })
+            },
+        );
+        // Scripts such as `.github/scripts/release/` can bring their own lockfile. They
+        // do not get the `vite-plus` that the rewritten imports would need.
+        let skipped =
+            context.installed_separately && file_walker::is_in_source_dot_dir(root, file_path);
+        (!skipped).then_some(context)
+    }
+}
+
 /// Rewrite imports with package-scoped compatibility options.
 pub fn rewrite_imports_in_directory_with_options(
     root: &Path,
     options: RewriteImportsOptions,
 ) -> Result<BatchRewriteResult, Error> {
-    let walk_result = file_walker::find_ts_files(root)?;
-
     // Pre-compute package context for each file (requires mutable cache, done sequentially).
-    let mut package_context_cache: HashMap<PathBuf, PackageRewriteContext> = HashMap::new();
-    let oxlint_owner_dirs: HashSet<PathBuf> = options.oxlint_owner_dirs.into_iter().collect();
-    let project_dirs: Option<HashSet<PathBuf>> =
-        options.project_dirs.map(|dirs| dirs.into_iter().collect());
-
-    let files_with_context: Vec<(PathBuf, PackageRewriteContext)> = walk_result
+    let mut contexts = PackageContexts::new(root, &options);
+    let files: Vec<(PathBuf, PackageRewriteContext)> = file_walker::find_ts_files(root)?
         .files
         .into_iter()
-        .filter_map(|file_path| {
-            let package_context =
-                if let Some(package_json_path) = find_nearest_package_json(&file_path, root) {
-                    *package_context_cache.entry(package_json_path.clone()).or_insert_with(|| {
-                        let package_dir = package_json_path.parent();
-                        let covered = project_dirs.as_ref().is_none_or(|dirs| {
-                            package_dir.is_some_and(|package_dir| dirs.contains(package_dir))
-                        });
-                        let mut context = get_package_rewrite_context(&package_json_path, covered);
-                        if package_dir.is_some_and(|dir| oxlint_owner_dirs.contains(dir)) {
-                            context.skip_packages.skip_oxlint = true;
-                        }
-                        context
-                    })
-                } else {
-                    PackageRewriteContext::default()
-                };
-            // Scripts such as `.github/scripts/release/` can bring their own lockfile. They
-            // do not get the `vite-plus` that the rewritten imports would need.
-            let skipped = package_context.installed_separately
-                && file_walker::is_in_source_dot_dir(root, &file_path);
-            (!skipped).then_some((file_path, package_context))
-        })
+        .filter_map(|file_path| contexts.for_file(&file_path).map(|context| (file_path, context)))
         .collect();
 
     // Process files in parallel using rayon
-    let results: Vec<(PathBuf, FileResult, bool)> = files_with_context
+    let results: Vec<(PathBuf, FileResult, bool)> = files
         .into_par_iter()
         .map(|(file_path, package_context)| {
-            let mut skip_packages = package_context.skip_packages;
-            // The lint rule covers Vite, Vitest, and Oxlint plugin imports.
-            // Migration handles tsdown and oxfmt independently of this rule.
-            if !options.import_rule.is_enabled_for(root, &file_path) {
-                skip_packages.skip_vite = true;
-                skip_packages.skip_vitest = true;
-                skip_packages.skip_oxlint = true;
-            }
+            let skip_packages =
+                package_context.skip_packages_for_file(&options.import_rule, root, &file_path);
             if skip_packages.all_skipped() && !is_vite_config_file(&file_path) {
                 return (file_path, FileResult::Unchanged(Vec::new()), false);
             }
@@ -2619,6 +2747,7 @@ pub fn rewrite_imports_in_directory_with_options(
                 root,
                 &skip_packages,
                 options.preserve_vitest_in_nuxt_packages && package_context.uses_nuxt_test_utils,
+                package_context.inherits_fixed_extension,
             ) {
                 Ok(rewrite_result) => {
                     if rewrite_result.updated {
@@ -2693,9 +2822,10 @@ fn rewrite_import(
     root: &Path,
     skip_packages: &SkipPackages,
     preserve_vitest_in_nuxt_package: bool,
+    inherits_fixed_extension: bool,
 ) -> Result<RewriteResult, Error> {
     let content = std::fs::read_to_string(file_path)?;
-    let is_tsdown_config = file_path.file_stem().is_some_and(|stem| stem == "tsdown.config");
+    let is_tsdown_config = is_tsdown_config_file(file_path);
     let is_vite_config = is_vite_config_file(file_path);
     // `vp pack` reads the pack options in a Vite config even when the package keeps
     // its tsdown imports. A kept tsdown still owns its standalone config.
@@ -2709,10 +2839,9 @@ fn rewrite_import(
     // everything else keeps its `vite` imports (they still resolve through the
     // core alias). This includes `declare module 'vite'` augmentations: through
     // the alias they reach the SAME `@voidzero-dev/vite-plus-core` module whose
-    // `UserConfig` types `defineConfig` from `vite-plus`, so they keep working,
-    // whereas `vite-plus` re-exports no `UserConfig` symbol for a rewritten
-    // augmentation to merge with. This is layered ON TOP of the package-level
-    // skip (a skipped package stays skipped).
+    // `UserConfig` types `defineConfig` from `vite-plus`, so they keep working.
+    // This is layered ON TOP of the package-level skip (a skipped package stays
+    // skipped).
     let mut result = rewrite_import_content_full(
         &content,
         skip_packages,
@@ -2721,8 +2850,13 @@ fn rewrite_import(
         file_path.to_str(),
     )?;
     if let Some(preserve_defaults) = preserve_defaults {
-        let rewritten =
+        let mut rewritten =
             pack_config::rewrite_pack_config(&result.content, is_tsdown_config, preserve_defaults);
+        if !inherits_fixed_extension
+            && pack_config::expects_js_extension(file_path, root, is_tsdown_config, &content)
+        {
+            rewritten = pack_config::keep_js_extension(&rewritten, is_tsdown_config);
+        }
         result.updated |= rewritten != result.content;
         result.content = rewritten;
         result.warnings = pack_config::pack_config_warnings(&result.content, is_tsdown_config);
@@ -2837,25 +2971,10 @@ fn rewrite_import_content_full(
         }
     }
 
-    // Apply oxfmt rules if not skipped (using pre-parsed rules)
-    if !skip_packages.skip_oxfmt && new_content.contains("oxfmt") {
-        let oxfmt_content = ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXFMT_RULES);
-        if oxfmt_content != new_content {
-            new_content = oxfmt_content;
-            updated = true;
-        }
-    }
-
-    // Apply Oxlint JS-plugin API rules if not skipped (using pre-parsed rules).
-    // Unlike `vite`, these are NOT scoped to config entry files: the imports
-    // that break live in the plugin and rule sources themselves.
-    if !skip_packages.skip_oxlint {
-        let oxlint_content =
-            ast_grep::apply_loaded_rules(&new_content, &*PARSED_OXLINT_PLUGIN_RULES);
-        if oxlint_content != new_content {
-            new_content = oxlint_content;
-            updated = true;
-        }
+    let oxc_content = rewrite_oxc_imports(&new_content, skip_packages);
+    if oxc_content != new_content {
+        new_content = oxc_content;
+        updated = true;
     }
 
     // Apply reference type rewriting (/// <reference types="..." />)
@@ -2882,6 +3001,20 @@ fn rewrite_import_content_full(
     }
 
     Ok(RewriteResult { content: new_content, updated, preserved_vitest, warnings: Vec::new() })
+}
+
+/// Apply the oxfmt rules and the Oxlint JS-plugin API rules if not skipped (using pre-parsed
+/// rules). Unlike `vite`, these are NOT scoped to config entry files: the imports that break
+/// live in the plugin and rule sources themselves.
+fn rewrite_oxc_imports(content: &str, skip_packages: &SkipPackages) -> String {
+    let mut content = content.to_string();
+    if !skip_packages.skip_oxfmt && content.contains("oxfmt") {
+        content = ast_grep::apply_loaded_rules(&content, &*PARSED_OXFMT_RULES);
+    }
+    if !skip_packages.skip_oxlint && content.contains("oxlint") {
+        content = ast_grep::apply_loaded_rules(&content, &*PARSED_OXLINT_PLUGIN_RULES);
+    }
+    content
 }
 
 #[cfg(test)]
@@ -2968,6 +3101,168 @@ mod tests {
             }
         }
         assert_eq!(find_retained_vitest_packages(root, &config).unwrap(), expected);
+    }
+
+    #[test]
+    fn finds_oxc_references_that_the_rewrite_leaves_alone() {
+        let lint = &["oxlint"];
+        let fmt = &["oxfmt"];
+        for (source, expected) in [
+            ("import { defineConfig } from 'oxlint';", &lint[..]),
+            ("import { defineConfig, defineRule } from \"oxlint\";", lint),
+            ("import oxlint from 'oxlint';", lint),
+            ("import * as oxlint from 'oxlint';", lint),
+            ("import 'oxlint';", lint),
+            ("export * from 'oxlint';", lint),
+            ("const { RuleTester } = require('oxlint/plugins-dev');", lint),
+            ("const file = require.resolve('oxlint/package.json');", lint),
+            ("const lint = await import(/* lazy */ 'oxlint');", lint),
+            ("/** @type {import('oxlint').OxlintConfig} */\nexport default {};", lint),
+            ("declare module 'oxlint' {}", lint),
+            ("/// <reference types=\"oxlint\" />", lint),
+            ("import { defineRule } from 'oxlint';", &[]),
+            ("import { RuleTester } from 'oxlint/plugins-dev';", &[]),
+            ("import { defineRule } from '@oxlint/plugins';", &[]),
+            ("import x from 'oxlint-tsgolint';", &[]),
+            ("spawnSync('oxlint');", &[]),
+            ("import { defineConfig } from 'oxfmt';", fmt),
+            ("const { format } = require('oxfmt');", fmt),
+            ("import { format } from 'oxfmt';", &[]),
+            ("import type { OxfmtConfig } from 'oxfmt';", &[]),
+        ] {
+            assert_eq!(
+                retained_oxc_packages(source, Some(&SkipPackages::default())),
+                expected.iter().copied().collect(),
+                "{source}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_oxc_packages_for_paths_that_the_scan_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["", "app", "ignored", "lib"] {
+            write_pack_fixture(&root.join(dir), "package.json", "{}");
+        }
+        write_pack_fixture(root, "app/.cache/index.js", "");
+        write_pack_fixture(root, "lib/App.vue", "");
+        write_pack_fixture(root, "ignored/.gitignore", ".cache/\n");
+        write_pack_fixture(root, "ignored/.cache/index.js", "");
+        let paths = ["app/.cache", "lib/App.vue", "ignored/.cache"].map(|path| root.join(path));
+        for path in &paths {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        // The superuser can read every path.
+        let applies = std::fs::read_dir(&paths[0]).is_err();
+        let result = find_retained_oxc_packages(root, &RewriteImportsOptions::default());
+        for path in &paths {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if !applies {
+            return;
+        }
+
+        let RetainedOxcPackages { owners, mut unreadable } = result.unwrap();
+        unreadable.sort();
+        assert_eq!(unreadable, paths[..2]);
+        let both = BTreeSet::from(["oxlint", "oxfmt"]);
+        assert_eq!(
+            owners,
+            BTreeMap::from([(root.join("app"), both.clone()), (root.join("lib"), both)])
+        );
+    }
+
+    #[test]
+    fn groups_retained_oxc_references_by_manifest_with_the_skips_of_the_rewrite() {
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        let plugin_api = "import { defineRule } from 'oxlint';\nimport { format } from 'oxfmt';\n";
+        for (dir, file) in [
+            ("", "app.ts"),
+            ("off", "off.ts"),
+            ("owner", "plugin.ts"),
+            ("unmanaged", "format.ts"),
+            ("node_modules/lib", "index.ts"),
+            // An ignore file adds this hidden directory to the rewrite.
+            ("included", ".tools/plugin.ts"),
+            // The rewrite does not cover the files below, so both references stay.
+            ("hidden", ".oxlint/plugin.ts"),
+            ("hidden", ".git/hooks/index.js"),
+            ("component", "App.vue"),
+            (".github/scripts", "release.mjs"),
+        ] {
+            write_pack_fixture(&root.join(dir), "package.json", "{}");
+            write_pack_fixture(&root.join(dir), file, plugin_api);
+        }
+        write_pack_fixture(
+            root,
+            "unmanaged/package.json",
+            r#"{ "devDependencies": { "oxfmt": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            ".github/scripts/package.json",
+            r#"{ "dependencies": { "@actions/core": "*" } }"#,
+        );
+        write_pack_fixture(
+            root,
+            "config/oxlint.config.ts",
+            "import { defineConfig } from 'oxlint';",
+        );
+        write_pack_fixture(root, "included/.gitignore", "!.tools\n");
+        let options = RewriteImportsOptions {
+            import_rule: ImportRuleConfig::from_json(
+                r#"{
+                "enabled": true,
+                "overrides": [{ "files": ["off/**"], "excludeFiles": [], "enabled": false }]
+            }"#,
+            )
+            .unwrap(),
+            oxlint_owner_dirs: vec![root.join("owner")],
+            project_dirs: Some(
+                ["", "off", "owner", "included", "hidden", "component"]
+                    .map(|dir| root.join(dir))
+                    .to_vec(),
+            ),
+            ..Default::default()
+        };
+
+        let RetainedOxcPackages { owners: retained, unreadable } =
+            find_retained_oxc_packages(root, &options).unwrap();
+        assert!(unreadable.is_empty());
+
+        // The scan reports exactly the files that still name a package after the rewrite.
+        rewrite_imports_in_directory_with_options(root, options).unwrap();
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        for file in ["app.ts", "included/.tools/plugin.ts"] {
+            assert!(!RE_OXC_REFERENCE.is_match(&read(file)), "{file}");
+        }
+        let mut expected = BTreeMap::from([(root.to_path_buf(), BTreeSet::from(["oxlint"]))]);
+        for (dir, file) in [
+            ("off", "off.ts"),
+            ("owner", "plugin.ts"),
+            ("unmanaged", "format.ts"),
+            ("hidden", ".oxlint/plugin.ts"),
+            ("component", "App.vue"),
+            (".github/scripts", "release.mjs"),
+        ] {
+            let content = read(&format!("{dir}/{file}"));
+            let names: BTreeSet<_> = ["oxlint", "oxfmt"]
+                .into_iter()
+                .filter(|name| content.contains(&format!("from '{name}'")))
+                .collect();
+            expected.insert(root.join(dir), names);
+        }
+        assert_eq!(expected[&root.join("off")], BTreeSet::from(["oxlint"]));
+        assert_eq!(expected[&root.join("unmanaged")], BTreeSet::from(["oxfmt"]));
+        for dir in ["hidden", "component", ".github/scripts"] {
+            assert_eq!(expected[&root.join(dir)], BTreeSet::from(["oxlint", "oxfmt"]), "{dir}");
+        }
+        assert_eq!(retained, expected);
     }
 
     #[test]
@@ -3231,6 +3526,105 @@ import { defineConfig as pack } from 'tsdown';
             assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
             let actual = std::fs::read_to_string(package.join("vite.config.ts")).unwrap();
             assert!(actual.contains("resolveDepSubpath: true"), "{actual}");
+        }
+    }
+
+    #[test]
+    fn pack_configs_written_for_old_tsdown_keep_the_js_extension() {
+        let standalone =
+            "import { defineConfig } from 'tsdown';\nexport default defineConfig({ dts: true });";
+        let bundled = standalone.replace("'tsdown'", "'vite-plus/pack'");
+        let pack = "export default { pack: { dts: true } };";
+        for (version, with_vite_plus, file, content, keeps_js) in [
+            ("0.15.12", false, "tsdown.config.ts", standalone, true),
+            ("0.15.12", false, "packages/app/tsdown.config.ts", standalone, true),
+            // Migration moves the options of tsdown.config.json into `pack`.
+            ("0.15.12", false, "vite.config.ts", pack, true),
+            ("0.15.12", true, "tsdown.config.ts", standalone, true),
+            ("0.15.12", true, "tsdown.config.ts", bundled.as_str(), false),
+            // `vp pack` already builds a config without an import in a Vite+ project.
+            ("0.15.12", true, "tsdown.config.ts", "export default { dts: true };", false),
+            ("0.15.12", false, "tsdown.config.ts", "export default { dts: true };", true),
+            ("0.15.12", true, "vite.config.ts", pack, false),
+            ("0.16.0", false, "tsdown.config.ts", standalone, false),
+            ("invalid", false, "tsdown.config.ts", standalone, false),
+        ] {
+            let temp = tempdir().unwrap();
+            let root = temp.path();
+            write_pack_fixture(root, ".gitignore", "node_modules/\n");
+            write_tsdown_fixture(root, version);
+            if with_vite_plus {
+                write_toolchain_fixture(root, "0.23.0");
+            }
+            write_pack_fixture(root, file, content);
+            assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
+            let actual = std::fs::read_to_string(root.join(file)).unwrap();
+            assert_eq!(
+                actual.contains("fixedExtension: false"),
+                keeps_js,
+                "tsdown {version}, Vite+ installed: {with_vite_plus}, {file}: {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn packages_keep_the_fixed_extension_of_the_workspace_config() {
+        let import = "import { defineConfig } from 'tsdown';\n";
+        for (options, script, keeps_js) in [
+            ("{ workspace: 'packages/*' }", "tsdown", true),
+            ("{ workspace: 'packages/*', fixedExtension: false }", "tsdown", true),
+            ("{ workspace: true, fixedExtension: true }", "tsdown", false),
+            ("{ workspace: packages, fixedExtension: isLibrary }", "tsdown", false),
+            ("{ workspace: { include: ['packages/*'] }, fixedExtension: true }", "tsdown", false),
+            ("() => [{ ...{ fixedExtension: true }, workspace: ['packages/*'] }]", "tsdown", false),
+            (
+                "() => { const shared = { fixedExtension: true }; return [{ ...shared, workspace: true }]; }",
+                "tsdown",
+                false,
+            ),
+            // The packages inherit from the first config only.
+            (
+                "[{ workspace: ['packages/*'] }, { entry: 'cli.ts', fixedExtension: true }]",
+                "tsdown",
+                true,
+            ),
+            ("{ workspace: false, fixedExtension: true }", "tsdown", true),
+            ("{ fixedExtension: true }", "tsdown -W 'packages/*'", false),
+            ("{ fixedExtension: true }", "vp pack --workspace", false),
+            // Without workspace mode, the root config does not build these packages.
+            ("{ fixedExtension: true }", "tsdown -w", true),
+        ] {
+            for (root_config, content) in [
+                ("tsdown.config.ts", format!("{import}export default defineConfig({options});")),
+                // Migration moves the options of tsdown.config.json into `pack`.
+                ("vite.config.ts", format!("export default {{ pack: {options} }};")),
+            ] {
+                let temp = tempdir().unwrap();
+                let root = temp.path();
+                write_tsdown_fixture(root, "0.15.12");
+                let manifest = serde_json::json!({ "scripts": { "build": script } });
+                write_pack_fixture(root, "package.json", &manifest.to_string());
+                write_pack_fixture(root, root_config, &content);
+                let packages = ["packages/app", "packages/lib"];
+                for package in packages {
+                    write_pack_fixture(root, &format!("{package}/package.json"), "{}");
+                    write_pack_fixture(
+                        root,
+                        &format!("{package}/tsdown.config.ts"),
+                        &format!("{import}export default defineConfig({{}});"),
+                    );
+                }
+                assert!(rewrite_imports_in_directory(root).unwrap().errors.is_empty());
+                for package in packages {
+                    let config = root.join(package).join("tsdown.config.ts");
+                    let actual = std::fs::read_to_string(config).unwrap();
+                    assert_eq!(
+                        actual.contains("fixedExtension: false"),
+                        keeps_js,
+                        "{package}, {root_config}, {script}: {options}"
+                    );
+                }
+            }
         }
     }
 
@@ -3719,9 +4113,14 @@ export default defineConfig({{
         .unwrap();
 
         // Run the rewrite
-        let result =
-            rewrite_import(&vite_config_path, temp_dir.path(), &SkipPackages::default(), false)
-                .unwrap();
+        let result = rewrite_import(
+            &vite_config_path,
+            temp_dir.path(),
+            &SkipPackages::default(),
+            false,
+            false,
+        )
+        .unwrap();
 
         assert!(result.updated);
         assert_eq!(
@@ -4278,13 +4677,11 @@ describe('test', () => {});"#,
 
     #[test]
     fn test_declare_module_vite_preserved_outside_config_files() {
-        // A `declare module 'vite'` augmentation must stay on `vite`: through
-        // the core alias it reaches the same `@voidzero-dev/vite-plus-core`
-        // module whose `UserConfig` types `defineConfig` from `vite-plus`.
-        // `vite-plus` re-exports no `UserConfig` symbol, so rewriting the
-        // augmentation to `declare module 'vite-plus'` would orphan it (it
-        // would merge with nothing). Users extending vite-plus itself write
-        // `declare module 'vite-plus'` by hand.
+        // A `declare module 'vite'` augmentation outside config files stays on
+        // `vite`, like every other `vite` specifier there: through the core
+        // alias it reaches the same `@voidzero-dev/vite-plus-core` module whose
+        // `UserConfig` types `defineConfig` from `vite-plus`. Users extending
+        // vite-plus itself write `declare module 'vite-plus'` by hand.
         use std::fs;
 
         let temp = tempdir().unwrap();

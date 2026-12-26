@@ -276,6 +276,43 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
+  it('keeps Prettier and its config for commands that check ignore pragmas', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    writeProjectFile('package.json', {
+      ...packageJson,
+      scripts: {
+        format: 'prettier --write --check-ignore-pragma src/',
+        'format:check': 'prettier --check .',
+      },
+    });
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'))).toEqual({
+      ...packageJson,
+      scripts: {
+        format: 'prettier --write --check-ignore-pragma src/',
+        'format:check': 'vp fmt --check .',
+      },
+      'lint-staged': { '*.ts': 'vp fmt' },
+    });
+    expect(report.warnings).toEqual([
+      'Kept prettier and its config for package.json scripts "format", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
+    ]);
+  });
+
   describe('with eslint-plugin-prettier', () => {
     const prettierPlugin = { 'eslint-plugin-prettier': '^5.0.0', prettier: '^3.0.0' };
     const stillInstalled =
@@ -295,6 +332,48 @@ describe('Prettier migration', () => {
         stdout: Buffer.alloc(0),
         stderr: Buffer.alloc(0),
       });
+    });
+
+    it('removes the ESLint packages that only the removed plugin needs', async () => {
+      const packageJsonPath = path.join(projectPath, 'package.json');
+      fs.writeFileSync(
+        packageJsonPath,
+        JSON.stringify({
+          devDependencies: {
+            ...prettierPlugin,
+            '@typescript-eslint/parser': '^8.0.0',
+            eslint: '^9.0.0',
+            'eslint-plugin-security': '^3.0.0',
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(projectPath, '.oxlintrc.json'),
+        JSON.stringify({ jsPlugins: ['eslint-plugin-prettier', 'eslint-plugin-security'] }),
+      );
+      const report = createMigrationReport();
+      report.eslintMigrated = true;
+      const parser = { dir: projectPath, name: '@typescript-eslint/parser' };
+      report.eslintPeers = [
+        {
+          dir: projectPath,
+          name: 'eslint',
+          plugins: ['eslint-plugin-prettier', 'eslint-plugin-security'],
+        },
+        { ...parser, plugins: ['eslint-plugin-prettier'] },
+      ];
+
+      await migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      });
+
+      expect(JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'))).toEqual({
+        devDependencies: { eslint: '^9.0.0', 'eslint-plugin-security': '^3.0.0' },
+      });
+      expect(report.eslintPeers).toEqual([
+        { dir: projectPath, name: 'eslint', plugins: ['eslint-plugin-security'] },
+      ]);
     });
 
     it('removes the plugin and its rule from the generated lint config', async () => {
@@ -882,6 +961,30 @@ export default defineConfig({
     expect(report.prettierMigrated).toBe(false);
     expect(report.warnings).toEqual([
       'Kept Prettier because vite.config.ts already has a fmt config. Move the Prettier options into it manually, then remove Prettier.',
+    ]);
+  });
+
+  it('reports a commit hook that skips formatting', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    fs.writeFileSync(
+      path.join(projectPath, 'vite.config.ts'),
+      `export default { staged: { '*': 'vp check --fix --no-fmt' } };\n`,
+    );
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+    expect(report.warnings).toEqual([
+      'vite.config.ts still runs vp check --fix --no-fmt. Remove --no-fmt to format staged files with Oxfmt.',
     ]);
   });
 });
