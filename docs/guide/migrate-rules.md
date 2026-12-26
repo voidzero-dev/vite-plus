@@ -103,7 +103,7 @@ export default {
 
 Scripts, lint-staged commands, and tasks that pass one of these files with `-c` or `--config` pass `vite.config.ts` instead. Migration prints a warning for a command that it cannot update, such as one with a variable in the path.
 
-If migration keeps lint-staged, for example in a project with [Husky](./migrate.md#git-hook-tools), it leaves the lint-staged commands unchanged and keeps the `oxlint` or `oxfmt` dependency that they run. To move to Vite+, replace `oxlint` with `vp lint` and `oxfmt` with `vp fmt` in them, and pass `vite.config.ts`.
+If migration keeps lint-staged, for example in a project with [Husky](./migrate.md#git-hook-tools), it leaves the lint-staged commands unchanged and keeps the `oxlint`, `oxfmt`, or `vitest` dependency that they run. To move to Vite+, replace `oxlint` with `vp lint` and `oxfmt` with `vp fmt` in them, and pass `vite.config.ts`.
 
 If a composite project, such as `tsconfig.node.json`, lists `vite.config.ts`, migration adds the config and the local files that it imports to the list.
 
@@ -138,7 +138,7 @@ The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into th
 
 If another file or script names a merged config, such as a CI workflow, a `prelint` script or its Node.js helper, or a custom Oxlint config, the migration keeps the JSON file and the `-c` flags that select it, and lists the files that use it. Such a file or script can write new rules to the JSON file before a tool reads it. Commands in the Vite config, such as `staged` and `run.tasks`, count as other uses because they can run in another directory. The migration searches the project directory and the files that the scripts name, so a match in a code comment also keeps the file. A workflow outside the project directory, other files in gitignored directories, Markdown files, and lockfiles do not count. A `package.json` script that selects the separate config of a workspace package, such as `npx oxfmt -c .oxfmtrc.json`, does not keep the root config. The same command in a lint-staged config does, because lint-staged can run it in the root.
 
-The migration also keeps a config that your Git hooks read without naming it. While your [existing hooks](/guide/migrate#git-hook-tools) stay active, an `oxlint` or `oxfmt` command in a hook, in the config of a hook tool, or in lint-staged finds the JSON file on its own.
+The migration also keeps a config that your Git hooks read without naming it. While your [existing hooks](/guide/migrate#git-hook-tools) stay active, an `oxlint` or `oxfmt` command in a hook, in the config of a hook tool, in lint-staged, or in a script that one of them starts finds the JSON file on its own.
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 

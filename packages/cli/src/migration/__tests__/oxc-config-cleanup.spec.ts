@@ -1086,6 +1086,10 @@ describe('cleanup of merged Oxc configs', () => {
           'lint-staged': { '*.js': 'oxfmt --check' },
         },
       ],
+      [
+        '.pre-commit-config.yaml',
+        'repos:\n  - repo: https://github.com/oxc-project/mirrors-oxfmt\n    hooks:\n      - id: oxfmt\n',
+      ],
     ])('keeps the config that a command in %s reads', (file, content) => {
       write(file, content);
 
@@ -1116,6 +1120,41 @@ describe('cleanup of merged Oxc configs', () => {
       writeHook(command);
 
       migrate(['a', 'b']);
+
+      expect(configs()).toEqual(expected);
+    });
+
+    it('keeps the config that a local script of the hook reads', () => {
+      write('scripts/check.sh', '#!/bin/sh\ncd src\nnpx oxfmt --check .\n');
+      write('src/index.js', '');
+      writeHook('sh scripts/check.sh');
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by scripts/check.sh.'),
+      ]);
+
+      expect(configs()).toEqual(['.oxfmtrc.json']);
+    });
+
+    it('names the package.json whose script the hook runs', () => {
+      write('package.json', { scripts: { check: 'npx oxfmt --check .' } });
+      writeHook('npm run check');
+
+      expect(migrate().warnings).toEqual([
+        expect.stringContaining('Kept .oxfmtrc.json, still in use by package.json.'),
+      ]);
+    });
+
+    it.each([
+      ['args: [-c, format.json]', []],
+      ['args: [--check]', ['.oxfmtrc.json']],
+    ])('reads the arguments of a pre-commit hook: %s', (args, expected) => {
+      write(
+        '.pre-commit-config.yaml',
+        `repos:\n  - repo: local\n    hooks:\n      - { id: fmt, language: system, entry: npx oxfmt, ${args} }\n`,
+      );
+
+      migrate();
 
       expect(configs()).toEqual(expected);
     });

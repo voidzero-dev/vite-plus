@@ -334,6 +334,56 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(tools()).toEqual(['oxfmt']);
     });
 
+    it.each([
+      ['simple-git-hooks', { 'pre-commit': 'npx oxfmt --check .' }],
+      ['gitHooks', { 'pre-commit': 'oxfmt --check .' }],
+      ['husky', { hooks: { 'pre-commit': 'oxfmt --check .' } }],
+    ])('keeps the tool in the package.json field %s', (field, hooks) => {
+      write('package.json', { devDependencies: { oxfmt: '^0.84.0' }, [field]: hooks });
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('keeps the tool in a Lefthook config from a package', () => {
+      write('lefthook.yml', 'extends: [node_modules/@acme/hooks/lefthook.yml]\n');
+      write(
+        'node_modules/@acme/hooks/lefthook.yml',
+        'pre-commit: { jobs: [{ run: npx oxfmt --check . }] }\n',
+      );
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('keeps the tool in a script that pre-commit runs', () => {
+      write('format.sh', 'npx oxfmt --check .\n');
+      write(
+        '.pre-commit-config.yaml',
+        'repos: [{ repo: local, hooks: [{ id: fmt, language: script, entry: format.sh }] }]\n',
+      );
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('keeps the tool in a config that Lefthook extends', () => {
+      write('lefthook.yml', 'extends: [config/*.yml]\n');
+      write(
+        'config/hooks.yml',
+        'pre-commit: { jobs: [{ root: packages/app, run: npx oxfmt --check . }] }\n',
+      );
+      write('packages/app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
+
+      rewriteMonorepo(workspace(['packages/app']), true, true);
+
+      expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
+      expect(tools()).toEqual([]);
+    });
+
     it('keeps the tool in a Lefthook script', () => {
       write('lefthook.toml', '[pre-commit.scripts."format"]\nrunner = "sh"\n');
       write('.lefthook/pre-commit/format', 'npx oxfmt --check .\n');
@@ -341,6 +391,170 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       rewriteStandaloneProject(root, workspace(), true, true);
 
       expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
+      [
+        'env',
+        'env: { PATH: "./node_modules/.bin:$PATH" }\n      run: oxfmt --check {staged_files}',
+      ],
+      ['run', 'run: PATH="./node_modules/.bin:$PATH" oxfmt --check {staged_files}'],
+      ['the shell of the user', 'run: oxfmt --check {staged_files}'],
+      ['a variable', 'run: |\n        BIN=./node_modules/.bin\n        "$BIN/oxfmt" --check .'],
+    ])('keeps the tool that Lefthook finds on the PATH from %s', (_name, command) => {
+      write('lefthook.yml', `pre-commit:\n  commands:\n    fmt:\n      ${command}\n`);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
+      ['sh', 'sh scripts/check.sh'],
+      ['bash with options', 'bash -eu -o pipefail ./scripts/check.sh "$@"'],
+      ['source', '. ./scripts/check.sh'],
+      ['its path', './scripts/check.sh'],
+      ['exec', 'exec scripts/check.sh'],
+      ['a path from the root', '"$(git rev-parse --show-toplevel)/scripts/check.sh"'],
+      ['a path from the hook', 'sh "$(dirname -- "$0")/../../scripts/check.sh"'],
+      [
+        'a variable for the root',
+        'ROOT=$(git rev-parse --show-toplevel)\n"$ROOT/scripts/check.sh"',
+      ],
+      [
+        'a variable for the hook',
+        'DIR="$(cd "$(dirname "$0")" && pwd)"\n. "${DIR}/../../scripts/check.sh"',
+      ],
+      ['another script', 'sh scripts/start.sh'],
+      ['a script in JavaScript', 'node scripts/start.mjs'],
+      ['a package.json script', 'npm run check'],
+      ['a package.json script for the package manager', 'pnpm --silent check'],
+      ['lint-staged', 'npx lint-staged'],
+    ])('keeps the tool in a local script that the hook runs by %s', (_name, command) => {
+      write('package.json', {
+        devDependencies: { oxfmt: '^0.84.0', oxlint: '^1.0.0' },
+        scripts: { check: 'npm run check:format', 'check:format': 'oxlint && sh scripts/check.sh' },
+        'lint-staged': command.endsWith('lint-staged')
+          ? { '*.js': 'sh scripts/check.sh' }
+          : undefined,
+      });
+      write('scripts/check.sh', '#!/bin/sh\n./node_modules/.bin/oxfmt --check .\n');
+      // Both files start each other.
+      write('scripts/start.sh', 'sh scripts/start.sh\nnode ./scripts/start.mjs\n');
+      write(
+        'scripts/start.mjs',
+        "import { execSync } from 'node:child_process';\nexecSync('sh scripts/start.sh && sh scripts/check.sh');\n",
+      );
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it.each([
+      ['npx --no-install oxfmt --check .', ['oxfmt']],
+      // Migration changes this script to `vp fmt`.
+      ['oxfmt --check .', []],
+    ])('checks a package.json script that the hook runs: %s', (check, expected) => {
+      write('package.json', { devDependencies: { oxfmt: '^0.84.0' }, scripts: { check } });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpm run check\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(expected);
+    });
+
+    it.each(["'sh scripts/check.sh'", "() => './scripts/check.sh'", "() => 'pnpm run check'"])(
+      'keeps the tool that a lint-staged config in JavaScript runs through %s',
+      (command) => {
+        write('package.json', {
+          devDependencies: { oxfmt: '^0.84.0' },
+          scripts: { check: './scripts/check.sh' },
+        });
+        write('scripts/check.sh', './node_modules/.bin/oxfmt --check "$@"\n');
+        write('lint-staged.config.mjs', `export default { '*.js': ${command} };`);
+
+        rewriteStandaloneProject(root, workspace(), true, true);
+
+        expect(tools()).toEqual(['oxfmt']);
+      },
+    );
+
+    it.each([
+      ["execSync('npm run check');", ['oxfmt']],
+      ["spawnSync('oxfmt', ['--check', '.']);", ['oxfmt']],
+      ["execSync('oxfmt --check .');", ['oxfmt']],
+      [
+        "for (const { args } of [{ name: 'oxfmt', args: ['run', 'fmt'] }]) spawnSync('npm', args);",
+        [],
+      ],
+    ])('reads the commands in a script that the hook runs: %s', (code, expected) => {
+      write('package.json', {
+        devDependencies: { oxfmt: '^0.84.0' },
+        scripts: { check: 'npx oxfmt --check .', fmt: 'oxfmt' },
+      });
+      write('scripts/check.mjs', code);
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnode scripts/check.mjs\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(expected);
+    });
+
+    it.each([
+      ['a program', 'bin/lefthook', '\0\nnpx oxfmt\n'],
+      ['a large file', 'bin/yarn', `npx oxfmt\n${'#\n'.repeat(250_000)}`],
+      ['a document', 'docs/format.md', 'npx oxfmt\n'],
+    ])('does not read %s as a script', (_name, file, content) => {
+      write(file, content);
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n./${file} run\nenv ./${file}\n`);
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual([]);
+    });
+
+    it('keeps the type-aware backend of Oxlint', () => {
+      write('package.json', {
+        devDependencies: { oxlint: '^1.0.0', 'oxlint-tsgolint': '^7.0.0', oxfmt: '^0.84.0' },
+      });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx oxlint --type-aware\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(devDependencies()).toMatchObject({ oxlint: '^1.0.0', 'oxlint-tsgolint': '^7.0.0' });
+      expect(devDependencies()).not.toHaveProperty('oxfmt');
+    });
+
+    it.each([
+      'format -w app',
+      'format --workspace=app',
+      'format --workspaces',
+      'format --prefix packages/app',
+    ])('keeps the tool of a package that the hook runs by npm run %s', (command) => {
+      write('package.json', { name: 'root' });
+      const pkg = { scripts: { format: 'npx oxfmt' }, devDependencies: { oxfmt: '^0.84.0' } };
+      write('packages/app/package.json', { name: 'app', ...pkg });
+      write('packages/other/package.json', { name: 'other', ...pkg, scripts: {} });
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\nnpm run ${command} -- -w other\n`);
+
+      rewriteMonorepo(workspace(['packages/app', 'packages/other']), true, true);
+
+      expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
+      expect(devDependencies('packages/other')).not.toHaveProperty('oxfmt');
+    });
+
+    it('ignores a local script that the hook only names', () => {
+      write('scripts/check.sh', 'npx oxfmt --check .\n');
+      writeHook(
+        '.git/hooks/pre-commit',
+        '#!/bin/sh\ngit add scripts/check.sh\ncat scripts/check.sh\n',
+      );
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual([]);
     });
 
     it('ignores a hook tool config that is not valid', () => {
@@ -367,6 +581,26 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(retained.vitest).toEqual(new Set([root]));
       ensureVitePlusBootstrap(workspace(), undefined, retained);
       expect(devDependencies()).toHaveProperty('vitest');
+    });
+
+    it.each([
+      ['package.json', { '*.js': 'vitest related --run' }],
+      ['.lintstagedrc.json', { '*.js': ['vitest related --run'] }],
+    ])('keeps Vitest that a lint-staged rule in %s runs', (file, rules) => {
+      const pkg = { devDependencies: { vitest: '^5.0.0', 'lint-staged': '^17' } };
+      write('package.json', { ...pkg, 'lint-staged': rules });
+      if (file !== 'package.json') {
+        write('package.json', pkg);
+        write(file, rules);
+      }
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\n./node_modules/.bin/lint-staged\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+      expect(devDependencies()).toHaveProperty('vitest');
+
+      // An upgrade keeps it too.
+      const retained = collectRetainedImportDependencies({ rootDir: root }, undefined);
+      expect(retained.vitest).toEqual(new Set([root]));
     });
 
     it('reads the directory in core.hooksPath instead of .git/hooks', () => {
@@ -427,10 +661,40 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(tools()).toEqual([]);
     });
 
+    it.each([
+      ['in the root', 'npx --no-install oxfmt --check .'],
+      ['on the PATH', 'PATH="packages/app/node_modules/.bin:$PATH" oxfmt --check .'],
+    ])('keeps the tool of a package that the hook finds %s', (_name, hook) => {
+      write('packages/app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
+      write('package.json', { name: 'root' });
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${hook}\n`);
+
+      rewriteMonorepo(workspace(['packages/app']), true, true);
+
+      expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
+    });
+
     it('reads the hook tool config of the repository for a project in a subdirectory', () => {
       const project = path.join(root, 'app');
       write('app/package.json', { devDependencies: { oxfmt: '^0.84.0' } });
       write('lefthook.toml', `[[pre-commit.jobs]]\nroot = "app/"\nrun = "${command}"\n`);
+
+      const { bundled } = collectRetainedImportDependencies({ rootDir: project }, undefined);
+
+      expect(bundled).toEqual(new Map([[project, new Set(['oxfmt'])]]));
+    });
+
+    it.each([
+      'cd "$(git rev-parse --show-toplevel)/app" && npx oxfmt --check .',
+      'ROOT=$(git rev-parse --show-toplevel)\ncd "$ROOT/app"\nnpx oxfmt --check .',
+      'ROOT=$(git rev-parse --show-toplevel)\n"$ROOT/app/node_modules/.bin/oxfmt" --check .',
+      'cd "$(git rev-parse --show-toplevel)" && sh scripts/check.sh',
+    ])('reads a hook of the repository for a project in a subdirectory: %j', (hook) => {
+      const project = path.join(root, 'app');
+      fs.rmSync(path.join(root, 'package.json'));
+      write('app/package.json', { devDependencies: { oxfmt: '^0.84.0' } });
+      write('scripts/check.sh', 'cd app\nnpx oxfmt --check .\n');
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${hook}\n`);
 
       const { bundled } = collectRetainedImportDependencies({ rootDir: project }, undefined);
 

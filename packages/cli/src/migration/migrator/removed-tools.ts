@@ -5,6 +5,8 @@ import path from 'node:path';
 import type { Argument, ArrayExpression, Node } from '@oxc-project/types';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { parse as parseToml } from 'smol-toml';
+import { globSync } from 'tinyglobby';
+import type { YAMLMap } from 'yaml';
 import { Document, isMap, isScalar, isSeq, parseAllDocuments } from 'yaml';
 
 import { listShellCommands } from '../../../binding/index.js';
@@ -17,6 +19,7 @@ import {
   collectInstallDependencyNames,
   findGitHookScripts,
   findHookToolConfigs,
+  rewriteCoreScriptsObject,
   sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
@@ -29,11 +32,13 @@ import {
   warnMigration,
 } from './shared.ts';
 
+/** The fields of `package.json` with the commands of lint-staged and of hook tools. */
+const COMMAND_FIELDS = ['lint-staged', 'simple-git-hooks', 'gitHooks', 'husky'] as const;
+
 type Manifest = DependencyBag & {
   name?: string;
   scripts?: Record<string, string>;
-  'lint-staged'?: JsonValue;
-};
+} & Partial<Record<(typeof COMMAND_FIELDS)[number], JsonValue>>;
 
 /** The package.json of the root, which comes first, and of each workspace package. */
 type Manifests = ReadonlyMap<string, Manifest | undefined>;
@@ -77,7 +82,19 @@ const LAUNCHERS = new Map([
   ),
 ]);
 // Programs whose arguments are a script and what it gets.
-const RUNTIMES = new Set(['deno', 'node', 'tsx']);
+const RUNTIMES = new Set(['deno', 'node', 'ts-node', 'tsx', 'zx']);
+// Programs that run a file in their arguments.
+const SCRIPT_RUNNERS = new Set([
+  ...RUNTIMES,
+  ...WRAPPERS,
+  ...LAUNCHERS.keys(),
+  '.',
+  'dash',
+  'ksh',
+  'source',
+]);
+// Other files are data, such as `README.md` and `/usr/bin/python3.12`.
+const SCRIPT_FILE = /(?:^|\/)(?:[^./]+|[^/]+\.(?:[cm]?[jt]sx?|sh|bash|zsh))$/;
 // Programs that only name a tool or remove its files.
 const INERT = new Set(['echo', 'git', 'printf', 'rm']);
 
@@ -90,6 +107,8 @@ interface Place {
   packages?: Array<string>;
   /** Whether a program in `node_modules/.bin` runs by its name alone, as after `npx`. */
   hasBin?: boolean;
+  /** Whether that program is from elsewhere, such as the environment that pre-commit creates. */
+  hasOwnTools?: boolean;
   /** Whether strings are text for people, as in `console.log('npx eslint . failed')`. */
   isText?: boolean;
   /** Where the `root` of a Lefthook command starts, in the config file of Lefthook. */
@@ -99,6 +118,8 @@ interface Place {
 /** A run of a tool, with what decides which config files the tool finds. */
 interface ToolRun {
   tool: string;
+  /** The file with the command. */
+  file: string;
   /** Each directory that the command can run in. */
   directories: ReadonlyArray<string>;
   args: ReadonlyArray<string>;
@@ -108,13 +129,16 @@ const isAssignment = (word: string) => /^\w+=/.test(word);
 
 const isTool = (name: string) => Object.hasOwn(REPLACEMENTS, name);
 
-/** The name in `/usr/bin/env`, `npx.cmd`, or `eslint@9`. */
+/** The name in `/usr/bin/env`, `$BIN/eslint`, `npx.cmd`, or `eslint@9`. */
 const programName = (word: string) =>
-  word.replace(/^\/(?:\S*\/)?bin\//, '').replace(/(?<=.)(?:@[^/]*|\.cmd|\.exe)$/, '');
+  word
+    .replace(/^(?:\/(?:\S*\/)?bin|\$\{?\w+\}?)\//, '')
+    .replace(/(?<=.)(?:@[^/]*|\.cmd|\.exe)$/, '');
 
 /** Variables for the directory that a CI service checks the project out to. */
 const CHECKOUT_VARIABLE =
   /^\$[{(]?(?:GITHUB_WORKSPACE|CI_PROJECT_DIR|Build\.SourcesDirectory)\b[})]?/;
+const GIT_ROOT_COMMAND = /^\$\(git rev-parse --show-toplevel\)/;
 // Temporary directories, and where global packages and other programs are.
 const OUTSIDE_DIRECTORY =
   /^(?:\$\{?RUNNER_TEMP\b|\$\(mktemp\b|\/(?:(?:var\/)?tmp|opt|usr\/(?:local\/)?lib)\b)/;
@@ -137,8 +161,12 @@ const COMMAND_KEY = /^(?:bash|cmds?|entry(?:point)?|run|.*commands?|.*script)$/;
 const RUNS_COMMAND = /^(?:\$|exec|run|spawn|sh(?:ell)?\b)/;
 // Each line of these files has its own shell.
 const LINE_SHELLS = /^(?:Dockerfile|Containerfile|(?:GNU)?[Mm]akefile|[Jj]ustfile)/;
+// Each value in the config of lint-staged is a command, whatever its key is.
+const LINT_STAGED_KEY = 'lint-staged command';
 const LINT_STAGED_CONFIG = /^(?:\.lintstagedrc|lint-staged\.config)\b/;
 const LEFTHOOK_CONFIG = /^\.?lefthook(?:-local)?\./;
+// Only these hooks of pre-commit and prek use the programs on the `PATH`.
+const SYSTEM_LANGUAGE = /^(?:script|system|unsupported(?:_script)?)$/;
 const TOOL_NAME = new RegExp(Object.keys(REPLACEMENTS).join('|'));
 
 /** The text of a string, with `$x` for each part that is not literal. */
@@ -162,29 +190,39 @@ class ToolUses {
   readonly runs: Array<ToolRun> = [];
   readonly installed = new Set<string>();
 
+  /** The local scripts that were read, with the directory that each one ran in. */
+  private readonly scripts = new Set<string>();
+
+  /** With `followsScripts`, also read the local scripts that the commands in `file` run. */
   constructor(
     private readonly manifests: Manifests,
     private readonly root: string,
+    private file: string,
+    private readonly followsScripts: boolean,
   ) {}
 
   /** Enter a directory. After an unknown part, such as a variable, it is a guess. */
-  private enter({ cwd, isGuess = false, hasBin }: Place, dir: string): Place {
+  private enter(place: Place, dir: string): Place {
+    const { cwd, isGuess = false } = place;
     if (OUTSIDE_DIRECTORY.test(dir) && !isInside(this.root, dir)) {
-      return { cwd: os.tmpdir(), hasBin };
+      return { ...place, packages: undefined, cwd: os.tmpdir(), isGuess: false };
     }
+    const gitRoot = findGitRoot(this.root) ?? this.root;
     const target = dir
       .replace(CHECKOUT_VARIABLE, () => this.root)
+      .replace(GIT_ROOT_COMMAND, () => gitRoot)
       .replace(/^\$\{?PWD\b\}?/, () => cwd);
     const [known] = target.split(/(?:^|[\\/])[^\\/]*[$*]/, 1);
     const next = path.resolve(cwd, known);
     // `~/repo` and `/app` are where CI and a container have this project.
-    const isCheckout = /^~./.test(known) || (path.isAbsolute(known) && !isInside(this.root, next));
+    const isCheckout = /^~./.test(known) || (path.isAbsolute(known) && !isInside(gitRoot, next));
     // `cd "packages/$NAME"` and then `cd ../..`
     const isAbove = isGuess && isInside(this.root, cwd) && !isInside(this.root, next);
     return {
+      ...place,
+      packages: undefined,
       cwd: isCheckout || isAbove ? this.root : next,
       isGuess: isGuess || isCheckout || known !== target,
-      hasBin,
     };
   }
 
@@ -193,6 +231,10 @@ class ToolUses {
     // Nothing in the workspace is in a directory that a CI job creates, such as a second checkout.
     if (!isGuess && !fs.existsSync(cwd)) {
       return [];
+    }
+    // `cd "$ROOT/frontend"` in a repository without a package.json at its root
+    if (isGuess && isInside(cwd, this.root)) {
+      return packages ?? [...this.manifests.keys()];
     }
     for (let dir = cwd; ; dir = path.dirname(dir)) {
       if (this.manifests.has(dir)) {
@@ -218,13 +260,14 @@ class ToolUses {
 
   /** Record the tool that `place` has. The command itself can run in another directory. */
   private use(tool: string, place: Place, args: ReadonlyArray<string> = [], start = place): void {
-    const packages = this.packagesAt(place);
+    const packages = place.hasOwnTools ? [] : this.packagesAt(place);
     if (packages.length > 0) {
       this.used.set(tool, new Set([...(this.used.get(tool) ?? []), ...packages]));
     }
     // A tool from another project can find the configs in the workspace too.
     this.runs.push({
       tool,
+      file: this.file,
       directories: start.packages ?? [start.isGuess ? this.root : start.cwd],
       args,
     });
@@ -238,8 +281,50 @@ class ToolUses {
         word.replaceAll(/\$\((?:[^()]|\([^()]*\))*\)/g, '$x'),
       ) ?? [];
     if (tool) {
-      this.use(tool, this.enter(place, parent), args, place);
+      this.use(tool, { ...this.enter(place, parent), hasOwnTools: false }, args, place);
     }
+  }
+
+  /** Find a local script that a command runs. */
+  private findScript(word: string, { cwd }: Place): string {
+    const gitRoot = findGitRoot(this.root) ?? this.root;
+    const fileDir = path.dirname(this.file);
+    const name = word
+      .replace(GIT_ROOT_COMMAND, () => gitRoot)
+      .replace(/^\$\(dirname (?:-- )?"?\$0"?\)/, () => fileDir);
+    // `$ROOT/check.sh` and `$DIR/check.sh`
+    const [variable = ''] = /^\$\{?\w+\}?\//.exec(name) ?? [];
+    const files = [cwd, gitRoot, fileDir].map((dir) =>
+      path.resolve(dir, name.slice(variable.length)),
+    );
+    return (variable && files.find((file) => fs.existsSync(file))) || files[0];
+  }
+
+  /** Read a local script, or a config that extends the one of a hook tool. */
+  private readScript(file: string, place: Place): void {
+    const caller = this.file;
+    try {
+      // A larger file is a program or generated.
+      if (this.isNewScript(file, place) && fs.statSync(file).size <= MAX_FILE_LENGTH) {
+        const content = fs.readFileSync(file, 'utf8');
+        if (!content.includes('\0')) {
+          this.file = file;
+          this.readFile(file, content, place);
+        }
+      }
+    } catch {
+      // Most arguments are not a file, and a script that is not valid runs nothing.
+    } finally {
+      this.file = caller;
+    }
+  }
+
+  /** Whether to read a script. One that starts itself in the same directory is read once. */
+  private isNewScript(name: string, { cwd }: Place): boolean {
+    const { size } = this.scripts;
+    return (
+      this.followsScripts && fs.existsSync(cwd) && this.scripts.add(`${cwd}\0${name}`).size > size
+    );
   }
 
   /** Read shell text. A `cd` applies to the commands after it. */
@@ -271,7 +356,7 @@ class ToolUses {
         if (program === 'pushd') {
           pushed.push(place);
         }
-        const home = { cwd: os.homedir(), hasBin: place.hasBin };
+        const home = { ...place, packages: undefined, cwd: os.homedir(), isGuess: false };
         const next = dir === '-' ? previous : dir ? this.enter(place, dir) : home;
         [place, previous] = [next, place];
       } else {
@@ -315,6 +400,11 @@ class ToolUses {
     const isWrapper = next >= 0;
     for (const [index, word] of [program, ...(isWrapper ? args.slice(0, next) : args)].entries()) {
       this.readPath(word, place, args.slice(index));
+      // The shell finds a program without a slash on the `PATH`.
+      const isScript = index === 0 ? word.includes('/') : SCRIPT_RUNNERS.has(name);
+      if (isScript && SCRIPT_FILE.test(word) && !word.includes('node_modules')) {
+        this.readScript(this.findScript(word, place), place);
+      }
     }
     if (isWrapper) {
       this.readCommand(args.slice(next), place);
@@ -324,14 +414,18 @@ class ToolUses {
   /** Read the arguments of a package manager, or of an executor such as `npx`. */
   private readRunner(runner: string, args: ReadonlyArray<string>, start: Place): void {
     const isNpm = runner === 'npm' || runner === 'npx';
-    let place: Place = { ...start, hasBin: true };
+    let place: Place = { ...start, hasBin: true, hasOwnTools: false };
     let isExec = EXECUTORS.has(runner);
     let isRun = false;
     const installed: Array<string> = [];
     let isInstall = false;
+    let script: string | undefined;
     const words = args.values();
     // The options of the runner end at the script or program. After that, `-w` can mean `--write`.
     for (const word of words) {
+      if (script !== undefined && word === '--') {
+        break;
+      }
       const [, option = word, inline] = /^(-[^=]*)=(.*)$/s.exec(word) ?? [];
       const value = () => inline ?? words.next().value ?? '';
       if (/^(?:-C|--cwd|--dir|--prefix)$/.test(option)) {
@@ -352,7 +446,7 @@ class ToolUses {
         )
       ) {
         value();
-      } else if (option.startsWith('-') || /^\$\w+$/.test(option)) {
+      } else if (script !== undefined || option.startsWith('-') || /^\$\w+$/.test(option)) {
         continue;
       } else if (isInstall) {
         installed.push(programName(word));
@@ -362,10 +456,17 @@ class ToolUses {
         isExec = true;
       } else if (!isExec && !isRun && option === 'run') {
         isRun = true;
+      } else if (runner === 'npm' && !isExec) {
+        // `npm run format --workspace=app`
+        script = word;
       } else {
         this.readRunnerCommand([word, ...words], place, { runner, isExec, isRun });
         return;
       }
+    }
+    if (script !== undefined) {
+      this.readRunnerCommand([script], place, { runner, isExec, isRun });
+      return;
     }
     if (this.packagesAt(place).length > 0) {
       for (const tool of installed) {
@@ -387,7 +488,37 @@ class ToolUses {
       !packages.some((dir) => this.manifests.get(dir)?.scripts?.[words[0]] !== undefined);
     if (isExec || isShorthand) {
       this.readCommand(words, place);
+      return;
     }
+    for (const cwd of packages) {
+      const pkg = this.manifests.get(cwd);
+      // The migration writes `oxfmt` in a script as `vp fmt`, but it does not change `npx oxfmt`.
+      const script = pkg && (rewriteCoreScriptsObject(pkg) ?? pkg.scripts)?.[words[0]];
+      if (script && this.isNewScript(words[0], { cwd })) {
+        const caller = this.file;
+        this.file = path.join(cwd, 'package.json');
+        this.readShell(script, { cwd, hasBin: true });
+        this.file = caller;
+      }
+    }
+  }
+
+  /** Read a hook of pre-commit or prek. Without an `entry`, the `id` is the name of the program. */
+  private readPreCommitHook(hook: YAMLMap, place: Place): void {
+    const [[program, ...words] = ['']] = listShellCommands(
+      String(hook.get('entry') ?? hook.get('id')),
+    );
+    const args = hook.get('args');
+    const language = String(hook.get('language'));
+    this.readCommand(
+      [
+        // The path of a script starts at the root of the repository.
+        language.endsWith('script') ? `./${program}` : program,
+        ...words,
+        ...(isSeq(args) ? args.items.map((item) => String(isScalar(item) && item.value)) : []),
+      ],
+      { ...place, hasBin: true, hasOwnTools: !SYSTEM_LANGUAGE.test(language) },
+    );
   }
 
   /**
@@ -397,10 +528,21 @@ class ToolUses {
    */
   readYaml(node: unknown, place: Place, key: string): void {
     if (isMap(node)) {
+      if (key === 'hooks' && node.has('id')) {
+        this.readPreCommitHook(node, place);
+        return;
+      }
       const { lefthookRoot } = place;
+      const parents = lefthookRoot === undefined ? undefined : node.get('extends');
+      for (const parent of isSeq(parents) ? parents.items : []) {
+        const pattern = String(isScalar(parent) && parent.value);
+        for (const file of globSync(pattern, { cwd: lefthookRoot, absolute: true, dot: true })) {
+          this.readScript(file, place);
+        }
+      }
       const root = lefthookRoot === undefined ? undefined : node.get('root');
       if (lefthookRoot !== undefined && typeof root === 'string') {
-        place = { ...this.enter({ cwd: lefthookRoot }, root), lefthookRoot };
+        place = this.enter({ ...place, cwd: lefthookRoot, isGuess: false }, root);
       }
       const dir = [
         ...DIRECTORY_KEYS.map((name) => node.get(name)),
@@ -411,8 +553,7 @@ class ToolUses {
           ? this.enter({ cwd: this.root }, expressionsToVariables(dir))
           : place;
       for (const { key: name, value } of node.items) {
-        // Each value in a lint-staged config is a command.
-        this.readYaml(value, inner, place.hasBin ? key : String(name));
+        this.readYaml(value, inner, key === LINT_STAGED_KEY ? key : String(name));
       }
       return;
     }
@@ -480,7 +621,12 @@ class ToolUses {
           }
           read = args;
         } else if (list?.type === 'ArrayExpression') {
-          this.readWords([textOf(first) ?? '$x', ...wordsOf(list.elements)], place);
+          const words = [textOf(first) ?? '$x', ...wordsOf(list.elements)];
+          if (isTool(words[0])) {
+            this.readCommand(words, place);
+          } else {
+            this.readWords(words, place);
+          }
         } else if (first?.type === 'ArrayExpression' && RUNS_COMMAND.test(name)) {
           this.readWords(wordsOf(first.elements), place);
         } else if (RUNS_COMMAND.test(name)) {
@@ -520,10 +666,15 @@ class ToolUses {
 
   /** Read a string in code. A text with several lines is only a command where it is executed. */
   private readText(text: string | undefined, place: Place, isExecuted: boolean): void {
-    const isRead = isExecuted || !(place.isText || text?.trim().includes('\n'));
-    if (text && isRead && TOOL_NAME.test(text)) {
+    if (!text || (!isExecuted && (place.isText || text.trim().includes('\n')))) {
+      return;
+    }
+    // `import 'eslint'` and `{ name: 'eslint' }` do not run it. In lint-staged, each string runs.
+    const isCommand =
+      isExecuted || text.trim().includes(' ') || LINT_STAGED_CONFIG.test(path.basename(this.file));
+    if (TOOL_NAME.test(text) || (isCommand && this.followsScripts)) {
       // A backtick is Markdown, as in "Error: `npx eslint .` failed".
-      this.readShell(text.replaceAll('`', "'"), place);
+      this.readShell(text.replaceAll('`', "'"), isCommand ? place : { ...place, hasBin: false });
     }
   }
 
@@ -542,7 +693,8 @@ class ToolUses {
   readFile(file: string, content: string, place: Place): void {
     const extension = path.extname(file);
     const isLintStaged = LINT_STAGED_CONFIG.test(path.basename(file));
-    const isLefthook = LEFTHOOK_CONFIG.test(path.basename(file));
+    // A file in `extends` can have any name.
+    const isLefthook = LEFTHOOK_CONFIG.test(path.basename(file)) || !!place.lefthookRoot;
     if (isLintStaged) {
       place = { ...place, hasBin: true };
     } else if (isLefthook) {
@@ -559,7 +711,7 @@ class ToolUses {
     ) {
       // The check for duplicate keys takes seconds in a large file.
       for (const document of parseAllDocuments(content, { uniqueKeys: false })) {
-        this.readYaml(document.contents, place, isLintStaged ? 'run' : '');
+        this.readYaml(document.contents, place, isLintStaged ? LINT_STAGED_KEY : '');
       }
     } else if (SCRIPT_EXTENSIONS.includes(extension)) {
       this.readCode(file, content, place);
@@ -583,17 +735,11 @@ class ToolUses {
   }
 }
 
-/** The strings in a JSON value, such as the commands of lint-staged. */
+/** The strings in a JSON value. */
 const stringsIn = (value: JsonValue | undefined): Array<string> =>
   typeof value === 'object' && value !== null
     ? Object.values(value).flatMap(stringsIn)
     : [value].filter((item) => typeof item === 'string');
-
-/** What the commands in a file use. */
-interface FileUses {
-  file: string;
-  uses: ToolUses;
-}
 
 /** Read a file. One that cannot be read or parsed must not stop the migration. */
 function readUses(
@@ -601,50 +747,34 @@ function readUses(
   rootDir: string,
   file: string,
   read: (uses: ToolUses) => void,
-): FileUses {
-  const uses = new ToolUses(manifests, rootDir);
+  followsScripts = true,
+): ToolUses {
+  const uses = new ToolUses(manifests, rootDir, file, followsScripts);
   try {
     read(uses);
   } catch {
     // Most packages have no lint-staged config file, and a tool cannot use an invalid one.
   }
-  return { file, uses };
+  return uses;
 }
 
-/** Read the lint-staged commands of each package. */
-function readLintStaged(projectPaths: ReadonlyArray<string>): Map<string, Array<FileUses>> {
+/** Read the commands of lint-staged and of hook tools in each package. */
+function readPackageCommands(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
   const manifests = readManifests(projectPaths);
   const [rootDir] = projectPaths;
-  return new Map(
-    Array.from(manifests, ([dir, pkg]) => [
-      dir,
-      [
-        readUses(manifests, rootDir, path.join(dir, 'package.json'), (uses) => {
-          for (const command of stringsIn(pkg?.['lint-staged'])) {
-            uses.readShell(command, { cwd: dir, hasBin: true });
-          }
-        }),
-        ...LINT_STAGED_ALL_CONFIG_FILES.map((name) => {
-          const file = path.join(dir, name);
-          return readUses(manifests, rootDir, file, (uses) => {
-            uses.readFile(file, fs.readFileSync(file, 'utf8'), { cwd: dir });
-          });
-        }),
-      ],
-    ]),
-  );
-}
-
-/** The tools that the lint-staged commands of each package run. */
-export function collectLintStagedTools(
-  projectPaths: ReadonlyArray<string>,
-): Map<string, ReadonlySet<string>> {
-  return new Map(
-    Array.from(readLintStaged(projectPaths), ([dir, files]) => [
-      dir,
-      new Set(files.flatMap(({ uses }) => [...uses.used.keys()])),
-    ]),
-  );
+  return Array.from(manifests, ([dir, pkg]) => [
+    readUses(manifests, rootDir, path.join(dir, 'package.json'), (uses) => {
+      for (const command of COMMAND_FIELDS.flatMap((field) => stringsIn(pkg?.[field]))) {
+        uses.readShell(command, { cwd: dir, hasBin: true });
+      }
+    }),
+    ...LINT_STAGED_ALL_CONFIG_FILES.map((name) => {
+      const file = path.join(dir, name);
+      return readUses(manifests, rootDir, file, (uses) => {
+        uses.readFile(file, fs.readFileSync(file, 'utf8'), { cwd: dir });
+      });
+    }),
+  ]).flat();
 }
 
 /**
@@ -653,48 +783,42 @@ export function collectLintStagedTools(
  */
 export function findGitHookFiles(rootDir: string): Array<{ file: string; place: Place }> {
   const cwd = findGitRoot(rootDir) ?? rootDir;
-  return [
-    // A hook can add `node_modules/.bin` to its `PATH`.
-    ...findGitHookScripts(rootDir).map((file) => ({ file, place: { cwd, hasBin: true } })),
-    ...findHookToolConfigs(cwd).map(({ file }) => ({ file: path.join(cwd, file), place: { cwd } })),
+  const files = [
+    ...findGitHookScripts(rootDir),
+    ...findHookToolConfigs(cwd).map(({ file }) => path.join(cwd, file)),
   ];
+  // A hook, its config, or `npx lefthook` can add `node_modules/.bin` to the `PATH`.
+  return files.map((file) => ({ file, place: { cwd, hasBin: true } }));
 }
 
-function readGitHooks(projectPaths: ReadonlyArray<string>): Array<FileUses> {
+/** Read the commands of the current Git hooks, and of lint-staged, which the hooks start. */
+function readHooks(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
   const manifests = readManifests(projectPaths);
   const [rootDir] = projectPaths;
-  return findGitHookFiles(rootDir).map(({ file, place }) =>
+  const hooks = findGitHookFiles(rootDir).map(({ file, place }) =>
     readUses(manifests, rootDir, file, (uses) => {
       uses.readFile(file, fs.readFileSync(file, 'utf8'), place);
     }),
   );
+  return [...hooks, ...readPackageCommands(projectPaths)];
 }
 
 /** The tools that the current Git hooks run, with the packages that each tool runs in. */
-export function collectGitHookTools(
+export function collectHookTools(
   projectPaths: ReadonlyArray<string>,
 ): ReadonlyMap<string, ReadonlySet<string>> {
   const tools = new Map<string, Set<string>>();
-  for (const { uses } of readGitHooks(projectPaths)) {
-    for (const [tool, packages] of uses.used) {
+  for (const { used } of readHooks(projectPaths)) {
+    for (const [tool, packages] of used) {
       tools.set(tool, new Set([...(tools.get(tool) ?? []), ...packages]));
     }
   }
   return tools;
 }
 
-/**
- * Each run of a tool in the current Git hooks and in lint-staged, which the hooks start, with the
- * file that has the command.
- */
-export function collectHookToolRuns(
-  projectPaths: ReadonlyArray<string>,
-): Array<ToolRun & { file: string }> {
-  return [
-    ...readGitHooks(projectPaths),
-    ...[...readLintStaged(projectPaths).values()].flat(),
-  ].flatMap(({ file, uses }) => uses.runs.map((run) => ({ ...run, file })));
-}
+/** Each run of a tool in the current Git hooks. */
+export const collectHookToolRuns = (projectPaths: ReadonlyArray<string>): Array<ToolRun> =>
+  readHooks(projectPaths).flatMap(({ runs }) => runs);
 
 const readManifests = (projectPaths: Iterable<string>): Manifests =>
   new Map(
@@ -726,7 +850,8 @@ export function warnRemovedToolUses(
   }
 
   function collectUses(file: string, read: (uses: ToolUses) => void) {
-    const { uses } = readUses(manifests, rootDir, file, read);
+    // The search below reads each script by itself.
+    const uses = readUses(manifests, rootDir, file, read, false);
     for (const { tool, files } of removed) {
       // A file that installs the tool, as an end-to-end test does, runs its own copy.
       if (uses.used.has(tool) && !uses.installed.has(tool)) {
@@ -737,7 +862,8 @@ export function warnRemovedToolUses(
 
   for (const [dir, pkg] of manifests) {
     collectUses(path.join(dir, 'package.json'), (uses) => {
-      for (const command of [pkg?.scripts, pkg?.['lint-staged']].flatMap(stringsIn)) {
+      const fields = COMMAND_FIELDS.map((field) => pkg?.[field]);
+      for (const command of [pkg?.scripts, ...fields].flatMap(stringsIn)) {
         uses.readShell(command, { cwd: dir, hasBin: true });
       }
     });
@@ -759,7 +885,7 @@ export function warnRemovedToolUses(
   }
   for (const { file, place } of findGitHookFiles(rootDir)) {
     collectUses(file, (uses) => {
-      uses.readFile(file, fs.readFileSync(file, 'utf8'), { cwd: place.cwd });
+      uses.readFile(file, fs.readFileSync(file, 'utf8'), place);
     });
   }
   for (const { tool, replacement, files } of removed) {

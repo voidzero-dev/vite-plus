@@ -155,7 +155,8 @@ export type CoreMigrationFinalizationResult = {
   manualWarnings: Array<string>;
 };
 
-function rewriteCoreScriptsObject(
+/** The scripts of a `package.json` after the migration, or `undefined` if it changes none. */
+export function rewriteCoreScriptsObject(
   pkg: DependencyBag & { scripts?: Record<string, string> },
 ): Record<string, string> | undefined {
   return (
