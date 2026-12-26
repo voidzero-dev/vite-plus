@@ -154,12 +154,17 @@ The migration merges settings into the objects that the default export of the Vi
 If the config has such code:
 
 - The migration adds the merged `lint`, `fmt`, `pack`, or `staged` block after the last spread, keeps the source config, and prints a warning. Check that the block applies and that you do not need the shared settings that it replaces. Then delete the source if nothing else uses it. The Vite config imports `oxlint.config.ts`, `oxfmt.config.ts`, and `tsdown.config.ts`, so keep these files.
-- It does not add the default `lint`, `fmt`, and `staged` blocks, because they could replace shared settings. A warning lists the settings that you can add. `vp create`, `vp lint --init`, and `vp fmt --init` follow the same rule.
+- It does not add the default `lint`, `fmt`, and `staged` blocks, because they could replace shared settings. A warning lists the settings that you can add. `vp create`, `vp lint --init`, and `vp fmt --init` follow the same rule. The two `--init` commands also add no block to a config with a declared type if the file does not import `vite-plus`, because TypeScript rejects `lint` in the `UserConfig` type of `vite`. Import the type from `vite-plus` first.
 - Without a `staged` config, it adds no pre-commit hook. Add the config, then run `vp migrate --hooks`.
 
-If the config returns different objects, such as one for `serve` and one for `build`, the migration merges settings into each of them. If only some of them already have the block, it does not change them. It keeps the source config, or adds no pre-commit hook for `staged`, and prints a warning. Add the block to the other objects.
+If the config returns different objects, such as one for `serve` and one for `build`, the migration merges settings into each of them. If only some of them already have the block, it does not change them. It keeps the source config, or adds no pre-commit hook for `staged`, and prints a warning. Add the block to the other objects. The migration also adds no hook if it cannot see whether each result sets `staged`, such as in `withPreset(defineConfig({ staged: {} }))`. If each result sets it, add `vp staged` to `.vite-hooks/pre-commit`, then run `vp migrate --hooks`.
 
-If the default export has a result that the migration cannot edit, such as an imported config, `createConfig()`, or an object with `as const`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit.
+If the default export has a result that the migration cannot edit, such as an imported config, `createConfig()`, or an object with `as const` or a type such as `Pick<UserConfig, 'server'>`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit. The commands then stay correct without the merge:
+
+- `oxlint` and `oxfmt` scripts become `vp lint -c .oxlintrc.json` and `vp fmt -c .oxfmtrc.json`, because these commands read only the Vite config without `-c`. The scripts in workspace packages use the relative path of the root file. Remove `-c` after you move the settings to the Vite config, or before you run `vp migrate --full` again.
+- `lint-staged` scripts, rules, and dependencies stay, because `vp staged` fails without a `staged` config. If the rules run `oxlint` or `oxfmt`, the JSON config of that tool also stays.
+
+A JSON config that the Vite config loads itself, such as with `require('./tsdown.config.json')`, always stays.
 
 ## Pack Configuration
 

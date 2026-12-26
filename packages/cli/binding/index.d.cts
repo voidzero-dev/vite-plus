@@ -4679,6 +4679,14 @@ export interface MigrateArgs {
  */
 export declare function migrateTaskCacheConfig(viteConfigPath: string): TaskCacheConfigResult;
 
+/**
+ * Whether TypeScript can reject a block such as `lint` in this config.
+ *
+ * `vite-plus` adds these blocks to `UserConfig`. A config with this type can see them only if a file
+ * imports `vite-plus`, and this reads only the file of the config.
+ */
+export declare function needsVitePlusTypes(viteConfigPath: string): boolean;
+
 export interface PackageManagerOverride {
   name: string;
   version: string;

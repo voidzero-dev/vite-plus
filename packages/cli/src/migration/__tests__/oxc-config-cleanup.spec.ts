@@ -1269,6 +1269,7 @@ describe('cleanup of merged Oxc configs', () => {
     ['npx oxlint -c .oxlintrc.json', 'npx oxlint -c .oxlintrc.json'],
     ['vp lint -c=.oxlintrc.json src', 'vp lint src'],
     ['cross-env A=1 vp lint -c .oxlintrc.json', 'cross-env A=1 vp lint'],
+    ['bunx --bun vp lint -c .oxlintrc.json', 'bunx --bun vp lint'],
     ['vp lint -c.oxlintrc.json src', 'vp lint src'],
     ['vp lint -c packages/a/.oxlintrc.json', 'vp lint -c packages/a/vite.config.ts'],
     ['vp lint -c "my app/.oxlintrc.json"', 'vp lint -c "my app/.oxlintrc.json"'],

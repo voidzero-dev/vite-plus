@@ -10,6 +10,7 @@ import { editJsonFile } from '../../utils/json.ts';
 import {
   applyBuildAllowanceToPackageJsonPnpm,
   applyYarnWorkspaceHoistingFix,
+  canMigrateStagedConfig,
   cleanupDeprecatedTsconfigOptions,
   replaceNode10ModuleResolution,
   collectCatalogAdditions,
@@ -59,6 +60,7 @@ import {
   rewriteAllImports,
   rewriteBunCatalog,
   rewriteLintStagedConfigFile,
+  passKeptOxcConfigs,
   rewriteOxcConfigArgs,
   rewritePackageJson,
   rewritePnpmWorkspaceYaml,
@@ -106,6 +108,7 @@ export function rewriteStandaloneProject(
   // the source tree below.
   connectOxcConfigs([projectPath], silent, report);
   dropDefaultTsdownConfigFlags([projectPath]);
+  skipStagedMigration ||= !canMigrateStagedConfig(projectPath);
   const packageManager = workspaceInfo.packageManager;
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     projectPath,
@@ -134,7 +137,7 @@ export function rewriteStandaloneProject(
     { rootDir: projectPath },
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: skipStagedMigration },
   );
   const retainedVitestModule =
     retainedImportDependencies.vitest.has(projectPath) ||
@@ -388,7 +391,7 @@ export function rewriteStandaloneProject(
     merged,
   });
   cleanUpMergedOxcConfigs(projectPath, workspaceInfo.packages, merged, report, {
-    keepsHooks: !!skipStagedMigration,
+    keepsHooks: skipStagedMigration,
   });
   injectLintTypeCheckDefaults(projectPath, silent, report);
   const directDependencies = originalDependencies.get(projectPath);
@@ -405,6 +408,7 @@ export function rewriteStandaloneProject(
   });
   dropDeadOxlintPluginsDependency(projectPath, workspaceInfo.packages, originalDependencies);
   rewriteOxcConfigArgs([projectPath], report);
+  passKeptOxcConfigs([projectPath], projectPath, report);
   wrapLazyPluginsInViteConfig(projectPath, silent, report);
   migrateTaskCacheConfigInViteConfig(projectPath, silent, report);
   reportPeerDependencyRuleRemoval();
@@ -426,6 +430,8 @@ export function rewriteMonorepo(
   // the source tree below.
   connectOxcConfigs(projectPaths, silent, report);
   dropDefaultTsdownConfigFlags(projectPaths);
+  skipStagedMigration ||= !canMigrateStagedConfig(workspaceInfo.rootDir);
+  const stagedProjects = projectPaths.filter((dir) => !canMigrateStagedConfig(dir));
   const reportPeerDependencyRuleRemoval = trackPeerDependencyRuleRemoval(
     workspaceInfo.rootDir,
     workspaceInfo.packageManager,
@@ -469,7 +475,7 @@ export function rewriteMonorepo(
     workspaceInfo,
     importRuleConfig,
     report,
-    { keepsHooks: !!skipStagedMigration },
+    { keepsHooks: skipStagedMigration, stagedProjects },
   );
   const workspaceUsesVitest = workspaceUsesVitestDirectly(
     workspaceInfo.rootDir,
@@ -615,7 +621,8 @@ export function rewriteMonorepo(
   );
   cleanUpMergedOxcConfigs(workspaceInfo.rootDir, workspaceInfo.packages, merged, report, {
     prepared: workspaceContext.oxlintConfigs,
-    keepsHooks: !!skipStagedMigration,
+    keepsHooks: skipStagedMigration,
+    stagedProjects,
   });
   injectLintTypeCheckDefaults(workspaceInfo.rootDir, silent, report);
   injectFmtDefaults(workspaceInfo.rootDir, silent, report);
@@ -633,6 +640,7 @@ export function rewriteMonorepo(
     originalDependencies,
   );
   rewriteOxcConfigArgs(projectPaths, report);
+  passKeptOxcConfigs(projectPaths, workspaceInfo.rootDir, report);
   wrapLazyPluginsInViteConfig(workspaceInfo.rootDir, silent, report);
   migrateTaskCacheConfigInViteConfig(workspaceInfo.rootDir, silent, report);
   for (const pkg of workspaceInfo.packages) {
@@ -708,12 +716,13 @@ export function rewriteMonorepoProject(
       ? findYarnWorkspaceHoisting(workspaceContext?.rootDir ?? projectPath)
       : undefined;
 
+  const keepsLintStaged = !!skipStagedMigration || !canMigrateStagedConfig(projectPath);
   const retainedImportDependencies =
     workspaceContext?.retainedImportDependencies ??
     collectRetainedImportDependencies({ rootDir: projectPath }, undefined, report, {
-      keepsHooks: !!skipStagedMigration,
+      keepsHooks: keepsLintStaged,
     });
-  let extractedStagedConfig: Record<string, string | Array<string>> | null = null;
+  let stagedConfig: Record<string, string | Array<string>> | null | undefined;
   editJsonFile<{
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
@@ -721,6 +730,7 @@ export function rewriteMonorepoProject(
     optionalDependencies?: Record<string, string>;
     scripts?: Record<string, string>;
     installConfig?: { hoistingLimits?: string };
+    'lint-staged'?: Record<string, string | Array<string>>;
   }>(packageJsonPath, (pkg) => {
     const requiredVitestPeer = projectListsRequiredVitestPeer(projectPath, pkg);
     // The reads below share one scan, which starts after the config merge above.
@@ -736,9 +746,9 @@ export function rewriteMonorepoProject(
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, -1);
     }
-    extractedStagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
+    stagedConfig = rewritePackageJson(pkg, packageManager, supportCatalog, {
       packageManagerVersion,
-      skipStagedMigration,
+      skipStagedMigration: keepsLintStaged,
       catalogDependencyResolver,
       vitestBrowserMode: browserMode,
       providerSourceModes: collectProviderSourceModes(projectPath, sourceScans),
@@ -752,6 +762,10 @@ export function rewriteMonorepoProject(
       keepTsdown:
         projectPath === workspaceContext?.rootDir && workspacePackagesNeedTsdown(workspaceContext),
     });
+    if (keepsLintStaged && !skipStagedMigration) {
+      // The merge below changes nothing and tells the user why the rules stay.
+      stagedConfig = pkg['lint-staged'];
+    }
     if (counts) {
       updateInstalledPackageCounts(counts, pkg, 1);
     }
@@ -789,13 +803,14 @@ export function rewriteMonorepoProject(
   });
 
   // Merge extracted staged config into vite.config.ts, then remove lint-staged from package.json
-  if (extractedStagedConfig) {
-    if (mergeStagedConfigToViteConfig(projectPath, extractedStagedConfig, silent, report)) {
+  if (stagedConfig) {
+    if (mergeStagedConfigToViteConfig(projectPath, stagedConfig, silent, report)) {
       removeLintStagedFromPackageJson(packageJsonPath);
     }
   }
   if (isSinglePackage) {
     rewriteOxcConfigArgs([projectPath], report);
+    passKeptOxcConfigs([projectPath], workspaceContext?.rootDir ?? projectPath, report);
   }
 
   if (!deferLazyPluginWrapping) {

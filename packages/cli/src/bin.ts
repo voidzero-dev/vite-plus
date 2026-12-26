@@ -262,6 +262,11 @@ if (maybePrintCommandHelp(args)) {
             `Skipped initialization: other code in '${accent(path.basename(init.viteConfigPath))}', such as a spread, can also set '${accent(init.configKey)}'. If no code sets it, add '${accent(init.configKey)}' to the config.`,
           );
         }
+        if (init.action === 'skipped-types') {
+          log(
+            `Skipped initialization: TypeScript can reject '${accent(init.configKey)}' in the config type of '${accent(path.basename(init.viteConfigPath))}'. Import the type from '${accent('vite-plus')}' and run the command again, or add '${accent(init.configKey)}' to the config.`,
+          );
+        }
       } catch (error) {
         console.error('[Vite+] Failed to initialize config in vite.config.ts:', error);
         finalExitCode = 1;

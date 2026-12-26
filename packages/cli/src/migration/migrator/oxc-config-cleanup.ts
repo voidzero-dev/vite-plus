@@ -23,6 +23,7 @@ import {
   resolveOxlintConfigExtends,
   retainConfigPath,
 } from './oxlint-config.ts';
+import type { KeptHooks } from './removed-tools.ts';
 import { collectHookToolRuns, findGitHookFiles } from './removed-tools.ts';
 import type { MergedOxcConfigs, PreparedOxlintConfigs } from './shared.ts';
 import { RETENTION_SCAN_SKIP_DIRS, SHELL_STATE_COMMANDS, warnMigration } from './shared.ts';
@@ -209,8 +210,8 @@ function findUnmergedConfigs(projects: ReadonlyArray<string>, configs: Array<str
  * Find the files that name a merged config, apart from the scripts that the migration can update.
  * The search skips the scripts in a `package.json` that select a config in `unmerged`. It does not
  * skip `lint-staged` tasks, because they can run in the root. `inherited` holds the matches in
- * `graph`, whose files the migration can still remove. With `keepsHooks`, the current Git hooks
- * stay active, so their commands still read the configs.
+ * `graph`, whose files the migration can still remove. The commands of the Git hooks that stay active
+ * still read the configs.
  */
 function findOxcConfigReferences(
   rootDir: string,
@@ -219,7 +220,7 @@ function findOxcConfigReferences(
   merged: MergedOxcConfigs,
   unmerged: ReadonlySet<string>,
   graph: ReadonlySet<string>,
-  keepsHooks: boolean,
+  hooks: KeptHooks,
 ): Record<'references' | 'inherited', Map<string, Set<string>>> {
   const references = new Map<string, Set<string>>();
   const inherited = new Map<string, Set<string>>();
@@ -283,13 +284,13 @@ function findOxcConfigReferences(
       skipGitignoredDirs: true,
     },
   );
-  if (keepsHooks) {
+  if (hooks.keepsHooks) {
     // The scan above does not reach the hooks in `.git`.
     for (const { file } of findGitHookFiles(rootDir)) {
       collect(readScriptFile(file), file);
     }
-    addHookReferences(projects, configs, references);
   }
+  addHookReferences(projects, configs, references, hooks);
   return { references, inherited };
 }
 
@@ -301,8 +302,9 @@ function addHookReferences(
   projects: ReadonlyArray<string>,
   configs: ReadonlyArray<string>,
   references: Map<string, Set<string>>,
+  hooks: KeptHooks,
 ): void {
-  for (const { file, tool, directory, args } of collectHookToolRuns(projects)) {
+  for (const { file, tool, directory, args } of collectHookToolRuns(projects, hooks)) {
     const names = DISCOVERED_CONFIG_FILES.get(tool) ?? [];
     if (findConfigArgs(args).length > 0) {
       continue;
@@ -350,7 +352,8 @@ function readScriptFile(file: string): string {
  * Remove the merged configs that nothing else names, and update the scripts that select them. If
  * another file or script names a config, it can write new rules to it, so all scripts keep the flag.
  * `mergedBefore` holds the kept configs from earlier runs, which already printed a warning.
- * `keepsHooks` is `false` when Vite+ hooks replace the current Git hooks.
+ * `keepsHooks` is `false` when Vite+ hooks replace the current Git hooks. `stagedProjects` holds the
+ * projects whose lint-staged rules stay even then.
  */
 export function cleanUpMergedOxcConfigs(
   rootDir: string,
@@ -361,11 +364,11 @@ export function cleanUpMergedOxcConfigs(
     prepared = { configs: new Map() },
     mergedBefore = new Map(),
     keepsHooks = true,
+    stagedProjects,
   }: {
     prepared?: PreparedOxlintConfigs;
     mergedBefore?: MergedOxcConfigs;
-    keepsHooks?: boolean;
-  } = {},
+  } & KeptHooks = {},
 ): boolean {
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
   const configs = [...merged.keys(), ...mergedBefore.keys()];
@@ -377,7 +380,7 @@ export function cleanUpMergedOxcConfigs(
     merged,
     unmerged,
     oxlintGraphPaths(prepared),
-    keepsHooks,
+    { keepsHooks, stagedProjects },
   );
   // Other code in the Vite config, such as a spread, can also set the key. Keep these files, so that
   // the user can check the merged settings.

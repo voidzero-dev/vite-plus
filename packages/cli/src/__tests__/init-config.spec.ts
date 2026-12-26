@@ -1,7 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
@@ -388,6 +389,48 @@ export default defineConfig({
 
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
     expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+  });
+
+  it.each([
+    ["import type { UserConfig } from 'vite';\n", 'UserConfig', false],
+    ["import type { UserConfig } from 'vite-plus';\n", 'UserConfig', true],
+    [
+      "import type { UserConfig } from 'vite';\nimport type {} from 'vite-plus';\n",
+      'UserConfig',
+      true,
+    ],
+    ["import type { UserConfig } from 'vite-plus';\n", "Pick<UserConfig, 'server'>", false],
+  ])('keeps the types of a config correct: %s%s', async (imports, type, isAdded) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    const viteConfig = `${imports}\nconst config: ${type} = { server: { port: 3333 } };\nexport default config;\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const inspection = inspectInitCommand('lint', ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxlintrc.json'), '{}');
+
+    const result = await applyToolInitConfigToViteConfig(inspection);
+
+    expect(result.action === 'added').toBe(isAdded);
+    expect(fs.readFileSync(viteConfigPath, 'utf8') !== viteConfig).toBe(isAdded);
+    expect(fs.existsSync(path.join(projectPath, '.oxlintrc.json'))).toBe(false);
+    // `vite-plus` adds its blocks to the types of `vite`, as in `define-config.ts`.
+    const viteTypes = path.join(projectPath, 'node_modules/vite/index.d.ts');
+    fs.mkdirSync(path.dirname(viteTypes));
+    fs.writeFileSync(viteTypes, 'export interface UserConfig { server?: { port?: number } }\n');
+    fs.writeFileSync(
+      path.join(projectPath, 'node_modules/vite-plus/index.d.ts'),
+      "import type {} from 'vite';\ndeclare module 'vite' { interface UserConfig { lint?: object } }\nexport * from 'vite';\n",
+    );
+    const compiler = fileURLToPath(
+      new URL('bin/tsc', import.meta.resolve('typescript/package.json')),
+    );
+    const args = ['--noEmit', '--module', 'esnext', '--moduleResolution', 'bundler', '--types', ''];
+    const check = spawnSync(process.execPath, [compiler, ...args, viteConfigPath], {
+      cwd: projectPath,
+      encoding: 'utf8',
+    });
+    expect(check.stdout).toBe('');
+    expect(check.status).toBe(0);
   });
 
   it.each([

@@ -18,6 +18,7 @@ import { displayRelative } from '../../utils/path.ts';
 import { hasVitestTypesInTsconfig, TSCONFIG_FILE_RE } from '../../utils/tsconfig.ts';
 import { collectHookTools, projectUsesVitestDirectly } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
+import type { KeptHooks } from './removed-tools.ts';
 import type { DependencyBag, RetainedImportDependencies } from './shared.ts';
 import {
   CODE_EXTENSIONS,
@@ -54,7 +55,7 @@ export function collectRetainedImportDependencies(
   workspace: WorkspaceProjects,
   importRuleConfig: string | null | undefined,
   report?: MigrationReport,
-  { keepsHooks = true }: { keepsHooks?: boolean } = {},
+  hooks: KeptHooks = {},
 ): RetainedImportDependencies {
   const retained = { vitest: new Set<string>(), bundled: new Map<string, Set<string>>() };
   const ruleConfig = importRuleConfig === null ? DISABLED_IMPORT_RULE_CONFIG : importRuleConfig;
@@ -95,8 +96,8 @@ export function collectRetainedImportDependencies(
 
   const declaring = (name: string) =>
     projectPaths.filter((dir) => declarations.get(dir)?.installed.has(name));
-  if (keepsHooks && HOOK_TOOLS.some((name) => declaring(name).length > 0)) {
-    const used = collectHookTools(projectPaths);
+  if (HOOK_TOOLS.some((name) => declaring(name).length > 0)) {
+    const used = collectHookTools(projectPaths, hooks);
     for (const name of HOOK_TOOLS) {
       for (const dir of used.get(name) ?? []) {
         // The `PATH` can lead to another package, and npm links the tools of each one in the root.

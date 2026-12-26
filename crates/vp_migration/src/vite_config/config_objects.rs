@@ -23,6 +23,8 @@ pub(super) struct ConfigObjects<'a, D: Doc> {
     /// Whether only the properties in `objects` set the config. A spread, a computed key, a function
     /// around the config, or another use of its variable can also set a property.
     pub(super) is_plain: bool,
+    /// Whether the config has a declared type, such as `UserConfig`.
+    pub(super) has_config_type: bool,
     /// The offsets of the values of the variables that `follow` reads now.
     variables: Vec<usize>,
     /// The offsets of the values that `read` knows.
@@ -36,6 +38,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             read_only: Vec::new(),
             is_complete: true,
             is_plain: true,
+            has_config_type: false,
             variables: Vec::new(),
             read: Vec::new(),
         };
@@ -60,10 +63,12 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
                 children.first().is_some_and(|value| self.follow(value, is_typed))
             }
             "as_expression" | "satisfies_expression" | "type_assertion" => {
-                let expression = without_wrapper(value);
                 // `as const` makes the arrays of a new block `readonly`, and `defineConfig` rejects them.
-                let is_typed = !is_const_assertion(value);
-                expression.is_some_and(|value| self.follow(&value, is_typed))
+                // Another assertion accepts each new property.
+                let is_typed = !is_const_assertion(value)
+                    && (value.kind() != "satisfies_expression"
+                        || children.last().is_some_and(|ty| self.accepts_new_block(ty)));
+                without_wrapper(value).is_some_and(|value| self.follow(&value, is_typed))
             }
             "object" if is_typed => {
                 self.is_plain &= !value.children().any(|property| {
@@ -120,7 +125,17 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
         }
     }
 
+    /// Whether an object with this declared type can have a new block, such as `lint`.
+    fn accepts_new_block(&mut self, ty: &Node<'a, D>) -> bool {
+        let text = ty.text();
+        self.has_config_type |=
+            !matches!(text.trim_start_matches(':').trim(), "any" | "unknown" | "Promise<any>");
+        !is_closed_type(ty, 0)
+    }
+
     fn follow_function(&mut self, function: &Node<'a, D>, is_typed: bool) -> bool {
+        let return_type = function.field("return_type");
+        let is_typed = is_typed && return_type.is_none_or(|ty| self.accepts_new_block(&ty));
         let Some(body) = function.field("body") else { return false };
         if body.kind() != "statement_block" {
             return self.follow(&body, is_typed);
@@ -147,6 +162,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
 
     fn follow_variable(&mut self, variable: &Node<'a, D>) -> bool {
         let variable = Variable::find(variable);
+        let is_typed = variable.ty.as_ref().is_some_and(|ty| self.accepts_new_block(ty));
         self.is_plain &= variable.is_used_once;
         let count = self.variables.len();
         let mut is_complete = false;
@@ -157,7 +173,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             }
             self.variables.push(offset);
             if variable.is_known {
-                is_complete = self.follow(value, variable.is_typed);
+                is_complete = self.follow(value, is_typed);
             } else {
                 self.read(value);
             }
@@ -173,11 +189,11 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             return;
         }
         self.read.push(offset);
-        let is_plain = self.is_plain;
+        let (is_plain, has_config_type) = (self.is_plain, self.has_config_type);
         let count = self.objects.len();
         self.follow(value, true);
         self.read_only.extend(self.objects.drain(count..));
-        self.is_plain = is_plain;
+        (self.is_plain, self.has_config_type) = (is_plain, has_config_type);
     }
 
     fn add(&mut self, object: Node<'a, D>) {
@@ -194,7 +210,7 @@ struct Variable<'a, D: Doc> {
     is_complete: bool,
     /// Whether the variable always has the one value in `values`.
     is_known: bool,
-    is_typed: bool,
+    ty: Option<Node<'a, D>>,
     /// Whether the type is `UserConfig`, which excludes a Promise.
     is_user_config: bool,
     is_used_once: bool,
@@ -224,8 +240,7 @@ impl<'a, D: Doc> Variable<'a, D> {
         // A function that declares the same name has another variable.
         let mut hidden = Vec::new();
         let mut count = 0;
-        let mut is_typed = false;
-        let mut is_user_config = false;
+        let mut ty = None;
         let mut is_complete = true;
         let mut values = Vec::new();
         for node in declarations {
@@ -240,11 +255,7 @@ impl<'a, D: Doc> Variable<'a, D> {
             if let Some(declarator) =
                 node.parent().filter(|parent| parent.kind() == "variable_declarator")
             {
-                let annotation = declarator.field("type");
-                is_typed = annotation.is_some();
-                is_user_config = annotation.is_some_and(|annotation| {
-                    annotation.text().trim_start_matches(':').trim() == "UserConfig"
-                });
+                ty = declarator.field("type");
                 values.extend(declarator.field("value"));
             } else {
                 is_complete = false;
@@ -265,9 +276,12 @@ impl<'a, D: Doc> Variable<'a, D> {
         }
         is_complete &= !values.is_empty();
         let is_known = is_complete && count == 1 && values.len() == 1;
-        is_user_config &= count == 1;
+        let is_user_config = count == 1
+            && ty.as_ref().is_some_and(|ty: &Node<'_, D>| {
+                ty.text().trim_start_matches(':').trim() == "UserConfig"
+            });
         let is_used_once = reads == 1;
-        Variable { values, is_complete, is_known, is_typed, is_user_config, is_used_once }
+        Variable { values, is_complete, is_known, ty, is_user_config, is_used_once }
     }
 }
 
@@ -286,6 +300,54 @@ fn is_declaration<D: Doc>(node: &Node<'_, D>) -> bool {
                 || is_field(node, &parent, "pattern")
                 || is_field(node, &parent, "parameter")
         }
+    }
+}
+
+/// Whether TypeScript rejects a new property in an object literal with this declared type.
+///
+/// This knows `Pick` and the types of this file. Other types, such as `UserConfig`, are open.
+fn is_closed_type<D: Doc>(ty: &Node<'_, D>, depth: usize) -> bool {
+    // `type Config = Config;`
+    if depth > 5 {
+        return false;
+    }
+    let are_closed = |types: &[Node<'_, D>]| {
+        !types.is_empty() && types.iter().all(|ty| is_closed_type(ty, depth + 1))
+    };
+    let children = named_children(ty);
+    match ty.kind().as_ref() {
+        "type_annotation" | "parenthesized_type" | "intersection_type" | "union_type" => {
+            are_closed(&children)
+        }
+        "object_type" | "interface_body" => {
+            !children.iter().any(|member| member.kind() == "index_signature")
+        }
+        "generic_type" => {
+            let name = ty.field("name").map(|name| name.text().into_owned());
+            match name.as_deref() {
+                Some("Pick") => true,
+                Some("Awaited" | "Omit" | "Partial" | "Promise" | "Readonly" | "Required") => {
+                    let arguments = ty.field("type_arguments").map(|list| named_children(&list));
+                    arguments.is_some_and(|types| are_closed(&types[..types.len().min(1)]))
+                }
+                _ => false,
+            }
+        }
+        "type_identifier" => {
+            let Some(root) = ty.ancestors().last() else { return false };
+            let declaration = root.dfs().find(|node| {
+                matches!(node.kind().as_ref(), "type_alias_declaration" | "interface_declaration")
+                    && node.field("name").is_some_and(|name| name.text() == ty.text())
+            });
+            let Some(declaration) = declaration else { return false };
+            if let Some(value) = declaration.field("value") {
+                return is_closed_type(&value, depth + 1);
+            }
+            let bases = declaration.children().find(|node| node.kind() == "extends_type_clause");
+            declaration.field("body").is_some_and(|body| is_closed_type(&body, depth + 1))
+                && bases.is_none_or(|bases| are_closed(&named_children(&bases)))
+        }
+        _ => false,
     }
 }
 
@@ -333,13 +395,14 @@ fn has_key_in_all_results<D: Doc>(
             }
             body => body.is_some_and(|body| check(&body)),
         },
-        // One argument of `mergeConfig(a, b)` or `withPreset(config)` is sufficient.
         "call_expression" => {
-            let arguments = value.field("arguments").map(|list| named_children(&list));
-            arguments.unwrap_or_default().iter().any(&mut check)
-                || value
-                    .field("function")
-                    .is_some_and(|callee| is_function(&resolve(&callee)) && check(&callee))
+            let Some(callee) = value.field("function") else { return false };
+            if matches!(callee.text().as_ref(), "defineConfig" | "mergeConfig") {
+                let arguments = value.field("arguments").map(|list| named_children(&list));
+                return arguments.unwrap_or_default().iter().any(&mut check);
+            }
+            // Another function, such as `select(a, b)`, can drop the key of its argument.
+            is_function(&resolve(&callee)) && check(&callee)
         }
         "identifier" => {
             let variable = Variable::find(&value);

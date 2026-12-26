@@ -153,6 +153,17 @@ export function hasPlainViteConfig(projectPath: string): boolean {
   return !viteConfig || isPlainViteConfig(path.join(projectPath, viteConfig));
 }
 
+/** Whether a string in the Vite config names the file, so that the config can load it. */
+export function viteConfigNamesFile(projectPath: string, filename: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  const source = viteConfig ? fs.readFileSync(path.join(projectPath, viteConfig), 'utf8') : '';
+  // `require('./tsdown.config')` also finds the JSON file.
+  const names = [filename, filename.replace(/\.json$/, '')];
+  return ['"', "'", '`'].some((quote) =>
+    names.some((name) => [quote, '/'].some((start) => source.includes(`${start}${name}${quote}`))),
+  );
+}
+
 /** The settings of `file` are in the Vite config, but the user must check that they apply. */
 export function warnKeptConfig(
   file: string,
@@ -5896,6 +5907,8 @@ export interface MergeViteConfigOptions {
   workspacePatterns?: ReadonlyArray<string>;
   /** Record merged JSON configs here and leave their removal to the caller. */
   merged?: MergedOxcConfigs;
+  /** Record the JSON configs here that this call tries to merge. */
+  attempted?: Set<string>;
 }
 
 /**
@@ -5969,6 +5982,7 @@ export function mergeViteConfigFiles(
   }
   const viteConfig = ensureViteConfig(projectPath, configs, silent, report);
   if (oxlintConfig && !skipOxlint) {
+    options?.attempted?.add(path.join(projectPath, oxlintConfig));
     mergeOxlintConfigFile(
       projectPath,
       viteConfig,
@@ -5983,6 +5997,7 @@ export function mergeViteConfigFiles(
     );
   }
   if (oxfmtConfig && !skipOxfmt) {
+    options?.attempted?.add(path.join(projectPath, oxfmtConfig));
     // merge oxfmt config into vite.config.ts
     mergeAndRemoveJsonConfig(
       projectPath,
@@ -6913,6 +6928,12 @@ function mergeAndRemoveJsonConfig(
   const isPlain =
     isPlainViteConfig(fullViteConfigPath) &&
     (!keyExists || isConfigKeyInAllResults(fullViteConfigPath, configKey));
+  const isLoaded = viteConfigNamesFile(projectPath, jsonConfigPath);
+  if (isLoaded && !silent) {
+    promptLog.info(
+      `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
+    );
+  }
   if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
     const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);
@@ -6932,12 +6953,7 @@ function mergeAndRemoveJsonConfig(
       );
       return false;
     }
-    if (imports.length > 0) {
-      if (!silent) {
-        promptLog.info(
-          `Preserved ${displayRelative(fullJsonConfigPath)} because ${viteConfigPath} imports it`,
-        );
-      }
+    if (isLoaded) {
       return false;
     }
     // This run or an earlier one already merged the file and kept it.
@@ -7054,7 +7070,7 @@ function mergeAndRemoveJsonConfig(
       }
     }
     fs.writeFileSync(fullViteConfigPath, content);
-    if (!deferRemoval && isPlain) {
+    if (!deferRemoval && isPlain && !isLoaded) {
       fs.unlinkSync(fullJsonConfigPath);
     }
   } catch (error) {
@@ -7157,6 +7173,21 @@ export function mergeStagedConfigToViteConfig(
     );
     return false;
   }
+}
+
+/**
+ * Whether the migration can move the rules of lint-staged to the Vite config. If not, the rules and the
+ * scripts that run lint-staged must stay, because `vp staged` fails without a `staged` config.
+ */
+export function canMigrateStagedConfig(projectPath: string): boolean {
+  const { viteConfig } = detectConfigs(projectPath);
+  if (!viteConfig) {
+    return true;
+  }
+  const file = path.join(projectPath, viteConfig);
+  return hasConfigKey(file, 'staged')
+    ? isConfigKeyInAllResults(file, 'staged')
+    : mergeConfigExpression(projectPath, file, '{}', 'staged', { replace: false }).updated;
 }
 
 /**

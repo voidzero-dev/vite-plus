@@ -120,6 +120,11 @@ export const SHELL_STATE_COMMANDS: ReadonlyArray<string> = [
   'unset',
 ];
 
+/** Whether a word can come before a program name without a change of the working directory. */
+export function isCommandPrefix(word: string): boolean {
+  return ['cross-env', 'bunx', '--bun'].includes(word) || /^[A-Za-z_]\w*=/.test(word);
+}
+
 // Programs that run commands given as quoted arguments, and which arguments those are,
 // judged by the argument before: every one for `concurrently "tsx watch a.ts" "vp dev"`,
 // only the value of `-c` for a shell. Elsewhere, a quoted string is data, as for `echo`.

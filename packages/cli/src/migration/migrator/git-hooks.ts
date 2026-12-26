@@ -646,7 +646,7 @@ export function installGitHooks(
     const { viteConfig } = detectConfigs(projectPath);
     if (viteConfig && !isConfigKeyInAllResults(path.join(projectPath, viteConfig), 'staged')) {
       warnMigration(
-        `Skipped the pre-commit hook because ${viteConfig} does not always set \`staged\`, and \`vp staged\` fails without it. Add \`staged\` to each config that it can return, then run \`vp migrate --hooks\`.`,
+        `Skipped the pre-commit hook because ${viteConfig} does not always set \`staged\`, or the migration cannot see that it does. \`vp staged\` fails without this config. Make sure that each result sets \`staged\`, add \`vp staged\` to .vite-hooks/pre-commit, then run \`vp migrate --hooks\`.`,
         report,
       );
       return false;

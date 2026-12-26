@@ -33,6 +33,7 @@ vite.config.ts
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 → Manual follow-up:
   - Please complete the merge manually and follow the instructions in the documentation: https://viteplus.dev/config/
+  - `vp lint` and `vp fmt` read only the Vite config, so the scripts pass .oxfmtrc.json and .oxlintrc.json with `-c`. Remove this option after you move the settings to the Vite config, or before you run `vp migrate --full` again.
   - Please add staged config to vite.config.ts manually, see https://viteplus.dev/guide/migrate#lint-staged
 ```
 
@@ -51,6 +52,40 @@ export default defineConfig(({ command }) => {
   return { build: { sourcemap: true } };
 });
 // vp migrate: pending .oxlintrc.json.
+```
+
+## `vpt print-file package.json`
+
+the scripts pass the kept configs
+
+```
+{
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "build:staging": "vp build --mode staging",
+    "test:run": "vp test run",
+    "test:ui": "vp test --ui",
+    "test:coverage": "vp test run --coverage",
+    "test:watch": "vp test --watch",
+    "test": "vp test",
+    "lint": "vp lint -c .oxlintrc.json",
+    "lint:fix": "vp lint -c .oxlintrc.json --fix",
+    "lint:type-aware": "vp lint -c .oxlintrc.json --type-aware",
+    "fmt": "vp fmt -c .oxfmtrc.json",
+    "fmt:fix": "vp fmt -c .oxfmtrc.json --fix",
+    "fmt:staged": "vp fmt -c .oxfmtrc.json --staged",
+    "fmt:staged:fix": "vp fmt -c .oxfmtrc.json --staged --fix"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.2.0",
+    "@vitest/browser-playwright": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "playwright": "*",
+    "vite-plus": "catalog:"
+  }
+}
 ```
 
 ## `vpt stat-file .oxlintrc.json --assert file`

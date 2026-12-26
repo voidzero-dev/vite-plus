@@ -993,20 +993,37 @@ function readHooks(projectPaths: ReadonlyArray<string>): Array<ToolUses> {
   ];
 }
 
+/** The commands of the current Git hooks that stay after the migration. */
+export interface KeptHooks {
+  /** Set to `false` when Vite+ hooks replace the current Git hooks. */
+  keepsHooks?: boolean;
+  /** The projects whose lint-staged rules stay even then, because their Vite config cannot have them. */
+  stagedProjects?: ReadonlyArray<string>;
+}
+
 /** The tools that the current Git hooks run, with the packages that each tool runs in. */
 export function collectHookTools(
   projectPaths: ReadonlyArray<string>,
+  hooks: KeptHooks,
 ): ReadonlyMap<string, ReadonlySet<string>> {
   const tools = new Map<string, Set<string>>();
-  for (const { tool, packages } of collectHookToolRuns(projectPaths)) {
+  for (const { tool, packages } of collectHookToolRuns(projectPaths, hooks)) {
     tools.set(tool, new Set([...(tools.get(tool) ?? []), ...packages]));
   }
   return tools;
 }
 
-/** Each run of a tool in the current Git hooks. */
-export const collectHookToolRuns = (projectPaths: ReadonlyArray<string>): Array<ToolRun> =>
-  collectHookUses(projectPaths).runs;
+/** Each run of a tool in the current Git hooks that stay after the migration. */
+export function collectHookToolRuns(
+  projectPaths: ReadonlyArray<string>,
+  { keepsHooks = true, stagedProjects = [] }: KeptHooks,
+): Array<ToolRun> {
+  if (!keepsHooks && stagedProjects.length === 0) {
+    return [];
+  }
+  const { runs } = collectHookUses(projectPaths);
+  return keepsHooks ? runs : runs.filter(({ file }) => stagedProjects.includes(path.dirname(file)));
+}
 
 /** Each run of a tool in the current Git hooks, and the local scripts and configs that they load. */
 export function collectHookUses(projectPaths: ReadonlyArray<string>): {

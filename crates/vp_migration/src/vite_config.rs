@@ -357,6 +357,18 @@ pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str)
     is_key_in_all_results(&grep.root(), |property| sets_key(property, config_key))
 }
 
+/// Whether TypeScript can reject a block such as `lint` in this config.
+///
+/// `vite-plus` and `vite-plus/config` add these blocks to `UserConfig`. A config with this type can see
+/// them only if a file imports one of the two, and this reads only the file of the config.
+pub fn needs_vite_plus_types(vite_config_content: &str) -> bool {
+    let has_types = ["'vite-plus'", "\"vite-plus\"", "'vite-plus/config'", "\"vite-plus/config\""]
+        .iter()
+        .any(|source| vite_config_content.contains(source));
+    let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
+    !has_types && ConfigObjects::find(&grep.root()).has_config_type
+}
+
 fn sets_key<D: Doc>(property: &Node<'_, D>, config_key: &str) -> bool {
     let key = match property.kind().as_ref() {
         "shorthand_property_identifier" => return property.text() == config_key,
@@ -1260,7 +1272,7 @@ export default {
             ("module.exports = { staged: {} };", true),
             ("export default ci ? { staged: {} } : defineConfig({ staged: {} });", true),
             ("export default defineConfig(async () => { return { staged: {} }; });", true),
-            ("export default withPreset(defineConfig({ staged: {} }));", true),
+            ("export default withPreset(defineConfig({ staged: {} }));", false),
             ("export default mergeConfig({ staged: {} }, load());", true),
             (
                 "export default defineConfig(async () => mergeConfig(await a, { staged: {} }));",
@@ -1273,7 +1285,7 @@ export default {
             ),
             (
                 "let config = { staged: {} };\nif (ci) config = withCi(config);\nexport default config;",
-                true,
+                false,
             ),
             (
                 "let config = { staged: {} };\nif (ci) config = { ...config, base: '/' };\nexport default config;",
@@ -1288,6 +1300,12 @@ export default {
                 false,
             ),
             ("const make = createFactory({ staged: {} });\nexport default make();", false),
+            ("export default select(ci, { staged: {} }, {});", false),
+            (
+                "const select = (a, b) => ci ? a : b;\nexport default select({ staged: {} }, {});",
+                false,
+            ),
+            ("export default mergeConfig(shared, defineConfig({ staged: {} }));", true),
             ("export default ci ? { staged: {} } : {};", false),
             ("export default ci ? { staged: {} } : { ...shared };", false),
             ("export default ci ? { staged: {} } : load();", false),
@@ -1306,7 +1324,7 @@ export default {
         }
         let reassigned = format!(
             "let config = {{ staged: {{}} }};\n{}export default config;",
-            "if (ci) config = withPreset(config);\n".repeat(30)
+            "if (ci) config = mergeConfig(config, preset);\n".repeat(30)
         );
         assert!(is_config_key_in_all_results(&reassigned, "staged"));
     }
@@ -1330,6 +1348,81 @@ export default {
                 "{}",
                 result.content
             );
+        }
+    }
+
+    #[test]
+    fn test_merge_config_into_a_config_with_a_type() {
+        let types = "type Server = Pick<UserConfig, 'server'>;
+interface Base { base: string }
+interface Test extends UserConfig { test: object }
+type Loop = Loop;
+";
+        for (ty, updated) in [
+            ("UserConfig", true),
+            ("ViteConfig", true),
+            ("vite.UserConfigExport", true),
+            ("import('vite').UserConfig", true),
+            ("UserConfig & { plugins: Array<Pick<Plugin, 'name'>> }", true),
+            ("Partial<UserConfig>", true),
+            ("ReturnType<typeof defineConfig>", true),
+            ("Record<string, any>", true),
+            ("{ base: string; [key: string]: unknown }", true),
+            ("Test", true),
+            ("Loop", true),
+            ("any", true),
+            ("Pick<UserConfig, 'server'>", false),
+            ("Omit<UserConfig, 'plugins'>", true),
+            ("Omit<Server, 'port'>", false),
+            ("Partial<Pick<UserConfig, 'server'>>", false),
+            ("{ base: string }", false),
+            ("Server", false),
+            ("Base", false),
+            ("Server & Base", false),
+        ] {
+            for (config, updated) in [
+                (format!("const config: {ty} = {{}};\nexport default config;"), updated),
+                (format!("export default {{}} satisfies {ty};"), updated),
+                (format!("export default defineConfig((): {ty} => ({{}}));"), updated),
+                (format!("export default async (): Promise<{ty}> => ({{}});"), updated),
+                (format!("export default defineConfig(() => ({{}}) as {ty});"), true),
+            ] {
+                let source = format!("{types}{config}");
+                let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+                assert_eq!(result.updated, updated, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_needs_vite_plus_types() {
+        for (source, expected) in [
+            ("import { UserConfig } from 'vite';\nexport default {} satisfies UserConfig;", true),
+            (
+                "import { UserConfig } from 'vite-plus';\nexport default {} satisfies UserConfig;",
+                false,
+            ),
+            // `vite-plus/test` does not add the blocks to `UserConfig`.
+            (
+                "import { UserConfig } from 'vite';\nimport { playwright } from \"vite-plus/test\";\nexport default {} satisfies UserConfig;",
+                true,
+            ),
+            ("export default {} satisfies import('vite-plus').UserConfig;", false),
+            (
+                "import { UserConfig } from 'vite';\nimport { mergeConfig } from \"vite-plus/config\";\nexport default {} satisfies UserConfig;",
+                false,
+            ),
+            ("export default (): UserConfig => ({});", true),
+            (
+                "import { UserConfig as Config } from 'vite';\nexport default (): Config => ({});",
+                true,
+            ),
+            ("import { UserConfig } from 'vite';\nexport default {} as UserConfig;", false),
+            ("const config: any = {};\nexport default config;", false),
+            ("const config: UserConfig = {};\nexport default defineConfig({ base: '/' });", false),
+            ("import { defineConfig } from 'vite';\nexport default defineConfig({});", false),
+        ] {
+            assert_eq!(needs_vite_plus_types(source), expected, "{source}");
         }
     }
 

@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { hasConfigKey, isPlainViteConfig, mergeJsonConfig } from '../binding/index.js';
+import {
+  hasConfigKey,
+  isPlainViteConfig,
+  mergeJsonConfig,
+  needsVitePlusTypes,
+} from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
 import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
@@ -49,7 +54,7 @@ export type ApplyToolInitResult =
   | { handled: true; action: 'no-generated-config'; configKey: 'lint' | 'fmt' }
   | {
       handled: true;
-      action: 'added' | 'skipped-existing' | 'skipped-conflict';
+      action: 'added' | 'skipped-existing' | 'skipped-conflict' | 'skipped-types';
       configKey: 'lint' | 'fmt';
       viteConfigPath: string;
     };
@@ -168,6 +173,11 @@ export async function applyToolInitConfigToViteConfig(
     fs.rmSync(generatedConfigPath, { force: true });
     return { handled: true, action: 'skipped-conflict', configKey, viteConfigPath };
   }
+  const needsTypes = needsVitePlusTypes(viteConfigPath);
+  if (needsTypes && !isMigration) {
+    fs.rmSync(generatedConfigPath, { force: true });
+    return { handled: true, action: 'skipped-types', configKey, viteConfigPath };
+  }
 
   if (configKey === 'lint') {
     fs.unlinkSync(generatedConfigPath);
@@ -199,6 +209,12 @@ export async function applyToolInitConfigToViteConfig(
   } else {
     warnMsg(
       `Kept ${path.basename(generatedConfigPath)} because other code in ${path.basename(viteConfigPath)}, such as a spread, can also set \`${configKey}\`. Check that the merged config applies, then delete the file if nothing else uses it.`,
+    );
+  }
+  if (needsTypes) {
+    // `vp migrate` runs this command and then updates the import.
+    warnMsg(
+      `TypeScript can reject \`${configKey}\` in the config type of ${path.basename(viteConfigPath)}. Import the type from \`${VITE_PLUS_NAME}\`.`,
     );
   }
   await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));

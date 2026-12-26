@@ -18,12 +18,15 @@ import { rulesDir } from '../../utils/path.ts';
 import { findPackageJsonFilesFromPatterns } from '../../utils/workspace.ts';
 import { detectConfigs } from '../detector.ts';
 import {
+  canMigrateStagedConfig,
   cleanUpMergedOxcConfigs,
   dropDeadOxlintPluginsDependency,
   getExistingOxcConfigPreserveReason,
   getWorkspaceProjectPaths,
   hasPendingOxcModuleConfig,
   hasPlainViteConfig,
+  passKeptOxcConfigs,
+  viteConfigNamesFile,
   hasTsconfigTypesToRewrite,
   mergeTsdownConfigFile,
   mergeViteConfigFiles,
@@ -5410,7 +5413,9 @@ export function finalizeExistingVitePlusFullConfigs(
       workspaceInfo.isMonorepo === true || (workspaceInfo.packages?.length ?? 0) > 0;
     const oxlintConfigs = usePreparedOxlint ? prepareOxlintConfigs(projectPaths) : undefined;
     const merged: MergedOxcConfigs = new Map();
+    const attempted = new Set<string>();
     const mergeOptions = {
+      attempted,
       preserveExistingLint: !eslintMigrated,
       preserveExistingFmt: true,
       eslintMigrated,
@@ -5429,7 +5434,9 @@ export function finalizeExistingVitePlusFullConfigs(
     cleanUpMergedOxcConfigs(rootDir, workspaceInfo.packages, merged, report, {
       prepared: oxlintConfigs,
       keepsHooks,
+      stagedProjects: projectPaths.filter((dir) => !canMigrateStagedConfig(dir)),
     });
+    passKeptOxcConfigs(projectPaths, rootDir, report, attempted);
     // A merged config can stay on disk, so a missing file does not show each merge.
     oxcConfigChanged = merged.size > 0 || (report?.createdViteConfigCount ?? 0) > createdBefore;
   }
@@ -5452,7 +5459,11 @@ export function finalizeExistingVitePlusFullConfigs(
         if (configs.tsdownConfig && !hasRuntimeTsdown) {
           const fullConfigPath = path.join(projectPath, configs.tsdownConfig);
           connectedTsdownConfigFiles.push(fullConfigPath);
-          if (configs.tsdownConfig.endsWith('.json') && hasPlainViteConfig(projectPath)) {
+          if (
+            configs.tsdownConfig.endsWith('.json') &&
+            hasPlainViteConfig(projectPath) &&
+            !viteConfigNamesFile(projectPath, configs.tsdownConfig)
+          ) {
             deferredJsonTsdownConfigs.push({ projectPath, filePath: fullConfigPath });
           }
         }

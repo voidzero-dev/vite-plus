@@ -47,6 +47,7 @@ const {
   ensurePnpmVitestVitePeer,
   rewritePackageJson,
   createCatalogDependencyResolver,
+  retryPreservedOxlintConfigs,
   rewriteStandaloneProject,
   rewriteMonorepo,
   rewriteMonorepoProject,
@@ -13756,6 +13757,7 @@ export default { define: { RULES: JSON.stringify(rules) } };
     "defineConfig(({ command }) => command === 'serve' ? { staged: {} } : { base: '/' })",
     "defineConfig(({ command }) => { if (command === 'serve') return { staged: {} }; return {}; })",
     'ci ? { staged: {} } : load()',
+    "defineConfig(({ command }) => select(command, { staged: {} }, { base: '/' }))",
   ])('skips the hook if only some results have a staged config: %s', (config) => {
     writePkgAt(tmpDir, {});
     const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
@@ -14689,6 +14691,317 @@ export default defineConfig({
     expect(fs.readFileSync(path.join(conflictedDir, 'tsdown.config.ts'), 'utf8')).toBe(
       conflictedTsdownConfig,
     );
+  });
+
+  it.each([
+    "module.exports = { pack: require('./tsdown.config.json') };\n",
+    'const pack = require("./tsdown.config.json");\nmodule.exports = { pack };\n',
+    "const pack = require('./tsdown.config.json');\nmodule.exports = { build: pack.build };\n",
+    "const pack = require('./tsdown.config');\nmodule.exports = { pack };\n",
+  ])('keeps tsdown.config.json for a CommonJS config that loads it: %s', (viteConfig) => {
+    writePkgAt(tmpDir, {});
+    const tsdownPath = path.join(tmpDir, 'tsdown.config.json');
+    fs.writeFileSync(path.join(tmpDir, 'vite.config.cjs'), viteConfig);
+    fs.writeFileSync(tsdownPath, '{ "entry": ["src/index.ts"] }');
+
+    mergeTsdownConfigFile(tmpDir, true, createMigrationReport());
+
+    expect(fs.existsSync(tsdownPath)).toBe(true);
+  });
+
+  describe('with a Vite config that the migration cannot edit', () => {
+    const viteConfig = `import { defineConfig } from 'vite';
+
+function createConfig() {
+  return { server: { port: 3333 } };
+}
+
+export default defineConfig(() => {
+  const config = createConfig();
+  return config;
+});
+`;
+    const writeOxcConfigs = () => {
+      fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), viteConfig);
+      fs.writeFileSync(
+        path.join(tmpDir, '.oxlintrc.json'),
+        '{ "rules": { "no-console": "error" } }',
+      );
+      fs.writeFileSync(path.join(tmpDir, '.oxfmtrc.json'), '{ "semi": false }');
+    };
+
+    it('passes the kept Oxc configs to the scripts', () => {
+      writeOxcConfigs();
+      writePkgAt(tmpDir, {
+        scripts: {
+          lint: 'oxlint input.ts && oxlint -c other.json',
+          fmt: 'NODE_ENV=test oxfmt --write .',
+          'lint:web': 'cd packages/web && oxlint',
+          'lint:filter': 'pnpm --filter web exec vp lint',
+          'lint:log': 'oxlint . | tee lint.log',
+          'lint:ci': 'oxlint -cother.json && oxlint . -c other.json | tee lint.log',
+          'lint:bun': 'bunx --bun oxlint',
+          'lint:back': 'cd packages/web && oxlint && cd - && oxfmt',
+          'lint:push': 'pushd packages/web && oxlint',
+        },
+        devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+      });
+      const report = createMigrationReport();
+
+      rewriteStandaloneProject(
+        tmpDir,
+        makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+        true,
+        true,
+        report,
+      );
+
+      expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({
+        lint: 'vp lint -c .oxlintrc.json input.ts && vp lint -c other.json',
+        fmt: 'NODE_ENV=test vp fmt -c .oxfmtrc.json --write .',
+        'lint:web': 'cd packages/web && vp lint -c ../../.oxlintrc.json',
+        'lint:filter': 'pnpm --filter web exec vp lint',
+        'lint:log': 'vp lint . | tee lint.log',
+        'lint:ci': 'vp lint -cother.json && vp lint . -c other.json | tee lint.log',
+        'lint:bun': 'bunx --bun vp lint -c .oxlintrc.json',
+        'lint:back': 'cd packages/web && vp lint -c ../../.oxlintrc.json && cd - && vp fmt',
+        'lint:push': 'pushd packages/web && vp lint',
+      });
+      expect(report.warnings.filter((warning) => warning.includes('does not read'))).toEqual(
+        [
+          ['vp lint . | tee lint.log', '.oxlintrc.json'],
+          ['cd packages/web && vp lint -c ../../.oxlintrc.json && cd - && vp fmt', '.oxfmtrc.json'],
+          ['pushd packages/web && vp lint', '.oxlintrc.json'],
+        ].map(
+          ([command, config]) =>
+            `\`${command}\` in package.json does not read ${config}. Pass the config with \`-c\`, or move the settings to the Vite config.`,
+        ),
+      );
+      expect(report.manualSteps).toContain(
+        '`vp lint` and `vp fmt` read only the Vite config, so the scripts pass .oxfmtrc.json and .oxlintrc.json with `-c`. Remove this option after you move the settings to the Vite config, or before you run `vp migrate --full` again.',
+      );
+    });
+
+    it('passes the kept root configs to the scripts of a workspace package', () => {
+      writeOxcConfigs();
+      writePkgAt(tmpDir, {
+        scripts: { lint: 'oxlint' },
+        devDependencies: { oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+      });
+      const ownConfig = path.join(tmpDir, 'packages/own');
+      const rootConfig = path.join(tmpDir, 'packages/root');
+      for (const directory of [ownConfig, rootConfig]) {
+        fs.mkdirSync(directory, { recursive: true });
+        writePkgAt(directory, { scripts: { lint: 'oxlint', fmt: 'oxfmt' } });
+      }
+      fs.writeFileSync(path.join(ownConfig, '.oxlintrc.json'), '{}');
+
+      rewriteMonorepo(
+        {
+          ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+          isMonorepo: true,
+          packages: [
+            { name: 'own', path: 'packages/own' },
+            { name: 'root', path: 'packages/root' },
+          ],
+        },
+        true,
+        true,
+        createMigrationReport(),
+      );
+
+      const scripts = [tmpDir, ownConfig, rootConfig].map(
+        (directory) => readJson(path.join(directory, 'package.json')).scripts,
+      );
+      expect(scripts).toEqual([
+        { lint: 'vp lint -c .oxlintrc.json' },
+        { lint: 'vp lint', fmt: 'vp fmt -c ../../.oxfmtrc.json' },
+        { lint: 'vp lint -c ../../.oxlintrc.json', fmt: 'vp fmt -c ../../.oxfmtrc.json' },
+      ]);
+    });
+
+    it('passes the root configs to the scripts of a Vite+ project', () => {
+      writeOxcConfigs();
+      writePkgAt(tmpDir, {
+        scripts: { lint: 'vp lint .', fmt: 'vp fmt' },
+        devDependencies: { 'vite-plus': 'latest' },
+      });
+      const directory = path.join(tmpDir, 'packages/app');
+      fs.mkdirSync(directory, { recursive: true });
+      writePkgAt(directory, { scripts: { lint: 'vp lint' } });
+      // This flow does not merge the configs of workspace packages.
+      fs.writeFileSync(path.join(directory, '.oxlintrc.json'), '{}');
+
+      finalizeExistingVitePlusFullConfigs(
+        {
+          ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+          isMonorepo: true,
+          packages: [{ name: 'app', path: 'packages/app' }],
+        },
+        {
+          eslintMigrated: true,
+          prettierMigrated: false,
+          tsupMigrated: false,
+          mergeStandaloneOxc: true,
+          report: createMigrationReport(),
+        },
+      );
+
+      expect(readJson(path.join(tmpDir, 'package.json')).scripts).toEqual({
+        lint: 'vp lint -c .oxlintrc.json .',
+        fmt: 'vp fmt -c .oxfmtrc.json',
+      });
+      expect(readJson(path.join(directory, 'package.json')).scripts).toEqual({ lint: 'vp lint' });
+    });
+
+    it('removes `-c` from the scripts after a later run merges the config', () => {
+      writeOxcConfigs();
+      writePkgAt(tmpDir, { scripts: { lint: 'oxlint .' }, devDependencies: { oxlint: '^1.0.0' } });
+      const workspaceInfo = makeWorkspaceInfo(tmpDir, PackageManager.npm);
+      rewriteStandaloneProject(tmpDir, workspaceInfo, true, true, createMigrationReport());
+      const readScripts = () => readJson(path.join(tmpDir, 'package.json')).scripts;
+      expect(readScripts()).toEqual({ lint: 'vp lint -c .oxlintrc.json .' });
+
+      const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+      const [marker] = fs
+        .readFileSync(viteConfigPath, 'utf8')
+        .match(/^\/\/ vp migrate: pending .*$/m)!;
+      fs.writeFileSync(viteConfigPath, `export default {};\n${marker}\n`);
+      retryPreservedOxlintConfigs(tmpDir, true, createMigrationReport());
+
+      expect(readScripts()).toEqual({ lint: 'vp lint .' });
+      expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(false);
+    });
+
+    it('keeps the Oxc configs that the kept rules of lint-staged use', () => {
+      writeOxcConfigs();
+      const stagedConfig = "export default ci ? { staged: { '*.js': 'vp fmt' } } : {};\n";
+      fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), stagedConfig);
+      writePkgAt(tmpDir, {
+        devDependencies: { 'lint-staged': '^16.2.7', oxlint: '^1.0.0', oxfmt: '^0.1.0' },
+        'lint-staged': { '*.ts': 'oxlint --fix' },
+      });
+      const directory = path.join(tmpDir, 'packages/app');
+      fs.mkdirSync(directory, { recursive: true });
+      writePkgAt(directory, { name: 'app' });
+      fs.writeFileSync(path.join(directory, '.oxlintrc.json'), '{"rules":{"no-console":"off"}}');
+      const workspaceInfo = {
+        ...makeWorkspaceInfo(tmpDir, PackageManager.npm),
+        isMonorepo: true,
+        packages: [{ name: 'app', path: 'packages/app' }],
+      };
+      const report = createMigrationReport();
+      const exists = (file: string) => fs.existsSync(path.join(tmpDir, file));
+
+      rewriteMonorepo(workspaceInfo, false, true, report);
+
+      expect(exists('.oxfmtrc.json')).toBe(false);
+      expect(report.warnings).toContainEqual(
+        expect.stringMatching(
+          /^Kept \.oxlintrc\.json, packages\/app\/\.oxlintrc\.json, still in use by package\.json\./,
+        ),
+      );
+      // A later run also keeps them while the rules stay.
+      retryPreservedOxlintConfigs(tmpDir, true, report, workspaceInfo.packages);
+      expect(exists('.oxlintrc.json')).toBe(true);
+      expect(exists('packages/app/.oxlintrc.json')).toBe(true);
+    });
+
+    it.each([true, false])(
+      'keeps the Oxc configs of lint-staged in a Vite+ project if the rules stay: %s',
+      (skipStagedMigration) => {
+        writeOxcConfigs();
+        fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default {};\n');
+        writePkgAt(tmpDir, {
+          devDependencies: { 'vite-plus': 'latest' },
+          'lint-staged': { '*.ts': 'oxlint --fix' },
+        });
+
+        finalizeExistingVitePlusFullConfigs(makeWorkspaceInfo(tmpDir, PackageManager.npm), {
+          eslintMigrated: false,
+          prettierMigrated: false,
+          tsupMigrated: false,
+          mergeStandaloneOxc: true,
+          keepsHooks: skipStagedMigration,
+        });
+
+        expect(fs.existsSync(path.join(tmpDir, '.oxlintrc.json'))).toBe(skipStagedMigration);
+        expect(fs.existsSync(path.join(tmpDir, '.oxfmtrc.json'))).toBe(false);
+      },
+    );
+
+    it('keeps the lint-staged setup of a workspace package', () => {
+      writePkgAt(tmpDir, { devDependencies: { oxlint: '^1.0.0' } });
+      const directory = path.join(tmpDir, 'packages/app');
+      fs.mkdirSync(directory, { recursive: true });
+      const pkg = {
+        scripts: { 'check-staged': 'lint-staged' },
+        devDependencies: { 'lint-staged': '^16.2.7', oxlint: '^1.0.0' },
+        'lint-staged': { '*.ts': 'oxlint --fix' },
+      };
+      writePkgAt(directory, pkg);
+      fs.writeFileSync(path.join(directory, 'vite.config.ts'), viteConfig);
+      const report = createMigrationReport();
+
+      rewriteMonorepo(
+        {
+          ...makeWorkspaceInfo(tmpDir, PackageManager.pnpm),
+          isMonorepo: true,
+          packages: [{ name: 'app', path: 'packages/app' }],
+        },
+        false,
+        true,
+        report,
+      );
+
+      const migrated = readJson(path.join(directory, 'package.json'));
+      expect(migrated).toMatchObject({ scripts: pkg.scripts, 'lint-staged': pkg['lint-staged'] });
+      expect(migrated.devDependencies).toMatchObject({
+        'lint-staged': '^16.2.7',
+        oxlint: expect.any(String),
+      });
+      expect(report.warnings).toEqual([
+        expect.stringMatching(
+          /^Failed to merge staged config into .*packages\/app\/vite\.config\.ts$/,
+        ),
+      ]);
+    });
+
+    it.each([
+      ['package.json', viteConfig],
+      ['.lintstagedrc.json', viteConfig],
+      ['package.json', "export default ci ? { staged: { '*.js': 'vp fmt' } } : {};\n"],
+    ])('keeps the scripts that run lint-staged with the rules of %s: %s', (rulesFile, config) => {
+      const rules = { '*.ts': 'oxlint --fix' };
+      const isInManifest = rulesFile === 'package.json';
+      writePkgAt(tmpDir, {
+        scripts: { 'check-staged': 'lint-staged' },
+        devDependencies: { 'lint-staged': '^16.2.7', oxlint: '^1.0.0' },
+        ...(isInManifest ? { 'lint-staged': rules } : null),
+      });
+      if (!isInManifest) {
+        fs.writeFileSync(path.join(tmpDir, rulesFile), JSON.stringify(rules));
+      }
+      fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), config);
+      const report = createMigrationReport();
+
+      rewriteStandaloneProject(
+        tmpDir,
+        makeWorkspaceInfo(tmpDir, PackageManager.npm),
+        false,
+        true,
+        report,
+      );
+      expect(installGitHooks(tmpDir, true, report)).toBe(false);
+
+      const pkg = readJson(path.join(tmpDir, 'package.json'));
+      expect(pkg.scripts).toEqual({ 'check-staged': 'lint-staged' });
+      expect(pkg.devDependencies).toMatchObject({ 'lint-staged': '^16.2.7', oxlint: '^1.0.0' });
+      expect(isInManifest ? pkg['lint-staged'] : readJson(path.join(tmpDir, rulesFile))).toEqual(
+        rules,
+      );
+      expect(report.warnings).not.toEqual([]);
+    });
   });
 
   it('keeps .oxfmtrc.json if only some results of vite.config.ts have a fmt block', () => {

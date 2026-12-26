@@ -393,6 +393,16 @@ pub fn is_config_key_in_all_results(vite_config_path: String, config_key: String
     Ok(vp_migration::is_config_key_in_all_results(&content, &config_key))
 }
 
+/// Whether TypeScript can reject a block such as `lint` in this config.
+///
+/// `vite-plus` adds these blocks to `UserConfig`. A config with this type can see them only if a file
+/// imports `vite-plus`, and this reads only the file of the config.
+#[napi]
+pub fn needs_vite_plus_types(vite_config_path: String) -> Result<bool> {
+    let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
+    Ok(vp_migration::needs_vite_plus_types(&content))
+}
+
 /// Whether the config objects of the default export set all properties of the config.
 ///
 /// If not, a spread, a computed key, a function around the config, or a later change of its variable

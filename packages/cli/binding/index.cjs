@@ -1161,6 +1161,7 @@ module.exports.listShellCommands = nativeBinding.listShellCommands;
 module.exports.mergeJsonConfig = nativeBinding.mergeJsonConfig;
 module.exports.mergeTsdownConfig = nativeBinding.mergeTsdownConfig;
 module.exports.migrateTaskCacheConfig = nativeBinding.migrateTaskCacheConfig;
+module.exports.needsVitePlusTypes = nativeBinding.needsVitePlusTypes;
 module.exports.parseConfigArgs = nativeBinding.parseConfigArgs;
 module.exports.parseCreateArgs = nativeBinding.parseCreateArgs;
 module.exports.parseHooksArgs = nativeBinding.parseHooksArgs;
