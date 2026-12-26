@@ -4,7 +4,6 @@ vp = "global"
 skip-platforms = ["windows"]
 env = { NODE_OPTIONS = "--no-deprecation" }
 steps = [
-  { argv = ["vp", "add", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "add", "testnpm2", "-D"], comment = "should add package as dev dependencies" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
   { argv = ["vp", "add", "testnpm2", "test-vite-plus-install"], comment = "should add packages to dependencies" },

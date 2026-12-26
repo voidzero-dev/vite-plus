@@ -104,6 +104,22 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_commonjs_reexports"
+vp = ["local", "global"]
+cwd = "reexports"
+env = { VP_NODE_VERSION = "22.18.0" }
+comment = "An ES module imports names from a CommonJS file that re-exports a .cjs file, as in plain Node.js. require() still finds a .cjs file without its extension, and the loader still transforms it. Node.js 22.18.0 runs the ESM hooks off-thread, and the later releases run them in-thread."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/cjs-dep"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/cjs-dep/package.json", "{ \"name\": \"cjs-dep\", \"main\": \"./index.cjs\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/cjs-dep/index.cjs", "module.exports = require('./impl.cjs');\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/cjs-dep/impl.cjs", "exports.packaged = 'packaged';\n"], snapshot = false },
+  { argv = ["vpx", "./main.mjs"] },
+  { argv = ["vpx", "./main.mjs"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "./main.mjs"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+]
+
+[[case]]
 name = "vpx_script_async_loader_settings"
 vp = ["local", "global"]
 env = { VP_NODE_VERSION = "22.18.0" }
@@ -282,6 +298,7 @@ env = { VP_NODE_VERSION = "22.18.0" }
 comment = "vpx --watch runs oxc-node's watcher, never Node.js' own watch mode, with the script loader. It reruns the script when an imported file or a tsconfig changes, when the file a failed import looked for is created, and when the tsconfig given by --tsconfig changes."
 steps = [
   ["node", "verify-watch.mjs", "dependency", "--watch"],
+  ["node", "verify-watch.mjs", "reexport", "--watch"],
   ["node", "verify-watch.mjs", "tsconfig", "--watch"],
   ["node", "verify-watch.mjs", "created", "--watch"],
   { argv = ["node", "verify-watch.mjs", "created-required", "--watch"], comment = "The same for a file that a failed require() looked for" },
@@ -311,6 +328,18 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_watch_option_value"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+env = { VP_NODE_VERSION = "22.18.0" }
+comment = "The separate value of a Node.js option before --watch is not the script, for vpx and for oxc-node's watcher, which then sees the --env-file after it and reruns the script when that file changes."
+steps = [
+  ["node", "verify-watch.mjs", "env-test-timeout"],
+  { argv = ["node", "verify-watch.mjs", "env-process-timeout"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "Node.js 26 adds --process-timeout" },
+]
+
+[[case]]
 name = "vpx_script_watch_node24"
 vp = ["local", "global"]
 skip-platforms = ["windows"]
@@ -335,6 +364,18 @@ steps = [
   { argv = ["node", "verify-watch.mjs", "broken-required", "--watch"], envs = [["VP_NODE_VERSION", "22.18.0"]] },
   { argv = ["node", "verify-watch.mjs", "broken-worker", "--watch"], envs = [["VP_NODE_VERSION", "22.18.0"]] },
   { argv = ["node", "verify-watch.mjs", "worker", "--watch"], envs = [["VP_NODE_VERSION", "22.18.0"]] },
+]
+
+[[case]]
+name = "vpx_script_watch_commonjs"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+env = { VP_NODE_VERSION = "22.23.4" }
+comment = "In a CommonJS package, vpx --watch gets the report of each file that the script imports as ./file.js, where file.ts exists, even if it reads none of them before the script fails. Node.js also reports the 13 paths that it tries for each ./file.js, and these reports filled the pipe to the watcher."
+steps = [
+  ["node", "verify-watch.mjs", "broken-commonjs", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "broken-commonjs", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
 ]
 
 [[case]]
