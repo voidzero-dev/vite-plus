@@ -1,0 +1,24 @@
+[[case]]
+name = "migration_hook_tool_config_file"
+vp = "global"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".pre-commit-config.yaml", "repos: []\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "hooks should be skipped because of the pre-commit config file, also with --hooks" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should stay unset", continue-on-failure = true },
+  { argv = ["vpt", "stat-file", ".vite-hooks", "--assert", "missing"], comment = "no Vite+ hooks were added" },
+]
+
+[[case]]
+name = "migration_existing_git_hooks"
+vp = "global"
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "hooks should be skipped because Git already runs a pre-commit hook" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should stay unset", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "the original pre-commit hook still runs" },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "--hooks replaces the existing hooks" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "should be set to .vite-hooks/_" },
+]

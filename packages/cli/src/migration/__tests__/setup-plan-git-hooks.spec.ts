@@ -99,6 +99,13 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
     fs.writeFileSync(path.join(tmpDir, '.vite-hooks', 'pre-commit'), 'npm test\n');
   }
 
+  function writeGitHook(name: string, mode = 0o755): void {
+    const hookPath = path.join(tmpDir, '.git', 'hooks', name);
+    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
+    fs.writeFileSync(hookPath, '#!/bin/sh\nexit 1\n', { mode });
+    fs.chmodSync(hookPath, mode);
+  }
+
   function setUpFullyConfiguredHooks(): void {
     git(tmpDir, 'init', '-q');
     writePackageJson(tmpDir, { scripts: { prepare: 'vp config' } });
@@ -118,6 +125,69 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
       false,
     );
   }
+
+  describe('hooks in the Git hooks directory', () => {
+    beforeEach(() => {
+      git(tmpDir, 'init', '-q');
+    });
+
+    it.each([true, false])('keeps active hooks (interactive=%s)', async (interactive) => {
+      if (interactive) {
+        mockConfirm.mockResolvedValueOnce(true);
+      }
+      writeGitHook('pre-push');
+      writeGitHook('pre-commit');
+
+      const plan = await collect({ interactive });
+
+      expect(plan.shouldSetupHooks).toBe(false);
+      expect(promptLog.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Detected existing Git hooks (pre-commit, pre-push)'),
+      );
+    });
+
+    it('replaces active hooks with an explicit --hooks', async () => {
+      writeGitHook('pre-commit');
+
+      expect((await collect({ interactive: false, hooks: true })).shouldSetupHooks).toBe(true);
+    });
+
+    it('ignores files that Git does not run', async () => {
+      writeGitHook('pre-commit.sample');
+      if (process.platform !== 'win32') {
+        writeGitHook('pre-commit', 0o644);
+      }
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(true);
+    });
+
+    it('completes setup when the project already has Vite+ hooks', async () => {
+      writeGitHook('pre-commit');
+      writeProjectHooks();
+
+      expect((await collect({ interactive: false })).shouldSetupHooks).toBe(true);
+    });
+
+    it('checks the shared hooks directory from a linked worktree', async () => {
+      writeGitHook('pre-commit');
+      git(tmpDir, 'config', 'user.name', 'test');
+      git(tmpDir, 'config', 'user.email', 'test@example.com');
+      git(tmpDir, 'config', 'commit.gpgsign', 'false');
+      git(tmpDir, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'init');
+      const worktree = path.join(tmpDir, 'linked');
+      git(tmpDir, 'worktree', 'add', '-q', worktree);
+      writePackageJson(worktree, {});
+
+      const plan = await collectMigrationSetupPlan(
+        worktree,
+        PackageManager.pnpm,
+        { interactive: false, agent: false, editor: false },
+        [],
+        false,
+      );
+      expect(plan.shouldSetupHooks).toBe(false);
+    });
+  });
 
   describe('fully configured hooks', () => {
     beforeEach(setUpFullyConfiguredHooks);

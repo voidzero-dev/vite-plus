@@ -77,7 +77,7 @@ vp migrate my-app
 - `--no-agent` skips agent instruction setup
 - `--editor <name>` writes editor config files into the project for `vscode`, `zed`, or `jetbrains`
 - `--no-editor` skips editor config setup
-- `--hooks` sets up pre-commit hooks
+- `--hooks` sets up pre-commit hooks, also when they [replace existing hooks](#git-hook-tools) in `.git/hooks`
 - `--no-hooks` skips hook setup
 - `--no-interactive` runs the migration without prompts
 - `--strict` changes a successful exit code from `0` to `1` if the migration report contains warnings. The command prints the report first and keeps all changes.
@@ -439,7 +439,9 @@ The `vp migrate` command does not automatically convert Husky setups. When Husky
 
 Existing project-owned Vite+ hooks are also preserved. The default staged workflow is introduced only when no existing hook policy is found. If the project still formats with Prettier, its command is `vp check --fix --no-fmt`, so commits don't reformat files with Oxfmt. The command stays `vp check --fix` if a script or a task in `vite.config.ts` runs `vp fmt`, or `vp check` without `--no-fmt`. It also stays if `vite.config.ts` has its own `fmt` or `check` settings, or if migration can't tell without running that file, for example because it imports its settings.
 
-If your project currently uses `lefthook`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
+If your project currently uses `lefthook`, `pre-commit`, `prek`, `simple-git-hooks`, or `yorkie`, `vp migrate` will leave your existing configuration alone and show a warning. A config file such as `lefthook.yml` or `.pre-commit-config.yaml` is enough, even if the tool is not in `package.json`. This happens even if you choose to set up hooks during the prompt or include the `--hooks` flag.
+
+`vp migrate` also skips hook setup with a warning when Git already runs hooks from `.git/hooks`, such as hooks that you wrote yourself or that `git lfs install` added. Git ignores that directory once Vite+ sets `core.hooksPath`. To keep these hooks, copy them into `.vite-hooks/`, then run `vp migrate --hooks`. Without the copy, `--hooks` replaces them.
 
 To migrate from Husky (or another hook tool) manually, follow these steps in order:
 
