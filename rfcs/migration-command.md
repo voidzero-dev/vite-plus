@@ -656,7 +656,7 @@ When a Prettier configuration file (`.prettierrc*`, `prettier.config.*`, or `"pr
 1. Run `vp fmt --migrate=prettier` to generate `.oxfmtrc.json` from Prettier config (if a standalone config file exists, not `package.json#prettier`)
 2. Delete all Prettier config files (`.prettierrc*`, `prettier.config.*`)
 3. Remove `"prettier"` key from package.json if present
-4. Remove `prettier`, its plugins, its shareable configs, and `@types/prettier` from `devDependencies`, unless project files import them. Remove `"prettier"` from workspace packages that repeat the shared config of the root
+4. Remove `prettier`, its plugins, its shareable configs, and `@types/prettier` from `devDependencies`, unless project files import them, or import Prettier and can load them by name. Remove `"prettier"` from workspace packages that load the same shared config file as the root
 5. Rewrite `prettier` scripts in `package.json` to `vp fmt`, stripping Prettier-only flags
 6. Rewrite `prettier` references in lint-staged configs
 7. Warn about `.prettierignore` if present (Oxfmt supports it, but `ignorePatterns` is recommended)

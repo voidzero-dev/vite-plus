@@ -187,72 +187,168 @@ describe('Prettier migration', () => {
     expect(report.warnings).toEqual([]);
   });
 
-  it('keeps the plugins that a script passes to the Prettier API by name', async () => {
-    const names = [
-      '@prettier/plugin-php',
-      '@prettier/plugin-xml',
-      'prettier',
-      'prettier-plugin-toml',
-    ];
-    writeProjectFile('package.json', {
-      devDependencies: Object.fromEntries(names.map((name) => [name, '^1.0.0'])),
-    });
-    writeProjectFile(
-      'scripts/generate.mjs',
-      "import { format } from 'prettier';\nawait format('', { plugins: ['@prettier/plugin-xml','prettier-plugin-toml'] });",
-    );
-    writeProjectFile('src/names.ts', "export const names = ['@prettier/plugin-php'];");
+  it.each([
+    [
+      'its own code',
+      'generate.mjs',
+      "await format('', { plugins: ['@acme/prettier-plugin-used'] });",
+    ],
+    [
+      'another module',
+      'options.mjs',
+      "export default { plugins: ['@acme/prettier-plugin-used'] };",
+    ],
+    ['a JSON file', 'options.json', '{ "plugins": ["@acme/prettier-plugin-used"] }'],
+    ['a subpath', 'options.mjs', "export const plugins = ['@acme/prettier-plugin-used/entry'];"],
+  ])('keeps a plugin that a script passes to Prettier from %s', async (_, file, content) => {
+    const devDependencies = {
+      '@acme/prettier-plugin-unused': '^1.0.0',
+      '@acme/prettier-plugin-used': '^1.0.0',
+      prettier: '^3.0.0',
+      'prettier-plugin-used': '^1.0.0',
+    };
+    writeProjectFile('package.json', { devDependencies });
+    writeProjectFile('packages/app/package.json', { devDependencies });
+    writeProjectFile('packages/unused/package.json', { devDependencies });
+    writeProjectFile('packages/app/generate.mjs', "import { format } from 'prettier';\n");
+    fs.appendFileSync(path.join(projectPath, 'packages/app', file), content);
+    writeProjectFile('src/names.ts', "export const names = ['@acme/prettier-plugin-unused'];");
+    writeProjectFile('package-lock.json', { plugins: {}, packages: devDependencies });
+    const packages = ['app', 'unused'].map((name) => ({ name, path: `packages/${name}` }));
 
-    await migratePrettierToOxfmt(projectPath, false, undefined, undefined, {
+    await migratePrettierToOxfmt(projectPath, false, undefined, packages, {
       silent: true,
       report: createMigrationReport(),
     });
 
-    expect(readDevDependencies()).toEqual([
-      '@prettier/plugin-xml',
-      'prettier',
-      'prettier-plugin-toml',
-    ]);
+    expect(readDevDependencies()).toEqual(['@acme/prettier-plugin-used']);
+    expect(readDevDependencies('packages/app')).toEqual(['@acme/prettier-plugin-used', 'prettier']);
+    expect(readDevDependencies('packages/unused')).toEqual([]);
   });
 
-  it('removes copies of the shared root config from workspace packages', async () => {
-    const rootManifest = {
-      prettier: '@acme/prettier-config',
-      devDependencies: { '@acme/prettier-config': 'workspace:*', prettier: '^3.0.0' },
+  it.each([
+    ['package.json', { prettier: '@acme/prettier-config' }],
+    ['.prettierrc', '"@acme/prettier-config"\n'],
+    ['.prettierrc.json', '"@acme/prettier-config"'],
+    ['prettier.config.mjs', "import base from './base.mjs';\nexport default base;"],
+    ['.prettierrc.yaml', 'plugins:\n  - prettier-plugin-example\n'],
+    ['package.json', { prettier: { plugins: ['prettier-plugin-example'] } }],
+  ])('keeps the packages that a workspace %s can load for code', async (file, config) => {
+    const devDependencies = {
+      '@acme/prettier-config': '^1.0.0',
+      prettier: '^3.0.0',
+      'prettier-plugin-example': '^1.0.0',
     };
-    writeProjectFile('package.json', rootManifest);
-    writeProjectFile('packages/same/package.json', rootManifest);
-    writeProjectFile('packages/other/package.json', {
-      prettier: '@other/prettier-config/react',
-      devDependencies: { '@other/prettier-config': 'workspace:*', prettier: '^3.0.0' },
-    });
-    const packages = ['same', 'other'].map((name) => ({ name, path: `packages/${name}` }));
-    mockRunCommandSilently.mockResolvedValue({
-      exitCode: 0,
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.alloc(0),
-    });
-    const report = createMigrationReport();
+    writeProjectFile('.prettierrc.json', {});
+    writeProjectFile('packages/app/package.json', { devDependencies });
+    writeProjectFile(
+      `packages/app/${file}`,
+      typeof config === 'string' ? config : { ...config, devDependencies },
+    );
+    writeProjectFile('packages/app/generate.mjs', "import { resolveConfig } from 'prettier';");
+    const isPluginList = JSON.stringify(config).includes('prettier-plugin-example');
 
-    await migratePrettierToOxfmt(projectPath, false, PRETTIER_PACKAGE_JSON_CONFIG, packages, {
-      silent: true,
-      report,
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      undefined,
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report: createMigrationReport() },
+    );
+
+    expect(readDevDependencies('packages/app')).toEqual(
+      Object.keys(devDependencies).filter((name) => !isPluginList || !name.startsWith('@acme/')),
+    );
+  });
+
+  describe('with a shared config in package.json', () => {
+    const shared = '@acme/prettier-config';
+
+    function installSharedConfig(dir: string) {
+      const target = `${dir}/node_modules/${shared}`;
+      writeProjectFile(`${target}/package.json`, { name: shared, main: 'index.json' });
+      writeProjectFile(`${target}/index.json`, {});
+      writeProjectFile(`${target}/react.json`, {});
+    }
+
+    async function migrateSharedConfig(rootConfig: string, config = rootConfig) {
+      const devDependencies = { [shared]: '^1.0.0', prettier: '^3.0.0' };
+      writeProjectFile('package.json', { prettier: rootConfig, devDependencies });
+      writeProjectFile('packages/app/package.json', { prettier: config, devDependencies });
+      mockRunCommandSilently.mockResolvedValue({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      });
+      const report = createMigrationReport();
+      await migratePrettierToOxfmt(
+        projectPath,
+        false,
+        PRETTIER_PACKAGE_JSON_CONFIG,
+        [{ name: 'app', path: 'packages/app' }],
+        { silent: true, report },
+      );
+      expect(readJsonFile(path.join(projectPath, 'package.json')).prettier).toBeUndefined();
+      return {
+        config: readJsonFile(path.join(projectPath, 'packages/app/package.json')).prettier,
+        devDependencies: readDevDependencies('packages/app'),
+        warnings: report.warnings,
+      };
+    }
+
+    it('removes the copy of a workspace package', async () => {
+      installSharedConfig('.');
+
+      expect(await migrateSharedConfig(shared)).toEqual({
+        config: undefined,
+        devDependencies: [],
+        warnings: [],
+      });
     });
 
-    expect(readJsonFile(path.join(projectPath, 'package.json')).prettier).toBeUndefined();
-    expect(readDevDependencies()).toEqual([]);
-    expect(readJsonFile(path.join(projectPath, 'packages/same/package.json'))).toEqual({
-      devDependencies: {},
+    it('keeps another config of a workspace package', async () => {
+      installSharedConfig('.');
+
+      expect(await migrateSharedConfig(shared, `${shared}/react`)).toEqual({
+        config: `${shared}/react`,
+        devDependencies: [shared],
+        warnings: [
+          expect.stringContaining(
+            `Kept the Prettier config ${shared}/react of packages/app/package.json.`,
+          ),
+        ],
+      });
     });
-    expect(readJsonFile(path.join(projectPath, 'packages/other/package.json'))).toEqual({
-      prettier: '@other/prettier-config/react',
-      devDependencies: { '@other/prettier-config': 'workspace:*' },
+
+    it('keeps another version of the root config', async () => {
+      installSharedConfig('.');
+      installSharedConfig('packages/app');
+
+      expect(await migrateSharedConfig(shared)).toEqual({
+        config: shared,
+        devDependencies: [shared],
+        warnings: [
+          expect.stringContaining(
+            `Kept the Prettier config ${shared} of packages/app/package.json.`,
+          ),
+        ],
+      });
     });
-    expect(report.warnings).toEqual([
-      expect.stringMatching(
-        /^Kept @other\/prettier-config, the Prettier config of packages.other.package\.json\./,
-      ),
-    ]);
+
+    it('keeps the path of the root config when it loads another file', async () => {
+      writeProjectFile('options.json', { semi: false });
+      writeProjectFile('packages/app/options.json', { singleQuote: true });
+
+      expect(await migrateSharedConfig('./options.json')).toEqual({
+        config: './options.json',
+        devDependencies: [],
+        warnings: [
+          expect.stringContaining(
+            `Kept the Prettier config ./options.json of packages/app/package.json.`,
+          ),
+        ],
+      });
+    });
   });
 
   it('keeps shared config references while Prettier stays', async () => {

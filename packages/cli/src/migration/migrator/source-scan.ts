@@ -759,14 +759,13 @@ const IMPORTED_PACKAGE = new RegExp(
   'g',
 );
 
-const QUOTED_PACKAGE = /['"`]((?:@[\w.-]+\/)?[\w.-]+)(?=['"`])/g;
-
 /**
  * Find the devDependencies of a replaced tool that project files still import, and report
- * them. A file that imports the tool also keeps the packages that its strings name.
- * Maps each package directory to the names to keep, each with a file that uses it.
+ * them. Maps each package directory to the names to keep, each with a file that uses it.
  * Call this after the tool's config files are deleted, because their imports do not count.
  * `visitSource` gets each scanned file, so a caller needs no second scan.
+ * If a file imports the tool, `findLoadedByName` returns the packages that the tool can load
+ * without an import, each with the file that names it.
  */
 export function keepImportedDevDependencies(
   workspace: WorkspaceProjects,
@@ -774,6 +773,7 @@ export function keepImportedDevDependencies(
   isReplaced: (name: string) => boolean,
   report?: MigrationReport,
   visitSource?: (content: string, file: string) => void,
+  findLoadedByName?: (names: ReadonlyArray<string>) => ReadonlyArray<readonly [string, string]>,
 ): ReadonlyMap<string, ReadonlyMap<string, string>> {
   const projectPaths = getWorkspaceProjectPaths(workspace);
   const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
@@ -790,6 +790,14 @@ export function keepImportedDevDependencies(
     return names.has(name);
   }
 
+  function keep(dir: string, name: string, file: string): void {
+    // A package outside the workspace has no entry: migration does not change its manifest.
+    const names = kept.get(dir);
+    if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
+      names.set(name, file);
+    }
+  }
+
   function keepSuppliers(name: string, file: string): void {
     let nearest = path.dirname(file);
     while (nearest.length > workspace.rootDir.length && !installs(nearest, name)) {
@@ -800,32 +808,20 @@ export function keepImportedDevDependencies(
       ? [nearest]
       : projectPaths.filter((dir) => installs(dir, name));
     for (const dir of suppliers) {
-      // A package outside the workspace has no entry: migration does not change its manifest.
-      const names = kept.get(dir);
-      if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
-        names.set(name, file);
-      }
+      keep(dir, name, file);
     }
   }
 
+  const importers: Array<string> = [];
   // The callback never reports a match, so the walk visits every file.
   sourceTreeMatches(
     workspace.rootDir,
     (content, file) => {
       visitSource?.(content, file);
-      let importsTool = false;
       for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
         for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
           keepSuppliers(name, file);
-          importsTool = true;
-        }
-      }
-      if (importsTool) {
-        // A tool's API can load packages by name, as in `format(code, { plugins: ['@prettier/plugin-xml'] })`.
-        for (const [, name] of content.matchAll(QUOTED_PACKAGE)) {
-          if (isReplaced(name)) {
-            keepSuppliers(name, file);
-          }
+          importers.push(file);
         }
       }
       return false;
@@ -839,11 +835,30 @@ export function keepImportedDevDependencies(
     },
   );
 
+  if (importers.length > 0 && findLoadedByName) {
+    const candidates = new Set(
+      projectPaths.flatMap((dir) =>
+        Object.keys(readPackageJsonIfExists(path.join(dir, 'package.json'))?.devDependencies ?? {}),
+      ),
+    );
+    for (const [name, file] of findLoadedByName([...candidates].filter(isReplaced))) {
+      // A tool can resolve a name from the working directory. That can be each package around
+      // the file that names it or around a file that imports the tool.
+      const suppliers = projectPaths.filter((dir) => installs(dir, name));
+      const nearby = suppliers.filter((dir) =>
+        [file, ...importers].some((user) => user.startsWith(dir + path.sep)),
+      );
+      for (const dir of nearby.length > 0 ? nearby : suppliers) {
+        keep(dir, name, file);
+      }
+    }
+  }
+
   for (const [dir, names] of kept) {
     if (names.size > 0) {
       const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
       warnMigration(
-        `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still import: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
+        `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still use: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
         report,
       );
     }

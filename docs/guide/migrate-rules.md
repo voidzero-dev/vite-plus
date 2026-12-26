@@ -304,9 +304,13 @@ Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-pre
 
 The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier with its plugins and shareable configs, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
 
-Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`. A file that imports the tool also keeps the packages it names in strings, such as `plugins: ['@prettier/plugin-xml']`.
+Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`. Prettier can also load a package without an import. If a project file still imports Prettier, migration keeps these packages too:
 
-For Prettier, migration removes `prettier`, `@prettier/*`, `prettier-plugin-*`, `prettier-config-*`, the scoped forms such as `@trivago/prettier-plugin-sort-imports` and `@acme/prettier-config`, and `@types/prettier`. It keeps tools that run Prettier themselves, such as `pretty-quick` and `stylelint-prettier`. When a workspace package repeats the shared config of the root, such as `"prettier": "@acme/prettier-config"`, migration removes that field too. A workspace package that names another shared config keeps the field and the config package, because migration converts only the config in the workspace root.
+- plugins that a project file with a `plugins` option names, such as `plugins: ['@prettier/plugin-xml']` in the script itself, in an options module, or in a JSON file
+- plugins that a Prettier config in a workspace package names
+- all installed plugins and shareable configs, if a workspace package uses a shareable config or a JavaScript config, because either can load any plugin
+
+For Prettier, migration removes `prettier`, `@prettier/*`, `prettier-plugin-*`, `prettier-config-*`, the scoped forms such as `@trivago/prettier-plugin-sort-imports` and `@acme/prettier-config`, and `@types/prettier`. It keeps tools that run Prettier themselves, such as `pretty-quick` and `stylelint-prettier`. When the `"prettier"` field of a workspace package loads the same shared config file as the root, such as `"prettier": "@acme/prettier-config"`, migration removes that field too. Migration converts only the config in the workspace root. If the field loads another file, including another version of the package or a relative path such as `"./prettier.json"`, migration keeps the field and the config package, and reports them.
 
 An ESLint plugin also stays if one of these files loads it in `jsPlugins`, directly, through `imports` in `package.json`, or through a local file that re-exports it:
 

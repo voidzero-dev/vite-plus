@@ -17,7 +17,7 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • Prettier migrated to Oxfmt
 ! Warnings:
-  - Kept @acme/prettier-config-docs, the Prettier config of packages/docs/package.json. Migration converts only the Prettier config in the workspace root.
+  - Kept the Prettier config @acme/prettier-config-docs of packages/docs/package.json. Migration converts only the Prettier config in the workspace root.
 ```
 
 ## `vpt print-file package.json`
