@@ -195,6 +195,26 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_explicit_path"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+comment = "An explicit path runs the file it names, never one that the same path reaches from node_modules/.bin. An @ in it is part of the path, not a version."
+steps = [
+  { argv = ["vpt", "mkdir", "-p", "node_modules/@acme/tool/bin", "apps/web/node_modules/@acme/tool/bin", "apps/web/node_modules/.bin"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/@acme/tool/bin/tool", "#!/bin/sh\necho \"tool 1.0.0: $*\"\nexit 3\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/node_modules/@acme/tool/bin/tool", "#!/bin/sh\necho \"tool 2.0.0: $*\"\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/node_modules/.bin/tool", "#!/bin/sh\necho \"wrong tool: $*\"\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "apps/web/tool", "#!/bin/sh\necho \"apps/web/tool: $*\"\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "node_modules/@acme/tool/bin/tool"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "apps/web/node_modules/@acme/tool/bin/tool"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "apps/web/node_modules/.bin/tool"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "apps/web/tool"], snapshot = false },
+  { argv = ["vpx", "../../node_modules/@acme/tool/bin/tool", "a", "--help"], cwd = "apps/web", comment = "The version at the workspace root, not the one in apps/web; exit code 3 propagates", continue-on-failure = true },
+  { argv = ["vpx", "./node_modules/@acme/tool/bin/tool", "b"], cwd = "apps/web", comment = "The version in apps/web" },
+  { argv = ["vpx", "./tool", "c"], cwd = "apps/web", comment = "node_modules/.bin/tool also exists" },
+]
+
+[[case]]
 name = "vpx_package_installed_windows"
 vp = ["local", "global"]
 skip-platforms = ["linux", "macos"]

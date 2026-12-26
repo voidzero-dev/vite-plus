@@ -382,6 +382,7 @@ jobs:
             Cargo.toml \
             packages/cli/binding/index.cjs \
             packages/cli/binding/index.d.cts \
+            packages/cli/package.json \
             packages/core/package.json \
             packages/tools/.upstream-versions.json \
             pnpm-lock.yaml \

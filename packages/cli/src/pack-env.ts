@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { isRegExp } from 'node:util/types';
 
+import type { InlineConfig, UserConfig } from '#tsdown';
+import { mergeConfig } from '#tsdown';
+import { toArray } from '#tsdown/internal';
 import { getEnvs } from '@voidzero-dev/vite-task-client';
-import type { InlineConfig, UserConfig } from 'vite/pack';
-import { mergeConfig } from 'vite/pack';
-import { toArray } from 'vite/pack/internal';
 
 import { readNearestPackageJson } from './utils/package.ts';
 
