@@ -7,15 +7,18 @@ use std::{
 
 use ast_grep_core::{Doc, Node};
 use ast_grep_language::{LanguageExt, SupportLang};
+use oxc_resolver::{ResolveOptions, Resolver};
 use vp_error::Error;
 
 use super::{
+    collect_pattern_bound_names,
     config_objects::{
         Change, ConfigObjects, Destructured, Helper, VariableValues, call_arguments, config_helper,
         declares, destructured, exported_value, find_binding, find_config_objects,
-        find_declaration, find_function, find_import, function_results, has_initial, helper_of,
-        import_binding, named_children, parameter_position, parameters, reexport_source,
-        string_value, variable_values, without_wrappers,
+        find_declaration, find_function, find_import, function_results, global_method, has_initial,
+        helper_of, import_binding, module_source, named_children, namespace_source,
+        parameter_position, parameters, reexport_source, string_value, variable_values,
+        without_wrappers,
     },
     default_export_seed_nodes, export_specifier_name, is_direct_config_object, pair_key_matches,
     property_sets_key, range_in_any,
@@ -40,7 +43,8 @@ pub fn config_key_override(
     vite_config_path: &Path,
     config_key: &str,
 ) -> Result<KeyOverride, Error> {
-    Ok(match find_origins(vite_config_path, config_key)? {
+    let content = std::fs::read_to_string(vite_config_path)?;
+    Ok(match find_origins(vite_config_path, &content, config_key)? {
         Some(origins) if origins.contains(Origins::BLOCK) => {
             if origins.contains_any(Origins::UNKNOWN) {
                 KeyOverride::Possible
@@ -53,19 +57,26 @@ pub fn config_key_override(
     })
 }
 
-/// Whether a `config_key` block that a merge adds can have an effect.
-pub(super) fn block_applies(vite_config_path: &Path, config_key: &str) -> Result<bool, Error> {
-    Ok(find_origins(vite_config_path, config_key)?
+/// Whether the `config_key` block in `content`, which a merge added, can have an effect.
+pub(super) fn block_applies(
+    vite_config_path: &Path,
+    content: &str,
+    config_key: &str,
+) -> Result<bool, Error> {
+    Ok(find_origins(vite_config_path, content, config_key)?
         .is_none_or(|origins| origins.contains(Origins::BLOCK)))
 }
 
 /// Find out where the default export gets the value of `config_key` after a merge. `None` if the
 /// file has no config object to edit.
-fn find_origins(vite_config_path: &Path, config_key: &str) -> Result<Option<Origins>, Error> {
-    let content = std::fs::read_to_string(vite_config_path)?;
+fn find_origins(
+    vite_config_path: &Path,
+    content: &str,
+    config_key: &str,
+) -> Result<Option<Origins>, Error> {
     // The same form as the modules that import the Vite config, see `resolve_module`
     let vite_config_path = &std::fs::canonicalize(vite_config_path)?;
-    let grep = SupportLang::TypeScript.ast_grep(&content);
+    let grep = SupportLang::TypeScript.ast_grep(content);
     let root = grep.root();
     let ConfigObjects { mut configs, other_values, known, .. } =
         find_config_objects(&root, vite_config_path)?;
@@ -161,6 +172,9 @@ struct KeyLookup<'k> {
     /// The calls of the functions around the value that the lookup reads now.
     calls: Vec<Call>,
     visited: Vec<Visited>,
+    /// Whether the lookup reads a file of a package now. It does not follow the functions of a
+    /// package, because this can take minutes.
+    in_package: bool,
     /// The [`VariableValues::replaced_at`] of the variables by file and offset.
     replaced: Vec<((PathBuf, usize), Option<usize>)>,
 }
@@ -206,6 +220,7 @@ impl<'k> KeyLookup<'k> {
             edited: Vec::new(),
             calls: Vec::new(),
             visited: Vec::new(),
+            in_package: false,
             replaced: Vec::new(),
         }
     }
@@ -302,6 +317,9 @@ impl<'k> KeyLookup<'k> {
         if declaration.kind() == "function_declaration" {
             return self.function(&declaration, &Usage::Value, file);
         }
+        if self.in_package && find_function(identifier).is_some() {
+            return self.unknown(&[]);
+        }
         // One statement can declare more than one name.
         let binding = import_binding(&declaration, &name)
             .map(|(node, _)| node)
@@ -345,6 +363,9 @@ impl<'k> KeyLookup<'k> {
     ) -> Origins {
         if let Some(import) = find_import(identifier) {
             return self.export(&import.source, &import.export, &Usage::Value, file);
+        }
+        if let Some(source) = namespace_source(identifier) {
+            return self.namespace(&source, false, file);
         }
         let name = identifier.text();
         let is_variable = declaration.kind() == "variable_declarator";
@@ -415,11 +436,8 @@ impl<'k> KeyLookup<'k> {
 
     fn call<D: Doc>(&mut self, call: &Node<'_, D>, file: &Path) -> Origins {
         let Some(callee) = call.field("function") else { return self.unknown(&[]) };
-        if callee.text() == "require"
-            && let [source] = call_arguments(call).as_slice()
-            && source.kind() == "string"
-        {
-            return self.export(&string_value(source), "default", &Usage::Value, file);
+        if let Some(source) = module_source(call) {
+            return self.namespace(&source, callee.text() == "require", file);
         }
         let arguments = self.arguments(call, file);
         self.called(&callee, &Usage::Call(arguments), file)
@@ -456,6 +474,9 @@ impl<'k> KeyLookup<'k> {
     }
 
     fn function<D: Doc>(&mut self, function: &Node<'_, D>, usage: &Usage, file: &Path) -> Origins {
+        if self.in_package {
+            return self.package_function(None, usage);
+        }
         let range = function.range();
         self.once(Target::Function(range.clone()), &range, usage, file, |lookup| {
             let arguments = match usage {
@@ -560,8 +581,28 @@ impl<'k> KeyLookup<'k> {
     /// The result for the export `name` of the module `source`.
     fn export(&mut self, source: &str, name: &str, usage: &Usage, file: &Path) -> Origins {
         let Some(module) = resolve_module(file, source) else {
-            return self.package_function(helper_of(Some(source), name), usage);
+            let helper = helper_of(Some(source), name);
+            return match resolve_package(file, source) {
+                Some(module) if helper.is_none() && *usage == Usage::Value => {
+                    self.package_value(|lookup| lookup.module_export(module, name, usage))
+                }
+                _ => self.package_function(helper, usage),
+            };
         };
+        self.module_export(module, name, usage)
+    }
+
+    /// The result for a value from a package. Another version of the package can have other keys, so
+    /// this trusts only a certain result: the package always sets the key.
+    fn package_value(&mut self, find: impl FnOnce(&mut Self) -> Origins) -> Origins {
+        let in_package = std::mem::replace(&mut self.in_package, true);
+        let result = find(self);
+        self.in_package = in_package;
+        if result == Origins::OTHER { result } else { self.unknown(&[]) }
+    }
+
+    /// The result for the export `name` of the file `module`.
+    fn module_export(&mut self, module: PathBuf, name: &str, usage: &Usage) -> Origins {
         let Ok(content) = std::fs::read_to_string(&module) else { return self.unknown(&[]) };
         let target = Target::Export(name.to_owned());
         let result = self.once(target, &(0..0), usage, &module, |lookup| {
@@ -585,8 +626,34 @@ impl<'k> KeyLookup<'k> {
         if is_vite_config { result.or(Origins::OTHER) } else { result }
     }
 
+    /// The result for the object that has the exports of the module `source`. `require` returns this
+    /// object for an ES module, and `module.exports` for a CommonJS module.
+    fn namespace(&mut self, source: &str, is_require: bool, file: &Path) -> Origins {
+        if let Some(module) = resolve_module(file, source) {
+            return self.module_namespace(module, is_require);
+        }
+        match resolve_package(file, source) {
+            Some(module) => {
+                self.package_value(|lookup| lookup.module_namespace(module, is_require))
+            }
+            None => self.unknown(&[]),
+        }
+    }
+
+    /// The result for the object that has the exports of the file `module`.
+    fn module_namespace(&mut self, module: PathBuf, is_require: bool) -> Origins {
+        let Ok(content) = std::fs::read_to_string(&module) else { return self.unknown(&[]) };
+        let grep = SupportLang::TypeScript.ast_grep(&content);
+        match exported_names(&grep.root()) {
+            Some((names, _)) if names.iter().any(|name| name == self.key) => Origins::OTHER,
+            Some((_, true)) => Origins::ABSENT,
+            None if is_require => self.module_export(module, "default", &Usage::Value),
+            _ => self.unknown(&[]),
+        }
+    }
+
     /// The result after statements that change a property of any object, such as `config.fmt = {}`,
-    /// and after `Object.assign(module.exports, shared)`.
+    /// and after changes of `module.exports`, such as `Object.assign(module.exports, shared)`.
     fn with_assignments<D: Doc>(
         &mut self,
         mut result: Origins,
@@ -597,22 +664,50 @@ impl<'k> KeyLookup<'k> {
         for node in root.dfs() {
             match node.kind().as_ref() {
                 "assignment_expression" | "augmented_assignment_expression" => {
-                    assigns_key |= node.field("left").is_some_and(|left| {
+                    let Some(left) = node.field("left") else { continue };
+                    let index = left.field("index");
+                    assigns_key |=
                         left.field("property").is_some_and(|property| property.text() == self.key)
-                            || left.field("index").is_some_and(|index| {
+                            || index.as_ref().is_some_and(|index| {
                                 index.text().trim_matches(['\'', '"', '`']) == self.key
-                            })
-                    });
-                }
-                "call_expression"
-                    if node.field("function").is_some_and(|f| f.text() == "Object.assign") =>
-                {
-                    if let [target, values @ ..] = call_arguments(&node).as_slice()
-                        && target.text() == "module.exports"
+                            });
+                    // `module.exports[key] = value`
+                    if index.is_some_and(|index| index.kind() != "string")
+                        && left.field("object").is_some_and(|object| is_module_exports(&object))
                     {
-                        for value in values {
+                        result = result.then(Origins::UNKNOWN);
+                    }
+                }
+                // `const config = (module.exports = {});`
+                "variable_declarator"
+                    if node.field("value").is_some_and(|value| is_module_exports(&value)) =>
+                {
+                    let values =
+                        node.field("name").and_then(|name| variable_values(&node, &name.text()));
+                    result = match values {
+                        Some(VariableValues { mut changes, .. }) => {
+                            // The variable can be in a function that no code calls.
+                            changes.iter_mut().for_each(|(_, always)| *always = false);
+                            self.changed(result, &changes, None, file)
+                        }
+                        None => result.then(Origins::UNKNOWN),
+                    };
+                }
+                "call_expression" => {
+                    let arguments = call_arguments(&node);
+                    let Some(index) = arguments.iter().position(is_module_exports) else {
+                        continue;
+                    };
+                    let Some(callee) = node.field("function") else { continue };
+                    if let Some(method) = global_method(&callee, "Object") {
+                        for value in arguments.iter().skip(1).filter(|_| method == "assign") {
                             result = result.then(self.value(value, file).or(Origins::EMPTY));
                         }
+                    } else if global_method(&callee, "JSON").is_none()
+                        && global_method(&callee, "console").is_none()
+                    {
+                        let changes = [(Change::Call(node.clone(), index), false)];
+                        result = self.changed(result, &changes, None, file);
                     }
                 }
                 _ => {}
@@ -622,12 +717,100 @@ impl<'k> KeyLookup<'k> {
     }
 }
 
+/// Whether `value` is `module.exports` or `exports`, also in an assignment such as
+/// `module.exports = {}`.
+fn is_module_exports<D: Doc>(value: &Node<'_, D>) -> bool {
+    let value = without_wrappers(value);
+    match value.kind().as_ref() {
+        "assignment_expression" => {
+            ["left", "right"].iter().filter_map(|name| value.field(name)).any(|side| {
+                // The right side can only be `module.exports` in a chain of assignments.
+                is_module_exports(&side)
+            })
+        }
+        "member_expression" => value.text() == "module.exports",
+        "identifier" => value.text() == "exports" && find_binding("exports", &value).is_none(),
+        _ => false,
+    }
+}
+
+/// The names that an ES module exports, and whether these are all of them. `None` for a CommonJS
+/// module.
+fn exported_names<D: Doc>(root: &Node<'_, D>) -> Option<(Vec<String>, bool)> {
+    let mut names = Vec::new();
+    let mut is_module = false;
+    let mut is_complete = true;
+    for statement in root.children() {
+        let has_child = |kind| statement.children().any(|child| child.kind() == kind);
+        if statement.kind() != "export_statement" || has_child("=") {
+            continue;
+        }
+        is_module = true;
+        if has_child("type") {
+            continue;
+        }
+        // `export * from 'module'`
+        is_complete &= !has_child("*");
+        for node in statement.children() {
+            match node.kind().as_ref() {
+                "export_clause" => names.extend(
+                    node.children()
+                        .filter(|child| child.kind() == "export_specifier")
+                        .filter(|specifier| !specifier.children().any(|c| c.kind() == "type"))
+                        .filter_map(|specifier| export_specifier_name(&specifier)),
+                ),
+                "namespace_export" => {
+                    names.extend(named_children(&node).first().map(string_value));
+                }
+                _ => {}
+            }
+        }
+        if let Some(declaration) = statement.field("declaration").filter(|declaration| {
+            !matches!(
+                declaration.kind().as_ref(),
+                "interface_declaration" | "type_alias_declaration"
+            )
+        }) {
+            let declarators = declaration
+                .children()
+                .filter(|child| child.kind() == "variable_declarator")
+                .chain(std::iter::once(declaration.clone()));
+            for name in declarators.filter_map(|node| node.field("name")) {
+                if name.kind() == "type_identifier" {
+                    names.push(name.text().into_owned());
+                } else {
+                    collect_pattern_bound_names(&name, &mut names);
+                }
+            }
+        }
+    }
+    // Node.js returns this export instead of the object with the exports.
+    is_complete &= !names.iter().any(|name| name == "module.exports");
+    is_module.then_some((names, is_complete))
+}
+
 /// The value or the function that a module exports as `name`. For a value of another module, see
 /// [`reexport_source`].
 fn find_export<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>> {
     if name == "default" {
         return match default_export_seed_nodes(root).as_slice() {
-            [export] => Some(exported_value(export)),
+            // An import of `exports.default` gets this value or `module.exports`.
+            [export]
+                if export
+                    .parent()
+                    .and_then(|assignment| assignment.field("left"))
+                    .is_some_and(|left| left.text() != "module.exports") =>
+            {
+                None
+            }
+            [export] => Some(exported_value(export)).filter(|value| {
+                // An import of `module.exports = { default: shared }` can also get `shared`.
+                export.kind() == "export_statement"
+                    || value.kind() != "object"
+                    || !["default", "__esModule"].iter().any(|key| {
+                        named_children(value).iter().any(|child| property_sets_key(child, key))
+                    })
+            }),
             _ => None,
         };
     }
@@ -691,6 +874,24 @@ fn resolve_module(importer: &Path, specifier: &str) -> Option<PathBuf> {
         with_extension(&path.join("index")).into_iter().find(|candidate| candidate.is_file())
     };
     std::fs::canonicalize(file?).ok()
+}
+
+/// Find the file of a package that `importer` loads. `None` if the package is not installed or the
+/// file is too large for a shared config.
+fn resolve_package(importer: &Path, specifier: &str) -> Option<PathBuf> {
+    const MAX_SIZE: u64 = 256 * 1024;
+    if specifier.starts_with('.') {
+        return None;
+    }
+    let resolver = Resolver::new(ResolveOptions {
+        condition_names: ["import", "node", "module-sync", "default"].map(Into::into).into(),
+        extensions: [".js", ".mjs", ".cjs", ".ts", ".mts"].map(Into::into).into(),
+        ..ResolveOptions::default()
+    });
+    let importer = std::path::absolute(importer).ok()?;
+    let file = resolver.resolve(importer.parent()?, specifier).ok()?.into_path_buf();
+    let is_small = std::fs::metadata(&file).is_ok_and(|metadata| metadata.len() <= MAX_SIZE);
+    is_small.then_some(file)
 }
 
 #[cfg(test)]

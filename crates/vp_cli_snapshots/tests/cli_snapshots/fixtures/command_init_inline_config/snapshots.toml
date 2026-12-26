@@ -35,3 +35,16 @@ steps = [
   { argv = ["vpt", "print-file", "vite.config.ts"], continue-on-failure = true },
   { argv = ["vpt", "stat-file", ".oxfmtrc.json", "--assert-not", "file"], comment = "check .oxfmtrc.json is removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "command_init_inline_config_migrate_shared"
+vp = "local"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+comment = "A shared object sets `fmt` only in CI. The Prettier settings go after its spread, so they apply in CI too."
+steps = [
+  { argv = ["vpt", "write-file", ".prettierrc.json", "{ \"semi\": false }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import { defineConfig } from 'vite-plus';\n\nconst shared = process.env.CI ? { fmt: { printWidth: 120 } } : {};\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n"], snapshot = false },
+  ["vp", "fmt", "--migrate=prettier"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "stat-file", ".oxfmtrc.json", "--assert", "missing"],
+]

@@ -4598,14 +4598,15 @@ export interface LiteralCommandToken {
  * * `vite_config_path` - Path to the vite.config.ts or vite.config.js file
  * * `json_config_path` - Path to the JSON config file (e.g., .oxlintrc, .oxfmtrc)
  * * `config_key` - The key to use in the vite config (e.g., "lint", "fmt")
- * * `allow_override` - Merge even if `configKeyOverride` is `always`, for a caller that moves the
- *   block afterwards. Otherwise, such a merge reports `updated: false`.
+ * * `after_spreads` - Put the block after the last spread of each config object, so that the spread
+ *   cannot replace it. This also replaces an existing block. Otherwise, the block comes first.
  *
  * # Returns
  *
  * Returns a `MergeJsonConfigResult` containing:
  * - `content`: The updated vite config content
- * - `updated`: Whether any changes were made
+ * - `updated`: Whether any changes were made. A block that another object always replaces is not a
+ *   change.
  *
  * # Example
  *
@@ -4620,7 +4621,7 @@ export declare function mergeJsonConfig(
   viteConfigPath: string,
   jsonConfigPath: string,
   configKey: string,
-  allowOverride?: boolean | undefined | null,
+  afterSpreads?: boolean | undefined | null,
 ): MergeJsonConfigResult;
 
 /** Result of merging JSON config into vite config */

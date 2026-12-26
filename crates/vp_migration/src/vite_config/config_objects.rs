@@ -1,6 +1,6 @@
 //! Find the config objects that the default export of a Vite config evaluates to.
 
-use std::{ops::Range, path::Path, rc::Rc};
+use std::{cell::Cell, ops::Range, path::Path, rc::Rc};
 
 use ast_grep_core::{Doc, Node};
 use vp_error::Error;
@@ -48,6 +48,10 @@ struct Call<'a, D: Doc> {
 
 /// The limit for `steps`, because each function in a chain can call the next one more than once.
 const MAX_STEPS: usize = 10_000;
+
+/// The same limit for [`Aliases::steps`]. A file has an alias search for each variable that the
+/// lookup reads.
+const MAX_ALIAS_STEPS: usize = 1_000;
 
 /// The result of [`ConfigObjects::follow`] for a value.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -432,8 +436,8 @@ pub(super) fn find_function<'a, D: Doc>(value: &Node<'a, D>) -> Option<Node<'a, 
     match declaration.kind().as_ref() {
         "function_declaration" => Some(declaration),
         "variable_declarator" => {
-            let assigned = variable_values(&declaration, &value.text())?.assigned;
-            function_literal(&declaration.field("value").filter(|_| assigned.is_empty())?)
+            let is_constant = is_constant(&declaration, &value.text());
+            function_literal(&declaration.field("value").filter(|_| is_constant)?)
         }
         _ => None,
     }
@@ -607,7 +611,8 @@ pub(super) fn find_import<D: Doc>(value: &Node<'_, D>) -> Option<Import> {
                 // `const vite = require('vite')`
                 return module_source(
                     &binding.field("value").filter(|_| declares(&binding, &name))?,
-                );
+                )
+                .filter(|_| is_constant(&binding, &name));
             }
             let source = string_value(&binding.field("source")?);
             // The default export of a package usually has the other exports as properties.
@@ -624,11 +629,26 @@ pub(super) fn find_import<D: Doc>(value: &Node<'_, D>) -> Option<Import> {
     }
     // `const { defineConfig } = require('vite')`
     let Destructured::Property(export) = destructured(&binding, &name)?.1 else { return None };
-    Some(Import { source: module_source(&binding.field("value")?)?, export })
+    let source = module_source(&binding.field("value")?)?;
+    is_constant(&binding, &name).then_some(Import { source, export })
+}
+
+/// Whether the variable `name` that `declaration` declares always has its initial value.
+fn is_constant<D: Doc>(declaration: &Node<'_, D>, name: &str) -> bool {
+    assigned_values(declaration, name).is_some_and(|assigned| assigned.is_empty())
+}
+
+/// The module of `import * as identifier`.
+pub(super) fn namespace_source<D: Doc>(identifier: &Node<'_, D>) -> Option<String> {
+    let name = identifier.text();
+    let binding = find_binding(&name, identifier)?;
+    (binding.kind() == "import_statement" && import_binding(&binding, &name).is_none())
+        .then(|| binding.field("source").map(|source| string_value(&source)))
+        .flatten()
 }
 
 /// The module that `value` loads, for `require('module')` and `await import('module')`.
-fn module_source<D: Doc>(value: &Node<'_, D>) -> Option<String> {
+pub(super) fn module_source<D: Doc>(value: &Node<'_, D>) -> Option<String> {
     let call = without_wrappers(value);
     if !matches!(call.field("function")?.text().as_ref(), "require" | "import") {
         return None;
@@ -726,7 +746,8 @@ pub(super) fn declares<D: Doc>(declaration: &Node<'_, D>, name: &str) -> bool {
     }
 }
 
-/// The declaration of `name` that applies at `node`. It can have a pattern or a namespace.
+/// The declaration of `name` that applies at `node`. It can have a pattern or a namespace. For the
+/// variable of a `for...of` loop, this is the whole statement.
 pub(super) fn find_binding<'a, D: Doc>(name: &str, node: &Node<'a, D>) -> Option<Node<'a, D>> {
     let is_namespace = |statement: &Node<'a, D>| {
         statement.kind() == "import_statement"
@@ -758,6 +779,9 @@ pub(super) fn find_binding<'a, D: Doc>(name: &str, node: &Node<'a, D>) -> Option
             }
         }
         if scope_binds_name(&scope, node, name) {
+            if scope.kind() == "for_in_statement" {
+                return Some(scope);
+            }
             return parameters(&scope)
                 .into_iter()
                 .find(|parameter| pattern_binds_name(parameter, name));
@@ -797,23 +821,21 @@ pub(super) fn has_initial<D: Doc>(replaced_at: Option<usize>, name: &Node<'_, D>
     replaced_at.is_none_or(|end| name.range().start < end)
 }
 
-/// Find the values that the file gives to the variable, parameter, or import `name` that
-/// `declaration` declares. `None` if the file assigns an unknown value.
-pub(super) fn variable_values<'a, D: Doc>(
-    declaration: &Node<'a, D>,
-    name: &str,
-) -> Option<VariableValues<'a, D>> {
+/// Whether `node` refers to the variable `name` that `declaration` declares. Another function can
+/// have a variable with the same name.
+fn is_variable<D: Doc>(node: &Node<'_, D>, declaration: &Node<'_, D>, name: &str) -> bool {
+    let node = without_wrappers(node);
+    node.text() == name
+        && find_binding(name, &node).is_some_and(|found| found.range() == declaration.range())
+}
+
+/// Find the values that the file assigns to the variable, parameter, or import `name` that
+/// `declaration` declares. `None` if one of them is unknown.
+fn assigned_values<'a, D: Doc>(declaration: &Node<'a, D>, name: &str) -> Option<Vec<Node<'a, D>>> {
     let mut assigned = Vec::new();
-    let mut changes = Vec::new();
-    // Another function can have a variable with the same name.
     let is_same = |node: &Node<'a, D>| {
         find_binding(name, node).is_some_and(|found| found.range() == declaration.range())
     };
-    let is_variable = |node: &Node<'a, D>| {
-        let node = without_wrappers(node);
-        node.text() == name && is_same(&node)
-    };
-    let block = declaring_block(declaration);
     for node in declaration.ancestors().last()?.dfs() {
         match node.kind().as_ref() {
             "assignment_expression" | "augmented_assignment_expression" => {
@@ -821,14 +843,8 @@ pub(super) fn variable_values<'a, D: Doc>(
                     continue;
                 };
                 if left.kind() == "identifier" {
-                    if is_variable(&left) {
+                    if is_variable(&left, declaration, name) {
                         assigned.extend(node.field("right"));
-                    }
-                } else if let Some(index) = left.field("index") {
-                    if index.kind() != "string"
-                        && left.field("object").is_some_and(|object| is_variable(&object))
-                    {
-                        changes.push((Change::UnknownKey, false));
                     }
                 } else if pattern_binds_name(&left, name) && is_same(&left) {
                     return None;
@@ -841,36 +857,82 @@ pub(super) fn variable_values<'a, D: Doc>(
             {
                 return None;
             }
+            _ => {}
+        }
+    }
+    Some(assigned)
+}
+
+/// Find the values that the file gives to the variable, parameter, or import `name` that
+/// `declaration` declares. `None` if the file assigns an unknown value.
+pub(super) fn variable_values<'a, D: Doc>(
+    declaration: &Node<'a, D>,
+    name: &str,
+) -> Option<VariableValues<'a, D>> {
+    let assigned = assigned_values(declaration, name)?;
+    let mut changes = Vec::new();
+    let is_variable = |node: &Node<'a, D>| is_variable(node, declaration, name);
+    let block = declaring_block(declaration);
+    let root = declaration.ancestors().last()?;
+    let aliases = Aliases::find(declaration, name, &root);
+    for node in root.dfs() {
+        match node.kind().as_ref() {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                // `config[key] = value`
+                let left = node.field("left").map(|left| without_wrappers(&left));
+                if left.is_some_and(|left| {
+                    left.field("index").is_some_and(|index| index.kind() != "string")
+                        && left.field("object").is_some_and(|object| aliases.is_object(&object))
+                }) {
+                    changes.push((Change::UnknownKey, false));
+                }
+            }
             "call_expression" => {
-                let Some(callee) = node.field("function").map(|callee| callee.text()) else {
-                    continue;
-                };
+                let Some(callee) = node.field("function") else { continue };
                 let arguments = call_arguments(&node);
-                let Some(index) = arguments.iter().position(is_variable) else {
-                    // `apply({ config });` can change the variable. A call with a result, such as
-                    // `load({ config })`, usually only reads it.
-                    let has_variable = |argument: &Node<'a, D>| {
-                        matches!(argument.kind().as_ref(), "object" | "array")
-                            && named_children(argument)
-                                .into_iter()
-                                .any(|item| is_variable(&item.field("value").unwrap_or(item)))
-                    };
-                    if statement_of(&node).is_some() && arguments.iter().any(has_variable) {
+                if let Some(name) = global_method(&callee, "Object") {
+                    if !arguments.first().is_some_and(|target| aliases.is_object(target)) {
+                        continue;
+                    }
+                    if name == "assign" {
+                        // Whether the statement is in the block of the variable
+                        let always = is_variable(&arguments[0])
+                            && block.as_ref().is_some_and(|block| {
+                                statement_of(&node)
+                                    .and_then(|statement| statement.parent())
+                                    .is_some_and(|parent| parent.range() == block.range())
+                            });
+                        let values = arguments.into_iter().skip(1);
+                        changes.extend(values.map(|value| (Change::Copy(value), always)));
+                    } else if name.starts_with("defineProp") {
                         changes.push((Change::UnknownKey, false));
                     }
                     continue;
-                };
-                if callee == "Object.assign" && index == 0 {
-                    // Whether the statement is in the block of the variable
-                    let always = block.as_ref().is_some_and(|block| {
-                        statement_of(&node)
-                            .and_then(|statement| statement.parent())
-                            .is_some_and(|parent| parent.range() == block.range())
-                    });
-                    let values = arguments.into_iter().skip(1);
-                    changes.extend(values.map(|value| (Change::Copy(value), always)));
-                } else if !["console.", "JSON.", "Object."].iter().any(|o| callee.starts_with(o)) {
-                    changes.push((Change::Call(node, index), false));
+                }
+                if ["console", "JSON"].iter().any(|object| global_method(&callee, object).is_some())
+                {
+                    continue;
+                }
+                if aliases.has_unknown_callback(&callee, &arguments) {
+                    changes.push((Change::UnknownKey, false));
+                }
+                for (index, argument) in arguments.iter().enumerate() {
+                    let argument = without_wrappers(argument);
+                    let depths = aliases.depths(&argument);
+                    if depths == Depths::NONE {
+                        continue;
+                    }
+                    if is_variable(&argument)
+                        || (depths == Depths::OBJECT && argument.kind() == "identifier")
+                    {
+                        changes.push((Change::Call(node.clone(), index), false));
+                    } else if !matches!(argument.kind().as_ref(), "object" | "array")
+                        || ignores_result(&node)
+                    {
+                        // `apply({ config });` can change the variable. A call with a result, such
+                        // as `load({ config })`, usually only reads it.
+                        changes.push((Change::UnknownKey, false));
+                    }
                 }
             }
             _ => {}
@@ -893,6 +955,439 @@ pub(super) fn variable_values<'a, D: Doc>(
         })
     };
     Some(VariableValues { assigned, changes, replaced_at })
+}
+
+/// The levels at which a value contains an object: bit 0 if the value is the object, bit 1 if a
+/// property or an item of the value is the object, and so on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Depths(u8);
+
+impl Depths {
+    const NONE: Self = Self(0);
+    const OBJECT: Self = Self(1);
+    const ANY: Self = Self(u8::MAX);
+
+    fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// The depths for a new object that has the value as a property.
+    fn wrapped(self) -> Self {
+        if self == Self::ANY { self } else { Self(self.0 << 1) }
+    }
+
+    /// The depths for a property of the value.
+    fn property(self) -> Self {
+        if self == Self::ANY { self } else { Self(self.0 >> 1) }
+    }
+
+    /// The depths for a copy of the value.
+    fn copy(self) -> Self {
+        if self == Self::ANY { self } else { Self(self.0 & !Self::OBJECT.0) }
+    }
+
+    /// The depths for the result of an unknown function that receives a copy of the value.
+    fn unknown(self) -> Self {
+        if self == Self::NONE { self } else { Self::ANY }
+    }
+}
+
+/// The variables, parameters, and loop variables that can give access to one object.
+struct Aliases {
+    /// The range of the declaration, the name, and the depths of the object in the value.
+    names: Vec<(Range<usize>, String, Depths)>,
+    /// The number of functions that `depths` read.
+    steps: Cell<usize>,
+}
+
+impl Aliases {
+    /// Find the other names for the object in the variable `name` that `declaration` declares.
+    fn find<D: Doc>(declaration: &Node<'_, D>, name: &str, root: &Node<'_, D>) -> Self {
+        let mut aliases = Self {
+            names: vec![(declaration.range(), name.to_owned(), Depths::OBJECT)],
+            steps: Cell::new(0),
+        };
+        let sources: Vec<_> = root
+            .dfs()
+            .filter(|node| {
+                matches!(
+                    node.kind().as_ref(),
+                    "variable_declarator"
+                        | "for_in_statement"
+                        | "assignment_expression"
+                        | "augmented_assignment_expression"
+                        | "call_expression"
+                )
+            })
+            .collect();
+        // An alias can come from another one that the file declares later.
+        let mut is_complete = false;
+        while !is_complete {
+            is_complete = true;
+            for source in &sources {
+                is_complete &= !aliases.add_source(source);
+            }
+        }
+        aliases
+    }
+
+    /// Add the names that get the object from the statement or expression `source`. Returns whether
+    /// this found something new.
+    fn add_source<D: Doc>(&mut self, source: &Node<'_, D>) -> bool {
+        let field = |name| source.field(name);
+        match source.kind().as_ref() {
+            "variable_declarator" => {
+                let (Some(name), Some(value)) = (field("name"), field("value")) else {
+                    return false;
+                };
+                let depths = self.depths(&value);
+                self.add(&name, depths)
+            }
+            "for_in_statement" => {
+                let (Some(left), Some(right)) = (field("left"), field("right")) else {
+                    return false;
+                };
+                // `for...in` reads only the keys.
+                if field("operator").is_some_and(|operator| operator.text() == "in") {
+                    return false;
+                }
+                self.add_item(&left, &right)
+            }
+            "call_expression" => {
+                let Some(callee) = field("function") else { return false };
+                let arguments = call_arguments(source);
+                let mut changed = false;
+                // `[a, b].forEach((config) => {})`
+                if let Some(list) = callee.field("object") {
+                    for function in arguments.iter().filter_map(find_function) {
+                        for parameter in parameters(&function) {
+                            changed |= self.add_item(&parameter, &list);
+                        }
+                    }
+                }
+                // `apply({ config })`. For `apply(config)`, see `Change::Call`.
+                let is_literal =
+                    |argument: &Node<'_, D>| matches!(argument.kind().as_ref(), "object" | "array");
+                if arguments.iter().any(is_literal)
+                    && let Some(function) = find_function(&callee)
+                {
+                    for (parameter, argument) in parameters(&function).iter().zip(&arguments) {
+                        if is_literal(argument) {
+                            changed |= self.add(parameter, self.depths(argument));
+                        }
+                    }
+                }
+                changed
+            }
+            _ => {
+                let (Some(left), Some(right)) = (field("left"), field("right")) else {
+                    return false;
+                };
+                let mut depths = self.depths(&right);
+                let mut target = without_wrappers(&left);
+                // `registry.app = app`
+                while let Some(object) = target.field("object") {
+                    depths = depths.wrapped();
+                    target = without_wrappers(&object);
+                }
+                self.add(&target, depths)
+            }
+        }
+    }
+
+    /// Add the names in `pattern`, which gets each item of `list`.
+    fn add_item<D: Doc>(&mut self, pattern: &Node<'_, D>, list: &Node<'_, D>) -> bool {
+        let depths = self.depths(list).property();
+        let target = pattern.field("pattern").unwrap_or_else(|| pattern.clone());
+        if target.kind() != "array_pattern" || !is_entries(list) {
+            return self.add(pattern, depths);
+        }
+        // The first item of an entry is the key.
+        let value = target.children().skip_while(|child| child.kind() != ",").nth(1);
+        value.is_some_and(|value| self.add(&value, depths.property()))
+    }
+
+    /// Add the names in `pattern`, which gets a value with `depths`.
+    fn add<D: Doc>(&mut self, pattern: &Node<'_, D>, depths: Depths) -> bool {
+        if depths == Depths::NONE {
+            return false;
+        }
+        match pattern.kind().as_ref() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                let name = pattern.text();
+                let Some(binding) = find_binding(&name, pattern) else { return false };
+                let range = binding.range();
+                if let Some((_, _, known)) = self
+                    .names
+                    .iter_mut()
+                    .find(|(binding, alias, _)| *binding == range && *alias == name)
+                {
+                    let result = known.or(depths);
+                    return std::mem::replace(known, result) != result;
+                }
+                self.names.push((range, name.into_owned(), depths));
+                true
+            }
+            "object_pattern" | "array_pattern" => {
+                let mut changed = false;
+                for child in named_children(pattern) {
+                    let is_rest = child.kind() == "rest_pattern";
+                    changed |=
+                        self.add(&child, if is_rest { depths.copy() } else { depths.property() });
+                }
+                changed
+            }
+            _ => {
+                let inner =
+                    ["value", "left", "pattern"].iter().find_map(|name| pattern.field(name));
+                let inner = inner.or_else(|| {
+                    (pattern.kind() == "rest_pattern")
+                        .then(|| named_children(pattern).into_iter().next())
+                        .flatten()
+                });
+                inner.is_some_and(|inner| self.add(&inner, depths))
+            }
+        }
+    }
+
+    /// Whether `value` can be the object itself.
+    fn is_object<D: Doc>(&self, value: &Node<'_, D>) -> bool {
+        self.depths(value).0 & Depths::OBJECT.0 != 0
+    }
+
+    /// Whether the method `callee` of a list with the object can call an unknown function with it,
+    /// such as `[config].forEach(apply)`.
+    fn has_unknown_callback<D: Doc>(
+        &self,
+        callee: &Node<'_, D>,
+        arguments: &[Node<'_, D>],
+    ) -> bool {
+        let is_unknown = |argument: &Node<'_, D>| {
+            find_import(argument).is_some() || argument.kind() == "call_expression"
+        };
+        let has_callback = callee.field("property").is_some_and(|method| {
+            CALLBACK_METHODS.contains(&method.text().as_ref())
+                && arguments.first().is_some_and(|callback| {
+                    !matches!(callback.text().as_ref(), "Boolean" | "Number" | "String")
+                        && find_function(callback).is_none()
+                })
+        });
+        (has_callback || arguments.iter().any(is_unknown))
+            && callee
+                .field("object")
+                .is_some_and(|list| self.depths(&list).property() != Depths::NONE)
+    }
+
+    fn depths<D: Doc>(&self, value: &Node<'_, D>) -> Depths {
+        self.depths_in(value, &mut Vec::new())
+    }
+
+    /// The depths of the object in `value`. `functions` are the offsets of the functions that this
+    /// reads now.
+    fn depths_in<D: Doc>(&self, value: &Node<'_, D>, functions: &mut Vec<usize>) -> Depths {
+        let value = without_wrappers(value);
+        let mut one_of = |values: &[Option<Node<'_, D>>]| {
+            values
+                .iter()
+                .flatten()
+                .fold(Depths::NONE, |result, value| result.or(self.depths_in(value, functions)))
+        };
+        match value.kind().as_ref() {
+            "identifier" | "shorthand_property_identifier" => {
+                let name = value.text();
+                let mut names = self.names.iter().filter(|(_, alias, _)| *alias == name).peekable();
+                if names.peek().is_none() {
+                    return Depths::NONE;
+                }
+                let binding = find_binding(&name, &value).map(|binding| binding.range());
+                names
+                    .find(|(range, ..)| Some(range) == binding.as_ref())
+                    .map_or(Depths::NONE, |(.., depths)| *depths)
+            }
+            "ternary_expression" => {
+                one_of(&[value.field("consequence"), value.field("alternative")])
+            }
+            "binary_expression"
+                if value
+                    .field("operator")
+                    .is_some_and(|o| matches!(o.text().as_ref(), "||" | "??" | "&&")) =>
+            {
+                one_of(&[value.field("left"), value.field("right")])
+            }
+            "assignment_expression" => one_of(&[value.field("right")]),
+            "array" | "object" => {
+                named_children(&value).into_iter().fold(Depths::NONE, |result, item| {
+                    result.or(if item.kind() == "spread_element" {
+                        one_of(&[named_children(&item).into_iter().next()]).copy()
+                    } else {
+                        one_of(&[Some(item.field("value").unwrap_or(item))]).wrapped()
+                    })
+                })
+            }
+            "member_expression" | "subscript_expression" => {
+                one_of(&[value.field("object")]).property()
+            }
+            "new_expression" => call_arguments(&value)
+                .into_iter()
+                .fold(Depths::NONE, |result, argument| result.or(one_of(&[Some(argument)])))
+                .unknown(),
+            "call_expression" => self.call_depths(&value, functions),
+            _ => Depths::NONE,
+        }
+    }
+
+    /// The depths of the object in the result of `call`.
+    fn call_depths<D: Doc>(&self, call: &Node<'_, D>, functions: &mut Vec<usize>) -> Depths {
+        let Some(callee) = call.field("function") else { return Depths::NONE };
+        let arguments = call_arguments(call);
+        let first = |functions: &mut Vec<usize>| {
+            arguments.first().map_or(Depths::NONE, |argument| self.depths_in(argument, functions))
+        };
+        if let Some(name) = global_method(&callee, "Object") {
+            return match name.as_str() {
+                "keys" => Depths::NONE,
+                "values" => first(functions).copy(),
+                "entries" => first(functions).copy().wrapped(),
+                "fromEntries" => first(functions).unknown(),
+                _ => first(functions),
+            };
+        }
+        if global_method(&callee, "JSON").is_some() {
+            return Depths::NONE;
+        }
+        match config_helper(&callee) {
+            Some(Helper::Define) => return first(functions),
+            Some(Helper::Merge) => return Depths::NONE,
+            None => {}
+        }
+        if let Some(function) = find_function(&callee) {
+            return self.result_depths(&function, &arguments, functions);
+        }
+        let method = callee.field("property").map(|method| method.text().into_owned());
+        // `configs.at(0)`, or an unknown function that can return its argument
+        let list = callee
+            .field("object")
+            .map_or(Depths::NONE, |object| self.depths_in(&object, functions).copy());
+        match method.as_deref() {
+            Some(method) if SAME_ITEMS_METHODS.contains(&method) => return list,
+            Some("map") => {
+                if let Some(function) = arguments.first().and_then(find_function) {
+                    return self.result_depths(&function, &[], functions).wrapped();
+                }
+            }
+            _ => {}
+        }
+        arguments
+            .iter()
+            .filter(|argument| !matches!(argument.kind().as_ref(), "object" | "array"))
+            .fold(list, |result, argument| result.or(self.depths_in(argument, functions)))
+            .unknown()
+    }
+
+    /// The depths of the object in the result of a call of `function`.
+    fn result_depths<'a, D: Doc>(
+        &self,
+        function: &Node<'a, D>,
+        arguments: &[Node<'a, D>],
+        functions: &mut Vec<usize>,
+    ) -> Depths {
+        let offset = function.range().start;
+        if functions.contains(&offset) {
+            return Depths::NONE;
+        }
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() > MAX_ALIAS_STEPS {
+            return Depths::ANY;
+        }
+        functions.push(offset);
+        let parameters = parameters(function);
+        let depths = function_results(function).0.iter().fold(Depths::NONE, |result, value| {
+            let name = without_wrappers(value).text().into_owned();
+            let argument = parameters
+                .iter()
+                .position(|parameter| declares(parameter, &name))
+                .and_then(|index| arguments.get(index));
+            result.or(self.depths_in(argument.unwrap_or(value), functions))
+        });
+        functions.pop();
+        depths
+    }
+}
+
+/// The array methods that call their first argument with each item.
+const CALLBACK_METHODS: [&str; 13] = [
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flatMap",
+    "forEach",
+    "map",
+    "reduce",
+    "reduceRight",
+    "some",
+    "sort",
+];
+
+/// The array methods that return an array with the same items or some of them.
+const SAME_ITEMS_METHODS: [&str; 6] =
+    ["filter", "reverse", "slice", "sort", "toReversed", "toSorted"];
+
+/// Whether `list` is `Object.entries(value)`, also after methods such as `filter`.
+fn is_entries<D: Doc>(list: &Node<'_, D>) -> bool {
+    let list = without_wrappers(list);
+    let Some(callee) = list.field("function") else { return false };
+    global_method(&callee, "Object").is_some_and(|name| name == "entries")
+        || (callee
+            .field("property")
+            .is_some_and(|method| SAME_ITEMS_METHODS.contains(&method.text().as_ref()))
+            && callee.field("object").is_some_and(|object| is_entries(&object)))
+}
+
+/// The name of the method if `callee` is a method of the global `object`, such as `Object.assign`.
+pub(super) fn global_method<D: Doc>(callee: &Node<'_, D>, object: &str) -> Option<String> {
+    callee.field("object").filter(|node| node.text() == object)?;
+    Some(callee.field("property")?.text().into_owned())
+}
+
+/// Whether no code uses the result of `call`, for example in `ci && apply({ config });`.
+fn ignores_result<D: Doc>(call: &Node<'_, D>) -> bool {
+    let mut value = call.clone();
+    for parent in call.ancestors() {
+        let is_field =
+            |name: &str| parent.field(name).is_some_and(|field| field.range() == value.range());
+        match parent.kind().as_ref() {
+            "expression_statement" => return true,
+            "unary_expression" => return parent.text().starts_with("void"),
+            // `[config].forEach((item) => apply({ item }))`
+            "arrow_function" => {
+                return parent
+                    .ancestors()
+                    .nth(1)
+                    .and_then(|call| call.field("function")?.field("property"))
+                    .is_some_and(|method| method.text() == "forEach");
+            }
+            "await_expression" | "parenthesized_expression" | "sequence_expression" => {}
+            "binary_expression" if is_field("right") => {}
+            "ternary_expression" if !is_field("condition") => {}
+            // `apply({ config }).then(done)`
+            "member_expression"
+                if parent.field("property").is_some_and(|method| {
+                    matches!(method.text().as_ref(), "then" | "catch" | "finally")
+                }) => {}
+            "call_expression"
+                if is_field("function")
+                    || parent
+                        .field("function")
+                        .is_some_and(|callee| global_method(&callee, "Promise").is_some()) => {}
+            "array" | "arguments" => {}
+            _ => return false,
+        }
+        value = parent;
+    }
+    false
 }
 
 /// The statement that has only the expression `node`.
