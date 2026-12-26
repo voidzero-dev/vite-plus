@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { connect } from 'node:net';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { STEP_DEADLINE_MS, failAndStopGroup, linesWithin, parseListening } from './helpers.mjs';
@@ -16,8 +17,13 @@ const commands = {
     argv: ['vp', 'preview', '--outDir', 'preview-output'],
     page: '<h1>Project-local Vite preview</h1>',
   },
-  // All tool shims start their tool in the same way.
-  node: { argv: ['node', 'serve.mjs'], page: '<h1>Node.js server</h1>' },
+  // All tool shims start their tool in the same way. The shim that runs this script puts
+  // the managed Node.js first on PATH, so start the shim by path instead of by name.
+  node: {
+    argv: ['node', 'serve.mjs'],
+    executable: join(process.env.VP_HOME, 'bin', 'node.exe'),
+    page: '<h1>Node.js server</h1>',
+  },
 };
 // Windows has no signals. Node.js ends the process with TerminateProcess instead.
 const windowsSignals = [
@@ -86,12 +92,14 @@ async function waitUntilServerEnds({ pid, port }, signal) {
 
 /** Start the server on `port`, stop it with the signal, and return the port that it used. */
 async function run(command, { name, status }, port) {
-  const { argv, page } = commands[command];
+  const { argv, executable = argv[0], page } = commands[command];
   const label = argv.slice(0, 2).join(' ');
   const args = [...argv.slice(1), '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
-  const child = spawn(argv[0], args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'inherit'] });
   const listener = await listenerInfo(child.stdout);
-  if (!isWindows) {
+  if (isWindows) {
+    assert.notEqual(listener.pid, child.pid, 'the launch PID is not the server');
+  } else {
     assert.equal(listener.pid, child.pid, 'the launch PID is the server');
   }
   const response = await fetch(`http://127.0.0.1:${listener.port}/`, {
