@@ -370,6 +370,55 @@ describe('release-age list of pnpm', () => {
     });
   });
 
+  it.each([
+    ['home/.npmrc', undefined, '\n'],
+    ['home/user.npmrc', 'NPM_CONFIG_USERCONFIG', '\n'],
+    ['home/global.npmrc', 'NPM_CONFIG_GLOBALCONFIG', '\n'],
+    ['home/.npmrc', undefined, '\r\n'],
+  ])('writes the first list with an unset token in %s (%s, %j)', (file, setting, newline) => {
+    vi.stubEnv('MISSING', undefined);
+    if (setting) {
+      vi.stubEnv(setting, path.join(path.dirname(project), file));
+    }
+    writeUserFile(file, '//registry.npmjs.org/:_authToken=${MISSING}' + newline);
+
+    expect(exemptPnpm('10.33.0', { yaml: yamlGate })).toMatchObject({
+      changed: true,
+      list: managed,
+      warnings: [],
+    });
+  });
+
+  describe.each(['10.16.1', '10.33.0'])('pnpm %s', (version) => {
+    it.each([
+      ['.npmrc', ''],
+      ['.npmrc', '""'],
+      ['user.npmrc', ''],
+      ['user.npmrc', '""'],
+    ])(
+      'preserves global exemptions with an unset token and an empty list in %s (%j)',
+      (file, value) => {
+        vi.stubEnv('MISSING', undefined);
+        vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(home, 'global.npmrc'));
+        if (file === 'user.npmrc') {
+          vi.stubEnv('NPM_CONFIG_USERCONFIG', path.join(home, file));
+        }
+        writeUserFile('home/global.npmrc', pnpmrcExclusions(['q']));
+        writeUserFile(
+          `home/${file}`,
+          '//registry.npmjs.org/:_authToken=${MISSING}\n' +
+            `minimum-release-age-exclude=${value}\n`,
+        );
+
+        expect(exemptPnpm(version, { yaml: yamlGate })).toMatchObject({
+          changed: false,
+          yaml: yamlGate,
+          warnings: [expect.stringContaining('has these packages: vite-plus')],
+        });
+      },
+    );
+  });
+
   it.each(['project', 'user'])('warns when an empty %s rc entry masks the user rc list', (file) => {
     writeUserFile('config/pnpm/rc', allRc);
     const empty = 'minimum-release-age-exclude=""\n';

@@ -266,8 +266,17 @@ function readInheritedPnpmrcExclusions(
     if (
       Object.keys(config).some(isPnpmConfigSource) ||
       files.some((file) => {
-        const rc = file.includes('${') ? undefined : readPnpmrc(readFileIfExists(file), true);
-        return !rc || Object.keys(rc).some(isPnpmConfigSource);
+        if (file.includes('${')) {
+          return true;
+        }
+        const source = readFileIfExists(file);
+        const rc = readPnpmrc(source);
+        const list: unknown = rc?.[PNPMRC_EXCLUSIONS];
+        return (
+          !rc ||
+          Object.keys(rc).some(isPnpmConfigSource) ||
+          (list !== undefined && !readPnpmrc(source, true))
+        );
       })
     ) {
       return [];
