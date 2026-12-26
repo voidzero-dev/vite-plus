@@ -1,0 +1,4 @@
+{
+  "singleQuote": true,
+  "plugins": ["@acme/prettier-plugin-demo"]
+}

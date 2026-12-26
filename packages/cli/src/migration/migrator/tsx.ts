@@ -27,6 +27,7 @@ import {
   unwrapTypeExpression,
 } from '../ast-utils.ts';
 import type {
+  Preload,
   ScriptLoad,
   ScriptRunnerCommandRewrite,
   ScriptRunnerDetectionOptions,
@@ -34,6 +35,7 @@ import type {
 } from '../migrator.ts';
 import {
   detectScriptRunnerProject,
+  isLocalPreload,
   migrateScriptRunnerToVpx,
   rewriteScriptRunnerCommand,
 } from '../migrator.ts';
@@ -181,6 +183,10 @@ const RESOLUTION = {
     extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts'],
   },
 };
+// Modules that add a `.cjs` handler to Node.js: every entry of `@babel/register` and
+// `esbuild-runner`, but not `@swc-node/register/esm-register` or `@oxc-node/core/esm`.
+const CJS_HANDLER_MODULE =
+  /^(?:(?:@babel\/register|esbuild-runner)(?:\/.+)?|@swc-node\/register(?:\/register)?|@oxc-node\/core\/register(?:\.mjs)?)$/;
 // The mark that tsc, Babel, and esbuild set on `exports` when they compile an ES module.
 const COMPILED_MODULE = /\bexports\.__esModule\s*=[^=]|,\s*['"]__esModule['"]\s*,/;
 // The tsconfig `module` values that oxc-node's `is_es_module_setting()` accepts.
@@ -292,30 +298,20 @@ export interface ScriptProblems {
 export function typescriptScriptProblems(
   cwd: string | undefined,
   script: string,
-  { required = false, tsconfig, conditions, wrapsExports }: ScriptCheck,
+  { required = false, tsconfig, conditions, preloads, wrapsExports }: ScriptCheck,
 ): ScriptProblems {
   // A glob is not checked: its files can differ when the command runs.
   if (cwd === undefined || /[*?[{]/.test(script)) {
     return {};
   }
-  const resolver = new ScriptResolver(tsconfig && path.resolve(cwd, tsconfig), conditions);
-  let entry: string | undefined;
-  if (SCRIPT_EXTENSIONS.some((extension) => script.endsWith(extension))) {
-    entry = script.startsWith('~/')
-      ? path.join(os.homedir(), script.slice(2))
-      : path.resolve(cwd, script);
-    // A file that an earlier command generates cannot be checked yet.
-    if (!fs.existsSync(entry)) {
-      return { format: `\`${script}\` does not exist yet, so vp migrate cannot check it` };
-    }
-  } else {
-    // A preload such as `./setup`, which `--import` looks up as an ES module does.
-    entry = resolver.find(cwd, script, required ? 'node' : 'named', {
-      conditionNames: resolver.conditions(required ? 'require' : 'import'),
-    });
-    if (entry === undefined) {
-      return {};
-    }
+  const resolver = new ScriptResolver(cwd, { tsconfig, conditions, preloads });
+  const entry = resolver.findScript({ script, required });
+  if (entry === undefined) {
+    return {};
+  }
+  // A file that an earlier command generates cannot be checked yet.
+  if (!fs.existsSync(entry)) {
+    return { format: `\`${script}\` does not exist yet, so vp migrate cannot check it` };
   }
   // The loop also visits the files that it adds.
   const pending = new Map<string, LoadedFile>();
@@ -546,16 +542,24 @@ interface FoundExports {
 
 /** Finds files and tsconfigs as the loader does, for one script. */
 class ScriptResolver {
+  readonly #cwd: string;
   readonly #selected: string | undefined;
   readonly #conditions: ReadonlyArray<string>;
+  readonly #preloads: ReadonlyArray<Preload>;
+  #handlesCjs: boolean | undefined;
   readonly #resolvers = new Map<string, ResolverFactory>();
   readonly #exports = new Map<string, FoundExports>();
   readonly #packageTypes = new Map<string, JsonValue | undefined>();
 
-  /** The command selects the tsconfig for every file, and adds the conditions. */
-  constructor(tsconfig: string | undefined, conditions: ReadonlyArray<string> = []) {
-    this.#selected = tsconfig;
+  /** The command selects the tsconfig for every file, and adds the conditions and preloads. */
+  constructor(
+    cwd: string,
+    { tsconfig, conditions = [], preloads = [] }: Omit<ScriptLoad, 'required'>,
+  ) {
+    this.#cwd = cwd;
+    this.#selected = tsconfig && path.resolve(cwd, tsconfig);
     this.#conditions = conditions;
+    this.#preloads = preloads;
   }
 
   /** The conditions that `require()` or `import` matches in package.json. */
@@ -689,6 +693,69 @@ class ScriptResolver {
     return find(directoryRequest, 'node') ?? find(request, 'source');
   }
 
+  /** The file that the command names, which can be missing when it has an extension. */
+  findScript({ script, required }: Preload): string | undefined {
+    if (SCRIPT_EXTENSIONS.some((extension) => script.endsWith(extension))) {
+      return script.startsWith('~/')
+        ? path.join(os.homedir(), script.slice(2))
+        : path.resolve(this.#cwd, script);
+    }
+    // A preload such as `./setup`, which `--import` looks up as an ES module does.
+    return this.find(this.#cwd, script, required ? 'node' : 'named', {
+      conditionNames: this.conditions(required ? 'require' : 'import'),
+    });
+  }
+
+  /**
+   * Whether a preload adds a `.cjs` handler to Node.js, directly or through a file of the
+   * project. The loader keeps that handler.
+   */
+  #preloadsCjsHandler(): boolean {
+    const files = new Set<string>();
+    for (const preload of this.#preloads) {
+      if (CJS_HANDLER_MODULE.test(preload.script)) {
+        return true;
+      }
+      const file = isLocalPreload(preload) ? this.findScript(preload) : undefined;
+      if (file !== undefined) {
+        files.add(file);
+      }
+    }
+    // The loop also visits the files that it adds.
+    for (const file of files) {
+      if (NODE_MODULES.test(file) || !SCRIPT_EXTENSIONS.includes(path.extname(file))) {
+        continue;
+      }
+      let syntax: ModuleSyntax;
+      try {
+        syntax = readModuleSyntax(file);
+      } catch {
+        // `vpx` reports a file that it cannot read or parse.
+        continue;
+      }
+      for (const request of syntax.requests) {
+        if (CJS_HANDLER_MODULE.test(request.specifier)) {
+          return true;
+        }
+        const loadedAs = request.kind === 'require' ? 'require' : 'import';
+        const target = this.findRequest(file, syntax, request, loadedAs);
+        if (target !== undefined) {
+          files.add(target);
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Whether Node.js reads the names of a file that CommonJS re-exports. */
+  #followsReexport(target: string): boolean {
+    // The loader registers the other extensions, and a preload can register `.cjs`.
+    return (
+      target.endsWith('.js') ||
+      (target.endsWith('.cjs') && !(this.#handlesCjs ??= this.#preloadsCjsHandler()))
+    );
+  }
+
   /** Whether an ES module can import `name` from `link`, or undefined when that is not known. */
   hasExport(link: string, name: string): boolean | undefined {
     const found = this.exports(link);
@@ -698,11 +765,14 @@ class ScriptResolver {
         return found.unknown ? undefined : false;
       }
       const { file, loaded, specifier } = next;
+      if (!loaded.esm && isBuiltin(specifier)) {
+        // Node.js reads no names of its own modules from CommonJS.
+        continue;
+      }
       const kind = loaded.esm ? 'import' : 'require';
       const target = this.findRequest(file, loaded, { specifier, kind }, kind);
-      // From CommonJS, Node.js follows only `.js`, because the loader registers the other
-      // extensions. A file that is not found, such as build output, is unknown.
-      if (loaded.esm || target === undefined || target.endsWith('.js')) {
+      // A file that is not found, such as build output, is unknown.
+      if (loaded.esm || target === undefined || this.#followsReexport(target)) {
         this.#addExports(target, found, kind);
       }
     }
