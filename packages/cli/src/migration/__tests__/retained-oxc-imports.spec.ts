@@ -308,16 +308,47 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(tools()).toEqual(expected);
     });
 
-    it('keeps the tools in the config file of a hook tool', () => {
-      write('lefthook.yml', 'pre-commit:\n  jobs:\n    - run: npx oxfmt --check {staged_files}\n');
-      write(
+    const run = './node_modules/.bin/oxfmt --check {staged_files}';
+    it.each([
+      ['lefthook.yml', `pre-commit:\n  jobs:\n    - run: ${run}\n`],
+      ['.lefthook.toml', `[pre-commit.commands.fmt]\nrun = "${run}"\n`],
+      ['lefthook-local.toml', `[[pre-commit.jobs]]\nrun = '''\nset -e\n${run}\n'''\n`],
+      ['lefthook.json', { 'pre-commit': { commands: { fmt: { run } } } }],
+      [
+        '.config/lefthook.jsonc',
+        `{\n  // Format\n  "pre-commit": { "jobs": [{ "run": "${run}" }], },\n}`,
+      ],
+      [
         '.pre-commit-config.yaml',
-        'repos:\n  - repo: local\n    hooks:\n      - { id: lint, language: system, entry: npx oxlint }\n',
-      );
+        'repos:\n  - repo: local\n    hooks:\n      - { id: fmt, language: system, entry: npx oxfmt }\n',
+      ],
+      [
+        'prek.toml',
+        '[[repos]]\nrepo = "local"\nhooks = [\n  { id = "fmt", language = "system", entry = "npx --no-install oxfmt --check" },\n]\n',
+      ],
+    ])('keeps the tool in the hook tool config %s', (file, config) => {
+      write(file, config);
 
       rewriteStandaloneProject(root, workspace(), true, true);
 
-      expect(tools()).toEqual(['oxfmt', 'oxlint']);
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('keeps the tool in a Lefthook script', () => {
+      write('lefthook.toml', '[pre-commit.scripts."format"]\nrunner = "sh"\n');
+      write('.lefthook/pre-commit/format', 'npx oxfmt --check .\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('ignores a hook tool config that is not valid', () => {
+      write('lefthook.toml', '[pre-commit\nrun = "npx oxfmt"\n');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual([]);
     });
 
     it('keeps Vitest where the project declares it', () => {
@@ -375,6 +406,35 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
 
       expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
       expect(tools()).toEqual([]);
+    });
+
+    const command = 'npx --no-install oxfmt --check index.js';
+    it.each([
+      ['root', `root: packages/app/\n      run: ${command}`],
+      ['cd', `run: cd packages/app && ${command}`],
+      ['root of a group', `root: packages/app\n      group: { jobs: [{ run: ${command} }] }`],
+      [
+        'an inner root',
+        `root: docs\n      group: { jobs: [{ root: packages/app, run: ${command} }] }`,
+      ],
+    ])('keeps the tool in the package that Lefthook selects with %s', (_name, job) => {
+      write('packages/app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
+      write('lefthook.yml', `pre-commit:\n  jobs:\n    - name: fmt\n      ${job}\n`);
+
+      rewriteMonorepo(workspace(['packages/app']), true, true);
+
+      expect(devDependencies('packages/app')).toHaveProperty('oxfmt');
+      expect(tools()).toEqual([]);
+    });
+
+    it('reads the hook tool config of the repository for a project in a subdirectory', () => {
+      const project = path.join(root, 'app');
+      write('app/package.json', { devDependencies: { oxfmt: '^0.84.0' } });
+      write('lefthook.toml', `[[pre-commit.jobs]]\nroot = "app/"\nrun = "${command}"\n`);
+
+      const { bundled } = collectRetainedImportDependencies({ rootDir: project }, undefined);
+
+      expect(bundled).toEqual(new Map([[project, new Set(['oxfmt'])]]));
     });
 
     it.skipIf(process.platform === 'win32')('ignores a hook that is not executable', () => {

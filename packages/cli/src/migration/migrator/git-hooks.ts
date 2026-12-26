@@ -392,7 +392,15 @@ export function findGitHookScripts(projectPath: string): Array<string> {
       directories.push(path.dirname(hooksDir));
     }
   }
-  return [...new Set([...activeHooks, ...directories.flatMap(listGitHookFiles)])];
+  // A `scripts` entry in the config of Lefthook runs a file from the directory of its hook.
+  const lefthookScripts = globSync('{.lefthook,.lefthook-local}/*/*', {
+    cwd: findGitRoot(projectPath) ?? projectPath,
+    absolute: true,
+    dot: true,
+  }).map((file) => path.resolve(file));
+  return [
+    ...new Set([...activeHooks, ...directories.flatMap(listGitHookFiles), ...lefthookScripts]),
+  ];
 }
 
 /**

@@ -1839,6 +1839,12 @@ async function main(projectPath: string, options: MigrationOptions): Promise<Mig
         prettierMigrated,
         tsupMigrated,
         mergeStandaloneOxc: fullSetup,
+        keepsHooks: shouldSkipStagedMigrationForHooks(
+          workspaceInfoOptional.rootDir,
+          plan.shouldSetupHooks,
+          packageManager,
+          workspaceInfoOptional.packages,
+        ),
         report,
         importRuleConfig,
         oxlintOwnerDirs,

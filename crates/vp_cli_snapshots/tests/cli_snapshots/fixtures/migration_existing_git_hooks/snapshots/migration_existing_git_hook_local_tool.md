@@ -1,6 +1,6 @@
 # migration_existing_git_hook_local_tool
 
-The pre-commit hook that stays active runs the local `oxfmt`, so migration must keep that dependency.
+The pre-commit hook that stays active runs the local `oxfmt`, so migration must keep that dependency and its config.
 
 ## `git init`
 
@@ -22,7 +22,11 @@ The pre-commit hook that stays active runs the local `oxfmt`, so migration must 
 '`
 
 
-## `vpt write-file index.js 'export const answer = 42;
+## `vpt write-file .oxfmtrc.json '{ "semi": false }
+'`
+
+
+## `vpt write-file index.js 'export const answer = 42
 '`
 
 
@@ -46,7 +50,6 @@ Checking formatting...
 
 All matched files use the correct format.
 Finished in <duration> on 1 files using <n> threads.
-No config found, using defaults. Please add a config file or try `oxfmt --init` if needed.
 ```
 
 ## `vp migrate --no-interactive --no-agent --no-editor`
@@ -70,6 +73,14 @@ the migrated project keeps `oxfmt`
 }
 ```
 
+## `vpt stat-file .oxfmtrc.json --assert file`
+
+and the config that the hook reads
+
+```
+.oxfmtrc.json: file
+```
+
 ## `vpt rm -rf node_modules`
 
 
@@ -85,5 +96,4 @@ Checking formatting...
 
 All matched files use the correct format.
 Finished in <duration> on 1 files using <n> threads.
-No config found, using defaults. Please add a config file or try `oxfmt --init` if needed.
 ```

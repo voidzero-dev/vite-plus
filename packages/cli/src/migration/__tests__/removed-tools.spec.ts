@@ -553,6 +553,19 @@ describe('warnRemovedToolUses', () => {
     expect(warnings({ 'package.json': tools })).toEqual([]);
   });
 
+  it.each([
+    ['lefthook.toml', '[pre-commit.commands.lint]\nrun = "npx eslint {staged_files}"\n'],
+    ['lefthook.json', { 'pre-commit': { jobs: [{ run: 'npx eslint .' }] } }],
+    [
+      'prek.toml',
+      '[[repos]]\nrepo = "local"\n[[repos.hooks]]\nid = "lint"\nentry = "npx eslint"\n',
+    ],
+  ])('reports a use in the hook tool config %s', (file, config) => {
+    expect(warnings({ 'package.json': tools, [file]: config })).toEqual([
+      `Migration removed eslint, but these files still use it: ${file}. Use \`vp lint\` in them instead, or install eslint again.`,
+    ]);
+  });
+
   it('ignores a tool that the project never had', () => {
     expect(warnings({ 'package.json': {}, 'a.sh': 'npx eslint .\n' })).toEqual([]);
   });

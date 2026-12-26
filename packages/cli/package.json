@@ -418,6 +418,7 @@
     "rolldown": "workspace:*",
     "rolldown-plugin-dts": "catalog:",
     "signal-exit": "catalog:",
+    "smol-toml": "catalog:",
     "tinyglobby": "catalog:",
     "tsdown": "catalog:",
     "validate-npm-package-name": "catalog:",

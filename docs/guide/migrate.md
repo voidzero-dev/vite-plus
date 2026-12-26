@@ -448,7 +448,7 @@ If your project uses another hook tool, `vp migrate` leaves your existing config
 
 If `.vite-hooks/` already has a hook with a supported name, the project already uses Vite+ hooks. `vp migrate` then ignores hook tool config files and the hooks in `.git/hooks`, but it still checks `package.json`.
 
-While your existing hooks stay active, `vp migrate` keeps the `oxlint`, `oxfmt`, and `vitest` dependencies that they run. It does not keep other tools that it replaces, such as ESLint, but the migration report lists the hooks that still run them.
+While your existing hooks stay active, `vp migrate` keeps the `oxlint`, `oxfmt`, and `vitest` dependencies that they run, and the [Oxlint and Oxfmt configs](/guide/migrate-rules#references-to-oxlint-and-oxfmt-configs) that they read. It does not keep other tools that it replaces, such as ESLint, but the migration report lists the hooks that still run them.
 
 To migrate from Husky (or another hook tool) manually, follow these steps in order:
 
