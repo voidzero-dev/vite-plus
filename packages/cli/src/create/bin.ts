@@ -1154,6 +1154,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     if (!staging) {
       await setUpRepository(fullPath, false);
+      keepRepositoryHooks(fullPath);
       await writeAgentGuidance(fullPath);
       await writeEditorSetup(fullPath, options.interactive);
       trackVsCodeConfigs(fullPath);
@@ -1454,6 +1455,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ) {
       templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
+    keepRepositoryHooks(fullPath);
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
@@ -1522,6 +1524,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   } else {
     if (!staging) {
       await setUpRepository(fullPath, false);
+      keepRepositoryHooks(fullPath);
     }
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(fullPath);
@@ -1568,6 +1571,22 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 }
 
 const MAX_LISTED_PATHS = 10;
+
+/**
+ * Keep the hooks of a repository whose root is above `projectPath`. Git uses one
+ * hooks directory for the whole repository, and `prepare: vp config` from the
+ * template would replace it. Call this before the first install, which runs the script.
+ */
+function keepRepositoryHooks(projectPath: string): void {
+  const gitRoot = findGitRoot(projectPath);
+  if (
+    gitRoot &&
+    path.resolve(gitRoot) !== path.resolve(projectPath) &&
+    fs.existsSync(path.join(projectPath, 'package.json'))
+  ) {
+    disableLifecycleHooksSetup(projectPath);
+  }
+}
 
 /** Whether the project at `projectPath` or one of its `packages` depends on ESLint, Prettier, or tsup. */
 function shipsLintFmtTools(projectPath: string, packages?: Array<WorkspacePackage>): boolean {

@@ -152,6 +152,8 @@ Without the global `vp`, Vite+ does not download package managers. The package m
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
 :::
 
+A new project below the root of an existing Git repository, such as a package in a monorepo, leaves the Git hooks of that repository unchanged. `vp create` skips hook setup there and changes a `"prepare": "vp config"` script from the template to `vp config --no-hooks`. Set up hooks at the repository root, or pass `--git` to give a standalone project its own repository.
+
 After create, manage the dispatcher with `vp hooks status`, `vp hooks disable`, and `vp hooks enable`. See the [Commit Hooks](/guide/commit-hooks).
 
 ### Dependency build scripts

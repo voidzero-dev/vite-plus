@@ -67,6 +67,47 @@ steps = [
   { argv = ["git", "hook", "run", "pre-commit"], cwd = "install-repo", comment = "the original pre-commit hook still runs after another install", continue-on-failure = true },
 ]
 
+# Git runs one hooks directory for the whole repository, so a project below its root must not select another one.
+[[case]]
+name = "create_subdirectory_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init", "--quiet"], cwd = "repo", snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "web"], cwd = "repo", comment = "hook setup is skipped in a subdirectory of the repository", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/web/package.json", "vp config --no-hooks"], comment = "the prepare script of the template no longer sets up hooks", continue-on-failure = true },
+  { argv = ["vpt", "rm", "-r", "repo/web/node_modules"], snapshot = false },
+  { argv = ["vp", "install", "--silent"], cwd = "repo/web", comment = "another install runs the prepare script", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "repo", comment = "the original pre-commit hook still runs after another install", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "nested", "--git"], cwd = "repo", comment = "a project with its own repository gets the hooks", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo/nested", comment = "the new repository runs the Vite+ hooks", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/nested/package.json", "\"prepare\": \"vp config\""], comment = "the prepare script of the template is unchanged", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_monorepo_package_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "monorepo/package.json", "{ \"name\": \"monorepo\", \"private\": true, \"packageManager\": \"pnpm@12.11.2\", \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "monorepo/pnpm-workspace.yaml", "packages:\n  - packages/*\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "monorepo", snapshot = false },
+  { argv = ["vpt", "write-file", "monorepo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "monorepo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "packages/app"], cwd = "monorepo", comment = "the install at the workspace root runs the prepare script of the new package", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "monorepo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "monorepo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "monorepo/packages/app/package.json", "vp config --no-hooks"], comment = "the prepare script of the template no longer sets up hooks", continue-on-failure = true },
+]
+
 # After `vp env off npm`, the existing `.node-version` selects npm 10.9.9 for the install.
 # The `engines.node` of the template alone would select a newer Node.js and npm.
 [[case]]
