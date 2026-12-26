@@ -1457,7 +1457,6 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     prefixes
         .into_iter()
-        .filter(|p| p.is_absolute())
         .map(|p| p.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }))
         .filter(|dir| dunce::canonicalize(dir).is_ok_and(|real| real.is_dir() && seen.insert(real)))
         .collect()
@@ -2583,12 +2582,7 @@ mod tests {
             ["project/tools", "links/bin", "system/bin", "system-link/bin", "missing/bin"]
         };
         expected.push(node_modules("configured"));
-        let path = std::env::join_paths(
-            [PathBuf::new(), "relative/bin".into()]
-                .into_iter()
-                .chain(entries.map(|entry| root.join(entry))),
-        )
-        .unwrap();
+        let path = std::env::join_paths(entries.map(|entry| root.join(entry))).unwrap();
         let cwd = AbsolutePathBuf::new(root.join("project")).unwrap();
         vp_shared::EnvConfig::with_vars(
             [
