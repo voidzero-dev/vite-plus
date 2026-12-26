@@ -159,16 +159,31 @@ function mergedConfigComment(filename: string, workspaceRoot: string): string {
   return `// vp migrate: merged ${encodeURIComponent(workspacePath(filename, workspaceRoot))}`;
 }
 
+function isMergedConfigMarker(line: string, filename: string, workspaceRoot: string): boolean {
+  const comment = mergedConfigComment(filename, workspaceRoot);
+  return line.trim() === `${comment}.` || line.trim().startsWith(`${comment} (`);
+}
+
 /** Whether an earlier run merged the config, even if the config has other settings now. */
 export function hasMergedConfigMarker(
   viteConfigSource: string,
   filename: string,
   workspaceRoot: string,
 ): boolean {
-  const comment = mergedConfigComment(filename, workspaceRoot);
   return viteConfigSource
     .split('\n')
-    .some((line) => line.trim() === `${comment}.` || line.trim().startsWith(`${comment} (`));
+    .some((line) => isMergedConfigMarker(line, filename, workspaceRoot));
+}
+
+export function removeMergedConfigMarker(
+  viteConfigSource: string,
+  filename: string,
+  workspaceRoot: string,
+): string {
+  return viteConfigSource
+    .split('\n')
+    .filter((line) => !isMergedConfigMarker(line, filename, workspaceRoot))
+    .join('\n');
 }
 
 /** Identify a completed merge of an Oxfmt config. Later runs compare its settings directly. */

@@ -38,6 +38,10 @@ describe('cleanup of merged Oxc configs', () => {
     return fs.existsSync(path.join(project, filename));
   }
 
+  function readViteConfig() {
+    return fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
+  }
+
   function workspace(packages: Array<string> = []): WorkspaceInfo {
     const isMonorepo = packages.length > 0;
     return {
@@ -629,17 +633,44 @@ describe('cleanup of merged Oxc configs', () => {
     });
   });
 
-  it('removes a kept .oxlintrc.json in a later run when nothing names it', () => {
-    write('.github/workflows/ci.yml', 'run: npx oxlint -c .oxlintrc.json src\n');
-    migrate();
+  it.each([
+    { first: 'the first migration', run: migrate, packages: [] },
+    { first: 'the first migration', run: migrate, packages: ['a'] },
+    { first: 'a full run', run: migrateFullAgain, packages: [] },
+    { first: 'a full run', run: migrateFullAgain, packages: ['a'] },
+  ])(
+    'merges a new .oxlintrc.json after a later run removed the one that $first kept (packages: $packages)',
+    ({ packages, run }) => {
+      const workflow = '.github/workflows/ci.yml';
+      const retry = () =>
+        retryPreservedOxlintConfigs(
+          project,
+          true,
+          createMigrationReport(),
+          workspace(packages).packages,
+        );
+      write('packages/a/package.json', { name: 'a' });
+      write('.oxlintrc.json', '{}\n');
+      write(workflow, 'run: npx oxlint -c .oxlintrc.json && npx oxfmt -c .oxfmtrc.json --check\n');
+      run(packages);
+      const kept = readViteConfig();
 
-    expect(retryPreservedOxlintConfigs(project, true, createMigrationReport())).toBe(false);
-    expect(exists('.oxlintrc.json')).toBe(true);
+      expect(retry()).toBe(false);
+      expect(exists('.oxlintrc.json')).toBe(true);
+      expect(readViteConfig()).toBe(kept);
 
-    write('.github/workflows/ci.yml', 'run: vp lint src\n');
-    expect(retryPreservedOxlintConfigs(project, true, createMigrationReport())).toBe(true);
-    expect(exists('.oxlintrc.json')).toBe(false);
-  });
+      write(workflow, 'run: vp lint src && npx oxfmt -c .oxfmtrc.json --check\n');
+      expect(retry()).toBe(true);
+      expect(exists('.oxlintrc.json')).toBe(false);
+      expect(readViteConfig()).toBe(kept.replace(/^\/\/ vp migrate: merged \.oxlintrc.*\n/m, ''));
+      expect(readViteConfig()).toContain('// vp migrate: merged .oxfmtrc.json.\n');
+
+      write('.oxlintrc.json', { rules: { 'no-console': 'error' } });
+      expect(migrateFullAgain(packages)).toEqual({ changed: true, updates: 1, warnings: [] });
+      expect(exists('.oxlintrc.json')).toBe(false);
+      expect(readViteConfig()).toContain('"no-console": "error"');
+    },
+  );
 
   // The merged settings can look like the default block, which a new config replaces.
   it.each(
@@ -686,9 +717,8 @@ describe('cleanup of merged Oxc configs', () => {
     expect(migrateFullAgain(['a'])).toEqual({ changed: true, updates: 1, warnings: [] });
 
     expect(exists('.oxlintrc.json')).toBe(false);
-    const viteConfig = fs.readFileSync(path.join(project, 'vite.config.ts'), 'utf8');
-    expect(viteConfig).toContain('"no-console": "error"');
-    expect(viteConfig).not.toContain('// vp migrate: merged');
+    expect(readViteConfig()).toContain('"no-console": "error"');
+    expect(readViteConfig()).not.toContain('// vp migrate: merged');
   });
 
   describe('an .oxfmtrc.json that an earlier full run merged', () => {

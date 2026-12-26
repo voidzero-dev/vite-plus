@@ -13,6 +13,7 @@ import {
   oxfmtMigrationMarker,
   oxlintGraphPaths,
   oxlintMigrationMarker,
+  removeMergedConfigMarker,
   removeMigratedOxlintConfigs,
   resolveOxlintConfigExtends,
   retainConfigPath,
@@ -284,7 +285,7 @@ function readScriptFile(file: string): string {
 /**
  * Remove the merged configs that nothing else names, and update the scripts that select them. If
  * another file or script names a config, it can write new rules to it, so all scripts keep the flag.
- * `mergedBefore` holds the configs from earlier runs, which already printed a warning.
+ * `mergedBefore` holds the kept configs from earlier runs, which already printed a warning.
  */
 export function cleanUpMergedOxcConfigs(
   rootDir: string,
@@ -292,10 +293,10 @@ export function cleanUpMergedOxcConfigs(
   merged: MergedOxcConfigs,
   report?: MigrationReport,
   prepared: PreparedOxlintConfigs = { configs: new Map() },
-  mergedBefore: Iterable<string> = [],
+  mergedBefore: MergedOxcConfigs = new Map(),
 ): boolean {
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
-  const configs = [...merged.keys(), ...mergedBefore];
+  const configs = [...merged.keys(), ...mergedBefore.keys()];
   const unmerged = findUnmergedConfigs(projects, configs);
   const { references, inherited } = findOxcConfigReferences(
     rootDir,
@@ -332,18 +333,26 @@ export function cleanUpMergedOxcConfigs(
     retainConfigPath(file, kept);
   }
   const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
-  for (const [file, viteConfig] of merged) {
+  for (const file of merged.keys()) {
     if (!prepared.configs.has(file) && !kept.has(configPathInRealDirectory(file))) {
       // Two workspace paths can lead to the same file.
       fs.rmSync(file, { force: true });
-    } else if (viteConfig && fs.existsSync(file)) {
-      // Later runs use the marker to see that this is not a new config.
+    }
+  }
+  // Later runs use the marker to see that a config on disk is not new.
+  for (const [file, viteConfig] of [...mergedBefore, ...merged]) {
+    const isKept = fs.existsSync(file);
+    if (!viteConfig || (isKept && mergedBefore.has(file))) {
+      continue;
+    }
+    let source = removeMergedConfigMarker(fs.readFileSync(viteConfig, 'utf8'), file, rootDir);
+    if (isKept) {
       const marker = OXLINT_CONFIG_NAME.test(path.basename(file))
         ? oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir)
         : oxfmtMigrationMarker(file, rootDir);
-      const source = fs.readFileSync(viteConfig, 'utf8');
-      fs.writeFileSync(viteConfig, prependConfigLines(viteConfig, source, [marker]));
+      source = prependConfigLines(viteConfig, source, [marker]);
     }
+    fs.writeFileSync(viteConfig, source);
   }
 
   const display = (files: Iterable<string>) =>

@@ -6119,7 +6119,7 @@ export function retryPreservedOxlintConfigs(
     workspaceRoot,
     ...(packages ?? []).map((pkg) => path.join(workspaceRoot, pkg.path)),
   ]);
-  const mergedBefore: Array<string> = [];
+  const mergedBefore: MergedOxcConfigs = new Map();
   const merged: MergedOxcConfigs = new Map();
   let updated = false;
   for (const [filename, migration] of prepared.configs) {
@@ -6133,7 +6133,7 @@ export function retryPreservedOxlintConfigs(
         const marker = oxlintMigrationMarker(filename, migration.file, workspaceRoot);
         migration.migrated = lines.includes(marker);
         if (migration.migrated) {
-          mergedBefore.push(filename);
+          mergedBefore.set(filename, existingViteConfig);
         }
       }
       continue;
