@@ -18,6 +18,7 @@ import { parse as parseJsonc, stripComments } from 'jsonc-parser';
 import { braceExpand, minimatch } from 'minimatch';
 import type { OxlintConfig } from 'oxlint';
 
+import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
   hasConfigKey,
@@ -2433,27 +2434,53 @@ function resolveWorkspaceFilter(
   return { kind: 'none' };
 }
 
+/** Skip the options before the command of `vp`, such as in `vp -C packages/a fmt`. */
+function skipVpOptions(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+): PackageManagerWrapperResult {
+  let start = startIndex;
+  let cwd = currentCwd;
+  while (start < values.length && values[start].startsWith('-')) {
+    const option = values[start++];
+    if (option === '--') {
+      break;
+    }
+    if (option === '-C' || option === '--cwd') {
+      cwd = resolvePmDirArg(values[start++], cwd);
+      continue;
+    }
+    const inline = /^(?:-C=?|--cwd=)(.*)$/.exec(option)?.[1];
+    if (inline !== undefined) {
+      cwd = resolvePmDirArg(inline, cwd);
+    }
+  }
+  return { start, cwd };
+}
+
 function skipLeadingPackageManagerWrapper(
   values: ReadonlyArray<string>,
   startIndex: number,
   currentCwd: string | undefined,
   scriptContext?: WorkspaceScriptContext,
 ): PackageManagerWrapperResult {
-  const pm = normalizeCommandName(values[startIndex]);
-  if (pm === 'pnpx') {
-    let next = startIndex + 1;
-    if (values[next] === '-y' || values[next] === '--yes') {
-      next++;
-    }
-    if (values[next] === '--') {
-      next++;
-    }
-    return { start: next, cwd: currentCwd };
+  const name = normalizeCommandName(values[startIndex]);
+  const pm = name === 'pnpx' || name === 'vpx' ? 'npx' : name;
+  // Skip `exec`, `--yes`, and `--` at `index`.
+  const skipExec = (index: number) =>
+    index - 1 + getCommandStartIndex(['npx', ...values.slice(index)]);
+  if (pm === 'vp') {
+    const { start, cwd } = skipVpOptions(values, startIndex + 1, currentCwd);
+    return values[start] === 'exec' || values[start] === 'dlx'
+      ? { start: skipExec(start), cwd }
+      : { start: startIndex, cwd: currentCwd };
   }
   if (pm === 'pnpm' || pm === 'npm' || pm === 'yarn' || pm === 'bun') {
     let i = startIndex + 1;
     let cwd = currentCwd;
     let sawFlags = false;
+    let isWorkspaceRoot = false;
     let scopeFilterCount = 0;
     while (i < values.length && values[i].startsWith('-')) {
       sawFlags = true;
@@ -2462,8 +2489,16 @@ function skipLeadingPackageManagerWrapper(
         i++;
         break;
       }
+      if (pm === 'pnpm' && (flag === '-w' || flag === '--workspace-root')) {
+        isWorkspaceRoot = true;
+        i++;
+        continue;
+      }
       if (PM_DIR_FLAGS_WITH_VALUE.has(flag)) {
-        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(values[i + 1], cwd);
+        // `npm --prefix a exec` finds the packages in `a`, but runs in the current directory.
+        if (pm !== 'npm') {
+          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(values[i + 1], cwd);
+        }
         i += 2;
         continue;
       }
@@ -2473,8 +2508,10 @@ function skipLeadingPackageManagerWrapper(
         flag.startsWith('--prefix=') ||
         flag.startsWith('--cwd=')
       ) {
-        const eqIdx = flag.indexOf('=');
-        cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
+        if (pm !== 'npm') {
+          const eqIdx = flag.indexOf('=');
+          cwd = scopeFilterCount > 0 ? undefined : resolvePmDirArg(flag.slice(eqIdx + 1), cwd);
+        }
         i++;
         continue;
       }
@@ -2525,17 +2562,12 @@ function skipLeadingPackageManagerWrapper(
       }
       i += 2;
     }
-    if (sawFlags) {
-      if (values[i] === 'exec' || values[i] === 'x' || values[i] === 'dlx') {
-        i++;
-        if (values[i] === '--') {
-          i++;
-        }
-        return { start: i, cwd };
-      }
-      if (i < values.length && values[i] !== 'run' && values[i] !== 'run-script') {
-        return { start: i, cwd };
-      }
+    if (isWorkspaceRoot) {
+      // This also overrides `-C`.
+      cwd = scopeFilterCount > 0 ? undefined : scriptContext?.workspaceRootDir;
+    }
+    if (sawFlags && i < values.length && values[i] !== 'run' && values[i] !== 'run-script') {
+      return { start: skipExec(i), cwd };
     }
   }
   const normalizedStart = [pm, ...values.slice(startIndex + 1)];
@@ -2543,6 +2575,46 @@ function skipLeadingPackageManagerWrapper(
     start: startIndex + getCommandStartIndex(normalizedStart),
     cwd: currentCwd,
   };
+}
+
+const ENVIRONMENT_COMMANDS = new Set(['exec', 'env', 'cross-env']);
+
+/** Skip the environment variables before a command, such as in `FOO=1 cross-env CI=1 oxfmt`. */
+function skipEnvironment(values: ReadonlyArray<string>, startIndex: number): number {
+  let start = startIndex;
+  while (start < values.length) {
+    if (ENVIRONMENT_COMMANDS.has(normalizeCommandName(values[start]))) {
+      start++;
+      if (values[start] === '--') {
+        start++;
+      }
+    } else if (isEnvAssignment(values[start])) {
+      start++;
+    } else {
+      break;
+    }
+  }
+  return start;
+}
+
+/** Find the program that a command runs, such as `oxfmt` in `CI=1 pnpm -C a exec vp exec oxfmt`. */
+function skipCommandRunners(
+  values: ReadonlyArray<string>,
+  startIndex: number,
+  currentCwd: string | undefined,
+  scriptContext?: WorkspaceScriptContext,
+): PackageManagerWrapperResult {
+  let start = skipEnvironment(values, startIndex);
+  let cwd = currentCwd;
+  while (start < values.length) {
+    const wrapper = skipLeadingPackageManagerWrapper(values, start, cwd, scriptContext);
+    if (wrapper.start === start) {
+      break;
+    }
+    start = skipEnvironment(values, wrapper.start);
+    cwd = wrapper.cwd;
+  }
+  return { start, cwd };
 }
 
 interface PackageScriptInvocation {
@@ -3244,11 +3316,87 @@ function isHuskyInitSource(values: ReadonlyArray<string>, headIndex: number): bo
   );
 }
 
-const OXC_EXECUTABLE = /^ox(?:lint|fmt)(?:@.+)?$/;
-// These accept a flag for the working directory of the command. For npm, `--prefix` sets only the
-// location of the packages, so `npm --prefix a exec` still runs in the current directory.
-const CWD_RUNNERS = new Set(['pnpm', 'yarn', 'bun', 'vp']);
-const OTHER_RUNNERS = new Set(['npm', 'npx', 'pnpx', 'bunx', 'vpx']);
+interface ScriptCommand {
+  values: Array<string>;
+  /** The source ranges of `values`, if the shell parser supports the script. */
+  tokens?: Array<LiteralCommandToken>;
+  /** The directory of the command, or `undefined` when an earlier command can have changed it. */
+  cwd: string | undefined;
+}
+
+/** Split a script into commands and follow their directory changes. */
+function readScriptCommands(script: string, directory: string | undefined): Array<ScriptCommand> {
+  const parsed = parseLiteralCommands(script, true);
+  const commands: Array<Omit<ScriptCommand, 'cwd'>> = parsed
+    ? parsed.map((tokens) => ({ values: tokens.map(({ value }) => value), tokens }))
+    : scanFallbackShellSegments(script).map((values) => ({ values }));
+  let cwd = directory;
+  let hasDirectoryChange = false;
+  return commands.map(({ values, tokens }, index) => {
+    const operator =
+      index > 0 && tokens
+        ? script.slice(commands[index - 1].tokens?.at(-1)?.end, tokens[0].start).trim()
+        : undefined;
+    // Only a command after `&&` runs in the new directory for sure.
+    if (hasDirectoryChange && operator !== '&&') {
+      cwd = undefined;
+    }
+    const command = { values, tokens, cwd };
+    const start = values.findIndex(
+      (value) => !SHELL_PREFIX_KEYWORDS.has(value) && !isEnvAssignment(value),
+    );
+    const name = values[start];
+    if (name === 'cd') {
+      hasDirectoryChange = true;
+      // After `||`, the command does not always run.
+      cwd = operator === '||' ? undefined : applyCdDirectory(values.slice(start + 1), cwd);
+    } else if (
+      // `command cd a` and `builtin cd a` also change the directory.
+      values.some((value) => value === 'cd' || value === 'chdir') ||
+      (SHELL_STATE_COMMANDS.includes(name) &&
+        !NON_CWD_SHELL_STATE_COMMANDS.has(name) &&
+        !isHuskyInitSource(values, start))
+    ) {
+      hasDirectoryChange = true;
+      cwd = undefined;
+    }
+    return command;
+  });
+}
+
+interface OxcCommand {
+  tool: 'oxlint' | 'oxfmt';
+  /** The index of the first argument. */
+  index: number;
+  cwd: string | undefined;
+}
+
+/** Read the Oxlint or Oxfmt command that `skipCommandRunners` found. */
+function readOxcCommand(
+  values: ReadonlyArray<string>,
+  { start, cwd }: PackageManagerWrapperResult,
+): OxcCommand | undefined {
+  if (start >= values.length) {
+    return undefined;
+  }
+  const name = normalizeCommandName(values[start]);
+  if (name === 'vp') {
+    const command = skipVpOptions(values, start + 1, cwd);
+    const index = command.start + 1;
+    switch (values[command.start]) {
+      case 'lint':
+        return { tool: 'oxlint', index, cwd: command.cwd };
+      case 'fmt':
+      case 'format':
+        return { tool: 'oxfmt', index, cwd: command.cwd };
+      default:
+        return undefined;
+    }
+  }
+  // `npx oxfmt@latest`
+  const tool = name.split('@')[0];
+  return tool === 'oxlint' || tool === 'oxfmt' ? { tool, index: start + 1, cwd } : undefined;
+}
 
 interface SelectedOxcConfig {
   file: string;
@@ -3257,82 +3405,25 @@ interface SelectedOxcConfig {
   end: number;
 }
 
-/** Find the arguments of the Oxlint or Oxfmt command in `values`, and its working directory. */
-function findOxcArguments(
-  values: ReadonlyArray<string>,
-  directory: string,
-): { index: number; cwd: string } | undefined {
-  let cwd: string | undefined = directory;
-  let index = 0;
-  while (index < values.length) {
-    if (values[index] === 'cross-env' || isEnvAssignment(values[index])) {
-      index++;
-      continue;
-    }
-    const name = normalizeCommandName(values[index++]);
-    if (OXC_EXECUTABLE.test(name)) {
-      return cwd === undefined ? undefined : { index, cwd };
-    }
-    if (CWD_RUNNERS.has(name)) {
-      while (['-C', '--dir', '--cwd'].includes(values[index])) {
-        cwd = resolvePmDirArg(values[index + 1], cwd);
-        index += 2;
-      }
-      if (name === 'vp' && ['lint', 'fmt', 'format'].includes(values[index])) {
-        return cwd === undefined ? undefined : { index: index + 1, cwd };
-      }
-      if (name === 'vp' && !['exec', 'dlx'].includes(values[index])) {
-        return undefined;
-      }
-    } else if (!OTHER_RUNNERS.has(name)) {
-      return undefined;
-    }
-    index += getCommandStartIndex(['pnpm', ...values.slice(index)]) - 1;
-  }
-  return undefined;
-}
-
 /**
- * Find the config paths that the Oxlint and Oxfmt commands in a script select, relative to the working
- * directory of each command. The result leaves out a command that this function cannot follow, such as
- * one behind `pnpm --filter`.
+ * Find the config paths that the Oxlint and Oxfmt commands in a script select. The result leaves out
+ * a command whose directory is not clear, such as one behind `pnpm --filter`.
  */
 export function findSelectedOxcConfigs(
   script: string,
   directory: string,
 ): Array<SelectedOxcConfig> {
-  const selected: Array<SelectedOxcConfig> = [];
-  const commands = parseLiteralCommands(script, true) ?? [];
-  // After `||` or `;`, a command can also run when an earlier `cd` did not.
-  const isChain = commands.every(
-    ([{ start }], index) =>
-      index === 0 || script.slice(commands[index - 1].at(-1)?.end, start).trim() === '&&',
-  );
-  let cwd: string | undefined = directory;
-  for (const tokens of commands) {
-    const values = tokens.map(({ value }) => value);
-    if (values[0] === 'cd' && isChain) {
-      cwd = applyCdDirectory(values.slice(1), cwd);
-    } else if (
-      values.some((value) => value === 'cd' || value === 'chdir') ||
-      (SHELL_STATE_COMMANDS.includes(values[0]) && !NON_CWD_SHELL_STATE_COMMANDS.has(values[0]))
-    ) {
-      cwd = undefined;
+  return readScriptCommands(script, directory).flatMap(({ values, tokens, cwd }) => {
+    const command = readOxcCommand(values, skipCommandRunners(values, 0, cwd));
+    const commandCwd = command?.cwd;
+    if (!tokens || !command || commandCwd === undefined) {
+      return [];
     }
-    if (cwd === undefined) {
-      break;
-    }
-    const command = findOxcArguments(values, cwd);
-    if (!command) {
-      continue;
-    }
-    for (const { index, value } of findConfigArgs(values.slice(command.index))) {
+    return findConfigArgs(values.slice(command.index)).map(({ index, value }) => {
       const { start, end } = tokens[command.index + index];
-      const file = path.resolve(command.cwd, value.replaceAll('\\', '/'));
-      selected.push({ file, start, end });
-    }
-  }
-  return selected;
+      return { file: path.resolve(commandCwd, value.replaceAll('\\', '/')), start, end };
+    });
+  });
 }
 
 const MAX_OXLINT_EXTENDS_DEPTH = 32;
@@ -3767,68 +3858,9 @@ function segmentReferencesOxcConfig(
     return false;
   }
 
-  let start = 0;
-  if (values[start] === 'exec') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-  }
-  const skipAssignments = () => {
-    while (start < values.length && isEnvAssignment(values[start])) {
-      start++;
-    }
-  };
-  skipAssignments();
-
-  const isCrossEnvShell = values[start] === 'cross-env-shell';
-  if (values[start] === 'cross-env' || isCrossEnvShell) {
-    start++;
-    skipAssignments();
-  }
-  while (start < values.length && commandBaseName(values[start]) === 'env') {
-    start++;
-    if (values[start] === '--') {
-      start++;
-    }
-    if (values[start]?.startsWith('-')) {
-      break;
-    }
-    skipAssignments();
-  }
+  let start = skipEnvironment(values, 0);
   if (start >= values.length) {
     return false;
-  }
-
-  if (isCrossEnvShell) {
-    const remaining = values.slice(start);
-    if (
-      remaining.some((cmd) =>
-        scriptReferencesOxcConfig(
-          cmd,
-          currentCwd,
-          configKey,
-          targetRealPath,
-          targetBasename,
-          depth + 1,
-          scriptContext,
-        ),
-      )
-    ) {
-      return true;
-    }
-    return (
-      remaining.length > 1 &&
-      scriptReferencesOxcConfig(
-        remaining.join(' '),
-        currentCwd,
-        configKey,
-        targetRealPath,
-        targetBasename,
-        depth + 1,
-        scriptContext,
-      )
-    );
   }
 
   const scriptInvocationResult = tryEvaluatePackageScriptInvocation(
@@ -3848,19 +3880,13 @@ function segmentReferencesOxcConfig(
     return false;
   }
 
-  const wrapper = skipLeadingPackageManagerWrapper(values, start, currentCwd, scriptContext);
-  start = wrapper.start;
-  currentCwd = wrapper.cwd;
+  ({ start, cwd: currentCwd } = skipCommandRunners(values, start, currentCwd, scriptContext));
   if (start >= values.length) {
     return false;
   }
 
   if (values[start] === 'cross-env-shell') {
-    let nested = start + 1;
-    while (nested < values.length && isEnvAssignment(values[nested])) {
-      nested++;
-    }
-    const remaining = values.slice(nested);
+    const remaining = values.slice(skipEnvironment(values, start + 1));
     return (
       remaining.some((cmd) =>
         scriptReferencesOxcConfig(
@@ -3885,12 +3911,20 @@ function segmentReferencesOxcConfig(
         ))
     );
   }
-  if (values[start] === 'cross-env') {
-    start++;
-    skipAssignments();
-    if (start >= values.length) {
-      return false;
-    }
+
+  const oxcCommand = readOxcCommand(values, { start, cwd: currentCwd });
+  if (oxcCommand) {
+    return extractConfigPaths(values.slice(oxcCommand.index)).some((configArg) =>
+      selectedConfigArgReferencesTarget(
+        configArg,
+        oxcCommand.cwd,
+        oxcCommand.tool,
+        configKey,
+        targetRealPath,
+        targetBasename,
+        scriptContext,
+      ),
+    );
   }
 
   const executable = values[start];
@@ -3971,32 +4005,6 @@ function segmentReferencesOxcConfig(
   }
 
   const subArgs = values.slice(start + 1);
-  if (matchesCommandName(executable, 'oxlint')) {
-    return extractConfigPaths(subArgs).some((configArg) =>
-      selectedConfigArgReferencesTarget(
-        configArg,
-        currentCwd,
-        'oxlint',
-        configKey,
-        targetRealPath,
-        targetBasename,
-        scriptContext,
-      ),
-    );
-  }
-  if (matchesCommandName(executable, 'oxfmt')) {
-    return extractConfigPaths(subArgs).some((configArg) =>
-      selectedConfigArgReferencesTarget(
-        configArg,
-        currentCwd,
-        'oxfmt',
-        configKey,
-        targetRealPath,
-        targetBasename,
-        scriptContext,
-      ),
-    );
-  }
   if (matchesCommandName(executable, 'vite') || matchesCommandName(executable, 'tsdown')) {
     return extractConfigPaths(subArgs).some((configArg) =>
       selectedConfigArgReferencesTarget(
@@ -4038,87 +4046,9 @@ function segmentReferencesOxcConfig(
   }
 
   if (matchesCommandName(executable, 'vp')) {
-    let effectiveCwd = currentCwd;
-    let argIndex = start + 1;
-    while (argIndex < values.length) {
-      const arg = values[argIndex];
-      if (arg === '-C' || arg === '--cwd') {
-        const dirArg = values[argIndex + 1];
-        if (dirArg === undefined) {
-          return false;
-        }
-        effectiveCwd =
-          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex += 2;
-        continue;
-      }
-      if (arg.startsWith('-C=')) {
-        const dirArg = arg.slice(3);
-        effectiveCwd =
-          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg.startsWith('-C') && arg.length > 2) {
-        const dirArg = arg.slice(2);
-        effectiveCwd =
-          effectiveCwd !== undefined && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg.startsWith('--cwd=')) {
-        const dirArg = arg.slice(6);
-        effectiveCwd =
-          effectiveCwd !== undefined && dirArg.length > 0 && !isDynamicShellPath(dirArg)
-            ? path.resolve(effectiveCwd, dirArg.replaceAll('\\', '/'))
-            : undefined;
-        argIndex++;
-        continue;
-      }
-      if (arg === '--') {
-        argIndex++;
-        break;
-      }
-      if (arg.startsWith('-')) {
-        argIndex++;
-        continue;
-      }
-      break;
-    }
+    const { start: argIndex, cwd: effectiveCwd } = skipVpOptions(values, start + 1, currentCwd);
     const subcommand = values[argIndex];
     const vpSubArgs = values.slice(argIndex + 1);
-    if (subcommand === 'lint') {
-      return extractConfigPaths(vpSubArgs).some((configArg) =>
-        selectedConfigArgReferencesTarget(
-          configArg,
-          effectiveCwd,
-          'oxlint',
-          configKey,
-          targetRealPath,
-          targetBasename,
-          scriptContext,
-        ),
-      );
-    }
-    if (subcommand === 'fmt' || subcommand === 'format') {
-      return extractConfigPaths(vpSubArgs).some((configArg) =>
-        selectedConfigArgReferencesTarget(
-          configArg,
-          effectiveCwd,
-          'oxfmt',
-          configKey,
-          targetRealPath,
-          targetBasename,
-          scriptContext,
-        ),
-      );
-    }
     if (
       subcommand === 'build' ||
       subcommand === 'dev' ||
@@ -4183,69 +4113,18 @@ function scriptReferencesOxcConfig(
   ) {
     return false;
   }
-  const parsedSegments = parseLiteralCommands(script, true);
-  const segmentValues: Array<Array<string>> = parsedSegments
-    ? parsedSegments.map((tokens) => tokens.map((token) => token.value))
-    : scanFallbackShellSegments(script);
-
-  let currentCwd = cwd;
-  let hasDirectoryChange = false;
-  for (const [index, rawSegment] of segmentValues.entries()) {
-    const values =
-      extraArgs.length > 0 && index === segmentValues.length - 1
-        ? [...rawSegment, ...extraArgs]
-        : rawSegment;
-    if (index > 0 && hasDirectoryChange) {
-      if (!parsedSegments) {
-        currentCwd = undefined;
-      } else {
-        const prevEnd = parsedSegments[index - 1]?.at(-1)?.end;
-        const currStart = parsedSegments[index]?.[0]?.start;
-        if (
-          prevEnd !== undefined &&
-          currStart !== undefined &&
-          script.slice(prevEnd, currStart).trim() !== '&&'
-        ) {
-          currentCwd = undefined;
-        }
-      }
-    }
-    let headIndex = 0;
-    while (headIndex < values.length && SHELL_PREFIX_KEYWORDS.has(values[headIndex])) {
-      headIndex++;
-    }
-    const name = values[headIndex];
-    if (name === undefined) {
-      continue;
-    }
-    if (name === 'cd') {
-      hasDirectoryChange = true;
-      currentCwd = applyCdDirectory(values.slice(headIndex + 1), currentCwd);
-      continue;
-    }
-    if (isHuskyInitSource(values, headIndex) || NON_CWD_SHELL_STATE_COMMANDS.has(name)) {
-      continue;
-    }
-    if (SHELL_STATE_COMMANDS.includes(name) || name === 'chdir') {
-      hasDirectoryChange = true;
-      currentCwd = undefined;
-      continue;
-    }
-    if (
-      segmentReferencesOxcConfig(
-        values,
-        currentCwd,
-        configKey,
-        targetRealPath,
-        targetBasename,
-        depth,
-        scriptContext,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
+  const commands = readScriptCommands(script, cwd);
+  return commands.some(({ values, cwd: commandCwd }, index) =>
+    segmentReferencesOxcConfig(
+      index === commands.length - 1 ? [...values, ...extraArgs] : values,
+      commandCwd,
+      configKey,
+      targetRealPath,
+      targetBasename,
+      depth,
+      scriptContext,
+    ),
+  );
 }
 
 function collectRecordCommandStrings(record: JsonObject | YamlMapping): Array<string> {
