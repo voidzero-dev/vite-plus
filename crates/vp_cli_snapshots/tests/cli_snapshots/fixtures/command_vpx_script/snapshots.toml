@@ -63,6 +63,20 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_commonjs_resolution"
+vp = ["local", "global"]
+cwd = "commonjs"
+comment = "In a package with \"type\": \"commonjs\", require() finds what import finds: ./lib.js that names lib.ts, a .ts before the compiled .js next to it, and tsconfig paths. With the tsconfig module nodenext, Node.js 22.23.4, 24.22.1, and 26.12.1 run main.ts as CommonJS, and 22.18.0 runs it as an ES module."
+steps = [
+  { argv = ["vpx", "./main.ts"], comment = "The import declarations become require() calls on Node.js 22.23.4" },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "22.18.0"]] },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+  { argv = ["vpx", "./main.ts"], envs = [["VP_NODE_VERSION", "26.12.1"]] },
+  { argv = ["vpx", "./require.cts"], comment = "require() in a .cts file. A JavaScript file gets the .js file that it names" },
+  { argv = ["vpx", "./require.cts"], envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks never see require()" },
+]
+
+[[case]]
 name = "vpx_script_await_using"
 vp = ["local", "global"]
 env = { VP_NODE_VERSION = "22.18.0" }
@@ -106,18 +120,22 @@ steps = [
 [[case]]
 name = "vpx_script_tsconfig_transforms"
 vp = ["local", "global"]
-comment = "tsconfig options that change the transform, standard decorators, and the parameter decorator error."
+comment = "tsconfig options that change the transform, standard and legacy decorators, accessor fields, and the parameter decorator error."
 steps = [
   { argv = ["vpx", "./main.tsx"], cwd = "jsx-classic", comment = "\"jsx\": \"react\" with jsxFactory and jsxFragmentFactory" },
   { argv = ["vpx", "./main.tsx"], cwd = "jsx-automatic", comment = "\"jsx\": \"react-jsx\" with a jsxImportSource mapped by paths" },
   { argv = ["vpx", "./main.ts"], cwd = "plain", comment = "Native class fields without legacy decorators; verbatimModuleSyntax keeps the side-effect import" },
   { argv = ["vpx", "./decorators.ts"], cwd = "plain", comment = "Decorators without experimentalDecorators are standard ones; accessor fields run too" },
+  { argv = ["vpx", "./accessors.ts"], cwd = "plain", comment = "Accessor fields with and without decorators: public, private, computed, static, and inherited" },
+  { argv = ["vpx", "./accessors.ts"], cwd = "plain", envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks give the same values" },
   { argv = ["vpx", "./field-names.ts"], cwd = "plain", comment = "A decorator reads and writes fields by their names" },
   { argv = ["vpx", "./decorator-order.ts"], cwd = "plain", comment = "Decorators and initializers on a class and on its static and instance elements run in the TC39 order, as with tsx" },
   { argv = ["vpx", "./decorator-order.ts"], cwd = "plain", envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks give the same order" },
   { argv = ["vpx", "./quoted-field.ts"], cwd = "plain", comment = "An instance field with a quoted name fails, because Oxc 0.164 loses the name", continue-on-failure = true },
   { argv = ["vpx", "./quoted-field.ts"], cwd = "plain", envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks give the same error", continue-on-failure = true },
   { argv = ["vpx", "./parameter-decorator.ts"], cwd = "plain", comment = "A parameter decorator without experimentalDecorators fails with an error that names the option", continue-on-failure = true },
+  { argv = ["vpx", "./metadata.ts"], cwd = "legacy", comment = "experimentalDecorators keeps the legacy decorators, with emitDecoratorMetadata and accessor fields" },
+  { argv = ["vpx", "./metadata.ts"], cwd = "legacy", envs = [["VP_NODE_VERSION", "22.18.0"]], comment = "The off-thread hooks give the same metadata" },
 ]
 
 [[case]]
@@ -266,6 +284,7 @@ steps = [
   ["node", "verify-watch.mjs", "dependency", "--watch"],
   ["node", "verify-watch.mjs", "tsconfig", "--watch"],
   ["node", "verify-watch.mjs", "created", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "created-required", "--watch"], comment = "The same for a file that a failed require() looked for" },
   { argv = ["node", "verify-watch.mjs", "pinned", "--tsconfig", "tsconfig.b.json", "--watch"], comment = "--tsconfig as a vpx option" },
   { argv = ["node", "verify-watch.mjs", "pinned-config", "--watch"], comment = "--watch before a separate config file path, and --tsconfig among the Node.js options after it, which wins over a TS_NODE_PROJECT from an env file" },
 ]

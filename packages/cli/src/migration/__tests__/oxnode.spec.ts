@@ -599,6 +599,23 @@ describe('oxnode migration', () => {
     expect(report.oxnodeMigrated).toBe(false);
   });
 
+  it('does not report a Node.js shebang that does not load oxc-node', () => {
+    write('package.json', {});
+    write('scripts/生成.js', '#!/usr/bin/env node\nconsole.log(42);\n');
+    write('bin/oxnode', '#!/usr/bin/env node\nconsole.log(42);\n');
+    const report = createMigrationReport();
+    expect(detectOxnodeProject(root)).toBe(false);
+    expect(migrateOxnodeToVpx(root, undefined, report).changed).toBe(false);
+    expect(report.warnings).toEqual([]);
+
+    write('scripts/生成.js', '#!/usr/bin/env -S node --import @oxc-node/core/register\n');
+    expect(detectOxnodeProject(root)).toBe(true);
+    migrateOxnodeToVpx(root, undefined, report);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('Kept oxnode in the shebang of scripts/生成.js'),
+    ]);
+  });
+
   it('detects a project that uses only the core register loader', () => {
     write('package.json', {
       scripts: { build: 'node --import @oxc-node/core/register.mjs build.ts' },

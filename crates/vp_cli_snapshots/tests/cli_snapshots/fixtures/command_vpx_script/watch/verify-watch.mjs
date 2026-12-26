@@ -179,6 +179,13 @@ SCENARIOS['pinned-config'] = {
   ],
 };
 
+// The same file, which `require('./later.js')` looked for.
+SCENARIOS['created-required'] = {
+  ...SCENARIOS.created,
+  entry: './require.cts',
+  done: 'restarted after the file a require() looked for was created',
+};
+
 // The .ts file does not compile when the script starts, and is corrected.
 SCENARIOS['broken-ts'] = {
   ...SCENARIOS.dependency,
