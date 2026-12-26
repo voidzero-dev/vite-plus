@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -64,9 +65,9 @@ describe('ts-node migration', () => {
     write('setup.cjs', "process.env.TS_NODE_TYPE_CHECK = 'true';\n");
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    fs.rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('keeps CommonJS globals that the pinned tsconfig would run as an ES module', () => {

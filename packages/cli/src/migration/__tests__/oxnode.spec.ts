@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -284,9 +285,9 @@ describe('oxnode migration', () => {
     vi.spyOn(process, 'cwd').mockReturnValue(root);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    fs.rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it.each(['oxnode -r ./setup.cjs entry.ts', "NODE_OPTIONS='-r ./setup.cjs' oxnode entry.ts"])(
