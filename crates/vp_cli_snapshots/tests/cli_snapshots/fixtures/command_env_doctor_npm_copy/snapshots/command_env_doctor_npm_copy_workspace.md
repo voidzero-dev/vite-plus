@@ -56,7 +56,7 @@ Node.js Resolution
 
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
+  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
 
 ⚠ Some warnings found.
 ```
@@ -91,7 +91,7 @@ Node.js Resolution
 
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but ~/custom-prefix/lib/node_modules has 1.0.1
-  note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
+  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
 
 ⚠ Some warnings found.
 ```

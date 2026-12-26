@@ -1407,14 +1407,17 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
             latest.push(pkg.name);
         }
     }
-    for (args, note) in [
-        (!latest.is_empty()).then(|| (format!("--latest {}", latest.join(" ")), "")),
-        (!pinned.is_empty()).then(|| (pinned.join(" "), " This pins the exact version.")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        print_hint(&format!("Run 'vp update -g {args}' to update Vite+'s copy.{note}"));
+    if !latest.is_empty() {
+        let names = latest.join(" ");
+        print_hint(&format!(
+            "Run 'vp update -g --latest {names}' to move Vite+'s copy to the latest release."
+        ));
+    }
+    if !pinned.is_empty() {
+        let specs = pinned.join(" ");
+        print_hint(&format!(
+            "Run 'vp update -g {specs}' to update Vite+'s copy. This pins the exact version."
+        ));
     }
 }
 

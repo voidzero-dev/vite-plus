@@ -50,7 +50,7 @@ Node.js Resolution
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but <npm-prefix>/lib/node_modules has 1.0.1
   ⚠ Vite+ has yocto-queue 0.1.0, but <npm-prefix>/lib/node_modules has 1.0.0
-  note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
+  note: Run 'vp update -g --latest testnpm2' to move Vite+'s copy to the latest release.
   note: Run 'vp update -g yocto-queue@1.0.0' to update Vite+'s copy. This pins the exact version.
 
 ⚠ Some warnings found.
