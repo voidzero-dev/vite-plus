@@ -2266,8 +2266,9 @@ function configArgMatchesTarget(
   return matchesResolvedConfigPath(effectiveCwd, normalized, targetRealPath);
 }
 
-function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
-  const configPaths: Array<string> = [];
+/** Find the config paths in the arguments, and the index of the argument that holds each path. */
+function findConfigArgs(args: ReadonlyArray<string>): Array<{ index: number; value: string }> {
+  const configArgs: Array<{ index: number; value: string }> = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') {
@@ -2275,31 +2276,35 @@ function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
     }
     if (arg === '-c' || arg === '--config') {
       if (i + 1 < args.length) {
-        configPaths.push(args[i + 1]);
         i++;
+        configArgs.push({ index: i, value: args[i] });
       }
       continue;
     }
     if (arg.startsWith('--config=')) {
       const value = arg.slice('--config='.length);
       if (value.length > 0) {
-        configPaths.push(value);
+        configArgs.push({ index: i, value });
       }
       continue;
     }
     if (arg.startsWith('-c=')) {
       const value = arg.slice('-c='.length);
       if (value.length > 0) {
-        configPaths.push(value);
+        configArgs.push({ index: i, value });
       }
       continue;
     }
     // `-c<path>` short attached value: `arg.startsWith('-c')` never matches long flags like `--check`.
     if (arg.startsWith('-c') && arg.length > 2) {
-      configPaths.push(arg.slice(2));
+      configArgs.push({ index: i, value: arg.slice(2) });
     }
   }
-  return configPaths;
+  return configArgs;
+}
+
+function extractConfigPaths(args: ReadonlyArray<string>): Array<string> {
+  return findConfigArgs(args).map(({ value }) => value);
 }
 
 function applyCdDirectory(
@@ -3321,17 +3326,10 @@ export function findSelectedOxcConfigs(
     if (!command) {
       continue;
     }
-    for (let { index } = command; index < values.length && values[index] !== '--'; index++) {
-      let reference = /^(?:--config=|-c=?)(.+)$/.exec(values[index])?.[1];
-      if (['-c', '--config'].includes(values[index])) {
-        index++;
-        reference = values[index];
-      }
-      if (reference) {
-        const { start, end } = tokens[index];
-        const file = path.resolve(command.cwd, reference.replaceAll('\\', '/'));
-        selected.push({ file, start, end });
-      }
+    for (const { index, value } of findConfigArgs(values.slice(command.index))) {
+      const { start, end } = tokens[command.index + index];
+      const file = path.resolve(command.cwd, value.replaceAll('\\', '/'));
+      selected.push({ file, start, end });
     }
   }
   return selected;
@@ -4851,26 +4849,23 @@ function withoutSchema(config: ObjectExpression): ObjectExpression {
  */
 function hasMergedOxfmtConfig(viteConfigPath: string, jsonConfigPath: string): boolean {
   try {
-    const values = existingConfigValues(viteConfigPath, 'fmt')?.values ?? [];
     const json = fs.readFileSync(jsonConfigPath, 'utf8');
-    return (
-      values.length > 0 &&
-      values.every(({ text }) => {
-        const block = parseConfigObject(`(${text}\n)`);
-        if (!block) {
-          return false;
-        }
-        const patterns = objectProperty(block, 'ignorePatterns')?.value;
-        const routes =
-          patterns?.type === 'ArrayExpression'
-            ? patterns.elements.flatMap((entry) =>
-                isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
-              )
-            : [];
-        const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
-        return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
-      })
-    );
+    const existing = existingConfigValues(viteConfigPath, 'fmt');
+    return !!existing?.values.every(({ text }) => {
+      const block = parseConfigObject(`(${text}\n)`);
+      if (!block) {
+        return false;
+      }
+      const patterns = objectProperty(block, 'ignorePatterns')?.value;
+      const routes =
+        patterns?.type === 'ArrayExpression'
+          ? patterns.elements.flatMap((entry) =>
+              isString(entry) && isRouteTreePath(entry.value) ? [entry.value] : [],
+            )
+          : [];
+      const config = parseConfigObject(`(${withRouteTreeIgnores(json, routes) ?? json}\n)`);
+      return !!config && sameStaticValue(withoutSchema(block), withoutSchema(config));
+    });
   } catch {
     return false;
   }
@@ -4996,13 +4991,11 @@ function inspectExistingOxcConfigPreserve(
     return undefined;
   }
   const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
-  if (
-    configKey === 'lint' &&
-    hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
-  ) {
-    return { reason: 'migrated' };
-  }
-  if (configKey === 'fmt' && hasMergedOxfmtConfig(fullViteConfigPath, fullJsonConfigPath)) {
+  const isMigrated =
+    configKey === 'lint'
+      ? hasMigratedOxlintMarker(viteConfigSource, fullJsonConfigPath, projectPath)
+      : hasMergedOxfmtConfig(fullViteConfigPath, fullJsonConfigPath);
+  if (isMigrated) {
     return { reason: 'migrated' };
   }
   // A new config replaces the default block. The merged settings of a kept config can look the same,
@@ -6340,13 +6333,6 @@ function mergeOxlintConfigFile(
             imports: [],
             modules: new Map(),
           };
-    if (preparedOxlintConfigs) {
-      plan.completionMarker = oxlintMigrationMarker(
-        fullOxlintPath,
-        file,
-        workspaceRoot ?? projectPath,
-      );
-    }
     migration.migrated = mergeAndRemoveJsonConfig(
       projectPath,
       viteConfig,
@@ -7102,12 +7088,8 @@ function mergeAndRemoveJsonConfig(
         .filter((line) => line !== pendingMarker)
         .join('\n');
     }
-    if (modulePlan && (modulePlan.imports.length || modulePlan.completionMarker)) {
-      content = prependConfigLines(
-        fullViteConfigPath,
-        content,
-        [modulePlan.completionMarker ?? [], modulePlan.imports].flat(),
-      );
+    if (modulePlan?.imports.length) {
+      content = prependConfigLines(fullViteConfigPath, content, modulePlan.imports);
     }
     parseSource(fullViteConfigPath, content);
   } catch (error) {

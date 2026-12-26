@@ -151,9 +151,12 @@ export function oxlintGraphPaths({ configs }: PreparedOxlintConfigs): ReadonlySe
   );
 }
 
+function workspacePath(filename: string, workspaceRoot: string): string {
+  return path.relative(workspaceRoot, filename).split(path.sep).join('/');
+}
+
 function mergedConfigComment(filename: string, workspaceRoot: string): string {
-  const relative = path.relative(workspaceRoot, filename).split(path.sep).join('/');
-  return `// vp migrate: merged ${encodeURIComponent(relative)}`;
+  return `// vp migrate: merged ${encodeURIComponent(workspacePath(filename, workspaceRoot))}`;
 }
 
 /** Whether an earlier run merged the config, even if the config has other settings now. */
@@ -179,9 +182,7 @@ export function oxlintMigrationMarker(
   root: OxlintConfigFile,
   workspaceRoot: string,
 ): string {
-  function relative(filename: string): string {
-    return path.relative(workspaceRoot, filename).split(path.sep).join('/');
-  }
+  const relative = (file: string) => workspacePath(file, workspaceRoot);
   const files = new Set<OxlintConfigFile>();
   collectConfigFiles(root, files);
   const inputs: Array<unknown> = [relative(filename)];
@@ -225,7 +226,7 @@ export function retainConfigPath(filename: string, retained: Set<string>): void 
 /** Retained JSON consumers still need their full inheritance graph on disk. */
 export function removeMigratedOxlintConfigs(
   { configs }: PreparedOxlintConfigs,
-  referenced: ReadonlySet<string> = new Set(),
+  referenced: ReadonlySet<string>,
 ): boolean {
   const files = new Set<OxlintConfigFile>();
   const retained = new Set<OxlintConfigFile>();

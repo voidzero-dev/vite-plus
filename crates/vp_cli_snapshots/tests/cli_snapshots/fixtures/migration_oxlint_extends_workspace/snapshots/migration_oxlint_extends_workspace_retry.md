@@ -52,7 +52,6 @@ VITE+ - The Unified Toolchain for the Web
 ## `vpt print-file packages/b/vite.config.mjs`
 
 ```
-// vp migrate: merged packages%2Fb%2F.oxlintrc.json (e5c417b92177153603bad60d94de6188).
 import oxlintConfig1 from "../a/.oxlintrc.js";
 import oxlintConfig2 from "./extra.js";
 export default {

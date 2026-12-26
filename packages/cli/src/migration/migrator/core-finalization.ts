@@ -437,12 +437,11 @@ export interface StandaloneOxcDetectionOptions {
   includeConflicts?: boolean;
 }
 
-function collectStandaloneOxcConfigFiles(
+function hasStandaloneOxcConfigFile(
   workspaceInfo: CoreMigrationWorkspace,
   mode: 'all' | 'mergeable' | 'actionable' = 'all',
-): Array<string> {
+): boolean {
   const { rootDir, packages, workspacePatterns } = workspaceInfo;
-  const files: Array<string> = [];
   const configs = detectConfigs(rootDir);
   const fullViteConfigPath = configs.viteConfig
     ? path.join(rootDir, configs.viteConfig)
@@ -460,28 +459,22 @@ function collectStandaloneOxcConfigFiles(
     packages,
     workspacePatterns,
   };
-  for (const { file, tool, configKey } of candidates) {
+  return candidates.some(({ file, tool, configKey }) => {
     if (!file || packageDeclaresRuntimeDependency(rootDir, tool)) {
-      continue;
+      return false;
     }
-    if (mode !== 'all') {
-      const reason = getExistingOxcConfigPreserveReason(
-        rootDir,
-        fullViteConfigPath,
-        file,
-        configKey,
-        referenceContext,
-      );
-      if (mode === 'mergeable' && reason !== undefined) {
-        continue;
-      }
-      if (mode === 'actionable' && reason !== undefined && reason !== 'existing-config') {
-        continue;
-      }
+    if (mode === 'all') {
+      return true;
     }
-    files.push(path.join(rootDir, file));
-  }
-  return files;
+    const reason = getExistingOxcConfigPreserveReason(
+      rootDir,
+      fullViteConfigPath,
+      file,
+      configKey,
+      referenceContext,
+    );
+    return reason === undefined || (mode === 'actionable' && reason === 'existing-config');
+  });
 }
 
 /**
@@ -495,7 +488,7 @@ export function hasStandaloneOxcConfigs(
 ): boolean {
   const mode = options?.includeConflicts ? 'actionable' : 'mergeable';
   return (
-    collectStandaloneOxcConfigFiles(workspaceInfo, mode).length > 0 ||
+    hasStandaloneOxcConfigFile(workspaceInfo, mode) ||
     hasPendingOxcModuleConfig(workspaceInfo.rootDir, options?.includeConflicts)
   );
 }
@@ -5397,8 +5390,7 @@ export function finalizeExistingVitePlusFullConfigs(
   const rootDir = workspaceInfo.rootDir;
   const projectPaths = getWorkspaceProjectPaths(workspaceInfo);
   const toolMigrated = eslintMigrated || prettierMigrated || tsupMigrated;
-  const hasStandaloneOxc =
-    mergeStandaloneOxc && collectStandaloneOxcConfigFiles(workspaceInfo).length > 0;
+  const hasStandaloneOxc = mergeStandaloneOxc && hasStandaloneOxcConfigFile(workspaceInfo);
   if (!toolMigrated && !hasStandaloneOxc) {
     return { changed: false, needsInstall: false };
   }

@@ -88,7 +88,8 @@ function mapScripts(
   return Object.fromEntries(
     Object.entries(scripts ?? {}).map(([name, script]) => [
       name,
-      typeof script === 'string' ? update(script) : script,
+      // Only a script that names a config can select one. The native parser is slow in comparison.
+      typeof script === 'string' && script.includes('rc.json') ? update(script) : script,
     ]),
   );
 }
@@ -119,7 +120,7 @@ function dropSelectedConfigs(
 }
 
 /** Put each script on its own line, without an escape such as `\t` right before a file name. */
-function stringifyLines(value: unknown): string {
+function stringifyLines(value: object): string {
   return JSON.stringify(
     value,
     (_, item: unknown) => (typeof item === 'string' ? item.replaceAll(/\s/g, ' ') : item),
@@ -177,16 +178,14 @@ function namedOxcConfigs(
  */
 function findUnmergedConfigs(projects: ReadonlyArray<string>, configs: Array<string>): Set<string> {
   const targets = new Set(configs.map((config) => fs.realpathSync(config)));
-  const unmerged = new Set<string>();
-  for (const directory of projects) {
-    for (const name of [...OXLINT_JSON_CONFIG_FILES, ...OXFMT_JSON_CONFIG_FILES]) {
-      const file = path.join(directory, name);
-      if (fs.existsSync(file) && !targets.has(fs.realpathSync(file))) {
-        unmerged.add(file);
-      }
-    }
-  }
-  return unmerged;
+  const files = projects.flatMap((directory) =>
+    [...OXLINT_JSON_CONFIG_FILES, ...OXFMT_JSON_CONFIG_FILES].map((name) =>
+      path.join(directory, name),
+    ),
+  );
+  return new Set(
+    files.filter((file) => fs.existsSync(file) && !targets.has(fs.realpathSync(file))),
+  );
 }
 
 /**
@@ -297,7 +296,7 @@ export function cleanUpMergedOxcConfigs(
 ): boolean {
   const projects = getWorkspaceProjectPaths({ rootDir, packages });
   const configs = [...merged.keys(), ...mergedBefore];
-  const unmerged = findUnmergedConfigs(configs.length > 0 ? projects : [], configs);
+  const unmerged = findUnmergedConfigs(projects, configs);
   const { references, inherited } = findOxcConfigReferences(
     rootDir,
     projects,
@@ -333,23 +332,17 @@ export function cleanUpMergedOxcConfigs(
     retainConfigPath(file, kept);
   }
   const removed = removeMigratedOxlintConfigs(prepared, new Set(references.keys()));
-  for (const file of merged.keys()) {
+  for (const [file, viteConfig] of merged) {
     if (!prepared.configs.has(file) && !kept.has(configPathInRealDirectory(file))) {
       // Two workspace paths can lead to the same file.
       fs.rmSync(file, { force: true });
-    }
-  }
-  for (const [file, viteConfig] of merged) {
-    if (viteConfig && fs.existsSync(file)) {
-      // Later runs use the marker to see that this is not a new config. A workspace merge has already
-      // added the one for Oxlint.
+    } else if (viteConfig && fs.existsSync(file)) {
+      // Later runs use the marker to see that this is not a new config.
       const marker = OXLINT_CONFIG_NAME.test(path.basename(file))
         ? oxlintMigrationMarker(file, resolveOxlintConfigExtends(file), rootDir)
         : oxfmtMigrationMarker(file, rootDir);
       const source = fs.readFileSync(viteConfig, 'utf8');
-      if (!source.includes(marker)) {
-        fs.writeFileSync(viteConfig, prependConfigLines(viteConfig, source, [marker]));
-      }
+      fs.writeFileSync(viteConfig, prependConfigLines(viteConfig, source, [marker]));
     }
   }
 
