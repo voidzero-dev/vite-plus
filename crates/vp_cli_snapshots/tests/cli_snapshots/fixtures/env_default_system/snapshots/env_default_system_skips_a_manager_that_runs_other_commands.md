@@ -29,7 +29,7 @@ script in selected: the system Node.js
 
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin node report-node.cjs parent selected`
 
-This manager runs `node --version` before each call.
+This manager runs another `node` command before each call.
 
 ```
 parent: the system Node.js

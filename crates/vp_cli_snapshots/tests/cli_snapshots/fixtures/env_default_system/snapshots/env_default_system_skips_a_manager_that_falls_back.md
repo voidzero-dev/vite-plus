@@ -68,9 +68,9 @@ Without another system Node.js, the shim runs the latest LTS.
 node: the managed latest LTS
 ```
 
-## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/path-manager node report-commands.cjs`
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/reading-manager node report-commands.cjs`
 
-This manager runs `node -p process.execPath` to select a Node.js. The question of the shim must not change what it reads.
+This manager reads `node --version` to select a Node.js. The shim answers only the arguments of its question, so the manager reads the real version.
 
 ```
 vp env current: the system Node.js, source: system PATH

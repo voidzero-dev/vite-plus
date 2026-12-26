@@ -26,14 +26,15 @@ const managers = {
     : ['[ "$1" = --conditions ] || set -- --conditions development "$@"', `${shim} "$@"`],
   // Runs another command with the next `node` before the call.
   'helper-manager': windows
-    ? [`${shim} --version >nul || exit /b 1`, `${shim} %*`]
-    : [`${shim} --version > /dev/null || exit 1`, `${shim} "$@"`],
+    ? [`${shim} -p process.version >nul || exit /b 1`, `${shim} %*`]
+    : [`${shim} -p process.version > /dev/null || exit 1`, `${shim} "$@"`],
 };
 if (!windows) {
-  // Selects the Node.js that the next `node` reports.
-  managers['path-manager'] = [
-    `node=$(PATH="$VP_HOME/bin:${path.dirname(system)}" node -p process.execPath)`,
-    '[ -x "$node" ] && exec "$node" "$@"',
+  // Selects a Node.js if the next `node` prints a version.
+  managers['reading-manager'] = [
+    `case "$(PATH="$VP_HOME/bin:${path.dirname(system)}" node --version)" in`,
+    `  v*) exec "${system}" "$@" ;;`,
+    'esac',
     `exec ${shim} "$@"`,
   ];
 }
