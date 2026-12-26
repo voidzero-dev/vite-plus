@@ -37,7 +37,7 @@ pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Opti
 /// when that is the latest LTS.
 pub(crate) async fn resolve(cwd: &AbsolutePath) -> Result<Option<AbsolutePathBuf>, Error> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut skipped = bypass::asked_directories().unwrap_or_default();
+    let mut skipped = bypass::asked_directories("node");
     while let Some((node, _)) =
         bypass::next_system_tool("node", &path, &skipped, cwd, is_outside_vite_plus)
     {

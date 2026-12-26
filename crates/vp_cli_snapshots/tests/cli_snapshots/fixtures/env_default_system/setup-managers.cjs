@@ -29,6 +29,14 @@ const managers = {
     ? [`${shim} --version >nul || exit /b 1`, `${shim} %*`]
     : [`${shim} --version > /dev/null || exit 1`, `${shim} "$@"`],
 };
+if (!windows) {
+  // Selects the Node.js that the next `node` reports.
+  managers['path-manager'] = [
+    `node=$(PATH="$VP_HOME/bin:${path.dirname(system)}" node -p process.execPath)`,
+    '[ -x "$node" ] && exec "$node" "$@"',
+    `exec ${shim} "$@"`,
+  ];
+}
 
 for (const [directory, fallback] of Object.entries(managers)) {
   mkdirSync(directory);

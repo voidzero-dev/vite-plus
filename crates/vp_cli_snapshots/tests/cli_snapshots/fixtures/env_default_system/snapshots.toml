@@ -96,6 +96,7 @@ steps = [
   { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "npm runs on the Node.js that the manager falls back to." },
   { argv = ["node", "report-commands.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "The inspection commands report the Node.js that runs, not the manager." },
   { argv = ["node", "report-node.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager"]], comment = "Without another system Node.js, the shim runs the latest LTS." },
+  { argv = ["node", "report-commands.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/path-manager"]], comment = "This manager runs `node -p process.execPath` to select a Node.js. The question of the shim must not change what it reads." },
 ]
 
 [[case]]

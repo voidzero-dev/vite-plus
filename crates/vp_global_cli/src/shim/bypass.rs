@@ -30,8 +30,9 @@ const MAX_PAUSE_SECONDS: u64 = 10;
 /// question, because a manager can run `node --version` to select a version.
 const VERSION_QUERY: [&str; 2] = ["--version", "--version"];
 
-/// The arguments that ask a `node` for the path of its executable.
-const EXECUTABLE_QUERY: [&str; 2] = ["-p", "process.execPath"];
+/// The arguments that ask a `node` for the path of its executable, with the same
+/// mark. Node.js uses the last `-p`.
+const EXECUTABLE_QUERY: [&str; 4] = ["-p", "process.execPath", "-p", "process.execPath"];
 
 /// The answer of the shim to both questions, which is no version and no path.
 const SHIM_ANSWER: &str = "vite-plus-shim";
@@ -77,6 +78,35 @@ impl Handoff {
 
     fn depth_at(&self, time: u64) -> u32 {
         if time.saturating_sub(self.time) > MAX_PAUSE_SECONDS { 0 } else { self.depth }
+    }
+}
+
+/// The question that a shim asks a tool, for the shims that the tool runs.
+#[derive(Serialize, Deserialize)]
+struct Question {
+    /// The name of the asked tool.
+    tool: String,
+    /// The directories to skip for this tool. They contain the asked manager,
+    /// which can run the shim for other commands too.
+    skipped: Vec<String>,
+}
+
+impl Question {
+    fn from_env() -> Option<Self> {
+        serde_json::from_str(&std::env::var(env_vars::VP_SYSTEM_TOOL_QUERY).ok()?).ok()
+    }
+
+    /// The command that asks the tool at `path` with a `query` in `cwd`.
+    fn command(&self, path: impl AsRef<OsStr>, query: &[&str], cwd: &AbsolutePath) -> Command {
+        let mut command = Command::new(path);
+        command
+            .args(query)
+            .current_dir(cwd.as_path())
+            // User preloads belong to the actual command, not to this question.
+            .env_remove("NODE_OPTIONS")
+            .env(env_vars::VP_SYSTEM_TOOL_QUERY, serde_json::to_string(self).unwrap_or_default())
+            .stdin(Stdio::null());
+        command
     }
 }
 
@@ -138,9 +168,8 @@ pub(super) fn run_next_system_tool(
     let call = call_id(tool, args, cwd);
     let time = now_timestamp();
     let mut depth = 0;
-    let asked = asked_directories();
-    let is_question = asked.is_some();
-    let mut skipped = asked.unwrap_or_default();
+    let is_question = Question::from_env().is_some();
+    let mut skipped = asked_directories(tool);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, cwd, &accept);
     if let Some(previous) = Handoff::from_env() {
@@ -165,9 +194,9 @@ pub(super) fn run_next_system_tool(
                     .any(|(tool, _)| directory_of(tool.as_path()) == directory)
             };
             let came_back = if is_question {
-                // The asked manager is in `skipped`. Another tool that comes back
-                // during the question has no version either. Do not ask it here, or
-                // the questions could start each other without end.
+                // A tool that comes back during a question has no version either. Do
+                // not ask it here, or the questions could start each other without
+                // end.
                 Some(true)
             } else if !is_on_path() && next(&for_manager) == next(&for_program) {
                 // A manager such as Volta removes its directory from PATH before it
@@ -175,7 +204,8 @@ pub(super) fn run_next_system_tool(
                 // matters only if a program can use a manager that was skipped.
                 Some(false)
             } else if is_core_shim_tool(tool) {
-                ask(&previous.tool, &for_manager, cwd, &env)
+                let question = Question { tool: tool.into(), skipped: for_manager.clone() };
+                ask(&previous.tool, &question, cwd, &env)
             } else {
                 // The binary of a package can ignore `--version` and do its work.
                 None
@@ -204,14 +234,14 @@ pub(super) fn run_next_system_tool(
     Outcome::Ran(exec::exec_tool_with_var(&system_path, args, env, handoff))
 }
 
-/// Ask `tool` whether it is a version manager that runs the Vite+ shim in `cwd`.
-/// See [`question`] for `asked`, and [`came_back`] for the result.
+/// Ask the tool at `path` whether it is a version manager that runs the Vite+ shim
+/// in `cwd`. See [`came_back`] for the result.
 ///
 /// The file does not show this: a manager can be a script, a link, or a copy, and
 /// a script can also start a fixed version.
-fn ask(tool: &str, asked: &[String], cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
-    let mut question = question(tool, VERSION_QUERY, asked, cwd);
-    let output = question.envs(env.clone().into_envs()).stderr(Stdio::null()).output();
+fn ask(path: &str, question: &Question, cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
+    let mut command = question.command(path, &VERSION_QUERY, cwd);
+    let output = command.envs(env.clone().into_envs()).stderr(Stdio::null()).output();
     came_back(&output.ok()?)
 }
 
@@ -220,41 +250,24 @@ fn ask(tool: &str, asked: &[String], cwd: &AbsolutePath, env: &ToolPathEnv) -> O
 /// Yarn 4, for example, rejects the second flag.
 fn came_back(output: &Output) -> Option<bool> {
     let stdout = String::from_utf8_lossy(&output.stdout);
+    if is_shim_answer(&stdout) {
+        return Some(true);
+    }
     let last_line = last_line(&stdout);
     let version = last_line.strip_prefix('v').unwrap_or(last_line);
-    if output.status.success() && version.starts_with(|c: char| c.is_ascii_digit()) {
-        return Some(false);
-    }
-    is_shim_answer(&stdout).then_some(true)
+    (output.status.success() && version.starts_with(|c: char| c.is_ascii_digit())).then_some(false)
 }
 
 /// The command that asks `node` for the path of its executable in `cwd`. See
-/// [`question`] for `asked`, and [`read_executable`] for the answer.
+/// [`read_executable`] for the answer. `skipped` contains its directory, see
+/// [`Question`].
 pub(super) fn executable_question(
     node: &AbsolutePath,
-    asked: &[String],
+    skipped: &[String],
     cwd: &AbsolutePath,
 ) -> Command {
-    question(node.as_path(), EXECUTABLE_QUERY, asked, cwd)
-}
-
-/// The command that runs `tool` with a `query` in `cwd`. `asked` contains the
-/// directory of the tool, see [`asked_directories`].
-fn question(
-    tool: impl AsRef<OsStr>,
-    query: [&str; 2],
-    asked: &[String],
-    cwd: &AbsolutePath,
-) -> Command {
-    let mut command = Command::new(tool);
-    command
-        .args(query)
-        .current_dir(cwd.as_path())
-        // User preloads belong to the actual command, not to this question.
-        .env_remove("NODE_OPTIONS")
-        .env(env_vars::VP_SYSTEM_TOOL_QUERY, serde_json::to_string(asked).unwrap_or_default())
-        .stdin(Stdio::null());
-    command
+    let question = Question { tool: "node".into(), skipped: skipped.to_vec() };
+    question.command(node.as_path(), &EXECUTABLE_QUERY, cwd)
 }
 
 /// The answer of a `node` to [`executable_question`].
@@ -272,11 +285,11 @@ pub(super) fn read_executable(output: &Output) -> Answer {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let last_line = last_line(&stdout);
     let success = output.status.success();
-    if success && let Some(node) = AbsolutePathBuf::new(last_line.into()) {
-        return Answer::Node(node);
-    }
     if is_shim_answer(&stdout) {
         return Answer::Shim;
+    }
+    if success && let Some(node) = AbsolutePathBuf::new(last_line.into()) {
+        return Answer::Node(node);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     Answer::Failed(match stderr.trim() {
@@ -296,17 +309,18 @@ fn is_shim_answer(stdout: &str) -> bool {
     stdout.lines().any(|line| line == SHIM_ANSWER)
 }
 
-/// The directories to skip if this process is a part of a question. They contain
-/// the manager that is asked, which can run the shim for other commands too.
-pub(super) fn asked_directories() -> Option<Vec<String>> {
-    let asked = std::env::var(env_vars::VP_SYSTEM_TOOL_QUERY).ok()?;
-    Some(serde_json::from_str(&asked).unwrap_or_default())
+/// The directories to skip for `tool` if this process is a part of a question.
+/// Another tool can be in the same directory, as the `node` that an asked `npm`
+/// needs.
+pub(super) fn asked_directories(tool: &str) -> Vec<String> {
+    let question = Question::from_env().filter(|question| question.tool == tool);
+    question.map(|question| question.skipped).unwrap_or_default()
 }
 
-/// Answer a question, because a version manager runs the shim. Returns `None` if
-/// this run is no question.
-pub(super) fn answer_query(args: &[String]) -> Option<i32> {
-    if !is_query(args) || asked_directories().is_none() {
+/// Answer a question to `tool`, because a version manager runs the shim. Returns
+/// `None` if this run is no question.
+pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
+    if !is_query(args) || Question::from_env()?.tool != tool {
         return None;
     }
     // The manager can leave an unfinished line.
@@ -316,8 +330,9 @@ pub(super) fn answer_query(args: &[String]) -> Option<i32> {
 
 /// A manager can add options to the question, also with a value, as `-r hook.js`.
 fn is_query(args: &[String]) -> bool {
+    let has = |query: &[&str]| args.windows(query.len()).any(|part| part == query);
     args.first().is_some_and(|arg| arg.starts_with('-'))
-        && args.windows(2).any(|pair| pair == VERSION_QUERY || pair == EXECUTABLE_QUERY)
+        && (has(&VERSION_QUERY) || has(&EXECUTABLE_QUERY))
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
@@ -405,6 +420,7 @@ mod tests {
         for (success, stdout, expected) in [
             (true, "\nvite-plus-shim\n", Some(true)),
             (true, "using system node: \r\nvite-plus-shim\r\n\x1b[0m", Some(true)),
+            (true, "\nvite-plus-shim\n12 ms\n", Some(true)),
             (false, "\nvite-plus-shim\n", Some(true)),
             (true, "v22.21.0\n", Some(false)),
             (true, "11.6.2\r\n", Some(false)),
@@ -453,11 +469,12 @@ mod tests {
         assert!(is_query(&VERSION_QUERY));
         assert!(is_query(&["--no-warnings", "--version", "--version", "--verbose"]));
         assert!(is_query(&["-r", "hook.js", "--version", "--version"]));
-        assert!(is_query(&["--no-warnings", "-p", "process.execPath"]));
+        assert!(is_query(&EXECUTABLE_QUERY));
         // A manager can pass the arguments to its own script.
         assert!(!is_query(&["select.js", "--version", "--version"]));
         // A manager can run this itself.
         assert!(!is_query(&["--version"]));
+        assert!(!is_query(&["-p", "process.execPath"]));
     }
 
     #[test]

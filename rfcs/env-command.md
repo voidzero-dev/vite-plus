@@ -587,8 +587,10 @@ the next shim reads the record:
   the shim does not run this check. Volta, for example, removes its directory from
   PATH before it comes back.
 - The manager can also run other commands while the shim asks it, such as
-  `node --version`. The shims of these commands skip the directory of the manager
-  and do not ask it again, or the questions could start each other without end.
+  `node --version`. The shims of the asked tool then skip the directory of the
+  manager. The shims of other tools search all of PATH, because `npm` can need the
+  `node` beside it. No shim asks a tool during a question, or the questions could
+  start each other without end.
 - If the tool gives no answer, the shim skips the directory only in the same
   process. The shim asks only Node.js and the package managers. The binary of a
   global package can ignore `--version` and start its normal work, so the same rule
@@ -993,10 +995,10 @@ projects with a version too.
   no other `node`, the shim runs the latest LTS.
 - **npm shims and `vp` commands**: These need the path of the executable. If the
   file on PATH has no Node.js headers beside it, Vite+ asks it with
-  `-p process.execPath` and `VP_SYSTEM_TOOL_QUERY`, because it can be a version
-  manager that selects another file for each directory. If the manager comes back
-  to the shim, Vite+ skips it and asks the next `node` on PATH. A failure of the
-  manager is an error.
+  `-p process.execPath` twice and `VP_SYSTEM_TOOL_QUERY`, because it can be a
+  version manager that selects another file for each directory. If the manager
+  comes back to the shim, Vite+ skips it and asks the next `node` on PATH. A
+  failure of the manager is an error.
 - **Child PATH**: Scripts of a package manager or a task keep the Node.js of their
   parent. The shims come before the system Node.js, so on Unix a directory in
   `<CACHE>/system-node` that contains only a link to `node` goes first. The

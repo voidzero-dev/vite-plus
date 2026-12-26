@@ -67,3 +67,13 @@ Without another system Node.js, the shim runs the latest LTS.
 ```
 node: the managed latest LTS
 ```
+
+## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/path-manager node report-commands.cjs`
+
+This manager runs `node -p process.execPath` to select a Node.js. The question of the shim must not change what it reads.
+
+```
+vp env current: the system Node.js, source: system PATH
+vp env current shows the version of that Node.js: true
+vp env which: the system Node.js
+```

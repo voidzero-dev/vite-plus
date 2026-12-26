@@ -13,7 +13,7 @@ An external manager can also come back to the Vite+ shim for npm. The shim must 
 
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/exec-manager${PATH_SEPARATOR}${workspace}/system-bin VP_BYPASS=1 npm root`
 
-This manager keeps the process.
+On Unix, this manager keeps the process.
 
 ```
 start: npm in system-bin
