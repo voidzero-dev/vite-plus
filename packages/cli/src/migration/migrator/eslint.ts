@@ -32,11 +32,11 @@ import {
   collectConfigFiles,
   collectInstallDependencyNames,
   getWorkspaceProjectPaths,
-  keepImportedDevDependencies,
   matchSubpathMapTargets,
   prepareOxlintConfigs,
   readRequiredPeers,
   resolveOxlintConfigExtends,
+  RetainedDevDependencies,
   walkAstNodes,
 } from '../migrator.ts';
 import type { EslintPeer, MigrationReport } from '../report.ts';
@@ -294,14 +294,13 @@ export async function migrateEslintToOxlint(
     deleteEslintConfigFiles(target, options?.report, options?.silent);
   }
   const sourceJsPlugins = new Set<string>();
-  const imported = keepImportedDevDependencies(
-    { rootDir: projectPath, packages },
-    'ESLint',
+  const imported = new RetainedDevDependencies({ rootDir: projectPath, packages });
+  imported.scanImports(
     (name) => isEslintEcosystemDep(name) && !preserveJsPlugins.has(name),
-    options?.report,
     (source, file) =>
       addSourceJsPluginNames(resolver, cleanupTargets, file, source, sourceJsPlugins),
   );
+  imported.report('ESLint', options?.report);
   const jsPlugins = new Set([...preserveJsPlugins, ...sourceJsPlugins]);
   const eslintPeers = collectEslintPeers(cleanupTargets, preserveJsPlugins, sourceJsPlugins).filter(
     ({ dir, name }) =>
