@@ -51,7 +51,9 @@ function platformMetadata(packageName, registryBase) {
     version,
     dist: {
       tarball: `${registryBase}/platform.tgz`,
-      integrity: 'sha512-test-only',
+      // Valid SHA-512 syntax lets provenance checks reach the deliberate HTTP
+      // failure at the tarball endpoint without accepting malformed integrity.
+      integrity: `sha512-${'A'.repeat(86)}==`,
       signatures: [{ keyid: 'registry-signature-is-not-provenance', sig: 'test-only' }],
     },
   };
@@ -108,7 +110,9 @@ const server = createServer((request, response) => {
   }
 
   const platformMatch = decodedPath.match(
-    new RegExp(`^/(@voidzero-dev/vite-plus-cli-[a-z0-9-]+)/${version.replaceAll('.', '\\.')}$`),
+    new RegExp(
+      `^/(@voidzero-dev/vite-plus-cli-[a-z0-9-]+)/${version.replaceAll('.', String.raw`\.`)}$`,
+    ),
   );
   if (platformMatch) {
     sendJson(response, 200, platformMetadata(platformMatch[1], registryBase));

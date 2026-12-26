@@ -1,7 +1,13 @@
-use std::ops::Range;
+mod native_preview;
+mod workspace;
+use std::{ops::Range, path::Path};
 
 use ast_grep_core::{Doc, Node, tree_sitter::StrDoc};
 use ast_grep_language::{LanguageExt, SupportLang};
+pub use native_preview::{
+    classify_native_preview_pack_config, rewrite_native_preview_pack_config_to_tsc,
+};
+pub(crate) use workspace::inherits_fixed_extension;
 
 use crate::vite_config::{
     is_direct_recognized_config_object, pair_key_matches, rewrite_pack_dts_generators,
@@ -21,10 +27,20 @@ const ATTW_PROFILE_DEFAULT: &str = concat!(
     "// https://tsdown.dev/options/lint#profiles\n",
     "profile: 'strict'",
 );
+const FIXED_EXTENSION_DEFAULT: &str = concat!(
+    "\n// tsdown <0.16 compatibility: keep the `.js` file names.\n",
+    "// Remove to emit `.mjs` and `.cjs`, and update the paths in package.json.\n",
+    "// https://tsdown.dev/reference/api/Interface.UserConfig#fixedextension\n",
+    "fixedExtension: false",
+);
 
 /// Upgrade the configuration options removed in tsdown 0.23 without evaluating
 /// user code. Only direct pack objects and standalone tsdown configs qualify.
-pub(crate) fn rewrite_pack_config(content: &str, standalone: bool) -> String {
+pub(crate) fn rewrite_pack_config(
+    content: &str,
+    standalone: bool,
+    preserve_legacy_defaults: bool,
+) -> String {
     let grep = SupportLang::TypeScript.ast_grep(content);
     let mut edits = Vec::new();
     for object in grep.root().dfs().filter(|node| node.kind() == "object") {
@@ -35,16 +51,162 @@ pub(crate) fn rewrite_pack_config(content: &str, standalone: bool) -> String {
             continue;
         }
         let source = object.text();
-        let rewritten = rewrite_options(&object);
+        let rewritten = rewrite_options(&object, preserve_legacy_defaults);
         if rewritten != source {
-            let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
-            let indentation: String =
-                line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
-            edits.push((object.range(), indent_compatibility_defaults(&rewritten, &indentation)));
+            edits.push((
+                object.range(),
+                indent_compatibility_defaults(&rewritten, line_indentation(content, &object)),
+            ));
         }
     }
     // Select the declaration generator after the other option edits.
     rewrite_pack_dts_generators(&apply_edits(content, edits, 0), standalone)
+}
+
+/// Since 0.16, tsdown names the output `.mjs` and `.cjs` on Node.js by default,
+/// while package.json still points to the `.js` files.
+pub(crate) fn keep_js_extension(content: &str, standalone: bool) -> String {
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    let mut edits = Vec::new();
+    for object in grep.root().dfs().filter(|node| node.kind() == "object") {
+        if !is_pack_object(&object, standalone) {
+            continue;
+        }
+        let source = object.text();
+        let rewritten = edit_object(&source, |config| {
+            let other_platform = config.value("platform").is_some_and(|platform| {
+                platform.kind() == "string" && platform.text().trim_matches(['\'', '"']) != "node"
+            });
+            // `outExtensions` may name only some of the files, so it needs the default too.
+            if !other_platform {
+                config.set_default("fixedExtension", FIXED_EXTENSION_DEFAULT);
+            }
+        });
+        if rewritten != source {
+            edits.push((
+                object.range(),
+                indent_compatibility_defaults(&rewritten, line_indentation(content, &object)),
+            ));
+        }
+    }
+    apply_edits(content, edits, 0)
+}
+
+/// Read the source toolchain before the migration's final install. Restrict
+/// lookup to this workspace so the CLI's own installation cannot supply the
+/// version. Unknown versions retain the previous conservative behavior.
+pub(crate) fn preserve_legacy_defaults(
+    file: &Path,
+    root: &Path,
+    is_tsdown_config: bool,
+    original_content: &str,
+) -> bool {
+    let Some(directory) = file.parent() else { return true };
+    // Migration retains tsdown.config.* files imported by vite.config.pack.
+    // Their original vite-plus/pack import identifies the bundled toolchain;
+    // newly rewritten tsdown imports must not affect this decision.
+    let legacy = if is_tsdown_config && !imports_bundled_pack(original_content) {
+        standalone_legacy_defaults(directory, root)
+            .or_else(|| bundled_legacy_defaults(directory, root))
+    } else {
+        bundled_legacy_defaults(directory, root)
+            .or_else(|| standalone_legacy_defaults(directory, root))
+    };
+    legacy.unwrap_or(true)
+}
+
+/// Whether the config was written for a tsdown before 0.16. No Vite+ release
+/// that migration upgrades bundles one that old.
+pub(crate) fn expects_js_extension(
+    file: &Path,
+    root: &Path,
+    is_tsdown_config: bool,
+    original_content: &str,
+) -> bool {
+    let Some(directory) = file.parent() else { return false };
+    let written_for_tsdown =
+        is_tsdown_config && imports_any(original_content, &["tsdown", "tsdown/config"]);
+    let bundled = imports_bundled_pack(original_content)
+        || (!written_for_tsdown && bundled_legacy_defaults(directory, root).is_some());
+    !bundled
+        && standalone_version(directory, root)
+            .is_some_and(|version| version < js_semver::Version::new(0, 16, 0))
+}
+
+fn standalone_legacy_defaults(directory: &Path, root: &Path) -> Option<bool> {
+    standalone_version(directory, root).map(|version| is_legacy_version(&version))
+}
+
+fn standalone_version(directory: &Path, root: &Path) -> Option<js_semver::Version> {
+    for current in directory.ancestors().take_while(|directory| directory.starts_with(root)) {
+        let manifest_path = current.join("node_modules/tsdown/package.json");
+        if manifest_path.exists() {
+            let content = std::fs::read_to_string(manifest_path).ok()?;
+            let package: serde_json::Value = serde_json::from_str(&content).ok()?;
+            return js_semver::Version::parse(package.get("version")?.as_str()?).ok();
+        }
+    }
+    None
+}
+
+fn bundled_legacy_defaults(directory: &Path, root: &Path) -> Option<bool> {
+    // Use the same manifest reader and tool lookup as `vp --version`.
+    // Read the project's installed CLI, never the CLI running migration.
+    for current in directory.ancestors().take_while(|directory| directory.starts_with(root)) {
+        let package_dir = current.join("node_modules/vite-plus");
+        let manifest_path = package_dir.join("dist/toolchain.json");
+        if let Ok(manifest_path) = std::fs::canonicalize(&manifest_path)
+            && let Some(manifest_path) = vt_path::AbsolutePath::new(&manifest_path)
+            && let Ok(manifest) = vp_toolchain::load_manifest(manifest_path)
+        {
+            let legacy = vp_toolchain::node_by_id(&manifest, "tsdown")
+                .and_then(|node| node.version.as_deref())
+                .and_then(|version| js_semver::Version::parse(version).ok())
+                .map(|version| is_legacy_version(&version));
+            return Some(legacy.unwrap_or(true));
+        }
+        if package_dir.join("package.json").is_file() {
+            // Releases without a toolchain manifest bundle tsdown <0.23.
+            // Do not inherit a parent CLI's manifest or a direct tsdown version.
+            return Some(true);
+        }
+    }
+    None
+}
+
+fn is_legacy_version(version: &js_semver::Version) -> bool {
+    *version < js_semver::Version::new(0, 23, 0)
+}
+
+fn imports_bundled_pack(content: &str) -> bool {
+    imports_any(content, &["vite-plus/pack"])
+}
+
+fn imports_any(content: &str, modules: &[&str]) -> bool {
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    grep.root().dfs().any(|node| {
+        let source = match node.kind().as_ref() {
+            "import_statement" | "export_statement" => node.field("source"),
+            "call_expression"
+                if node.field("function").is_some_and(|function| {
+                    function.kind() == "import" || function.text() == "require"
+                }) =>
+            {
+                node.field("arguments").and_then(|args| {
+                    args.children().find(|child| child.is_named() && child.kind() != "comment")
+                })
+            }
+            _ => None,
+        };
+        source.is_some_and(|source| {
+            source.kind() == "string" && modules.contains(&source.text().trim_matches(['\'', '"']))
+        })
+    })
+}
+
+fn line_indentation<'a, D: Doc>(content: &'a str, object: &Node<'_, D>) -> &'a str {
+    let line = content[..object.range().start].rsplit('\n').next().unwrap_or_default();
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
 fn indent_compatibility_defaults(source: &str, object_indentation: &str) -> String {
@@ -57,14 +219,17 @@ fn indent_compatibility_defaults(source: &str, object_indentation: &str) -> Stri
         let comment_start = comment.range().start - PREFIX.len();
         let Some(before) = source[..comment_start].strip_suffix('\n') else { continue };
         let start = before.len();
-        let Some(property) = [RESOLVE_DEP_SUBPATH_DEFAULT, ATTW_PROFILE_DEFAULT]
-            .into_iter()
-            .find(|property| source[start..].starts_with(property))
+        let Some(property) =
+            [RESOLVE_DEP_SUBPATH_DEFAULT, ATTW_PROFILE_DEFAULT, FIXED_EXTENSION_DEFAULT]
+                .into_iter()
+                .find(|property| source[start..].starts_with(property))
         else {
             continue;
         };
         let indentation: String = if let Some((_, line)) = before.rsplit_once('\n') {
             line.chars().take_while(|c| matches!(c, ' ' | '\t')).collect()
+        } else if property == FIXED_EXTENSION_DEFAULT {
+            object_indentation.to_owned()
         } else {
             // A new deps object can start on the pack object's first line.
             format!("{object_indentation}  ")
@@ -84,7 +249,12 @@ pub(crate) fn is_pack_object<D: Doc>(object: &Node<'_, D>, standalone: bool) -> 
         }
         let Some(parent) = value.parent() else { break };
         match parent.kind().as_ref() {
-            "array" | "parenthesized_expression" | "satisfies_expression" | "as_expression" => {
+            "array"
+            | "parenthesized_expression"
+            | "satisfies_expression"
+            | "as_expression"
+            | "type_assertion"
+            | "non_null_expression" => {
                 value = parent;
             }
             _ => break,
@@ -254,6 +424,71 @@ pub(crate) fn pack_config_warnings(content: &str, standalone: bool) -> Vec<Strin
     }
 }
 
+/// tsdown 0.23 removed this option and ignores it without a message.
+const REMOVED_SKIP: &str = "skipNodeModulesBundle";
+
+/// Migration upgrades the option in pack configs only. A script passes it to `build()`, and
+/// what the build then bundles depends on where the script runs and which config it loads.
+pub(crate) fn removed_skip_warning(
+    content: &str,
+    is_tsdown_config: bool,
+    is_vite_config: bool,
+) -> Option<String> {
+    if !content.contains(REMOVED_SKIP) {
+        return None;
+    }
+    let is_pack_file = is_tsdown_config || imports_bundled_pack(content);
+    if !is_pack_file && !is_vite_config {
+        return None;
+    }
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    // Other parts of a Vite config, such as plugins, can have an option of this name.
+    let options = if is_pack_file { vec![grep.root()] } else { pack_options(&grep.root()) };
+    let found = options
+        .iter()
+        .flat_map(|node| node.dfs())
+        .any(|node| node.kind() == "object" && find_property(&node, REMOVED_SKIP).is_some());
+    found.then(|| {
+        "Vite+ ignores skipNodeModulesBundle, so the build can bundle different packages than before. \
+         Replace it with deps.neverBundle: \
+         https://viteplus.dev/guide/migrate-rules#replace-skipnodemodulesbundle-by-hand"
+            .to_owned()
+    })
+}
+
+/// Every `pack` property, and the local constants it references.
+fn pack_options<'a, D: Doc>(root: &Node<'a, D>) -> Vec<Node<'a, D>> {
+    let options = root
+        .dfs()
+        .filter(|node| node.kind() == "object")
+        .filter_map(|object| find_property(&object, "pack"))
+        .collect();
+    with_constants(options)
+}
+
+/// Adds the local constants that the options reference.
+fn with_constants<D: Doc>(mut options: Vec<Node<'_, D>>) -> Vec<Node<'_, D>> {
+    let mut index = 0;
+    while let Some(option) = options.get(index).cloned() {
+        for reference in option.dfs().filter(|node| {
+            matches!(node.kind().as_ref(), "identifier" | "shorthand_property_identifier")
+        }) {
+            let Some(mut value) = constant_initializer(&reference) else { continue };
+            // `shared.deps` uses only this option of `shared`.
+            if let Some(member) = reference.parent().and_then(|parent| parent.field("property"))
+                && let Some(member_value) = property_value(&value, &member.text())
+            {
+                value = member_value;
+            }
+            if !options.iter().any(|known| known.range() == value.range()) {
+                options.push(value);
+            }
+        }
+        index += 1;
+    }
+    options
+}
+
 fn has_external_skip<D: Doc>(config: &Node<'_, D>) -> bool {
     if find_property(config, "external").is_none() {
         return false;
@@ -319,7 +554,7 @@ fn is_static_external<D: Doc>(value: &Node<'_, D>) -> bool {
 
 /// Follow a local const binding without replacing the reference or evaluating
 /// its initializer. Stop at shadowing bindings and unsupported lexical scopes.
-fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
+pub(crate) fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, D>> {
     let name = reference.text();
     let mentions_name = |pattern: &Node<'_, D>| pattern.dfs().any(|node| node.text() == name);
     for scope in reference.ancestors() {
@@ -389,12 +624,19 @@ fn constant_initializer<'a, D: Doc>(reference: &Node<'a, D>) -> Option<Node<'a, 
     None
 }
 
-fn rewrite_options<D: Doc>(object: &Node<'_, D>) -> String {
+fn rewrite_options<D: Doc>(object: &Node<'_, D>, preserve_legacy_defaults: bool) -> String {
     // Rolldown can retain the original static matcher while tsdown's deps
     // plugin handles neverBundle: true. Avoid overriding DTS-specific matchers
     // or user inputOptions; those combinations are reported for manual review.
     let source = if has_external_skip(object) {
-        move_option(&object.text(), "external", "inputOptions", "external", false)
+        move_option(
+            &object.text(),
+            "external",
+            "inputOptions",
+            "external",
+            false,
+            preserve_legacy_defaults,
+        )
     } else {
         object.text().into_owned()
     };
@@ -417,7 +659,9 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>) -> String {
                             options.rename("skipNodeModulesBundle", "neverBundle");
                         }
                     }
-                    options.set_default("resolveDepSubpath", RESOLVE_DEP_SUBPATH_DEFAULT);
+                    if preserve_legacy_defaults {
+                        options.set_default("resolveDepSubpath", RESOLVE_DEP_SUBPATH_DEFAULT);
+                    }
                 }
                 "dts" => {
                     if options
@@ -428,7 +672,9 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>) -> String {
                     }
                 }
                 "attw" => {
-                    if options.value("enabled").is_none_or(|value| value.kind() != "false") {
+                    if preserve_legacy_defaults
+                        && options.value("enabled").is_none_or(|value| value.kind() != "false")
+                    {
                         options.set_default("profile", ATTW_PROFILE_DEFAULT);
                     }
                 }
@@ -437,7 +683,7 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>) -> String {
             config.replace_value(name, updated);
         }
     });
-    let source = edit_object(&source, |config| {
+    let mut source = edit_object(&source, |config| {
         config.rename("outExtension", "outExtensions");
         config.rename("publicDir", "copy");
         for (old, new, replacement) in
@@ -454,24 +700,41 @@ fn rewrite_options<D: Doc>(object: &Node<'_, D>) -> String {
                 config.remove(old);
             }
         }
-        if config.value("attw").is_some_and(|value| value.kind() == "true") {
+        if preserve_legacy_defaults
+            && config.value("attw").is_some_and(|value| value.kind() == "true")
+        {
             config.replace_value("attw", format!("{{ {ATTW_PROFILE_DEFAULT} }}"));
         }
     });
-    let source = move_option(&source, "injectStyle", "css", "inject", false);
-    let source = move_option(&source, "inlineOnly", "deps", "onlyBundle", false);
-    let source = move_option(&source, "noExternal", "deps", "alwaysBundle", false);
-    let source = move_option(&source, "skipNodeModulesBundle", "deps", "neverBundle", true);
-    edit_object(&source, |config| {
-        config.set_default("deps", &format!("deps: {{ {RESOLVE_DEP_SUBPATH_DEFAULT} }}"));
-    })
+    for (old, group, new, boolean_only) in [
+        ("injectStyle", "css", "inject", false),
+        ("inlineOnly", "deps", "onlyBundle", false),
+        ("noExternal", "deps", "alwaysBundle", false),
+        ("skipNodeModulesBundle", "deps", "neverBundle", true),
+    ] {
+        source = move_option(&source, old, group, new, boolean_only, preserve_legacy_defaults);
+    }
+    if preserve_legacy_defaults {
+        edit_object(&source, |config| {
+            config.set_default("deps", &format!("deps: {{ {RESOLVE_DEP_SUBPATH_DEFAULT} }}"));
+        })
+    } else {
+        source
+    }
 }
 
-fn move_option(source: &str, old: &str, group: &str, new: &str, boolean: bool) -> String {
+fn move_option(
+    source: &str,
+    old: &str,
+    group: &str,
+    new: &str,
+    boolean_only: bool,
+    preserve_legacy_defaults: bool,
+) -> String {
     edit_object(source, |config| {
         let Some(property) = config.property(old) else { return };
         let value = config.value(old);
-        if boolean {
+        if boolean_only {
             let Some(value) = &value else { return };
             match value.kind().as_ref() {
                 "false" => {
@@ -512,7 +775,7 @@ fn move_option(source: &str, old: &str, group: &str, new: &str, boolean: bool) -
                 config.remove(old);
             }
         } else if config.property(group).is_none() {
-            let defaults = if group == "deps" {
+            let defaults = if preserve_legacy_defaults && group == "deps" {
                 format!(", {RESOLVE_DEP_SUBPATH_DEFAULT}")
             } else {
                 String::new()
@@ -529,10 +792,72 @@ fn move_option(source: &str, old: &str, group: &str, new: &str, boolean: bool) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn modern_toolchains_rename_options_without_inserting_legacy_defaults() {
+        for (options, expected) in [
+            ("{ noExternal: ['foo'], attw: true }", "alwaysBundle: ['foo']"),
+            ("{ inlineOnly: false, attw: {} }", "onlyBundle: false"),
+            ("{ skipNodeModulesBundle: true }", "neverBundle: true"),
+            ("{ deps: { onlyAllowBundle: false }, attw: { enabled: true } }", "onlyBundle: false"),
+            ("{ publicDir: 'public', bundle: false }", "copy: 'public'"),
+        ] {
+            for standalone in [false, true] {
+                let input = if standalone {
+                    format!("export default {options};")
+                } else {
+                    format!("export default {{ pack: {options} }};")
+                };
+                let actual = rewrite_pack_config(&input, standalone, false);
+                assert!(actual.contains(expected), "{actual}");
+                assert!(!actual.contains("resolveDepSubpath"), "{actual}");
+                assert!(!actual.contains("profile:"), "{actual}");
+                assert_eq!(rewrite_pack_config(&actual, standalone, false), actual);
+            }
+        }
+    }
+
+    #[test]
+    fn modern_toolchains_preserve_explicit_compatibility_settings() {
+        for options in [
+            "{ deps: { resolveDepSubpath: true }, attw: { profile: 'strict' } }",
+            "{ deps: { resolveDepSubpath: false }, attw: { profile: 'esm-only' } }",
+        ] {
+            let input = format!("export default {{ pack: {options} }};");
+            assert_eq!(rewrite_pack_config(&input, false, false), input);
+        }
+    }
+
+    #[test]
+    fn keeps_the_js_extension_unless_the_config_decides_it() {
+        for (options, added) in [
+            ("{ entry: 'src/index.ts' }", true),
+            ("{ platform: 'node' }", true),
+            ("{ platform }", true),
+            ("{ platform: 'browser' }", false),
+            ("{ fixedExtension: true }", false),
+            ("{ outExtensions: () => ({ dts: '.d.ts' }) }", true),
+            ("{ ...shared }", false),
+        ] {
+            let input = format!("export default defineConfig([{options}]);");
+            let actual = keep_js_extension(&input, true);
+            assert_eq!(actual.contains("fixedExtension: false"), added, "{actual}");
+            assert_eq!(actual != input, added, "{actual}");
+            assert_eq!(keep_js_extension(&actual, true), actual);
+        }
+        assert_eq!(
+            keep_js_extension("export default {\n  dts: true,\n};", true),
+            "export default { \n  // tsdown <0.16 compatibility: keep the `.js` file names.\n  // Remove to emit `.mjs` and `.cjs`, and update the paths in package.json.\n  // https://tsdown.dev/reference/api/Interface.UserConfig#fixedextension\n  fixedExtension: false,\n  dts: true,\n};"
+        );
+    }
+
     fn migrate(options: &str) -> String {
         let input = format!("export default defineConfig({{ pack: {options} }});");
-        let actual = rewrite_pack_config(&input, false);
-        assert_eq!(rewrite_pack_config(&actual, false), actual, "migration must be idempotent");
+        let actual = rewrite_pack_config(&input, false, true);
+        assert_eq!(
+            rewrite_pack_config(&actual, false, true),
+            actual,
+            "migration must be idempotent"
+        );
         let grep = SupportLang::TypeScript.ast_grep(&actual);
         assert!(!grep.root().dfs().any(|node| node.kind() == "ERROR"), "{actual}");
         actual
@@ -590,14 +915,14 @@ mod tests {
             let input = format!(
                 "export default defineConfig(() => ({{ noExternal(id) {{ /* match */ return id === 'foo'; }}{deps} }}));"
             );
-            let actual = rewrite_pack_config(&input, true);
+            let actual = rewrite_pack_config(&input, true, true);
             assert!(
                 actual.contains("alwaysBundle(id) { /* match */ return id === 'foo'; }"),
                 "{actual}"
             );
             assert!(!actual.contains("noExternal"), "{actual}");
             assert!(pack_config_warnings(&actual, true).is_empty());
-            assert_eq!(rewrite_pack_config(&actual, true), actual);
+            assert_eq!(rewrite_pack_config(&actual, true, true), actual);
         }
     }
 
@@ -653,7 +978,7 @@ mod tests {
                     ),
                 ] {
                     let input = format!("{declarations}\n{config}");
-                    let actual = rewrite_pack_config(&input, standalone);
+                    let actual = rewrite_pack_config(&input, standalone, true);
                     assert!(actual.starts_with(declarations), "{actual}");
                     assert!(
                         actual.contains("inputOptions: { external: externalOptions }"),
@@ -662,12 +987,12 @@ mod tests {
                     assert!(actual.contains("neverBundle: true"), "{actual}");
                     assert!(!actual.contains("skipNodeModulesBundle"), "{actual}");
                     assert!(pack_config_warnings(&actual, standalone).is_empty());
-                    assert_eq!(rewrite_pack_config(&actual, standalone), actual);
+                    assert_eq!(rewrite_pack_config(&actual, standalone, true), actual);
                 }
             }
         }
         let input = "export default defineConfig(() => { const external = ['foo']; return { pack: { external, skipNodeModulesBundle: true } }; });";
-        let actual = rewrite_pack_config(input, false);
+        let actual = rewrite_pack_config(input, false, true);
         assert!(actual.contains("inputOptions: { external: external }"), "{actual}");
         assert!(!actual.contains("skipNodeModulesBundle"), "{actual}");
         assert!(pack_config_warnings(&actual, false).is_empty());
@@ -686,7 +1011,7 @@ mod tests {
             "const externalOptions = ['foo']; export default defineConfig(() => { const externalOptions = '/foo/'; return { pack: { external: externalOptions, skipNodeModulesBundle: true } }; });",
             "const externalOptions = ['foo']; export default defineConfig(() => { if (custom) { var externalOptions = getExternal(); } return { pack: { external: externalOptions, skipNodeModulesBundle: true } }; });",
         ] {
-            assert_eq!(rewrite_pack_config(input, false), input);
+            assert_eq!(rewrite_pack_config(input, false, true), input);
             assert_eq!(pack_config_warnings(input, false), [EXTERNAL_SKIP_WARNING]);
         }
     }
@@ -708,12 +1033,12 @@ mod tests {
                 let input = format!(
                     "export default {{ pack: {{ {options}, {skip}, bundle: false, dts: {{ tsgo: true }} }} }};"
                 );
-                assert_eq!(rewrite_pack_config(&input, false), input);
+                assert_eq!(rewrite_pack_config(&input, false, true), input);
                 assert_eq!(pack_config_warnings(&input, false), [EXTERNAL_SKIP_WARNING]);
             }
         }
         let input = "export default { pack: { external: ['foo'], deps: { skipNodeModulesBundle: true, dts: { neverBundle: ['types'] } } } };";
-        assert_eq!(rewrite_pack_config(input, false), input);
+        assert_eq!(rewrite_pack_config(input, false, true), input);
         assert_eq!(pack_config_warnings(input, false), [EXTERNAL_SKIP_WARNING]);
         for input in [
             "export default { pack: { external: ['foo'], skipNodeModulesBundle: false } };",
@@ -731,22 +1056,27 @@ mod tests {
             "export default defineConfig(() => ([{ bundle: false, dts: { tsgo: true } }]));",
             "export default defineConfig(() => (({ bundle: false, dts: { tsgo: true } }) satisfies UserConfig));",
             "export default defineConfig(() => { return { bundle: false, dts: { tsgo: true } }; });",
+            "export default defineConfig(() => ({ bundle: false, dts: { tsgo: true } }) as UserConfig);",
+            "export default defineConfig((() => ({ bundle: false, dts: { tsgo: true } })) as UserConfigFn);",
+            "export default defineConfig(<UserConfigFn>(() => ({ bundle: false, dts: { tsgo: true } })));",
+            "export default defineConfig((() => ({ bundle: false, dts: { tsgo: true } }))!);",
+            "export default defineConfig((() => { return { bundle: false, dts: { tsgo: true } }; }) satisfies UserConfigFn);",
         ] {
-            let actual = rewrite_pack_config(input, true);
+            let actual = rewrite_pack_config(input, true, true);
             assert!(actual.contains("unbundle: true"), "{actual}");
             assert!(actual.contains("generator: 'tsgo'"), "{actual}");
             assert!(!actual.contains("tsgo: true"), "{actual}");
-            assert_eq!(rewrite_pack_config(&actual, true), actual);
+            assert_eq!(rewrite_pack_config(&actual, true, true), actual);
         }
     }
 
     #[test]
     fn renames_method_options_without_changing_bodies() {
         let input = "export default defineConfig({ outExtension() { return { js: '.custom.js' }; }, async 'publicDir'() { /* assets */ return ['assets']; } });";
-        let actual = rewrite_pack_config(input, true);
+        let actual = rewrite_pack_config(input, true, true);
         assert!(actual.contains("outExtensions() { return { js: '.custom.js' }; }"), "{actual}");
         assert!(actual.contains("async copy() { /* assets */ return ['assets']; }"), "{actual}");
-        assert_eq!(rewrite_pack_config(&actual, true), actual);
+        assert_eq!(rewrite_pack_config(&actual, true, true), actual);
     }
 
     #[test]
@@ -806,11 +1136,11 @@ mod tests {
     #[test]
     fn nested_define_config_calls_are_not_pack_configs() {
         let input = "export default defineConfig({ plugins: [defineConfig({ bundle: false, dts: { tsgo: true } })] });";
-        let actual = rewrite_pack_config(input, true);
+        let actual = rewrite_pack_config(input, true, true);
         assert!(actual.contains("plugins: [defineConfig({ bundle: false, dts: { tsgo: true } })]"));
         assert_eq!(actual.matches("resolveDepSubpath").count(), 1);
-        assert_eq!(rewrite_pack_config(&actual, true), actual);
-        assert_eq!(rewrite_pack_config(input, false), input);
+        assert_eq!(rewrite_pack_config(&actual, true, true), actual);
+        assert_eq!(rewrite_pack_config(input, false, true), input);
     }
 
     #[test]
@@ -886,7 +1216,7 @@ mod tests {
             "{ dts: { tsgo: true, tsgo: false }, deps: { resolveDepSubpath: true } }",
         ] {
             let input = format!("export default {{ pack: {options} }};");
-            assert_eq!(rewrite_pack_config(&input, false), input);
+            assert_eq!(rewrite_pack_config(&input, false, true), input);
         }
         let actual = migrate(
             "{ publicDir: 'old', copy: 'new', injectStyle: true, css: cssOptions, inlineOnly: ['x'], deps: { onlyBundle: ['y'], resolveDepSubpath: false }, dts: { ...dtsOptions, cjsReexport: true }, attw: attwOptions }",
@@ -916,19 +1246,49 @@ mod tests {
             ),
             ("export default { pack: ({ bundle: false } satisfies PackConfig) };", false),
             ("export default { pack: { \"bundle\": false, \"dts\": { \"tsgo\": true } } };", false),
+            ("export default defineConfig({ pack: { bundle: false } } as UserConfig);", false),
+            ("export default defineConfig(({ pack: { bundle: false } }));", false),
+            ("export default defineConfig(<UserConfig>{ pack: { bundle: false } });", false),
+            ("export default defineConfig({ pack: <PackConfig>{ bundle: false } });", false),
+            (
+                "export default defineConfig(() => ({ pack: { bundle: false } }) as UserConfig);",
+                false,
+            ),
+            (
+                "export default defineConfig(() => ({ pack: { bundle: false } } satisfies UserConfig));",
+                false,
+            ),
+            (
+                "export default defineConfig((() => ({ pack: { bundle: false } })) as UserConfigFn);",
+                false,
+            ),
+            (
+                "export default defineConfig(() => { return { pack: { bundle: false } } as UserConfig; });",
+                false,
+            ),
+            (
+                "export default defineConfig(() => { return ({ pack: { bundle: false } }); });",
+                false,
+            ),
+            (
+                "export default defineConfig(<UserConfigFn>((() => { return { pack: { bundle: false } }; }) satisfies UserConfigFn)!);",
+                false,
+            ),
         ] {
-            let actual = rewrite_pack_config(input, standalone);
+            let actual = rewrite_pack_config(input, standalone, true);
             assert!(!actual.contains("bundle: false"), "{actual}");
             assert!(actual.contains("resolveDepSubpath: true"), "{actual}");
-            assert_eq!(rewrite_pack_config(&actual, standalone), actual);
+            assert_eq!(rewrite_pack_config(&actual, standalone, true), actual);
         }
         for input in [
             "export default { publicDir: 'vite-public', plugins: [plugin({ bundle: false })] };",
             "export default { test: { pack: { bundle: false } } };",
             "export default defineConfig({ plugins: [{ config() { return { pack: { bundle: false } }; } }] });",
             "const config = { bundle: false }; export default config;",
+            "export default defineConfig(() => { function* pack() { return { pack: { bundle: false } }; } return pack().next().value; });",
+            "export default defineConfig(wrap((() => ({ pack: { bundle: false } })) as Fn));",
         ] {
-            assert_eq!(rewrite_pack_config(input, false), input);
+            assert_eq!(rewrite_pack_config(input, false, true), input);
         }
     }
 
@@ -984,7 +1344,7 @@ mod tests {
                 } else {
                     format!("export default {{ pack: {options} }};")
                 };
-                let actual = rewrite_pack_config(&input, standalone);
+                let actual = rewrite_pack_config(&input, standalone, true);
                 assert!(
                     actual
                         .contains("https://tsdown.dev/options/dependencies#deps-resolvedepsubpath"),
@@ -992,7 +1352,7 @@ mod tests {
                 );
                 assert!(actual.contains("https://tsdown.dev/options/lint#profiles"), "{actual}");
                 assert_eq!(actual.matches("// tsdown <0.23 compatibility:").count(), 2, "{actual}");
-                assert_eq!(rewrite_pack_config(&actual, standalone), actual);
+                assert_eq!(rewrite_pack_config(&actual, standalone, true), actual);
                 let grep = SupportLang::TypeScript.ast_grep(&actual);
                 assert!(!grep.root().dfs().any(|node| node.kind() == "ERROR"), "{actual}");
             }
@@ -1010,7 +1370,7 @@ mod tests {
             "{ deps: { resolveDepSubpath: true } }",
         ] {
             let input = format!("export default {{ pack: {options} }};");
-            assert_eq!(rewrite_pack_config(&input, false), input);
+            assert_eq!(rewrite_pack_config(&input, false, true), input);
         }
     }
 
@@ -1024,8 +1384,8 @@ mod tests {
         assert!(actual.contains(&banner), "{actual}");
 
         let input = "export default {\n  pack: [\n    { entry: 'src/index.ts' },\n  ],\n};";
-        let actual = rewrite_pack_config(input, false);
+        let actual = rewrite_pack_config(input, false, true);
         assert!(actual.contains("\n        // tsdown <0.23 compatibility:"), "{actual}");
-        assert_eq!(rewrite_pack_config(&actual, false), actual);
+        assert_eq!(rewrite_pack_config(&actual, false, true), actual);
     }
 }

@@ -1,0 +1,8 @@
+{
+  "name": "migration-skip-installed-packages",
+  "packageManager": "npm@10.9.4",
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vitest": "^4.0.0"
+  }
+}

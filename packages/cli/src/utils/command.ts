@@ -1,10 +1,11 @@
 import { constants } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 import spawn from 'cross-spawn';
 
 export interface RunCommandOptions {
   command: string;
-  args: string[];
+  args: Array<string>;
   cwd: string;
   envs: NodeJS.ProcessEnv;
   /**
@@ -13,6 +14,20 @@ export interface RunCommandOptions {
    */
   timeoutMs?: number;
 }
+
+/** Options of `runCommand`, which shows the output of the child in the terminal. */
+export interface RunInteractiveCommandOptions extends Omit<RunCommandOptions, 'timeoutMs'> {
+  /**
+   * Keep this process alive when it gets SIGINT, SIGTERM, or SIGHUP while the
+   * child runs, so the caller can clean up after the child exits. The terminal
+   * sends Ctrl-C to the child too; SIGTERM and SIGHUP pass on to the child.
+   */
+  outliveSignals?: boolean;
+}
+
+const FORWARDED_SIGNALS = ['SIGTERM', 'SIGHUP'] as const;
+// A SIGINT listener stops Node.js from exiting on Ctrl-C.
+function ignoreInterrupt() {}
 
 export interface ExecutionResult {
   exitCode: number;
@@ -23,7 +38,28 @@ export interface RunCommandResult extends ExecutionResult {
   stderr: Buffer;
 }
 
-function exitCodeFromClose(code: number | null, signal: NodeJS.Signals | null) {
+/** Run this CLI version even when a package-manager launcher does not expose `vp` on PATH. */
+export function getVpCommand(
+  args: Array<string>,
+  command = process.env.VP_CLI_BIN,
+): Pick<RunCommandOptions, 'command' | 'args'> {
+  if (command !== undefined) {
+    return { command, args };
+  }
+  return getLocalVpCommand(args);
+}
+
+/** Run this `vite-plus` package with the current Node.js, even when an older global `vp` launched it. */
+export function getLocalVpCommand(
+  args: Array<string>,
+): Pick<RunCommandOptions, 'command' | 'args'> {
+  return {
+    command: process.execPath,
+    args: [fileURLToPath(import.meta.resolve('vite-plus/bin')), ...args],
+  };
+}
+
+export function exitCodeFromClose(code: number | null, signal: NodeJS.Signals | null) {
   if (code !== null) {
     return code;
   }
@@ -41,8 +77,8 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
     env: options.envs,
   });
   const promise = new Promise<RunCommandResult>((resolve, reject) => {
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+    const stdout: Array<Buffer> = [];
+    const stderr: Array<Buffer> = [];
     let timedOut = false;
     // SIGKILL rather than SIGTERM: the timeout exists for children wedged in
     // arbitrary user code, which a catchable signal may never interrupt.
@@ -51,19 +87,22 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
         ? undefined
         : setTimeout(() => {
             timedOut = true;
+            reject(new Error(`Command timed out after ${options.timeoutMs}ms: ${options.command}`));
             child.kill('SIGKILL');
+            // Descendants can keep the pipes open and delay 'close' indefinitely.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
           }, options.timeoutMs);
     timer?.unref();
-    child.stdout?.on('data', (data) => {
+    child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
     });
-    child.stderr?.on('data', (data) => {
+    child.stderr?.on('data', (data: Buffer) => {
       stderr.push(data);
     });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
       if (timedOut) {
-        reject(new Error(`Command timed out after ${options.timeoutMs}ms: ${options.command}`));
         return;
       }
       resolve({
@@ -80,18 +119,62 @@ export async function runCommandSilently(options: RunCommandOptions): Promise<Ru
   return await promise;
 }
 
-export async function runCommand(options: RunCommandOptions): Promise<ExecutionResult> {
+export async function runCommand(options: RunInteractiveCommandOptions): Promise<ExecutionResult> {
   const child = spawn(options.command, options.args, {
     stdio: 'inherit',
     cwd: options.cwd,
     env: options.envs,
   });
+  const forward = (signal: NodeJS.Signals) => child.kill(signal);
+  if (options.outliveSignals) {
+    process.on('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.on(signal, forward);
+    }
+  }
+  const stopOutliving = () => {
+    process.off('SIGINT', ignoreInterrupt);
+    for (const signal of FORWARDED_SIGNALS) {
+      process.off(signal, forward);
+    }
+  };
   return new Promise<ExecutionResult>((resolve, reject) => {
     child.on('close', (code, signal) => {
+      stopOutliving();
       resolve({ exitCode: exitCodeFromClose(code, signal) });
     });
     child.on('error', (err) => {
+      stopOutliving();
       reject(err);
     });
   });
+}
+
+// Keep each argument list of a command that takes many paths, such as
+// `vp fmt <...paths>` or `git restore -- <...paths>`, well under the OS
+// command-line limit. A large monorepo can change thousands of files, so the
+// path list is split into batches to avoid a spawn failure. The limit differs
+// sharply by platform: ARG_MAX is ~256KB on macOS, but Windows CreateProcess
+// caps the whole joined command line at 32,767 characters (shared with the
+// node path and CLI entry).
+const MAX_PATH_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
+
+export function chunkPathsByArgLength(paths: Array<string>): Array<Array<string>> {
+  const chunks: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let currentBytes = 0;
+  for (const filePath of paths) {
+    const bytes = Buffer.byteLength(filePath) + 1; // +1 for the argument separator
+    if (current.length > 0 && currentBytes + bytes > MAX_PATH_ARG_BYTES) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(filePath);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
 }

@@ -8,5 +8,5 @@ intentionally use an invalid port (exceeds 0-65535) to trigger port error
 
 ```
 error when starting dev server:
-Error: No available ports found between 12312312312 and 65535
+  Error: No available ports found between 12312312312 and 65535
 ```

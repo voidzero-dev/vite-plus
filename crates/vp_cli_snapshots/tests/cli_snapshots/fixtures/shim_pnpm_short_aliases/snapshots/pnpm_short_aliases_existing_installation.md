@@ -16,7 +16,7 @@ pn and pnx use the selected pnpm and dlx binaries
 ```
 VITE+ - The Unified Toolchain for the Web
 
-<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm
+<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm
   Package:    pnpm@10.18.0
   Source:     <workspace>/package.json
 ```
@@ -26,7 +26,7 @@ VITE+ - The Unified Toolchain for the Web
 ```
 VITE+ - The Unified Toolchain for the Web
 
-<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx
+<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx
   Package:    pnpm@10.18.0
   Source:     <workspace>/package.json
 ```

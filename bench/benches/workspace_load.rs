@@ -1,6 +1,6 @@
 #![allow(clippy::allow_attributes, clippy::disallowed_types)]
 
-use std::{hint::black_box, path::PathBuf};
+use std::{hint::black_box, path::PathBuf, sync::Arc};
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rustc_hash::FxHashMap;
@@ -50,6 +50,8 @@ impl BenchSessionConfig {
             command_handler: &mut self.command_handler,
             user_config_loader: &mut self.user_config_loader,
             program_name: Str::from("vp"),
+            extra_untracked_env: Vec::new(),
+            remote_cache_tls: Arc::new(vt::remote_cache::TlsConfig::default),
         }
     }
 }
@@ -62,7 +64,8 @@ fn bench_workspace_load(c: &mut Criterion) {
 
     let runtime = Runtime::new().unwrap();
 
-    // Session::ensure_task_graph_loaded benchmark
+    // Session::task_graph loads the package list and root config; reading
+    // every task loads the other packages' configs, as listing tasks does.
     let mut session_group = c.benchmark_group("session_task_graph_load");
     session_group.measurement_time(std::time::Duration::from_secs(10));
 
@@ -70,15 +73,14 @@ fn bench_workspace_load(c: &mut Criterion) {
         b.iter(|| {
             runtime.block_on(async {
                 let mut owned_callbacks = BenchSessionConfig::default();
-                let mut session = Session::init_with(
+                let session = Session::init_with(
                     FxHashMap::default(),
                     fixture_path.clone().into(),
                     owned_callbacks.as_callbacks(),
                 )
                 .expect("Failed to create session");
-                black_box(
-                    session.ensure_task_graph_loaded().await.expect("Failed to load task graph"),
-                );
+                let task_graph = session.task_graph().await.expect("Failed to load task graph");
+                black_box(task_graph.tasks().await.expect("Failed to load tasks"));
             });
         });
     });
@@ -87,15 +89,14 @@ fn bench_workspace_load(c: &mut Criterion) {
         b.iter(|| {
             runtime.block_on(async {
                 let mut owned_callbacks = BenchSessionConfig::default();
-                let mut session = Session::init_with(
+                let session = Session::init_with(
                     FxHashMap::default(),
                     path.clone().into(),
                     owned_callbacks.as_callbacks(),
                 )
                 .expect("Failed to create session");
-                black_box(
-                    session.ensure_task_graph_loaded().await.expect("Failed to load task graph"),
-                );
+                let task_graph = session.task_graph().await.expect("Failed to load task graph");
+                black_box(task_graph.tasks().await.expect("Failed to load tasks"));
             });
         });
     });

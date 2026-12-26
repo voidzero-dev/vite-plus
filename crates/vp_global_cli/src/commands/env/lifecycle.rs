@@ -1,10 +1,12 @@
-use std::process::ExitStatus;
+use std::{path::PathBuf, process::ExitStatus};
 
-use vp_pm_cli::{download_package_manager, resolve_package_manager_version};
+use vp_pm_cli::{download_package_manager_for_cwd, resolve_package_manager_version_for_cwd};
 use vt_path::AbsolutePathBuf;
 
 use super::{
-    config, package_manager,
+    config,
+    list::package_manager_version_dirs,
+    package_manager,
     spec::{EnvScope, EnvSpecs},
 };
 use crate::{cli::exit_status, error::Error};
@@ -64,7 +66,7 @@ pub(crate) async fn install(
 
     if scope.includes_package_managers() {
         let requested = if let Some((kind, selector, hash)) = specs.package_manager {
-            let version = resolve_package_manager_version(kind, &selector).await?;
+            let version = resolve_package_manager_version_for_cwd(&cwd, kind, &selector).await?;
             Some((kind, version, hash))
         } else if let EnvScope::PackageManager(kind) = scope {
             let resolution = package_manager::resolve_current_or_fallback_for(&cwd, kind).await?;
@@ -74,7 +76,7 @@ pub(crate) async fn install(
                 resolution.hash.map(|hash| hash.to_string()),
             ))
         } else {
-            package_manager::resolve_current(&cwd).await?.map(|current| {
+            package_manager::resolve_current_in(&cwd, scope).await?.map(|current| {
                 (
                     current.package_manager_type,
                     current.version,
@@ -84,7 +86,7 @@ pub(crate) async fn install(
         };
         if let Some((kind, version, hash)) = requested {
             vp_shared::output::print_stdout_line(format_args!("Installing {kind} v{version}..."));
-            download_package_manager(kind, &version, hash.as_deref()).await?;
+            download_package_manager_for_cwd(&cwd, kind, &version, hash.as_deref()).await?;
             vp_shared::output::print_stdout_line(format_args!("Installed {kind} v{version}"));
         }
     }
@@ -97,11 +99,9 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     let package_manager = specs
         .package_manager
         .map(|(kind, version, _)| {
-            node_semver::Version::parse(&version)
-                .map(|version| (kind, version.to_string()))
-                .map_err(|_| {
-                    Error::Other("uninstall requires exact package-manager versions".into())
-                })
+            js_semver::Version::parse(&version).map(|version| (kind, version.to_string())).map_err(
+                |_| Error::Other("uninstall requires exact package-manager versions".into()),
+            )
         })
         .transpose()?;
     let node = match specs.node {
@@ -113,27 +113,108 @@ pub(crate) async fn uninstall(specs: Vec<String>) -> Result<ExitStatus, Error> {
     };
 
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
-    let mut targets = Vec::new();
+    // One package-manager version can have several registry, pinned and legacy installs.
+    let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
     if let Some(version) = node {
         targets.push((
             format!("Node.js v{version}"),
-            home.join("js_runtime").join("node").join(version),
+            vec![
+                vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &version)
+                    .install_dir
+                    .into_path_buf(),
+            ],
         ));
     }
     if let Some((kind, version)) = package_manager {
+        let family = home.join("package_manager").join(kind.to_string());
         targets.push((
             format!("{kind} v{version}"),
-            home.join("package_manager").join(kind.to_string()).join(version),
+            package_manager_version_dirs(family.as_path(), &version),
         ));
     }
-    for (label, target) in &targets {
-        if !target.as_path().exists() {
+    for (label, dirs) in &targets {
+        if !dirs.iter().any(|dir| dir.exists()) {
             return Err(Error::Other(format!("{label} is not installed").into()));
         }
     }
-    for (label, target) in targets {
-        tokio::fs::remove_dir_all(target.as_path()).await?;
+    for (label, dirs) in targets {
+        for dir in dirs {
+            if dir.exists() {
+                tokio::fs::remove_dir_all(&dir).await?;
+            }
+        }
         vp_shared::output::print_stdout_line(format_args!("Uninstalled {label}"));
     }
     Ok(ExitStatus::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Create a package-manager install directory so the version directory exists.
+    fn seed(install_dir: &std::path::Path) {
+        std::fs::create_dir_all(install_dir.join("bin")).unwrap();
+        std::fs::write(install_dir.join("bin/pnpm.cjs"), "cli").unwrap();
+    }
+
+    async fn run_uninstall(vp_home: &std::path::Path) -> Result<ExitStatus, Error> {
+        vp_shared::EnvConfig::with_vars_async(
+            [(vp_shared::env_vars::VP_HOME, vp_home.as_os_str())],
+            |_| async { uninstall(vec!["pnpm@10.34.7".to_string()]).await },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn uninstall_removes_a_pinned_only_install() {
+        let temp = TempDir::new().unwrap();
+        let cache_version = temp.path().join("package_manager/pnpm/.cache-v1/10.34.7");
+        seed(&cache_version.join("p-0123456789abcdef0123456789abcdef/pnpm"));
+
+        assert!(run_uninstall(temp.path()).await.unwrap().success());
+        assert!(!cache_version.exists(), "the pinned install must be removed");
+    }
+
+    #[tokio::test]
+    async fn uninstall_removes_a_legacy_only_install() {
+        let temp = TempDir::new().unwrap();
+        let unpinned_version = temp.path().join("package_manager/pnpm/10.34.7");
+        seed(&unpinned_version.join("pnpm"));
+
+        assert!(run_uninstall(temp.path()).await.unwrap().success());
+        assert!(!unpinned_version.exists(), "the unpinned install must be removed");
+    }
+
+    #[tokio::test]
+    async fn uninstall_removes_all_copies_of_a_version() {
+        let temp = TempDir::new().unwrap();
+        let unpinned_version = temp.path().join("package_manager/pnpm/10.34.7");
+        let cache_version = temp.path().join("package_manager/pnpm/.cache-v1/10.34.7");
+        let legacy_verified = temp.path().join("package_manager/pnpm/.verified-v1/10.34.7");
+        seed(&unpinned_version.join("pnpm"));
+        for hash in ["00000000000000000000000000000000", "11111111111111111111111111111111"] {
+            seed(&cache_version.join(format!("r-{hash}/pnpm")));
+            seed(&cache_version.join(format!("p-{hash}/pnpm")));
+        }
+        let legacy_key = legacy_verified.join("00000000000000000000000000000000");
+        seed(&legacy_key.join("pnpm"));
+        std::fs::write(legacy_key.join("verified.json"), "{}").unwrap();
+
+        assert!(run_uninstall(temp.path()).await.unwrap().success());
+        assert!(!unpinned_version.exists(), "the unpinned install must be removed");
+        assert!(!cache_version.exists(), "all registry and pinned keys must be removed");
+        assert!(!legacy_verified.exists(), "legacy pins and their records must be removed");
+    }
+
+    #[tokio::test]
+    async fn uninstall_reports_an_absent_manager() {
+        let temp = TempDir::new().unwrap();
+        assert!(
+            run_uninstall(temp.path()).await.is_err(),
+            "uninstall must fail when no install exists"
+        );
+    }
 }

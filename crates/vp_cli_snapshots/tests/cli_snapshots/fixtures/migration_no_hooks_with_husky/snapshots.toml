@@ -1,10 +1,17 @@
 [[case]]
 name = "migration_no_hooks_with_husky"
 vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
 steps = [
-  { argv = ["git", "init"], snapshot = false, continue-on-failure = true },
-  { argv = ["vp", "migrate", "--no-hooks", "--no-interactive"], comment = "--no-hooks should keep husky/lint-staged and preserve config", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "package.json"], comment = "prepare script, lint-staged config, check-staged script, and deps should all be preserved", continue-on-failure = true },
-  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "check pnpm-workspace.yaml has overrides and catalog", continue-on-failure = true },
-  { argv = ["vpt", "stat-file", ".husky", "--assert-not", "dir"], comment = "no .husky directory", continue-on-failure = true },
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=Vite Plus", "-c", "user.email=vite-plus@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "init"], snapshot = false },
+  { argv = ["git", "config", "--local", "core.hooksPath", ".custom-hooks"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-hooks", "--no-interactive"], comment = "--no-hooks should keep husky/lint-staged and preserve config" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "prepare script, lint-staged config, check-staged script, and deps should all be preserved" },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "check pnpm-workspace.yaml has overrides and catalog" },
+  { argv = ["git", "config", "--local", "core.hooksPath"], comment = "The `prepare: husky` script must not replace the custom hooks path during migration installs." },
+  { argv = ["vpt", "stat-file", ".husky"], comment = "no .husky directory" },
 ]

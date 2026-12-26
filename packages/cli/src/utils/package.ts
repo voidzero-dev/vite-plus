@@ -3,8 +3,18 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { VITE_PLUS_NAME } from './constants.ts';
+import type { JsonObject } from './json-value.ts';
+import { isJsonObject, isObjectValue } from './json-value.ts';
 import { readJsonFile } from './json.ts';
 import { fetchNpmResource, getNpmRegistry } from './npm-config.ts';
+
+/** Split `@scope/name@1.0.0` or `name@file:a.tgz` into the name and the rest. */
+export function splitPackageSpecifier(specifier: string): { name: string; version: string } {
+  const at = specifier.indexOf('@', specifier.startsWith('@') ? 1 : 0);
+  return at > 0
+    ? { name: specifier.slice(0, at), version: specifier.slice(at + 1) }
+    : { name: specifier, version: '' };
+}
 
 export function getScopeFromPackageName(packageName: string): string {
   if (packageName.startsWith('@')) {
@@ -15,7 +25,7 @@ export function getScopeFromPackageName(packageName: string): string {
 
 interface PackageMetadata {
   name: string;
-  version: string;
+  version: string | undefined;
   path: string;
 }
 
@@ -32,7 +42,7 @@ function findOwningPackageJson(resolvedPath: string, packageName: string): strin
     const candidate = path.join(currentDir, 'package.json');
     if (fs.existsSync(candidate)) {
       try {
-        const candidatePkg = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        const candidatePkg = readJsonFile(candidate);
         if (candidatePkg.name === packageName) {
           return candidate;
         }
@@ -69,65 +79,22 @@ function resolvePackageJsonWithNode(
   }
 }
 
-function findPnpApiPath(projectPath: string): string | undefined {
-  let currentDir = path.resolve(projectPath);
-  while (currentDir !== path.dirname(currentDir)) {
-    const candidate = path.join(currentDir, '.pnp.cjs');
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-    currentDir = path.dirname(currentDir);
-  }
-  return undefined;
-}
-
 export function detectPackageMetadata(
   projectPath: string,
   packageName: string,
 ): PackageMetadata | void {
-  // Create require from the project path so resolution only searches the
-  // project's dependencies, not the global installation's.
+  // Resolve from the project, but never load its .pnp.cjs to find missing
+  // metadata. Loading it would execute project code even during --version.
   const require = createRequire(path.join(projectPath, 'noop.js'));
-  let pkgFilePath = resolvePackageJsonWithNode(require, packageName);
-  if (!pkgFilePath) {
-    const pnpApiPath = findPnpApiPath(projectPath);
-    if (!pnpApiPath) {
-      return;
-    }
-    try {
-      const pnpApi = createRequire(pnpApiPath)(pnpApiPath) as {
-        resolveToUnqualified: (request: string, issuer: string) => string;
-        findPackageLocator?: (location: string) => unknown;
-        setup?: () => void;
-      };
-      const issuer = path.join(projectPath, 'noop.js');
-      // The `.pnp.cjs` walk can climb above the project into an unrelated
-      // ancestor's stale PnP data. Only trust an API that actually owns the
-      // project path; activating a foreign one would install its resolution
-      // hooks process-wide and corrupt every later resolution in this run.
-      if (pnpApi.findPackageLocator && !pnpApi.findPackageLocator(issuer)) {
-        return;
-      }
-      // Activating the generated API makes archive-backed Yarn cache paths
-      // readable through Node's fs implementation as well.
-      pnpApi.setup?.();
-      const unqualified = pnpApi.resolveToUnqualified(packageName, issuer);
-      pkgFilePath = findOwningPackageJson(unqualified, packageName);
-      if (!pkgFilePath) {
-        pkgFilePath = resolvePackageJsonWithNode(require, packageName);
-      }
-    } catch {
-      return;
-    }
-  }
+  const pkgFilePath = resolvePackageJsonWithNode(require, packageName);
   if (!pkgFilePath) {
     return;
   }
   try {
-    const pkg = JSON.parse(fs.readFileSync(pkgFilePath, 'utf8'));
+    const pkg = readJsonFile(pkgFilePath);
     return {
-      name: pkg.name,
-      version: pkg.version,
+      name: typeof pkg.name === 'string' ? pkg.name : packageName,
+      version: typeof pkg.version === 'string' ? pkg.version : undefined,
       path: path.dirname(pkgFilePath),
     };
   } catch {
@@ -140,7 +107,7 @@ export function detectPackageMetadata(
  * @param currentDir - The current directory to start searching from.
  * @returns The package.json content as a JSON object, or null if no package.json is found.
  */
-export function readNearestPackageJson(currentDir: string): Record<string, unknown> | null {
+export function readNearestPackageJson(currentDir: string): JsonObject | null {
   do {
     const packageJsonPath = path.join(currentDir, 'package.json');
     if (fs.existsSync(packageJsonPath)) {
@@ -160,6 +127,23 @@ export function hasVitePlusDependency(
   return Boolean(pkg?.dependencies?.[VITE_PLUS_NAME] || pkg?.devDependencies?.[VITE_PLUS_NAME]);
 }
 
+export function hasPackageManagerDeclaration(
+  pkg?: { packageManager?: unknown; devEngines?: unknown } | null,
+): boolean {
+  if (!pkg) {
+    return false;
+  }
+  if (Object.hasOwn(pkg, 'packageManager')) {
+    return true;
+  }
+  return (
+    typeof pkg.devEngines === 'object' &&
+    pkg.devEngines !== null &&
+    !Array.isArray(pkg.devEngines) &&
+    Object.hasOwn(pkg.devEngines, 'packageManager')
+  );
+}
+
 /**
  * Check if an npm package exists on its resolved registry.
  * Returns true if the package exists or if the check could not be performed (network error, timeout).
@@ -177,5 +161,41 @@ export async function checkNpmPackageExists(packageName: string): Promise<boolea
     return response.status !== 404;
   } catch {
     return true; // Network error or timeout - let the package manager handle it
+  }
+}
+
+/** What the registry reports for a version of a package. */
+export interface PublishedRelease {
+  version?: string;
+  /** `engines.node`. */
+  nodeRange?: string;
+}
+
+/**
+ * Read the version and `engines.node` that the registry reports for a tag or an exact version.
+ * Without a version, it reads `latest`.
+ *
+ * Returns no values when the registry gives no answer. Registries serve the
+ * metadata of one version or tag, not of a range such as `create-app@^1`.
+ */
+export async function fetchPublishedRelease(specifier: string): Promise<PublishedRelease> {
+  const { name, version } = splitPackageSpecifier(specifier);
+  const registry = getNpmRegistry(getScopeFromPackageName(name));
+  try {
+    const response = await fetchNpmResource(
+      `${registry}/${name}/${encodeURIComponent(version || 'latest')}`,
+      { headers: { accept: 'application/json' }, timeoutMs: 3000 },
+    );
+    const manifest: unknown = response.ok ? await response.json() : undefined;
+    if (!isJsonObject(manifest)) {
+      return {};
+    }
+    const range = isObjectValue(manifest.engines) ? manifest.engines.node : undefined;
+    return {
+      version: typeof manifest.version === 'string' ? manifest.version : undefined,
+      nodeRange: typeof range === 'string' ? range : undefined,
+    };
+  } catch {
+    return {};
   }
 }

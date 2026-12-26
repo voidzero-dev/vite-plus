@@ -1,17 +1,18 @@
 import assert from 'node:assert';
 import path from 'node:path';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 import colors from 'picocolors';
 
 import type { WorkspaceInfo } from '../../types/index.ts';
 import type { ExecutionWithProjectDir } from '../command.ts';
 import { discoverTemplate } from '../discovery.ts';
-import { setPackageName } from '../utils.ts';
+import { ensureGitignoreFolder, setPackageName } from '../utils.ts';
 import { executeGeneratorScaffold } from './generator.ts';
 import { removeNestedLibraryToolConfig } from './monorepo.ts';
 import { runRemoteTemplateCommand } from './remote.ts';
-import { BuiltinTemplate, type BuiltinTemplateInfo, LibraryTemplateRepo } from './types.ts';
+import type { BuiltinTemplateInfo } from './types.ts';
+import { BuiltinTemplate, LibraryTemplateRepo } from './types.ts';
 
 export async function executeBuiltinTemplate(
   workspaceInfo: WorkspaceInfo,
@@ -50,6 +51,7 @@ export async function executeBuiltinTemplate(
     }
     const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
     setPackageName(fullPath, templateInfo.packageName);
+    ensureGitignoreFolder(fullPath, 'coverage');
     if (workspaceInfo.isMonorepo) {
       removeNestedLibraryToolConfig(fullPath);
     }
@@ -59,7 +61,7 @@ export async function executeBuiltinTemplate(
   // Unknown vite: template (e.g. vite:test) — application was already rewritten to create-vite@latest
   if (templateInfo.command.startsWith('vite:')) {
     if (!options?.silent) {
-      prompts.log.error(
+      log.error(
         `Unknown builtin template "${templateInfo.command}". Run ${colors.yellow('vp create --list')} to see available templates.`,
       );
     }
@@ -80,6 +82,7 @@ export async function executeBuiltinTemplate(
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
   // set package name in the project directory
   setPackageName(fullPath, templateInfo.packageName);
+  ensureGitignoreFolder(fullPath, 'coverage');
 
   return {
     ...result,

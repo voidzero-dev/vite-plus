@@ -1,10 +1,15 @@
 mod analysis;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    ffi::OsStr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use vp_error::Error;
 use vp_shared::output;
 use vt::ExitStatus;
+use vt_casefold::EnvName;
 use vt_path::AbsolutePathBuf;
 
 use self::analysis::{
@@ -17,11 +22,18 @@ use crate::cli::{
     resolve_and_capture_output,
 };
 
+pub(crate) fn fmt_enabled(check: Option<&serde_json::Value>) -> bool {
+    json_bool(check, "fmt", true)
+}
+
 /// Execute the `vp check` composite command (fmt + lint + optional type checks).
 pub(crate) async fn execute_check(
     resolver: &SubcommandResolver,
+    continue_on_error: bool,
     fix: bool,
+    fix_dangerously: bool,
     quiet: bool,
+    deny_warnings: bool,
     no_fmt_flag: bool,
     no_lint_flag: bool,
     no_error_on_unmatched_pattern: bool,
@@ -29,15 +41,17 @@ pub(crate) async fn execute_check(
     envs: &Arc<EnvMap>,
     cwd: &AbsolutePathBuf,
 ) -> Result<ExitStatus, Error> {
+    let fix = fix || fix_dangerously;
     let mut status = ExitStatus::SUCCESS;
+    let mut first_failure = None;
     let has_paths = !paths.is_empty();
     // In --fix mode with file paths (the lint-staged use case), implicitly suppress
     // "no matching files" errors. This is also available as an explicit flag for
     // non-fix use cases.
     let suppress_unmatched = no_error_on_unmatched_pattern || (fix && has_paths);
-    let mut fmt_fix_started: Option<Instant> = None;
+    let mut fmt_fix_elapsed: Option<Duration> = None;
     let mut deferred_lint_pass: Option<(String, String)> = None;
-    let resolved_vite_config = resolver.resolve_universal_vite_config().await?;
+    let resolved_vite_config = resolver.resolve_check_config(no_fmt_flag).await?;
 
     // Keep package runs on the root settings selected by `vp check`.
     // Direct `vp lint` and `vp fmt` leave config discovery to the tools.
@@ -59,7 +73,7 @@ pub(crate) async fn execute_check(
     // `check.lint` is disabled in vite.config.ts. The skip note is printed only
     // when CONFIG (not the CLI flag) turned a step off, so existing `--no-fmt` /
     // `--no-lint` output stays byte-identical.
-    let config_fmt_off = !json_bool(resolved_vite_config.check.as_ref(), "fmt", true);
+    let config_fmt_off = !fmt_enabled(resolved_vite_config.check.as_ref());
     let config_lint_off = !json_bool(resolved_vite_config.check.as_ref(), "lint", true);
     if config_fmt_off && !no_fmt_flag {
         output::note("Format skipped (check.fmt: false in vite.config.ts)");
@@ -94,9 +108,6 @@ pub(crate) async fn execute_check(
             args.extend(paths.iter().cloned());
         }
         let fmt_start = Instant::now();
-        if fix {
-            fmt_fix_started = Some(fmt_start);
-        }
         let captured = resolve_and_capture_output(
             resolver,
             SynthesizableSubcommand::Fmt { args },
@@ -105,6 +116,9 @@ pub(crate) async fn execute_check(
             false,
         )
         .await?;
+        if fix {
+            fmt_fix_elapsed = Some(fmt_start.elapsed());
+        }
         let (fmt_status, combined_output) = combine_output(captured);
         status = fmt_status;
 
@@ -147,40 +161,40 @@ pub(crate) async fn execute_check(
         }
 
         if fix && !run_lint_phase && status == ExitStatus::SUCCESS {
-            print_pass_line(
-                "Formatting completed for checked files",
-                Some(&format!("({})", format_elapsed(fmt_start.elapsed()))),
-            );
+            flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
         }
         if status != ExitStatus::SUCCESS {
+            first_failure.get_or_insert(status);
             if fix {
                 print_error_block(
                     "Formatting could not complete",
                     &combined_output,
                     "Formatting failed during fix",
                 );
+                // A failed formatting pass must not later be reported as successful.
+                fmt_fix_elapsed = None;
             }
-            return Ok(status);
+            if !continue_on_error {
+                return Ok(status);
+            }
         }
     }
 
     if run_lint_phase {
         let lint_message_kind = LintMessageKind::from_flags(lint_enabled, type_check_enabled);
         let mut args = config_args(resolved_vite_config.lint.is_some());
-        // oxlint cannot auto-fix type diagnostics, so `--fix` is dropped on the
+        // oxlint cannot auto-fix type diagnostics, so fix flags are dropped on the
         // type-check-only path.
         if fix && lint_enabled {
-            args.push("--fix".to_string());
+            args.push(if fix_dangerously { "--fix-dangerously" } else { "--fix" }.to_string());
         }
         if quiet {
             args.push("--quiet".to_string());
         }
-        // `vp check` parses oxlint's human-readable summary output to print
-        // unified pass/fail lines. When `GITHUB_ACTIONS=true`, oxlint auto-switches
-        // to the GitHub reporter, which omits that summary on success and makes the
-        // parser think linting never started. Force the default reporter here so the
-        // captured output is stable across local and CI environments.
-        args.push("--format=default".to_string());
+        if deny_warnings {
+            args.push("--deny-warnings".to_string());
+        }
+        args.push(lint_format_arg(envs).to_string());
         if !lint_enabled && type_check_enabled {
             args.push("--type-check-only".to_string());
         }
@@ -255,12 +269,15 @@ pub(crate) async fn execute_check(
             }
         }
         if status != ExitStatus::SUCCESS {
+            first_failure.get_or_insert(status);
             // Surface fmt `--fix` completion before bailing so users can see
             // the working tree was mutated before the lint/type-check error.
-            if fix && !no_fmt {
-                flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+            if !continue_on_error {
+                if fix && !no_fmt {
+                    flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
+                }
+                return Ok(status);
             }
-            return Ok(status);
         }
     }
 
@@ -274,6 +291,7 @@ pub(crate) async fn execute_check(
         if has_paths {
             args.extend(paths.into_iter());
         }
+        let refmt_start = Instant::now();
         let captured = resolve_and_capture_output(
             resolver,
             SynthesizableSubcommand::Fmt { args },
@@ -282,6 +300,9 @@ pub(crate) async fn execute_check(
             false,
         )
         .await?;
+        if let Some(elapsed) = &mut fmt_fix_elapsed {
+            *elapsed += refmt_start.elapsed();
+        }
         let (refmt_status, combined_output) = combine_output(captured);
         status = refmt_status;
         if status != ExitStatus::SUCCESS {
@@ -290,33 +311,44 @@ pub(crate) async fn execute_check(
                 &combined_output,
                 "Formatting failed after lint fixes were applied",
             );
-            return Ok(status);
+            return Ok(first_failure.unwrap_or(status));
         }
-        flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+        flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
     }
 
     // Type-check-only mode skips the re-fmt block above, so flush deferred
     // pass lines here.
     if fix && !no_fmt && run_lint_phase && !lint_enabled {
-        flush_deferred_pass_lines(&mut fmt_fix_started, &mut deferred_lint_pass);
+        flush_deferred_pass_lines(&mut fmt_fix_elapsed, &mut deferred_lint_pass);
     }
 
-    Ok(status)
+    Ok(first_failure.unwrap_or(status))
 }
 
 fn flush_deferred_pass_lines(
-    fmt_fix_started: &mut Option<Instant>,
+    fmt_fix_elapsed: &mut Option<Duration>,
     deferred_lint_pass: &mut Option<(String, String)>,
 ) {
-    if let Some(started) = fmt_fix_started.take() {
+    if let Some(elapsed) = fmt_fix_elapsed.take() {
         print_pass_line(
             "Formatting completed for checked files",
-            Some(&format!("({})", format_elapsed(started.elapsed()))),
+            Some(&format!("({})", format_elapsed(elapsed))),
         );
     }
     if let Some((message, detail)) = deferred_lint_pass.take() {
         print_pass_line(&message, Some(&detail));
     }
+}
+
+/// Select the oxlint reporter. `vp check` parses the summary that oxlint prints
+/// after the diagnostics. The default and GitHub reporters print that summary, the
+/// agent reporter does not. Without `--format`, oxlint selects the agent reporter
+/// in an agent environment, also on GitHub Actions, so `vp check` passes a format.
+fn lint_format_arg(envs: &EnvMap) -> &'static str {
+    let github_actions = envs
+        .get(EnvName::from_ref(OsStr::new("GITHUB_ACTIONS")))
+        .is_some_and(|value| value.as_ref() == OsStr::new("true"));
+    if github_actions { "--format=github" } else { "--format=default" }
 }
 
 /// Combine stdout and stderr from a captured command output.

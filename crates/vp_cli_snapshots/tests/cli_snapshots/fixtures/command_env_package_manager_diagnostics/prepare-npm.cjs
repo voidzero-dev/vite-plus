@@ -5,7 +5,9 @@ const binRoot = join(
   process.env.VP_HOME,
   'package_manager',
   'npm',
+  '.cache-v1',
   '10.9.4',
+  process.env.VPT_REGISTRY_KEY,
   'npm',
   'bin',
 )

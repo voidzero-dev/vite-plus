@@ -1,0 +1,7 @@
+[[case]]
+name = "command_env_node_index_cache"
+vp = "global"
+comment = "Node.js range resolution uses a single installed match offline and reads the version index only from the current mirror."
+skip-platforms = ["windows"]
+prewarm-package-managers = false
+steps = [["node", "verify.cjs"]]

@@ -9,13 +9,14 @@ migrate pins the toolchain through the workspace catalog
 ```
 VITE+ - The Unified Toolchain for the Web
 
-Formatting code...
-
-Code formatted
+● Formatting code...
+● Code formatted
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 ✓ Dependencies installed in <duration>
 • 1 config update applied
+! Warnings:
+  - pnpm skipped build scripts for esbuild. Run `vp pm approve-builds` to approve or deny them.
 ```
 
 ## `vpt print-file pnpm-workspace.yaml`
@@ -23,16 +24,13 @@ Code formatted
 the range-qualified override key is written on pnpm 12 too
 
 ```
+allowBuilds:
+  esbuild: set this to true or false
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
 overrides:
   vite@*: "catalog:"
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: "*"
 ```
 
 ## `vp up`

@@ -2,11 +2,11 @@
 
 Node.js and package-manager installation are independent components: a missing Node pin must not skip the declared package manager.
 
-## `vpt write-file $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm '#'\!'/bin/sh
+## `vpt write-file $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm '#'\!'/bin/sh
 '`
 
 
-## `vpt write-file $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx '#'\!'/bin/sh
+## `vpt write-file $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx '#'\!'/bin/sh
 '`
 
 

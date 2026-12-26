@@ -1,46 +1,77 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import semver from 'semver';
-import { Scalar, YAMLMap, YAMLSeq } from 'yaml';
+import { coerce, isLessThan, isRangeSubset, tryParseRange } from 'verkit';
+import { isMap, isScalar, isSeq, Scalar, YAMLMap, YAMLSeq } from 'yaml';
 
-import { PackageManager, type WorkspacePackage } from '../../types/index.ts';
+import type { WorkspacePackage } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
+import type { CatalogDependencyResolver } from '../../utils/catalog.ts';
 import {
-  VITEST_AGE_GATE_EXEMPT_PACKAGES,
+  bunSupportsMergedDefaultCatalogs,
+  createCatalogDependencyResolverFromCatalogs,
+  getBunCatalogConfig,
+  getYamlCatalogPath,
+  readBunCatalogDependencyResolver,
+  selectPreferredCatalogSpec,
+  versionAtLeast,
+} from '../../utils/catalog.ts';
+import {
   VITEST_VERSION,
   VITE_PLUS_NAME,
   VITE_PLUS_OVERRIDE_PACKAGES,
   VITE_PLUS_VERSION,
   isForceOverrideMode,
 } from '../../utils/constants.ts';
+import { isObjectValue } from '../../utils/json-value.ts';
+import type { JsonObject, JsonValue } from '../../utils/json.ts';
+import { isJsonObject } from '../../utils/json.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
-import { type NpmWorkspaces } from '../../utils/workspace.ts';
-import { editYamlFile, readYamlFile, scalarString, type YamlDocument } from '../../utils/yaml.ts';
+import type { NpmWorkspaces } from '../../utils/workspace.ts';
+import type { YamlMapping } from '../../utils/yaml-value.ts';
+import { isYamlMapping } from '../../utils/yaml-value.ts';
+import type { YamlDocument } from '../../utils/yaml.ts';
+import { editYamlFile, readYamlFile, scalarString } from '../../utils/yaml.ts';
 import {
   dropRemovePackageOverrideKeys,
+  ensurePackageJsonOverrides,
   ensurePnpmExoticSubdepsSetting,
   hasDirectVitePlusInstallEntry,
   isAlignableVitestEcosystemPackage,
   isLegacyWrapperSpec,
   managedOverridePackages,
+  mergeManagedPnpmPeerDependencyRules,
+  isManagedAllowedVersion,
+  peerDependencyRulesHaveStaleEntry,
   pruneLegacyWrapperAliases,
   removeManagedVitestEntry,
-  removeVitestPeerDependencyRule,
   removeYamlMapVitestEntry,
   rewriteMonorepoProject,
   shouldDropProviderOverrideKey,
-  workspaceUsesWebdriverioProvider,
+  pnpmPeerDependencyRuleKeys,
 } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
+import type {
+  DependencyBag,
+  PreparedOxlintConfigs,
+  RetainedImportDependencies,
+  PackageJsonDependencyField,
+  PnpmPackageJsonSettings,
+} from './shared.ts';
+import { lookupSetting } from './shared.ts';
 import {
   LEGACY_WRAPPER_FALLBACK_VERSIONS,
   PROVIDER_OVERRIDE_DROP_NAMES,
-  REMOVE_PACKAGES,
+  OPT_IN_BROWSER_PROVIDERS,
+  bundledPackagesToRemove,
+  findDeclaredSpec,
+  RELEASE_AGE_EXEMPT_PACKAGES,
   VITEST_IS_MANAGED_OVERRIDE,
+  releaseAgeEnabled,
   isPlainRecord,
+  pinnedPackageManagerVersion,
   pnpmOverrideKey,
-  type CatalogDependencyResolver,
-  type PackageJsonDependencyField,
-  type PnpmPackageJsonSettings,
+  readPackageJsonIfExists,
 } from './shared.ts';
 
 // Transitive packages with postinstall scripts that vite-plus's deps drag in
@@ -50,38 +81,16 @@ import {
 // webdriverio), allow when the user actually depends on webdriverio.
 const BROWSER_PROVIDER_POSTINSTALL_PACKAGES = ['edgedriver', 'geckodriver'] as const;
 
-const PUBLIC_PEER_DEPENDENCY_FALLBACKS: Record<string, string> = {
+const PUBLIC_PEER_DEPENDENCY_FALLBACKS = {
   vite: '*',
   vitest: '*',
 };
 
-// Package-name patterns the migrator exempts from pnpm's `minimumReleaseAge`
-// gate. Vite+ pins `vitest` to an exact (sometimes freshly published) version and
-// the in-tree @vitest/* siblings install transitively at that version, so the age
-// gate would otherwise quarantine the Vite+-managed family and break `vp install`.
-// Shared between the writer (`rewritePnpmWorkspaceYaml`) and the pending check
-// (`pnpmWorkspaceMinimumReleaseAgeExemptionsPending`) so they cannot drift.
-const PNPM_MINIMUM_RELEASE_AGE_EXCLUDES = [
-  'vite-plus',
-  '@voidzero-dev/*',
-  'oxlint',
-  '@oxlint/*',
-  'oxlint-tsgolint',
-  '@oxlint-tsgolint/*',
-  'oxfmt',
-  '@oxfmt/*',
-  ...VITEST_AGE_GATE_EXEMPT_PACKAGES,
-] as const;
-
-// Whether `version` is at least `minVersion`. A non-coercible version passes
-// only when it is one of the given dist-tags, which always point at a current
-// (feature-capable) release.
-function versionAtLeast(version: string, minVersion: string, tags: string[]): boolean {
-  const coerced = semver.coerce(version);
-  if (coerced) {
-    return semver.gte(coerced, minVersion);
-  }
-  return tags.includes(version);
+// The packages field became optional in pnpm 10.5.0.
+// https://github.com/pnpm/pnpm/releases/tag/v10.5.0
+export function pnpmRequiresWorkspacePackages(version: string): boolean {
+  const coerced = coerce(version);
+  return coerced ? isLessThan(coerced, '10.5.0') : false;
 }
 
 const PNPM_WORKSPACE_SETTINGS_MIN_VERSION = '10.6.2';
@@ -91,7 +100,11 @@ const PNPM_WORKSPACE_SETTINGS_MIN_VERSION = '10.6.2';
 // 10.5.1 and 10.6.2 respectively. Use the latter as the atomic migration
 // boundary so the complete object can move without splitting its ownership.
 export function pnpmSupportsWorkspaceSettings(version: string): boolean {
-  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_WORKSPACE_SETTINGS_MIN_VERSION, [
+    'default',
+    'latest',
+    'next',
+  ]);
 }
 
 const PNPM_CATALOG_MIN_VERSION = '9.5.0';
@@ -106,21 +119,55 @@ const PNPM_CATALOG_MIN_VERSION = '9.5.0';
 // already uses catalogs has its reconciled toolchain edges (vite/vite-plus and
 // the vitest ecosystem) inlined to concrete versions instead of kept `catalog:`.
 export function pnpmSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['latest', 'next']);
+  return versionAtLeast(version, PNPM_CATALOG_MIN_VERSION, ['default', 'latest', 'next']);
 }
 
 const YARN_CATALOG_MIN_VERSION = '4.10.0';
 
 // Yarn's `catalog:` protocol (and the `.yarnrc.yml` `catalog`/`catalogs` fields)
 // ships ENABLED BY DEFAULT only from Yarn 4.10.0. `vp migrate` auto-upgrades an
-// in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable, but the version this
-// helper receives is the RECORDED (pre-upgrade) `downloadPackageManager.version`,
-// and an older Yarn (1.x/2.x/3.x) is left untouched. Gating catalog emission on
-// the recorded version keeps the migration safe in every case: a project that is
-// not (yet) provably on a catalog-capable Yarn gets concrete specs instead of
-// `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
+// in-range Yarn (`>=4.0.0 <4.10.0`) to the latest stable if the `packageManager`
+// field is the only declaration. This helper then receives the new version. If the
+// upgrade fails, and for an older Yarn (1.x/2.x/3.x), which is left untouched, it
+// receives the version that still runs. Such a project gets concrete specs instead
+// of `catalog:` references it cannot resolve. Mirrors `pnpmSupportsWorkspaceSettings`.
 export function yarnSupportsCatalog(version: string): boolean {
-  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['latest', 'next', 'stable']);
+  return versionAtLeast(version, YARN_CATALOG_MIN_VERSION, ['default', 'latest', 'next', 'stable']);
+}
+
+const YARN_PREAPPROVED_PACKAGES_MIN_VERSION = '4.10.0';
+
+// `npmPreapprovedPackages` shipped in Yarn 4.10.0, and an older Yarn refuses to
+// run at all with an rc key it does not know. Like `yarnSupportsCatalog`, this
+// receives the version that runs after an upgrade.
+export function yarnSupportsPreapprovedPackages(version: string): boolean {
+  return versionAtLeast(version, YARN_PREAPPROVED_PACKAGES_MIN_VERSION, [
+    'default',
+    'latest',
+    'next',
+    'stable',
+  ]);
+}
+
+const BUN_TOP_LEVEL_CATALOG_MIN_VERSION = '1.2.21';
+
+// Bun resolves `catalog:` references ONLY inside a workspace: a root
+// package.json with a `workspaces` field. An empty one (`[]` or
+// `{ packages: [] }`) is enough (#3375). Bun before 1.2.21 also ignores a
+// top-level `catalog` or `catalogs` (verified on 1.2.14 to 1.2.20), so it
+// needs the nested location that `rewriteBunCatalog` keeps in place. Otherwise
+// `catalog:` edges make `bun install` abort with "vite@catalog: failed to
+// resolve", so the toolchain edges must stay concrete.
+export function bunSupportsCatalog(pkg: { workspaces?: NpmWorkspaces }, version: string): boolean {
+  const { workspaces } = pkg;
+  if (workspaces === undefined || workspaces === null) {
+    return false;
+  }
+  const writesNestedCatalog = getBunCatalogConfig(pkg) !== pkg;
+  return (
+    writesNestedCatalog ||
+    versionAtLeast(version, BUN_TOP_LEVEL_CATALOG_MIN_VERSION, ['default', 'latest', 'canary'])
+  );
 }
 
 // Whether a `catalog:` reference resolves for this package manager and version:
@@ -141,6 +188,20 @@ export function supportsCatalog(
     default:
       return false;
   }
+}
+
+// `supportsCatalog` for a workspace root, reading Bun's workspace state from its package.json.
+export function workspaceSupportsCatalog(
+  rootDir: string,
+  packageManager: PackageManager,
+  version: string,
+): boolean {
+  return supportsCatalog(
+    packageManager,
+    version,
+    packageManager === PackageManager.bun &&
+      bunSupportsCatalog(readJsonFile(path.join(rootDir, 'package.json')), version),
+  );
 }
 
 // These are the root package.json#pnpm settings pnpm 10.6.2+ accepts at the
@@ -181,11 +242,11 @@ export function pnpmPackageJsonSettingsPending(pkg: { pnpm?: PnpmPackageJsonSett
 
 export function takePnpmWorkspaceSettings(pkg: {
   pnpm?: PnpmPackageJsonSettings;
-}): Record<string, unknown> | undefined {
+}): JsonObject | undefined {
   if (!pkg.pnpm) {
     return undefined;
   }
-  const settings: Record<string, unknown> = {};
+  const settings: JsonObject = {};
   for (const key of PNPM_WORKSPACE_SETTING_KEYS) {
     if (!Object.hasOwn(pkg.pnpm, key)) {
       continue;
@@ -205,10 +266,11 @@ export function takePnpmWorkspaceSettings(pkg: {
  * while objects merge recursively and arrays retain unique entries from both
  * locations.
  */
-function mergePnpmWorkspaceSetting(existing: unknown, incoming: unknown): unknown {
+function mergePnpmWorkspaceSetting(existing: unknown, incoming: JsonValue | undefined) {
   if (Array.isArray(existing) && Array.isArray(incoming)) {
     const seen = new Set<string | undefined>();
-    return [...existing, ...incoming].filter((value) => {
+    const current: Array<unknown> = existing;
+    return [...current, ...incoming].filter((value) => {
       const key = JSON.stringify(value);
       if (seen.has(key)) {
         return false;
@@ -217,8 +279,8 @@ function mergePnpmWorkspaceSetting(existing: unknown, incoming: unknown): unknow
       return true;
     });
   }
-  if (isPlainRecord(existing) && isPlainRecord(incoming)) {
-    const merged: Record<string, unknown> = { ...existing };
+  if (isYamlMapping(existing) && isPlainRecord(incoming)) {
+    const merged: YamlMapping = { ...existing };
     for (const [key, value] of Object.entries(incoming)) {
       merged[key] = Object.hasOwn(existing, key)
         ? mergePnpmWorkspaceSetting(existing[key], value)
@@ -231,7 +293,7 @@ function mergePnpmWorkspaceSetting(existing: unknown, incoming: unknown): unknow
 
 export function migratePnpmSettingsToWorkspaceYaml(
   projectPath: string,
-  settings: Record<string, unknown> | undefined,
+  settings: JsonObject | undefined,
 ): void {
   if (!settings || Object.keys(settings).length === 0) {
     return;
@@ -241,7 +303,8 @@ export function migratePnpmSettingsToWorkspaceYaml(
     fs.writeFileSync(pnpmWorkspaceYamlPath, '');
   }
   editYamlFile(pnpmWorkspaceYamlPath, (doc) => {
-    const workspace = (doc.toJS() ?? {}) as Record<string, unknown>;
+    const output: unknown = doc.toJS();
+    const workspace = isYamlMapping(output) ? output : {};
     for (const [key, value] of Object.entries(settings)) {
       // package.json#pnpm was the effective source before migration. Preserve
       // that precedence at conflicting leaves while retaining workspace-only
@@ -264,6 +327,7 @@ export function rewritePnpmWorkspaceYaml(
   writeWorkspaceSettings = true,
   catalogAdditions: ReadonlySet<string> = new Set(),
   usesWebdriverioProvider = false,
+  pnpmVersion: string | undefined,
 ): void {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
@@ -278,6 +342,7 @@ export function rewritePnpmWorkspaceYaml(
       usesVitest,
       vitestEcosystemPackages,
       catalogAdditions,
+      PackageManager.pnpm,
     );
     if (!writeWorkspaceSettings) {
       return;
@@ -300,12 +365,11 @@ export function rewritePnpmWorkspaceYaml(
     // non-vite-plus parent (e.g. `some-app>@vitest/browser-playwright`) only
     // constrains that parent's subtree, so it is preserved — see
     // `shouldDropProviderOverrideKey`.
-    if (overrides instanceof YAMLMap) {
+    if (isMap(overrides)) {
       const keysSnapshot = overrides.items.map((item) => item.key);
       for (const keyNode of keysSnapshot) {
-        const rawKey =
-          keyNode instanceof Scalar ? String(keyNode.value ?? '') : String(keyNode ?? '');
-        if (shouldDropProviderOverrideKey(rawKey)) {
+        const rawKey = isScalar(keyNode) ? keyNode.value : keyNode;
+        if (typeof rawKey === 'string' && shouldDropProviderOverrideKey(rawKey)) {
           overrides.delete(keyNode);
         }
       }
@@ -325,15 +389,15 @@ export function rewritePnpmWorkspaceYaml(
       const currentVersion =
         getYamlMapScalarStringValue(overrides, overrideKey) ??
         getYamlMapScalarStringValue(overrides, key);
-      // @vitest/browser is an override-only entry: migration removes its direct
-      // dependency and catalog entry because Vite+ already supplies it.
+      // Keep the WebdriverIO browser override concrete: it also works in a
+      // workspace where no package directly imports the browser entry point.
       const version =
         key === '@vitest/browser'
           ? managed[key]
           : getCatalogDependencySpec(currentVersion, managed[key], true, {
               preferredCatalogSpec,
             });
-      if (overrides instanceof YAMLMap) {
+      if (isMap(overrides)) {
         overrides.delete(key);
       }
       doc.setIn(['overrides', scalarString(overrideKey)], scalarString(version));
@@ -343,74 +407,77 @@ export function rewritePnpmWorkspaceYaml(
     // YAMLMap.delete splices `.items`, so iterating the live array would shift
     // the next entry into the current slot and skip it (two ADJACENT `...>vite`
     // selectors would leave the second behind).
-    const updatedOverrides = doc.getIn(['overrides']) as YAMLMap<Scalar<string>, Scalar<string>>;
-    const updatedOverrideKeys = updatedOverrides.items.map((item) => item.key);
-    for (const key of updatedOverrideKeys) {
-      if (key.value.includes('>')) {
-        const splits = key.value.split('>');
-        if (splits[splits.length - 1].trim() === 'vite') {
-          updatedOverrides.delete(key);
+    const updatedOverrides = doc.getIn(['overrides']);
+    if (isMap(updatedOverrides)) {
+      const updatedOverrideKeys = updatedOverrides.items.map((item) => item.key);
+      for (const key of updatedOverrideKeys) {
+        if (isScalar(key) && typeof key.value === 'string' && key.value.includes('>')) {
+          const splits = key.value.split('>');
+          if (splits.at(-1)?.trim() === 'vite') {
+            updatedOverrides.delete(key);
+          }
         }
       }
     }
-
     // peerDependencyRules.allowAny
     // `getIn` unwraps scalar values, so a malformed scalar-valued `allowAny:`
     // (`allowAny: react`) arrives as a string here; coerce it into a sequence
     // entry instead of crashing on `.items` below.
     const allowAnyNode = doc.getIn(['peerDependencyRules', 'allowAny']);
-    let allowAny: YAMLSeq<Scalar<string>>;
-    if (allowAnyNode instanceof YAMLSeq) {
-      allowAny = allowAnyNode as YAMLSeq<Scalar<string>>;
+    let allowAny: YAMLSeq;
+    if (isSeq(allowAnyNode)) {
+      allowAny = allowAnyNode;
     } else {
       allowAny = new YAMLSeq<Scalar<string>>();
       if (typeof allowAnyNode === 'string' && allowAnyNode.length > 0) {
         allowAny.add(scalarString(allowAnyNode));
       }
     }
-    // Common case: drop any lingering managed `vitest` allowAny entry.
-    if (!usesVitest && VITEST_IS_MANAGED_OVERRIDE) {
-      allowAny.items = allowAny.items.filter((n) => n.value !== 'vitest');
-    }
-    const existing = new Set(allowAny.items.map((n) => n.value));
-    for (const key of Object.keys(managedOverridePackages(usesVitest))) {
+    // Drop the stale `vite` and `vitest` entries.
+    const peerRuleKeys = pnpmPeerDependencyRuleKeys(pnpmVersion);
+    const stalePeerRuleKeys = peerRuleKeys.stale;
+    allowAny.items = allowAny.items.filter(
+      (n) => !(isScalar(n) && typeof n.value === 'string' && stalePeerRuleKeys.includes(n.value)),
+    );
+    const existing = yamlSequenceValues(allowAny);
+    for (const key of peerRuleKeys.managed) {
       if (!existing.has(key)) {
         allowAny.add(scalarString(key));
       }
     }
-    doc.setIn(['peerDependencyRules', 'allowAny'], allowAny);
+    setPeerDependencyRulesField(doc, 'allowAny', allowAny);
 
     // peerDependencyRules.allowedVersions
     // Same guard as above: a malformed non-map `allowedVersions:` value (pnpm
     // expects a map, so it carries no usable data) is replaced outright.
     const allowedVersionsNode = doc.getIn(['peerDependencyRules', 'allowedVersions']);
-    let allowedVersions: YAMLMap<Scalar<string>, Scalar<string>>;
-    if (allowedVersionsNode instanceof YAMLMap) {
-      allowedVersions = allowedVersionsNode as YAMLMap<Scalar<string>, Scalar<string>>;
+    let allowedVersions: YAMLMap;
+    if (isMap(allowedVersionsNode)) {
+      allowedVersions = allowedVersionsNode;
     } else {
       allowedVersions = new YAMLMap<Scalar<string>, Scalar<string>>();
     }
-    // Common case: drop any lingering managed `vitest` allowedVersions entry.
-    if (!usesVitest) {
-      removeYamlMapVitestEntry(allowedVersions);
+    for (const key of stalePeerRuleKeys) {
+      if (isManagedAllowedVersion(allowedVersions.get(key))) {
+        allowedVersions.delete(key);
+      }
     }
-    for (const key of Object.keys(managedOverridePackages(usesVitest))) {
+    for (const key of peerRuleKeys.managed) {
       // - vite: '*'
       allowedVersions.set(scalarString(key), scalarString('*'));
     }
-    doc.setIn(['peerDependencyRules', 'allowedVersions'], allowedVersions);
+    setPeerDependencyRulesField(doc, 'allowedVersions', allowedVersions);
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
-    // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
-    if (doc.has('minimumReleaseAge')) {
-      let minimumReleaseAgeExclude = doc.getIn(['minimumReleaseAgeExclude']) as YAMLSeq<
-        Scalar<string>
-      >;
-      if (!minimumReleaseAgeExclude) {
-        minimumReleaseAgeExclude = new YAMLSeq();
+    // @voidzero-dev/*, the Oxc family, and the vitest family) from the age gate.
+    if (releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
+      const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
+      if (existingExclude && !isSeq(existingExclude)) {
+        throw new Error('pnpm-workspace.yaml: minimumReleaseAgeExclude must be a sequence');
       }
-      const existing = new Set(minimumReleaseAgeExclude.items.map((n) => n.value));
-      for (const exclude of PNPM_MINIMUM_RELEASE_AGE_EXCLUDES) {
+      const minimumReleaseAgeExclude = isSeq(existingExclude) ? existingExclude : new YAMLSeq();
+      const existing = yamlSequenceValues(minimumReleaseAgeExclude);
+      for (const exclude of RELEASE_AGE_EXEMPT_PACKAGES) {
         if (!existing.has(exclude)) {
           minimumReleaseAgeExclude.add(scalarString(exclude));
         }
@@ -442,7 +509,7 @@ export function migratePnpmOverridesToWorkspaceYaml(
 export function applyBuildAllowanceToPackageJsonPnpm(
   pnpm: {
     allowBuilds?: Record<string, boolean>;
-    onlyBuiltDependencies?: string[];
+    onlyBuiltDependencies?: Array<string>;
   },
   major: number,
   shouldAllow: boolean,
@@ -491,10 +558,8 @@ function applyBuildAllowanceToWorkspaceYaml(
       // blocked). Mutate an existing map in place (preserving its document position);
       // only attach a freshly created one.
       const existing = doc.getIn(['allowBuilds']);
-      const isNew = !(existing instanceof YAMLMap);
-      const allowBuilds = isNew
-        ? new YAMLMap<Scalar<string>, Scalar<boolean>>()
-        : (existing as YAMLMap<Scalar<string>, Scalar<boolean>>);
+      const isNew = !isMap(existing);
+      const allowBuilds = isNew ? new YAMLMap() : existing;
       for (const name of BROWSER_PROVIDER_POSTINSTALL_PACKAGES) {
         allowBuilds.set(scalarString(name), new Scalar(true));
       }
@@ -507,11 +572,9 @@ function applyBuildAllowanceToWorkspaceYaml(
     // The drivers reach the tree only via the opt-in webdriverio provider, so a project
     // that does not use it never installs them and there is nothing to allow or deny.
   } else if (shouldAllow) {
-    let onlyBuiltDependencies = doc.getIn(['onlyBuiltDependencies']) as YAMLSeq<Scalar<string>>;
-    if (!(onlyBuiltDependencies instanceof YAMLSeq)) {
-      onlyBuiltDependencies = new YAMLSeq<Scalar<string>>();
-    }
-    const existing = new Set(onlyBuiltDependencies.items.map((n) => n.value));
+    const node = doc.getIn(['onlyBuiltDependencies']);
+    const onlyBuiltDependencies = isSeq(node) ? node : new YAMLSeq();
+    const existing = yamlSequenceValues(onlyBuiltDependencies);
     for (const name of BROWSER_PROVIDER_POSTINSTALL_PACKAGES) {
       if (!existing.has(name)) {
         onlyBuiltDependencies.add(scalarString(name));
@@ -574,7 +637,9 @@ export function getCatalogDependencySpec(
       if (resolved && !isVitePlusOverrideSpec(resolved)) {
         return resolved;
       }
-      return PUBLIC_PEER_DEPENDENCY_FALLBACKS[options.dependencyName] ?? currentValue;
+      return (
+        lookupSetting(PUBLIC_PEER_DEPENDENCY_FALLBACKS, options.dependencyName) ?? currentValue
+      );
     }
     return currentValue ?? version;
   }
@@ -626,7 +691,7 @@ export function setDirectViteEdge(
   );
   // Drop any existing `vite` entry first so an out-of-order one (appended after
   // `vite-plus`) is re-placed, then splice the new entry in sorted position.
-  const entries: [string, string][] = Object.entries(pkg.devDependencies ?? {}).filter(
+  const entries: Array<[string, string]> = Object.entries(pkg.devDependencies ?? {}).filter(
     ([name]) => name !== 'vite',
   );
   const insertAt = entries.findIndex(([name]) => name > 'vite');
@@ -640,6 +705,38 @@ export function setDirectViteEdge(
     delete target[key];
   }
   Object.assign(target, Object.fromEntries(entries));
+}
+
+export function ensurePnpmVitestVitePeer(
+  pkg: DependencyBag,
+  packageManager: PackageManager,
+  packageManagerVersion: string | undefined,
+  supportCatalog: boolean,
+  catalogDependencyResolver?: CatalogDependencyResolver,
+): void {
+  if (
+    packageManager !== PackageManager.pnpm ||
+    !VITEST_IS_MANAGED_OVERRIDE ||
+    !VITE_PLUS_OVERRIDE_PACKAGES.vite ||
+    findDeclaredSpec(pkg, 'vite') !== undefined
+  ) {
+    return;
+  }
+  const installsVitest = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
+    (deps) => deps?.vitest !== undefined,
+  );
+  if (!installsVitest) {
+    return;
+  }
+
+  // pnpm 11.18.0 applies overrides to auto-installed peers (pnpm/pnpm#13369).
+  // devEngines can specify a range. Skip the workaround only if every version has the fix.
+  // `default` is the latest release.
+  const range = packageManagerVersion && tryParseRange(packageManagerVersion);
+  if (packageManagerVersion === 'default' || (range && isRangeSubset(range, '>=11.18.0'))) {
+    return;
+  }
+  setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
 }
 
 // A peer declaration does not install Vitest and therefore must not keep a
@@ -679,17 +776,10 @@ function isVitePlusOverrideSpec(value: string): boolean {
 export function createCatalogDependencyResolver(
   projectPath: string,
   packageManager: PackageManager,
+  packageManagerVersion?: string,
 ): CatalogDependencyResolver | undefined {
   if (packageManager === PackageManager.pnpm) {
-    const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
-    if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
-      return undefined;
-    }
-    const doc = readYamlFile(pnpmWorkspaceYamlPath) as {
-      catalog?: Record<string, string>;
-      catalogs?: Record<string, Record<string, string>>;
-    } | null;
-    return createCatalogDependencyResolverFromCatalogs(doc?.catalog, doc?.catalogs);
+    return readPnpmWorkspaceCatalogDependencyResolver(projectPath);
   }
   if (packageManager === PackageManager.yarn) {
     const yarnrcYmlPath = path.join(projectPath, '.yarnrc.yml');
@@ -700,7 +790,7 @@ export function createCatalogDependencyResolver(
       catalog?: Record<string, string>;
       catalogs?: Record<string, Record<string, string>>;
     } | null;
-    return createCatalogDependencyResolverFromCatalogs(doc?.catalog, doc?.catalogs);
+    return createCatalogDependencyResolverFromCatalogs(doc?.catalog, doc?.catalogs, packageManager);
   }
   if (packageManager === PackageManager.bun) {
     const packageJsonPath = path.join(projectPath, 'package.json');
@@ -711,79 +801,30 @@ export function createCatalogDependencyResolver(
       workspaces?: NpmWorkspaces;
       catalog?: Record<string, string>;
       catalogs?: Record<string, Record<string, string>>;
+      packageManager?: string;
+      devEngines?: { packageManager?: unknown };
     };
-    // A missing/absent `workspaces.catalog` resolves identically whether the
-    // fallback is `undefined` (optional chaining) or `{}`, so this shares the
-    // exact bun catalog resolution used by the in-memory callers.
-    return readBunCatalogDependencyResolver(pkg);
+    return readBunCatalogDependencyResolver(
+      pkg,
+      packageManagerVersion ?? pinnedPackageManagerVersion(pkg),
+    );
   }
   return undefined;
 }
 
-export function createCatalogDependencyResolverFromCatalogs(
-  catalog: Record<string, string> | undefined,
-  catalogs: Record<string, Record<string, string>> | undefined,
-): CatalogDependencyResolver {
-  const preferredCatalogSpec = selectPreferredCatalogSpec(catalog, catalogs);
-  const resolver = (catalogSpec: string, dependencyName: string) => {
-    const catalogName = catalogSpec.slice('catalog:'.length);
-    // pnpm accepts the default catalog in either `catalog` or
-    // `catalogs.default`, but rejects a workspace that defines both. Both
-    // `catalog:` and `catalog:default` resolve through that one logical
-    // default catalog.
-    if (catalogName && catalogName !== 'default') {
-      return catalogs?.[catalogName]?.[dependencyName];
-    }
-    return (catalog ?? catalogs?.default)?.[dependencyName];
-  };
-  return Object.assign(resolver, { preferredCatalogSpec });
-}
-
-function selectPreferredCatalogSpec(
-  catalog: Record<string, string> | undefined,
-  catalogs: Record<string, Record<string, string>> | undefined,
-): string {
-  const candidates: Array<{ spec: string; values: Record<string, string> }> = [];
-  if (catalog) {
-    candidates.push({ spec: 'catalog:', values: catalog });
-  }
-  for (const [name, values] of Object.entries(catalogs ?? {})) {
-    candidates.push({
-      spec: name === 'default' ? 'catalog:' : `catalog:${name}`,
-      values,
-    });
-  }
-
-  // Keep the managed toolchain together when a project already has a catalog
-  // for it (for example Vize's `catalogs.vite-stack` and Rari's
-  // `catalogs.build`). Prefer vite-plus as the strongest signal, followed by
-  // vite and vitest. Existing dependency references keep their exact catalog
-  // spec; this choice is for newly injected dependencies and overrides.
-  for (const dependencyName of [VITE_PLUS_NAME, 'vite', 'vitest']) {
-    const matching = candidates.find(({ values }) => Object.hasOwn(values, dependencyName));
-    if (matching) {
-      return matching.spec;
-    }
-  }
-
-  // Reuse either valid spelling of the default catalog. Do not repurpose an
-  // unrelated named catalog; when no managed/default catalog exists, create
-  // the conventional top-level `catalog` instead.
-  if (catalog || catalogs?.default) {
-    return 'catalog:';
-  }
-  return 'catalog:';
+function yamlSequenceValues(sequence: YAMLSeq): Set<unknown> {
+  return new Set(sequence.items.map((item) => (isScalar(item) ? item.value : item)));
 }
 
 function getYamlMapScalarStringValue(map: unknown, key: string): string | undefined {
-  if (!(map instanceof YAMLMap)) {
+  if (!isMap(map)) {
     return undefined;
   }
   for (const item of map.items) {
     if (
-      item.key instanceof Scalar &&
+      isScalar(item.key) &&
       item.key.value === key &&
-      item.value instanceof Scalar &&
+      isScalar(item.value) &&
       typeof item.value.value === 'string'
     ) {
       return item.value.value;
@@ -817,7 +858,7 @@ function getYamlMapScalarStringValue(map: unknown, key: string): string | undefi
 export function mergeManagedPnpmOverrides(
   overrides: Record<string, string> | undefined,
   managed: Record<string, string>,
-): Record<string, string> {
+) {
   const next = { ...overrides };
   for (const [dependencyName, managedSpec] of Object.entries(managed)) {
     const overrideKey = pnpmOverrideKey(dependencyName);
@@ -833,16 +874,21 @@ export function mergeManagedPnpmOverrides(
 }
 
 function pruneYamlMapLegacyWrapperAliases(map: unknown): void {
-  if (!(map instanceof YAMLMap)) {
+  if (!isMap(map)) {
     return;
   }
-  const stale: Array<{ key: Scalar<string>; fallback: string | undefined }> = [];
+  const stale: Array<{ key: Scalar; fallback: string | undefined }> = [];
   for (const item of map.items) {
-    const value = item.value instanceof Scalar ? item.value.value : undefined;
-    if (typeof value === 'string' && isLegacyWrapperSpec(value) && item.key instanceof Scalar) {
+    const value = isScalar(item.value) ? item.value.value : undefined;
+    if (
+      typeof value === 'string' &&
+      isLegacyWrapperSpec(value) &&
+      isScalar(item.key) &&
+      typeof item.key.value === 'string'
+    ) {
       stale.push({
         key: item.key,
-        fallback: LEGACY_WRAPPER_FALLBACK_VERSIONS[item.key.value],
+        fallback: lookupSetting(LEGACY_WRAPPER_FALLBACK_VERSIONS, item.key.value),
       });
     }
   }
@@ -860,19 +906,24 @@ export function rewriteCatalog(
   usesVitest: boolean,
   vitestEcosystemPackages: ReadonlySet<string>,
   catalogAdditions: ReadonlySet<string>,
+  packageManager: PackageManager,
 ): string {
-  const parsed = doc.toJS() as {
-    catalog?: Record<string, string>;
-    catalogs?: Record<string, Record<string, string>>;
-  } | null;
-  const preferredCatalogSpec = selectPreferredCatalogSpec(parsed?.catalog, parsed?.catalogs);
-  const preferredCatalogName = preferredCatalogSpec.slice('catalog:'.length);
-  const targetPath: readonly string[] =
-    preferredCatalogName && preferredCatalogName !== 'default'
-      ? ['catalogs', preferredCatalogName]
-      : doc.has('catalog') || !doc.hasIn(['catalogs', 'default'])
-        ? ['catalog']
-        : ['catalogs', 'default'];
+  const parsed: unknown = doc.toJS();
+  const settings = isYamlMapping(parsed) ? parsed : {};
+  const namedCatalogs: Record<string, YamlMapping> = {};
+  if (isYamlMapping(settings.catalogs)) {
+    for (const [name, entries] of Object.entries(settings.catalogs)) {
+      if (isYamlMapping(entries)) {
+        namedCatalogs[name] = entries;
+      }
+    }
+  }
+  const preferredCatalogSpec = selectPreferredCatalogSpec(
+    isYamlMapping(settings.catalog) ? settings.catalog : undefined,
+    namedCatalogs,
+    packageManager,
+  );
+  const targetPath = getYamlCatalogPath(doc, preferredCatalogSpec, packageManager);
 
   rewriteYamlCatalogAtPath(
     doc,
@@ -895,12 +946,12 @@ export function rewriteCatalog(
   }
 
   const catalogs = doc.getIn(['catalogs']);
-  if (catalogs instanceof YAMLMap) {
+  if (isMap(catalogs)) {
     for (const item of catalogs.items) {
-      const catalogName = item.key instanceof Scalar ? item.key.value : undefined;
+      const catalogName = isScalar(item.key) ? item.key.value : undefined;
       if (
         typeof catalogName !== 'string' ||
-        !(item.value instanceof YAMLMap) ||
+        !isMap(item.value) ||
         (targetPath[0] === 'catalogs' && targetPath[1] === catalogName)
       ) {
         continue;
@@ -921,22 +972,21 @@ export function rewriteCatalog(
 
 function rewriteYamlCatalogAtPath(
   doc: YamlDocument,
-  catalogPath: readonly string[],
+  catalogPath: ReadonlyArray<string>,
   addMissing: boolean,
   usesVitest: boolean,
   vitestEcosystemPackages: ReadonlySet<string>,
   catalogAdditions: ReadonlySet<string>,
 ): void {
   const managed = managedOverridePackages(usesVitest);
-  let catalogNode = doc.getIn(catalogPath);
-  if (!(catalogNode instanceof YAMLMap)) {
+  const catalogNode = doc.getIn(catalogPath);
+  const catalog = isMap(catalogNode) ? catalogNode : new YAMLMap();
+  if (catalog !== catalogNode) {
     if (!addMissing) {
       return;
     }
-    catalogNode = new YAMLMap();
-    doc.setIn(catalogPath, catalogNode);
+    doc.setIn(catalogPath, catalog);
   }
-  const catalog = catalogNode as YAMLMap;
 
   // Common case (no direct vitest): remove any lingering managed `vitest`
   // catalog entry so it resolves transitively through vite-plus.
@@ -955,20 +1005,19 @@ function rewriteYamlCatalogAtPath(
     catalog.set(scalarString(VITE_PLUS_NAME), scalarString(VITE_PLUS_VERSION));
   }
   if (addMissing && VITEST_IS_MANAGED_OVERRIDE) {
-    // Injected providers, plus — when the toolchain is catalog-managed (the
-    // catalog now owns `vitest`) — every declared alignable @vitest/* so its
-    // `catalog:` reference (written by getAlignedVitestEcosystemDependencySpec)
-    // resolves instead of dangling. #2005
-    const additions = catalog.has('vitest')
-      ? new Set<string>([...catalogAdditions, ...vitestEcosystemPackages])
-      : catalogAdditions;
+    // These packages need catalog entries even when the catalog omits vitest (#2005).
+    // Retained browser peers keep their declared catalog ranges.
+    const additions = new Set([
+      ...vitestEcosystemPackages,
+      ...OPT_IN_BROWSER_PROVIDERS.filter((name) => catalogAdditions.has(name)),
+    ]);
     for (const name of additions) {
       if (isAlignableVitestEcosystemPackage(name)) {
         catalog.set(scalarString(name), scalarString(VITEST_VERSION));
       }
     }
   }
-  for (const name of REMOVE_PACKAGES) {
+  for (const name of bundledPackagesToRemove(catalogAdditions)) {
     catalog.delete(name);
   }
   // Drop any entry still pointing at the deleted `vite-plus-test` wrapper.
@@ -980,11 +1029,11 @@ function rewriteVitestEcosystemYamlCatalog(
   catalog: unknown,
   vitestEcosystemPackages: ReadonlySet<string>,
 ): void {
-  if (!VITEST_IS_MANAGED_OVERRIDE || !(catalog instanceof YAMLMap)) {
+  if (!VITEST_IS_MANAGED_OVERRIDE || !isMap(catalog)) {
     return;
   }
   for (const item of catalog.items) {
-    const name = item.key instanceof Scalar ? item.key.value : undefined;
+    const name = isScalar(item.key) ? item.key.value : undefined;
     if (
       typeof name === 'string' &&
       vitestEcosystemPackages.has(name) &&
@@ -995,11 +1044,23 @@ function rewriteVitestEcosystemYamlCatalog(
   }
 }
 
+function shouldWriteCatalogEntry(
+  name: string,
+  catalog: Record<string, string>,
+  addMissing: boolean,
+  otherDefaultCatalog?: Record<string, string>,
+): boolean {
+  // Merged Bun default catalogs reject names defined in both.
+  return name in catalog || (addMissing && !Object.hasOwn(otherDefaultCatalog ?? {}, name));
+}
+
 function rewriteCatalogObject(
   catalog: Record<string, string>,
   addMissing: boolean,
   usesVitest: boolean,
   vitestEcosystemPackages: ReadonlySet<string>,
+  catalogAdditions: ReadonlySet<string>,
+  otherDefaultCatalog?: Record<string, string>,
 ): void {
   const managed = managedOverridePackages(usesVitest);
   // Common case (no direct vitest): strip a lingering managed `vitest` catalog
@@ -1008,33 +1069,38 @@ function rewriteCatalogObject(
     removeManagedVitestEntry(catalog);
   }
   for (const [key, value] of Object.entries(managed)) {
-    if (value.startsWith('file:') || (!addMissing && !(key in catalog))) {
+    if (
+      value.startsWith('file:') ||
+      !shouldWriteCatalogEntry(key, catalog, addMissing, otherDefaultCatalog)
+    ) {
       continue;
     }
     catalog[key] = value;
   }
-  if (!VITE_PLUS_VERSION.startsWith('file:') && (addMissing || VITE_PLUS_NAME in catalog)) {
+  if (
+    !VITE_PLUS_VERSION.startsWith('file:') &&
+    shouldWriteCatalogEntry(VITE_PLUS_NAME, catalog, addMissing, otherDefaultCatalog)
+  ) {
     catalog[VITE_PLUS_NAME] = VITE_PLUS_VERSION;
   }
-  for (const name of REMOVE_PACKAGES) {
+  for (const name of bundledPackagesToRemove(catalogAdditions)) {
     delete catalog[name];
   }
   if (VITEST_IS_MANAGED_OVERRIDE) {
-    for (const name of Object.keys(catalog)) {
-      if (vitestEcosystemPackages.has(name) && isAlignableVitestEcosystemPackage(name)) {
+    // Like the pnpm catalog, add every declared alignable @vitest/* so its new
+    // `catalog:` reference resolves. #2005
+    const names = addMissing
+      ? new Set([...Object.keys(catalog), ...vitestEcosystemPackages])
+      : Object.keys(catalog);
+    for (const name of names) {
+      if (
+        vitestEcosystemPackages.has(name) &&
+        isAlignableVitestEcosystemPackage(name) &&
+        shouldWriteCatalogEntry(name, catalog, addMissing, otherDefaultCatalog)
+      ) {
         catalog[name] = VITEST_VERSION;
       }
     }
-  }
-}
-
-function rewriteCatalogsObject(
-  catalogs: Record<string, Record<string, string>>,
-  usesVitest: boolean,
-  vitestEcosystemPackages: ReadonlySet<string>,
-): void {
-  for (const catalog of Object.values(catalogs)) {
-    rewriteCatalogObject(catalog, false, usesVitest, vitestEcosystemPackages);
   }
 }
 
@@ -1049,6 +1115,8 @@ export function rewriteBunCatalog(
   usesVitest: boolean,
   vitestEcosystemPackages: ReadonlySet<string>,
   usesWebdriverioProvider = false,
+  packageManagerVersion = 'latest',
+  catalogAdditions: ReadonlySet<string> = new Set(),
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
@@ -1056,72 +1124,73 @@ export function rewriteBunCatalog(
   }
   const managed = managedOverridePackages(usesVitest, usesWebdriverioProvider);
 
+  function rewriteCatalog(
+    target: Record<string, string>,
+    addMissing: boolean,
+    otherDefaultCatalog?: Record<string, string>,
+  ): void {
+    rewriteCatalogObject(
+      target,
+      addMissing,
+      usesVitest,
+      vitestEcosystemPackages,
+      catalogAdditions,
+      otherDefaultCatalog,
+    );
+    pruneLegacyWrapperAliases(target);
+  }
+
   editJsonFile<{
     workspaces?: NpmWorkspaces;
     catalog?: Record<string, string>;
     catalogs?: Record<string, Record<string, string>>;
-    overrides?: Record<string, string>;
+    overrides?: JsonObject;
   }>(packageJsonPath, (pkg) => {
     // Bun supports catalogs in both workspaces.catalog and top-level catalog;
     // prefer the location the user already chose to avoid moving their config.
     const workspacesObj =
       pkg.workspaces && !Array.isArray(pkg.workspaces) ? pkg.workspaces : undefined;
-    const useWorkspacesCatalog =
-      workspacesObj?.catalog != null || (pkg.catalog == null && workspacesObj?.catalogs != null);
-    const catalog: Record<string, string> = {
-      ...(useWorkspacesCatalog ? workspacesObj?.catalog : pkg.catalog),
-    };
+    const activeCatalogs = getBunCatalogConfig(pkg);
+    // Like the pnpm catalog, add missing entries to the catalog the new
+    // `catalog:` references point at. A named one such as `catalogs.build`
+    // takes them instead of a newly created default catalog.
+    const { preferredCatalogSpec } = readBunCatalogDependencyResolver(pkg, packageManagerVersion);
+    const mergeDefaults = bunSupportsMergedDefaultCatalogs(packageManagerVersion);
+    const preferredName = preferredCatalogSpec.slice('catalog:'.length);
+    const namedTarget =
+      preferredName || mergeDefaults
+        ? activeCatalogs.catalogs?.[preferredName || 'default']
+        : undefined;
+    if (!namedTarget || activeCatalogs.catalog) {
+      const catalog = { ...activeCatalogs.catalog };
+      rewriteCatalog(catalog, !namedTarget);
+      activeCatalogs.catalog = catalog;
 
-    rewriteCatalogObject(catalog, true, usesVitest, vitestEcosystemPackages);
-    pruneLegacyWrapperAliases(catalog);
-
-    if (useWorkspacesCatalog) {
-      workspacesObj.catalog = catalog;
-      if (pkg.catalog) {
-        rewriteCatalogObject(pkg.catalog, false, usesVitest, vitestEcosystemPackages);
-        pruneLegacyWrapperAliases(pkg.catalog);
-      }
-    } else {
-      pkg.catalog = catalog;
-      if (workspacesObj?.catalog) {
-        rewriteCatalogObject(workspacesObj.catalog, false, usesVitest, vitestEcosystemPackages);
-        pruneLegacyWrapperAliases(workspacesObj.catalog);
+      const otherCatalog = activeCatalogs === pkg ? workspacesObj?.catalog : pkg.catalog;
+      if (otherCatalog) {
+        rewriteCatalog(otherCatalog, false);
       }
     }
-    if (workspacesObj?.catalogs) {
-      rewriteCatalogsObject(workspacesObj.catalogs, usesVitest, vitestEcosystemPackages);
-      for (const named of Object.values(workspacesObj.catalogs)) {
-        pruneLegacyWrapperAliases(named);
-      }
-    }
-    if (pkg.catalogs) {
-      rewriteCatalogsObject(pkg.catalogs, usesVitest, vitestEcosystemPackages);
-      for (const named of Object.values(pkg.catalogs)) {
-        pruneLegacyWrapperAliases(named);
+    for (const location of [workspacesObj, pkg]) {
+      for (const [name, named] of Object.entries(location?.catalogs ?? {})) {
+        const otherDefault = mergeDefaults && name === 'default' ? location?.catalog : undefined;
+        rewriteCatalog(named, named === namedTarget, otherDefault);
       }
     }
 
-    // bun overrides support catalog: references
-    const overrides: Record<string, string> = { ...pkg.overrides };
-    pruneLegacyWrapperAliases(overrides);
-    // Common case (no direct vitest): strip a lingering managed `vitest`
-    // override (string-valued only — a nested user override is left intact;
-    // removeManagedVitestEntry also no-ops when vitest is not a managed key).
-    if (!usesVitest && typeof overrides.vitest === 'string') {
-      removeManagedVitestEntry(overrides);
-    }
-    for (const [key, value] of Object.entries(managed)) {
-      const current = overrides[key] as unknown;
-      // A nested object value is a user override scoped under this managed key,
-      // not a version pin — leave it intact (getCatalogDependencySpec expects a
-      // string and would otherwise clobber it / throw on `.startsWith`).
-      if (current !== undefined && typeof current !== 'string') {
-        continue;
+    pruneLegacyWrapperAliases(pkg.overrides);
+    // Keep a named reference if the updated catalog supplies the target.
+    const resolveCatalog = readBunCatalogDependencyResolver(pkg, packageManagerVersion);
+    pkg.overrides = ensurePackageJsonOverrides(pkg.overrides, managed, (name, current, target) => {
+      if (name === '@vitest/browser') {
+        return target;
       }
-      overrides[key] =
-        key === '@vitest/browser' ? value : getCatalogDependencySpec(current, value, true);
-    }
-    pkg.overrides = overrides;
+      const catalogSpec =
+        current?.startsWith('catalog:') && resolveCatalog(current, name) === target
+          ? current
+          : preferredCatalogSpec;
+      return getCatalogDependencySpec(catalogSpec, target, true);
+    }).overrides;
 
     return pkg;
   });
@@ -1139,7 +1208,7 @@ export function rewriteRootWorkspacePackageJson(
   // Forwarded to `rewriteMonorepoProject` so the per-root lint-config
   // sanitizer can see hoisted deps in sibling workspace packages, not
   // just the root's own `package.json`.
-  packages?: WorkspacePackage[],
+  packages?: Array<WorkspacePackage>,
   pnpmMajorVersion?: number,
   pnpmVersion?: string,
   shouldAllowBrowserBuilds = false,
@@ -1151,20 +1220,22 @@ export function rewriteRootWorkspacePackageJson(
   // catalogs require Yarn >= 4.10.0; pnpm/bun monorepos always manage a catalog.
   // When false, the root `vite-plus` edge and the direct `vite` edge are concrete.
   supportCatalog = true,
+  preparedOxlintConfigs?: PreparedOxlintConfigs,
+  retainedImportDependencies?: RetainedImportDependencies,
+  usesWebdriverioProvider = false,
+  silent = false,
+  report?: MigrationReport,
 ): void {
   const packageJsonPath = path.join(projectPath, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
-  const managed = managedOverridePackages(
-    workspaceUsesVitest,
-    workspaceUsesWebdriverioProvider(projectPath, packages),
-  );
+  const managed = managedOverridePackages(workspaceUsesVitest, usesWebdriverioProvider);
 
-  let movedPnpmSettings: Record<string, unknown> | undefined;
+  let movedPnpmSettings: JsonObject | undefined;
   editJsonFile<{
     resolutions?: Record<string, string>;
-    overrides?: Record<string, string>;
+    overrides?: JsonObject;
     devDependencies?: Record<string, string>;
     dependencies?: Record<string, string>;
     peerDependencies?: Record<string, string>;
@@ -1194,26 +1265,18 @@ export function rewriteRootWorkspacePackageJson(
         ...managed,
       };
     } else if (packageManager === PackageManager.npm) {
-      pkg.overrides = {
-        ...pkg.overrides,
-        ...managed,
-      };
+      pkg.overrides = ensurePackageJsonOverrides(pkg.overrides, managed).overrides;
     } else if (packageManager === PackageManager.bun) {
-      // bun overrides are handled in rewriteBunCatalog() with catalog: references
-      // The browser override has no catalog entry and was pruned above with
-      // stale bundled-package pins. Restore its current concrete version.
-      if (managed['@vitest/browser']) {
-        pkg.overrides = { ...pkg.overrides, '@vitest/browser': managed['@vitest/browser'] };
+      if (!supportCatalog) {
+        pkg.overrides = ensurePackageJsonOverrides(pkg.overrides, managed).overrides;
       }
       // Bun walks transitive peer-deps before resolving overrides; vitest 4.1.9
       // declares peer `vite ^6 || ^7 || ^8` and aborts unless `vite` is a direct
       // dep at the workspace root. Mirror the override as a devDep; the override
-      // configured in rewriteBunCatalog still redirects it to vite-plus-core. A
-      // bun workspace root always manages a catalog, so the direct edge resolves
-      // to a `catalog:` reference. See https://github.com/oven-sh/bun/issues/8406.
-      setDirectViteEdge(pkg, true, catalogDependencyResolver);
+      // configured in rewriteBunCatalog still redirects it to vite-plus-core.
+      // See https://github.com/oven-sh/bun/issues/8406.
+      setDirectViteEdge(pkg, supportCatalog, catalogDependencyResolver);
     } else if (packageManager === PackageManager.pnpm) {
-      const overrideKeys = Object.keys(managedOverridePackages(workspaceUsesVitest));
       const usePnpmWorkspaceSettings = pnpmSupportsWorkspaceSettings(pnpmVersion ?? '');
       if (!usePnpmWorkspaceSettings) {
         // Strip selector-shaped overrides (e.g. `parent>@vitest/browser-playwright`)
@@ -1224,24 +1287,16 @@ export function rewriteRootWorkspacePackageJson(
         if (!workspaceUsesVitest) {
           removeManagedVitestEntry(pkg.pnpm?.overrides, 'pnpm-ranged');
         }
-        if (!workspaceUsesVitest && pkg.pnpm?.peerDependencyRules) {
-          removeVitestPeerDependencyRule(pkg.pnpm.peerDependencyRules);
-        }
         pkg.pnpm = {
           ...pkg.pnpm,
           overrides: mergeManagedPnpmOverrides(pkg.pnpm?.overrides, managed),
-          peerDependencyRules: {
-            ...pkg.pnpm?.peerDependencyRules,
-            allowAny: [
-              ...new Set([...(pkg.pnpm?.peerDependencyRules?.allowAny ?? []), ...overrideKeys]),
-            ],
-            allowedVersions: {
-              ...pkg.pnpm?.peerDependencyRules?.allowedVersions,
-              ...Object.fromEntries(overrideKeys.map((key) => [key, '*'])),
-            },
-          },
+          peerDependencyRules: mergeManagedPnpmPeerDependencyRules(
+            pkg.pnpm?.peerDependencyRules,
+            pnpmPeerDependencyRuleKeys(pnpmVersion),
+          ),
         };
       } else {
+        const overrideKeys = Object.keys(managedOverridePackages(workspaceUsesVitest));
         for (const key of [...overrideKeys, ...PROVIDER_OVERRIDE_DROP_NAMES]) {
           if (pkg.resolutions?.[key]) {
             delete pkg.resolutions[key];
@@ -1253,7 +1308,7 @@ export function rewriteRootWorkspacePackageJson(
       for (const key in pkg.pnpm?.overrides) {
         if (key.includes('>')) {
           const splits = key.split('>');
-          if (splits[splits.length - 1].trim() === 'vite') {
+          if (splits.at(-1)?.trim() === 'vite') {
             delete pkg.pnpm.overrides[key];
           }
         }
@@ -1284,17 +1339,23 @@ export function rewriteRootWorkspacePackageJson(
   // rewrite package.json — `projectPath` IS the workspace root here, so
   // `workspaceContext.rootDir` matches it; sanitizer resolves
   // sibling-package paths against `projectPath`.
-  rewriteMonorepoProject(
-    projectPath,
-    packageManager,
+  rewriteMonorepoProject(projectPath, packageManager, {
+    packageManagerVersion: pnpmVersion,
     skipStagedMigration,
-    undefined,
-    undefined,
+    silent,
+    report,
     catalogDependencyResolver,
-    packages ? { rootDir: projectPath, packages } : undefined,
-    true,
+    workspaceContext: packages
+      ? {
+          rootDir: projectPath,
+          packages,
+          oxlintConfigs: preparedOxlintConfigs,
+          retainedImportDependencies,
+        }
+      : undefined,
+    deferLazyPluginWrapping: true,
     supportCatalog,
-  );
+  });
 }
 
 export function readPnpmWorkspaceCatalogDependencyResolver(
@@ -1308,7 +1369,11 @@ export function readPnpmWorkspaceCatalogDependencyResolver(
     catalog?: Record<string, string>;
     catalogs?: Record<string, Record<string, string>>;
   } | null;
-  return createCatalogDependencyResolverFromCatalogs(doc?.catalog, doc?.catalogs);
+  return createCatalogDependencyResolverFromCatalogs(
+    doc?.catalog,
+    doc?.catalogs,
+    PackageManager.pnpm,
+  );
 }
 
 export function readPnpmWorkspaceOverrides(
@@ -1322,13 +1387,12 @@ export function readPnpmWorkspaceOverrides(
   return doc?.overrides;
 }
 
-// True when pnpm-workspace.yaml configures `minimumReleaseAge` but its
+// True when pnpm-workspace.yaml enables the `minimumReleaseAge` gate but its
 // `minimumReleaseAgeExclude` is missing any Vite+-managed exemption that
 // `rewritePnpmWorkspaceYaml` would add. Used by the bootstrap pending check so an
 // otherwise-current workspace is not reported "already using Vite+" while the
-// freshly pinned versions would still be quarantined by the age gate. Gated on
-// `minimumReleaseAge` being present, mirroring the writer (no gate -> nothing to
-// exempt).
+// freshly pinned versions would still be quarantined by the age gate. Uses the
+// same gate check as the writer.
 export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: string): boolean {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
@@ -1336,33 +1400,105 @@ export function pnpmWorkspaceMinimumReleaseAgeExemptionsPending(projectPath: str
   }
   const doc = readYamlFile(pnpmWorkspaceYamlPath) as {
     minimumReleaseAge?: unknown;
-    minimumReleaseAgeExclude?: string[];
+    minimumReleaseAgeExclude?: Array<string>;
   } | null;
-  if (!doc || doc.minimumReleaseAge === undefined) {
+  if (!doc || !releaseAgeEnabled(doc.minimumReleaseAge)) {
     return false;
   }
   const existing = new Set(
     Array.isArray(doc.minimumReleaseAgeExclude) ? doc.minimumReleaseAgeExclude : [],
   );
-  return PNPM_MINIMUM_RELEASE_AGE_EXCLUDES.some((exclude) => !existing.has(exclude));
+  return RELEASE_AGE_EXEMPT_PACKAGES.some((exclude) => !existing.has(exclude));
+}
+
+// Write one pnpm-workspace.yaml `peerDependencyRules` field, or delete it when
+// no entry remains. An emptied `peerDependencyRules` map is deleted too.
+function setPeerDependencyRulesField(
+  doc: YamlDocument,
+  field: 'allowAny' | 'allowedVersions',
+  node: YAMLSeq | YAMLMap,
+): void {
+  if (node.items.length > 0) {
+    doc.setIn(['peerDependencyRules', field], node);
+    return;
+  }
+  if (doc.hasIn(['peerDependencyRules', field])) {
+    doc.deleteIn(['peerDependencyRules', field]);
+  }
+  const rules = doc.get('peerDependencyRules');
+  if (isMap(rules) && rules.items.length === 0) {
+    doc.delete('peerDependencyRules');
+  }
 }
 
 export function readPnpmWorkspacePeerDependencyRules(
   projectPath: string,
-): { allowAny?: string[]; allowedVersions?: Record<string, string> } | undefined {
+): { allowAny?: Array<string>; allowedVersions?: Record<string, string> } | undefined {
   const pnpmWorkspaceYamlPath = path.join(projectPath, 'pnpm-workspace.yaml');
   if (!fs.existsSync(pnpmWorkspaceYamlPath)) {
     return undefined;
   }
   const doc = readYamlFile(pnpmWorkspaceYamlPath) as {
-    peerDependencyRules?: { allowAny?: string[]; allowedVersions?: Record<string, string> };
+    peerDependencyRules?: { allowAny?: Array<string>; allowedVersions?: Record<string, string> };
   } | null;
   return doc?.peerDependencyRules;
 }
 
+// The `keys` whose stale peer rule the root pnpm config (the package.json
+// `pnpm` field or pnpm-workspace.yaml) holds. Reads each file once.
+function stalePeerDependencyRuleKeysPresent(
+  projectPath: string,
+  keys: ReadonlyArray<string>,
+): Array<string> {
+  const workspaceRules = readPnpmWorkspacePeerDependencyRules(projectPath);
+  const pkg = readPackageJsonIfExists(path.join(projectPath, 'package.json'));
+  const pnpm = pkg && 'pnpm' in pkg && isJsonObject(pkg.pnpm) ? pkg.pnpm : undefined;
+  const rules = pnpm?.peerDependencyRules;
+  const packageJsonRules = isObjectValue(rules) ? rules : undefined;
+  return keys.filter(
+    (key) =>
+      peerDependencyRulesHaveStaleEntry(workspaceRules, [key]) ||
+      peerDependencyRulesHaveStaleEntry(packageJsonRules, [key]),
+  );
+}
+
+// Capture the stale `vite` and `vitest` peer rules before a migration step.
+// Call the returned function after the step: it records each rule's removal in
+// the report, so the migrate summary names it (see `pnpmPeerDependencyRuleKeys`).
+export function trackPeerDependencyRuleRemoval(
+  projectPath: string,
+  packageManager: PackageManager,
+  report: MigrationReport | undefined,
+  pnpmVersion: string | undefined,
+): () => void {
+  if (!report || packageManager !== PackageManager.pnpm) {
+    return () => {};
+  }
+  const tracked = stalePeerDependencyRuleKeysPresent(
+    projectPath,
+    pnpmPeerDependencyRuleKeys(pnpmVersion).stale,
+  );
+  if (tracked.length === 0) {
+    return () => {};
+  }
+  return () => {
+    const remaining = stalePeerDependencyRuleKeysPresent(projectPath, tracked);
+    for (const key of tracked) {
+      if (remaining.includes(key)) {
+        continue;
+      }
+      if (key === 'vite') {
+        report.vitePeerDependencyRuleRemoved = true;
+      } else if (key === 'vitest') {
+        report.vitestPeerDependencyRuleRemoved = true;
+      }
+    }
+  };
+}
+
 export function ensurePnpmWorkspacePackages(
   projectPath: string,
-  workspacePatterns: string[],
+  workspacePatterns: Array<string>,
 ): boolean {
   if (workspacePatterns.length === 0) {
     return false;
@@ -1381,25 +1517,4 @@ export function ensurePnpmWorkspacePackages(
     changed = true;
   });
   return changed;
-}
-
-export function readBunCatalogDependencyResolver(pkg: {
-  workspaces?: NpmWorkspaces;
-  catalog?: Record<string, string>;
-  catalogs?: Record<string, Record<string, string>>;
-}): CatalogDependencyResolver {
-  const workspacesObj = pkg.workspaces && !Array.isArray(pkg.workspaces) ? pkg.workspaces : {};
-  const fromWorkspaces = createCatalogDependencyResolverFromCatalogs(
-    workspacesObj.catalog,
-    workspacesObj.catalogs,
-  );
-  const fromPkg = createCatalogDependencyResolverFromCatalogs(pkg.catalog, pkg.catalogs);
-  const resolver = (catalogSpec: string, dependencyName: string) =>
-    fromWorkspaces(catalogSpec, dependencyName) ?? fromPkg(catalogSpec, dependencyName);
-  return Object.assign(resolver, {
-    preferredCatalogSpec:
-      workspacesObj.catalog || workspacesObj.catalogs
-        ? fromWorkspaces.preferredCatalogSpec
-        : fromPkg.preferredCatalogSpec,
-  });
 }

@@ -1,0 +1,95 @@
+name: Setup Rust
+description: Set up Rust with dependency caching for Cargo's current output layout.
+
+inputs:
+  components:
+    description: Space-separated Rust components.
+    required: false
+  tools:
+    description: Comma-separated Cargo tools.
+    required: false
+  restore-cache:
+    description: Whether to restore Cargo dependencies.
+    default: 'true'
+  save-cache:
+    description: Whether to save Cargo dependencies.
+    default: 'false'
+  cache-key:
+    description: Shared cache key prefix.
+    default: main
+  reuse-rolldown-crates:
+    description: >-
+      Whether to cache the crates of the pinned Rolldown checkout. Run the
+      clone action first. The build must use `napi build --binary-only`,
+      because type generation makes Cargo rebuild these crates.
+    default: 'false'
+  target-dir:
+    description: Custom Cargo target directory.
+    required: false
+
+runs:
+  using: composite
+  steps:
+    # Keep the upstream toolchain setup. Its bundled rust-cache v2.9.1
+    # removes dependencies with hyphenated names from Cargo's V2 layout.
+    # Use the released fix below until setup-rust includes it.
+    - uses: oxc-project/setup-rust@68c3199c5339f965e6e163924c3c450773eba42b
+      with:
+        components: ${{ inputs.components }}
+        restore-cache: false
+        target-dir: ${{ inputs.target-dir }}
+
+    - name: Normalize Rust cache environment
+      if: inputs.restore-cache == 'true'
+      shell: bash
+      run: node "$SETUP_RUST_ACTION_PATH/prepare-cache.mjs"
+      env:
+        SETUP_RUST_ACTION_PATH: ${{ github.action_path }}
+
+    # The key pins the Rolldown commit, so cached crates match their sources.
+    - name: Resolve Rolldown cache key
+      id: rolldown
+      if: inputs.reuse-rolldown-crates == 'true'
+      shell: bash
+      run: |
+        if [[ -n "$(git -C rolldown status --porcelain -- crates)" ]]; then
+          echo "::error::Rolldown crates differ from the pinned commit"
+          exit 1
+        fi
+        echo "key=-rolldown-$(git -C rolldown rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+        # rust-cache reads this value in its post step, where a nested action
+        # sees only the inputs of the outermost composite action.
+        echo "CACHE_ROLLDOWN_CRATES=true" >> "$GITHUB_ENV"
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.restore-cache == 'true'
+      env:
+        # Spend a few more seconds when saving to reduce every later download.
+        # This also applies to the action's post step, which creates the archive.
+        ZSTD_CLEVEL: '9'
+      with:
+        prefix-key: v2-rust
+        # Keys that end in `-ci` hold dependencies built with [profile.ci]. The key
+        # does not cover the profile, and rust-cache saves nothing after an exact
+        # match. Raise the version here when that profile changes.
+        shared-key: ${{ inputs.cache-key }}${{ endsWith(inputs.cache-key, '-ci') && '-v2' || '' }}${{ steps.rolldown.outputs.key }}
+        save-if: ${{ inputs.save-cache == 'true' }}
+        cache-workspace-crates: ${{ env.CACHE_ROLLDOWN_CRATES || 'false' }}
+        cache-targets: ${{ inputs.target-dir && 'false' || 'true' }}
+        cache-directories: ${{ inputs.target-dir || '' }}
+
+    # Cargo compares modification times, and a checkout gives every file the
+    # current time. A fixed time lets Cargo reuse the cached Rolldown crates.
+    # Refresh the other workspace crates: main can save a cache after this job
+    # checked out its sources, and Cargo would then reuse the crates from main.
+    - name: Set source times for cached crates
+      if: inputs.reuse-rolldown-crates == 'true'
+      shell: bash
+      run: |
+        find crates packages/cli/binding oxc-node -name '*.rs' -exec touch {} +
+        find rolldown/crates -exec env TZ=UTC touch -h -t 200001010000 {} +
+
+    - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      if: inputs.tools
+      with:
+        tool: ${{ inputs.tools }}

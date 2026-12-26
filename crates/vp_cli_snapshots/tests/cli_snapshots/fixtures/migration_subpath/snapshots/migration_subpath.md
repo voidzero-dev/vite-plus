@@ -10,7 +10,7 @@ migration work with subpath
 ```
 VITE+ - The Unified Toolchain for the Web
 
-⚠ Subdirectory project detected — skipping git hooks setup. Configure hooks at the repository root.
+▲ ⚠ Subdirectory project detected — skipping git hooks setup. Configure hooks at the repository root.
 ◇ Migrated foo to Vite+ <version>
 • Node <version>  pnpm <version>
 • 1 config update applied
@@ -34,13 +34,6 @@ check package.json
   },
   "devDependencies": {
     "vite-plus": "catalog:"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
   }
 }
 ```
@@ -54,7 +47,7 @@ import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
   fmt: {},
-  lint: {"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"rules":{"vite-plus/prefer-vite-plus-imports":"error"},"options":{"typeAware":true,"typeCheck":true}},
+  lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
 });
 ```
 
@@ -76,9 +69,4 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```

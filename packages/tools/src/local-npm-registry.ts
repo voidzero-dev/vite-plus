@@ -13,6 +13,8 @@
 //   a registry for cases with `local-registry = true`. Fixtures may provide a
 //   `./mock-manifest.json` (keyed by URL path, e.g. `"@your-org/create"`) and
 //   `./tarballs/<name>` in their case directory (the `create_org_*` cases).
+//   `./mock-publish-times.json` maps a package, or a scope such as `@org/*`, to
+//   the publish time of all its upstream versions, for release-age gates.
 // - ecosystem e2e: `patch-project.ts` serves the e2e tgz artifacts with
 //   `--packages-dir` so `vp migrate` / `vp install` resolve the local build
 //   through the standard registry code paths.
@@ -35,6 +37,16 @@
 //                         (no server); the snapshot runner packs once per run
 //   --serve               keep the server running and print the registry URL
 //                         and env exports instead of wrapping a command
+//   --snapshot-cache <dir> share successful upstream GETs for one snapshot run
+//   --isolated-cache      serve sandboxed evals with a temporary cache and
+//                         restrict downloads to the configured registry origin
+//   --prewarm <url>      download an archive into --snapshot-cache, then exit
+//   --prewarm-manifest <file> prepare the runner's JSON array of archive URLs
+//   --snapshot-fixtures <dir> serve recorded manifest.json and tarballs/ data
+//   --snapshot-runner    wrap a test runner with a shared registry; the runner
+//                         still gives each case its own package-manager caches
+//   --request-log <file>  write registry request events as JSON lines
+//   --live                bypass shared fixtures and response storage for measurement
 //   --ps                  list running local registry processes
 //   --kill                kill them all and remove their leftover temp caches
 
@@ -42,25 +54,27 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import {
-  createServer,
-  type IncomingMessage,
-  type OutgoingHttpHeaders,
-  type ServerResponse,
-} from 'node:http';
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
 import { Agent as HttpsAgent, get as httpsGet, request as httpsRequest } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
+import type { JsonObject, JsonValue } from '../../cli/src/utils/json-value.ts';
+import {
+  isObjectValue,
+  isStringRecord,
+  parseJsonObject,
+  parseJsonValue,
+} from '../../cli/src/utils/json-value.ts';
 import { exitCodeFromClose } from './exit-code.ts';
 import { packLocalVitePlusPackages } from './pack-local-vite-plus.ts';
+import { RegistryCache, rewriteTarballs, upstreamUrl } from './registry-cache.ts';
 
-interface PackageManifest {
+interface PackageManifest extends JsonObject {
   name: string;
   version: string;
-  [key: string]: unknown;
 }
 
 const args = process.argv.slice(2);
@@ -72,6 +86,14 @@ let packagesDir = process.env.SNAP_LOCAL_VP_PACKAGES_DIR;
 let pack = false;
 let packTo: string | undefined;
 let serve = false;
+let snapshotRunner = false;
+let snapshotCacheDir: string | undefined;
+let isolatedCache = false;
+let prewarmUrl: string | undefined;
+let prewarmManifest: string | undefined;
+let snapshotFixtures: string | undefined;
+let requestLog: string | undefined;
+let live = false;
 let listProcesses = false;
 let killProcesses = false;
 for (let i = 0; i < flags.length; i++) {
@@ -81,8 +103,24 @@ for (let i = 0; i < flags.length; i++) {
     pack = true;
   } else if (flags[i] === '--pack-to' && flags[i + 1]) {
     packTo = flags[++i];
+  } else if (flags[i] === '--snapshot-cache' && flags[i + 1]) {
+    snapshotCacheDir = flags[++i];
+  } else if (flags[i] === '--isolated-cache') {
+    isolatedCache = true;
+  } else if (flags[i] === '--prewarm' && flags[i + 1]) {
+    prewarmUrl = flags[++i];
+  } else if (flags[i] === '--prewarm-manifest' && flags[i + 1]) {
+    prewarmManifest = flags[++i];
+  } else if (flags[i] === '--snapshot-fixtures' && flags[i + 1]) {
+    snapshotFixtures = flags[++i];
+  } else if (flags[i] === '--request-log' && flags[i + 1]) {
+    requestLog = flags[++i];
+  } else if (flags[i] === '--live') {
+    live = true;
   } else if (flags[i] === '--serve') {
     serve = true;
+  } else if (flags[i] === '--snapshot-runner') {
+    snapshotRunner = true;
   } else if (flags[i] === '--ps') {
     listProcesses = true;
   } else if (flags[i] === '--kill') {
@@ -91,6 +129,53 @@ for (let i = 0; i < flags.length; i++) {
     console.error(`local-npm-registry: unknown option ${flags[i]}`);
     process.exit(2);
   }
+}
+
+if (isolatedCache && (!serve || snapshotCacheDir)) {
+  console.error('local-npm-registry: --isolated-cache requires --serve without --snapshot-cache');
+  process.exit(2);
+}
+if (snapshotRunner) {
+  if (serve || packTo || command.length === 0) {
+    console.error('local-npm-registry: --snapshot-runner requires a command after --');
+    process.exit(2);
+  }
+  if (['live', 'direct'].includes(process.env.VP_SNAP_REGISTRY_MODE ?? '')) {
+    live = true;
+  }
+}
+if (requestLog) {
+  mkdirSync(path.dirname(requestLog), { recursive: true });
+}
+
+if (prewarmUrl || prewarmManifest) {
+  if (
+    !snapshotCacheDir ||
+    command.length ||
+    serve ||
+    snapshotRunner ||
+    pack ||
+    packTo ||
+    (prewarmUrl && prewarmManifest)
+  ) {
+    console.error(
+      'local-npm-registry: prewarming requires --snapshot-cache, one input, and no runner command',
+    );
+    process.exit(2);
+  }
+  // A large archive can take longer than the normal per-request budget.
+  // Prepare it once before eight test workers start their command timers.
+  const urls: unknown = prewarmManifest
+    ? JSON.parse(await readFile(prewarmManifest, 'utf8'))
+    : [prewarmUrl];
+  if (!Array.isArray(urls) || urls.some((url) => typeof url !== 'string')) {
+    throw new Error('local-npm-registry: prewarm manifest must be a JSON array of archive URLs');
+  }
+  const cache = new RegistryCache(snapshotCacheDir, { logFile: requestLog, timeoutMs: 180_000 });
+  for (const url of new Set<string>(urls)) {
+    await cache.prewarm(url);
+  }
+  process.exit(0);
 }
 
 // `--ps` / `--kill`: troubleshoot registry processes left behind by
@@ -102,7 +187,7 @@ for (let i = 0; i < flags.length; i++) {
 // invocation's pnpm wrapper) out of the kill list.
 const REGISTRY_PROCESS_RE = /(^|[/\\])node(\.exe)?['"]?\s[^\n]*local-npm-registry\.ts/;
 
-function findRegistryProcesses(): { pid: number; command: string }[] {
+function findRegistryProcesses(): Array<{ pid: number; command: string }> {
   const result =
     process.platform === 'win32'
       ? spawnSync(
@@ -158,7 +243,7 @@ if (listProcesses || killProcesses) {
 }
 
 // The script lives at `packages/tools/src/`, so the repo root is three up.
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
 
 // `--pack-to <dir>`: pack the checkout packages into <dir> and exit, without
 // serving. The PTY snapshot runner calls this once per run, then points each
@@ -185,9 +270,28 @@ if (pack && !packagesDir) {
   packagesDir = packedDir;
 }
 
-const manifest: Record<string, unknown> = existsSync('./mock-manifest.json')
-  ? (JSON.parse(readFileSync('./mock-manifest.json', 'utf-8')) as Record<string, unknown>)
+const fixtureManifest = existsSync('./mock-manifest.json')
+  ? parseJsonObject(readFileSync('./mock-manifest.json', 'utf8'))
   : {};
+
+const publishTimes = existsSync('./mock-publish-times.json')
+  ? parseJsonObject(readFileSync('./mock-publish-times.json', 'utf8'))
+  : {};
+
+const sharedManifest: JsonObject = {};
+if (snapshotFixtures) {
+  // Authored packages have no public-registry counterpart. Keep them available
+  // in comparison modes; only published recordings are disabled by --live.
+  for (const filename of live
+    ? ['local/manifest.json']
+    : ['manifest.json', 'local/manifest.json']) {
+    Object.assign(
+      sharedManifest,
+      parseJsonObject(readFileSync(path.join(snapshotFixtures, filename), 'utf8')),
+    );
+  }
+}
+const manifest = { ...sharedManifest, ...fixtureManifest };
 
 // Proxy through the configured registry (the project's `.npmrc` in cwd, then
 // the user's `~/.npmrc`, e.g. a local mirror) when there is one, so runs stay
@@ -203,7 +307,7 @@ const manifest: Record<string, unknown> = existsSync('./mock-manifest.json')
 function resolveUpstreamRegistry(): string {
   for (const npmrcPath of [path.resolve('.npmrc'), path.join(homedir(), '.npmrc')]) {
     try {
-      const npmrc = readFileSync(npmrcPath, 'utf-8');
+      const npmrc = readFileSync(npmrcPath, 'utf8');
       const registryLine = npmrc.split('\n').find((line) => line.trim().startsWith('registry='));
       const registry = registryLine?.split('=')[1]?.trim().replace(/\/+$/, '');
       // The proxy fetches with node:https, so only accept https upstreams.
@@ -218,46 +322,164 @@ function resolveUpstreamRegistry(): string {
 }
 
 const UPSTREAM_REGISTRY = resolveUpstreamRegistry();
+const allowedOrigin = isolatedCache ? new URL(UPSTREAM_REGISTRY).origin : undefined;
+if (isolatedCache) {
+  // Only the registry writes this cache. Remove it on shutdown, including
+  // SIGTERM from the eval runner, without touching shared snapshot caches.
+  const directory = mkdtempSync(path.join(tmpdir(), 'vp-local-registry-eval-'));
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  snapshotCacheDir = directory;
+}
+const snapshotCache = snapshotCacheDir
+  ? new RegistryCache(snapshotCacheDir, { enabled: !live, logFile: requestLog, allowedOrigin })
+  : undefined;
 
 // Reuse upstream connections: an install fetches hundreds of packuments, and
 // a fresh TLS handshake per request multiplies into minutes of overhead.
 const upstreamAgent = new HttpsAgent({ keepAlive: true, maxSockets: 64 });
 
-// Minimal ustar walk. The manifest is always the `package/package.json` entry
-// in a pnpm-packed tarball, so long-name (pax header) handling is unnecessary.
-function readPackageJsonFromTarball(tgzBytes: Buffer, sourcePath: string): PackageManifest {
-  const tar = gunzipSync(tgzBytes);
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    const rawName = tar.subarray(offset, offset + 100).toString();
-    const nulIndex = rawName.indexOf('\0');
-    const name = nulIndex === -1 ? rawName : rawName.slice(0, nulIndex);
-    if (!name) {
-      break; // end-of-archive marker
-    }
-    const size =
-      Number.parseInt(
-        tar
-          .subarray(offset + 124, offset + 136)
-          .toString()
-          .trim(),
-        8,
-      ) || 0;
-    if (name === 'package/package.json') {
-      return JSON.parse(
-        tar.subarray(offset + 512, offset + 512 + size).toString(),
-      ) as PackageManifest;
-    }
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-  throw new Error(`package/package.json not found in ${sourcePath}`);
+interface LocalPackageTarball {
+  manifest: PackageManifest;
+  readme?: string;
+  readmeFilename?: string;
 }
 
-interface Packument {
+function readNullTerminatedUtf8(buf: Buffer, start: number, end: number): string {
+  const raw = buf.subarray(start, end);
+  const nulIndex = raw.indexOf(0);
+  return (nulIndex === -1 ? raw : raw.subarray(0, nulIndex)).toString('utf8');
+}
+
+function getTopLevelPackageFilename(entryName: string): string | null {
+  const normalized = entryName.startsWith('./') ? entryName.slice(2) : entryName;
+  if (!normalized.startsWith('package/')) {
+    return null;
+  }
+  const filename = normalized.slice('package/'.length);
+  return filename.includes('/') ? null : filename;
+}
+
+function parseTarOctalSize(raw: Buffer, sourcePath: string): number {
+  const nulIndex = raw.indexOf(0);
+  const slice = nulIndex === -1 ? raw : raw.subarray(0, nulIndex);
+  let start = 0;
+  let end = slice.length;
+  while (start < end && slice[start] === 0x20) {
+    start++;
+  }
+  while (end > start && slice[end - 1] === 0x20) {
+    end--;
+  }
+  if (start === end) {
+    throw new Error(`Invalid tar entry size in ${sourcePath}`);
+  }
+  let size = 0;
+  for (let i = start; i < end; i++) {
+    const byte = slice[i];
+    if (byte < 0x30 || byte > 0x37) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
+    }
+    size = size * 8 + (byte - 0x30);
+    if (!Number.isSafeInteger(size)) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
+    }
+  }
+  return size;
+}
+
+// Minimal ustar walk. The manifest and README are always top-level entries
+// under `package/` in a pnpm-packed tarball, so long-name (pax header)
+// handling is unnecessary.
+function readLocalPackageFromTarball(tgzBytes: Buffer, sourcePath: string): LocalPackageTarball {
+  const tar = gunzipSync(tgzBytes);
+  let offset = 0;
+  let pkg: PackageManifest | undefined;
+  let readme: string | undefined;
+  let readmeFilename: string | undefined;
+
+  while (offset + 512 <= tar.length) {
+    const rawName = readNullTerminatedUtf8(tar, offset, offset + 100);
+    if (!rawName) {
+      break; // end-of-archive marker
+    }
+    const isUstar = tar.subarray(offset + 257, offset + 263).toString('ascii') === 'ustar\0';
+    const prefix = isUstar ? readNullTerminatedUtf8(tar, offset + 345, offset + 500) : '';
+    const entryName = prefix ? `${prefix}/${rawName}` : rawName;
+    const typeFlag = tar[offset + 156];
+    const isRegularFile = typeFlag === 0 || typeFlag === 0x30;
+    const size = parseTarOctalSize(tar.subarray(offset + 124, offset + 136), sourcePath);
+    const contentStart = offset + 512;
+    const contentEnd = contentStart + size;
+    const nextOffset = contentStart + Math.ceil(size / 512) * 512;
+    if (contentEnd > tar.length || nextOffset <= offset) {
+      throw new Error(`Invalid tar entry size in ${sourcePath}`);
+    }
+
+    if (isRegularFile) {
+      const filename = getTopLevelPackageFilename(entryName);
+      if (filename === 'package.json' && pkg === undefined) {
+        const parsed = parseJsonObject(tar.subarray(contentStart, contentEnd).toString('utf8'));
+        if (typeof parsed.name !== 'string' || typeof parsed.version !== 'string') {
+          throw new Error(`Invalid package manifest in ${sourcePath}`);
+        }
+        pkg = { ...parsed, name: parsed.name, version: parsed.version };
+      } else if (
+        filename !== null &&
+        filename.toLowerCase() === 'readme.md' &&
+        readme === undefined
+      ) {
+        readme = tar.subarray(contentStart, contentEnd).toString('utf8');
+        readmeFilename = filename;
+      }
+    }
+
+    if (pkg !== undefined && readme !== undefined) {
+      break;
+    }
+    offset = nextOffset;
+  }
+
+  if (!pkg) {
+    throw new Error(`package/package.json not found in ${sourcePath}`);
+  }
+  return readme !== undefined && readmeFilename !== undefined
+    ? { manifest: pkg, readme, readmeFilename }
+    : { manifest: pkg };
+}
+
+interface Packument extends JsonObject {
   name: string;
   'dist-tags': Record<string, string>;
-  versions: Record<string, unknown>;
-  time: Record<string, string>;
+  versions: JsonObject;
+  time: JsonObject;
+  readme?: string;
+  readmeFilename?: string;
+}
+
+function parsePackument(text: string): Packument | null {
+  const data = parseJsonObject(text);
+  if (
+    typeof data.name !== 'string' ||
+    !isStringRecord(data['dist-tags']) ||
+    !isObjectValue(data.versions)
+  ) {
+    return null;
+  }
+  const { readme, readmeFilename, ...rest } = data;
+  const packument: Packument = {
+    ...rest,
+    name: data.name,
+    'dist-tags': data['dist-tags'],
+    versions: data.versions,
+    time: isObjectValue(data.time) ? data.time : {},
+  };
+  if (typeof readme === 'string') {
+    packument.readme = readme;
+  }
+  if (typeof readmeFilename === 'string') {
+    packument.readmeFilename = readmeFilename;
+  }
+  return packument;
 }
 
 const localTarballs = new Map<string, string>(); // tarball basename -> absolute path
@@ -267,21 +489,29 @@ const localPackuments = new Map<string, Packument>(); // package name -> local-o
 const LOCAL_PACKAGE_TIME = '2020-01-01T00:00:00.000Z';
 const VITE_PLUS_PLATFORM_PACKAGE_PREFIX = '@voidzero-dev/vite-plus-cli-';
 const SLSA_PROVENANCE_V1 = 'https://slsa.dev/provenance/v1';
-if (packagesDir) {
+let localPackagesLoaded = false;
+function loadLocalPackages(): void {
+  if (!packagesDir || localPackagesLoaded) {
+    return;
+  }
   for (const basename of readdirSync(packagesDir)) {
     if (!basename.endsWith('.tgz')) {
       continue;
     }
     const tgzPath = path.join(packagesDir, basename);
     const bytes = readFileSync(tgzPath);
-    const pkg = readPackageJsonFromTarball(bytes, tgzPath);
+    const { manifest: pkg, readme, readmeFilename } = readLocalPackageFromTarball(bytes, tgzPath);
+    const readmeMetadata =
+      readme !== undefined && readmeFilename !== undefined ? { readme, readmeFilename } : {};
     localTarballs.set(basename, tgzPath);
     localPackuments.set(pkg.name, {
       name: pkg.name,
       'dist-tags': { latest: pkg.version },
+      ...readmeMetadata,
       versions: {
         [pkg.version]: {
           ...pkg,
+          ...readmeMetadata,
           dist: {
             tarball: `{REGISTRY}/${pkg.name}/-/${basename}`,
             // Integrity over the exact bytes served, so every package manager
@@ -307,12 +537,37 @@ if (packagesDir) {
       },
     });
   }
+  localPackagesLoaded = true;
+}
+// A snapshot wrapper starts before nextest workers prepare the archives. The
+// runner validates them under its package lock before making any requests.
+if (!snapshotRunner) {
+  loadLocalPackages();
+}
+
+/** Give each version the time from the fixture's `mock-publish-times.json`, if it sets one. */
+function mockPublishTimes(name: string, response: JsonValue): JsonValue {
+  const publishTime = publishTimes[name] ?? publishTimes[`${name.split('/')[0]}/*`];
+  if (publishTime === undefined || !isObjectValue(response)) {
+    return response;
+  }
+  // The short metadata has no `time`. pnpm reads `modified` there, and an old date ends its check.
+  const mocked: JsonObject = { ...response, modified: publishTime };
+  if (isObjectValue(response.time)) {
+    mocked.time = Object.fromEntries(
+      Object.keys(response.time).map((version) => [version, publishTime]),
+    );
+  }
+  return mocked;
 }
 
 // Serialize a manifest/packument with its `{REGISTRY}` placeholders (only our
 // local tarball URLs carry them) pointed at the live server address.
 function serializeForRegistry(value: unknown, registry: string): string {
-  return JSON.stringify(value).replaceAll('{REGISTRY}', registry);
+  const serialized = JSON.stringify(value).replaceAll('{REGISTRY}', registry);
+  return snapshotCache
+    ? JSON.stringify(rewriteTarballs(JSON.parse(serialized), registry))
+    : serialized;
 }
 
 function fetchUpstreamPackument(name: string): Promise<Packument | null> {
@@ -326,14 +581,14 @@ function fetchUpstreamPackument(name: string): Promise<Packument | null> {
           resolve(null);
           return;
         }
-        const chunks: Buffer[] = [];
+        const chunks: Array<Buffer> = [];
         upstream.on('data', (chunk: Buffer) => chunks.push(chunk));
         upstream.on('error', () => resolve(null));
         upstream.on('end', () => {
           try {
             const body = Buffer.concat(chunks);
             const json = upstream.headers['content-encoding'] === 'gzip' ? gunzipSync(body) : body;
-            resolve(JSON.parse(json.toString()) as Packument);
+            resolve(parsePackument(json.toString()));
           } catch {
             resolve(null);
           }
@@ -355,12 +610,22 @@ function fetchUpstreamPackument(name: string): Promise<Packument | null> {
 const mergedPackuments = new Map<string, Packument>();
 
 async function resolveLocalPackument(name: string): Promise<Packument> {
-  const local = localPackuments.get(name) as Packument;
+  const local = localPackuments.get(name);
+  if (!local) {
+    throw new Error(`Missing local packument for ${name}`);
+  }
   const cached = mergedPackuments.get(name);
   if (cached) {
     return cached;
   }
-  const upstream = await fetchUpstreamPackument(name);
+  const upstream = snapshotCache
+    ? await snapshotCache
+        .get(`${UPSTREAM_REGISTRY}/${name.replace('/', '%2F')}`, 'application/json')
+        .then((response) =>
+          response.status === 200 ? parsePackument(response.body.toString()) : null,
+        )
+        .catch(() => null)
+    : await fetchUpstreamPackument(name);
   const localVersion = local['dist-tags'].latest;
   const merged: Packument = upstream
     ? {
@@ -373,23 +638,32 @@ async function resolveLocalPackument(name: string): Promise<Packument> {
         time: { ...local.time, ...upstream.time, [localVersion]: LOCAL_PACKAGE_TIME },
       }
     : local;
+  if (upstream && local.readme !== undefined) {
+    merged.readme = local.readme;
+    if (local.readmeFilename !== undefined) {
+      merged.readmeFilename = local.readmeFilename;
+    } else {
+      delete merged.readmeFilename;
+    }
+  }
   mergedPackuments.set(name, merged);
   return merged;
 }
 
-function resolveLocalVersion(key: string): unknown {
+function resolveLocalVersion(key: string): JsonValue | undefined {
   const separator = key.lastIndexOf('/');
   if (separator === -1) {
     return undefined;
   }
   const name = key.slice(0, separator);
   const specifier = key.slice(separator + 1);
-  const packument = localPackuments.get(name);
-  if (!packument) {
+  const packument = localPackuments.get(name) ?? manifest[name];
+  if (!isObjectValue(packument) || !isObjectValue(packument.versions)) {
     return undefined;
   }
-  const version = packument['dist-tags'][specifier] ?? specifier;
-  return packument.versions[version];
+  const tags = packument['dist-tags'];
+  const tag = isObjectValue(tags) ? tags[specifier] : undefined;
+  return packument.versions[typeof tag === 'string' ? tag : specifier];
 }
 
 // Stream the upstream response byte-for-byte. Unlike `fetch`, `https` does not
@@ -401,7 +675,7 @@ function resolveLocalVersion(key: string): unknown {
 function copyHeaders(
   from: IncomingMessage['headers'],
   to: OutgoingHttpHeaders,
-  names: readonly string[],
+  names: ReadonlyArray<string>,
 ): void {
   for (const name of names) {
     if (from[name] !== undefined) {
@@ -425,8 +699,13 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
   // for body-less methods; a redirect on anything else is forwarded to the
   // client as-is (its `location` header survives below).
   const method = req.method ?? 'GET';
+  snapshotCache?.record('request', `${UPSTREAM_REGISTRY}${req.url ?? '/'}`);
   const bodyless = method === 'GET' || method === 'HEAD';
   const fetchUrl = (url: string, redirectsLeft: number) => {
+    if (allowedOrigin && new URL(url).origin !== allowedOrigin) {
+      fail(new Error('Request outside the configured registry origin'));
+      return;
+    }
     // Tarballs: `accept-encoding: identity` keeps mirrors/CDNs from wrapping
     // them in an extra content-encoding layer, which some package managers
     // cannot unwrap when verifying/extracting. Metadata: honor the client's
@@ -440,25 +719,29 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
         ? 'identity'
         : (req.headers['accept-encoding'] ?? 'identity'),
     };
-    copyHeaders(req.headers, headers, ['content-type', 'content-length']);
+    copyHeaders(req.headers, headers, ['content-type', 'content-length', 'content-encoding']);
+    snapshotCache?.record('upstream', url);
     const upstreamRequest = httpsRequest(
       url,
       { method, headers, agent: upstreamAgent },
       (upstream) => {
         const status = upstream.statusCode ?? 502;
-        if (
-          status >= 300 &&
-          status < 400 &&
-          upstream.headers.location &&
-          redirectsLeft > 0 &&
-          bodyless
-        ) {
-          // Draining can still emit 'error' (e.g. the socket resets mid-redirect),
-          // so guard it here too — otherwise it's uncaught and crashes the server.
-          upstream.on('error', fail);
-          upstream.resume();
-          fetchUrl(new URL(upstream.headers.location, url).toString(), redirectsLeft - 1);
-          return;
+        // Both draining a redirect and piping a response can emit stream errors.
+        upstream.on('error', fail);
+        const location = upstream.headers.location;
+        if (status >= 300 && status < 400 && location) {
+          // Isolated GETs and HEADs use RegistryCache. Never forward redirects
+          // for other methods (such as npm audit's POST) to a sandboxed client.
+          if (allowedOrigin) {
+            upstream.resume();
+            fail(new Error('Registry redirect refused'));
+            return;
+          }
+          if (bodyless && redirectsLeft > 0) {
+            upstream.resume();
+            fetchUrl(new URL(location, url).href, redirectsLeft - 1);
+            return;
+          }
         }
         const responseHeaders: OutgoingHttpHeaders = {};
         // Forward `location` too, so a 3xx we stop following (or one with no
@@ -473,10 +756,6 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
         // so clients that key off it still recognize a proxied tarball.
         responseHeaders['content-type'] ??= 'application/octet-stream';
         res.writeHead(status, responseHeaders);
-        // `pipe` does not forward source errors, so listen on the response stream
-        // directly; otherwise a mid-stream upstream error is uncaught and crashes
-        // the mock server.
-        upstream.on('error', fail);
         upstream.pipe(res);
       },
     );
@@ -490,60 +769,114 @@ function proxyToUpstream(req: IncomingMessage, res: ServerResponse): void {
   fetchUrl(`${UPSTREAM_REGISTRY}${req.url ?? '/'}`, 5);
 }
 
-const server = createServer(async (req, res) => {
-  const key = decodeURIComponent(req.url ?? '/').replace(/^\/+/, '');
-  if (localPackuments.has(key) || Object.hasOwn(manifest, key)) {
-    const address = server.address();
-    const registry =
-      address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
-    const packument = localPackuments.has(key) ? await resolveLocalPackument(key) : manifest[key];
+let requests = 0;
+async function handleRequest(req: IncomingMessage, res: ServerResponse) {
+  // Tests of the CLI's own metadata cache must keep the registry URL fixed:
+  // changing the origin selects a different product cache entry.
+  if (req.url === '/-/vp-test/requests') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(serializeForRegistry(packument, registry));
+    res.end(JSON.stringify({ requests }));
     return;
   }
-  const localVersion = resolveLocalVersion(key);
-  if (localVersion) {
-    const address = server.address();
-    const registry =
-      address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(serializeForRegistry(localVersion, registry));
-    return;
-  }
-  const tarMatch = key.match(/\/-\/([^/]+\.tgz)$/);
-  if (tarMatch) {
-    try {
-      // Async read: local tarballs run tens of MB, and a synchronous read
-      // would stall the proxied requests of the same in-flight install.
-      const bytes = await readFile(
-        localTarballs.get(tarMatch[1]) ?? path.resolve('./tarballs', tarMatch[1]),
-      );
-      res.writeHead(200, { 'content-type': 'application/octet-stream' });
-      res.end(bytes);
+  requests++;
+  try {
+    loadLocalPackages();
+    const key = decodeURIComponent(req.url ?? '/').replace(/^\/+/, '');
+    if (localPackuments.has(key) || Object.hasOwn(manifest, key)) {
+      snapshotCache?.record('fixture', key);
+      const address = server.address();
+      const registry =
+        address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+      const packument = localPackuments.has(key) ? await resolveLocalPackument(key) : manifest[key];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(serializeForRegistry(packument, registry));
       return;
-    } catch {
-      // fall through to proxy
     }
+    const localVersion = resolveLocalVersion(key);
+    if (localVersion) {
+      snapshotCache?.record('fixture', key);
+      const address = server.address();
+      const registry =
+        address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(serializeForRegistry(localVersion, registry));
+      return;
+    }
+    const tarMatch = key.match(/\/-\/([^/]+\.tgz)$/);
+    if (tarMatch) {
+      try {
+        // Async read: local tarballs run tens of MB, and a synchronous read
+        // would stall the proxied requests of the same in-flight install.
+        const candidates = [
+          localTarballs.get(tarMatch[1]),
+          path.resolve('./tarballs', tarMatch[1]),
+        ];
+        if (snapshotFixtures) {
+          candidates.push(path.join(snapshotFixtures, 'local/tarballs', tarMatch[1]));
+          if (!live) {
+            candidates.push(path.join(snapshotFixtures, 'tarballs', tarMatch[1]));
+          }
+        }
+        const localPath = candidates.find((candidate) => candidate && existsSync(candidate));
+        if (localPath) {
+          const bytes = await readFile(localPath);
+          snapshotCache?.record('fixture', key);
+          res.writeHead(200, { 'content-type': 'application/octet-stream' });
+          res.end(bytes);
+          return;
+        }
+      } catch {
+        // fall through to proxy
+      }
+    }
+    // Proxy anything we don't mock (pnpm/latest, tarball downloads for real
+    // packages, etc.) to the upstream registry. Keeps the local packages in
+    // charge while letting everything else (package-manager download, real
+    // dependencies) resolve normally.
+    if (snapshotCache && (req.method === 'GET' || req.method === 'HEAD')) {
+      const response = await snapshotCache.get(
+        upstreamUrl(req.url ?? '/', UPSTREAM_REGISTRY),
+        req.headers.accept ?? 'application/json',
+      );
+      const address = server.address();
+      const registry =
+        address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+      const body =
+        response.contentType.includes('json') && response.status === 200
+          ? serializeForRegistry(
+              mockPublishTimes(key, parseJsonValue(response.body.toString())),
+              registry,
+            )
+          : response.body;
+      res.writeHead(response.status, { 'content-type': response.contentType });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+    proxyToUpstream(req, res);
+  } catch (error) {
+    if (!res.headersSent) {
+      res.writeHead(502);
+    }
+    res.end(`registry error: ${error instanceof Error ? error.message : String(error)}`);
   }
-  // Proxy anything we don't mock (pnpm/latest, tarball downloads for real
-  // packages, etc.) to the upstream registry. Keeps the local packages in
-  // charge while letting everything else (package-manager download, real
-  // dependencies) resolve normally.
-  proxyToUpstream(req, res);
+}
+const server = createServer((req, res) => {
+  void handleRequest(req, res).catch((error: unknown) => {
+    res.destroy(error instanceof Error ? error : new Error(String(error)));
+  });
 });
 
-// Registry env for every package manager, each of which reads its own
-// spelling: npm and bun honor NPM_CONFIG_REGISTRY, pnpm >= 10.6 only reads
-// PNPM_CONFIG_* (pnpm 11.0 requires lowercase pnpm_config_*; older pnpm
-// read the lowercase npm_config_* form), and Yarn
-// Berry only reads YARN_-prefixed settings and refuses plain-http registries
-// unless the host is whitelisted.
+// Vite+ uses VP_PM_REGISTRY to download package managers. Each manager
+// reads its own settings for dependencies. npm and Bun use NPM_CONFIG_REGISTRY.
+// pnpm >= 10.6 reads PNPM_CONFIG_* (11.0 requires lowercase pnpm_config_*).
+// Older pnpm reads npm_config_*. Yarn Berry only reads YARN_* and requires
+// an explicit host allowlist for HTTP registries.
 //
 // Yarn Berry persists packuments (with our ephemeral-port tarball URLs) in
 // its global folder, and bun's install cache trusts name@version without
 // refetching, so a later run would reuse dead URLs or stale local package
 // bytes. Give each run throwaway caches instead.
-function buildRegistryEnv(registry: string): Record<string, string> {
+function buildRegistryEnv(registry: string) {
   // In a proxied environment (HTTP_PROXY/HTTPS_PROXY without a loopback
   // no-proxy entry), package managers would send the 127.0.0.1 registry
   // requests through the proxy and never reach this server; extend the
@@ -555,11 +888,12 @@ function buildRegistryEnv(registry: string): Record<string, string> {
   // cache/temp renames can fail with ENOTSUP. Keep its throwaway cache in
   // the user profile and its temporary files on the same filesystem.
   const bunCacheRoot =
-    process.platform === 'win32' && process.env.CI != null ? homedir() : tmpdir();
+    process.platform === 'win32' && process.env.CI !== undefined ? homedir() : tmpdir();
   const bunCacheDir = mkdtempSync(path.join(bunCacheRoot, 'vp-local-registry-bun-'));
   const bunTempDir = path.join(bunCacheDir, '.tmp');
   mkdirSync(bunTempDir);
   return {
+    VP_PM_REGISTRY: registry,
     NPM_CONFIG_REGISTRY: registry,
     npm_config_registry: registry,
     PNPM_CONFIG_REGISTRY: registry,
@@ -621,14 +955,28 @@ server.listen(0, '127.0.0.1', () => {
     return;
   }
 
-  const [cmd, ...cmdArgs] = command as [string, ...string[]];
+  const [cmd, ...cmdArgs] = command;
+  const childEnv = snapshotRunner
+    ? {
+        ...process.env,
+        [packagesDir ? 'VP_SNAP_PACKED_REGISTRY_ENV' : 'VP_SNAP_SHARED_REGISTRY_ENV']:
+          JSON.stringify(registryEnv),
+      }
+    : { ...process.env, ...registryEnv };
   const child = spawn(cmd, cmdArgs, {
-    env: { ...process.env, ...registryEnv },
+    env: childEnv,
     stdio: 'inherit',
   });
-  child.on('exit', (code, signal) => {
+  const finish = (exitCode: number) => {
     cleanupRegistryEnv(registryEnv);
-    const exitCode = exitCodeFromClose(code, signal);
+    server.closeAllConnections();
     server.close(() => process.exit(exitCode));
+  };
+  child.on('error', (error) => {
+    console.error(`local-npm-registry: ${error.message}`);
+    finish(1);
+  });
+  child.on('exit', (code, signal) => {
+    finish(exitCodeFromClose(code, signal));
   });
 });

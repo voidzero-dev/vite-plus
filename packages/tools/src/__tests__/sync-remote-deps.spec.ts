@@ -3,17 +3,221 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import * as semver from 'semver';
+import { normalize, normalizeRange, isGreaterThan, findMinimumForRange } from 'verkit';
 import { describe, expect, test } from 'vitest';
-import * as yaml from 'yaml';
+import { isMap, isScalar, parse, parseDocument, stringify } from 'yaml';
 
 import { VITEST_VERSION } from '../../../cli/src/utils/constants.ts';
+import { parseInheritedDependencies, syncCargoRolldownDependencies } from '../cargo-toml.ts';
 import {
+  collectWorkspaceCatalogReferences,
   mergePnpmWorkspaces,
+  mergeWorkspaceYaml,
   syncCargoOxcVersions,
   syncViteDevtoolsDependencies,
 } from '../sync-remote-deps.ts';
+
+const yaml = { isMap, isScalar, parse, parseDocument, stringify };
+const verkit = { normalize, normalizeRange, isGreaterThan, findMinimumForRange };
 import { alignVendoredVitestDependencies } from '../vendored-vitest.ts';
+
+const VITE_PACKAGE = { devDependencies: { typescript: '~7.0.2' } };
+
+describe('imported workspace dependencies', () => {
+  test('keeps only upstream build roots and bundled packages across repeated syncs', () => {
+    const main = {
+      packages: [
+        'packages/*',
+        '!packages/excluded',
+        'rolldown',
+        'rolldown/packages/*',
+        '!rolldown/packages/browser-tests',
+        '!rolldown/packages/rollup-tests',
+        'vite',
+        'vite/packages/*',
+      ],
+    };
+    const merged = mergePnpmWorkspaces(main, {}, {}, VITE_PACKAGE, verkit);
+    expect(merged.packages).toEqual([
+      'packages/*',
+      '!packages/excluded',
+      'rolldown',
+      'rolldown/packages/rolldown',
+      'vite',
+      'vite/packages/vite',
+    ]);
+    expect(mergePnpmWorkspaces(merged, {}, {}, VITE_PACKAGE, verkit)).toEqual(merged);
+  });
+
+  test('removes unused catalog entries without importing benchmarks or nested fixtures', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vp-workspace-catalog-'));
+    const writePackage = (
+      directory: string,
+      pkg: Partial<
+        Record<
+          'dependencies' | 'devDependencies' | 'peerDependencies' | 'optionalDependencies',
+          Record<string, string>
+        >
+      >,
+    ) => {
+      mkdirSync(join(root, directory), { recursive: true });
+      writeFileSync(join(root, directory, 'package.json'), JSON.stringify(pkg));
+    };
+    try {
+      writePackage('.', { devDependencies: { typescript: 'catalog:', vitest: 'catalog:' } });
+      writePackage('packages/cli', {
+        dependencies: { 'project-only': 'catalog:', 'literal-version': '^1.0.0' },
+        devDependencies: { 'peer-tool': 'catalog:' },
+        optionalDependencies: { 'optional-tool': 'catalog:default' },
+        peerDependencies: { 'peer-tool': '*', 'named-tool': 'catalog:legacy' },
+      });
+      writePackage('rolldown', { devDependencies: { 'loader-tool': 'catalog:' } });
+      writePackage('rolldown/packages/rolldown', {
+        devDependencies: { 'build-tool': 'catalog:' },
+      });
+      for (const directory of [
+        'rolldown/packages/bench',
+        'vite/packages/create-vite',
+        'packages/excluded',
+        'packages/cli/fixtures/react',
+        'docs',
+      ]) {
+        writePackage(directory, { dependencies: { react: 'catalog:' } });
+      }
+      const main = `packages:
+  - packages/*
+  - '!packages/excluded'
+  - rolldown/packages/*
+  - vite/packages/*
+catalog:
+  # Keep this project-owned requirement.
+  project-only: ^1.0.0
+  peer-tool: ^1.0.0
+  optional-tool: ^1.0.0
+  named-tool: ^1.0.0
+  literal-version: ^1.0.0
+  react: ^19.1.0
+  typescript: ~7.0.2
+  vitest: 5.0.5
+`;
+      const rolldown = 'catalog:\n  build-tool: ^2.0.0\n  loader-tool: ^1.0.0\n  react: ^19.0.0\n';
+      const vite = 'catalog:\n  react: ^20.0.0\n';
+      const catalogReferences = collectWorkspaceCatalogReferences(root, yaml.parse(main).packages);
+      const merged = mergeWorkspaceYaml(main, rolldown, vite, VITE_PACKAGE, yaml, verkit, {
+        catalogReferences,
+      });
+      expect(yaml.parse(merged).catalog).toEqual({
+        'build-tool': '^2.0.0',
+        'loader-tool': '^1.0.0',
+        'optional-tool': '^1.0.0',
+        'peer-tool': '^1.0.0',
+        'project-only': '^1.0.0',
+        typescript: '~7.0.2',
+        vitest: '5.0.5',
+      });
+      expect(merged).toContain('# Keep this project-owned requirement.');
+      expect(
+        mergeWorkspaceYaml(merged, rolldown, vite, VITE_PACKAGE, yaml, verkit, {
+          catalogReferences,
+        }),
+      ).toBe(merged);
+
+      // A new dependency in a retained upstream package must still be imported.
+      writePackage('vite/packages/vite', { peerDependencies: { 'new-tool': 'catalog:' } });
+      const updatedReferences = collectWorkspaceCatalogReferences(
+        root,
+        yaml.parse(merged).packages,
+      );
+      const updated = mergeWorkspaceYaml(
+        merged,
+        rolldown,
+        'catalog:\n  new-tool: ^1.0.0\n',
+        VITE_PACKAGE,
+        yaml,
+        verkit,
+        { catalogReferences: updatedReferences },
+      );
+      expect(yaml.parse(updated).catalog['new-tool']).toBe('^1.0.0');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('mergePnpmWorkspaces() upstream catalog versions', () => {
+  test.each([
+    ['^4.0.9', '^4.0.8'],
+    ['^5.0.0', '^4.0.8'],
+    ['=5.0.0', '^4.0.8'],
+    ['^4.0.8', '=4.0.9'],
+  ])('replaces the root range %s with upstream %s', (current, upstream) => {
+    const main = { catalog: { micromatch: current, 'project-only': '^1.0.0' } };
+    const dependency = { catalog: { micromatch: upstream } };
+    for (const [rolldown, vite] of [
+      [dependency, {}],
+      [{}, dependency],
+    ]) {
+      const merged = mergePnpmWorkspaces(main, rolldown, vite, VITE_PACKAGE, verkit);
+      expect(merged.catalog?.micromatch).toBe(upstream);
+      expect(merged.catalog?.['project-only']).toBe('^1.0.0');
+      expect(mergePnpmWorkspaces(merged, rolldown, vite, VITE_PACKAGE, verkit)).toEqual(merged);
+    }
+  });
+
+  test.each([
+    ['^4.0.8', '^4.0.9', '^4.0.9'],
+    ['^4.0.9', '^4.0.8', '^4.0.9'],
+    ['^4.0.8', '=4.0.9', '=4.0.9'],
+  ])(
+    'merges upstream ranges %s and %s independently of the root range',
+    (rolldown, vite, expected) => {
+      const merged = mergePnpmWorkspaces(
+        { catalog: { micromatch: '^5.0.0' } },
+        { catalog: { micromatch: rolldown } },
+        { catalog: { micromatch: vite } },
+        VITE_PACKAGE,
+        verkit,
+      );
+      expect(merged.catalog?.micromatch).toBe(expected);
+    },
+  );
+
+  test('keeps the napi-cross host compiler fix when Rolldown uses an older CLI', () => {
+    const merged = mergePnpmWorkspaces(
+      { catalog: { '@napi-rs/cli': '^3.10.12' } },
+      { catalog: { '@napi-rs/cli': '^3.10.0' } },
+      {},
+      VITE_PACKAGE,
+      verkit,
+    );
+    expect(merged.catalog?.['@napi-rs/cli']).toBe('^3.10.12');
+  });
+
+  test('keeps the selected Oxc tools and follows Rolldown for crate-paired packages', () => {
+    const merged = mergePnpmWorkspaces(
+      {
+        catalog: {
+          'oxc-parser': '=0.155.0',
+          '@oxc-project/runtime': '=0.155.0',
+          '@oxc-project/types': '=0.155.0',
+        },
+      },
+      {
+        catalog: {
+          'oxc-parser': '=0.154.0',
+          '@oxc-project/runtime': '=0.154.0',
+          '@oxc-project/types': '=0.154.0',
+        },
+      },
+      {},
+      VITE_PACKAGE,
+      verkit,
+    );
+    expect(merged.catalog?.['oxc-parser']).toBe('=0.155.0');
+    expect(merged.catalog?.['@oxc-project/runtime']).toBe('=0.154.0');
+    expect(merged.catalog?.['@oxc-project/types']).toBe('=0.154.0');
+  });
+});
 
 describe('vendored Vitest dependency alignment', () => {
   test('can be imported from stdin without running the bootstrap', () => {
@@ -104,16 +308,6 @@ describe('vendored Vitest dependency alignment', () => {
     },
   );
 
-  test('resolves the reviewed Vitest major catalog conflict', () => {
-    const merged = mergePnpmWorkspaces(
-      { catalog: { vitest: '5.0.0' } },
-      { catalog: { vitest: '^4.1.6' } },
-      { catalog: { vitest: '^4.1.10' } },
-      semver,
-    );
-    expect(merged.catalog?.vitest).toBe('5.0.0');
-  });
-
   test.each(['=4.1.11', '^5.1.0', '5.2.0', '^6.0.0'])(
     'preserves the selected exact runner version against upstream %s',
     (upstream) => {
@@ -121,7 +315,8 @@ describe('vendored Vitest dependency alignment', () => {
         { catalog: { vitest: '5.0.0' } },
         { catalog: { vitest: upstream } },
         {},
-        semver,
+        VITE_PACKAGE,
+        verkit,
       );
       expect(merged.catalog?.vitest).toBe('5.0.0');
     },
@@ -155,9 +350,11 @@ describe('vendored Vitest dependency alignment', () => {
           '@vitest/web-worker': '4.1.11',
         },
       },
-      semver,
+      VITE_PACKAGE,
+      verkit,
     );
     expect(merged.catalog).toEqual({
+      typescript: '~7.0.2',
       vitest: '5.1.2',
       '@vitest/browser': '5.1.2',
       '@vitest/browser-webdriverio': '5.0.0-rc.1',
@@ -173,16 +370,16 @@ describe('vendored Vitest dependency alignment', () => {
   test.each(['^5.0.0', '=5.0.0', '4.1.11', '6.0.0', '5.1.0-beta.1'])(
     'rejects an unreviewed root runner version %s',
     (vitest) => {
-      expect(() => mergePnpmWorkspaces({ catalog: { vitest } }, {}, {}, semver)).toThrow(
-        'The root Vitest catalog entry must be an exact stable v5 version',
-      );
+      expect(() =>
+        mergePnpmWorkspaces({ catalog: { vitest } }, {}, {}, VITE_PACKAGE, verkit),
+      ).toThrow('The root Vitest catalog entry must be an exact stable v5 version');
     },
   );
 
   test('does not infer a missing root pin from an upstream catalog', () => {
-    expect(() => mergePnpmWorkspaces({}, { catalog: { vitest: '^4.1.6' } }, {}, semver)).toThrow(
-      'The root Vitest catalog entry must be an exact stable v5 version',
-    );
+    expect(() =>
+      mergePnpmWorkspaces({}, { catalog: { vitest: '^4.1.6' } }, {}, VITE_PACKAGE, verkit),
+    ).toThrow('The root Vitest catalog entry must be an exact stable v5 version');
   });
 
   test('still resolves tinybench to the higher major version', () => {
@@ -190,10 +387,27 @@ describe('vendored Vitest dependency alignment', () => {
       { catalog: { tinybench: '^6.0.0' } },
       { catalog: { tinybench: '^2.9.0' } },
       {},
-      semver,
+      VITE_PACKAGE,
+      verkit,
     );
     expect(merged.catalog?.tinybench).toBe('^6.0.0');
   });
+
+  // upgrade-deps.ts pins the oxc-node release it selected in the root catalog;
+  // rolldown's catalog can lag a major behind and must not block the merge.
+  test.each(['@oxc-node/cli', '@oxc-node/core'])(
+    'resolves the %s cross-major conflict to the higher version',
+    (name) => {
+      const merged = mergePnpmWorkspaces(
+        { catalog: { [name]: '^1.0.0' } },
+        { catalog: { [name]: '^0.1.0' } },
+        {},
+        VITE_PACKAGE,
+        verkit,
+      );
+      expect(merged.catalog?.[name]).toBe('^1.0.0');
+    },
+  );
 
   test.each(['@vitest/expect', '@vitest/runner'])(
     'rejects actual dependencies on removed package %s',
@@ -336,7 +550,7 @@ describe('mergePnpmWorkspaces() minimumReleaseAgeExclude', () => {
     };
     const rolldownVite = {};
 
-    const result = mergePnpmWorkspaces(main, rolldown, rolldownVite, semver);
+    const result = mergePnpmWorkspaces(main, rolldown, rolldownVite, VITE_PACKAGE, verkit);
 
     // Nothing redundant should survive; the original broad rules plus the
     // genuinely-specific `lodash-es@4.18.1` pin remain.
@@ -360,7 +574,7 @@ describe('mergePnpmWorkspaces() minimumReleaseAgeExclude', () => {
       minimumReleaseAgeExclude: ['some-pkg@1.2.3'],
     };
 
-    const result = mergePnpmWorkspaces(main, rolldown, {}, semver);
+    const result = mergePnpmWorkspaces(main, rolldown, {}, VITE_PACKAGE, verkit);
 
     expect(result.minimumReleaseAgeExclude).toContain('lodash-es@4.18.1');
     expect(result.minimumReleaseAgeExclude).toContain('some-pkg@1.2.3');
@@ -374,7 +588,7 @@ describe('mergePnpmWorkspaces() minimumReleaseAgeExclude', () => {
       minimumReleaseAgeExclude: ['oxc-parser', '@oxc-parser/*'],
     };
 
-    const result = mergePnpmWorkspaces(main, rolldown, {}, semver);
+    const result = mergePnpmWorkspaces(main, rolldown, {}, VITE_PACKAGE, verkit);
 
     expect(result.minimumReleaseAgeExclude).toEqual(['@oxc-parser/*', 'oxc-parser']);
   });
@@ -481,5 +695,119 @@ oxc_ast = { git = "https://example.com/oxc", rev = "abc" }
     expect(content).toContain('oxc_ast = "0.135.0"');
     // ...but the [patch] git override is left intact.
     expect(content).toContain('oxc_ast = { git = "https://example.com/oxc", rev = "abc" }');
+  });
+});
+
+// A new Rolldown commit can add a crate or a registry dependency. Cargo then fails to load
+// the vendored manifests, because they inherit from the root workspace.
+describe('syncCargoRolldownDependencies()', () => {
+  const mainCargo = `[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+glob = "0.3.4"
+itertools = "0.15.0"
+napi = { version = "3.12.2", default-features = false, features = [
+  "async",
+] }
+# Rolldown pins 2.5.0.
+walkdir = "=2.5.0"
+which = "8.0.7" # for shims
+winreg = "0.56.0"
+
+oxc = "0.161.0"
+
+# rolldown crates
+rolldown_plugin = { path = "./rolldown/crates/rolldown_plugin" }
+rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
+
+[profile.release]
+itertools = "0.1.0"
+`;
+  const rolldownCargo = `[workspace.dependencies]
+glob = "0.3.3" # older than the root
+itertools = "0.16.0"
+napi = { version = "3", features = ["anyhow"] }
+walkdir = "2.6.0"
+oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+dev_tool = "1"
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+] }
+rolldown_plugin = { version = "=1.5.0", path = "crates/rolldown_plugin" }
+rolldown_plugin_source_phase_wasm = { version = "=1.5.0", path = "crates/rolldown_plugin_source_phase_wasm", default-features = false }
+`;
+  const inherited = new Set(
+    parseInheritedDependencies(`[package]
+edition.workspace = true
+
+[dependencies]
+glob.workspace = true
+itertools = { workspace = true }
+napi = { features = [
+  "async",
+], workspace = true }
+oxc = { workspace = true, features = ["cfg"] }
+oxc_resolver = { workspace = true }
+rolldown_plugin_source_phase_wasm = { workspace = true }
+walkdir = { workspace = true }
+serde = { version = "1" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation"] }
+`),
+  );
+
+  test('collects only the dependencies inherited from the workspace', () => {
+    expect(inherited.has('serde')).toBe(false);
+    expect([...inherited]).toEqual(
+      expect.arrayContaining(['glob', 'itertools', 'napi', 'walkdir', 'windows-sys']),
+    );
+  });
+
+  test('adds inherited dependencies and raises older requirements', () => {
+    const { content, changes } = syncCargoRolldownDependencies(mainCargo, rolldownCargo, inherited);
+
+    expect(content).toBe(`[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+glob = "0.3.4"
+itertools = "0.16.0"
+napi = { version = "3.12.2", default-features = false, features = [
+  "async",
+] }
+# Rolldown pins 2.5.0.
+walkdir = "=2.5.0"
+which = "8.0.7" # for shims
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+] }
+winreg = "0.56.0"
+
+oxc = "0.163.0"
+oxc_resolver = { version = "11.25.0", features = ["yarn_pnp"] }
+
+# rolldown crates
+rolldown_plugin = { path = "./rolldown/crates/rolldown_plugin" }
+rolldown_plugin_source_phase_wasm = { path = "./rolldown/crates/rolldown_plugin_source_phase_wasm", default-features = false }
+rolldown_plugin_utils = { path = "./rolldown/crates/rolldown_plugin_utils" }
+
+[profile.release]
+itertools = "0.1.0"
+`);
+    expect(changes.map(({ key }) => key)).toEqual([
+      'itertools',
+      'oxc',
+      'oxc_resolver',
+      'windows-sys',
+      'rolldown_plugin_source_phase_wasm',
+    ]);
+    // A second run on the result changes nothing.
+    expect(syncCargoRolldownDependencies(content, rolldownCargo, inherited)).toEqual({
+      content,
+      changes: [],
+    });
   });
 });

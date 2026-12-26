@@ -2,11 +2,16 @@
   "rolldown": {
     "repo": "https://github.com/rolldown/rolldown.git",
     "branch": "main",
-    "hash": "8df421985114ecfaf52cce038d4a5a6ea8c05408"
+    "hash": "a5de1a42d6100b2cca6ecc81bdcb5e03cd6acc88"
   },
   "vite": {
     "repo": "https://github.com/vitejs/vite.git",
     "branch": "main",
-    "hash": "39ddf7ccf7e7469ff6a3ba37bca38c32ea804d6e"
+    "hash": "b7d48ab6fa701064221b49f1fb1c4bd653b5af9b"
+  },
+  "oxc-node": {
+    "repo": "https://github.com/oxc-project/oxc-node.git",
+    "branch": "main",
+    "hash": "0309bf5e5ac9ee26c1245c34d9a9988411fd742f"
   }
 }

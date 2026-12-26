@@ -13,6 +13,8 @@ VITE+ - The Unified Toolchain for the Web
     vite-plus  0.1.21 → <version>
     vite              → <version>
 • Package manager settings configured
+• Removed `vite` from pnpm peerDependencyRules: the core version now matches the bundled Vite
+• Removed `vitest` from pnpm peerDependencyRules: the managed `vitest` is pinned to the real bundled Vitest version
 • Skipped editor, hooks, and lint setup. Run `vp migrate --full` to apply them.
 ```
 
@@ -33,6 +35,9 @@ vite-plus version upgrade is applied
       "version": "<version>",
       "onFail": "download"
     }
+  },
+  "volta": {
+    "node": "24.11.0"
   }
 }
 ```
@@ -44,27 +49,14 @@ pnpm settings consolidated by the version upgrade
 ```
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@<version>
   vite-plus: <version>
 ```
 
-## `vpt stat-file .nvmrc --assert file`
-
-.nvmrc is left untouched without --full
-
-```
-.nvmrc: file
-```
-
 ## `vpt stat-file .node-version --assert-not file`
 
-no .node-version is written
+volta.node is not migrated without --full
 
 ```
 .node-version: missing

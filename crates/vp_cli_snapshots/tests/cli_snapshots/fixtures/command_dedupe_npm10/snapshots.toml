@@ -3,12 +3,13 @@ name = "command_dedupe_npm10"
 # Exceeded 20 seconds on Windows in CI run 35299447671.
 skip-platforms = ["windows"]
 vp = "global"
-serial = true
 steps = [
   { argv = ["vp", "dedupe"], comment = "should dedupe dependencies" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
   { argv = ["vp", "dedupe", "--check"], comment = "should check if deduplication would make changes" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
+  { argv = ["vp", "dedupe", "--check", "--lockfile-only"], continue-on-failure = true },
+  { argv = ["vp", "dedupe", "--check", "--silent"], continue-on-failure = true },
   { argv = ["vp", "dedupe", "--", "--loglevel=warn"], comment = "support pass through arguments" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
 ]

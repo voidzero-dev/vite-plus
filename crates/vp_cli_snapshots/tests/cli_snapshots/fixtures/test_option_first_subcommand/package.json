@@ -1,0 +1,5 @@
+{
+  "name": "test-option-first-subcommand",
+  "private": true,
+  "type": "module"
+}

@@ -2,18 +2,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
-import corePkg from 'vite/package.json' with { type: 'json' };
+import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
+import tsdownPkg from 'tsdown/package.json' with { type: 'json' };
 
-import { PackageManager, type WorkspacePackage } from '../../types/index.ts';
+import type { PackageManager } from '../../types/index.ts';
+import type { WorkspacePackage } from '../../types/index.ts';
+import { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { runCommandSilently } from '../../utils/command.ts';
 import { TSDOWN_MIGRATION_SKILL_URL } from '../../utils/constants.ts';
+import { parseJsonObject, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { displayRelative } from '../../utils/path.ts';
-import { cancelAndExit } from '../../utils/prompts.ts';
 import { getSilentSpinner, getSpinner } from '../../utils/spinner.ts';
 import { detectConfigs, TSUP_CONFIG_FILES, TSUP_PACKAGE_JSON_CONFIG } from '../detector.ts';
-import { addMigrationWarning, type MigrationReport } from '../report.ts';
+import { getWorkspaceProjectPaths } from '../migrator.ts';
+import type { MigrationReport } from '../report.ts';
+import { addMigrationWarning } from '../report.ts';
+import type { DependencyBag } from './shared.ts';
+import {
+  declaresRuntimeDependency,
+  getMigrationToolCommand,
+  readPackageJsonIfExists,
+  removeMigratedConfigFile,
+  removeReplacedDevDependency,
+  resolveMigrationToolSpec,
+} from './shared.ts';
 
 function showTsdownMigrationOptions(
   targetLabel = 'the project root',
@@ -29,11 +42,11 @@ function showTsdownMigrationOptions(
     lines.unshift('Automatic tsup migration failed.', '');
     lines.push('');
   }
-  prompts.log.info(lines.join('\n'));
+  promptLog.info(lines.join('\n'));
 }
 
-function showTsdownMigrationSkillGuidance(instructions: string[]): void {
-  prompts.log.info(
+function showTsdownMigrationSkillGuidance(instructions: Array<string>): void {
+  promptLog.info(
     [
       ...instructions,
       '',
@@ -43,43 +56,31 @@ function showTsdownMigrationSkillGuidance(instructions: string[]): void {
   );
 }
 
-export function detectTsupProject(
-  projectPath: string,
-  packages?: WorkspacePackage[],
-): {
-  hasDependency: boolean;
-  hasConfig: boolean;
-  configFile?: string;
-} {
-  const packageJsonPath = path.join(projectPath, 'package.json');
-  let hasDependency = false;
-  if (fs.existsSync(packageJsonPath)) {
-    const pkg = readJsonFile(packageJsonPath) as {
-      devDependencies?: Record<string, string>;
-      dependencies?: Record<string, string>;
-    };
-    hasDependency = !!(pkg.devDependencies?.tsup || pkg.dependencies?.tsup);
-  }
-  const configs = detectConfigs(projectPath);
-  const configFile = configs.tsupConfig;
+// A package that declares tsup at runtime publishes or runs it, so it keeps its
+// tsup setup. tsdown-migrate would rewrite those declarations to tsdown.
+function keepsTsup(packagePath: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(packagePath, 'package.json'));
+  return !!pkg && declaresRuntimeDependency(pkg, 'tsup');
+}
+
+function hasReplaceableTsup(packagePath: string): boolean {
+  const pkg = readPackageJsonIfExists(path.join(packagePath, 'package.json'));
+  return pkg?.devDependencies?.tsup !== undefined && !declaresRuntimeDependency(pkg, 'tsup');
+}
+
+function hasMigratableTsupConfig(packagePath: string): boolean {
+  return !!detectConfigs(packagePath).tsupConfig && !keepsTsup(packagePath);
+}
+
+export function detectTsupProject(projectPath: string, packages?: Array<WorkspacePackage>) {
+  let hasDependency = hasReplaceableTsup(projectPath);
+  const configFile = keepsTsup(projectPath) ? undefined : detectConfigs(projectPath).tsupConfig;
   let hasConfig = !!configFile;
 
   for (const wp of packages ?? []) {
     const workspacePath = path.join(projectPath, wp.path);
-    hasConfig ||= !!detectConfigs(workspacePath).tsupConfig;
-
-    if (!hasDependency) {
-      const workspacePackageJsonPath = path.join(workspacePath, 'package.json');
-      if (fs.existsSync(workspacePackageJsonPath)) {
-        const workspacePackageJson = readJsonFile(workspacePackageJsonPath) as {
-          devDependencies?: Record<string, string>;
-          dependencies?: Record<string, string>;
-        };
-        hasDependency = !!(
-          workspacePackageJson.devDependencies?.tsup || workspacePackageJson.dependencies?.tsup
-        );
-      }
-    }
+    hasConfig ||= hasMigratableTsupConfig(workspacePath);
+    hasDependency ||= hasReplaceableTsup(workspacePath);
   }
 
   return { hasDependency, hasConfig, configFile };
@@ -92,7 +93,7 @@ const TSDOWN_MIGRATION_FILES = [
 ];
 
 function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
 const STANDARD_TSUP_CONFIG_FILE_PATTERN = TSUP_CONFIG_FILES.flatMap((file) => [
@@ -129,17 +130,17 @@ interface UnsupportedTsupConfigConsumer {
 }
 
 function removeStandardTsdownConfigOption(script: string): string {
-  return script.replace(TSDOWN_STANDARD_CONFIG_OPTION_RE, '$1');
+  return script.replaceAll(TSDOWN_STANDARD_CONFIG_OPTION_RE, '$1');
 }
 
 function resolveScriptConfigPath(packagePath: string, configPath: string): string {
-  return path.resolve(packagePath, configPath.replace(/[\\/]/g, path.sep));
+  return path.resolve(packagePath, configPath.replaceAll(/[\\/]/g, path.sep));
 }
 
 function collectSharedTsupConfigs(
   projectPath: string,
-  packages: WorkspacePackage[] | undefined,
-  tsupTargets: string[],
+  packages: Array<WorkspacePackage> | undefined,
+  tsupTargets: Array<string>,
 ): Map<string, SharedTsupConfig> {
   const migratedConfigPaths = new Set(
     tsupTargets.flatMap((target) =>
@@ -170,11 +171,13 @@ function collectSharedTsupConfigs(
         if (!migratedConfigPaths.has(configPath) || path.dirname(configPath) === packagePath) {
           continue;
         }
-        const sharedConfig = sharedConfigs.get(configPath) ?? { consumers: new Map() };
+        const sharedConfig = sharedConfigs.get(configPath) ?? {
+          consumers: new Map<string, SharedTsupConsumer>(),
+        };
         const consumer = sharedConfig.consumers.get(packagePath) ?? {
           label,
           packagePath,
-          scriptNames: new Set(),
+          scriptNames: new Set<string>(),
         };
         consumer.scriptNames.add(scriptName);
         sharedConfig.consumers.set(packagePath, consumer);
@@ -186,8 +189,8 @@ function collectSharedTsupConfigs(
   return sharedConfigs;
 }
 
-function collectTsupConfigCollisions(tsupTargets: string[]): TsupConfigLocation[] {
-  const collisions: TsupConfigLocation[] = [];
+function collectTsupConfigCollisions(tsupTargets: Array<string>): Array<TsupConfigLocation> {
+  const collisions: Array<TsupConfigLocation> = [];
   for (const target of tsupTargets) {
     const tsdownConfig = detectConfigs(target).tsdownConfig;
     if (tsdownConfig) {
@@ -204,7 +207,7 @@ function collectTsupConfigCollisions(tsupTargets: string[]): TsupConfigLocation[
   return collisions;
 }
 
-function collectInlineTsupConfigs(tsupTargets: string[]): TsupConfigLocation[] {
+function collectInlineTsupConfigs(tsupTargets: Array<string>): Array<TsupConfigLocation> {
   return tsupTargets.flatMap((target) => {
     const packageJsonPath = path.join(target, 'package.json');
     if (!fs.existsSync(packageJsonPath) || !Object.hasOwn(readJsonFile(packageJsonPath), 'tsup')) {
@@ -224,8 +227,8 @@ function isRemovableDefaultConfigArgument(configArgument: string, defaultConfig?
 }
 
 function collectUnsupportedTsupConfigConsumers(
-  tsupTargets: string[],
-): UnsupportedTsupConfigConsumer[] {
+  tsupTargets: Array<string>,
+): Array<UnsupportedTsupConfigConsumer> {
   const migratedConfigPaths = new Set(
     tsupTargets.flatMap((target) =>
       TSUP_CONFIG_FILES.map((file) => path.join(target, file)).filter((file) =>
@@ -233,7 +236,7 @@ function collectUnsupportedTsupConfigConsumers(
       ),
     ),
   );
-  const unsupported: UnsupportedTsupConfigConsumer[] = [];
+  const unsupported: Array<UnsupportedTsupConfigConsumer> = [];
 
   for (const target of tsupTargets) {
     const packageJsonPath = path.join(target, 'package.json');
@@ -295,11 +298,7 @@ function restoreSharedTsupUsage(
     if (!originalPackageJson || !fs.existsSync(packageJsonPath)) {
       continue;
     }
-    const original = JSON.parse(originalPackageJson.toString()) as {
-      scripts?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      dependencies?: Record<string, string>;
-    };
+    const original = parseJsonObject(originalPackageJson.toString());
     editJsonFile<{
       scripts?: Record<string, string>;
       devDependencies?: Record<string, string>;
@@ -307,16 +306,17 @@ function restoreSharedTsupUsage(
     }>(packageJsonPath, (pkg) => {
       let changed = false;
       for (const field of ['devDependencies', 'dependencies'] as const) {
-        const spec = original[field]?.tsup;
-        if (spec && pkg[field]?.tsup !== spec) {
+        const group = original[field];
+        const spec = isObjectValue(group) ? group.tsup : undefined;
+        if (typeof spec === 'string' && spec && pkg[field]?.tsup !== spec) {
           pkg[field] ??= {};
           pkg[field].tsup = spec;
           changed = true;
         }
       }
       for (const scriptName of restoredScripts.get(target) ?? []) {
-        const script = original.scripts?.[scriptName];
-        if (script !== undefined && pkg.scripts?.[scriptName] !== script) {
+        const script = isObjectValue(original.scripts) ? original.scripts[scriptName] : undefined;
+        if (typeof script === 'string' && pkg.scripts?.[scriptName] !== script) {
           pkg.scripts ??= {};
           pkg.scripts[scriptName] = script;
           changed = true;
@@ -329,7 +329,7 @@ function restoreSharedTsupUsage(
   return preservedDependencyTargets;
 }
 
-function snapshotTsupMigrationTargets(targets: string[]): Map<string, Buffer | undefined> {
+function snapshotTsupMigrationTargets(targets: Array<string>): Map<string, Buffer | undefined> {
   const snapshots = new Map<string, Buffer | undefined>();
   for (const target of targets) {
     for (const file of TSDOWN_MIGRATION_FILES) {
@@ -340,8 +340,8 @@ function snapshotTsupMigrationTargets(targets: string[]): Map<string, Buffer | u
   return snapshots;
 }
 
-function restoreTsupMigrationTargets(snapshots: Map<string, Buffer | undefined>): string[] {
-  const failures: string[] = [];
+function restoreTsupMigrationTargets(snapshots: Map<string, Buffer | undefined>): Array<string> {
+  const failures: Array<string> = [];
   for (const [filePath, contents] of snapshots) {
     try {
       if (contents === undefined) {
@@ -356,7 +356,7 @@ function restoreTsupMigrationTargets(snapshots: Map<string, Buffer | undefined>)
   return failures;
 }
 
-function extractTsdownMigrationWarnings(output: Buffer): string[] {
+function extractTsdownMigrationWarnings(output: Buffer): Array<string> {
   return output
     .toString()
     .replaceAll('\r\n', '\n')
@@ -372,28 +372,24 @@ function extractTsdownMigrationWarnings(output: Buffer): string[] {
 
 /** Run `vp dlx tsdown-migrate` in `cwd` with graceful error handling. */
 async function runTsdownMigrateStep(
-  vpBin: string,
   cwd: string,
+  migratePackage: string,
   packageManager: PackageManager,
-): Promise<{ ok: boolean; warnings: string[] }> {
+): Promise<{ ok: boolean; warnings: Array<string> }> {
   try {
     const result = await runCommandSilently({
-      command: vpBin,
-      args: [
-        'dlx',
-        `tsdown-migrate@${corePkg.bundledVersions.tsdown}`,
+      ...getMigrationToolCommand(migratePackage, [
         '--yes',
         '--package-manager',
         packageManager,
         '--no-install',
-      ],
+      ]),
       cwd,
-      envs: process.env,
     });
     if (result.exitCode !== 0) {
       const stderr = result.stderr.toString().trim();
       if (stderr) {
-        prompts.log.warn(`⚠ ${stderr}`);
+        promptLog.warn(`⚠ ${stderr}`);
       }
       return { ok: false, warnings: [] };
     }
@@ -414,10 +410,9 @@ export async function migrateTsupToTsdown(
   interactive: boolean,
   packageManager: PackageManager,
   tsupConfigFile?: string,
-  packages?: WorkspacePackage[],
+  packages?: Array<WorkspacePackage>,
   options?: { silent?: boolean; report?: MigrationReport },
 ): Promise<boolean> {
-  const vpBin = process.env.VP_CLI_BIN ?? 'vp';
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
 
   // A tsup config isn't necessarily workspace-wide the way an ESLint flat
@@ -427,13 +422,13 @@ export async function migrateTsupToTsdown(
   // gets its own `tsdown.config.*`, which `mergeTsdownConfigFile` then picks
   // up per-project — mirroring how `tsdown.config.*` itself is merged.
   const rootPath = path.resolve(projectPath);
-  const targets = [rootPath, ...(packages ?? []).map((p) => path.resolve(rootPath, p.path))];
+  const targets = getWorkspaceProjectPaths({ rootDir: rootPath, packages });
   const tsupTargets = targets.filter((target) =>
-    target === rootPath ? !!tsupConfigFile : !!detectConfigs(target).tsupConfig,
+    target === rootPath ? !!tsupConfigFile && !keepsTsup(target) : hasMigratableTsupConfig(target),
   );
   const configCollisions = collectTsupConfigCollisions(tsupTargets);
   if (configCollisions.length > 0) {
-    prompts.log.warn(
+    promptLog.warn(
       `Automatic tsup migration was skipped because these tsdown configs already exist:\n${configCollisions
         .map(({ configPath }) => `  ${displayRelative(configPath, projectPath)}`)
         .join('\n')}`,
@@ -447,7 +442,7 @@ export async function migrateTsupToTsdown(
   }
   const inlineTsupConfigs = collectInlineTsupConfigs(tsupTargets);
   if (inlineTsupConfigs.length > 0) {
-    prompts.log.warn(
+    promptLog.warn(
       `Automatic tsup migration was skipped because these inline tsup configs cannot be migrated automatically:\n${inlineTsupConfigs
         .map(({ configPath }) => `  ${displayRelative(configPath, projectPath)}`)
         .join('\n')}`,
@@ -461,7 +456,7 @@ export async function migrateTsupToTsdown(
   }
   const unsupportedConfigConsumers = collectUnsupportedTsupConfigConsumers(tsupTargets);
   if (unsupportedConfigConsumers.length > 0) {
-    prompts.log.warn(
+    promptLog.warn(
       `Automatic tsup migration was skipped because these scripts use configs that cannot be migrated automatically:\n${unsupportedConfigConsumers
         .map(
           ({ configArgument, packagePath, scriptName }) =>
@@ -486,17 +481,22 @@ export async function migrateTsupToTsdown(
     // finds. Preserve those files across all targets so a later failure can
     // roll the complete workspace back to its pre-migration state.
     const snapshots = snapshotTsupMigrationTargets(tsupTargets);
-    const migrationWarnings: { targetLabel: string; warning: string }[] = [];
+    const migrationWarnings: Array<{ targetLabel: string; warning: string }> = [];
     spinner.start('Migrating tsup config to tsdown...');
+    const migratePackage = await resolveMigrationToolSpec(
+      'tsdown-migrate',
+      { bundled: tsdownPkg.version, oldest: '0.23.0' },
+      rootPath,
+    );
     for (const target of tsupTargets) {
       const targetLabel =
         target === rootPath ? 'the project root' : displayRelative(target, projectPath);
-      const migrateResult = await runTsdownMigrateStep(vpBin, target, packageManager);
+      const migrateResult = await runTsdownMigrateStep(target, migratePackage, packageManager);
       if (!migrateResult.ok) {
         spinner.stop();
         const restoreFailures = restoreTsupMigrationTargets(snapshots);
         if (restoreFailures.length > 0) {
-          prompts.log.warn(
+          promptLog.warn(
             `Could not restore these files after the failed migration:\n${restoreFailures
               .map((file) => `  ${file}`)
               .join('\n')}`,
@@ -524,20 +524,20 @@ export async function migrateTsupToTsdown(
       if (options?.report) {
         addMigrationWarning(options.report, message);
       } else {
-        prompts.log.warn(message);
+        promptLog.warn(message);
       }
     }
     for (const [configPath, sharedConfig] of sharedConfigs) {
-      const message = `${displayRelative(configPath, projectPath)} is shared by ${[
-        ...sharedConfig.consumers.values(),
-      ]
-        .map((consumer) => consumer.label)
+      const message = `${displayRelative(configPath, projectPath)} is shared by ${Array.from(
+        sharedConfig.consumers.values(),
+        (consumer) => consumer.label,
+      )
         .toSorted()
         .join(', ')}. It was preserved and must be migrated manually.`;
       if (options?.report) {
         addMigrationWarning(options.report, message);
       } else {
-        prompts.log.warn(message);
+        promptLog.warn(message);
       }
     }
   }
@@ -573,34 +573,10 @@ function deleteTsupConfigFiles(
   report?: MigrationReport,
   silent = false,
 ): void {
-  const configs = detectConfigs(basePath);
-  if (configs.tsupConfig && configs.tsupConfig !== TSUP_PACKAGE_JSON_CONFIG) {
-    const configPath = path.join(basePath, configs.tsupConfig);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        prompts.log.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
-    }
-  }
-  // Also clean up any stale tsup config files that detectConfigs didn't pick
-  // (tsup only uses one config, but users may have leftover files).
   for (const file of TSUP_CONFIG_FILES) {
-    if (file === configs.tsupConfig) {
-      continue; // already handled above
-    }
     const configPath = path.join(basePath, file);
-    if (!preservedConfigs.has(configPath) && fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-      if (report) {
-        report.removedConfigCount++;
-      }
-      if (!silent) {
-        prompts.log.success(`✔ Removed ${displayRelative(configPath)}`);
-      }
+    if (!preservedConfigs.has(configPath)) {
+      removeMigratedConfigFile(configPath, report, silent);
     }
   }
   // Remove "tsup" key from package.json if present — `tsdown-migrate`
@@ -618,46 +594,37 @@ function rewriteTsupPackageJson(packageJsonPath: string, preserveTsupDependency 
   if (!fs.existsSync(packageJsonPath)) {
     return;
   }
-  editJsonFile<{
-    scripts?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-    dependencies?: Record<string, string>;
-  }>(packageJsonPath, (pkg) => {
+  editJsonFile<DependencyBag & { scripts?: Record<string, string> }>(packageJsonPath, (pkg) => {
     let changed = false;
     // tsdown-migrate rewrites the command to tsdown. Vite+ Pack automatically
     // loads standard tsdown config files and does not accept `--config`, so
     // remove that redundant option before the generic tsdown -> vp pack rule.
     for (const [name, script] of Object.entries(pkg.scripts ?? {})) {
       const rewritten = removeStandardTsdownConfigOption(script);
-      if (rewritten !== script) {
-        pkg.scripts![name] = rewritten;
+      if (rewritten !== script && pkg.scripts) {
+        pkg.scripts[name] = rewritten;
         changed = true;
       }
     }
 
     // Remove any tsup dependency left by the external migrator. The tsdown
     // dependency is removed later because vite-plus bundles it.
-    if (!preserveTsupDependency) {
-      for (const field of ['devDependencies', 'dependencies'] as const) {
-        if (pkg[field]?.tsup) {
-          delete pkg[field].tsup;
-          changed = true;
-        }
-      }
+    if (!preserveTsupDependency && removeReplacedDevDependency(pkg, 'tsup')) {
+      changed = true;
     }
     return changed ? pkg : undefined;
   });
 }
 
 export function warnMissingTsupConfig() {
-  prompts.log.warn(
+  promptLog.warn(
     'tsup detected, but no tsup config was found. The tsup setup must be migrated manually.',
   );
 }
 
 export async function confirmTsupMigration(interactive: boolean): Promise<boolean> {
   if (interactive) {
-    const confirmed = await prompts.confirm({
+    const confirmed = await promptConfirm({
       message:
         'Migrate tsup config to tsdown using tsdown-migrate?\n  ' +
         styleText(
@@ -666,15 +633,12 @@ export async function confirmTsupMigration(interactive: boolean): Promise<boolea
         ),
       initialValue: true,
     });
-    if (prompts.isCancel(confirmed)) {
-      cancelAndExit();
-    }
     if (!confirmed) {
       showTsdownMigrationOptions();
     }
     return confirmed;
   }
-  prompts.log.info('tsup configuration detected. Auto-migrating to tsdown...');
+  promptLog.info('tsup configuration detected. Auto-migrating to tsdown...');
   return true;
 }
 
@@ -682,7 +646,7 @@ export async function promptTsupMigration(
   projectPath: string,
   interactive: boolean,
   packageManager: PackageManager,
-  packages?: WorkspacePackage[],
+  packages?: Array<WorkspacePackage>,
 ): Promise<boolean> {
   const tsupProject = detectTsupProject(projectPath, packages);
   if (!tsupProject.hasDependency) {

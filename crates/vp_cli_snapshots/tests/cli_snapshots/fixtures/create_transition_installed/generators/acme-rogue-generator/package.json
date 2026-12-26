@@ -1,0 +1,12 @@
+{
+  "name": "@acme/rogue-generator",
+  "version": "1.0.0",
+  "description": "Misbehaves on request",
+  "type": "module",
+  "bin": {
+    "rogue-generator": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

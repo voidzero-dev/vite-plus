@@ -12,13 +12,13 @@ Usage: vp env use [OPTIONS] [REQUESTS]...
 Activate Node.js and package-manager versions for this shell session
 
 Arguments:
-  [REQUESTS]...  Component selectors or explicit versions to activate
+  [REQUESTS]...  Versions, such as 22 or pnpm@10, or a scope, such as pm
 
 Options:
   --unset                Remove session override (revert to file-based resolution)
   --no-install           Skip auto-installation if version not present
   --silent-if-unchanged  Suppress output if version is already active
-  -h, --help             Print help (see a summary with '-h')
+  -h, --help             Print help
 
 Examples:
   vp env use 22.19.0  # Override Node.js for this session
@@ -28,13 +28,13 @@ Examples:
 Documentation: https://viteplus.dev/guide/env
 ```
 
-## `vp env use 20.18.0 --no-install`
+## `vp env use 20.20.2 --no-install`
 
 should output export command to stdout
 
 ```
-export VP_NODE_VERSION=20.18.0
-Using Node.js <version> (resolved from 20.18.0)
+export VP_NODE_VERSION=20.20.2
+Using Node.js <version> (resolved from 20.20.2)
 ```
 
 ## `vp env use --unset`
@@ -82,7 +82,7 @@ Valid examples:
   vp env use latest      # Latest version
 ```
 
-## `VP_NODE_VERSION=20.18.0 VP_NPM_VERSION=10.9.4 vp env use --silent-if-unchanged --no-install`
+## `VP_NODE_VERSION=20.20.2 VP_NPM_VERSION=10.9.4 vp env use --silent-if-unchanged --no-install`
 
 an unchanged project environment emits no shell mutations
 

@@ -1,7 +1,7 @@
 const { readdirSync } = require('node:fs')
 const { join } = require('node:path')
 
-const versions = readdirSync(join(process.env.VP_HOME, 'package_manager', 'pnpm'), { withFileTypes: true })
+const versions = readdirSync(join(process.env.VP_HOME, 'package_manager/pnpm/.cache-v1'), { withFileTypes: true })
   .filter(entry => entry.isDirectory())
   .map(entry => entry.name)
 

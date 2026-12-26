@@ -1,9 +1,10 @@
 #![allow(clippy::allow_attributes, clippy::disallowed_types)]
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use thiserror::Error;
-use vt_path::{AbsolutePath, AbsolutePathBuf, relative::FromPathError};
+use vp_shared::RedactedUrl;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 use vt_str::Str;
 
 #[derive(Error, Debug)]
@@ -34,14 +35,12 @@ pub enum Error {
     #[error(transparent)]
     WorkspaceError(#[from] vt_workspace::Error),
 
-    #[error("The path ({}) is not a valid relative path because: {reason}", .path.display())]
-    InvalidRelativePath { path: Box<Path>, reason: FromPathError },
-
     #[error("Unsupported package manager: {0}")]
     UnsupportedPackageManager(Str),
 
-    #[error("devEngines.packageManager {0:?} is not supported (supported: pnpm, yarn, npm, bun)")]
-    UnsupportedDevEnginesPackageManager(Str),
+    /// A command that does not need the package manager can continue after this error.
+    #[error(transparent)]
+    UnsupportedDeclaration(#[from] UnsupportedDeclaration),
 
     #[error("Unrecognized any package manager, please specify the package manager")]
     UnrecognizedPackageManager,
@@ -53,7 +52,18 @@ pub enum Error {
     PackageManagerVersionInvalid { name: Str, version: Str, package_json_path: AbsolutePathBuf },
 
     #[error("Package manager {name}@{version} not found on {url}")]
-    PackageManagerVersionNotFound { name: Str, version: Str, url: Str },
+    PackageManagerVersionNotFound { name: Str, version: Str, url: RedactedUrl },
+
+    #[error(
+        "No usable {0} was found on PATH. Install it, or install the global `vp` CLI so Vite+ can manage it."
+    )]
+    PackageManagerNotInstalled(Str),
+
+    #[error(
+        "{name} at {} failed to report its version. Fix or reinstall it, or install the global `vp` CLI so Vite+ can manage it.",
+        .executable.as_path().display()
+    )]
+    PackageManagerNotRunnable { name: Str, executable: AbsolutePathBuf },
 
     #[error(transparent)]
     Semver(#[from] semver::Error),
@@ -84,6 +94,14 @@ pub enum Error {
     #[error(transparent)]
     PackageManagerHashMismatch(#[from] Box<PackageManagerHashMismatch>),
 
+    /// The registry gives no `dist.integrity` for a package-manager download
+    /// that no `packageManager` pin covers, so vp cannot check it.
+    ///
+    /// This variant boxes its payload for the same reason as
+    /// [`Self::PackageManagerHashMismatch`].
+    #[error(transparent)]
+    PackageManagerIntegrityUnavailable(#[from] Box<PackageManagerIntegrityUnavailable>),
+
     #[error("Invalid hash format: {0}")]
     InvalidHashFormat(Str),
 
@@ -96,6 +114,14 @@ pub enum Error {
     #[error("Invalid argument: {0}")]
     InvalidArgument(Str),
 
+    /// `VP_ENV_FORBIDDEN=1` forbids downloading or using a managed release of
+    /// `tool`, and resolving one through the registry.
+    #[error(
+        "{var}=1: Vite+ does not manage {tool}; it neither downloads nor uses a managed {tool}",
+        var = vp_shared::env_vars::VP_ENV_FORBIDDEN
+    )]
+    DisabledByEnvForbidden { tool: Str },
+
     #[cfg(feature = "migration")]
     #[error(transparent)]
     AstGrepConfigError(#[from] ast_grep_config::RuleConfigError),
@@ -105,15 +131,59 @@ pub enum Error {
 }
 
 impl Error {
-    /// Whether the error says that an artifact failed its integrity check.
+    /// Whether the error says that an artifact failed its integrity check, or
+    /// that vp cannot check it.
     ///
     /// Some callers continue when a managed tool is missing. They must stop for
     /// this error. The user must fix an unverified artifact, and a fallback
     /// hides the cause behind a later, unrelated failure.
     #[must_use]
     pub const fn is_integrity_failure(&self) -> bool {
-        matches!(self, Self::PackageManagerHashMismatch(_) | Self::HashMismatch { .. })
+        matches!(
+            self,
+            Self::PackageManagerHashMismatch(_)
+                | Self::PackageManagerIntegrityUnavailable(_)
+                | Self::HashMismatch { .. }
+                | Self::InvalidHashFormat(_)
+                | Self::UnsupportedHashAlgorithm(_)
+        )
     }
+}
+
+/// A `package.json` declaration of a package manager that Vite+ does not support.
+#[derive(Error, Debug)]
+#[error(
+    "{field} {declared:?} in {} is not supported (supported: pnpm, yarn, npm, bun). Run that package manager directly.",
+    .package_json_path.as_path().display()
+)]
+pub struct UnsupportedDeclaration {
+    pub field: &'static str,
+    /// `name@version` without the integrity hash for `packageManager`, or the name
+    /// of each entry for `devEngines.packageManager`.
+    pub declared: Str,
+    /// Whether `packageManager` has the exact version that the field requires.
+    /// Always false for `devEngines.packageManager`.
+    pub exact_version: bool,
+    pub package_json_path: AbsolutePathBuf,
+}
+
+/// Details of a package-manager download that vp cannot check, because the
+/// registry gives no `dist.integrity` for it.
+///
+/// `package` is the npm package that vp looked up: the manager itself, or the
+/// platform package of Bun or pnpm 12+. `url` is the package document that
+/// vp read last. `hint` tells the user how to fix the install.
+#[derive(Error, Debug)]
+#[error(
+    "Cannot verify {name}@{version}: the registry does not provide `dist.integrity` for {package}@{version} ({url})\n\
+     {hint}"
+)]
+pub struct PackageManagerIntegrityUnavailable {
+    pub name: Str,
+    pub version: Str,
+    pub package: Str,
+    pub url: RedactedUrl,
+    pub hint: Str,
 }
 
 /// Details of a failed `packageManager` integrity check.

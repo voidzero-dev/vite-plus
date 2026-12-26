@@ -1,15 +1,17 @@
 import { ConfirmPrompt } from '@clack/core';
 import color from 'picocolors';
 
+import type { CommonOptions } from './common.js';
 import {
-  type CommonOptions,
+  getGuide,
+  promptTitle,
   S_BAR,
   S_BAR_END,
   S_POINTER_ACTIVE,
   S_POINTER_INACTIVE,
-  symbol,
 } from './common.js';
 import { promptMilestone } from './milestone.js';
+import { runPrompt } from './prompt-result.js';
 
 export interface ConfirmOptions extends CommonOptions {
   message: string;
@@ -21,17 +23,18 @@ export interface ConfirmOptions extends CommonOptions {
 export const confirm = (opts: ConfirmOptions) => {
   const active = opts.active ?? 'Yes';
   const inactive = opts.inactive ?? 'No';
-  return new ConfirmPrompt({
+  const prompt = new ConfirmPrompt({
     active,
     inactive,
     signal: opts.signal,
     input: opts.input,
+    accessible: opts.accessible,
     output: opts.output,
     initialValue: opts.initialValue ?? true,
     render() {
-      const hasGuide = opts.withGuide ?? false;
+      const hasGuide = getGuide(opts);
       const nestedPrefix = '  ';
-      const title = `${hasGuide ? `${color.gray(S_BAR)}\n` : ''}${symbol(this.state)} ${opts.message}\n`;
+      const title = promptTitle(opts.message, this.state, opts);
       const value = this.value ? active : inactive;
 
       switch (this.state) {
@@ -62,9 +65,10 @@ export const confirm = (opts: ConfirmOptions) => {
             !this.value
               ? `${color.blue(S_POINTER_ACTIVE)} ${color.bold(inactive)}`
               : `${color.dim(S_POINTER_INACTIVE)} ${color.dim(inactive)}`
-          }\n${defaultPrefixEnd}\n${promptMilestone('confirm', opts.testId, this.value ? 'yes' : 'no')}`;
+          }${hasGuide ? `\n${defaultPrefixEnd}` : ''}\n${promptMilestone('confirm', opts.testId, this.value ? 'yes' : 'no')}`;
         }
       }
     },
-  }).prompt() as Promise<boolean | symbol>;
+  });
+  return runPrompt<boolean>(prompt);
 };

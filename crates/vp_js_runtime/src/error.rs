@@ -1,4 +1,5 @@
 use thiserror::Error;
+use vp_shared::RedactedUrl;
 use vt_path::AbsolutePath;
 use vt_str::Str;
 
@@ -9,13 +10,20 @@ pub enum Error {
     #[error("Version {version} not found for {runtime}")]
     VersionNotFound { runtime: Str, version: Str },
 
+    /// `VP_ENV_FORBIDDEN=1` forbids downloading or using a managed runtime
+    #[error(
+        "{var}=1: Vite+ does not manage Node.js; it neither downloads nor uses a managed Node.js",
+        var = vp_shared::env_vars::VP_ENV_FORBIDDEN
+    )]
+    DisabledByEnvForbidden,
+
     /// Platform not supported for this runtime
     #[error("Platform {platform} is not supported for {runtime}")]
     UnsupportedPlatform { platform: Str, runtime: Str },
 
     /// Download failed after retries
     #[error("Failed to download from {url}: {reason}")]
-    DownloadFailed { url: Str, reason: Str },
+    DownloadFailed { url: RedactedUrl, reason: Str },
 
     /// Hash verification failed (download corrupted)
     #[error("Hash mismatch for {filename}: expected {expected}, got {actual}")]
@@ -29,13 +37,46 @@ pub enum Error {
     #[error("Failed to parse SHASUMS256.txt: {reason}")]
     ShasumsParseFailed { reason: Str },
 
-    /// Hash not found in SHASUMS file
-    #[error("Hash not found for {filename} in SHASUMS256.txt")]
+    /// Hash not found in SHASUMS file: the source has no archive for the
+    /// platform, or its checksum file is incomplete
+    #[cfg_attr(
+        not(target_os = "android"),
+        error(
+            "Could not find a checksum for {filename} in SHASUMS256.txt from the download source. \
+             Check the mirror if you set {mirror}, use a Node.js version with a build for your \
+             platform, or install Node.js with your system package manager and run \
+             `vp env off node` to use it",
+            mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR
+        )
+    )]
+    #[cfg_attr(
+        target_os = "android",
+        error(
+            "Could not find a checksum for {filename} in SHASUMS256.txt from the download source. \
+             Node.js publishes no Android builds. Install Node.js with your system package \
+             manager and run `vp env off node` to use it, or set {mirror} to a mirror with \
+             Android builds",
+            mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR
+        )
+    )]
     HashNotFound { filename: Str },
 
     /// PGP signature verification of the SHASUMS file failed
     #[error("PGP signature verification failed for {file}: {reason}")]
     SignatureVerificationFailed { file: Str, reason: Str },
+
+    /// Neither the clearsigned SHASUMS file nor the plain SHASUMS file with
+    /// its detached signature could be downloaded. `failures` holds one
+    /// indented `<file>: <cause>` line for each failed download.
+    #[error(
+        "Could not download a signed checksum file for Node.js v{version}:{failures}\n\
+         Allow these files in your proxy or firewall rules, or set {mirror} to a trusted mirror.\n\
+         {skip}=1 skips signature verification and disables the authenticity check.\n\
+         See https://viteplus.dev/guide/env#node-js-signature-verification",
+        mirror = vp_shared::env_vars::VP_NODE_DIST_MIRROR,
+        skip = vp_shared::env_vars::VP_NODE_SKIP_SIGNATURE_VERIFY
+    )]
+    SignedShasumsUnavailable { version: Str, failures: Str },
 
     /// Failed to parse version index
     #[error("Failed to parse version index: {reason}")]
@@ -44,6 +85,15 @@ pub enum Error {
     /// Failed to parse package.json
     #[error("Failed to parse {path}: {reason}")]
     PackageJsonParseFailed { path: Box<AbsolutePath>, reason: Str },
+
+    /// `devEngines.runtime.version` is not a semver version or range, and the
+    /// entry's effective `onFail` is `error` or `download`
+    #[error(
+        "devEngines.runtime.version \"{version}\" in {path} is not a valid semver range \
+         (see devEngines spec). Use a semver version or range instead, or run \
+         `vp env pin lts` in that directory to pin the current LTS version"
+    )]
+    InvalidDevEnginesRuntimeVersion { version: Str, path: Box<AbsolutePath> },
 
     /// No version matching the requirement found
     #[error("No version matching '{version_req}' found")]
@@ -91,5 +141,5 @@ pub enum Error {
 
     /// Semver range parsing error
     #[error(transparent)]
-    SemverRange(#[from] node_semver::SemverError),
+    SemverRange(#[from] js_semver::SemverError),
 }

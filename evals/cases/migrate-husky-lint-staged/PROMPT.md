@@ -1,0 +1,3 @@
+This project uses Vite, Vitest, Oxlint, Oxfmt, Husky, and `lint-staged` as separate tools. Migrate the entire project — including its Git hooks and staged-file checks — to Vite+, so that one toolchain handles dev, build, test, lint, format, staged checks, and Git hooks.
+
+Keep the current behavior: the same lint rules, formatter options, Vite settings, npm scripts, pre-commit staged linting and formatting checks, and commit-message convention check (commit messages must start with `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, or `test:`). Remove Husky and `lint-staged` completely once migrated so Git runs the new hooks instead.

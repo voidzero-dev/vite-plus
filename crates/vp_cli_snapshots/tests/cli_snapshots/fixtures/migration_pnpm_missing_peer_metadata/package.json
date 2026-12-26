@@ -1,0 +1,11 @@
+{
+  "name": "missing-peer-metadata",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "devDependencies": {
+    "library": "file:./library",
+    "vite-plus": "latest",
+    "vitest": "5.1.2"
+  }
+}

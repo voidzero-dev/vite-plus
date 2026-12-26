@@ -2,6 +2,8 @@
 //! The Windows implementation uses these helpers.
 //! They stay outside win.rs so their unit tests run on all platforms.
 
+use alloc::vec::Vec;
+
 const SPACE: u16 = b' ' as u16;
 const TAB: u16 = b'\t' as u16;
 const QUOTE: u16 = b'"' as u16;

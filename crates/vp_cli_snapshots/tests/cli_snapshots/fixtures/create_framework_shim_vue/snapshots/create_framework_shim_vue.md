@@ -10,9 +10,9 @@ create Vue+TS app
 check Vue shim was added
 
 ```
-declare module '*.vue' {
-  import type { DefineComponent } from 'vue';
-  const component: DefineComponent<{}, {}, unknown>;
+declare module "*.vue" {
+  import type { DefineComponent } from "vue";
+  const component: DefineComponent<object, object, unknown>;
   export default component;
 }
 ```

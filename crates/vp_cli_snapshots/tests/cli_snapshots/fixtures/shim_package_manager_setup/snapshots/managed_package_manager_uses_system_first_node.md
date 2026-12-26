@@ -6,20 +6,20 @@ A managed package manager must still receive the system Node.js selected by Node
 '`
 
 
-## `vpt write-file $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm '#'\!'/bin/sh
+## `vpt write-file $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm '#'\!'/bin/sh
 node --version
 '`
 
 
-## `vpt write-file $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx '#'\!'/bin/sh
+## `vpt write-file $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx '#'\!'/bin/sh
 node --version
 '`
 
 
-## `vpt chmod +x $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm`
+## `vpt chmod +x $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm`
 
 
-## `vpt chmod +x $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpx`
+## `vpt chmod +x $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpx`
 
 
 ## `vpt chmod +x system-dispatch-bin/node`

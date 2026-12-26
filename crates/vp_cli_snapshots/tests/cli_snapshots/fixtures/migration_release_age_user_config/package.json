@@ -1,0 +1,8 @@
+{
+  "name": "migration-release-age-user-config",
+  "private": true,
+  "devDependencies": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.10.0",
+    "vite-plus": "1.10.0"
+  }
+}

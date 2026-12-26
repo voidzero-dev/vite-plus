@@ -7,9 +7,8 @@ Yarn PnP converts to node-modules before exact-peer migration
 ```
 VITE+ - The Unified Toolchain for the Web
 
-⚠ Vite+ does not currently support Yarn Plug'n'Play (PnP).
-
-✔ Switched Yarn to node-modules mode
+▲ ⚠ Vite+ does not currently support Yarn Plug'n'Play (PnP).
+◆ ✔ Switched Yarn to node-modules mode
 ◇ Updated . to Vite+ <version>
 • Node <version>  yarn <version>
 • Dependencies:
@@ -57,6 +56,15 @@ catalog:
   vitest: <version>
   '@vitest/ui': <version>
 npmPreapprovedPackages:
+  - vite-plus
+  - '@voidzero-dev/*'
+  - oxlint
+  - '@oxlint/*'
+  - tsrs
+  - '@tsrs/*'
+  - oxfmt
+  - '@oxfmt/*'
+  - '@oxc-project/*'
   - vitest
   - '@vitest/*'
 ```

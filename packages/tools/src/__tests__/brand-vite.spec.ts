@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
 
 import { brandVite } from '../brand-vite.ts';
+import { assertViteConfigPatched } from '../patch-vite-config.ts';
 import { alignVendoredVitestDependencies } from '../vendored-vitest.ts';
 
 const upstreamSources = {
@@ -37,55 +38,97 @@ const upstreamSources = {
     '',
   ].join('\n'),
   'config.ts': [
+    'export async function resolveConfig(',
+    '  inlineConfig: InlineConfig,',
+    "  command: 'build' | 'serve',",
+    "  defaultMode = 'development',",
+    "  defaultNodeEnv = 'development',",
+    '  isPreview = false,',
+    '  /** @internal */',
+    '  patchConfig?: (config: ResolvedConfig) => void,',
+    '  /** @internal */',
+    '  patchPlugins?: (resolvedPlugins: Plugin[]) => void,',
+    '): Promise<ResolvedConfig> {',
+    '    if (loadResult) {',
+    '      config = mergeConfig(loadResult.config, config)',
+    '      configFile = loadResult.path',
+    '      configFileDependencies = loadResult.dependencies',
+    '    }',
+    '}',
     '      !process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING &&',
     '        createNativeConfigCompatPlugin(nativeIncompatibilities),',
     '',
   ].join('\n'),
 };
 
+const upstreamDtsConfig = `const ignoreConfusingTypeNames = [
+  // type names that are declared
+  'MinimalPluginContext',
+  'ServerOptions',
+  // temporary variables for types
+  'parseAst',
+  'parseAstAsync',
+]
+
+export default defineConfig({
+  output: {
+    dir: './dist/node',
+    chunkFileNames: 'chunks/[name].d.ts',
+    format: 'esm',
+  },
+})
+`;
+
 function write(file: string, source: string) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, source);
 }
 
-test('branding preserves aligned dependencies and unrelated changes across repeated builds', () => {
+function createUpstreamFixture(configSource = upstreamSources['config.ts']) {
   const root = mkdtempSync(join(tmpdir(), 'vp-brand-vite-'));
   const viteDir = join(root, 'vite');
   const nodeDir = join(viteDir, 'packages/vite/src/node');
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: viteDir, stdio: 'pipe' });
-  try {
-    for (const [file, source] of Object.entries(upstreamSources)) {
-      write(join(nodeDir, file), source);
-    }
-    const manifest = join(viteDir, 'packages/vite/package.json');
-    const lockfile = join(viteDir, 'pnpm-lock.yaml');
-    const unrelatedSource = join(nodeDir, 'server.ts');
-    write(manifest, '{"devDependencies":{"@vitest/utils":"4.1.10"}}\n');
-    write(lockfile, '# upstream lockfile\n');
-    write(unrelatedSource, '// upstream source\n');
-    git('init');
-    git('config', 'core.autocrlf', 'false');
-    git('config', 'core.hooksPath', join(root, 'no-hooks'));
-    git('add', '.');
-    git(
-      '-c',
-      'user.name=Test',
-      '-c',
-      'user.email=test@example.com',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '-m',
-      'upstream fixture',
-    );
+  const git = (...args: Array<string>) =>
+    execFileSync('git', args, { cwd: viteDir, stdio: 'pipe' });
+  for (const [file, source] of Object.entries(upstreamSources)) {
+    write(join(nodeDir, file), file === 'config.ts' ? configSource : source);
+  }
+  const manifest = join(viteDir, 'packages/vite/package.json');
+  const lockfile = join(viteDir, 'pnpm-lock.yaml');
+  const unrelatedSource = join(nodeDir, 'server.ts');
+  write(manifest, '{"devDependencies":{"@vitest/utils":"4.1.10"}}\n');
+  write(join(viteDir, 'packages/vite/rolldown.dts.config.ts'), upstreamDtsConfig);
+  write(lockfile, '# upstream lockfile\n');
+  write(unrelatedSource, '// upstream source\n');
+  git('init');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'core.hooksPath', join(root, 'no-hooks'));
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-m',
+    'upstream fixture',
+  );
 
+  return { root, nodeDir, manifest, lockfile, unrelatedSource };
+}
+
+test('branding preserves aligned dependencies and unrelated changes across repeated builds', () => {
+  const { root, nodeDir, manifest, lockfile, unrelatedSource } = createUpstreamFixture();
+  try {
     alignVendoredVitestDependencies(root, '5.0.0');
     const alignedManifest = readFileSync(manifest, 'utf8');
     expect(JSON.parse(alignedManifest).devDependencies['@vitest/utils']).toBe('5.0.0');
     write(lockfile, '# local lockfile change\n');
     write(unrelatedSource, '// unrelated local source change\n');
 
-    let brandedSources: string[] | undefined;
+    const runs: Array<Array<string>> = [];
     for (let run = 0; run < 2; run++) {
       brandVite(root);
 
@@ -94,16 +137,38 @@ test('branding preserves aligned dependencies and unrelated changes across repea
       expect(readFileSync(unrelatedSource, 'utf8')).toBe('// unrelated local source change\n');
       expect(readFileSync(join(nodeDir, 'cli.ts'), 'utf8')).toContain("cac('vp')");
       expect(readFileSync(join(nodeDir, 'build.ts'), 'utf8')).not.toContain('logger.info(');
+      const dtsConfig = readFileSync(
+        join(root, 'vite/packages/vite/rolldown.dts.config.ts'),
+        'utf8',
+      );
+      expect(dtsConfig).toContain("chunk.name === 'rolldown-runtime'");
+      expect(dtsConfig).toContain("? 'chunks/[name].js'");
+      expect(dtsConfig.match(/'WebSocketServer',/g)).toHaveLength(1);
+      expect(dtsConfig).toContain("  'ServerOptions',\n  'WebSocketServer',\n");
+      const configSource = readFileSync(join(nodeDir, 'config.ts'), 'utf8');
+      expect(() => assertViteConfigPatched(configSource)).not.toThrow();
+      expect(configSource).toContain('false &&\n        createNativeConfigCompatPlugin');
+      expect(configSource).not.toContain('!process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING');
       const sources = Object.entries(upstreamSources).map(([file, upstream]) => {
         const source = readFileSync(join(nodeDir, file), 'utf8');
         expect(source).not.toBe(upstream);
         return source;
       });
-      if (brandedSources) {
-        expect(sources).toEqual(brandedSources);
-      }
-      brandedSources = sources;
+      sources.push(dtsConfig);
+      runs.push(sources);
     }
+    expect(runs[1]).toEqual(runs[0]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('branding validates both config patches before writing config.ts', () => {
+  const source = upstreamSources['config.ts'].replace('defaultNodeEnv', 'changedUpstreamParameter');
+  const { root, nodeDir } = createUpstreamFixture(source);
+  try {
+    expect(() => brandVite(root)).toThrow(/changed, duplicate, or partial patch anchors/);
+    expect(readFileSync(join(nodeDir, 'config.ts'), 'utf8')).toBe(source);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

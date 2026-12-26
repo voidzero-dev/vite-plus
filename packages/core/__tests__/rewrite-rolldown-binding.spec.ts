@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import url from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
@@ -8,12 +7,8 @@ import cliPkgJson from '../../cli/package.json' with { type: 'json' };
 import { rewriteRolldownBindingRequires } from '../build-support/rewrite-rolldown-binding.ts';
 import corePkgJson from '../package.json' with { type: 'json' };
 
-const fixturePath = path.join(
-  path.dirname(url.fileURLToPath(import.meta.url)),
-  'fixtures',
-  'rolldown-binding-loader.txt',
-);
-const loaderFixture = fs.readFileSync(fixturePath, 'utf-8');
+const fixturePath = path.join(import.meta.dirname, 'fixtures', 'rolldown-binding-loader.txt');
+const loaderFixture = fs.readFileSync(fixturePath, 'utf8');
 
 const PACKAGE_NAME = '@voidzero-dev/vite-plus';
 
@@ -57,7 +52,9 @@ describe('rewriteRolldownBindingRequires', () => {
 
   it('rewrites version guards only for rewritten branches', () => {
     expect(result.guardRewrites).toBe(3);
-    const guardMatches = result.source.match(/bindingPackageVersion !== "9\.9\.9"/g);
+    const guardMatches = result.source.match(
+      /__napiStripBuildMetadata\(bindingPackageVersion\) !== "9\.9\.9"/g,
+    );
     expect(guardMatches).toHaveLength(3);
     const messageMatches = result.source.match(/expected 9\.9\.9 but got/g);
     expect(messageMatches).toHaveLength(3);
@@ -70,7 +67,7 @@ describe('rewriteRolldownBindingRequires', () => {
     const freebsdGuard = result.source.slice(
       result.source.indexOf('@rolldown/binding-freebsd-x64/package.json'),
     );
-    expect(freebsdGuard).toContain('bindingPackageVersion !== "1.2.1"');
+    expect(freebsdGuard).toContain('__napiStripBuildMetadata(bindingPackageVersion) !== "1.2.1"');
     expect(freebsdGuard).toContain('expected 1.2.1 but got');
   });
 
@@ -101,7 +98,7 @@ describe('rewriteRolldownBindingRequires', () => {
     const source = [
       `const binding = require('@rolldown/binding-darwin-arm64');`,
       `const bindingPackageVersion = require('@rolldown/binding-darwin-arm64/package.json').version;`,
-      `if (bindingPackageVersion !== '1.2.1' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') throw new Error(\`Native binding package version mismatch, expected 1.2.1 but got \${bindingPackageVersion}. You can reinstall dependencies to fix this issue.\`);`,
+      `if (__napiStripBuildMetadata(bindingPackageVersion) !== '1.2.1' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') throw new Error(\`Native binding package version mismatch, expected 1.2.1 but got \${bindingPackageVersion}. You can reinstall dependencies to fix this issue.\`);`,
     ].join('\n');
     const rewritten = rewriteRolldownBindingRequires(source, {
       packageName: PACKAGE_NAME,
@@ -109,10 +106,49 @@ describe('rewriteRolldownBindingRequires', () => {
       version: VERSION,
     });
     expect(rewritten.source).toContain(`require('@voidzero-dev/vite-plus-darwin-arm64')`);
-    expect(rewritten.source).toContain(`bindingPackageVersion !== '9.9.9'`);
+    expect(rewritten.source).toContain(
+      `__napiStripBuildMetadata(bindingPackageVersion) !== '9.9.9'`,
+    );
     expect(rewritten.source).toContain('expected 9.9.9 but got');
     expect(rewritten.specifierRewrites).toBe(2);
     expect(rewritten.guardRewrites).toBe(1);
+  });
+
+  it('handles guards of loaders older than napi-rs 3.12', () => {
+    // Builds that download the prebuilt binding keep the loader committed in
+    // Rolldown, whose guards compare `bindingPackageVersion` directly.
+    const legacyFixture = loaderFixture.replaceAll(
+      '__napiStripBuildMetadata(bindingPackageVersion)',
+      'bindingPackageVersion',
+    );
+    const legacy = rewriteRolldownBindingRequires(legacyFixture, {
+      packageName: PACKAGE_NAME,
+      platformSuffixes,
+      version: VERSION,
+    });
+    expect(legacy.specifierRewrites).toBe(result.specifierRewrites);
+    expect(legacy.guardRewrites).toBe(result.guardRewrites);
+    expect(legacy.source.match(/if \(bindingPackageVersion !== "9\.9\.9"/g)).toHaveLength(3);
+    expect(legacy.source.match(/expected 9\.9\.9 but got/g)).toHaveLength(3);
+    expect(legacy.source).toContain('if (bindingPackageVersion !== "1.2.1"');
+  });
+
+  it("handles Rolldown 1.3.4's lazy __require() calls", () => {
+    // Rolldown 1.3.4 builds its loader with a lazy `(__require())` helper.
+    const lazyFixture = loaderFixture.replaceAll('__require(', '(/* @__PURE__ */ __require())(');
+    const lazy = rewriteRolldownBindingRequires(lazyFixture, {
+      packageName: PACKAGE_NAME,
+      platformSuffixes,
+      version: VERSION,
+    });
+    expect(lazy.specifierRewrites).toBe(result.specifierRewrites);
+    expect(lazy.guardRewrites).toBe(result.guardRewrites);
+    expect(lazy.source).toContain(
+      '(/* @__PURE__ */ __require())("@voidzero-dev/vite-plus-darwin-arm64/package.json").version',
+    );
+    expect(
+      lazy.source.match(/__napiStripBuildMetadata\(bindingPackageVersion\) !== "9\.9\.9"/g),
+    ).toHaveLength(3);
   });
 
   it('is stable when applied twice', () => {

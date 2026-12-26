@@ -8,14 +8,7 @@ use crate::{commands::env::package_metadata::PackageMetadata, error::Error};
 
 /// Execute the packages command.
 pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Error> {
-    let all_packages = PackageMetadata::list_all().await?;
-
-    let packages: Vec<_> = if let Some(pat) = pattern {
-        let pat_lower = pat.to_lowercase();
-        all_packages.into_iter().filter(|p| p.name.to_lowercase().contains(&pat_lower)).collect()
-    } else {
-        all_packages
-    };
+    let mut packages = PackageMetadata::list_matching(pattern).await?;
 
     if packages.is_empty() {
         if json {
@@ -40,6 +33,12 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
     }
 
     if json {
+        // The source spec and the state of the installer are private to the package store.
+        for package in &mut packages {
+            package.source_spec = None;
+            package.registry_install = None;
+            package.blocked_scripts = false;
+        }
         let json_output = serde_json::to_string_pretty(&packages).map_err(Error::JsonError)?;
         vp_shared::output::print_stdout_line(format_args!("{json_output}"));
     } else {
@@ -51,7 +50,7 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
         let mut w_node = col_node.len();
 
         for pkg in &packages {
-            let name = format!("{}@{}", pkg.name, pkg.version);
+            let name = package_label(pkg);
             w_pkg = w_pkg.max(name.len());
             w_node = w_node.max(pkg.platform.node.len());
         }
@@ -67,7 +66,7 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
         ));
 
         for pkg in &packages {
-            let name = format!("{:<w_pkg$}", format!("{}@{}", pkg.name, pkg.version));
+            let name = format!("{:<w_pkg$}", package_label(pkg));
             let bins = pkg.bins.join(", ");
             vp_shared::output::print_stdout_line(format_args!(
                 "{}{:>gap$}{:<w_node$}{:>gap$}{}",
@@ -81,4 +80,12 @@ pub async fn execute(json: bool, pattern: Option<&str>) -> Result<ExitStatus, Er
     }
 
     Ok(ExitStatus::default())
+}
+
+/// Show npm aliases the way npm lists them: `<name>@npm:<target>@<version>`.
+fn package_label(package: &PackageMetadata) -> String {
+    match package.alias_target() {
+        Some(target) => format!("{}@npm:{target}@{}", package.name, package.version),
+        None => format!("{}@{}", package.name, package.version),
+    }
 }

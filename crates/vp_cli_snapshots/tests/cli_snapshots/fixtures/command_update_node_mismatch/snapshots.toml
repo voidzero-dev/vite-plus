@@ -3,7 +3,7 @@ name = "command_update_node_mismatch"
 vp = "global"
 local-registry = true
 steps = [
-  { tty = false, argv = ["vp", "install", "-g", "--node", "20", "testnpm2"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "testnpm2"], continue-on-failure = true },
   { tty = false, argv = ["vp", "update", "-g", "testnpm2"], comment = "should warn and skip node mismatch reinstall in CI", continue-on-failure = true },
   { tty = false, argv = ["vp", "update", "-g", "testnpm2", "--ignore-node-mismatch"], comment = "should explicitly skip node mismatch reinstall", continue-on-failure = true },
   { tty = false, argv = ["vp", "update", "-g", "testnpm2", "--reinstall-node-mismatch"], continue-on-failure = true },
@@ -18,7 +18,7 @@ vp = "global"
 local-registry = true
 skip-platforms = ["windows"]
 steps = [
-  { tty = false, argv = ["vp", "install", "-g", "--node", "20", "semver@7.7.2"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "--node", "20.20.2", "semver@7.7.2"], snapshot = false },
   { argv = ["vpt", "json-edit", "$VP_HOME/bins/semver.json", "package", "conflicting-package"], snapshot = false },
   { tty = false, argv = ["vp", "update", "-g", "semver@=7.7.2", "--reinstall-node-mismatch"], comment = "should keep the recorded spec when the reinstall fails", continue-on-failure = true },
   { argv = ["vpt", "grep-file", "$VP_HOME/packages/semver.json", 'versionSpec": "7.7.2'], comment = "should keep metadata from the successful install", continue-on-failure = true },
@@ -26,4 +26,20 @@ steps = [
 after = [
   { argv = ["vpt", "json-edit", "$VP_HOME/bins/semver.json", "package", "semver"], continue-on-failure = true },
   { tty = false, argv = ["vp", "remove", "-g", "semver"], continue-on-failure = true },
+]
+
+[[case]]
+name = "command_global_ignores_project_node_version"
+vp = "global"
+comment = "Global packages use the default Node.js version, not the one the project declares."
+steps = [
+  { argv = ["vp", "env", "default", "22.23.4"], snapshot = false },
+  { tty = false, argv = ["vp", "install", "-g", "testnpm2@1.0.0"], snapshot = false },
+  { argv = ["vpt", "write-file", ".node-version", "20.20.2"], snapshot = false },
+  { tty = false, argv = ["vp", "update", "-g"], comment = "should find no Node.js mismatch", continue-on-failure = true },
+  { tty = false, argv = ["vp", "update", "-g", "testnpm2"], continue-on-failure = true },
+  { tty = false, argv = ["vp", "install", "-g", "testnpm2@1.0.0"], comment = "should reuse the installation", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "$VP_HOME/packages/testnpm2.json", '"node": "22.23.4"'], continue-on-failure = true },
+  { argv = ["vpt", "write-file", ".node-version", "99.0.0"], snapshot = false },
+  { tty = false, argv = ["vp", "outdated", "-g", "--format", "list"], comment = "should work when the project's version does not exist", continue-on-failure = true },
 ]

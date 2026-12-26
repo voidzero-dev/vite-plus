@@ -1,9 +1,10 @@
 name: 'Build and deploy docs'
 description: >-
-  Build the VitePress docs site (which bundles install.sh / install.ps1 into
-  its public assets) and deploy it to a void.app project. Run on a Linux
-  runner after checkout. See rfcs/deploy-docs-on-release.md for which
-  workflow deploys to which project.
+  Build the docs site with the build-docs action and deploy it to a void.app
+  project. Run on a Linux runner after checkout. The caller must grant
+  `id-token: write` for remote cache uploads. The build can reach the deploy
+  token, so use this action only for reviewed code. See
+  rfcs/deploy-docs-on-release.md for which workflow deploys to which project.
 
 inputs:
   void-project:
@@ -12,16 +13,6 @@ inputs:
   void-token:
     description: 'void.app deploy token (pass secrets.VOID_TOKEN).'
     required: true
-  cache-ref:
-    description: >-
-      Ref-scoped segment of the Vite Task cache key: main, or pr-<number> for
-      PR previews. Non-main refs fall back to the main cache on restore.
-    required: false
-    default: 'main'
-  cache-sha:
-    description: 'Commit sha that scopes the primary cache key.'
-    required: false
-    default: ${{ github.sha }}
   site-origin:
     description: >-
       Origin of this deploy when it is not production viteplus.dev
@@ -34,58 +25,32 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    # docs/vite.config.ts uses the task cache format of this release. Once a
-    # release requires task cache settings under `cache`, remove this pin and
-    # the one in build-docs-fork-preview.yml, and update docs/vite.config.ts.
-    - uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
+    - uses: ./.github/actions/build-docs
       with:
-        version: 1.0.0-rc.0
-        cache: true
-        working-directory: docs
-        cache-dependency-path: docs/pnpm-lock.yaml
+        site-origin: ${{ inputs.site-origin }}
 
-    - name: Compute Vite Task cache keys
-      id: cache-keys
-      shell: bash
-      env:
-        CACHE_REF: ${{ inputs.cache-ref }}
-        CACHE_SHA: ${{ inputs.cache-sha }}
-      run: |
-        prefix="vite-task-docs-${RUNNER_OS}-${RUNNER_ARCH}"
-        {
-          echo "key=${prefix}-${CACHE_REF}-${CACHE_SHA}"
-          echo 'restore-keys<<EOF'
-          echo "${prefix}-${CACHE_REF}-"
-          if [ "$CACHE_REF" != 'main' ]; then
-            echo "${prefix}-main-"
+    # void.app runs one deployment per project at a time and answers HTTP 409
+    # ("deploy in progress") to a second one. A concurrency group in the
+    # caller does not prevent all of them: void.app continues an accepted
+    # deployment after GitHub cancels its run, and the next job then gets the
+    # 409. `void deploy` does not wait outside a terminal, so wait here and
+    # deploy again. Any other failure stops the job on the first attempt.
+    - run: |
+        vpx void@1.3.0 connect "$VOID_API_URL" --no-login
+        log="$RUNNER_TEMP/void-deploy.log"
+        for attempt in 1 2 3 4 5 6; do
+          if vpx void@1.3.0 deploy --platform void --dir .vitepress/dist 2>&1 | tee "$log"; then
+            exit 0
           fi
-          echo 'EOF'
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Restore docs Vite Task cache
-      id: vite-task-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: docs/node_modules/.vite/task-cache
-        key: ${{ steps.cache-keys.outputs.key }}
-        # Prefer this ref's newest cache; Vite Task fingerprints decide reuse.
-        restore-keys: ${{ steps.cache-keys.outputs.restore-keys }}
-
-    - run: vp run build
+          if [[ "$attempt" == 6 ]] || ! grep -Eq 'deploy_conflict|deploy in progress' "$log"; then
+            exit 1
+          fi
+          echo "::notice::Another deployment to $VOID_PROJECT is in progress (attempt $attempt of 6). Retrying in 30 seconds."
+          sleep 30
+        done
       shell: bash
       working-directory: docs
       env:
-        DOCS_SITE_ORIGIN: ${{ inputs.site-origin }}
-
-    - name: Save docs Vite Task cache
-      if: success() && steps.vite-task-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: docs/node_modules/.vite/task-cache
-        key: ${{ steps.vite-task-cache.outputs.cache-primary-key }}
-
-    - run: vpx void deploy --dir docs/.vitepress/dist
-      shell: bash
-      env:
+        VOID_API_URL: https://api.void.cloud
         VOID_PROJECT: ${{ inputs.void-project }}
         VOID_TOKEN: ${{ inputs.void-token }}

@@ -1,0 +1,12 @@
+{
+  "name": "@acme/web-generator",
+  "version": "1.0.0",
+  "description": "Installed only in packages/web",
+  "type": "module",
+  "bin": {
+    "acme-web-generator": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

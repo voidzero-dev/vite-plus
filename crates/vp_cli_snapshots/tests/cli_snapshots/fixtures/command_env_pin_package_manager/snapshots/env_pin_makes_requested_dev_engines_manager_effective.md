@@ -9,6 +9,8 @@ VITE+ - The Unified Toolchain for the Web
 
 warn: Current environment resolves to npm from devEngines.packageManager, but pnpm was requested.
 ✓ Pinned package manager to pnpm@10.18.0
+  File: package.json
+  Field: devEngines.packageManager
 note: Package manager will be downloaded on first use.
 ```
 
@@ -25,8 +27,8 @@ current resolves the newly pinned manager
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"

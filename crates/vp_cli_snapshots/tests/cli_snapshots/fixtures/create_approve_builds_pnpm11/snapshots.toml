@@ -13,3 +13,29 @@ steps = [
   { argv = ["vp", "pm", "approve-builds", "core-js"], cwd = "default-app", comment = "the guidance's `vp pm approve-builds` command approves the gated build", continue-on-failure = true },
   { argv = ["vpt", "print-file", "default-app/pnpm-workspace.yaml"], comment = "core-js is now allowed under allowBuilds", continue-on-failure = true },
 ]
+
+[[case]]
+name = "create_transition_approve_builds_pnpm11"
+vp = "local"
+skip-platforms = ["windows"]
+env = { PNPM_CONFIG_MINIMUM_RELEASE_AGE = "0" }
+unset-env = ["VP_SKIP_INSTALL", "CI"]
+local-registry = true
+comment = """
+`vp create --transition --approve-builds` approves the gated build script of a
+dependency that the generator adds to the target package.
+"""
+steps = [
+  { argv = ["vpt", "write-file", ".gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["git", "init", "-q"], snapshot = false },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], snapshot = false },
+  { argv = ["vp", "create", "./generators/add-build-dep", "--transition", "--no-interactive", "--approve-builds"], comment = "the generator adds build-dep; --approve-builds runs its postinstall script", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "build-dep-built.txt"], comment = "the postinstall script ran", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "approval recorded under allowBuilds", continue-on-failure = true },
+  { argv = ["git", "add", "-A"], snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "apply add-build-dep"], snapshot = false },
+  { argv = ["vp", "create", "./generators/add-build-dep", "--transition", "--no-interactive"], comment = "pnpm-workspace.yaml now holds only settings: a second run still updates the root package", continue-on-failure = true },
+  { argv = ["vp", "create", "./generators/add-missing-workspace-dep", "--transition", "--no-interactive"], comment = "a failed install exits with 1 and keeps the changes", continue-on-failure = true },
+  { argv = ["git", "status", "--short"], continue-on-failure = true },
+]

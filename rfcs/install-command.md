@@ -164,7 +164,7 @@ When packages are provided as arguments (e.g., `vp install react`), the command 
 - `--save-peer`: Save to peerDependencies (and devDependencies)
 - `--save-optional, -O`: Save to optionalDependencies
 - `--save-catalog`: Save to the default catalog (pnpm only)
-- `--global, -g`: Install globally
+- `--global, -g`: Use the [global package installer](./env-command.md#installation-flow). Pass `--force` to reinstall a matching package.
 
 #### Workspace Filter Patterns
 

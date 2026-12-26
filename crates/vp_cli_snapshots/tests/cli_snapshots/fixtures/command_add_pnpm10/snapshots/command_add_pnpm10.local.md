@@ -35,7 +35,7 @@ Options:
       --no-optional
           Do not install optionalDependencies
       --frozen-lockfile
-          Fail if lockfile needs to be updated
+          Don't update lockfile
       --no-frozen-lockfile
           Allow lockfile updates
       --lockfile-only
@@ -49,7 +49,7 @@ Options:
       --no-lockfile
           Don't read or generate lockfile
       --shamefully-hoist
-          Create flat node_modules (pnpm only)
+          Hoist dependencies (pnpm, Bun <version>+)
       --silent
           Suppress Vite+ output and enable native silent mode where supported
       --filter <PATTERN>

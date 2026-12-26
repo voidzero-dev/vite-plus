@@ -18,6 +18,8 @@ VITE+ - The Unified Toolchain for the Web
 • 2 config updates applied
 • Git hooks configured
 • Package manager settings configured
+• Removed `vite` from pnpm peerDependencyRules: the core version now matches the bundled Vite
+• Removed `vitest` from pnpm peerDependencyRules: the managed `vitest` is pinned to the real bundled Vitest version
 ```
 
 ## `git config --local core.hooksPath`
@@ -36,17 +38,9 @@ pre-commit hook runs vp staged
 vp staged
 ```
 
-## `vpt stat-file .nvmrc --assert file`
-
-node version file is not migrated without --full
-
-```
-.nvmrc: file
-```
-
 ## `vpt stat-file .node-version --assert-not file`
 
-only the hooks action ran
+volta.node is not migrated without --full
 
 ```
 .node-version: missing

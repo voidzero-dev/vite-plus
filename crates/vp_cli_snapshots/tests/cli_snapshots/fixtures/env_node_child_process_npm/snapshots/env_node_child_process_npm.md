@@ -44,5 +44,5 @@ the pin itself, for comparison with the step above
 child-process npm resolves to the vp shim
 
 ```
-<home>/.vite-plus/package_manager/npm/<version>/npm/bin/npm
+<home>/.vite-plus/package_manager/npm/.cache-v1/<version>/r-<key>/npm/bin/npm
 ```

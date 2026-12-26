@@ -92,10 +92,16 @@ function Exit-Installer {
     throw $script:InstallStopSignal
 }
 
+# Replace URL credentials with ***, matching vp's RedactedUrl, so registry tokens stay out of logs.
+function Hide-UrlCredentials {
+    param([string]$Text)
+    return $Text -replace '([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]+@', '$1***@'
+}
+
 function Write-Error-Exit {
     param([string]$Message)
     Write-Host "error: " -ForegroundColor Red -NoNewline
-    Write-Host $Message
+    Write-Host (Hide-UrlCredentials $Message)
     Exit-Installer
 }
 
@@ -128,6 +134,24 @@ function Get-Architecture {
     }
 }
 
+function Get-MetadataProperty {
+    param([object]$Metadata, [string[]]$Path)
+
+    # Optional JSON fields must also be readable when the caller enables StrictMode.
+    # Walk nested properties individually; a literal dotted key is not a nested field.
+    foreach ($name in $Path) {
+        if ($Metadata -is [System.Collections.IDictionary]) {
+            $Metadata = $Metadata[$name]
+        } elseif ($null -ne $Metadata -and $null -ne $Metadata.PSObject.Properties[$name]) {
+            $Metadata = $Metadata.PSObject.Properties[$name].Value
+        } else {
+            return $null
+        }
+    }
+    # Preserve arrays so malformed values cannot become valid scalars on the pipeline.
+    return ,$Metadata
+}
+
 function Get-PackageMetadata {
     if ($null -eq $script:PackageMetadata) {
         $versionPath = $ViteVersion
@@ -137,12 +161,13 @@ function Get-PackageMetadata {
         } catch {
             if (Test-IsInstallStopException $_) { throw }
             # Try to extract npm error message from response
-            $errorMsg = $_.ErrorDetails.Message
+            $errorMsg = if ($_.ErrorDetails) { $_.ErrorDetails.Message }
             if ($errorMsg) {
                 try {
                     $errorJson = $errorMsg | ConvertFrom-Json
-                    if ($errorJson.error) {
-                        Write-Error-Exit "Failed to fetch version '${versionPath}': $($errorJson.error)`n  URL: $metadataUrl"
+                    $registryError = Get-MetadataProperty $errorJson @('error')
+                    if ($registryError) {
+                        Write-Error-Exit "Failed to fetch version '${versionPath}': $registryError`n  URL: $metadataUrl"
                     }
                 } catch {
                     if (Test-IsInstallStopException $_) { throw }
@@ -164,8 +189,9 @@ function Get-PackageMetadata {
                 Write-Error-Exit "Failed to fetch version '${versionPath}': $script:PackageMetadata`n  URL: $metadataUrl"
             }
         }
-        if ($script:PackageMetadata.error) {
-            Write-Error-Exit "Failed to fetch version '${versionPath}': $($script:PackageMetadata.error)`n  URL: $metadataUrl"
+        $registryError = Get-MetadataProperty $script:PackageMetadata @('error')
+        if ($registryError) {
+            Write-Error-Exit "Failed to fetch version '${versionPath}': $registryError`n  URL: $metadataUrl"
         }
     }
     return $script:PackageMetadata
@@ -173,30 +199,33 @@ function Get-PackageMetadata {
 
 function Get-VersionFromMetadata {
     $metadata = Get-PackageMetadata
-    if (-not $metadata.version) {
+    $version = Get-MetadataProperty $metadata @('version')
+    if (-not $version) {
         Write-Error-Exit "Failed to extract version from package metadata"
     }
-    return $metadata.version
+    return $version
 }
 
 function Get-PlatformPackageMetadata {
     param(
         [string]$PackageName,
-        [string]$Version
+        [string]$Version,
+        [string]$Registry = $NpmRegistry
     )
 
     $encodedPackageName = [System.Uri]::EscapeDataString($PackageName)
-    $metadataUrl = "$NpmRegistry/$encodedPackageName/$Version"
+    $metadataUrl = "$($Registry.TrimEnd('/'))/$encodedPackageName/$Version"
     try {
         $metadata = Invoke-RestMethod -Uri $metadataUrl -Headers @{ Accept = "application/json" }
     } catch {
         if (Test-IsInstallStopException $_) { throw }
-        $errorMsg = $_.ErrorDetails.Message
+        $errorMsg = if ($_.ErrorDetails) { $_.ErrorDetails.Message }
         if ($errorMsg) {
             try {
                 $errorJson = $errorMsg | ConvertFrom-Json
-                if ($errorJson.error) {
-                    Write-Error-Exit "Failed to fetch CLI package metadata '${PackageName}@${Version}': $($errorJson.error)`n  URL: $metadataUrl"
+                $registryError = Get-MetadataProperty $errorJson @('error')
+                if ($registryError) {
+                    Write-Error-Exit "Failed to fetch CLI package metadata '${PackageName}@${Version}': $registryError`n  URL: $metadataUrl"
                 }
             } catch {
                 if (Test-IsInstallStopException $_) { throw }
@@ -216,14 +245,15 @@ function Get-PlatformPackageMetadata {
             Write-Error-Exit "Failed to parse CLI package metadata '${PackageName}@${Version}'`n  URL: $metadataUrl"
         }
     }
-    if ($metadata.error) {
-        Write-Error-Exit "Failed to fetch CLI package metadata '${PackageName}@${Version}': $($metadata.error)`n  URL: $metadataUrl"
+    $registryError = Get-MetadataProperty $metadata @('error')
+    if ($registryError) {
+        Write-Error-Exit "Failed to fetch CLI package metadata '${PackageName}@${Version}': $registryError`n  URL: $metadataUrl"
     }
 
     return $metadata
 }
 
-function Get-VerifiedPlatformTarballUrl {
+function Get-VerifiedPlatformDistribution {
     param(
         [object]$Metadata,
         [string]$PackageName,
@@ -232,18 +262,40 @@ function Get-VerifiedPlatformTarballUrl {
 
     # Check nested provenance metadata; registry signatures and package-defined
     # top-level fields do not satisfy the release check.
-    $predicateType = $Metadata.dist.attestations.provenance.predicateType
+    $predicateType = Get-MetadataProperty $Metadata @('dist', 'attestations', 'provenance', 'predicateType')
     # Commit preview builds do not carry npm provenance, regardless of registry.
     $isCommitPreview = $Version -cmatch '\A0\.0\.0-commit\.[0-9a-fA-F]{40}\z'
     if (-not $isCommitPreview -and $SupportedProvenancePredicateTypes -notcontains $predicateType) {
         Write-Error-Exit "Refusing to install ${PackageName}@${Version}: the package does not contain supported npm provenance metadata. Vite+ only installs release binaries published with npm provenance."
     }
 
-    $tarballUrl = $Metadata.dist.tarball
+    $tarballUrl = Get-MetadataProperty $Metadata @('dist', 'tarball')
     if (-not $tarballUrl) {
         Write-Error-Exit "CLI package metadata for ${PackageName}@${Version} does not include dist.tarball"
     }
-    return [string]$tarballUrl
+    $integrity = Get-MetadataProperty $Metadata @('dist', 'integrity')
+    # Require a canonical base64 encoding of a 64-byte SHA-512 digest.
+    if ($integrity -isnot [string] -or $integrity -cnotmatch '\Asha512-[A-Za-z0-9+/]{85}[AQgw]==\z') {
+        Write-Error-Exit "CLI package metadata for ${PackageName}@${Version} does not include a valid SHA-512 dist.integrity"
+    }
+    return [pscustomobject]@{
+        TarballUrl = [string]$tarballUrl
+        Integrity = $integrity
+    }
+}
+
+function Assert-ArchiveIntegrity {
+    param(
+        [string]$Path,
+        [string]$Integrity
+    )
+
+    $expectedBytes = [Convert]::FromBase64String($Integrity.Substring(7))
+    $expected = [BitConverter]::ToString($expectedBytes).Replace('-', '')
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA512 -ErrorAction Stop).Hash
+    if ($actual -cne $expected) {
+        Write-Error-Exit "Platform package integrity mismatch: the downloaded archive does not match dist.integrity"
+    }
 }
 
 function Get-PlatformSuffix {
@@ -285,6 +337,10 @@ function Enable-SetupVpLegacyCompatibility {
 }
 
 function Main {
+    # Keep installation rules stable even when a profile selects a future Latest.
+    # Function scope also preserves the caller's setting for `irm ... | iex`.
+    Set-StrictMode -Version 3.0
+
     Enable-SetupVpLegacyCompatibility
 
     if ($PrVersion -and $LocalTgz) {
@@ -336,19 +392,17 @@ function Get-PayloadAndHandoff {
         if (-not $LocalTgz) {
             # npm registry or registry bridge (when PrVersion is set)
             $platformSuffix = Get-PlatformSuffix -Platform $platform
-            if ($PrVersion) {
-                # The registry bridge redirects this URL to the platform tarball for
-                # the matching commit build (0.0.0-commit.<sha>).
-                $platformUrl = "$BridgeDownloadBase/@voidzero-dev/vite-plus-cli-$platformSuffix@$($PrCommitVersion.Substring(13))"
-            } else {
-                $packageName = "@voidzero-dev/vite-plus-cli-$platformSuffix"
-                $platformMetadata = Get-PlatformPackageMetadata -PackageName $packageName -Version $ViteVersion
-                $platformUrl = Get-VerifiedPlatformTarballUrl -Metadata $platformMetadata -PackageName $packageName -Version $ViteVersion
-            }
+            $packageName = "@voidzero-dev/vite-plus-cli-$platformSuffix"
+            $registry = if ($PrVersion) { $BridgeRegistry } else { $NpmRegistry }
+            # Preview metadata binds the same immutable commit version to its archive.
+            $platformMetadata = Get-PlatformPackageMetadata -PackageName $packageName -Version $ViteVersion -Registry $registry
+            $distribution = Get-VerifiedPlatformDistribution -Metadata $platformMetadata -PackageName $packageName -Version $ViteVersion
+            $platformUrl = $distribution.TarballUrl
 
             $platformTempFile = New-TemporaryFile
             try {
                 Invoke-WebRequest -Uri $platformUrl -OutFile $platformTempFile
+                Assert-ArchiveIntegrity -Path $platformTempFile -Integrity $distribution.Integrity
 
                 # Create temp extraction directory
                 $platformTempExtract = Join-Path $env:TEMP "vite-platform-$(Get-Random)"
@@ -372,7 +426,15 @@ function Get-PayloadAndHandoff {
             $binarySource = $LocalBinary
         }
         $binarySource = (Resolve-Path -LiteralPath $binarySource).Path
-        if (Test-SelfSetupSupport -BinarySource $binarySource) {
+        # VP_ENV_FORBIDDEN=1 (exact value only) stops Vite+ from managing Node.js
+        # and every package manager.
+        if ($env:VP_ENV_FORBIDDEN -ceq '1') {
+            # Binaries without VP_ENV_FORBIDDEN support would ignore it and download managed tools.
+            if (-not (Test-EnvForbiddenSupport -BinarySource $binarySource)) {
+                Write-Error-Exit "vite-plus $ViteVersion does not support VP_ENV_FORBIDDEN. Choose a version that supports it, or unset VP_ENV_FORBIDDEN."
+            }
+            Invoke-InstallHandoff -BinarySource $binarySource
+        } elseif (Test-SelfSetupSupport -BinarySource $binarySource) {
             Invoke-InstallHandoff -BinarySource $binarySource
         } else {
             Invoke-LegacyInstaller -BinarySource $binarySource
@@ -392,6 +454,20 @@ function Test-SelfSetupSupport {
         # Old binaries must exit with help rather than opening an interactive picker.
         $response = & $BinarySource --help 2>$null
         return $LASTEXITCODE -eq 0 -and @($response).Count -eq 1 -and $response -ceq 'vite-plus-self-setup-v1'
+    } catch {
+        return $false
+    } finally {
+        $env:VP_SELF_SETUP_SUPPORT_CHECK = $previous
+    }
+}
+
+function Test-EnvForbiddenSupport {
+    param([string]$BinarySource)
+    $previous = $env:VP_SELF_SETUP_SUPPORT_CHECK
+    try {
+        $env:VP_SELF_SETUP_SUPPORT_CHECK = 'env-forbidden'
+        $response = @(& $BinarySource --help 2>$null)
+        return $LASTEXITCODE -eq 0 -and $response.Count -eq 2 -and $response[0] -ceq 'vite-plus-self-setup-v1' -and $response[1] -ceq 'vite-plus-self-setup-env-forbidden'
     } catch {
         return $false
     } finally {

@@ -11,11 +11,13 @@ VITE+ - The Unified Toolchain for the Web
 • Node <version>  pnpm <version>
 • 4 config updates applied
 • ESLint rules migrated to Oxlint
+! Warnings:
+  - Migration removed eslint, but these files still use it: package.json. Use `vp lint` in them instead, or install eslint again.
 ```
 
 ## `vpt print-file package.json`
 
-check eslint removed, bare and bunx eslint rewritten, npx/pnpm exec unchanged
+check eslint removed, bare, bunx and cross-env-launched eslint rewritten, npx/pnpm exec and eslint as a cross-env argument unchanged
 
 ```
 {
@@ -27,18 +29,15 @@ check eslint removed, bare and bunx eslint rewritten, npx/pnpm exec unchanged
     "lint:fix": "pnpm exec eslint --fix .",
     "lint:bunx": "bunx vp lint .",
     "lint:bare": "vp lint --fix .",
+    "lint:cross-env": "cross-env NODE_ENV=test vp lint .",
+    "lint:cross-env-bunx": "cross-env NODE_ENV=test bunx --bun vp lint .",
+    "lint:cross-env-npx": "cross-env NODE_ENV=test npx eslint .",
+    "lint:cross-env-arg": "cross-env NODE_ENV=test echo eslint --cache",
     "prepare": "vp config"
   },
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
   }
 }
 ```
@@ -53,11 +52,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `vpt stat-file eslint.config.mjs --assert-not file`

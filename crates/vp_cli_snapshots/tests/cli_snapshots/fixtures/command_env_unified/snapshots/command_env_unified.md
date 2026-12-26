@@ -38,6 +38,8 @@ a qualified spec pins only the package manager
 VITE+ - The Unified Toolchain for the Web
 
 ✓ Pinned package manager to pnpm@10.18.0
+  File: package.json
+  Field: devEngines.packageManager
 note: Package manager will be downloaded on first use.
 ```
 
@@ -86,8 +88,8 @@ current JSON exposes peer Node.js and package-manager objects
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "pnpm": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm",
-      "pnpx": "<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpx"
+      "pnpm": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm",
+      "pnpx": "<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpx"
     },
     "installed": false,
     "mode": "managed"
@@ -145,6 +147,8 @@ VITE+ - The Unified Toolchain for the Web
 
 ✓ Removed devEngines.runtime node entry from <workspace>/package.json
 ✓ Removed package-manager pin
+  File: package.json
+  Field: devEngines.packageManager
 ```
 
 ## `vpt print-file package.json`
@@ -154,7 +158,6 @@ both devEngines declarations were removed
 ```
 {
   "name": "command-env-unified",
-  "private": true,
-  "devEngines": {}
+  "private": true
 }
 ```

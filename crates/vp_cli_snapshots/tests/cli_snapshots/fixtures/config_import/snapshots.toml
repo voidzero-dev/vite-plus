@@ -28,3 +28,16 @@ before the package script can run.
 """
 cwd = "vite-import-static-no-run"
 steps = [["vp", "run", "build"]]
+
+[[case]]
+name = "vite_plus_plugin_declared_after_export"
+vp = "local"
+comment = """
+A plugin function declared after the default export must not force config
+evaluation before the build script generates the imported file.
+"""
+cwd = "vite-plus-plugin-after-export"
+steps = [
+  ["vp", "run", "build"],
+  ["vpt", "stat-file", "dist/not-built.js", "--assert", "file"],
+]

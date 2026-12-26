@@ -1,0 +1,13 @@
+[[case]]
+name = "migration_hooks_commonjs_return"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "Adding hooks succeeds with a top-level return in vite.config.cjs."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["git", "add", ".lintstagedrc.json"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks", "--no-agent"] },
+  { argv = ["vpt", "print-file", ".vite-hooks/pre-commit"] },
+]

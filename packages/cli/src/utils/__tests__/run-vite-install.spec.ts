@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
 
-vi.mock('../command.ts', () => ({
-  runCommandSilently: vi.fn(),
+vi.mock(import('../command.ts'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runCommandSilently: vi.fn<typeof runCommandSilently>(),
 }));
 
 import { runCommandSilently } from '../command.ts';
@@ -15,10 +16,22 @@ function installResult(exitCode: number, stdout = '', stderr = '') {
   return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
 }
 
-describe('runViteInstall with detectIgnoredBuilds', () => {
+describe('runViteInstall', () => {
   beforeEach(() => {
     mockRun.mockReset();
-    delete process.env.VP_SKIP_INSTALL;
+    vi.stubEnv('VP_SKIP_INSTALL', undefined);
+    vi.stubEnv('VP_CLI_BIN', undefined);
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('preserves an explicit VP_CLI_BIN override and its arguments', async () => {
+    vi.stubEnv('VP_CLI_BIN', '/custom/vp');
+    mockRun.mockResolvedValue(installResult(0));
+    await runViteInstall('/project', false, ['--offline'], { silent: true });
+    expect(mockRun).toHaveBeenCalledWith(
+      expect.objectContaining({ command: '/custom/vp', args: ['install', '--offline'] }),
+    );
   });
 
   it('treats pnpm >= 11 ERR_PNPM_IGNORED_BUILDS exit-1 as a completed install', async () => {
@@ -31,14 +44,14 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['better-sqlite3', 'esbuild']);
-    // Detection mode must NOT add --ignore-scripts (that would hide the builds
-    // from `approve-builds` afterwards).
-    expect(mockRun).toHaveBeenCalledWith(expect.objectContaining({ args: ['install'] }));
+    // No --ignore-scripts: it would hide the builds from `approve-builds`
+    // afterwards.
+    expect(mockRun).toHaveBeenCalledWith(
+      expect.objectContaining({ command: process.execPath, args: [expect.any(String), 'install'] }),
+    );
   });
 
   it('still reports a genuine non-zero exit (no ignored-builds error) as failed', async () => {
@@ -46,8 +59,6 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('failed');
   });
@@ -57,24 +68,25 @@ describe('runViteInstall with detectIgnoredBuilds', () => {
     const summary = await runViteInstall('/project', false, undefined, {
       silent: true,
       packageManager: PackageManager.pnpm,
-      packageManagerVersion: '10.16.1',
-      detectIgnoredBuilds: true,
     });
     expect(summary.status).toBe('installed');
     expect(summary.pendingBuilds).toEqual(['esbuild']);
   });
 
-  it('keeps the --ignore-scripts workaround (and no pendingBuilds) when detection is off', async () => {
-    mockRun.mockResolvedValue(installResult(0, ''));
-    const summary = await runViteInstall('/project', false, undefined, {
+  it('disables lifecycle hook and agent setup only when asked', async () => {
+    vi.stubEnv('HUSKY', undefined);
+    mockRun.mockResolvedValue(installResult(0));
+    await runViteInstall('/project', false, undefined, { silent: true });
+    expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('VP_SKIP_LIFECYCLE_CONFIG');
+    expect(mockRun.mock.calls[0][0].envs).not.toHaveProperty('HUSKY');
+
+    await runViteInstall('/project', false, undefined, {
       silent: true,
-      packageManager: PackageManager.pnpm,
-      packageManagerVersion: '11.6.0',
+      skipLifecycleSetup: true,
     });
-    expect(summary.status).toBe('installed');
-    expect(summary.pendingBuilds).toBeUndefined();
-    expect(mockRun).toHaveBeenCalledWith(
-      expect.objectContaining({ args: ['install', '--ignore-scripts'] }),
-    );
+    expect(mockRun.mock.calls[1][0].envs).toMatchObject({
+      VP_SKIP_LIFECYCLE_CONFIG: '1',
+      HUSKY: '0',
+    });
   });
 });

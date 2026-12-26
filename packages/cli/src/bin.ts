@@ -9,10 +9,13 @@
  * vite-plus installation using oxc_resolver and runs its dist/bin.js directly.
  * If no local installation is found, this global dist/bin.js is used as fallback.
  */
-
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { isMainThread } from 'node:worker_threads';
 
+import { getEnv } from '@voidzero-dev/vite-task-client';
+
+import type { InProcessCommand } from '../binding/index.js';
 import { ensureBlockingStdio, run } from '../binding/index.js';
 import { maybePrintCommandHelp } from './help.ts';
 import { applyToolInitConfigToViteConfig, inspectInitCommand } from './init-config.ts';
@@ -22,33 +25,91 @@ import { lint } from './resolve-lint.ts';
 import { pack } from './resolve-pack.ts';
 import { test } from './resolve-test.ts';
 import { vite } from './resolve-vite.ts';
-import { accent, errorMsg, log } from './utils/terminal.ts';
+import { errorMessage } from './utils/error.ts';
+import { restoreBlockingStdin, setBlocking } from './utils/stdio.ts';
+import { accent, errorMsg, log, noteMsg } from './utils/terminal.ts';
+import { CREATE_DLX, setUserAgent } from './utils/user-agent.ts';
+
+setUserAgent();
+
+// A nested vp command starts its own invocation.
+delete process.env.VP_CONFIG_SNAPSHOT_FILE;
+let checkSnapshotFile: string | undefined;
+
+function checkTool(resolve: typeof lint) {
+  return async () => {
+    const tool = await resolve();
+    if (checkSnapshotFile) {
+      tool.envs.VP_CONFIG_SNAPSHOT_FILE = checkSnapshotFile;
+    }
+    return tool;
+  };
+}
 
 // Node.js sets O_NONBLOCK when pipe-backed stdio is first accessed. Materialize
 // the output streams before restoring the blocking semantics expected by Rust.
-void process.stdout;
-void process.stderr;
+const { stdout, stderr } = process;
 ensureBlockingStdio();
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
+// Load config code only when Rust needs the JavaScript fallback.
+async function loadCliConfig(
+  command: 'check' | 'run',
+  err: Error | null,
+  context: { cwd: string; noFmt?: boolean },
+): Promise<string> {
+  if (err) {
+    throw err;
   }
-
-  if (typeof err === 'object' && err && 'message' in err && typeof err.message === 'string') {
-    return err.message;
+  const { cwd, noFmt } = context;
+  const { resolveConfigFields } = await import('./resolve-vite-config.js');
+  const result = await resolveConfigFields(command, cwd, noFmt);
+  const config = JSON.stringify({ configFile: result?.path, ...result?.config });
+  if (command === 'check' && result) {
+    const { writeCheckSnapshot } = await import('./config-snapshot.ts');
+    checkSnapshotFile = writeCheckSnapshot(result, process.cwd(), noFmt);
   }
+  // Rust can spawn tasks as soon as this promise settles.
+  restoreBlockingStdin();
+  return config;
+}
 
-  return String(err);
+/**
+ * Run Vite, Vitest, or the pack entry in this process, as its own command
+ * would run. The launcher's process ID is then the tool's, so a signal to it
+ * reaches the tool, and Node.js options such as `--inspect` or `--cpu-prof`
+ * cover the tool.
+ */
+async function runInProcess(command: InProcessCommand): Promise<void> {
+  Object.assign(process.env, command.env);
+  process.chdir(command.cwd);
+  // Change the array in place. Vitest's parser keeps the array that it finds at
+  // import, and `resolve-test.ts` can import the parser before this call.
+  process.argv.splice(0, process.argv.length, process.execPath, command.entry, ...command.args);
+  // The tool writes through this process's stdio, where pipe writes block. Let
+  // them queue for a server, so a slow reader cannot stall it. The other tools
+  // exit right after they report an error, and the exit would drop a queued report.
+  if (process.platform !== 'win32' && command.queueOutput) {
+    for (const stream of [stdout, stderr]) {
+      if (!stream.isTTY) {
+        setBlocking(stream, false);
+      }
+    }
+  }
+  // Vite checks Node's bytesWritten before clearing the startup screen.
+  // A note written directly by Rust is invisible to that check.
+  if (command.note) {
+    noteMsg(command.note);
+  }
+  await import(pathToFileURL(command.entry).href);
 }
 
 // Parse command line arguments
 let args = process.argv.slice(2);
-const explicitChdirMarker = process.env.VP_EXPLICIT_CHDIR;
-let explicitChdir = explicitChdirMarker === '1';
-if (explicitChdirMarker !== undefined) {
-  delete process.env.VP_EXPLICIT_CHDIR;
-}
+// Consume the global CLI's directory markers before running any user code.
+let explicitChdir = process.env.VP_EXPLICIT_CHDIR === '1';
+const invocationDir = explicitChdir ? process.env.VP_DEV_INVOCATION_DIR : process.cwd();
+delete process.env.VP_EXPLICIT_CHDIR;
+delete process.env.VP_DEV_INVOCATION_DIR;
 
 // Global `-C <dir>` flag: run as if vp was started in <dir>. The global Rust
 // CLI parses this itself and spawns bin.js with the target cwd already set;
@@ -68,12 +129,13 @@ if (args[0]?.startsWith('-C')) {
   // through one catchable path.
   try {
     process.chdir(target);
-  } catch (err) {
-    const code = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       errorMsg(`directory not found: ${dir}`);
     } else {
-      errorMsg(`cannot change directory to ${dir}: ${getErrorMessage(err)}`);
+      errorMsg(`cannot change directory to ${dir}: ${errorMessage(error)}`);
     }
     process.exit(1);
   }
@@ -94,6 +156,16 @@ if (path.basename(process.argv[1] ?? '') === 'vpr') {
   process.argv = process.argv.slice(0, 2).concat(args);
 }
 
+// Strip the private marker before dlx parses its arguments.
+const isCreateDlx = args[0] === CREATE_DLX && args[1] === 'dlx';
+if (isCreateDlx) {
+  process.argv.splice(2, 1);
+  args = process.argv.slice(2);
+}
+if (args[0] === 'create' || isCreateDlx) {
+  setUserAgent('create');
+}
+
 // The list the Rust CLI parses: after the -C and vpr rewrites above (both
 // are consumed/settled here), before the help transform below (the Rust CLI
 // applies `help [command]` itself and needs the untransformed list to tell
@@ -107,7 +179,18 @@ if (args[0] === 'help' && args[1]) {
 }
 
 const command = args[0];
-const cliDistDir = path.dirname(fileURLToPath(import.meta.url));
+
+// A cached task does not see this variable, because it selects the Vite that the
+// task runs. Request it from `vp run`, which then adds its value to the cache key.
+// A nested `vp run` also needs it for its own tasks.
+if (['build', 'dev', 'preview', 'run'].includes(command)) {
+  const useProjectVite = process.env.VP_USE_PROJECT_VITE ?? getEnv('VP_USE_PROJECT_VITE');
+  if (useProjectVite !== undefined) {
+    process.env.VP_USE_PROJECT_VITE = useProjectVite;
+  }
+}
+
+const cliDistDir = import.meta.dirname;
 const vitePlusPackagePath = path.dirname(cliDistDir);
 
 if (maybePrintCommandHelp(args)) {
@@ -128,71 +211,66 @@ if (maybePrintCommandHelp(args)) {
   await import('./staged/bin.js');
 } else {
   // All other commands — delegate to Rust core via NAPI binding
+  let inProcessCommand: InProcessCommand | undefined;
   try {
-    // This module imports `vitest/config` through define-config. Load it here
-    // so `migrate` and `config` can handle stale aliases before Vitest loads.
-    const { resolveUniversalViteConfig } = await import('./resolve-vite-config.js');
     const initInspection = inspectInitCommand(command, args.slice(1));
-    if (
-      initInspection.handled &&
-      initInspection.configKey &&
-      initInspection.hasExistingConfigKey &&
-      initInspection.existingViteConfigPath
-    ) {
+    if (initInspection.handled && initInspection.viteConfigPathWithExistingKey) {
       log(
-        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.existingViteConfigPath))}'.`,
+        `Skipped initialization: '${accent(initInspection.configKey)}' already exists in '${accent(path.basename(initInspection.viteConfigPathWithExistingKey))}'.`,
       );
       process.exit(0);
     }
 
-    const exitCode = await run({
+    const result = await run({
       nodeExecPath: process.execPath,
-      lint,
+      lint: checkTool(lint),
       pack,
-      fmt,
+      fmt: checkTool(fmt),
       vite,
       test,
       doc,
       toolchainManifestPath: path.join(cliDistDir, 'toolchain.json'),
       vitePlusPackagePath,
-      resolveUniversalViteConfig,
+      resolveCheckConfig: (err, context) => loadCliConfig('check', err, context),
+      resolveUniversalViteConfig: (err, cwd) => loadCliConfig('run', err, { cwd }),
+      nodeVersion: process.version,
       explicitChdir,
+      invocationDir,
+      // A Worker cannot change the working directory, so it keeps the tool in a
+      // child process. Rust decides which command can run in this process.
+      inProcess: isMainThread,
       args: rustCliArgs,
     });
 
-    let finalExitCode = exitCode;
-    if (exitCode === 0) {
+    inProcessCommand = result.inProcessCommand;
+    let finalExitCode = result.exitCode;
+    if (finalExitCode === 0) {
       try {
-        const result = await applyToolInitConfigToViteConfig(command, args.slice(1));
-        if (
-          result.handled &&
-          result.action === 'added' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        const init = await applyToolInitConfigToViteConfig(initInspection);
+        if (init.action === 'added') {
           log(
-            `Added '${accent(result.configKey)}' to '${accent(path.basename(result.viteConfigPath))}'.`,
+            `Added '${accent(init.configKey)}' to '${accent(path.basename(init.viteConfigPath))}'.`,
           );
         }
-        if (
-          result.handled &&
-          result.action === 'skipped-existing' &&
-          result.configKey &&
-          result.viteConfigPath
-        ) {
+        if (init.action === 'skipped-existing') {
           log(
-            `Skipped initialization: '${accent(result.configKey)}' already exists in '${accent(path.basename(result.viteConfigPath))}'.`,
+            `Skipped initialization: '${accent(init.configKey)}' already exists in '${accent(path.basename(init.viteConfigPath))}'.`,
           );
         }
-      } catch (err) {
-        console.error('[Vite+] Failed to initialize config in vite.config.ts:', err);
+      } catch (error) {
+        console.error('[Vite+] Failed to initialize config in vite.config.ts:', error);
         finalExitCode = 1;
       }
     }
 
-    process.exit(finalExitCode);
-  } catch (err) {
-    errorMsg(getErrorMessage(err));
+    if (!inProcessCommand) {
+      process.exit(finalExitCode);
+    }
+  } catch (error) {
+    errorMsg(errorMessage(error));
     process.exit(1);
   }
+  // The tool exits by itself, with its own exit code. Do not catch its errors:
+  // Node.js then reports them as it does when the tool runs directly.
+  await runInProcess(inProcessCommand);
 }

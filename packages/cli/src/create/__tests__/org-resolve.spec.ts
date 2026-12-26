@@ -1,10 +1,11 @@
 import fs from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { getConfiguredDefaultTemplate } from '../org-resolve.js';
+import { getConfiguredDefaultTemplate } from '../org-resolve.ts';
 
 describe('getConfiguredDefaultTemplate', () => {
   let repoRoot: string;
@@ -13,8 +14,9 @@ describe('getConfiguredDefaultTemplate', () => {
     repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-org-resolve-'));
   });
 
-  afterEach(() => {
-    fs.rmSync(repoRoot, { recursive: true, force: true });
+  afterEach(async () => {
+    // Vite removes its bundled config asynchronously, so Windows can still lock the file here.
+    await rm(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   function writeMonorepoConfig(defaultTemplate: string): void {
@@ -31,6 +33,17 @@ describe('getConfiguredDefaultTemplate', () => {
 
   it('reads the defaultTemplate from the workspace root when invoked at the root', async () => {
     writeMonorepoConfig('@your-org');
+    expect(await getConfiguredDefaultTemplate(repoRoot)).toBe('@your-org');
+  });
+
+  it('reads the declared default template without running plugin config hooks', async () => {
+    fs.writeFileSync(
+      path.join(repoRoot, 'vite.config.mjs'),
+      `export default () => ({
+        create: { defaultTemplate: '@your-org' },
+        plugins: [{ name: 'unexpected', config() { throw new Error('unexpected config hook'); } }],
+      });`,
+    );
     expect(await getConfiguredDefaultTemplate(repoRoot)).toBe('@your-org');
   });
 

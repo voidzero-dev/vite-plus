@@ -2,12 +2,8 @@
 
 import { describe, expect, test, vi } from 'vitest';
 
-import {
-  type PublishCommandRunner,
-  type PublishNpmPackageOptions,
-  isAlreadyPublishedError,
-  publishNpmPackage,
-} from '../publish-npm-package.ts';
+import type { PublishCommandRunner, PublishNpmPackageOptions } from '../publish-npm-package.ts';
+import { isAlreadyPublishedError, publishNpmPackage } from '../publish-npm-package.ts';
 import type { FetchLike } from '../wait-for-npm-packages.ts';
 import { response, stalledFetch } from './npm-registry.ts';
 
@@ -22,8 +18,8 @@ function options(fetchImpl: FetchLike, runCommand: PublishCommandRunner): Publis
     registry: 'https://registry.npmjs.org',
     fetchImpl,
     runCommand,
-    log: vi.fn(),
-    warn: vi.fn(),
+    log: vi.fn<PublishNpmPackageOptions['log']>(),
+    warn: vi.fn<PublishNpmPackageOptions['warn']>(),
   };
 }
 
@@ -95,7 +91,7 @@ describe('publishNpmPackage', () => {
     onTestFinished(() => {
       vi.useRealTimers();
     });
-    const fetchImpl = vi.fn(stalledFetch);
+    const fetchImpl = vi.fn<FetchLike>(stalledFetch);
     const runCommand = vi.fn<PublishCommandRunner>().mockResolvedValue({
       exitCode: 0,
       output: 'published',
@@ -103,7 +99,7 @@ describe('publishNpmPackage', () => {
     const publishOptions = options(fetchImpl, runCommand);
     const result = publishNpmPackage(publishOptions);
 
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(9999);
     expect(runCommand).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
 
@@ -112,6 +108,70 @@ describe('publishNpmPackage', () => {
     expect(runCommand).toHaveBeenCalledWith('npm', ['publish'], '/workspace/pkg');
     expect(fetchImpl.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  const releasePackages = [
+    '@scope/native-linux',
+    '@scope/native-win32',
+    '@scope/prompts',
+    '@scope/core',
+    'vite-plus',
+    '@scope/global-linux',
+    '@scope/global-win32',
+    'create-vite-plus',
+  ];
+  test.each(
+    releasePackages.flatMap((name) => [
+      { name, accepted: false },
+      { name, accepted: true },
+    ]),
+  )('resumes publication after $name fails (accepted=$accepted)', async ({ name, accepted }) => {
+    const published = new Set<string>();
+    const uploads: Array<string> = [];
+    let interrupted = false;
+    async function publishRelease() {
+      for (const packageName of releasePackages) {
+        const fetchImpl: FetchLike = async () =>
+          response(200, {
+            // An accepted upload can remain hidden during npm's scanning window.
+            versions:
+              published.has(packageName) && !(accepted && packageName === name)
+                ? { [pkg.version]: {} }
+                : {},
+          });
+        const runCommand: PublishCommandRunner = async () => {
+          uploads.push(packageName);
+          if (packageName === name && !interrupted) {
+            interrupted = true;
+            if (accepted) {
+              published.add(packageName);
+            }
+            return { exitCode: 1, output: 'connection lost' };
+          }
+          if (published.has(packageName)) {
+            return {
+              exitCode: 1,
+              output: 'You cannot publish over the previously published versions',
+            };
+          }
+          published.add(packageName);
+          return { exitCode: 0, output: 'published' };
+        };
+        await publishNpmPackage({
+          ...options(fetchImpl, runCommand),
+          pkg: { name: packageName, version: pkg.version },
+        });
+      }
+    }
+    await expect(publishRelease()).rejects.toThrow(`Failed to publish ${name}@${pkg.version}`);
+    expect(published.size).toBe(releasePackages.indexOf(name) + Number(accepted));
+    await publishRelease();
+    expect(published).toEqual(new Set(releasePackages));
+    for (const packageName of releasePackages) {
+      expect(uploads.filter((upload) => upload === packageName)).toHaveLength(
+        packageName === name ? 2 : 1,
+      );
+    }
   });
 });
 

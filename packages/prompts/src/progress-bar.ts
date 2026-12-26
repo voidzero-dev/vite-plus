@@ -2,7 +2,8 @@ import type { State } from '@clack/core';
 import color from 'picocolors';
 
 import { completeColor, unicodeOr } from './common.js';
-import { type SpinnerOptions, type SpinnerResult, spinner } from './spinner.js';
+import type { SpinnerOptions, SpinnerResult } from './spinner.js';
+import { spinner } from './spinner.js';
 
 const S_PROGRESS_CHAR: Record<NonNullable<ProgressOptions['style']>, string> = {
   light: unicodeOr('─', '-'),
@@ -17,6 +18,7 @@ export interface ProgressOptions extends SpinnerOptions {
 }
 
 export interface ProgressResult extends SpinnerResult {
+  /** Moves the bar by `step`, which can be negative. The bar stays between empty and full. */
   advance(step?: number, msg?: string): void;
 }
 
@@ -38,14 +40,14 @@ export function progress({
     switch (state) {
       case 'initial':
       case 'active':
-        return color.magenta;
+        return color.blue;
       case 'error':
       case 'cancel':
         return color.red;
       case 'submit':
         return completeColor;
       default:
-        return color.magenta;
+        return color.blue;
     }
   };
   const drawProgress = (state: State, msg: string) => {
@@ -58,7 +60,7 @@ export function progress({
     spin.start(drawProgress('initial', msg));
   };
   const advance = (step = 1, msg?: string): void => {
-    value = Math.min(max, step + value);
+    value = Math.max(0, Math.min(max, step + value));
     spin.message(drawProgress('active', msg ?? previousMessage));
     previousMessage = msg ?? previousMessage;
   };

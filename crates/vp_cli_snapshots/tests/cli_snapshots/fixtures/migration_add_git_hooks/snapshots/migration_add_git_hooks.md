@@ -27,13 +27,6 @@ check package.json has prepare script and lint-staged config
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
-  },
   "scripts": {
     "prepare": "vp config"
   }
@@ -50,11 +43,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `vpt print-file .vite-hooks/pre-commit`
@@ -95,12 +83,19 @@ hook dispatcher script content
 
 ```
 #!/usr/bin/env sh
+# Read the whole file before the hook runs. A hook that runs vp config can rewrite it.
+{
 { [ "$HUSKY" = "2" ] || [ "$VP_GIT_HOOKS" = "2" ] || [ "$VITE_GIT_HOOKS" = "2" ]; } && set -x
 n=$(basename "$0")
 s=$(dirname "$(dirname "$0")")/$n
 
 [ ! -f "$s" ] && exit 0
 
+# A checkout path containing ':' cannot be part of a PATH entry.
+case "$PWD" in
+  *:*) __vp_hook_prefix= ;;
+  *) __vp_hook_prefix="$PWD/" ;;
+esac
 i="${XDG_CONFIG_HOME:-$HOME/.config}/vite-plus/hooks-init.sh"
 [ ! -f "$i" ] && i="${XDG_CONFIG_HOME:-$HOME/.config}/husky/init.sh"
 [ -f "$i" ] && . "$i"
@@ -108,17 +103,17 @@ i="${XDG_CONFIG_HOME:-$HOME/.config}/vite-plus/hooks-init.sh"
 { [ "${HUSKY-}" = "0" ] || [ "${VP_GIT_HOOKS-}" = "0" ] || [ "${VITE_GIT_HOOKS-}" = "0" ]; } && exit 0
 
 d="$(dirname "$(dirname "$(dirname "$0")")")"
+# Root hooks follow cd. Only prefix relative subdirectories that fit in PATH.
+case "$d" in
+  [A-Za-z]:*)
+    # Git for Windows can pass a drive-letter hook path. Its colon would split PATH.
+    d=$(CDPATH= cd "$d" && pwd -P) || exit 1
+    ;;
+  .|/*|*:*) ;;
+  *) d="$__vp_hook_prefix$d" ;;
+esac
 __vp_shell=/bin/sh
 [ -x "$__vp_shell" ] || __vp_shell=$(command -v sh)
-
-if [ -n "${VP_HOME-}" ]; then
-  __vp_bin="$VP_HOME/bin"
-elif [ -n "${HOME-}" ]; then
-  __vp_bin="$HOME/.vite-plus/bin"
-else
-  __vp_bin=""
-fi
-[ -n "$__vp_bin" ] && [ -d "$__vp_bin" ] && export PATH="$PATH:$__vp_bin"
 
 export PATH="$d/node_modules/.bin:$PATH"
 "$__vp_shell" -e "$s" "$@"
@@ -127,6 +122,7 @@ c=$?
 [ $c != 0 ] && echo "VITE+ - $n script failed (code $c)"
 [ $c = 127 ] && echo "VITE+ - command not found in PATH=$PATH"
 exit $c
+}
 ```
 
 ## `vpt print-file .vite-hooks/_/pre-commit`

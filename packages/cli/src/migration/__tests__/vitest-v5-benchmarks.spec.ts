@@ -32,7 +32,9 @@ describe('Vitest v5 benchmark migration', () => {
       };
       const script = result.content.replaceAll('import.meta.vitest', '__vitest');
       // Production evaluation must not import or register any test APIs.
-      expect(() => runInNewContext(script, { __vitest: undefined, work })).not.toThrow();
+      expect(() => {
+        runInNewContext(script, { __vitest: undefined, work });
+      }).not.toThrow();
       runInNewContext(script, {
         work,
         __vitest: {
@@ -195,7 +197,7 @@ measure('plain', () => results.push('plain'));`);
       expect(result.content).toContain(`import { test as _test } from 'vitest';`);
       expect(result.content).toContain(`_test('scope', async ({ bench: _bench })`);
       expect(result.content).toContain(`_test('plain', async ({ bench })`);
-      const results: unknown[] = [];
+      const results: Array<unknown> = [];
       const tests: Array<(context: unknown) => Promise<void>> = [];
       runInNewContext(result.content.replace(/^import[^\n]+\n/, ''), {
         results,
@@ -300,7 +302,7 @@ bench('comments', /* workload */ () => { /* inside */ work(); }, /* trailing */)
         true,
       );
       expect(result.findings).toEqual([]);
-      const events: string[] = [];
+      const events: Array<string> = [];
       const tests: Array<{ name: string; fn: (context: unknown) => Promise<void> }> = [];
       const context = {
         events,
@@ -334,8 +336,8 @@ bench('comments', /* workload */ () => { /* inside */ work(); }, /* trailing */)
   it('retains argument evaluation order and temporal dead zones', () => {
     const result = migrate(`bench(getName(), workload); const workload = () => {};`, true);
     expect(result.findings).toEqual([]);
-    const events: string[] = [];
-    expect(() =>
+    const events: Array<string> = [];
+    expect(() => {
       runInNewContext(result.content, {
         getName: () => {
           events.push('name');
@@ -344,8 +346,8 @@ bench('comments', /* workload */ () => { /* inside */ work(); }, /* trailing */)
         test: () => {
           events.push('test');
         },
-      }),
-    ).toThrow(/before initialization/);
+      });
+    }).toThrow(/before initialization/);
     expect(events).toEqual(['name']);
   });
 
@@ -408,6 +410,39 @@ function helper(bench) { bench('local', () => work()); }`;
     expect(migrate(input, true)).toEqual({ content: input, findings: [] });
   });
 
+  it.each([true, false])(
+    'keeps a bench call guarded by a feature check (preserveV4: %s)',
+    (preserveV4) => {
+      // A wrapper that supports Vitest 4 and 5, as in nkzw-tech/fate. On v5 the
+      // check fails and the fixture branch runs, so there is nothing to migrate.
+      const input = `import * as vitest from 'vite-plus/test';
+const bench = (name, fn) => {
+  if ('bench' in vitest && typeof vitest.bench === 'function') {
+    vitest.bench(name, fn);
+  } else {
+    vitest.test(name, async ({ bench }) => {
+      await bench(name, fn).run();
+    });
+  }
+};
+const measure = (name, fn) => (vitest.bench ? vitest.bench(name, fn) : undefined);`;
+      expect(migrateVitestV5Source('example.bench.ts', input, { preserveV4 })).toEqual({
+        content: input,
+        findings: [],
+      });
+    },
+  );
+
+  it.each([
+    `import * as vitest from 'vitest'; const run = (fn) => vitest.bench('work', fn);`,
+    `import * as vitest from 'vitest'; if (ready) { vitest.bench('work', fn); }`,
+    `import * as vitest from 'vitest'; if ('bench' in vitest) {} else { vitest.bench('work', fn); }`,
+  ])('still blocks an unguarded namespace bench call: %s', (input) => {
+    expect(migrate(input).findings).toContainEqual(
+      expect.objectContaining({ code: 'benchmark-api', severity: 'block' }),
+    );
+  });
+
   it('registers globals without running workloads and awaits benchmark execution', async () => {
     const input = `describe('group', () => {
   const value = 42;
@@ -415,7 +450,7 @@ function helper(bench) { bench('local', () => work()); }`;
 });`;
     const result = migrate(input, true);
     expect(result.findings).toEqual([]);
-    const results: number[] = [];
+    const results: Array<number> = [];
     const tests: Array<{ name: string; fn: (context: unknown) => Promise<void> }> = [];
     runInNewContext(result.content, {
       results,

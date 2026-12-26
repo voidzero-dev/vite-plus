@@ -16,14 +16,19 @@ export const TemplateType = {
 } as const;
 export type TemplateType = (typeof TemplateType)[keyof typeof TemplateType];
 
+// https://create.bingo/execution/#modes
+export type BingoMode = 'setup' | 'transition';
+
 export interface TemplateInfo {
   command: string;
-  args: string[];
+  args: Array<string>;
   envs: NodeJS.ProcessEnv;
   type: TemplateType;
   // The parent directory of the generated package, only for monorepo
   // For example, "packages"
   parentDir?: string;
+  // The first template argument of the user, which can be the target directory
+  requestedDir?: string;
   interactive?: boolean;
   // Absolute path to an extracted template directory. Only set for
   // `TemplateType.bundled` entries sourced from a manifest's relative path.

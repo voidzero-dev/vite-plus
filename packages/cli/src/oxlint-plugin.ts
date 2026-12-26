@@ -1,14 +1,20 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
-import { definePlugin, defineRule } from '@oxlint/plugins';
 import type { Context, ESTree } from '@oxlint/plugins';
+import { definePlugin, defineRule } from '@oxlint/plugins';
 
+import type { readLiteralConfig } from '../binding/index.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import {
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_NAME,
+  VITEST_MATCHER_TYPES_RULE_NAME,
 } from './oxlint-plugin-config.ts';
+import type { JsonObject } from './utils/json-value.ts';
+import { isObjectValue, parseJsonObject } from './utils/json-value.ts';
+import { hasOwnKey } from './utils/object.ts';
 import viteConfigEntryBasenames from './vite-config-entry-basenames.json' with { type: 'json' };
 import vitestV5EntryPoints from './vitest-v5-entry-points.json' with { type: 'json' };
 
@@ -82,6 +88,17 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
     return 'vite-plus';
   }
 
+  // The two package manifests describe different packages and versions.
+  if (specifier === 'vite/package.json') {
+    return null;
+  }
+
+  // `vite-plus` doesn't export `rolldown` subpaths; they keep resolving through
+  // the core alias. Mirrors the migrate rewriter's exclusion in import_rewriter.rs.
+  if (specifier === 'vite/rolldown' || specifier.startsWith('vite/rolldown/')) {
+    return null;
+  }
+
   if (specifier.startsWith('vite/')) {
     return `vite-plus/${specifier.slice('vite/'.length)}`;
   }
@@ -105,8 +122,8 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
     return null;
   }
 
-  if (specifier in vitestV5EntryPoints) {
-    return vitestV5EntryPoints[specifier as keyof typeof vitestV5EntryPoints];
+  if (hasOwnKey(vitestV5EntryPoints, specifier)) {
+    return vitestV5EntryPoints[specifier];
   }
 
   if (specifier.startsWith('vitest/')) {
@@ -121,14 +138,14 @@ function rewriteVitePlusImportSpecifier(specifier: string): string | null {
   // `@vitest/browser/context` keeps the nested path (vite-plus exports
   // `./test/browser/context`); the remaining subpaths are exposed only at the
   // bare `./test/<name>` surface, so the `/browser/` segment is dropped.
-  const browserSubpathRewrites: Record<string, string> = {
+  const browserSubpathRewrites = {
     '@vitest/browser/context': 'vite-plus/test/browser/context',
     '@vitest/browser/client': 'vite-plus/test/client',
     '@vitest/browser/locators': 'vite-plus/test/locators',
     '@vitest/browser/matchers': 'vite-plus/test/matchers',
     '@vitest/browser/utils': 'vite-plus/test/utils',
   };
-  if (specifier in browserSubpathRewrites) {
+  if (hasOwnKey(browserSubpathRewrites, specifier)) {
     return browserSubpathRewrites[specifier];
   }
 
@@ -184,27 +201,46 @@ function quoteSpecifier(literal: ESTree.StringLiteral, replacement: string): str
   return `${quote}${replacement}${quote}`;
 }
 
-type PackageDependencies = {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-};
-
 type PackageMatchCache = Map<string, { mtimeMs: number; matches: boolean }>;
 
 // Separate decisions share the same mtime-based invalidation in editor sessions.
 const nuxtTestUtilsPackageCache: PackageMatchCache = new Map();
 const oxlintOwnerPackageCache: PackageMatchCache = new Map();
+const viteKeeperPackageCache: PackageMatchCache = new Map();
+const vitestKeeperPackageCache: PackageMatchCache = new Map();
+const vitestBrowserKeeperPackageCache: PackageMatchCache = new Map();
+const vitestBrowserPreviewKeeperPackageCache: PackageMatchCache = new Map();
+
+const VITEST_BROWSER_PACKAGE = '@vitest/browser';
+const VITEST_BROWSER_PREVIEW_PACKAGE = '@vitest/browser-preview';
 
 function isUpstreamVitestSpecifier(specifier: string): boolean {
   return specifier === 'vitest' || specifier.startsWith('vitest/');
 }
 
+// Every specifier the migrator's vitest rules rewrite, including the legacy
+// `vite-plus/test/*` entries in the Vitest v5 entry-point map.
+function isVitestFamilySpecifier(specifier: string): boolean {
+  return (
+    isUpstreamVitestSpecifier(specifier) ||
+    specifier.startsWith('@vitest/') ||
+    hasOwnKey(vitestV5EntryPoints, specifier)
+  );
+}
+
+// Live entries of a kept browser package stay upstream. Removed provider subpaths and the
+// types-only `@vitest/browser-preview/context` still migrate, like `import_rewriter.rs`.
+const LIVE_VITEST_BROWSER_ENTRIES = new Set([
+  VITEST_BROWSER_PACKAGE,
+  ...['context', 'client', 'locators', 'matchers', 'utils'].map(
+    (subpath) => `${VITEST_BROWSER_PACKAGE}/${subpath}`,
+  ),
+]);
+
 function nearestPackageMatches(
   filename: string,
   cache: PackageMatchCache,
-  matchesPackage: (pkg: PackageDependencies) => boolean,
+  matchesPackage: (pkg: JsonObject) => boolean,
 ): boolean {
   if (!path.isAbsolute(filename)) {
     return false;
@@ -225,7 +261,7 @@ function nearestPackageMatches(
       }
       let matches = false;
       try {
-        const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as PackageDependencies;
+        const pkg = parseJsonObject(fs.readFileSync(packageJsonPath, 'utf8'));
         matches = matchesPackage(pkg);
       } catch {
         // Invalid or unreadable package metadata cannot opt into the exception.
@@ -246,24 +282,226 @@ function nearestPackageMatches(
 function nearestPackageUsesNuxtTestUtils(filename: string): boolean {
   return nearestPackageMatches(filename, nuxtTestUtilsPackageCache, (pkg) =>
     [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies].some(
-      (dependencies) => dependencies?.['@nuxt/test-utils'] !== undefined,
+      (dependencies) =>
+        isObjectValue(dependencies) && dependencies['@nuxt/test-utils'] !== undefined,
     ),
   );
 }
 
-// Match the migrator's published-plugin exemption. Development-only APIs do not
-// exempt a package; optional @oxlint/plugins is a consumer runtime dependency.
-function nearestPackageOwnsOxlintApi(filename: string): boolean {
+// Match the migrator's per-package skips (`get_package_rewrite_context` in
+// import_rewriter.rs). A package that depends on `vite` or `vitest` at runtime
+// or as a peer, or a published Vite plugin, runs in projects that may not use
+// Vite+, so its imports of that tool are kept. A devDependency alone does not
+// keep them.
+function dependsOnAtRuntime(pkg: JsonObject, name: string): boolean {
+  return [pkg.dependencies, pkg.peerDependencies].some(
+    (dependencies) => isObjectValue(dependencies) && dependencies[name] !== undefined,
+  );
+}
+
+// `vite-plugin-*` or `unplugin-*`, after any `@scope/`, like the migrator's
+// `package_name_is_plugin`.
+function isPublishedVitePluginName(name: string | undefined): boolean {
+  if (name === undefined) {
+    return false;
+  }
+  const unscoped = name.startsWith('@') ? name.split('/')[1] : name;
+  return unscoped !== undefined && /^(vite-plugin|unplugin)-/.test(unscoped);
+}
+
+function nearestPackageKeepsVite(filename: string): boolean {
   return nearestPackageMatches(
     filename,
-    oxlintOwnerPackageCache,
+    viteKeeperPackageCache,
     (pkg) =>
-      pkg.optionalDependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined ||
-      [pkg.dependencies, pkg.peerDependencies].some(
-        (dependencies) =>
-          dependencies?.[OXLINT_PACKAGE] !== undefined ||
-          dependencies?.[OXLINT_PLUGINS_PACKAGE] !== undefined,
-      ),
+      dependsOnAtRuntime(pkg, 'vite') ||
+      (typeof pkg.name === 'string' && isPublishedVitePluginName(pkg.name)),
+  );
+}
+
+function nearestPackageKeepsVitest(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestKeeperPackageCache, (pkg) =>
+    dependsOnAtRuntime(pkg, 'vitest'),
+  );
+}
+
+const JEST_CONFIG_FILES = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'json'].map(
+  (extension) => `jest.config.${extension}`,
+);
+
+interface JestMember {
+  dir: string;
+  config: string | undefined;
+  usesVitest: boolean;
+}
+
+function jestConfigFile(dir: string): string | undefined {
+  return JEST_CONFIG_FILES.map((file) => path.join(dir, file)).find(fs.existsSync);
+}
+
+function scriptCommands(pkg: JsonObject): Array<string> {
+  if (!isObjectValue(pkg.scripts)) {
+    return [];
+  }
+  return Object.values(pkg.scripts).flatMap((script) =>
+    typeof script === 'string' ? script.split(/[;&|]/) : [],
+  );
+}
+
+// A dependency can be hoisted or left over. Check the package's scripts and
+// workspace selections. The root can define a project without a member config.
+function packageRunsJest(filename: string): boolean {
+  if (!path.isAbsolute(filename)) {
+    return false;
+  }
+  let member: JestMember | undefined;
+  let dir = path.dirname(filename);
+  while (true) {
+    const manifest = path.join(dir, 'package.json');
+    const pnpmWorkspace = fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'));
+    if (fs.existsSync(manifest)) {
+      let pkg: JsonObject;
+      try {
+        pkg = parseJsonObject(fs.readFileSync(manifest, 'utf8'));
+      } catch {
+        return false;
+      }
+      const workspace = pnpmWorkspace || Object.hasOwn(pkg, 'workspaces');
+      if (workspace || !member) {
+        const commands = scriptCommands(pkg);
+        const usesJest = commands.some((command) => runsJest(command, pkg, dir, member));
+        if (workspace || usesJest) {
+          return usesJest;
+        }
+        const config = isObjectValue(pkg.jest) ? manifest : jestConfigFile(dir);
+        const usesVitest = commands.some((command) => /(?:^|\s)vp\s+test(?:$|\s)/.test(command));
+        member = { dir, config, usesVitest };
+      }
+    }
+    const parent = path.dirname(dir);
+    if (pnpmWorkspace || parent === dir) {
+      return false;
+    }
+    dir = parent;
+  }
+}
+
+// Only inspect literals. A config that needs evaluation must not run inside lint.
+function readJestConfig(pkg: JsonObject, dir: string): JsonObject | undefined {
+  if (isObjectValue(pkg.jest)) {
+    return pkg.jest;
+  }
+  const file = jestConfigFile(dir);
+  if (!file) {
+    return undefined;
+  }
+  try {
+    if (file.endsWith('.json')) {
+      return parseJsonObject(fs.readFileSync(file, 'utf8'));
+    }
+    // Load the native extractor only for workspace Jest config files.
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- Generated CommonJS binding.
+    const binding: { readLiteralConfig: typeof readLiteralConfig } = createRequire(import.meta.url)(
+      '../binding/index.cjs',
+    );
+    const fields = binding.readLiteralConfig(file, ['projects', 'rootDir']);
+    return fields === null ? undefined : parseJsonObject(fields);
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesJestProject(member: JestMember, root: string, project: string): boolean {
+  const target = path.resolve(
+    root,
+    project.replace(/^<rootDir>(?=[/\\]|$)/, () => root),
+  );
+  return (
+    path.matchesGlob(member.dir, target) ||
+    (member.config !== undefined && path.matchesGlob(member.config, target))
+  );
+}
+
+function isJestCommand(tokens: ReadonlyArray<string>): boolean {
+  let index = tokens.findIndex(
+    (token) => !/^(?:env|cross-env|\w+=.*|npm|pnpm|yarn|npx|bunx|exec|--)$/.test(token),
+  );
+  if (tokens[index] === 'vp' && tokens[index + 1] === 'exec') {
+    index += tokens[index + 2] === '--' ? 3 : 2;
+  }
+  const executable = tokens[index];
+  if (executable === 'node') {
+    return tokens.some((token) => /(?:^|\/)jest\/bin\/jest(?:\.js)?$/.test(token));
+  }
+  return executable === 'jest' || executable?.endsWith('/.bin/jest') === true;
+}
+
+function runsJest(command: string, pkg: JsonObject, dir: string, member?: JestMember): boolean {
+  const tokens = command.trim().replaceAll('--projects=', '--projects ').split(/\s+/);
+  if (!isJestCommand(tokens)) {
+    return false;
+  }
+  if (!member) {
+    return true;
+  }
+  // Command-line projects take precedence over the workspace config.
+  if (tokens.includes('--projects')) {
+    let readingProjects = false;
+    for (const token of tokens) {
+      if (token.startsWith('-')) {
+        readingProjects = token === '--projects';
+      } else if (
+        readingProjects &&
+        matchesJestProject(member, dir, token.replaceAll(/^['"]|['"]$/g, ''))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const config = readJestConfig(pkg, dir);
+  // Only require local evidence when the root selection is unclear.
+  const fallback = member.config !== undefined && !member.usesVitest;
+  if (!Array.isArray(config?.projects)) {
+    return fallback;
+  }
+  const root = typeof config.rootDir === 'string' ? path.resolve(dir, config.rootDir) : dir;
+  return config.projects.some((project) => {
+    const target = isObjectValue(project) ? project.rootDir : project;
+    return typeof target === 'string' ? matchesJestProject(member, root, target) : fallback;
+  });
+}
+
+// Migration keeps a bundled browser package that the package declares at
+// runtime, including optional declarations, so its imports stay upstream too.
+function declaresAtRuntime(pkg: JsonObject, name: string): boolean {
+  return [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
+    (dependencies) => isObjectValue(dependencies) && dependencies[name] !== undefined,
+  );
+}
+
+function nearestPackageKeepsVitestBrowser(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestBrowserKeeperPackageCache, (pkg) =>
+    declaresAtRuntime(pkg, VITEST_BROWSER_PACKAGE),
+  );
+}
+
+function nearestPackageKeepsVitestBrowserPreview(filename: string): boolean {
+  return nearestPackageMatches(filename, vitestBrowserPreviewKeeperPackageCache, (pkg) =>
+    declaresAtRuntime(pkg, VITEST_BROWSER_PREVIEW_PACKAGE),
+  );
+}
+
+// Match the migrator's published-plugin exemption. Development-only APIs do not
+// exempt a package; optional declarations are consumer runtime dependencies.
+function nearestPackageOwnsOxlintApi(filename: string): boolean {
+  return nearestPackageMatches(filename, oxlintOwnerPackageCache, (pkg) =>
+    [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
+      (dependencies) =>
+        isObjectValue(dependencies) &&
+        (dependencies[OXLINT_PACKAGE] !== undefined ||
+          dependencies[OXLINT_PLUGINS_PACKAGE] !== undefined),
+    ),
   );
 }
 
@@ -293,17 +531,41 @@ interface ImportRewriteOptions {
   preserveUpstreamVitest: boolean;
   fileIsViteConfig: boolean;
   ownsOxlintApi: boolean;
+  keepsVite: boolean;
+  keepsVitest: boolean;
+  keepsVitestBrowser: boolean;
+  keepsVitestBrowserPreview: boolean;
 }
 
 function maybeReportLiteral(
   context: Context,
   literal: ESTree.Expression | ESTree.TSModuleDeclaration['id'] | null | undefined,
-  { preserveUpstreamVitest, fileIsViteConfig, ownsOxlintApi }: ImportRewriteOptions,
+  {
+    preserveUpstreamVitest,
+    fileIsViteConfig,
+    ownsOxlintApi,
+    keepsVite,
+    keepsVitest,
+    keepsVitestBrowser,
+    keepsVitestBrowserPreview,
+  }: ImportRewriteOptions,
 ): void {
   if (!literal || literal.type !== 'Literal' || typeof literal.value !== 'string') {
     return;
   }
   if (preserveUpstreamVitest && isUpstreamVitestSpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVite && isViteSpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVitest && isVitestFamilySpecifier(literal.value)) {
+    return;
+  }
+  if (keepsVitestBrowser && LIVE_VITEST_BROWSER_ENTRIES.has(literal.value)) {
+    return;
+  }
+  if (keepsVitestBrowserPreview && literal.value === VITEST_BROWSER_PREVIEW_PACKAGE) {
     return;
   }
   // Issue #2004: keep `vite`/`vite/*` imports outside config entry files.
@@ -374,12 +636,22 @@ export const preferVitePlusImportsRule = defineRule({
       preserveUpstreamVitest: false,
       fileIsViteConfig: false,
       ownsOxlintApi: false,
+      keepsVite: false,
+      keepsVitest: false,
+      keepsVitestBrowser: false,
+      keepsVitestBrowserPreview: false,
     };
     return {
       Program() {
         options.preserveUpstreamVitest = nearestPackageUsesNuxtTestUtils(context.filename);
         options.fileIsViteConfig = isViteConfigFile(context.filename);
         options.ownsOxlintApi = nearestPackageOwnsOxlintApi(context.filename);
+        options.keepsVite = nearestPackageKeepsVite(context.filename);
+        options.keepsVitest = nearestPackageKeepsVitest(context.filename);
+        options.keepsVitestBrowser = nearestPackageKeepsVitestBrowser(context.filename);
+        options.keepsVitestBrowserPreview = nearestPackageKeepsVitestBrowserPreview(
+          context.filename,
+        );
       },
       ImportDeclaration(node) {
         maybeReportLiteral(context, node.source, options);
@@ -429,12 +701,155 @@ export const preferVitePlusImportsRule = defineRule({
   },
 });
 
+const VITEST_MATCHER_MODULES = new Set(['vitest', 'vite-plus/test']);
+const VITEST_MATCHER_INTERFACES = new Set(['Assertion', 'Matchers']);
+const JEST_MATCHER_INTERFACES = new Set(['Matchers', 'CustomMatchers', 'AsymmetricMatchers']);
+
+function enclosingModule(
+  node: ESTree.TSInterfaceDeclaration,
+): ESTree.TSModuleDeclaration | ESTree.TSGlobalDeclaration | undefined {
+  let current: ESTree.Node | null = node.parent;
+  while (current) {
+    if (current.type === 'TSModuleDeclaration') {
+      return current;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function isNamedTypeReference(
+  type: ESTree.TSType | undefined,
+  name: string | undefined,
+): type is ESTree.TSTypeReference {
+  return (
+    type?.type === 'TSTypeReference' &&
+    type.typeName.type === 'Identifier' &&
+    type.typeName.name === name
+  );
+}
+
+function bareTypeReference(type: ESTree.TSType | undefined, name: string | undefined): boolean {
+  return isNamedTypeReference(type, name) && type.typeArguments === null;
+}
+
+// An async matcher returns a promise even on a plain expect(value), where R is void.
+function isPromiseOfVoid(type: ESTree.TSType): boolean {
+  return (
+    isNamedTypeReference(type, 'Promise') &&
+    type.typeArguments?.params.length === 1 &&
+    type.typeArguments.params[0]?.type === 'TSVoidKeyword'
+  );
+}
+
+function matcherReturnType(
+  signature: ESTree.TSInterfaceDeclaration['body']['body'][number],
+): ESTree.TSType | undefined {
+  if (signature.type === 'TSMethodSignature' && signature.kind === 'method') {
+    return signature.returnType?.typeAnnotation;
+  }
+  if (signature.type === 'TSPropertySignature') {
+    const annotation = signature.typeAnnotation?.typeAnnotation;
+    if (annotation?.type === 'TSFunctionType') {
+      return annotation.returnType.typeAnnotation;
+    }
+  }
+  return undefined;
+}
+
+function checkVitestMatcherInterface(context: Context, node: ESTree.TSInterfaceDeclaration): void {
+  const parameters = node.typeParameters?.params ?? [];
+  const [first, second] = parameters;
+  // Both Vitest 5 parameters have defaults. An augmentation can omit trailing
+  // parameters, but the old Assertion<T> still names only the received type.
+  const legacyReceived = parameters.length === 1 && first?.name.name === 'T';
+  if (legacyReceived || parameters.length > 2) {
+    context.report({ node: node.id, messageId: 'legacyVitestMatcher' });
+  }
+  const resultName = legacyReceived ? undefined : first?.name.name;
+  const receivedName = legacyReceived ? first.name.name : second?.name.name;
+  for (const heritage of node.extends) {
+    const args = heritage.typeArguments?.params;
+    if (
+      heritage.expression.type === 'Identifier' &&
+      heritage.expression.name === 'CustomMatchers' &&
+      args?.length === 1 &&
+      bareTypeReference(args[0], receivedName)
+    ) {
+      context.report({ node: heritage, messageId: 'customMatchersBinding' });
+    }
+  }
+  for (const signature of node.body.body) {
+    const returnType = matcherReturnType(signature);
+    if (returnType && !isPromiseOfVoid(returnType) && !bareTypeReference(returnType, resultName)) {
+      context.report({ node: returnType, messageId: 'matcherReturn' });
+    }
+  }
+}
+
+export const vitestMatcherTypesRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Keep custom matcher declarations on Vitest 5 matcher result types.',
+      recommended: true,
+      url: 'https://viteplus.dev/guide/migrate-jest#custom-matchers-and-testing-library-jest-dom',
+    },
+    messages: {
+      jestMatcher:
+        "Jest matcher types do not augment Vitest. Declare this matcher on Matchers<R, T> in declare module 'vite-plus/test'. Return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.",
+      legacyVitestMatcher:
+        'Vitest 5 uses the matcher result R first and the received type T second. Use Matchers<R> for sync matchers or Matchers<R, T> when you need the received type. See docs/guide/migrate-jest.md.',
+      customMatchersBinding:
+        'CustomMatchers<T> binds the received type as the matcher result. Declare matchers on Matchers<R, T> and return R for sync matchers or Promise<void> for async matchers. See docs/guide/migrate-jest.md.',
+      matcherReturn:
+        'Return the first type parameter for synchronous matchers or Promise<void> for async matchers. The second parameter is the received type. See docs/guide/migrate-jest.md.',
+    },
+  },
+  createOnce(context: Context) {
+    let ownsCompatibilityTypes = false;
+    let usesJest: boolean | undefined;
+    return {
+      Program() {
+        usesJest = undefined;
+        ownsCompatibilityTypes =
+          path.relative(context.cwd, context.filename).split(path.sep)[0] === 'node_modules' ||
+          nearestPackageKeepsVitest(context.filename);
+      },
+      TSInterfaceDeclaration(node) {
+        if (ownsCompatibilityTypes) {
+          return;
+        }
+        const id = enclosingModule(node)?.id;
+        if (id?.type === 'Identifier' && id.name === 'jest') {
+          if (
+            JEST_MATCHER_INTERFACES.has(node.id.name) &&
+            !(usesJest ??= packageRunsJest(context.filename))
+          ) {
+            context.report({ node: node.id, messageId: 'jestMatcher' });
+          }
+          return;
+        }
+        if (
+          id?.type === 'Literal' &&
+          typeof id.value === 'string' &&
+          VITEST_MATCHER_MODULES.has(id.value) &&
+          VITEST_MATCHER_INTERFACES.has(node.id.name)
+        ) {
+          checkVitestMatcherInterface(context, node);
+        }
+      },
+    };
+  },
+});
+
 const plugin = definePlugin({
   meta: {
     name: VITE_PLUS_OXLINT_PLUGIN_NAME,
   },
   rules: {
     [PREFER_VITE_PLUS_IMPORTS_RULE_NAME]: preferVitePlusImportsRule,
+    [VITEST_MATCHER_TYPES_RULE_NAME]: vitestMatcherTypesRule,
   },
 });
 

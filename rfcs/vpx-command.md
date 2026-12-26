@@ -96,7 +96,7 @@ When `vpx` is invoked:
    - Uses `BinConfig` for O(1) lookup of which package provides the binary
    - Executes with the Node.js version used at install time
 3. **Check system PATH** (excluding vite-plus bin directory)
-   - Filters out `~/.vite-plus/bin/` to avoid finding vite-plus shims
+   - Filters out `<BIN>/` to avoid finding vite-plus shims
    - Finds commands like `git`, `cargo`, etc. without downloading
 4. **Fall back to remote download** via `vp dlx` behavior (remote download via detected package manager)
 
@@ -124,15 +124,10 @@ Before executing any found binary, `vpx` prepends all `node_modules/.bin` direct
 
 ## Binary Implementation
 
-### Symlink Approach
+### Launcher
 
-`vpx` is delivered as a symlink to `vp`, detected via `argv[0]`:
-
-```
-~/.vite-plus/bin/vpx → ~/.vite-plus/bin/vp   (symlink)
-```
-
-This follows the same pattern already used for `node`, `npm`, and `npx` shims.
+The launcher lives in [`<BIN>`](./directory-layout.md#category-mapping).
+Unix uses a symlink to `vp` and detects `vpx` through `argv[0]`.
 
 ### Detection
 
@@ -159,29 +154,20 @@ On Windows, `vpx.exe` is a trampoline executable (consistent with existing `node
 
 ### Setup
 
-The `vp env setup` command creates the `vpx` symlink/wrapper alongside existing shims:
-
-```
-~/.vite-plus/bin/
-├── vp          → ../current/bin/vp
-├── vpx         → vp                   ← NEW
-├── node        → vp
-├── npm         → vp
-└── npx         → vp
-```
+`vp env setup` creates the `vpx` launcher alongside `vp` in `<BIN>`.
 
 ## Comparison with npx
 
-| Behavior            | `npx`                                      | `vpx`                                              |
-| ------------------- | ------------------------------------------ | -------------------------------------------------- |
-| Local lookup        | Walk up `node_modules/.bin`                | Walk up `node_modules/.bin`                        |
-| Global lookup       | Checks npm global installs                 | Checks vp global packages (`vp install -g`)        |
-| PATH lookup         | Checks system PATH                         | Checks system PATH (excluding `~/.vite-plus/bin/`) |
-| Remote fallback     | Download to npm cache                      | Delegate to `vp dlx` (uses detected PM)            |
-| Confirmation prompt | Prompts before installing unknown packages | Auto-confirms (like `vp dlx` with `--yes`)         |
-| `--package` flag    | Specifies additional packages              | Same                                               |
-| Shell mode (`-c`)   | Runs in shell with packages in PATH        | Same                                               |
-| Cache               | npm cache                                  | Package manager's cache (via `vp dlx`)             |
+| Behavior            | `npx`                                      | `vpx`                                       |
+| ------------------- | ------------------------------------------ | ------------------------------------------- |
+| Local lookup        | Walk up `node_modules/.bin`                | Walk up `node_modules/.bin`                 |
+| Global lookup       | Checks npm global installs                 | Checks vp global packages (`vp install -g`) |
+| PATH lookup         | Checks system PATH                         | Checks system PATH (excluding `<BIN>/`)     |
+| Remote fallback     | Download to npm cache                      | Delegate to `vp dlx` (uses detected PM)     |
+| Confirmation prompt | Prompts before installing unknown packages | Auto-confirms (like `vp dlx` with `--yes`)  |
+| `--package` flag    | Specifies additional packages              | Same                                        |
+| Shell mode (`-c`)   | Runs in shell with packages in PATH        | Same                                        |
+| Cache               | npm cache                                  | Package manager's cache (via `vp dlx`)      |
 
 ### Key Difference: Auto-confirm
 
@@ -427,7 +413,7 @@ Exit code: 1
 
 2. **Global packages are trusted**: Globally installed packages (via `vp install -g`) were explicitly installed by the user, so executing them is safe.
 
-3. **PATH lookup excludes vite-plus shims**: The PATH search filters out `~/.vite-plus/bin/` to prevent `vpx` from finding itself or other managed shims.
+3. **PATH lookup excludes vite-plus shims**: The PATH search filters out `<BIN>/` to prevent `vpx` from finding itself or other managed shims.
 
 4. **Auto-confirm for remote**: When falling back to remote download, `vpx` auto-confirms (like `vp dlx`). This means unknown packages are downloaded without prompting — consistent with `vp dlx` behavior.
 

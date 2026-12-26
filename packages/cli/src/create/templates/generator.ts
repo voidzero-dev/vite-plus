@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
-import { supportsCatalog } from '../../migration/migrator.ts';
+import { createCatalogDependencyResolver, supportsCatalog } from '../../migration/migrator.ts';
 import type { WorkspaceInfo } from '../../types/index.ts';
+import { text } from '../../utils/cli-prompts.ts';
+import { isStringRecord, isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile } from '../../utils/json.ts';
 import { templatesDir } from '../../utils/path.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
@@ -19,20 +21,16 @@ export async function executeGeneratorScaffold(
   options?: { silent?: boolean },
 ): Promise<ExecutionWithProjectDir> {
   if (!options?.silent) {
-    prompts.log.step('Creating generator scaffold...');
+    log.step('Creating generator scaffold...');
   }
   let description: string | undefined;
   if (templateInfo.interactive) {
     const defaultDescription = 'Generate new components for our monorepo';
-    const descPrompt = await prompts.text({
+    description = await text({
       message: 'Description:',
       placeholder: defaultDescription,
       defaultValue: defaultDescription,
     });
-
-    if (!prompts.isCancel(descPrompt)) {
-      description = descPrompt;
-    }
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, templateInfo.targetDir);
@@ -40,25 +38,32 @@ export async function executeGeneratorScaffold(
   const templateDir = path.join(templatesDir, 'generator');
   copyDir(templateDir, fullPath);
   fs.chmodSync(path.join(fullPath, 'bin/index.ts'), '755');
-  editJsonFile(path.join(fullPath, 'package.json'), (pkg) => {
-    pkg.name = templateInfo.packageName;
-    if (
-      !supportsCatalog(
+  const catalogResolver = supportsCatalog(
+    workspaceInfo.packageManager,
+    workspaceInfo.downloadPackageManager.version,
+    workspaceInfo.isMonorepo,
+  )
+    ? createCatalogDependencyResolver(
+        workspaceInfo.rootDir,
         workspaceInfo.packageManager,
         workspaceInfo.downloadPackageManager.version,
-        workspaceInfo.isMonorepo,
       )
-    ) {
-      // The bundled generator uses the monorepo template's catalog. Managers
-      // without catalog support need the same dependency ranges inlined.
-      const { catalog } = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml')) as {
-        catalog: Record<string, string>;
-      };
-      const devDependencies = pkg.devDependencies as Record<string, string>;
-      for (const [name, spec] of Object.entries(devDependencies)) {
-        if (spec === 'catalog:' && catalog[name]) {
-          devDependencies[name] = catalog[name];
-        }
+    : undefined;
+  const { catalog } = readYamlFile(path.join(templatesDir, 'monorepo/pnpm-workspace.yaml')) ?? {};
+  if (!isStringRecord(catalog)) {
+    throw new TypeError('Expected the monorepo template to define a package catalog');
+  }
+  editJsonFile(path.join(fullPath, 'package.json'), (pkg) => {
+    pkg.name = templateInfo.packageName;
+    // Keep catalog references only when the target workspace can resolve them.
+    // Missing entries use the same ranges as the bundled monorepo template.
+    const devDependencies = pkg.devDependencies;
+    if (!isObjectValue(devDependencies)) {
+      throw new TypeError('Invalid generator template devDependencies');
+    }
+    for (const [name, spec] of Object.entries(devDependencies)) {
+      if (spec === 'catalog:' && catalogResolver?.(spec, name) === undefined && catalog[name]) {
+        devDependencies[name] = catalog[name];
       }
     }
     if (description) {
@@ -68,7 +73,7 @@ export async function executeGeneratorScaffold(
   });
 
   if (!options?.silent) {
-    prompts.log.success('Generator scaffold created');
+    log.success('Generator scaffold created');
   }
   return { exitCode: 0, projectDir: templateInfo.targetDir };
 }

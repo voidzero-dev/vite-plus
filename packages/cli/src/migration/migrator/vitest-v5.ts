@@ -2,14 +2,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { applyEdits, findNodeAtLocation, parse as parseJsonc, parseTree } from 'jsonc-parser';
-import semver from 'semver';
+import type { SemVer } from 'verkit';
+import {
+  compare,
+  findMinimumForRange,
+  getMajor,
+  isGreaterThanOrEqual,
+  isRangeSubset,
+  normalize,
+  normalizeRange,
+  rangeToComparators,
+  rangesIntersect,
+  satisfies,
+} from 'verkit';
 import { isScalar, parseDocument, visit } from 'yaml';
 
 import { isDirectoryGitignored } from '../../../binding/index.js';
 import cliPackage from '../../../package.json' with { type: 'json' };
-import { PackageManager, type WorkspaceInfoOptional } from '../../types/index.ts';
+import type { WorkspaceInfoOptional } from '../../types/index.ts';
+import { PackageManager } from '../../types/index.ts';
 import { findGitRoot } from '../../utils/git.ts';
+import { parseJsonObject, isObjectValue } from '../../utils/json-value.ts';
+import type { JsonObject } from '../../utils/json.ts';
+import { isJsonObject } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
+import { isYamlMapping } from '../../utils/yaml.ts';
 import { createCatalogDependencyResolver } from '../migrator.ts';
 import type { RewriteResult, SourceOptions, VitestV5Finding } from '../vitest-v5/ast.ts';
 import { migrateVitestV5Command } from '../vitest-v5/commands.ts';
@@ -19,14 +36,19 @@ import {
   migrateVitestV5Config,
 } from '../vitest-v5/config.ts';
 import { vitestV5Documentation } from '../vitest-v5/documentation.ts';
-import { lockedVitestVersion } from '../vitest-v5/lockfile.ts';
+import type { LockfileReader } from '../vitest-v5/lockfile.ts';
 import {
-  findVitestV5ConfigEntries,
-  resolveVitestV5TestModes,
-  type VitestV5TestMode,
-} from '../vitest-v5/scopes.ts';
+  createLockfileReader,
+  lockedDependencyVersion,
+  lockedPnpmVersion,
+  lockedYarnWorkspaceVitestVersion,
+  parsePnpmLockfile,
+} from '../vitest-v5/lockfile.ts';
+import type { VitestV5TestMode } from '../vitest-v5/scopes.ts';
+import { findVitestV5ConfigEntries, resolveVitestV5TestModes } from '../vitest-v5/scopes.ts';
 import { hasVitestV5SourceUsage, migrateVitestV5Source } from '../vitest-v5/source.ts';
 import { migrateWebdriverioDependencies } from '../vitest-v5/webdriverio.ts';
+import { createGitignoreMatcher, scannedChildDirectories } from './source-scan.ts';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -51,6 +73,8 @@ const VITEST_COMMAND = /\b(?:vp\s+test|vitest)(?:\s|$)/;
 const BROWSER_SIGNAL =
   /@vitest\/browser|(?:vitest|vite-plus\/test)\/browser|vitest-browser-|browser\s*:\s*\{|--browser(?:[.=\s'"]|$)/;
 const LEGACY_RUNNER = '@voidzero-dev/vite-plus-test';
+const OWN_DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+const DEPENDENCY_FIELDS = [...OWN_DEPENDENCY_FIELDS, 'peerDependencies'];
 
 interface ProjectPlan {
   directory: string;
@@ -59,7 +83,7 @@ interface ProjectPlan {
   options: SourceOptions;
   configFiles: Set<string>;
   // Retain deferred findings only through the current invocation's final scan.
-  pendingSourceReviews?: Record<string, string[]>;
+  pendingSourceReviews?: Record<string, Array<string>>;
 }
 
 const DEFERRED_SOURCE_REVIEWS = new Set(['resolve-config', 'overlapping-edits', 'unsafe-syntax']);
@@ -71,9 +95,9 @@ interface FileChange {
 export interface VitestV5MigrationPlan {
   rootDir: string;
   packageManager?: PackageManager;
-  projects: ProjectPlan[];
-  findings: VitestV5Finding[];
-  changes: FileChange[];
+  projects: Array<ProjectPlan>;
+  findings: Array<VitestV5Finding>;
+  changes: Array<FileChange>;
   inputs: ReadonlyMap<string, string | null>;
 }
 
@@ -91,24 +115,17 @@ function workspaceFromPlan(plan: VitestV5MigrationPlan): MigrationWorkspace {
   };
 }
 
-function readJson(file: string): Record<string, unknown> {
+function readJson(file: string): JsonObject {
   return parseJson(fs.readFileSync(file, 'utf8'));
 }
 function parseJson(source: string) {
-  return JSON.parse(source.replace(/^\uFEFF/, ''));
+  return parseJsonObject(source.replace(/^\uFEFF/, ''));
 }
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+function record(value: unknown) {
+  return isYamlMapping(value) ? value : undefined;
 }
-function dependency(pkg: Record<string, unknown>, name: string): string | undefined {
-  for (const field of [
-    'dependencies',
-    'devDependencies',
-    'optionalDependencies',
-    'peerDependencies',
-  ]) {
+function dependency(pkg: JsonObject, name: string, fields = DEPENDENCY_FIELDS): string | undefined {
+  for (const field of fields) {
     const spec = record(pkg[field])?.[name];
     if (typeof spec === 'string') {
       return spec;
@@ -117,17 +134,22 @@ function dependency(pkg: Record<string, unknown>, name: string): string | undefi
   return undefined;
 }
 
-function filesInProject(directory: string): string[] {
-  const files: string[] = [];
+function filesInProject(directory: string): Array<string> {
+  const files: Array<string> = [];
+  const matcher = createGitignoreMatcher(directory);
   const walk = (current: string) => {
     if (current !== directory && fs.existsSync(path.join(current, 'package.json'))) {
       return;
     }
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    const entries = fs.readdirSync(current, { withFileTypes: true });
+    const directories = scannedChildDirectories(current, entries, SKIP_DIRS, matcher);
+    for (const entry of entries) {
       const file = path.join(current, entry.name);
       // Never follow symlinks into another package or outside the workspace.
-      if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
-        walk(file);
+      if (entry.isDirectory()) {
+        if (directories.has(entry.name)) {
+          walk(file);
+        }
       } else if (
         entry.isFile() &&
         !['.pnp.cjs', '.pnp.loader.mjs'].includes(entry.name) &&
@@ -167,26 +189,19 @@ function finding(
 function lockedSourceVersion(
   directory: string,
   root: string,
-  pkg: Record<string, unknown>,
+  pkg: JsonObject,
+  readLockfile: LockfileReader,
   manager?: PackageManager,
   expectedRunnerPackage?: string,
 ): string | undefined {
   if (manager !== undefined && manager !== PackageManager.pnpm) {
     const spec = dependency(pkg, 'vitest');
     return spec && !expectedRunnerPackage
-      ? lockedVitestVersion(root, directory, manager, spec)
+      ? lockedDependencyVersion(root, directory, manager, 'vitest', spec, readLockfile)
       : undefined;
   }
-  const lockfile = path.join(root, 'pnpm-lock.yaml');
-  if (!fs.existsSync(lockfile)) {
-    return undefined;
-  }
   try {
-    const document = parseDocument(fs.readFileSync(lockfile, 'utf8'));
-    if (document.errors.length) {
-      return undefined;
-    }
-    const lock = record(document.toJS());
+    const lock = readLockfile.manifest(path.join(root, 'pnpm-lock.yaml'), parsePnpmLockfile);
     const importer = record(
       record(lock?.importers)?.[path.relative(root, directory).replaceAll('\\', '/') || '.'],
     );
@@ -198,9 +213,9 @@ function lockedSourceVersion(
     if (!spec) {
       return undefined;
     }
-    const entry = ['dependencies', 'devDependencies', 'optionalDependencies']
-      .map((field) => record(importer[field])?.[name])
-      .find((value) => value !== undefined);
+    const entry = OWN_DEPENDENCY_FIELDS.map((field) => record(importer[field])?.[name]).find(
+      (value) => value !== undefined,
+    );
     const metadata = record(entry);
     if (typeof metadata?.specifier === 'string' && metadata.specifier !== spec) {
       return undefined;
@@ -221,7 +236,7 @@ function lockedSourceVersion(
         return follow(LEGACY_RUNNER, reference.slice(LEGACY_RUNNER.length + 1), depth + 1);
       }
       const version = reference.split('(')[0];
-      if (!semver.valid(version)) {
+      if (!normalize(version)) {
         return undefined;
       }
       if (name === 'vitest') {
@@ -233,7 +248,7 @@ function lockedSourceVersion(
         const legacy = record(record(lock?.packages)?.[`${name}@${version}`]);
         const runnerVersion = record(legacy?.peerDependencies)?.['@vitest/ui'];
         return typeof runnerVersion === 'string'
-          ? (semver.valid(runnerVersion) ?? undefined)
+          ? (normalize(runnerVersion) ?? undefined)
           : undefined;
       }
       const snapshot = record(record(lock?.snapshots)?.[`${name}@${reference}`]);
@@ -252,15 +267,17 @@ function lockedSourceVersion(
 
 function unambiguousRunnerVersion(range: string): string | undefined {
   if (
-    !semver.validRange(range) ||
-    (!semver.subset(range, '<5.0.0-0', { includePrerelease: true }) &&
-      !semver.subset(range, '>=5.0.0-0', { includePrerelease: true }))
+    !normalizeRange(range) ||
+    (!isRangeSubset(range, '<5.0.0-0', { includePrerelease: true }) &&
+      !isRangeSubset(range, '>=5.0.0-0', { includePrerelease: true }))
   ) {
     // A range that crosses the v4/v5 boundary cannot establish which defaults
     // the project used. Require its installed runner or an exact lockfile edge.
     return undefined;
   }
-  return semver.minVersion(range)?.version;
+  // Parsed versions are plain records; normalize them before returning a version string.
+  const minimum = findMinimumForRange(range);
+  return minimum ? (normalize(minimum) ?? undefined) : undefined;
 }
 
 function installedSourceVersion(
@@ -275,18 +292,19 @@ function installedSourceVersion(
   }
   if (
     expectedRange &&
-    semver.validRange(expectedRange) &&
-    !semver.satisfies(installed.version, expectedRange, { includePrerelease: true })
+    normalizeRange(expectedRange) &&
+    (!installed.version ||
+      !satisfies(installed.version, expectedRange, { includePrerelease: true }))
   ) {
     return undefined;
   }
   if (installed.name === 'vitest') {
-    return semver.valid(installed.version) ?? undefined;
+    return installed.version ? (normalize(installed.version) ?? undefined) : undefined;
   }
   const pkg = readJson(path.join(installed.path, 'package.json'));
   if (installed.name === LEGACY_RUNNER) {
     const version = record(pkg.peerDependencies)?.['@vitest/ui'];
-    return typeof version === 'string' ? (semver.valid(version) ?? undefined) : undefined;
+    return typeof version === 'string' ? (normalize(version) ?? undefined) : undefined;
   }
   if (installed.name !== 'vite-plus') {
     return undefined;
@@ -298,9 +316,9 @@ function installedSourceVersion(
     // or the CLI version: repeat runs must identify v5 without saved metadata.
     return installedSourceVersion(installed.path, 'vitest');
   }
-  if (bundled && semver.validRange(bundled)) {
+  if (bundled && normalizeRange(bundled)) {
     const version = installedSourceVersion(installed.path, 'vitest');
-    return version && semver.satisfies(version, bundled, { includePrerelease: true })
+    return version && satisfies(version, bundled, { includePrerelease: true })
       ? version
       : unambiguousRunnerVersion(bundled);
   }
@@ -312,7 +330,8 @@ function installedSourceVersion(
 function sourceVersion(
   directory: string,
   root: string,
-  pkg: Record<string, unknown>,
+  pkg: JsonObject,
+  readLockfile: LockfileReader,
   manager?: PackageManager,
 ): string | undefined {
   const catalog = createCatalogDependencyResolver(root, manager ?? PackageManager.pnpm);
@@ -320,43 +339,53 @@ function sourceVersion(
   const vitePlusRange = vitePlus?.startsWith('catalog:')
     ? catalog?.(vitePlus, 'vite-plus')
     : vitePlus;
-  let spec = dependency(pkg, 'vitest');
-  if (spec?.startsWith('catalog:')) {
-    spec = catalog?.(spec, 'vitest');
-  }
-  const legacyAlias = spec?.startsWith(`npm:${LEGACY_RUNNER}@`);
-  if (spec?.startsWith('npm:vitest@')) {
-    spec = spec.slice('npm:vitest@'.length);
-  }
-  const hasOwnVitest = ['dependencies', 'devDependencies', 'optionalDependencies'].some(
-    (field) => typeof record(pkg[field])?.vitest === 'string',
-  );
+  const vitest = dependency(pkg, 'vitest');
+  const vitestRange = vitest?.startsWith('catalog:') ? catalog?.(vitest, 'vitest') : vitest;
+  const legacyAlias = vitestRange?.startsWith(`npm:${LEGACY_RUNNER}@`);
+  const spec = vitestRange?.replace(/^npm:vitest@/, '');
   // A retained peer range describes the library's consumers, not the runner
   // used by its installed Vite+ toolchain. Prefer that runner on stateless
   // reruns; an explicit runtime/dev Vitest dependency still takes precedence.
+  const hasOwnVitest = dependency(pkg, 'vitest', OWN_DEPENDENCY_FIELDS) !== undefined;
   if (!hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
     }
+    if (manager === PackageManager.yarn && vitePlusRange) {
+      const locked = lockedYarnWorkspaceVitestVersion(
+        root,
+        directory,
+        'vite-plus',
+        vitePlus,
+        vitePlusRange,
+        readLockfile,
+      );
+      if (locked) {
+        return locked;
+      }
+    }
   }
   // A stale install or catalog lock entry can still resolve upstream Vitest
   // under this name. Its version is not evidence for the declared wrapper.
   const expectedRunnerPackage = legacyAlias ? LEGACY_RUNNER : undefined;
-  const locked = lockedSourceVersion(directory, root, pkg, manager, expectedRunnerPackage);
+  const locked =
+    manager === PackageManager.yarn && vitest?.startsWith('catalog:') && spec && !legacyAlias
+      ? lockedYarnWorkspaceVitestVersion(root, directory, 'vitest', vitest, spec, readLockfile)
+      : lockedSourceVersion(directory, root, pkg, readLockfile, manager, expectedRunnerPackage);
   if (
     locked &&
     (!spec ||
       legacyAlias ||
-      !semver.validRange(spec) ||
-      semver.satisfies(locked, spec, { includePrerelease: true }))
+      !normalizeRange(spec) ||
+      satisfies(locked, spec, { includePrerelease: true }))
   ) {
     return locked;
   }
   const installed = installedSourceVersion(directory, 'vitest', expectedRunnerPackage);
   if (
     installed &&
-    (!spec || legacyAlias || semver.satisfies(installed, spec, { includePrerelease: true }))
+    (!spec || legacyAlias || satisfies(installed, spec, { includePrerelease: true }))
   ) {
     return installed;
   }
@@ -365,10 +394,10 @@ function sourceVersion(
     // version from the original install or lockfile when one is available.
     return '4.0.0';
   }
-  if (spec && semver.validRange(spec)) {
+  if (spec && normalizeRange(spec)) {
     return unambiguousRunnerVersion(spec);
   }
-  if (vitePlus) {
+  if (hasOwnVitest && vitePlus) {
     const bundled = installedSourceVersion(directory, 'vite-plus', 'vite-plus', vitePlusRange);
     if (bundled) {
       return bundled;
@@ -376,7 +405,20 @@ function sourceVersion(
   }
   // A workspace member commonly uses the root's test command and dependencies.
   if (directory !== root) {
-    return sourceVersion(root, root, readJson(path.join(root, 'package.json')), manager);
+    // The root's Yarn lock entry cannot identify a member's own missing bundle.
+    if (
+      manager === PackageManager.yarn &&
+      dependency(pkg, 'vite-plus', OWN_DEPENDENCY_FIELDS) !== undefined
+    ) {
+      return undefined;
+    }
+    return sourceVersion(
+      root,
+      root,
+      readJson(path.join(root, 'package.json')),
+      readLockfile,
+      manager,
+    );
   }
   return undefined;
 }
@@ -385,7 +427,7 @@ function checkNodeRange(
   file: string,
   value: string,
   label: string,
-  findings: VitestV5Finding[],
+  findings: Array<VitestV5Finding>,
   publicContract = false,
 ): string | undefined {
   // At the v5 upgrade baseline, both the latest LTS and Current Node releases
@@ -395,41 +437,41 @@ function checkNodeRange(
   if (!publicContract && ['lts/*', 'lts', 'latest', 'current', 'node', 'stable'].includes(value)) {
     return undefined;
   }
-  const range = semver.validRange(value);
+  const range = normalizeRange(value);
   if (publicContract && range) {
     // A public engine contract is not a runtime pin. A supported minimum
     // is sufficient; open ranges need not exclude every unsupported major.
-    const minimum = semver.minVersion(range);
+    const minimum = findMinimumForRange(range);
     if (minimum) {
       // A whole-major range such as 24.x also permits a supported release.
       // Do not mistake its implicit 24.0.0 minimum for an exact runtime pin.
       const majorRange = `${minimum.major}.x`;
       if (
-        semver.satisfies(minimum, cliPackage.engines.node) ||
-        (semver.subset(majorRange, range) && semver.intersects(majorRange, cliPackage.engines.node))
+        satisfies(minimum, cliPackage.engines.node) ||
+        (isRangeSubset(majorRange, range) && rangesIntersect(majorRange, cliPackage.engines.node))
       ) {
         return undefined;
       }
     }
   }
   let message = `Resolve ${label} (${value}) and select Node ${cliPackage.engines.node}.`;
-  if (range && !publicContract && !semver.intersects(range, cliPackage.engines.node)) {
-    const current = semver.minVersion(range);
+  if (range && !publicContract && !rangesIntersect(range, cliPackage.engines.node)) {
+    const current = findMinimumForRange(range);
     const upgrade =
       current &&
-      new semver.Range(cliPackage.engines.node).set
-        .map((comparators) => semver.minVersion(comparators.map(({ value }) => value).join(' ')))
-        .filter((version): version is semver.SemVer => version !== null)
-        .toSorted(semver.compare)
-        .find((version) => semver.gte(version, current));
+      rangeToComparators(cliPackage.engines.node)
+        .map((comparators) => findMinimumForRange(comparators.join(' ')))
+        .filter((version): version is SemVer => version !== null)
+        .toSorted(compare)
+        .find((version) => isGreaterThanOrEqual(version, current));
     if (upgrade) {
       // Choose the first supported minimum at or above the requested version.
       // For example, 20 -> 22.18.0, 24.10 -> 24.11.0, and 25 -> 26.0.0.
-      return upgrade.version;
+      return normalize(upgrade) ?? undefined;
     }
   } else if (range) {
     if (
-      semver.subset(range, cliPackage.engines.node) ||
+      isRangeSubset(range, cliPackage.engines.node) ||
       (!publicContract && !/[<>|*]/.test(value))
     ) {
       return undefined;
@@ -440,7 +482,7 @@ function checkNodeRange(
   return undefined;
 }
 
-function migrateNode(file: string, source: string, findings: VitestV5Finding[]): string {
+function migrateNode(file: string, source: string, findings: Array<VitestV5Finding>): string {
   // Limit compatibility checks to project runtime declarations. Inferring
   // runtimes from CI workflows, containers, or other files is out of scope.
   const base = path.basename(file);
@@ -468,12 +510,12 @@ function migrateNode(file: string, source: string, findings: VitestV5Finding[]):
         edits.push({ offset: node.offset, length: node.length, content: JSON.stringify(upgrade) });
       }
     };
-    if (typeof pkg.engines?.node === 'string') {
+    if (isObjectValue(pkg.engines) && typeof pkg.engines.node === 'string') {
       checkNodeRange(file, pkg.engines.node, 'engines.node', findings, true);
     }
-    const runtime = pkg.devEngines?.runtime;
+    const runtime = record(pkg.devEngines)?.runtime;
     for (const [index, entry] of (Array.isArray(runtime) ? runtime : [runtime]).entries()) {
-      if (entry?.name === 'node' && typeof entry.version === 'string') {
+      if (isJsonObject(entry) && entry.name === 'node' && typeof entry.version === 'string') {
         checkRuntime(entry.version, 'devEngines.runtime', [
           'devEngines',
           'runtime',
@@ -485,7 +527,8 @@ function migrateNode(file: string, source: string, findings: VitestV5Finding[]):
     // The existing setup migration uses Volta only when neither pin file
     // exists. Check that future .node-version before any project edits.
     if (
-      typeof pkg.volta?.node === 'string' &&
+      isObjectValue(pkg.volta) &&
+      typeof pkg.volta.node === 'string' &&
       !['.node-version', '.nvmrc'].some((name) =>
         fs.existsSync(path.join(path.dirname(file), name)),
       )
@@ -504,7 +547,7 @@ function scanAndRewriteFile(
   testMode: VitestV5TestMode,
   mergedConfig: boolean,
 ): RewriteResult {
-  const findings: VitestV5Finding[] = [];
+  const findings: Array<VitestV5Finding> = [];
   if (!project.active) {
     return { content: migrateNode(file, source, findings), findings };
   }
@@ -665,20 +708,81 @@ function scanAndRewriteFile(
   return { content: migrateNode(file, content, findings), findings };
 }
 
+/** Explain how to replace a Cloudflare package whose tests cannot start on Vitest 5. */
+function cloudflareVitest5Blocker(
+  directory: string,
+  root: string,
+  pkg: JsonObject,
+  vitestVersion: string | undefined,
+  readLockfile: LockfileReader,
+  manager: PackageManager = PackageManager.pnpm,
+): string | undefined {
+  if (vitestVersion && getMajor(vitestVersion) !== 4) {
+    return undefined;
+  }
+  const declared = ['@cloudflare/vitest-pool-workers', '@cloudflare/vitest-plugin'].find((name) =>
+    dependency(pkg, name, OWN_DEPENDENCY_FIELDS),
+  );
+  const spec = declared && dependency(pkg, declared, OWN_DEPENDENCY_FIELDS);
+  if (!declared || !spec) {
+    return undefined;
+  }
+  const resolvedSpec = spec.startsWith('catalog:')
+    ? createCatalogDependencyResolver(root, manager)?.(spec, declared)
+    : spec;
+  // The old name can be an alias of the new package.
+  const alias = /^npm:(@?[^@]+)(?:@(.+))?$/.exec(resolvedSpec ?? '');
+  const installed = detectPackageMetadata(directory, declared);
+  const name = installed?.name ?? alias?.[1] ?? declared;
+  if (name === '@cloudflare/vitest-pool-workers') {
+    if (dependency(pkg, '@cloudflare/vitest-plugin')) {
+      return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Cloudflare's codemod fails when one package.json has this package and `@cloudflare/vitest-plugin`, so change any remaining imports to `@cloudflare/vitest-plugin` and remove the old package by hand, install dependencies, then re-run migration.";
+    }
+    return "`@cloudflare/vitest-pool-workers` does not support Vitest 5. Run `npx @cloudflare/codemods vitest:pool-workers-to-vitest-plugin` once from the workspace root, change its catalog entry (if any) to `'@cloudflare/vitest-plugin': ^1.6.1`, install dependencies, then re-run migration.";
+  }
+  if (!vitestVersion) {
+    return undefined;
+  }
+  // Without an install, use the version the migration would install.
+  const locked =
+    manager === PackageManager.pnpm
+      ? lockedPnpmVersion(root, directory, declared, spec, readLockfile)
+      : resolvedSpec &&
+        lockedDependencyVersion(
+          root,
+          directory,
+          manager,
+          declared,
+          resolvedSpec,
+          readLockfile,
+          alias?.[1],
+        );
+  const version = locked ?? installed?.version;
+  const range = alias ? alias[2] : resolvedSpec;
+  // 1.4.0 accepts Vitest 5, but its tests fail with Vitest's default module cache.
+  const tooOld = version
+    ? !isGreaterThanOrEqual(version, '1.4.3')
+    : range && normalizeRange(range) && isRangeSubset(range, '<1.4.3', { includePrerelease: true });
+  return tooOld
+    ? `Workers tests on Vitest 5 need \`@cloudflare/vitest-plugin\` 1.4.3 or later, or 1.6.1 or later for \`vi.mock()\` factories, and this project uses ${version ?? range}. Update it, install dependencies, then re-run migration.`
+    : undefined;
+}
+
 /** Read-only preflight. Call before package-manager conversion, installs,
  * catalog updates, or generic import rewrites can erase the source version. */
 export function planVitestV5Migration(
   workspace: MigrationWorkspace,
   originalProjects?: ReadonlyMap<string, ProjectPlan>,
 ): VitestV5MigrationPlan {
-  const findings: VitestV5Finding[] = [];
+  const readLockfile = createLockfileReader();
+  const findings: Array<VitestV5Finding> = [];
   const directories = [
     workspace.rootDir,
     ...(workspace.packages ?? []).map((pkg) => path.resolve(workspace.rootDir, pkg.path)),
   ];
-  const projects: ProjectPlan[] = [];
+  const projects: Array<ProjectPlan> = [];
   const projectSources = new Map(
-    [...new Set(directories)].map((directory) => [
+    Array.from(new Set(directories), (directory) => [
       directory,
       new Map(filesInProject(directory).map((file) => [file, fs.readFileSync(file, 'utf8')])),
     ]),
@@ -712,7 +816,7 @@ export function planVitestV5Migration(
     const original = originalProjects?.get(directory);
     const version = original
       ? original.sourceVersion
-      : sourceVersion(directory, workspace.rootDir, pkg, workspace.packageManager);
+      : sourceVersion(directory, workspace.rootDir, pkg, readLockfile, workspace.packageManager);
     const active =
       original?.active ??
       (!!dependency(pkg, 'vitest') ||
@@ -727,8 +831,8 @@ export function planVitestV5Migration(
     const options: SourceOptions = {
       // Only the resolved source runner authorizes v4 compatibility edits.
       // The final scan disables edits while retaining this run's review context.
-      preserveV4: original?.options.preserveV4 ?? (!!version && semver.major(version) < 5),
-      reviewV4: !!version && semver.major(version) < 5,
+      preserveV4: original?.options.preserveV4 ?? (!!version && getMajor(version) < 5),
+      reviewV4: !!version && getMajor(version) < 5,
       browser: [...sources.values()].some((source) => BROWSER_SIGNAL.test(source)),
       browserPossible,
       temporalPolyfill: [...sources.values()].some((source) =>
@@ -747,12 +851,30 @@ export function planVitestV5Migration(
         ),
       );
     }
-    if (active && version && semver.major(version) < 4) {
+    if (active && version && getMajor(version) < 4) {
       findings.push(
         finding(
           path.join(directory, 'package.json'),
           'source-version',
           'Upgrade the original project to Vitest 4 before running this migration.',
+          'block',
+        ),
+      );
+    }
+    const cloudflareBlocker = cloudflareVitest5Blocker(
+      directory,
+      workspace.rootDir,
+      pkg,
+      version,
+      readLockfile,
+      workspace.packageManager,
+    );
+    if (cloudflareBlocker) {
+      findings.push(
+        finding(
+          path.join(directory, 'package.json'),
+          'cloudflare-vitest-plugin',
+          cloudflareBlocker,
           'block',
         ),
       );
@@ -786,11 +908,13 @@ export function planVitestV5Migration(
         file,
         source,
         project,
-        { ...testModes.modes.get(file), ...(browserCliOverride ? { browser: undefined } : {}) },
+        {
+          ...testModes.modes.get(file),
+          ...(browserCliOverride ? { browser: undefined } : undefined),
+        },
         mergedConfigs.has(file),
       );
-      findings.push(...testModes.findings.filter((item) => item.file === file));
-      findings.push(...result.findings);
+      findings.push(...testModes.findings.filter((item) => item.file === file), ...result.findings);
       if (source !== result.content) {
         rewrittenSources.set(file, result.content);
       }
@@ -805,8 +929,8 @@ export function planVitestV5Migration(
     projects,
     findings,
     changes: [...rewrittenSources].flatMap(([file, after]) => {
-      const before = allSources.get(file)!;
-      return before !== after ? [{ file, before, after }] : [];
+      const before = allSources.get(file);
+      return before !== undefined && before !== after ? [{ file, before, after }] : [];
     }),
     inputs,
   };
@@ -843,6 +967,10 @@ export function formatVitestV5Findings(
       `    Docs: ${vitestV5Documentation(item.code)}`,
     );
   }
+  const localGuide = 'node_modules/vite-plus/docs/guide/vitest-v5.md';
+  if (fs.existsSync(path.join(plan.rootDir, localGuide))) {
+    lines.push('', `Local guide (works offline): ${localGuide}`);
+  }
   return lines.join('\n');
 }
 
@@ -867,7 +995,7 @@ export function applyVitestV5Migration(plan: VitestV5MigrationPlan): number {
 /** Upgrade runtime declarations before installers or tool migrators start.
  * Keep source/config edits deferred until the tool version gates pass. */
 export function applyVitestV5NodeMigration(plan: VitestV5MigrationPlan): number {
-  const changes: FileChange[] = [];
+  const changes: Array<FileChange> = [];
   for (const [file, before] of plan.inputs) {
     if (
       before === null ||
@@ -904,7 +1032,7 @@ export function vitestV5NeedsMigration(plan: VitestV5MigrationPlan): boolean {
   );
 }
 
-function currentProjectConfigs(plan: VitestV5MigrationPlan): Map<string, string[]> {
+function currentProjectConfigs(plan: VitestV5MigrationPlan): Map<string, Array<string>> {
   const filesByProject = new Map(
     plan.projects.map((project) => [project.directory, filesInProject(project.directory)]),
   );
@@ -917,7 +1045,7 @@ function currentProjectConfigs(plan: VitestV5MigrationPlan): Map<string, string[
     entries.flatMap((entry) => (entry.file ? [entry.file] : [])),
   );
   return new Map(
-    [...filesByProject].map(([directory, files]) => [
+    Array.from(filesByProject, ([directory, files]) => [
       directory,
       files.filter((file) => configs.has(file)),
     ]),
@@ -926,8 +1054,8 @@ function currentProjectConfigs(plan: VitestV5MigrationPlan): Map<string, string[
 
 /** Run after other migration steps create or merge configs. Keep the source
  * version and deferred reviews in memory until the final report; no state file. */
-export function finishVitestV5Migration(plan: VitestV5MigrationPlan): VitestV5Finding[] {
-  const findings: VitestV5Finding[] = [];
+export function finishVitestV5Migration(plan: VitestV5MigrationPlan): Array<VitestV5Finding> {
+  const findings: Array<VitestV5Finding> = [];
   const completedProjects = new Map<string, ProjectPlan>();
   const projectConfigs = currentProjectConfigs(plan);
   const configSources = new Map(
@@ -938,7 +1066,7 @@ export function finishVitestV5Migration(plan: VitestV5MigrationPlan): VitestV5Fi
     if (!project.active || !project.sourceVersion) {
       continue;
     }
-    const configs = projectConfigs.get(project.directory)!;
+    const configs = projectConfigs.get(project.directory) ?? [];
     for (const file of configs) {
       const before = fs.readFileSync(file, 'utf8');
       try {
@@ -975,7 +1103,7 @@ export function finishVitestV5Migration(plan: VitestV5MigrationPlan): VitestV5Fi
         `${ignored}${ignored && !ignored.endsWith('\n') ? '\n' : ''}.vitest/\n`,
       );
     }
-    const pendingSourceReviews: Record<string, string[]> = {};
+    const pendingSourceReviews: Record<string, Array<string>> = {};
     for (const item of plan.findings) {
       if (
         !DEFERRED_SOURCE_REVIEWS.has(item.code) ||

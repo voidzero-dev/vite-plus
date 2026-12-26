@@ -12,6 +12,8 @@ an explicit target removes the devEngines manager even when packageManager shado
 VITE+ - The Unified Toolchain for the Web
 
 ✓ Removed package-manager pin
+  File: package.json
+  Field: devEngines.packageManager
 ```
 
 ## `vpt print-file package.json`
@@ -22,7 +24,6 @@ the effective top-level packageManager remains intact
 {
   "name": "command-env-pin-package-manager",
   "private": true,
-  "packageManager": "pnpm@10.18.0",
-  "devEngines": {}
+  "packageManager": "pnpm@10.18.0"
 }
 ```

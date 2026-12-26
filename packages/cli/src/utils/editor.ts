@@ -1,21 +1,29 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
-import { styleText } from 'node:util';
+import { isDeepStrictEqual, styleText } from 'node:util';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
+import type { Edit, FormattingOptions, JSONPath } from 'jsonc-parser';
 import {
   applyEdits,
-  type FormattingOptions,
-  type JSONPath,
-  modify,
-  type ModificationOptions,
+  createScanner,
+  findNodeAtLocation,
   parse as parseJsonc,
+  parseTree,
+  visit,
 } from 'jsonc-parser';
 
-import { getVpDirs } from '../../binding/index.js';
 import { PackageManager } from '../types/package.ts';
-import { detectFormattingOptions, writeJsonFile } from './json.ts';
+import { multiselect, select } from './cli-prompts.ts';
+import type { JsonObject } from './json-value.ts';
+import { isJsonObject, isObjectValue } from './json-value.ts';
+import {
+  appendMissingJsoncArrayItems,
+  applyJsoncEdit,
+  detectFormattingOptions,
+  writeJsonFile,
+} from './json.ts';
 
 // Language-specific overrides because user-level [lang] settings beat the workspace default
 const VSCODE_LANGUAGE_OVERRIDES = {
@@ -23,7 +31,7 @@ const VSCODE_LANGUAGE_OVERRIDES = {
   '[javascriptreact]': { 'editor.defaultFormatter': 'oxc.oxc-vscode' },
   '[typescript]': { 'editor.defaultFormatter': 'oxc.oxc-vscode' },
   '[typescriptreact]': { 'editor.defaultFormatter': 'oxc.oxc-vscode' },
-} as const;
+} satisfies JsonObject;
 
 const VSCODE_SETTINGS = {
   'editor.defaultFormatter': 'oxc.oxc-vscode',
@@ -36,11 +44,30 @@ const VSCODE_SETTINGS = {
   'editor.codeActionsOnSave': {
     'source.fixAll.oxc': 'explicit',
   },
-} as const;
+} satisfies JsonObject;
 
 const VSCODE_EXTENSIONS = {
   recommendations: ['VoidZero.vite-plus-extension-pack'],
-} as const;
+} satisfies JsonObject;
+
+// Vite+ defaults for languages that oxc-zed supports with Oxlint.
+const ZED_OXLINT_LANGUAGES = new Set(['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']);
+const ZED_FIX_ALL = 'source.fixAll.oxc';
+const ZED_OXFMT_ONLY = [{ language_server: { name: 'oxfmt' } }];
+const ZED_LEGACY_FORMATTER = [...ZED_OXFMT_ONLY, { code_action: ZED_FIX_ALL }];
+
+function zedLanguageSettings(fixAll: boolean): JsonObject {
+  const settings: JsonObject = {
+    format_on_save: 'on',
+    prettier: { allowed: false },
+  };
+  if (fixAll) {
+    // Zed runs code actions before formatters, so Oxfmt formats the fixes.
+    settings.code_actions_on_format = { [ZED_FIX_ALL]: true };
+  }
+  settings.formatter = ZED_OXFMT_ONLY;
+  return settings;
+}
 
 const ZED_SETTINGS = {
   lsp: {
@@ -49,15 +76,13 @@ const ZED_SETTINGS = {
         settings: {
           run: 'onType',
           fixKind: 'safe_fix',
-          typeAware: true,
-          unusedDisableDirectives: 'deny',
         },
       },
     },
     oxfmt: {
       initialization_options: {
         settings: {
-          'fmt.configPath': './vite.config.ts',
+          'fmt.disableNestedConfig': true,
           run: 'onSave',
         },
       },
@@ -82,20 +107,9 @@ const ZED_SETTINGS = {
       'TSX',
       'Vue.js',
       'YAML',
-    ].map((language) => [
-      language,
-      {
-        format_on_save: 'on',
-        prettier: { allowed: false },
-        formatter: [
-          { language_server: { name: 'oxfmt' } },
-          // Only the JavaScript entry runs the oxc fix-all code action on save.
-          ...(language === 'JavaScript' ? [{ code_action: 'source.fixAll.oxc' }] : []),
-        ],
-      },
-    ]),
+    ].map((language) => [language, zedLanguageSettings(ZED_OXLINT_LANGUAGES.has(language))]),
   ),
-} as const;
+} satisfies JsonObject;
 
 const JETBRAINS_EXTERNAL_DEPENDENCIES = `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
@@ -105,10 +119,6 @@ const JETBRAINS_EXTERNAL_DEPENDENCIES = `<?xml version="1.0" encoding="UTF-8"?>
 </project>
 `;
 
-function jetbrainsNodeInterpreterPath(): string {
-  return path.join(getVpDirs().bin, process.platform === 'win32' ? 'node.exe' : 'node');
-}
-
 function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
@@ -117,7 +127,6 @@ function jetbrainsWorkspaceConfig(packageManager: PackageManager): string {
       {
         keyToString: {
           'javascript.preferred.runtime.type.id': 'node',
-          nodejs_interpreter_path: jetbrainsNodeInterpreterPath(),
           nodejs_package_manager_path: packageManager,
         },
       },
@@ -137,7 +146,7 @@ const JETBRAINS_OXFMT_SETTINGS = `<?xml version="1.0" encoding="UTF-8"?>
 </project>
 `;
 
-type EditorConfigValue = Record<string, unknown> | string;
+type EditorConfigValue = JsonObject | string;
 
 export const EDITORS = [
   {
@@ -145,8 +154,8 @@ export const EDITORS = [
     label: 'VSCode',
     targetDir: '.vscode',
     files: {
-      'settings.json': VSCODE_SETTINGS as Record<string, unknown>,
-      'extensions.json': VSCODE_EXTENSIONS as Record<string, unknown>,
+      'settings.json': VSCODE_SETTINGS,
+      'extensions.json': VSCODE_EXTENSIONS,
     },
   },
   {
@@ -154,7 +163,7 @@ export const EDITORS = [
     label: 'Zed',
     targetDir: '.zed',
     files: {
-      'settings.json': ZED_SETTINGS as Record<string, unknown>,
+      'settings.json': ZED_SETTINGS,
     },
   },
   {
@@ -177,16 +186,14 @@ const EDITOR_ALIASES = [
 ] as const;
 
 export type EditorId = (typeof EDITORS)[number]['id'];
-type EditorSelection = EditorId | readonly EditorId[] | undefined;
+type EditorSelection = EditorId | ReadonlyArray<EditorId> | undefined;
 
 export async function selectEditor({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
 }): Promise<EditorId | undefined> {
   // Skip entirely if --no-editor is passed
   if (editor === false) {
@@ -204,7 +211,7 @@ export async function selectEditor({
       value: null,
       hint: 'Skip writing editor configs',
     };
-    const selectedEditor = await prompts.select({
+    const selectedEditor = await select({
       message:
         'Which editor are you using?\n  ' +
         styleText(
@@ -214,11 +221,6 @@ export async function selectEditor({
       options: [...editorOptions, otherOption],
       initialValue: 'vscode',
     });
-
-    if (prompts.isCancel(selectedEditor)) {
-      onCancel();
-      return undefined;
-    }
 
     if (selectedEditor === null) {
       return undefined;
@@ -236,18 +238,16 @@ export async function selectEditor({
 export async function selectEditors({
   interactive,
   editor,
-  onCancel,
 }: {
   interactive: boolean;
   editor?: string | false;
-  onCancel: () => void;
-}): Promise<EditorId[] | undefined> {
+}): Promise<Array<EditorId> | undefined> {
   if (editor === false) {
     return undefined;
   }
 
   if (interactive && !editor) {
-    const selectedEditors = await prompts.multiselect({
+    const selectedEditors = await multiselect({
       message:
         'Which editors are you using?\n  ' +
         styleText(
@@ -263,11 +263,6 @@ export async function selectEditors({
       required: false,
     });
 
-    if (prompts.isCancel(selectedEditors)) {
-      onCancel();
-      return undefined;
-    }
-
     return selectedEditors.length === 0 ? undefined : resolveEditorIds(selectedEditors);
   }
 
@@ -279,8 +274,8 @@ export async function selectEditors({
   return undefined;
 }
 
-export function detectExistingEditors(projectRoot: string): EditorId[] | undefined {
-  const editors: EditorId[] = [];
+export function detectExistingEditors(projectRoot: string): Array<EditorId> | undefined {
+  const editors: Array<EditorId> = [];
   for (const option of EDITORS) {
     for (const fileName of Object.keys(option.files)) {
       const filePath = path.join(projectRoot, option.targetDir, fileName);
@@ -308,7 +303,7 @@ export function detectEditorConflicts({
 }: {
   projectRoot: string;
   editorId: EditorId | undefined;
-}): EditorConflictInfo[] {
+}): Array<EditorConflictInfo> {
   if (!editorId) {
     return [];
   }
@@ -318,7 +313,7 @@ export function detectEditorConflicts({
     return [];
   }
 
-  const conflicts: EditorConflictInfo[] = [];
+  const conflicts: Array<EditorConflictInfo> = [];
   for (const fileName of Object.keys(editorConfig.files)) {
     const filePath = path.join(projectRoot, editorConfig.targetDir, fileName);
     if (fs.existsSync(filePath)) {
@@ -332,13 +327,50 @@ export function detectEditorConflicts({
   return conflicts;
 }
 
+export function promptEditorConflict({
+  displayPath,
+  editorId,
+  label = 'editor',
+  offerOverwrite = false,
+}: {
+  displayPath: string;
+  editorId: EditorId | undefined;
+  label?: string;
+  offerOverwrite?: boolean;
+}): Promise<'merge' | 'skip'> {
+  let description: string;
+  if (editorId === 'zed' && !offerOverwrite) {
+    description =
+      'Merge adds missing settings and moves the old default Oxlint action before Oxfmt unless disabled. Custom formatter sequences stay unchanged.';
+  } else {
+    const action = offerOverwrite
+      ? 'Overwrite replaces the existing file with the generated config.'
+      : 'Merge adds new keys without overwriting existing ones.';
+    description = `Vite+ adds ${label} settings for the built-in linter and formatter. ${action}`;
+  }
+
+  return select({
+    message: `${displayPath} already exists.\n  ` + styleText('gray', description),
+    options: [
+      {
+        label: offerOverwrite ? 'Overwrite' : 'Merge',
+        value: 'merge',
+        hint: offerOverwrite
+          ? 'Replace existing file with generated config'
+          : 'Merge new settings into existing file',
+      },
+      { label: 'Skip', value: 'skip', hint: 'Leave existing file unchanged' },
+    ],
+    initialValue: 'skip',
+  });
+}
+
 export async function writeEditorConfigs({
   projectRoot,
   editorId,
   interactive,
   conflictDecisions,
   silent = false,
-  extraVsCodeSettings,
   packageManager = PackageManager.pnpm,
 }: {
   projectRoot: string;
@@ -346,7 +378,6 @@ export async function writeEditorConfigs({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent?: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager?: PackageManager;
 }) {
   const editorIds = normalizeEditorSelection(editorId);
@@ -361,7 +392,6 @@ export async function writeEditorConfigs({
       interactive,
       conflictDecisions,
       silent,
-      extraVsCodeSettings,
       packageManager,
     });
   }
@@ -373,7 +403,6 @@ async function writeEditorConfig({
   interactive,
   conflictDecisions,
   silent,
-  extraVsCodeSettings,
   packageManager,
 }: {
   projectRoot: string;
@@ -381,7 +410,6 @@ async function writeEditorConfig({
   interactive: boolean;
   conflictDecisions?: Map<string, 'merge' | 'skip'>;
   silent: boolean;
-  extraVsCodeSettings?: Record<string, string>;
   packageManager: PackageManager;
 }) {
   const editorConfig = EDITORS.find((e) => e.id === editorId);
@@ -392,13 +420,11 @@ async function writeEditorConfig({
   const targetDir = path.join(projectRoot, editorConfig.targetDir);
   await fsPromises.mkdir(targetDir, { recursive: true });
 
-  for (const [fileName, baseIncoming] of Object.entries(editorConfig.files)) {
-    const incoming: EditorConfigValue =
-      editorId === 'vscode' && fileName === 'settings.json' && extraVsCodeSettings
-        ? { ...extraVsCodeSettings, ...baseIncoming }
-        : editorId === 'jetbrains' && fileName === 'workspace.xml'
-          ? jetbrainsWorkspaceConfig(packageManager)
-          : baseIncoming;
+  for (const [fileName, baseIncoming] of Object.entries<EditorConfigValue>(editorConfig.files)) {
+    const incoming =
+      editorId === 'jetbrains' && fileName === 'workspace.xml'
+        ? jetbrainsWorkspaceConfig(packageManager)
+        : baseIncoming;
     const filePath = path.join(targetDir, fileName);
     const jsonFormat = isJsonLikeFile(fileName);
 
@@ -411,58 +437,36 @@ async function writeEditorConfig({
       if (preResolved) {
         conflictAction = preResolved;
       } else if (interactive) {
-        const action = await prompts.select({
-          message:
-            `${displayPath} already exists.\n  ` +
-            styleText(
-              'gray',
-              jsonFormat
-                ? `Vite+ adds ${editorConfig.label} settings for the built-in linter and formatter. Merge adds new keys without overwriting existing ones.`
-                : `Vite+ adds ${editorConfig.label} settings for the built-in linter and formatter. Overwrite replaces the existing file with the generated config.`,
-            ),
-          options: [
-            {
-              label: jsonFormat ? 'Merge' : 'Overwrite',
-              value: 'merge',
-              hint: jsonFormat
-                ? 'Merge new settings into existing file'
-                : 'Replace existing file with generated config',
-            },
-            {
-              label: 'Skip',
-              value: 'skip',
-              hint: 'Leave existing file unchanged',
-            },
-          ],
-          initialValue: 'skip',
+        conflictAction = await promptEditorConflict({
+          displayPath,
+          editorId,
+          label: editorConfig.label,
+          offerOverwrite: !jsonFormat,
         });
-        conflictAction = prompts.isCancel(action) || action === 'skip' ? 'skip' : 'merge';
       } else {
         // Non-interactive: merge JSON safely, skip non-JSON to avoid destructive overwrite.
         conflictAction = jsonFormat ? 'merge' : 'skip';
       }
 
-      if (conflictAction === 'merge') {
-        if (jsonFormat) {
-          if (!isPlainObject(incoming)) {
-            throw new Error(
-              `Cannot merge editor config: ${displayPath} incoming value is not JSON`,
-            );
-          }
-          mergeAndWriteEditorConfig(filePath, incoming, fileName, displayPath, silent);
-        } else {
-          writeTextEditorConfig(filePath, incoming, displayPath, silent);
-        }
-      } else {
+      if (conflictAction !== 'merge') {
         if (!silent) {
-          prompts.log.info(`Skipped writing ${displayPath}`);
+          log.info(`Skipped writing ${displayPath}`);
         }
+        continue;
       }
+      if (!jsonFormat) {
+        writeTextEditorConfig(filePath, incoming, displayPath, silent);
+        continue;
+      }
+      if (!isObjectValue(incoming)) {
+        throw new Error(`Cannot merge editor config: ${displayPath} incoming value is not JSON`);
+      }
+      mergeAndWriteEditorConfig(filePath, incoming, editorId, displayPath, silent);
       continue;
     }
 
     if (jsonFormat) {
-      if (!isPlainObject(incoming)) {
+      if (!isObjectValue(incoming)) {
         throw new Error(
           `Cannot write editor config: ${editorConfig.targetDir}/${fileName} must be JSON`,
         );
@@ -472,7 +476,7 @@ async function writeEditorConfig({
       writeTextEditorConfig(filePath, incoming, `${editorConfig.targetDir}/${fileName}`, silent);
     }
     if (!silent) {
-      prompts.log.success(`Wrote editor config to ${editorConfig.targetDir}/${fileName}`);
+      log.success(`Wrote editor config to ${editorConfig.targetDir}/${fileName}`);
     }
   }
 }
@@ -492,75 +496,72 @@ function writeTextEditorConfig(
     throw new Error(`Cannot write editor config: ${displayPath} must be text content`);
   }
 
-  const existingText = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf-8') : undefined;
+  const existingText = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : undefined;
   if (existingText === incoming) {
     if (!silent) {
-      prompts.log.info(`No changes needed for ${displayPath}`);
+      log.info(`No changes needed for ${displayPath}`);
     }
     return;
   }
 
-  fs.writeFileSync(filePath, incoming, 'utf-8');
+  fs.writeFileSync(filePath, incoming, 'utf8');
 }
 
-function normalizeEditorSelection(editorId: EditorSelection): EditorId[] {
+function normalizeEditorSelection(editorId: EditorSelection): Array<EditorId> {
   if (!editorId) {
     return [];
   }
-  return [...new Set(Array.isArray(editorId) ? editorId : [editorId])];
+  return [...new Set(typeof editorId === 'string' ? [editorId] : editorId)];
 }
 
 /**
  * Merge incoming settings into an existing editor JSON/JSONC file by patching the
  * original text with `jsonc-parser` instead of re-serializing a merged object.
  * This preserves comments, key order, trailing commas, and untouched formatting.
- * Existing values always win; only missing keys/branches are inserted.
+ * Preserve existing values except for the legacy Zed fix-all entry moved before Oxfmt.
  */
 function mergeAndWriteEditorConfig(
   filePath: string,
-  incoming: Record<string, unknown>,
-  fileName: string,
+  incoming: JsonObject,
+  editorId: EditorId,
   displayPath: string,
   silent = false,
-) {
-  const originalText = fs.readFileSync(filePath, 'utf-8');
-  const existing = parseJsonc(originalText) as unknown;
-  if (!isPlainObject(existing)) {
+): void {
+  const originalText = fs.readFileSync(filePath, 'utf8');
+  const existing: unknown = parseJsonc(originalText);
+  if (!isJsonObject(existing)) {
     throw new Error(`Cannot merge editor config: ${displayPath} is not a JSON object`);
   }
 
   const formattingOptions = detectFormattingOptions(originalText);
-  const newText =
-    fileName === 'extensions.json'
-      ? mergeExtensionsText(originalText, existing, incoming, formattingOptions)
-      : mergeSettingsText(originalText, existing, incoming, formattingOptions);
+  let newText: string;
+  if (path.basename(filePath) === 'extensions.json') {
+    const { recommendations } = incoming;
+    newText = appendMissingJsoncArrayItems(
+      originalText,
+      ['recommendations'],
+      existing.recommendations,
+      Array.isArray(recommendations) ? recommendations : [],
+      formattingOptions,
+    );
+  } else if (editorId === 'zed') {
+    newText = mergeZedSettings(originalText, existing, formattingOptions);
+  } else {
+    newText = mergeSettingsText(originalText, existing, incoming, formattingOptions);
+  }
 
   // Do not rewrite when the merge produced no changes (keeps the operation idempotent).
   if (newText === originalText) {
     if (!silent) {
-      prompts.log.info(`No changes needed for ${displayPath}`);
+      log.info(`No changes needed for ${displayPath}`);
     }
     return;
   }
 
-  fs.writeFileSync(filePath, newText, 'utf-8');
+  fs.writeFileSync(filePath, newText, 'utf8');
   if (!silent) {
-    prompts.log.success(`Merged editor config into ${displayPath}`);
+    log.success(`Merged editor config into ${displayPath}`);
   }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Apply a single `jsonc-parser` modification to `text` and return the patched text. */
-function applyJsoncEdit(
-  text: string,
-  path: JSONPath,
-  value: unknown,
-  options: ModificationOptions,
-): string {
-  return applyEdits(text, modify(text, path, value, options));
 }
 
 /**
@@ -570,21 +571,21 @@ function applyJsoncEdit(
  */
 function mergeSettingsText(
   text: string,
-  existing: Record<string, unknown>,
-  incoming: Record<string, unknown>,
+  existing: JsonObject,
+  incoming: JsonObject,
   formattingOptions: FormattingOptions,
 ): string {
   let currentText = text;
   const insertMissing = (
-    existingNode: Record<string, unknown>,
-    incomingNode: Record<string, unknown>,
+    existingNode: JsonObject,
+    incomingNode: JsonObject,
     basePath: JSONPath,
   ) => {
     for (const [key, value] of Object.entries(incomingNode)) {
       const fullPath = [...basePath, key];
       if (!(key in existingNode)) {
         currentText = applyJsoncEdit(currentText, fullPath, value, { formattingOptions });
-      } else if (isPlainObject(existingNode[key]) && isPlainObject(value)) {
+      } else if (isObjectValue(existingNode[key]) && isObjectValue(value)) {
         insertMissing(existingNode[key], value, fullPath);
       }
       // Otherwise the existing value wins and is left untouched.
@@ -594,45 +595,95 @@ function mergeSettingsText(
   return currentText;
 }
 
-/**
- * For `extensions.json`, append missing recommendations without rebuilding the array,
- * so comments inside the array survive. Existing entries always win.
- */
-function mergeExtensionsText(
+function mergeZedSettings(
   text: string,
-  existing: Record<string, unknown>,
-  incoming: Record<string, unknown>,
+  existing: JsonObject,
   formattingOptions: FormattingOptions,
 ): string {
-  const incomingRecs = Array.isArray(incoming['recommendations'])
-    ? (incoming['recommendations'] as unknown[])
-    : [];
-  const existingValue = existing['recommendations'];
+  const languages = { ...ZED_SETTINGS.languages };
+  const configured = isObjectValue(existing.languages) ? existing.languages : {};
+  const actions = existing.code_actions_on_format;
+  const projectDisablesFixAll = isObjectValue(actions) && actions[ZED_FIX_ALL] === false;
+  const legacyLanguages: Array<string> = [];
 
-  // No existing recommendations key: insert the incoming array as-is.
-  if (!('recommendations' in existing)) {
-    return applyJsoncEdit(text, ['recommendations'], incomingRecs, { formattingOptions });
+  for (const language of ZED_OXLINT_LANGUAGES) {
+    const settings = configured[language];
+    const formatter = isObjectValue(settings) ? settings.formatter : undefined;
+    const hasLegacyFixAll = isDeepStrictEqual(formatter, ZED_LEGACY_FORMATTER);
+    if (hasLegacyFixAll) {
+      legacyLanguages.push(language);
+    }
+
+    // Only add fix-all for a missing formatter or one of the two Vite+ defaults.
+    const usesDefaultFormatter =
+      formatter === undefined || hasLegacyFixAll || isDeepStrictEqual(formatter, ZED_OXFMT_ONLY);
+    if (projectDisablesFixAll || !usesDefaultFormatter) {
+      languages[language] = zedLanguageSettings(false);
+    }
   }
 
-  // Unexpected non-array value: existing user value wins, leave it untouched.
-  if (!Array.isArray(existingValue)) {
+  const defaults = { ...ZED_SETTINGS, languages };
+  const merged = mergeSettingsText(text, existing, defaults, formattingOptions);
+  if (legacyLanguages.length === 0) {
+    return merged;
+  }
+  return removeLegacyZedFixAll(merged, legacyLanguages, formattingOptions.eol);
+}
+
+function jsoncComments(text: string): Array<string> {
+  const comments: Array<string> = [];
+  visit(text, {
+    onComment(offset, length) {
+      comments.push(text.slice(offset, offset + length));
+    },
+  });
+  return comments;
+}
+
+// jsonc-parser's array deletion can consume comments or leave a stray brace
+// in compact arrays. Remove only the old second entry and its preceding comma.
+function removeLegacyZedFixAll(text: string, languages: ReadonlyArray<string>, eol = '\n'): string {
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  if (!tree) {
     return text;
   }
-
-  const existingRecs = new Set<unknown>(existingValue);
-  let currentText = text;
-  let nextIndex = existingValue.length;
-  for (const rec of incomingRecs) {
-    if (existingRecs.has(rec)) {
+  const edits: Array<Edit> = [];
+  const scanner = createScanner(text, true);
+  for (const language of languages) {
+    const settings = findNodeAtLocation(tree, ['languages', language]);
+    if (!settings) {
       continue;
     }
-    currentText = applyJsoncEdit(currentText, ['recommendations', nextIndex], rec, {
-      formattingOptions,
-      isArrayInsertion: true,
-    });
-    nextIndex++;
+    const action = findNodeAtLocation(settings, ['code_actions_on_format', ZED_FIX_ALL]);
+    const items = findNodeAtLocation(settings, ['formatter'])?.children;
+    // Keep the formatter action unless the merged settings enable its replacement.
+    if (action?.value !== true || !action.parent || items?.length !== 2) {
+      continue;
+    }
+
+    const [oxfmt, fixAll] = items;
+    scanner.setPosition(oxfmt.offset + oxfmt.length);
+    scanner.scan();
+    const comma = scanner.getTokenOffset();
+    if (text[comma] !== ',') {
+      continue;
+    }
+
+    const end = fixAll.offset + fixAll.length;
+    const between = text.slice(comma + 1, fixAll.offset);
+    edits.push({ offset: comma, length: end - comma, content: between.trim() ? between : '' });
+
+    // Comments inside the removed object belong with the new action.
+    const comments = jsoncComments(text.slice(fixAll.offset, end));
+    if (comments.length > 0) {
+      const offset = action.parent.offset;
+      const line = text.slice(text.lastIndexOf('\n', offset - 1) + 1, offset);
+      const indent = line.match(/^[\t ]*/)?.[0] ?? '';
+      const separator = eol + indent;
+      edits.push({ offset, length: 0, content: comments.join(separator) + separator });
+    }
   }
-  return currentText;
+  return applyEdits(text, edits);
 }
 
 function resolveEditorId(editor: string): EditorId | undefined {
@@ -646,16 +697,20 @@ function resolveEditorId(editor: string): EditorId | undefined {
 
   const aliasMatch = EDITOR_ALIASES.find((option) => option.id === normalized);
   if (aliasMatch) {
-    prompts.log.warn(
+    log.warn(
       `--editor ${aliasMatch.id} was passed; use --editor ${aliasMatch.alias} instead, as it's the canonical ID for that editor.`,
     );
     return aliasMatch.alias;
   }
 
+  const supported = new Intl.ListFormat('en', { type: 'disjunction' }).format(
+    EDITORS.map((option) => option.id),
+  );
+  log.warn(`Unknown editor "${editor}". Use ${supported}.`);
   return undefined;
 }
 
-function resolveEditorIds(editors: readonly string[]): EditorId[] | undefined {
+function resolveEditorIds(editors: ReadonlyArray<string>): Array<EditorId> | undefined {
   const editorIds = editors.flatMap((editor) => {
     const editorId = resolveEditorId(editor);
     return editorId ? [editorId] : [];

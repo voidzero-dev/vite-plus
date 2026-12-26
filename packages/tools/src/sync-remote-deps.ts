@@ -1,46 +1,168 @@
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import type { findMinimumForRange, isGreaterThan, normalize, normalizeRange } from 'verkit';
+import type { Pair, YAMLMap, isScalar, isMap, parse, parseDocument, stringify } from 'yaml';
+
+import type { JsonObject, JsonValue } from '../../cli/src/utils/json-value.ts';
+import { isObjectValue, isStringRecord } from '../../cli/src/utils/json-value.ts';
+import type { YamlMapping } from '../../cli/src/utils/yaml-value.ts';
+import { isYamlMapping } from '../../cli/src/utils/yaml-value.ts';
 import upstreamVersions from '../.upstream-versions.json' with { type: 'json' };
+import {
+  findWorkspaceDependencies,
+  parseCargoOxcVersions,
+  parseInheritedDependencies,
+  replaceCargoCrateVersion,
+  syncCargoRolldownDependencies,
+} from './cargo-toml.ts';
+import { mergeViteCanary } from './merge-vite-canary.ts';
+import type { PackageManifest as PackageJson } from './package-manifest.ts';
+import { dependencyFields, readPackageManifest } from './package-manifest.ts';
+import { OXC_NODE_DIR, patchOxcNode } from './patch-oxc-node.ts';
 import {
   alignVendoredVitestDependencies,
   REMOVED_VITEST_PACKAGES,
   VITEST_EXACT_VERSION_PACKAGES,
 } from './vendored-vitest.ts';
 
-interface PnpmWorkspace {
-  packages?: string[];
+interface Verkit {
+  normalize: typeof normalize;
+  normalizeRange: typeof normalizeRange;
+  isGreaterThan: typeof isGreaterThan;
+  findMinimumForRange: typeof findMinimumForRange;
+}
+interface WorkspaceYaml {
+  isScalar: typeof isScalar;
+  isMap: typeof isMap;
+  parse: typeof parse;
+  parseDocument: typeof parseDocument;
+  stringify: typeof stringify;
+}
+
+interface PnpmWorkspace extends YamlMapping {
+  packages?: Array<string>;
   catalog?: Record<string, string>;
   catalogMode?: string;
   minimumReleaseAge?: number;
-  minimumReleaseAgeExclude?: string[];
+  minimumReleaseAgeExclude?: Array<string>;
   patchedDependencies?: Record<string, string>;
   peerDependencyRules?: {
     allowedVersions?: Record<string, string>;
   };
-  packageExtensions?: Record<string, unknown>;
+  packageExtensions?: YamlMapping;
   overrides?: Record<string, string>;
   ignoreScripts?: boolean;
-  [key: string]: unknown;
 }
 
-interface PackageJson {
-  name?: string;
-  version?: string;
-  devDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-  exports?: Record<string, unknown>;
-  [key: string]: unknown;
+function workspaceFromYaml(value: unknown): PnpmWorkspace {
+  if (value === null || value === undefined) {
+    return {};
+  }
+  if (!isYamlMapping(value) || !isWorkspace(value)) {
+    throw new Error('Invalid pnpm workspace configuration');
+  }
+  return value;
 }
 
-type ExportValue = string | { [condition: string]: string | ExportValue } | null;
+function isWorkspace(value: YamlMapping): value is PnpmWorkspace {
+  const peers = value.peerDependencyRules;
+  return (
+    [value.packages, value.minimumReleaseAgeExclude].every(
+      (items) =>
+        items === undefined ||
+        (Array.isArray(items) && items.every((item) => typeof item === 'string')),
+    ) &&
+    [value.catalog, value.patchedDependencies, value.overrides].every(
+      (section) => section === undefined || isStringRecord(section),
+    ) &&
+    (peers === undefined ||
+      (isYamlMapping(peers) &&
+        (peers.allowedVersions === undefined || isStringRecord(peers.allowedVersions)))) &&
+    (value.packageExtensions === undefined || isYamlMapping(value.packageExtensions)) &&
+    (value.catalogMode === undefined || typeof value.catalogMode === 'string') &&
+    (value.minimumReleaseAge === undefined || typeof value.minimumReleaseAge === 'number') &&
+    (value.ignoreScripts === undefined || typeof value.ignoreScripts === 'boolean')
+  );
+}
 
 const ROLLDOWN_DIR = 'rolldown';
 const VITE_DIR = 'vite';
 const CORE_PACKAGE_PATH = 'packages/core';
+const CLI_PACKAGE_PATH = 'packages/cli';
 const VITE_DEVTOOLS_PACKAGE = '@vitejs/devtools';
+const DTS_PLUGIN = 'rolldown-plugin-dts';
+
+// A fresh checkout or a changed tsdown pin may need an install before the merge.
+async function loadWorkspaceDependencies(rootDir: string, mainWorkspacePath: string) {
+  const yaml = await import('yaml');
+  const verkit = await import('verkit');
+  const mainSrc = readFileSync(mainWorkspacePath, 'utf8');
+  const mainWorkspace = workspaceFromYaml(yaml.parse(mainSrc));
+  const tsdown = readPackageManifest(
+    join(rootDir, CLI_PACKAGE_PATH, 'node_modules/tsdown/package.json'),
+  );
+  const tsdownPin = mainWorkspace.catalog?.tsdown;
+  if (!tsdown.version || !tsdownPin || !verkit.satisfies(tsdown.version, tsdownPin)) {
+    throw new Error(
+      `Installed tsdown ${tsdown.version} does not match the catalog pin ${tsdownPin}`,
+    );
+  }
+  return {
+    yaml,
+    verkit,
+    mainSrc,
+    mainWorkspace,
+    tsdownDtsRange: tsdown.dependencies?.[DTS_PLUGIN],
+  };
+}
+
+function workspacePackages(packages: Array<string> = []): Array<string> {
+  // Keep upstream build roots and the packages we bundle. Broad globs also
+  // install upstream benchmarks, test servers, and unrelated published tools.
+  return [
+    ...packages.filter((pattern) => !/^!?(rolldown|vite)(\/|$)/.test(pattern)),
+    ROLLDOWN_DIR,
+    `${ROLLDOWN_DIR}/packages/rolldown`,
+    VITE_DIR,
+    `${VITE_DIR}/packages/vite`,
+  ];
+}
+
+export function collectWorkspaceCatalogReferences(
+  rootDir: string,
+  packages: Array<string>,
+): Set<string> {
+  const patterns = workspacePackages(packages);
+  const files = globSync(
+    patterns
+      .filter((pattern) => !pattern.startsWith('!'))
+      .map((pattern) => `${pattern}/package.json`),
+    {
+      cwd: rootDir,
+      exclude: [
+        '**/node_modules/**',
+        ...patterns
+          .filter((pattern) => pattern.startsWith('!'))
+          .map((pattern) => `${pattern.slice(1)}/package.json`),
+      ],
+    },
+  );
+  const references = new Set<string>();
+  for (const file of new Set(['package.json', ...files])) {
+    const pkg = readPackageManifest(join(rootDir, file));
+    for (const field of dependencyFields) {
+      for (const [name, version] of Object.entries(pkg[field] ?? {})) {
+        if (version === 'catalog:' || version === 'catalog:default') {
+          references.add(name);
+        }
+      }
+    }
+  }
+  return references;
+}
 
 function log(message: string) {
   console.log(`[sync-rolldown] ${message}`);
@@ -53,14 +175,14 @@ function error(message: string): never {
 
 const getMajor = (range: string): number | null => {
   const match = range.match(/(\d+)\./);
-  return match ? parseInt(match[1], 10) : null;
+  return match ? Number.parseInt(match[1], 10) : null;
 };
 
 function execCommand(command: string, cwd?: string): string {
   try {
     return execSync(command, {
       cwd,
-      encoding: 'utf-8',
+      encoding: 'utf8',
       stdio: 'pipe',
     }).trim();
   } catch (error) {
@@ -71,7 +193,25 @@ function execCommand(command: string, cwd?: string): string {
   }
 }
 
-function cloneOrResetRepo(repoUrl: string, dir: string, branch: string = 'main', hash?: string) {
+function fetchPinnedCommit(dir: string, hash: string): void {
+  if (spawnSync('git', ['cat-file', '-e', `${hash}^{commit}`], { cwd: dir }).status === 0) {
+    return;
+  }
+  // A pin can name an unmerged pull request, which a branch/tag fetch omits.
+  const result = spawnSync('git', ['fetch', 'origin', hash], { cwd: dir, encoding: 'utf8' });
+  if (result.status !== 0) {
+    throw new Error(
+      `Failed to fetch pinned commit ${hash}: ${result.error?.message ?? result.stderr}`,
+    );
+  }
+}
+
+export function cloneOrResetRepo(
+  repoUrl: string,
+  dir: string,
+  branch: string = 'main',
+  hash?: string,
+) {
   log(`Processing ${dir}...`);
 
   if (existsSync(dir)) {
@@ -80,7 +220,7 @@ function cloneOrResetRepo(repoUrl: string, dir: string, branch: string = 'main',
       // Check if it's a valid git repo
       const result = spawnSync('git', ['rev-parse', '--git-dir'], {
         cwd: dir,
-        encoding: 'utf-8',
+        encoding: 'utf8',
       });
 
       if (result.status !== 0) {
@@ -104,17 +244,18 @@ function cloneOrResetRepo(repoUrl: string, dir: string, branch: string = 'main',
 
       if (hash) {
         // Reset to specific hash
-        log(`Resetting ${dir} to pinned hash ${hash.substring(0, 8)}...`);
+        fetchPinnedCommit(dir, hash);
+        log(`Resetting ${dir} to pinned hash ${hash.slice(0, 8)}...`);
         execCommand(`git checkout ${branch}`, dir);
         execCommand(`git reset --hard ${hash}`, dir);
-        log(`${dir} reset to ${hash.substring(0, 8)}`);
+        log(`${dir} reset to ${hash.slice(0, 8)}`);
       } else {
         // Reset to latest - check if branch is a tag or a branch
         log(`Resetting ${dir} to latest ${branch}...`);
         const isTag =
           spawnSync('git', ['tag', '-l', branch], {
             cwd: dir,
-            encoding: 'utf-8',
+            encoding: 'utf8',
           }).stdout.trim() === branch;
 
         if (isTag) {
@@ -144,16 +285,17 @@ function cloneRepo(repoUrl: string, dir: string, branch: string, hash?: string) 
   log(`Cloning ${repoUrl} (${branch}) into ${dir}...`);
   execCommand(`git clone --branch ${branch} ${repoUrl} ${dir}`);
   if (hash) {
-    log(`Checking out pinned hash ${hash.substring(0, 8)}...`);
+    fetchPinnedCommit(dir, hash);
+    log(`Checking out pinned hash ${hash.slice(0, 8)}...`);
     execCommand(`git reset --hard ${hash}`, dir);
-    log(`${dir} cloned and reset to ${hash.substring(0, 8)}`);
+    log(`${dir} cloned and reset to ${hash.slice(0, 8)}`);
   } else {
     log(`${dir} cloned successfully`);
   }
 }
 
 function createExportTransformer(exportPathPrefix: string, distPathPrefix: string) {
-  return (exportPath: string, exportValue: unknown): [string, ExportValue] => {
+  return (exportPath: string, exportValue: JsonValue | undefined): [string, JsonValue] => {
     if (exportPath === './package.json') {
       return ['', null];
     }
@@ -161,7 +303,7 @@ function createExportTransformer(exportPathPrefix: string, distPathPrefix: strin
     const newExportPath =
       exportPath === '.' ? exportPathPrefix : `${exportPathPrefix}${exportPath.slice(1)}`;
 
-    const transformValue = (value: unknown): ExportValue => {
+    const transformValue = (value: JsonValue | undefined): JsonValue => {
       if (typeof value === 'string') {
         if (value.startsWith('./src/')) {
           return null;
@@ -170,7 +312,7 @@ function createExportTransformer(exportPathPrefix: string, distPathPrefix: strin
       }
 
       if (value && typeof value === 'object') {
-        const result: Record<string, unknown> = {};
+        const result: JsonObject = {};
         for (const [key, val] of Object.entries(value)) {
           if (key === 'dev') {
             continue;
@@ -180,10 +322,10 @@ function createExportTransformer(exportPathPrefix: string, distPathPrefix: strin
             result[key] = transformed;
           }
         }
-        return Object.keys(result).length > 0 ? (result as ExportValue) : null;
+        return Object.keys(result).length > 0 ? result : null;
       }
 
-      return value as ExportValue;
+      return value ?? null;
     };
 
     const newValue = transformValue(exportValue);
@@ -209,11 +351,9 @@ function createExportTransformer(exportPathPrefix: string, distPathPrefix: strin
       return [newExportPath, newValue];
     }
 
-    if (newValue && typeof newValue === 'object') {
-      const importPath = ('import' in newValue ? newValue.import : newValue.default) as
-        | string
-        | undefined;
-      if (importPath && !('types' in newValue)) {
+    if (isObjectValue(newValue)) {
+      const importPath = 'import' in newValue ? newValue.import : newValue.default;
+      if (typeof importPath === 'string' && importPath && !('types' in newValue)) {
         if (importPath.endsWith('.mjs')) {
           newValue.types = importPath.replace(/\.mjs$/, '.d.mts');
         } else if (importPath.endsWith('.js')) {
@@ -232,7 +372,10 @@ const transformPluginutilsExport = createExportTransformer(
   './dist/pluginutils/',
 );
 
-function transformViteExport(exportPath: string, exportValue: unknown): [string, ExportValue] {
+function transformViteExport(
+  exportPath: string,
+  exportValue: JsonValue | undefined,
+): [string, JsonValue] {
   // Skip package.json
   if (exportPath === './package.json') {
     return ['', null];
@@ -242,7 +385,7 @@ function transformViteExport(exportPath: string, exportValue: unknown): [string,
   const newExportPath = exportPath;
 
   // Transform paths in values
-  const transformValue = (value: unknown): ExportValue => {
+  const transformValue = (value: JsonValue | undefined): JsonValue => {
     if (typeof value === 'string') {
       // Transform types paths
       if (value.startsWith('./types/')) {
@@ -255,25 +398,23 @@ function transformViteExport(exportPath: string, exportValue: unknown): [string,
     }
 
     if (value && typeof value === 'object') {
-      const result: Record<string, unknown> = {};
+      const result: JsonObject = {};
       for (const [key, val] of Object.entries(value)) {
         const transformed = transformValue(val);
         if (transformed !== null) {
           result[key] = transformed;
         }
       }
-      return Object.keys(result).length > 0 ? (result as ExportValue) : null;
+      return Object.keys(result).length > 0 ? result : null;
     }
 
-    return value as ExportValue;
+    return value ?? null;
   };
 
   const newValue = transformValue(exportValue);
 
-  if (newValue && typeof newValue === 'object') {
-    const importPath = ('import' in newValue ? newValue.import : newValue.default) as
-      | string
-      | undefined;
+  if (isObjectValue(newValue)) {
+    const importPath = 'import' in newValue ? newValue.import : newValue.default;
     if (importPath && !('types' in newValue) && typeof importPath === 'string') {
       if (importPath.endsWith('.js')) {
         newValue.types = importPath.replace(/\.js$/, '.d.ts');
@@ -289,55 +430,37 @@ function mergePackageExports(
   rolldownPkg: PackageJson,
   rolldownVitePkg: PackageJson,
   pluginutilsPkg: PackageJson,
-): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+): JsonObject {
+  const result: JsonObject = {};
 
-  if (corePkg.exports) {
+  if (isObjectValue(corePkg.exports)) {
     for (const [path, value] of Object.entries(corePkg.exports)) {
       result[path] = value;
     }
   }
 
-  // Add rolldown exports
-  if (rolldownPkg.exports) {
-    for (const [path, value] of Object.entries(rolldownPkg.exports)) {
-      const [newPath, newValue] = transformRolldownExport(path, value);
+  const sources = [
+    [rolldownPkg, transformRolldownExport],
+    [pluginutilsPkg, transformPluginutilsExport],
+    [rolldownVitePkg, transformViteExport],
+  ] as const;
+  for (const [pkg, transform] of sources) {
+    if (!isObjectValue(pkg.exports)) {
+      continue;
+    }
+    for (const [path, value] of Object.entries(pkg.exports)) {
+      const [newPath, newValue] = transform(path, value);
       if (newPath && newValue !== null) {
         result[newPath] = newValue;
       }
     }
   }
 
-  // Add pluginutils exports
-  if (pluginutilsPkg.exports) {
-    for (const [path, value] of Object.entries(pluginutilsPkg.exports)) {
-      const [newPath, newValue] = transformPluginutilsExport(path, value);
-      if (newPath && newValue !== null) {
-        result[newPath] = newValue;
-      }
-    }
-  }
-
-  // Add vite exports
-  if (rolldownVitePkg.exports) {
-    for (const [path, value] of Object.entries(rolldownVitePkg.exports)) {
-      const [newPath, newValue] = transformViteExport(path, value);
-      if (newPath && newValue !== null) {
-        result[newPath] = newValue;
-      }
-    }
-  }
-
-  // Sort exports by key
-  return Object.keys(result)
-    .toSorted()
-    .reduce(
-      (sorted, key) => {
-        sorted[key] = result[key];
-        return sorted;
-      },
-      {} as Record<string, unknown>,
-    );
+  return Object.fromEntries(
+    Object.keys(result)
+      .toSorted()
+      .map((key) => [key, result[key]]),
+  );
 }
 
 export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: PackageJson): void {
@@ -356,8 +479,19 @@ export function syncViteDevtoolsDependencies(corePkg: PackageJson, vitePkg: Pack
   corePkg.peerDependencies[VITE_DEVTOOLS_PACKAGE] = peerRange;
 }
 
+// These packages pair with the oxc crates that this workspace compiles, and
+// `syncCargoOxcVersions` keeps those crates at Rolldown's version. The catalog
+// follows Rolldown's exact pin instead of the newest Oxc release:
+// - `@oxc-project/types` describes the AST that the Rolldown binding returns.
+//   Core bundles Rolldown's declarations, which import it, so a project's
+//   `rolldown` of the same release shares this copy.
+// - `@oxc-project/runtime` provides the helpers that the vendored oxc-node
+//   transformer emits for `vpx`.
+const ROLLDOWN_OXC_PACKAGES = new Set(['@oxc-project/runtime', '@oxc-project/types']);
+
 // Oxc-related packages that should use the higher version on conflict
 const OXC_PACKAGE_PREFIXES = [
+  '@oxc-node/',
   '@oxc-project/',
   '@oxlint/',
   '@oxc-minify/',
@@ -365,30 +499,33 @@ const OXC_PACKAGE_PREFIXES = [
   '@oxc-resolver/',
   '@oxc-transform/',
   '@oxfmt/',
-  '@oxlint-tsgolint/',
 ];
-const OXC_PACKAGES = new Set([
+const SYNCED_PACKAGES = new Set([
+  '@napi-rs/cli',
   'oxc-minify',
   'oxc-parser',
   'oxc-transform',
   'oxfmt',
   'oxlint',
-  'oxlint-tsgolint',
+  'tinybench',
 ]);
 // These packages should always use the highest version
 function syncedPackages(packageName: string): boolean {
-  if (OXC_PACKAGES.has(packageName) || packageName === 'tinybench') {
-    return true;
-  }
-  return OXC_PACKAGE_PREFIXES.some((prefix) => packageName.startsWith(prefix));
+  return (
+    SYNCED_PACKAGES.has(packageName) ||
+    OXC_PACKAGE_PREFIXES.some((prefix) => packageName.startsWith(prefix))
+  );
 }
 
-function mergeSemverVersions(
-  v1: string,
-  v2: string,
-  packageName: string,
-  semver: typeof import('semver'),
-): string {
+function higherMinimumRange(first: string, second: string, verkit: Verkit): string {
+  const firstMinimum = verkit.findMinimumForRange(first);
+  const secondMinimum = verkit.findMinimumForRange(second);
+  return firstMinimum && secondMinimum && verkit.isGreaterThan(secondMinimum, firstMinimum)
+    ? second
+    : first;
+}
+
+function mergeSemverVersions(v1: string, v2: string, packageName: string, verkit: Verkit): string {
   // Handle special cases
   if (v1 === v2) {
     return v1;
@@ -399,12 +536,12 @@ function mergeSemverVersions(
   const isExact2 = v2.startsWith('=');
   if (isExact1 || isExact2) {
     if (isExact1 && isExact2 && v1 !== v2) {
-      // For oxc-related packages, use the higher version
+      // For synced packages, use the higher version
       if (syncedPackages(packageName)) {
         const ver1 = v1.slice(1); // Remove '=' prefix
         const ver2 = v2.slice(1);
-        if (semver.valid(ver1) && semver.valid(ver2)) {
-          const higher = semver.gt(ver1, ver2) ? v1 : v2;
+        if (verkit.normalize(ver1) && verkit.normalize(ver2)) {
+          const higher = verkit.isGreaterThan(ver1, ver2) ? v1 : v2;
           log(`Resolving ${packageName} version conflict: ${v1} vs ${v2} -> ${higher}`);
           return higher;
         }
@@ -424,8 +561,8 @@ function mergeSemverVersions(
     return v1;
   }
 
-  const range1 = semver.validRange(v1);
-  const range2 = semver.validRange(v2);
+  const range1 = verkit.normalizeRange(v1);
+  const range2 = verkit.normalizeRange(v2);
 
   if (!range1 || !range2) {
     log(`Warning: Could not parse semver for ${packageName}: ${v1}, ${v2}. Using ${v1}`);
@@ -452,27 +589,14 @@ function mergeSemverVersions(
     );
   }
 
-  // Both have same major version, return the higher one
-  // Compare the minimum versions
-  const minVersion1 = semver.minVersion(range1);
-  const minVersion2 = semver.minVersion(range2);
-
-  if (minVersion1 && minVersion2) {
-    if (semver.gt(minVersion1, minVersion2)) {
-      return v1;
-    } else if (semver.gt(minVersion2, minVersion1)) {
-      return v2;
-    }
-  }
-
-  return v1;
+  return higherMinimumRange(v1, v2, verkit);
 }
 
 // Parse a minimumReleaseAgeExclude entry (`<name>` or `<name>@<version>`) into
 // its package name and optional version. The version separator is the LAST `@`
 // whose index is > 0, so a scoped name's leading `@` is never split on:
 // `@oxc-project/runtime@0.134.0` -> name `@oxc-project/runtime`, version `0.134.0`.
-function parseExcludeEntry(entry: string): { name: string; version?: string } {
+function parseExcludeEntry(entry: string) {
   const at = entry.lastIndexOf('@');
   if (at > 0) {
     return { name: entry.slice(0, at), version: entry.slice(at + 1) };
@@ -483,10 +607,10 @@ function parseExcludeEntry(entry: string): { name: string; version?: string } {
 // Build a matcher for a version-less name pattern. The exclude list only ever
 // uses the `*` wildcard, so a tiny *-only glob (escape regex specials, `*` ->
 // `.*`, anchored) is enough and keeps `minimatch` out of this module: it is
-// loaded via dynamic import before the yaml/semver install fallback runs, so a
+// loaded via dynamic import before the yaml/verkit install fallback runs, so a
 // top-level dependency import could fail on a clean clone.
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replaceAll(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*');
+  const escaped = pattern.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`).replaceAll('*', '.*');
   return new RegExp(`^${escaped}$`);
 }
 
@@ -496,10 +620,10 @@ function globToRegExp(pattern: string): RegExp {
 // - Drop versioned entries (`name@version`) whose package name is already
 //   covered by a version-less pattern anywhere in the merged set, since pnpm
 //   excludes every version under the broader rule.
-function mergeMinimumReleaseAgeExclude(entries: string[]): string[] {
+function mergeMinimumReleaseAgeExclude(entries: Array<string>): Array<string> {
   // Dedupe exact-string duplicates (Set preserves insertion order) and parse
   // each entry once.
-  const parsed = [...new Set(entries)].map((entry) => {
+  const parsed = Array.from(new Set(entries), (entry) => {
     const { name, version } = parseExcludeEntry(entry);
     return { entry, name, version };
   });
@@ -516,40 +640,65 @@ function mergeMinimumReleaseAgeExclude(entries: string[]): string[] {
     .map((p) => p.entry);
 }
 
+interface CatalogMergeOptions {
+  catalogReferences?: ReadonlySet<string>;
+  tsdownDtsRange?: string;
+}
+
 export function mergePnpmWorkspaces(
   main: PnpmWorkspace,
   rolldown: PnpmWorkspace,
   rolldownVite: PnpmWorkspace,
-  semver: typeof import('semver'),
+  vitePackage: PackageJson,
+  verkit: Verkit,
+  { catalogReferences, tsdownDtsRange }: CatalogMergeOptions = {},
 ): PnpmWorkspace {
   const result: PnpmWorkspace = { ...main };
 
-  // Merge packages array
-  const packagesSet = new Set(main.packages || []);
-  // Add rolldown packages
-  packagesSet.add(ROLLDOWN_DIR);
-  packagesSet.add(`${ROLLDOWN_DIR}/packages/*`);
-  // Add vite packages
-  packagesSet.add(VITE_DIR);
-  packagesSet.add(`${VITE_DIR}/packages/*`);
-  result.packages = Array.from(packagesSet);
+  result.packages = workspacePackages(main.packages);
 
   // The upgrade script selects the latest supported Vitest release and updates
   // the runtime constant with it. Upstream catalogs must not replace that pin.
   const vitestVersion = main.catalog?.vitest;
-  const catalog: Record<string, string> = {};
+  // Vite declares its compiler in the root package.json, outside its catalog.
+  // Follow that range exactly, even when Rolldown still uses an older major.
+  const typescriptSpecifier = vitePackage.devDependencies?.typescript;
+  const typescriptRange =
+    typescriptSpecifier === 'catalog:' ? rolldownVite.catalog?.typescript : typescriptSpecifier;
+  if (!typescriptRange || !verkit.normalizeRange(typescriptRange)) {
+    throw new Error('Vite must declare a valid TypeScript devDependency range');
+  }
+  const catalog: NonNullable<PnpmWorkspace['catalog']> = { typescript: typescriptRange };
+  // The CLI builds declarations with the catalog plugin and bundles tsdown's copy.
+  // Recompute the shared range from both consumers on each sync.
+  if (tsdownDtsRange) {
+    const rolldownDtsRange = rolldown.catalog?.[DTS_PLUGIN];
+    catalog[DTS_PLUGIN] = rolldownDtsRange
+      ? higherMinimumRange(rolldownDtsRange, tsdownDtsRange, verkit)
+      : tsdownDtsRange;
+  }
+  const upstreamCatalogPackages = new Set<string>();
   for (const workspace of [main, rolldown, rolldownVite]) {
     for (const [pkg, version] of Object.entries(workspace.catalog || {})) {
+      if (catalogReferences && !catalogReferences.has(pkg)) {
+        continue;
+      }
+      if (pkg === 'typescript' || (pkg === DTS_PLUGIN && tsdownDtsRange)) {
+        continue;
+      }
       if (REMOVED_VITEST_PACKAGES.has(pkg)) {
         // Unused upstream entries are harmless; actual dependency uses fail in
         // alignVendoredVitestDependencies instead of reinstalling removed packages.
         continue;
       }
-      if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
+      if (ROLLDOWN_OXC_PACKAGES.has(pkg)) {
+        // Keep the first declaration; the Rolldown pin replaces it after this loop.
+        catalog[pkg] ??= version;
+      } else if (VITEST_EXACT_VERSION_PACKAGES.has(pkg)) {
         if (
           !vitestVersion ||
           !/^5\.\d+\.\d+$/.test(vitestVersion) ||
-          semver.valid(vitestVersion) !== vitestVersion
+          verkit.normalize(vitestVersion) !== vitestVersion
         ) {
           throw new Error('The root Vitest catalog entry must be an exact stable v5 version');
         }
@@ -558,11 +707,33 @@ export function mergePnpmWorkspaces(
         // This community provider does not share the official release schedule.
         catalog[pkg] = main.catalog[pkg];
       } else {
-        catalog[pkg] = catalog[pkg]
-          ? mergeSemverVersions(catalog[pkg], version, pkg, semver)
-          : version;
+        // Upstream owns ordinary catalog entries, including downgrades. Merge
+        // only declarations from both upstreams or packages whose explicit
+        // policy keeps the higher version selected by this workspace.
+        const mergeExisting = syncedPackages(pkg) || upstreamCatalogPackages.has(pkg);
+        catalog[pkg] =
+          catalog[pkg] && mergeExisting
+            ? mergeSemverVersions(catalog[pkg], version, pkg, verkit)
+            : version;
+      }
+      if (workspace !== main) {
+        upstreamCatalogPackages.add(pkg);
       }
     }
+  }
+  for (const pkg of ROLLDOWN_OXC_PACKAGES) {
+    const declared = catalog[pkg];
+    if (!declared) {
+      continue;
+    }
+    const rolldownVersion = rolldown.catalog?.[pkg];
+    if (!rolldownVersion) {
+      throw new Error(`Rolldown must declare ${pkg} in its catalog`);
+    }
+    if (declared !== rolldownVersion) {
+      log(`Using Rolldown's ${pkg} pin: ${declared} -> ${rolldownVersion}`);
+    }
+    catalog[pkg] = rolldownVersion;
   }
 
   // Remove vite from catalog
@@ -570,6 +741,7 @@ export function mergePnpmWorkspaces(
 
   // Sort catalog keys alphabetically
   result.catalog = Object.keys(catalog)
+    .filter((pkg) => !catalogReferences || catalogReferences.has(pkg))
     .toSorted()
     .reduce(
       (sorted, key) => {
@@ -578,6 +750,22 @@ export function mergePnpmWorkspaces(
       },
       {} as Record<string, string>,
     );
+
+  // Vite's language-tooling overrides keep legacy compiler API consumers working.
+  const typescriptOverrides = Object.fromEntries(
+    Object.entries(rolldownVite.overrides ?? {}).filter(([selector]) =>
+      />typescript(?:@|$)/.test(selector),
+    ),
+  );
+
+  // Rolldown's build uses the compiler API from its own TypeScript range.
+  // Its catalog reference must not pick up Vite's compiler after the merge.
+  if (rolldown.catalog?.typescript) {
+    typescriptOverrides['rolldown>typescript'] = rolldown.catalog.typescript;
+  }
+  if (Object.keys(typescriptOverrides).length > 0) {
+    result.overrides = { ...result.overrides, ...typescriptOverrides };
+  }
 
   // Merge minimumReleaseAgeExclude
   result.minimumReleaseAgeExclude = mergeMinimumReleaseAgeExclude([
@@ -628,14 +816,11 @@ export function mergePnpmWorkspaces(
   return result;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 // Read the string key of a `Pair`. Keys parsed from source are `Scalar` nodes
 // (`key.value`); keys added via `map.set(name, ...)` are plain strings.
-function pairKey(pair: import('yaml').Pair, yaml: typeof import('yaml')): unknown {
-  return yaml.isScalar(pair.key) ? pair.key.value : pair.key;
+function pairKey(pair: Pair, yaml: WorkspaceYaml) {
+  const key: unknown = yaml.isScalar(pair.key) ? pair.key.value : pair.key;
+  return typeof key === 'string' ? key : undefined;
 }
 
 // Reconcile a plain `value` object back INTO an existing `YAMLMap` node so that
@@ -646,16 +831,12 @@ function pairKey(pair: import('yaml').Pair, yaml: typeof import('yaml')): unknow
 // order (the merge sorts `catalog` alphabetically), which also drops any key that
 // no longer exists in the merged value, while keeping the existing `Pair` objects
 // so comments stay attached.
-function reconcileMap(
-  mapNode: import('yaml').YAMLMap,
-  value: Record<string, unknown>,
-  yaml: typeof import('yaml'),
-): void {
+function reconcileMap(mapNode: YAMLMap, value: YamlMapping, yaml: WorkspaceYaml): void {
   const keys = Object.keys(value);
   for (const key of keys) {
     const existing = mapNode.get(key, true);
     const next = value[key];
-    if (yaml.isMap(existing) && isPlainObject(next)) {
+    if (yaml.isMap(existing) && isYamlMapping(next)) {
       // Recurse so nested comments survive instead of replacing the whole node.
       reconcileMap(existing, next, yaml);
     } else {
@@ -679,18 +860,22 @@ export function mergeWorkspaceYaml(
   mainSrc: string,
   rolldownSrc: string,
   rolldownViteSrc: string,
-  yaml: typeof import('yaml'),
-  semver: typeof import('semver'),
+  vitePackage: PackageJson,
+  yaml: WorkspaceYaml,
+  verkit: Verkit,
+  options?: CatalogMergeOptions,
 ): string {
   const mainDoc = yaml.parseDocument(mainSrc);
-  const rolldown = yaml.parse(rolldownSrc) as PnpmWorkspace | null;
-  const rolldownVite = yaml.parse(rolldownViteSrc) as PnpmWorkspace | null;
+  const rolldown = workspaceFromYaml(yaml.parse(rolldownSrc));
+  const rolldownVite = workspaceFromYaml(yaml.parse(rolldownViteSrc));
 
   const merged = mergePnpmWorkspaces(
-    (mainDoc.toJSON() as PnpmWorkspace) ?? {},
-    rolldown ?? {},
-    rolldownVite ?? {},
-    semver,
+    workspaceFromYaml(mainDoc.toJSON()),
+    rolldown,
+    rolldownVite,
+    vitePackage,
+    verkit,
+    options,
   );
 
   const stringifyOptions = { lineWidth: -1, singleQuote: true } as const;
@@ -703,43 +888,6 @@ export function mergeWorkspaceYaml(
   reconcileMap(mainDoc.contents, merged, yaml);
 
   return mainDoc.toString(stringifyOptions);
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// Parse every `oxc*` crate version from a Cargo.toml in a single pass, keyed by
-// crate name. Handles both the bare `oxc_x = "X"` form and the inline-table
-// `oxc = { version = "X", features = [...] }` form (which may span lines, but
-// always lists `version` before its `[...]` feature array, so `[^}]*?` reaches
-// it without crossing the closing `}`).
-function parseCargoOxcVersions(src: string): Map<string, string> {
-  const versions = new Map<string, string>();
-  const re = /^\s*(oxc[\w-]*)\s*=\s*(?:"([^"]+)"|\{[^}]*?version\s*=\s*"([^"]+)")/gm;
-  for (let m = re.exec(src); m; m = re.exec(src)) {
-    versions.set(m[1], m[2] ?? m[3]);
-  }
-  return versions;
-}
-
-// Replace the version of a single crate entry in-place, preserving features,
-// formatting, and surrounding text. Only the first matching entry is rewritten.
-function replaceCargoCrateVersion(src: string, key: string, newVersion: string): string {
-  const escaped = escapeRegExp(key);
-  const bareRe = new RegExp(`^(\\s*${escaped}\\s*=\\s*")[^"]+(")`, 'm');
-  if (bareRe.test(src)) {
-    return src.replace(bareRe, `$1${newVersion}$2`);
-  }
-  const tableStart = new RegExp(`^\\s*${escaped}\\s*=\\s*\\{`, 'm').exec(src);
-  if (!tableStart) {
-    return src;
-  }
-  const start = tableStart.index;
-  const close = src.indexOf('}', start);
-  const end = close >= 0 ? close : src.length;
-  const table = src.slice(start, end).replace(/(version\s*=\s*")[^"]+(")/, `$1${newVersion}$2`);
-  return src.slice(0, start) + table + src.slice(end);
 }
 
 export interface CargoOxcChange {
@@ -759,22 +907,15 @@ export interface CargoOxcChange {
 // `oxc` version. Crates with an independent pin rolldown does not declare are
 // left untouched. Only the `[workspace.dependencies]` section is edited so that
 // `[patch.*]` overrides are never rewritten.
-export function syncCargoOxcVersions(
-  mainCargoSrc: string,
-  rolldownCargoSrc: string,
-): { content: string; changes: CargoOxcChange[] } {
-  const changes: CargoOxcChange[] = [];
+export function syncCargoOxcVersions(mainCargoSrc: string, rolldownCargoSrc: string) {
+  const changes: Array<CargoOxcChange> = [];
 
-  const header = '[workspace.dependencies]';
-  const headerIdx = mainCargoSrc.indexOf(header);
-  if (headerIdx < 0) {
+  const bounds = findWorkspaceDependencies(mainCargoSrc);
+  if (!bounds) {
     return { content: mainCargoSrc, changes };
   }
-  const afterHeader = headerIdx + header.length;
-  const nextHeader = mainCargoSrc.slice(afterHeader).search(/\n\[[^\]\n]+\]/);
-  const sectionEnd = nextHeader < 0 ? mainCargoSrc.length : afterHeader + nextHeader;
 
-  let section = mainCargoSrc.slice(headerIdx, sectionEnd);
+  let section = mainCargoSrc.slice(bounds.start, bounds.end);
 
   const mainVersions = parseCargoOxcVersions(section);
   const rolldownVersions = parseCargoOxcVersions(rolldownCargoSrc);
@@ -800,33 +941,38 @@ export function syncCargoOxcVersions(
     return { content: mainCargoSrc, changes };
   }
 
-  const content = mainCargoSrc.slice(0, headerIdx) + section + mainCargoSrc.slice(sectionEnd);
+  const content = mainCargoSrc.slice(0, bounds.start) + section + mainCargoSrc.slice(bounds.end);
   return { content, changes };
 }
 
-// Rewrite the root Cargo.toml oxc pins in place to match the freshly cloned
-// rolldown, so the bumped rolldown source compiles against the same oxc release.
-function syncCargoOxcWithRolldown(rootDir: string): void {
+// Rewrite the root Cargo.toml in place to match the freshly cloned rolldown, so the
+// bumped rolldown source finds every dependency it inherits and compiles against the
+// same oxc release.
+function syncCargoWithRolldown(rootDir: string): void {
   const mainCargoPath = join(rootDir, 'Cargo.toml');
   const rolldownCargoPath = join(rootDir, ROLLDOWN_DIR, 'Cargo.toml');
   if (!existsSync(mainCargoPath) || !existsSync(rolldownCargoPath)) {
     return;
   }
 
-  const { content, changes } = syncCargoOxcVersions(
-    readFileSync(mainCargoPath, 'utf-8'),
-    readFileSync(rolldownCargoPath, 'utf-8'),
+  const rolldownCargoSrc = readFileSync(rolldownCargoPath, 'utf8');
+  const inherited = new Set(
+    globSync(`${ROLLDOWN_DIR}/crates/*/Cargo.toml`, { cwd: rootDir }).flatMap((file) =>
+      parseInheritedDependencies(readFileSync(join(rootDir, file), 'utf8')),
+    ),
   );
-  if (changes.length === 0) {
-    log('✓ Cargo.toml oxc versions already in sync');
+  const oxc = syncCargoOxcVersions(readFileSync(mainCargoPath, 'utf8'), rolldownCargoSrc);
+  const shared = syncCargoRolldownDependencies(oxc.content, rolldownCargoSrc, inherited);
+  if (oxc.changes.length === 0 && shared.changes.length === 0) {
+    log('✓ Cargo.toml already in sync with rolldown');
     return;
   }
 
-  writeFileSync(mainCargoPath, content, 'utf-8');
-  for (const change of changes) {
-    log(`  ${change.key}: ${change.from} -> ${change.to}`);
+  writeFileSync(mainCargoPath, shared.content, 'utf8');
+  for (const change of [...oxc.changes, ...shared.changes]) {
+    log(`  ${change.key}: ${change.from ?? '(new)'} -> ${change.to}`);
   }
-  log('✓ Cargo.toml oxc versions updated; run `cargo update` to refresh Cargo.lock');
+  log('✓ Cargo.toml updated; run `cargo update --workspace` to refresh Cargo.lock');
 }
 
 export async function syncRemote() {
@@ -846,19 +992,20 @@ export async function syncRemote() {
 
   // Get the root directory (assuming script is run from root)
   const rootDir = process.cwd();
+  // Each upstream checkout and its pin in `.upstream-versions.json`.
+  const upstreamRepos = [
+    [ROLLDOWN_DIR, upstreamVersions.rolldown],
+    [VITE_DIR, upstreamVersions.vite],
+    [OXC_NODE_DIR, upstreamVersions['oxc-node']],
+  ] as const;
 
   if (values.clean) {
     log('Cleaning existing repositories...');
-    if (existsSync(join(rootDir, ROLLDOWN_DIR))) {
-      rmSync(join(rootDir, ROLLDOWN_DIR), { recursive: true, force: true });
-      log(`Removed ${ROLLDOWN_DIR}`);
-    }
-    if (existsSync(join(rootDir, VITE_DIR))) {
-      rmSync(join(rootDir, VITE_DIR), {
-        recursive: true,
-        force: true,
-      });
-      log(`Removed ${VITE_DIR}`);
+    for (const [dir] of upstreamRepos) {
+      if (existsSync(join(rootDir, dir))) {
+        rmSync(join(rootDir, dir), { recursive: true, force: true });
+        log(`Removed ${dir}`);
+      }
     }
     // Clean up legacy 'rolldown-vite' directory (renamed to 'vite')
     const legacyViteDir = join(rootDir, 'rolldown-vite');
@@ -868,35 +1015,14 @@ export async function syncRemote() {
     }
   }
 
-  // Clone or reset repos
-  cloneOrResetRepo(
-    upstreamVersions.rolldown.repo,
-    join(rootDir, ROLLDOWN_DIR),
-    upstreamVersions.rolldown.branch,
-    upstreamVersions.rolldown.hash,
-  );
-  cloneOrResetRepo(
-    upstreamVersions['vite'].repo,
-    join(rootDir, VITE_DIR),
-    upstreamVersions['vite'].branch,
-    upstreamVersions['vite'].hash,
-  );
-
-  // Dynamically import dependencies after git clone. Capture the whole `yaml`
-  // module (we need `yaml.parseDocument` to preserve comments).
-  let yaml: typeof import('yaml');
-  let semver: typeof import('semver');
-
-  try {
-    yaml = await import('yaml');
-    semver = await import('semver');
-  } catch {
-    log('Dependencies not found, running pnpm install...');
-    execCommand('pnpm install --no-frozen-lockfile', rootDir);
-    log('Retrying imports...');
-    yaml = await import('yaml');
-    semver = await import('semver');
+  for (const [dir, { repo, branch, hash }] of upstreamRepos) {
+    cloneOrResetRepo(repo, join(rootDir, dir), branch, hash);
   }
+  mergeViteCanary(rootDir);
+
+  // oxc-node shares the root Oxc pins, which follow the vendored Rolldown.
+  syncCargoWithRolldown(rootDir);
+  patchOxcNode(rootDir);
 
   log('Reading pnpm-workspace.yaml files...');
 
@@ -904,40 +1030,54 @@ export async function syncRemote() {
   const rolldownWorkspacePath = join(rootDir, ROLLDOWN_DIR, 'pnpm-workspace.yaml');
   const rolldownViteWorkspacePath = join(rootDir, VITE_DIR, 'pnpm-workspace.yaml');
 
-  const mainSrc = readFileSync(mainWorkspacePath, 'utf-8');
-  const rolldownSrc = readFileSync(rolldownWorkspacePath, 'utf-8');
-  const rolldownViteSrc = readFileSync(rolldownViteWorkspacePath, 'utf-8');
+  const { yaml, verkit, mainSrc, mainWorkspace, tsdownDtsRange } = await loadWorkspaceDependencies(
+    rootDir,
+    mainWorkspacePath,
+  ).catch(() => {
+    log('Installing workspace dependencies before sync...');
+    execCommand('pnpm install --no-frozen-lockfile', rootDir);
+    return loadWorkspaceDependencies(rootDir, mainWorkspacePath);
+  });
+  const rolldownSrc = readFileSync(rolldownWorkspacePath, 'utf8');
+  const rolldownViteSrc = readFileSync(rolldownViteWorkspacePath, 'utf8');
+  const viteRootPackage = readPackageManifest(join(rootDir, VITE_DIR, 'package.json'));
+  const catalogReferences = collectWorkspaceCatalogReferences(
+    rootDir,
+    mainWorkspace.packages ?? [],
+  );
 
   log('Merging pnpm-workspace.yaml files...');
 
   // Merge upstream catalogs into the main workspace while preserving its comments.
-  const yamlContent = mergeWorkspaceYaml(mainSrc, rolldownSrc, rolldownViteSrc, yaml, semver);
+  const yamlContent = mergeWorkspaceYaml(
+    mainSrc,
+    rolldownSrc,
+    rolldownViteSrc,
+    viteRootPackage,
+    yaml,
+    verkit,
+    { catalogReferences, tsdownDtsRange },
+  );
 
-  const vitestVersion = (yaml.parse(yamlContent) as PnpmWorkspace).catalog?.vitest;
-  if (!vitestVersion || !semver.valid(vitestVersion)) {
+  const vitestVersion = workspaceFromYaml(yaml.parse(yamlContent)).catalog?.vitest;
+  if (!vitestVersion || !verkit.normalize(vitestVersion)) {
     throw new Error('The Vitest catalog entry must be an exact version');
   }
-  writeFileSync(mainWorkspacePath, yamlContent, 'utf-8');
+  writeFileSync(mainWorkspacePath, yamlContent, 'utf8');
   alignVendoredVitestDependencies(rootDir, vitestVersion);
 
   log('✓ pnpm-workspace.yaml updated successfully!');
 
   const corePackagePath = join(rootDir, CORE_PACKAGE_PATH, 'package.json');
   const rolldownVitePackagePath = join(rootDir, VITE_DIR, 'packages', 'vite', 'package.json');
-  const corePackage = JSON.parse(readFileSync(corePackagePath, 'utf-8')) as PackageJson;
-  const rolldownVitePackage = JSON.parse(
-    readFileSync(rolldownVitePackagePath, 'utf-8'),
-  ) as PackageJson;
+  const corePackage = readPackageManifest(corePackagePath);
+  const rolldownVitePackage = readPackageManifest(rolldownVitePackagePath);
 
   syncViteDevtoolsDependencies(corePackage, rolldownVitePackage);
-  writeFileSync(corePackagePath, JSON.stringify(corePackage, null, 2) + '\n', 'utf-8');
+  writeFileSync(corePackagePath, JSON.stringify(corePackage, null, 2) + '\n', 'utf8');
   log('✓ package.json Vite DevTools ranges updated successfully!');
 
   execCommand('pnpm install --no-frozen-lockfile', rootDir);
-
-  // Keep the root Cargo.toml oxc pins in lockstep with the vendored rolldown.
-  log('Syncing Cargo.toml oxc versions with rolldown...');
-  syncCargoOxcWithRolldown(rootDir);
 
   // Merge package.json exports
   log('Merging package.json exports...');
@@ -954,10 +1094,8 @@ export async function syncRemote() {
     'package.json',
   );
 
-  const rolldownPackage = JSON.parse(readFileSync(rolldownPackagePath, 'utf-8')) as PackageJson;
-  const pluginutilsPackage = JSON.parse(
-    readFileSync(pluginutilsPackagePath, 'utf-8'),
-  ) as PackageJson;
+  const rolldownPackage = readPackageManifest(rolldownPackagePath);
+  const pluginutilsPackage = readPackageManifest(pluginutilsPackagePath);
 
   const mergedExports = mergePackageExports(
     corePackage,
@@ -966,16 +1104,10 @@ export async function syncRemote() {
     pluginutilsPackage,
   );
 
-  // additional tsdown exports (vp pack)
-  mergedExports['./pack'] = {
-    default: './dist/tsdown/index.js',
-    types: './dist/tsdown/index-types.d.ts',
-  };
-
   // Update CLI package.json with merged exports
   corePackage.exports = mergedExports;
 
-  writeFileSync(corePackagePath, JSON.stringify(corePackage, null, 2) + '\n', 'utf-8');
+  writeFileSync(corePackagePath, JSON.stringify(corePackage, null, 2) + '\n', 'utf8');
 
   log('✓ package.json exports updated successfully!');
 

@@ -1,0 +1,9 @@
+{
+  "name": "pack-workspace",
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "build:a": "vp pack --filter a --logLevel silent"
+  }
+}

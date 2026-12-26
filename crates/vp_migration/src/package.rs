@@ -8,6 +8,7 @@ use crate::{
     eslint::rewrite_eslint_script,
     prettier::rewrite_prettier_script,
     script_rewrite::{rewrite_bunx_commands, rewrite_pack_flags},
+    vite_command::move_vite_command,
 };
 
 // Marker to replace "cross-env " before ast-grep processing
@@ -29,9 +30,16 @@ fn rewrite_script(script: &str, rules: &[RuleConfig<SupportLang>]) -> String {
 
     // Step 2: Rewrite commands behind bunx only when their inner command
     // matches an active rule, then process ordinary commands.
-    let rewritten_bunx =
-        rewrite_bunx_commands(&preprocessed, |inner| ast_grep::apply_loaded_rules(inner, rules));
-    let result = rewrite_pack_flags(&ast_grep::apply_loaded_rules(&rewritten_bunx, rules));
+    let rewrites_vite = rules.iter().any(|rule| rule.id == "replace-vite-subcommand");
+    let apply_rules = |script: &str| {
+        if rewrites_vite {
+            ast_grep::apply_loaded_rules(&move_vite_command(script), rules)
+        } else {
+            ast_grep::apply_loaded_rules(script, rules)
+        }
+    };
+    let rewritten_bunx = rewrite_bunx_commands(&preprocessed, apply_rules);
+    let result = rewrite_pack_flags(&apply_rules(&rewritten_bunx));
 
     // Step 3: Replace cross-env marker back with "cross-env " (only if we replaced it)
 
@@ -110,6 +118,99 @@ pub fn rewrite_scripts(scripts_json: &str, rules_yaml: &str) -> Result<Option<St
 mod tests {
     use super::*;
 
+    fn assert_bash_syntax(script: &str) {
+        #[cfg(unix)]
+        {
+            let output = std::process::Command::new("bash")
+                .args(["-n", "-c", script])
+                .output()
+                .expect("bash is required to check migrated script syntax");
+            assert!(
+                output.status.success(),
+                "invalid Bash script: {script}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = script;
+    }
+
+    fn assert_conditional_redirects(
+        rewrite: impl Fn(&str) -> Result<Option<String>, vp_error::Error>,
+        command: &str,
+        replacement: &str,
+    ) {
+        for (input, expected) in [
+            ("[[ -d src ]] 2>/dev/null && COMMAND", "[[ -d src ]] 2> /dev/null && REPLACEMENT"),
+            (
+                "[[ -d src ]] 2>/dev/null 1>&2 && COMMAND",
+                "[[ -d src ]] 2> /dev/null 1>& 2 && REPLACEMENT",
+            ),
+            ("[[ -d src ]] >/dev/null && COMMAND", "[[ -d src ]] > /dev/null && REPLACEMENT"),
+            (
+                "if [[ -d src ]] 2>/dev/null; then COMMAND; fi",
+                "if [[ -d src ]] 2> /dev/null; then REPLACEMENT; fi",
+            ),
+            (
+                "([[ -d src ]] 2>/dev/null && COMMAND)",
+                "( [[ -d src ]] 2> /dev/null && REPLACEMENT )",
+            ),
+            (
+                "[[ -d src ]] 2>/dev/null && bunx COMMAND",
+                "[[ -d src ]] 2> /dev/null && bunx REPLACEMENT",
+            ),
+            (
+                "echo '[[ -d src ]]2>/dev/null' && [[ -d src ]] 2>/dev/null && COMMAND",
+                "echo '[[ -d src ]]2>/dev/null' && [[ -d src ]] 2> /dev/null && REPLACEMENT",
+            ),
+            (
+                "[[ -n ']]2>' ]] 2>/dev/null && COMMAND",
+                "[[ -n ']]2>' ]] 2> /dev/null && REPLACEMENT",
+            ),
+            ("echo \"literal ]]2>\" && COMMAND", "echo \"literal ]]2>\" && REPLACEMENT"),
+        ] {
+            let input = input.replace("COMMAND", command);
+            let expected = expected.replace("REPLACEMENT", replacement);
+            assert_bash_syntax(&input);
+            let scripts = serde_json::json!({ "check": input }).to_string();
+            let rewritten = rewrite(&scripts).unwrap().expect("script should be migrated");
+            let value: Value = serde_json::from_str(&rewritten).unwrap();
+            let actual = value["check"].as_str().unwrap();
+            assert_eq!(actual, expected, "input: {input}");
+            assert_bash_syntax(actual);
+            assert!(rewrite(&rewritten).unwrap().is_none(), "migration should be idempotent");
+        }
+
+        let unchanged =
+            serde_json::json!({ "check": "[[ -d src ]] 2>/dev/null && echo  unchanged" })
+                .to_string();
+        assert!(rewrite(&unchanged).unwrap().is_none());
+    }
+
+    #[test]
+    fn eslint_preserves_conditional_redirects() {
+        assert_conditional_redirects(crate::rewrite_eslint, "eslint --cache .", "vp lint .");
+    }
+
+    #[test]
+    fn prettier_preserves_conditional_redirects() {
+        assert_conditional_redirects(crate::rewrite_prettier, "prettier --write .", "vp fmt .");
+    }
+
+    #[test]
+    fn pack_preserves_conditional_redirects() {
+        assert_conditional_redirects(
+            |scripts| {
+                crate::rewrite_scripts(
+                    scripts,
+                    include_str!("../../../packages/cli/rules/vite-tools.yml"),
+                )
+            },
+            "vp pack --public-dir public",
+            "vp pack --copy public",
+        );
+    }
+
     #[test]
     fn migrate_pack_copy_flag() {
         let rules =
@@ -141,7 +242,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn migrate_vite_root_and_serve() {
+        let rules =
+            ast_grep::load_rules(include_str!("../../../packages/cli/rules/vite-tools.yml"))
+                .unwrap();
+        for (input, expected) in [
+            // `vite [root]`: a path is the project root, not a subcommand
+            ("vite .", "vp dev ."),
+            ("vite ./site --open", "vp dev ./site --open"),
+            ("vite ../shared --port 3000", "vp dev ../shared --port 3000"),
+            ("vite src/app", "vp dev src/app"),
+            ("vite /srv/app", "vp dev /srv/app"),
+            ("FOO=bar vite ./site", "FOO=bar vp dev ./site"),
+            // `vite serve` is Vite's alias of `vite dev`
+            ("vite serve", "vp dev"),
+            ("vite serve --port 3000", "vp dev --port 3000"),
+            ("vite serve ./site", "vp dev ./site"),
+            ("NODE_ENV=development vite serve", "NODE_ENV=development vp dev"),
+            ("vite build && vite serve", "vp build && vp dev"),
+            // unchanged behavior
+            ("vite", "vp dev"),
+            ("vite --port 3000", "vp dev --port 3000"),
+            ("vite build", "vp build"),
+            ("vite build ./site", "vp build ./site"),
+            ("vite preview --port 4173", "vp preview --port 4173"),
+            ("vite test", "vp test"),
+            ("vite --version", "vp --version"),
+            ("vite build && serve dist", "vp build && serve dist"),
+            ("npx vite serve", "npx vite serve"),
+            // Vite also accepts the command after its options
+            ("vite --mode production build", "vp build --mode production"),
+            (
+                "vue-tsc && NODE_ENV=x vite -c \"my config.ts\" --emptyOutDir build --outDir out && serve",
+                "vue-tsc && NODE_ENV=x vp build -c \"my config.ts\" --emptyOutDir --outDir out && serve",
+            ),
+            ("vite --base=/app/ -m=x 'build' ./site", "vp build --base=/app/ -m=x ./site"),
+            (
+                "vite --base \"/my app/\" --mode $(node mode.js) build",
+                "vp build --base \"/my app/\" --mode $(node mode.js)",
+            ),
+            ("vite --port 4173 preview", "vp preview --port 4173"),
+            ("vite --host --port 3000 serve", "vp dev --host --port 3000"),
+            ("vite --force dev", "vp dev --force"),
+            ("vite --watch build dev", "vp build --watch dev"),
+            ("vite --watch true --mode 0 build>log", "vp build --watch true --mode 0 >log"),
+            ("vite --mode x build; vite --mode y build", "vp build --mode x; vp build --mode y"),
+            ("vite --mode x \\\n  build", "vp build --mode x \\\n "),
+            ("vite >log build", "vp build >log"),
+            ("vite --base= --clearScreen=false build", "vp build --base= --clearScreen=false"),
+            ("vite --bypassLock build", "vp build --bypassLock"),
+            ("vite -m=测试 --version build", "vp build -m=测试 --version"),
+            ("cross-env A=1 vite --mode x build", "cross-env A=1 vp build --mode x"),
+            ("bunx --bun vite --mode x build", "bunx --bun vp build --mode x"),
+            // Here `build` is the value of an option, a folder, or another command's argument
+            ("vite --mode build", "vp dev --mode build"),
+            ("vite --mode x --open build", "vp dev --mode x --open build"),
+            ("vite --strictPort build", "vp dev --strictPort build"),
+            ("vite --mode x ./build", "vp dev --mode x ./build"),
+            ("vite --mode x ./site build", "vp dev --mode x ./site build"),
+            ("vite --mode x -- build", "vp dev --mode x -- build"),
+            ("vite --mode x '\"build\"'", "vp dev --mode x '\"build\"'"),
+            ("vite -m=w false build", "vp dev -m=w false build"),
+            ("vite --mode= build", "vp dev --mode= build"),
+            ("vite --base='' build", "vp dev --base='' build"),
+            ("vite --clearScreen=0 build", "vp dev --clearScreen=0 build"),
+            ("vite --strictPort=preview build", "vp dev --strictPort=preview build"),
+            ("vite --mode x optimize", "vp dev --mode x optimize"),
+            ("vite --port $(node port.js preview 1)", "vp dev --port $(node port.js preview 1)"),
+            ("echo vite --mode x build", "echo vite --mode x build"),
+        ] {
+            let actual = rewrite_script(input, &rules);
+            assert_eq!(actual, expected, "{input}");
+            assert_eq!(rewrite_script(&actual, &rules), actual, "{input} (idempotent)");
+        }
+    }
+
     const RULES_YAML: &str = r#"
+# vite serve => vp dev (`serve` is Vite's alias of `dev`; vp has no `serve` command)
+---
+id: replace-vite-serve
+language: bash
+rule:
+  kind: word
+  regex: '^serve$'
+  follows:
+    kind: command_name
+    regex: '^vite$'
+fix: dev
+
 # vite --version / vite -v => vp --version / vp -v (global flags, not dev-specific)
 ---
 id: replace-vite-version
@@ -166,8 +355,9 @@ rule:
   inside:
     kind: command
     not:
-      # ignore non-flag arguments (subcommands like build, test, etc.)
-      regex: 'vite\s+[^-]'
+      # ignore subcommands like build, test, etc. A first argument that is a path
+      # (`.`, `./site`, `src/app`) is Vite's `[root]`, so it stays on `vp dev`.
+      regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp dev
 
 # vite <subcommand> => vp <subcommand> (handles vite build, vite test, vite dev, etc.)
@@ -180,7 +370,7 @@ rule:
   regex: '^vite$'
   inside:
     kind: command
-    regex: 'vite\s+[^-]'
+    regex: 'vite\s+[^-./~\s][^\s/]*(\s|$)'
 fix: vp
 
 # oxlint => vp lint (handles all cases: with/without env var prefix and args)

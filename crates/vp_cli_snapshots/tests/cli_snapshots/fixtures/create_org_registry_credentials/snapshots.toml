@@ -1,0 +1,7 @@
+[[case]]
+name = "create_org_registry_credentials"
+vp = "local"
+comment = "A scope registry URL with credentials must not print the token. Node's fetch rejects such URLs before sending a request, so this case makes no network request."
+steps = [
+  { argv = ["vp", "create", "@your-org:demo", "--no-interactive", "--directory", "app"], envs = [["npm_config_@your-org:registry", "https://user@example.com:token@registry.invalid/"]], comment = "the error shows the registry with its userinfo masked" },
+]

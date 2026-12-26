@@ -1,6 +1,8 @@
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import { parseJsonObject } from '../packages/cli/src/utils/json-value.ts';
 
 async function replaceOnce(file: string, original: string, replacement: string): Promise<void> {
   const source = await readFile(file, 'utf8');
@@ -27,8 +29,11 @@ export async function prepareWebdriverioProject(
     // token is interpreted as an ast-grep variable when merging the config.
     // Remove this workaround when formatter migration drops unsupported options.
     const prettierPath = join(root, '.prettierrc.json');
-    const prettier = JSON.parse(await readFile(prettierPath, 'utf8'));
-    if (!prettier.attributeGroups?.includes('$DEFAULT')) {
+    const prettier = parseJsonObject(await readFile(prettierPath, 'utf8'), prettierPath);
+    if (
+      !Array.isArray(prettier.attributeGroups) ||
+      !prettier.attributeGroups.includes('$DEFAULT')
+    ) {
       throw new Error('10ten-ja-reader patch: expected the pinned attributeGroups option');
     }
     delete prettier.attributeGroups;
@@ -36,6 +41,62 @@ export async function prepareWebdriverioProject(
   }
 
   if (project === 'sqlocal') {
+    // One client deletes or overwrites the database while other clients are
+    // connected. sqlocal does not wait for them to close the OPFS file, which
+    // throws NoModificationAllowedError. Their queries also fail with "Driver
+    // not initialized" until they reconnect. The patch fixes both in sqlocal.
+    // It also replaces fixed sleeps in three tests with waits on the state that
+    // the tests check.
+    // Remove when upstream synchronizes connected clients.
+    execFileSync('git', ['apply', join(import.meta.dirname, 'sqlocal-connected-clients.patch')], {
+      cwd: root,
+      stdio: 'inherit',
+    });
+
+    // This test creates and exports four databases sequentially. Its explicit
+    // 1.5/3-second timeout can expire on CI and overrides --testTimeout.
+    // Remove when upstream allows enough time for these browser operations.
+    await replaceOnce(
+      join(root, 'test', 'get-database-file.test.ts'),
+      "{ timeout: ['local', 'session'].includes(type) ? 3000 : 1500 }",
+      '{ timeout: 10000 }',
+    );
+
+    // The memory, local, and session variants all use database.sqlite3 in OPFS.
+    // deleteDatabaseFile reopens the file, and the test never destroys its clients.
+    // A client from an earlier variant can still hold the file when a later
+    // variant removes it, which throws NoModificationAllowedError.
+    // Remove when upstream destroys these clients.
+    await replaceOnce(
+      join(root, 'test', 'get-database-file.test.ts'),
+      'await deleteDatabaseFile();',
+      'await deleteDatabaseFile(undefined, true);',
+    );
+
+    // Deleting client3 broadcasts a reconnect to client2 without awaiting it.
+    // Wait for client2 to recreate the OPFS file before checking its handle.
+    // Remove when upstream waits for the other client's asynchronous reconnect.
+    // Upstream test fixes: https://github.com/DallasHoff/sqlocal/pull/112
+    await replaceOnce(
+      join(root, 'test', 'delete-database-file.test.ts'),
+      `\t\t\t\tif (type === 'opfs') {
+\t\t\t\t\tawait expect(opfs?.getFileHandle(path)).resolves.instanceOf(
+\t\t\t\t\t\tFileSystemFileHandle
+\t\t\t\t\t);
+\t\t\t\t}
+
+\t\t\t\tawait client2.destroy();`,
+      `\t\t\t\tif (type === 'opfs') {
+\t\t\t\t\tawait vi.waitFor(async () => {
+\t\t\t\t\t\tawait expect(opfs?.getFileHandle(path)).resolves.instanceOf(
+\t\t\t\t\t\t\tFileSystemFileHandle
+\t\t\t\t\t\t);
+\t\t\t\t\t});
+\t\t\t\t}
+
+\t\t\t\tawait client2.destroy();`,
+    );
+
     // Vitest 5's browser server does not run the SQLocal plugin's middleware.
     // Keep the same isolation headers explicitly; OPFS tests assert isolation.
     // Remove when the upstream plugin supports the separate browser server.

@@ -11,12 +11,19 @@ Usage: vp [COMMAND]
 
 Start:
   create      Create a new project from a template
-  migrate     Migrate an existing project to Vite+
+  migrate     Migrate all tools to Vite+
   config      Configure hooks and agent integration
   hooks       Manage the Git hook dispatcher
   staged      Run linters on staged files
   install, i  Install all dependencies, or add packages if package names are provided
   env         Manage Node.js and package managers
+
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Guide: https://viteplus.dev/guide/migrate
 
 Develop:
   dev          Run the development server
@@ -28,7 +35,7 @@ Develop:
 Execute:
   run    Run tasks (also available as standalone `vpr`)
   exec   Execute a command from local node_modules/.bin
-  node   Run a Node.js script (shorthand for `env exec node`)
+  node   Run plain Node.js (`env exec node`); `vpx <file>` runs TypeScript
   dlx    Execute a package binary without installing it as a dependency
   cache  Manage the task cache
 
@@ -40,7 +47,7 @@ Build:
 Manage Dependencies:
   add                        Add packages to dependencies
   remove, rm, un, uninstall  Remove packages from dependencies
-  update, up                 Update packages to their latest versions
+  update, up                 Update packages
   dedupe                     Deduplicate dependencies by removing older versions
   outdated                   Check for outdated packages
   list, ls                   List installed packages
@@ -77,13 +84,13 @@ Local vite-plus:
   vite-plus  <version>
 
 Tools:
-  vite             <version>
-  rolldown         <version>
-  vitest           <version>
-  oxfmt            <version>
-  oxlint           <version>
-  oxlint-tsgolint  <version>
-  tsdown           <version>
+  vite      <version>
+  rolldown  <version>
+  vitest    <version>
+  oxfmt     <version>
+  oxlint    <version>
+  tsrs      <version>
+  tsdown    <version>
 
 Environment:
   Package manager  Not found
@@ -106,8 +113,8 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -P, --prod                   Do not install devDependencies
-  -D, --dev                    Only install devDependencies (install) / Save to devDependencies (add)
+  -P, --prod                   Skip devDependencies, or save new packages to dependencies
+  -D, --dev                    Include devDependencies, or save new packages there
   --no-optional                Do not install optionalDependencies
   --frozen-lockfile            Fail if lockfile needs to be updated (CI mode)
   --no-frozen-lockfile         Allow lockfile updates (opposite of --frozen-lockfile)
@@ -117,8 +124,8 @@ Options:
   -f, --force                  Force reinstall all dependencies
   --ignore-scripts             Do not run lifecycle scripts
   --no-lockfile                Don't read or generate lockfile
-  --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@2+ only)
-  --shamefully-hoist           Create flat `node_modules` (pnpm only)
+  --fix-lockfile               Fix broken lockfile entries (pnpm and yarn@4+ only)
+  --shamefully-hoist           Hoist dependencies (pnpm, Bun <version>+)
   --resolution-only            Re-run resolution for peer dependency analysis (pnpm only)
   --silent                     Suppress output (silent mode)
   --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
@@ -132,7 +139,7 @@ Options:
   --concurrency <CONCURRENCY>  Number of global package installs to run in parallel (only with -g)
   -h, --help                   Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp add -h`
@@ -161,14 +168,14 @@ Options:
   --allow-build <NAMES>               A list of package names allowed to run postinstall
   --ignore-scripts                    Do not run lifecycle scripts
   --no-optional                       Do not install optionalDependencies
-  --frozen-lockfile                   Fail if lockfile needs to be updated
+  --frozen-lockfile                   Don't update lockfile
   --no-frozen-lockfile                Allow lockfile updates
   --lockfile-only                     Only update lockfile, don't install
   --prefer-offline                    Use cached packages when available
   --offline                           Only use packages already in cache
   -f, --force                         Force reinstall all dependencies
   --no-lockfile                       Don't read or generate lockfile
-  --shamefully-hoist                  Create flat node_modules (pnpm only)
+  --shamefully-hoist                  Hoist dependencies (pnpm, Bun <version>+)
   --silent                            Suppress Vite+ output and enable native silent mode where supported
   --filter <PATTERN>                  Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root                Add to workspace root
@@ -178,7 +185,7 @@ Options:
   --concurrency <CONCURRENCY>         Number of global package installs to run in parallel (only with -g)
   -h, --help                          Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp remove -h`
@@ -207,7 +214,7 @@ Options:
   --dry-run             Preview what would be removed without actually removing (only with -g)
   -h, --help            Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp update -h`
@@ -219,14 +226,14 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp update [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 
-Update packages to their latest versions
+Update packages
 
 Arguments:
   [PACKAGES]...           Packages to update (optional - updates all if omitted)
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -L, --latest                 Update to latest version (ignore semver range)
+  -L, --latest                 Update to the latest versions, ignoring version ranges
   -g, --global                 Update global packages
   --concurrency <CONCURRENCY>  Number of global package updates to run in parallel (only with -g)
   --reinstall-node-mismatch    Reinstall up-to-date global packages installed with a different Node.js version
@@ -234,15 +241,15 @@ Options:
   -r, --recursive              Update recursively in all workspace packages
   --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root         Include workspace root
-  -D, --dev                    Update only devDependencies
-  -P, --prod                   Update only dependencies (production)
+  -D, --dev                    Update devDependencies
+  -P, --prod                   Update dependencies (production)
   -i, --interactive            Interactive mode
-  --no-optional                Don't update optionalDependencies
-  --no-save                    Update lockfile only, don't modify package.json
+  --no-optional                Exclude optionalDependencies
+  --no-save                    Don't update dependency ranges in package.json
   --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                   Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp link -h`
@@ -263,7 +270,7 @@ Arguments:
 Options:
   -h, --help  Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp unlink -h`
@@ -285,7 +292,7 @@ Options:
   -r, --recursive  Unlink in every workspace package
   -h, --help       Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp dedupe -h`
@@ -303,10 +310,15 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  --check     Check if deduplication would make changes
-  -h, --help  Print help
+  --check           Check if deduplication would make changes
+  --lockfile-only   Update the lockfile without installing dependencies
+  --prefer-offline  Use cached packages when available
+  --offline         Only use packages already in cache
+  --ignore-scripts  Do not run lifecycle scripts
+  --silent          Suppress Vite+ output and request native quiet output
+  -h, --help        Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp outdated -h`
@@ -331,7 +343,7 @@ Options:
   --filter <PATTERN>           Filter packages in monorepo
   -w, --workspace-root         Include workspace root
   -P, --prod                   Only production and optional dependencies
-  -D, --dev                    Only dev dependencies
+  -D, --dev                    Include dev dependencies
   --no-optional                Exclude optional dependencies
   --compatible                 Only show compatible versions
   --sort-by <FIELD>            Sort results by field
@@ -339,7 +351,7 @@ Options:
   --concurrency <CONCURRENCY>  Number of global package checks to run in parallel (only with -g)
   -h, --help                   Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp why -h`
@@ -372,7 +384,7 @@ Options:
   --find-by <FINDER_NAME>  Use a finder function defined in .pnpmfile.cjs
   -h, --help               Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp info -h`
@@ -395,7 +407,7 @@ Options:
   --json      Output in JSON format
   -h, --help  Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp pm -h`
@@ -417,11 +429,14 @@ Commands:
   patch-commit      Commit a prepared package patch
   pack              Create a tarball of the package
   list              List installed packages [alias: ls]
+  licenses          Inspect licenses of installed dependencies
   view, info, show  View package information from the registry
   version           Forward the native package version command
+  pkg               Manage package.json fields
   publish           Publish package to registry
   stage             Stage a package for publishing (npm staged publishing workflow)
   owner             Manage package owners [alias: author]
+  team              Manage organization teams and memberships
   cache             Manage package cache
   config            Manage package manager configuration [alias: c]
   login             Log in to a registry [alias: adduser]
@@ -439,7 +454,7 @@ Commands:
 Options:
   -h, --help  Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp pm ci -h`
@@ -459,7 +474,7 @@ Arguments:
 Options:
   -h, --help  Print help
 
-Documentation: https://viteplus.dev/guide/install
+Documentation: https://viteplus.dev/guide/package-management/
 ```
 
 ## `vp env`
@@ -549,7 +564,7 @@ Arguments:
   [VERSION]  Target version (e.g., "0.2.0"). Defaults to latest
 
 Options:
-  --tag <TAG>            npm dist-tag to install (default: "latest", also: "alpha") [default: latest]
+  --tag <TAG>            npm dist-tag to install [default: latest]
   --check                Check for updates without installing
   --rollback             Revert to the previously active version
   --force                Force reinstall even if already on the target version

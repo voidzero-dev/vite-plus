@@ -1,0 +1,4 @@
+{
+  "*.{ts,js}": ["oxlint --fix", "oxfmt --write"],
+  "*.{json,md}": "oxfmt --write"
+}

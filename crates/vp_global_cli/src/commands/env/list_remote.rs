@@ -5,9 +5,11 @@ use std::{collections::BTreeMap, io, process::ExitStatus};
 use console::style;
 use futures::future::try_join_all;
 use serde::Serialize;
-use vp_js_runtime::{LtsInfo, NodeProvider, NodeVersionEntry};
-use vp_pm_cli::{fetch_package_manager_versions, resolve_package_manager_version};
-use vt_path::AbsolutePathBuf;
+use vp_js_runtime::{LtsInfo, NodeProvider, NodeVersionEntry, find_absolute_latest_version};
+use vp_pm_cli::{
+    PackageManagerType, fetch_package_manager_versions, resolve_package_manager_version_for_cwd,
+};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     config,
@@ -53,13 +55,14 @@ struct PackageManagerVersionJson {
 
 pub async fn execute(
     cwd: AbsolutePathBuf,
-    values: Vec<String>,
+    scope: Option<String>,
+    pattern: Option<String>,
     lts_only: bool,
     show_all: bool,
     json: bool,
     sort: SortingMethod,
 ) -> Result<ExitStatus, Error> {
-    let (mut scope, pattern) = parse_scope_and_pattern(&values)?;
+    let (mut scope, pattern) = parse_scope_and_pattern(scope, pattern)?;
     if lts_only {
         if matches!(scope, EnvScope::PackageManagers | EnvScope::PackageManager(_)) {
             return Err(Error::Other("--lts can only be used with Node.js".into()));
@@ -111,17 +114,8 @@ pub async fn execute(
     } else {
         None
     };
-    let mut default_package_manager_versions = BTreeMap::new();
-    if scope.includes_package_managers() {
-        for kind in package_manager::selected(scope) {
-            let Some((_, selector, _)) = package_manager::configured_default_for(&config, kind)?
-            else {
-                continue;
-            };
-            let version = resolve_package_manager_version(kind, &selector).await?;
-            default_package_manager_versions.insert(kind.to_string(), version.to_string());
-        }
-    }
+    let default_package_manager_versions =
+        resolve_package_manager_defaults(&cwd, &config, &package_manager_types).await?;
     let home = vp_shared::EnvConfig::get().dirs.data.clone();
 
     let node = node_versions.map(|versions| {
@@ -133,7 +127,9 @@ pub async fn execute(
             &sort,
             current_node.as_deref(),
             default_node.as_deref(),
-            &list_installed_versions(home.join("js_runtime").join("node").as_path()),
+            &list_installed_versions(
+                vp_js_runtime::JsRuntime::managed_dir(vp_js_runtime::JsRuntimeType::Node).as_path(),
+            ),
         )
     });
     let package_managers = scope.includes_package_managers().then(|| {
@@ -168,7 +164,7 @@ pub async fn execute(
         print_node_versions(&node);
     }
     if let Some(mut package_managers) = package_managers {
-        for kind in package_manager::selected(scope) {
+        for kind in package_manager_types {
             let name = kind.to_string();
             let versions = package_managers.remove(&name).unwrap_or_default();
             print_stdout(&format!("\n{}\n", package_manager::title(kind)));
@@ -181,6 +177,24 @@ pub async fn execute(
         }
     }
     Ok(ExitStatus::default())
+}
+
+async fn resolve_package_manager_defaults(
+    cwd: &AbsolutePath,
+    config: &config::Config,
+    kinds: &[PackageManagerType],
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut lookups = Vec::new();
+    for &kind in kinds {
+        let Some((_, selector, _)) = package_manager::configured_default_for(config, kind)? else {
+            continue;
+        };
+        lookups.push(async move {
+            let version = resolve_package_manager_version_for_cwd(cwd, kind, &selector).await?;
+            Ok::<_, Error>((kind.to_string(), version.to_string()))
+        });
+    }
+    Ok(try_join_all(lookups).await?.into_iter().collect())
 }
 
 fn print_node_versions(versions: &[NodeVersionJson]) {
@@ -251,15 +265,14 @@ fn format_remote_version(
     }
 }
 
-fn parse_scope_and_pattern(values: &[String]) -> Result<(EnvScope, Option<String>), Error> {
-    match values {
-        [] => Ok((EnvScope::All, None)),
-        [value] => match EnvScope::parse(Some(value)) {
-            Ok(scope) => Ok((scope, None)),
-            Err(_) => Ok((EnvScope::All, Some(value.clone()))),
-        },
-        [scope, pattern] => Ok((EnvScope::parse(Some(scope))?, Some(pattern.clone()))),
-        _ => Err(Error::Other("list-remote accepts at most a scope and version pattern".into())),
+fn parse_scope_and_pattern(
+    scope: Option<String>,
+    pattern: Option<String>,
+) -> Result<(EnvScope, Option<String>), Error> {
+    match EnvScope::parse(scope.as_deref()) {
+        Ok(scope) => Ok((scope, pattern)),
+        Err(_) if pattern.is_none() => Ok((EnvScope::All, scope)),
+        Err(err) => Err(err),
     }
 }
 
@@ -273,12 +286,14 @@ fn build_node_versions(
     default: Option<&str>,
     installed: &[String],
 ) -> Vec<NodeVersionJson> {
-    let latest = versions.first().map(|entry| entry.version.as_str());
+    // Mark the same version that the `latest` alias resolves to, so pre-releases are skipped.
+    let latest = find_absolute_latest_version(versions).ok();
     let latest_lts =
         versions.iter().find(|entry| entry.is_lts()).map(|entry| entry.version.as_str());
     let mut filtered = filter_recent(
         versions.iter().filter(|entry| {
-            (!lts_only || entry.is_lts()) && matches_pattern(&entry.version, pattern)
+            (!lts_only || entry.is_lts())
+                && pattern.is_none_or(|pattern| matches_pattern(&entry.version, pattern))
         }),
         show_all || pattern.is_some(),
         |entry| &entry.version,
@@ -295,7 +310,7 @@ fn build_node_versions(
                     LtsInfo::Codename(name) => Some(name.to_string()),
                     _ => None,
                 },
-                latest: latest == Some(entry.version.as_str()),
+                latest: latest.as_deref() == Some(version.as_str()),
                 latest_lts: latest_lts == Some(entry.version.as_str()),
                 installed: installed.contains(&version),
                 current: current == Some(version.as_str()),
@@ -307,7 +322,7 @@ fn build_node_versions(
 }
 
 fn build_package_manager_versions(
-    mut versions: Vec<node_semver::Version>,
+    mut versions: Vec<js_semver::Version>,
     pattern: Option<&str>,
     show_all: bool,
     sort: &SortingMethod,
@@ -315,10 +330,14 @@ fn build_package_manager_versions(
     current: Option<&str>,
     default: Option<&str>,
 ) -> Vec<PackageManagerVersionJson> {
-    let latest =
-        versions.iter().rev().find(|version| !version.is_prerelease()).map(ToString::to_string);
+    let latest = versions
+        .iter()
+        .rev()
+        .find(|version| version.pre_release.is_empty())
+        .map(ToString::to_string);
     versions.retain(|version| {
-        !version.is_prerelease() && matches_pattern(&version.to_string(), pattern)
+        version.pre_release.is_empty()
+            && pattern.is_none_or(|pattern| matches_pattern(&version.to_string(), pattern))
     });
     if !show_all && pattern.is_none() {
         let recent_majors = versions
@@ -377,17 +396,77 @@ fn major(version: &str) -> Option<u64> {
     version.strip_prefix('v').unwrap_or(version).split('.').next()?.parse().ok()
 }
 
-fn matches_pattern(version: &str, pattern: Option<&str>) -> bool {
-    let Some(pattern) = pattern else {
-        return true;
-    };
-    let version = version.strip_prefix('v').unwrap_or(version);
-    version.starts_with(pattern) || version.starts_with(&format!("{pattern}."))
+fn matches_pattern(version: &str, pattern: &str) -> bool {
+    version.strip_prefix('v').unwrap_or(version).starts_with(pattern)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resolves_package_manager_defaults_concurrently() {
+        use std::time::Duration;
+
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        use vp_shared::{EnvConfig, env_vars};
+
+        let home = tempfile::tempdir().unwrap();
+        let cwd = AbsolutePath::new(home.path()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let registry = format!("http://{}", listener.local_addr().unwrap());
+        let mut config = config::Config::default();
+        config.set_default_package_manager_version(PackageManagerType::Npm, "latest".into());
+        config.set_default_package_manager_version(PackageManagerType::Pnpm, "latest".into());
+
+        // Hold both responses until both requests arrive, without comparing elapsed times.
+        let serve = async {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                requests.push((reader.into_inner(), headers));
+            }
+            for (mut socket, headers) in requests {
+                let version =
+                    if headers.starts_with("GET /npm/latest ") { "11.0.0" } else { "10.0.0" };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{{\"version\":\"{version}\"}}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, home.path().as_os_str()),
+                (env_vars::VP_PM_REGISTRY, std::ffi::OsStr::new(&registry)),
+            ],
+            |_| async {
+                let resolve =
+                    resolve_package_manager_defaults(cwd, &config, &PackageManagerType::ALL);
+                let (defaults, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(resolve, serve)
+                })
+                .await
+                .expect("both lookups should start before either responds");
+                assert_eq!(
+                    defaults.unwrap(),
+                    BTreeMap::from([
+                        ("npm".to_string(), "11.0.0".to_string()),
+                        ("pnpm".to_string(), "10.0.0".to_string()),
+                    ])
+                );
+            },
+        )
+        .await;
+    }
 
     #[test]
     fn human_node_version_keeps_prefix_and_lts_codename() {
@@ -418,9 +497,51 @@ mod tests {
     }
 
     #[test]
+    fn node_latest_marker_skips_prerelease() {
+        let versions = vec![
+            NodeVersionEntry {
+                version: "v27.0.0-alpha.0.0.0".into(),
+                lts: LtsInfo::Boolean(false),
+            },
+            NodeVersionEntry {
+                version: "v26.13.0".into(),
+                lts: LtsInfo::Codename("Lithium".into()),
+            },
+            NodeVersionEntry { version: "v26.12.1".into(), lts: LtsInfo::Boolean(false) },
+        ];
+
+        let entries = build_node_versions(
+            &versions,
+            None,
+            false,
+            false,
+            &SortingMethod::Desc,
+            None,
+            None,
+            &[],
+        );
+
+        let latest: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.latest)
+            .map(|entry| entry.version.as_str())
+            .collect();
+        assert_eq!(latest, ["26.13.0"]);
+        // The pre-release is still listed so it can be installed by its exact version.
+        assert_eq!(entries[0].version, "27.0.0-alpha.0.0.0");
+    }
+
+    #[test]
+    fn version_patterns_match_partial_components() {
+        assert!(matches_pattern("v22.11.0", "22.1"));
+        assert!(matches_pattern("10.18.0", "1"));
+        assert!(!matches_pattern("v22.11.0", "22.2"));
+    }
+
+    #[test]
     fn legacy_pattern_keeps_all_components_selected() {
         assert_eq!(
-            parse_scope_and_pattern(&["20".into()]).unwrap(),
+            parse_scope_and_pattern(Some("20".into()), None).unwrap(),
             (EnvScope::All, Some("20".into()))
         );
     }

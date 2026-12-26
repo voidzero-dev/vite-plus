@@ -1,0 +1,12 @@
+{
+  "description": "Migrate a Vite + Vitest + Oxlint + Oxfmt project using Husky and lint-staged to Vite+ hooks (.vite-hooks/) and vp staged.",
+  "reference": false,
+  "baseline": [
+    ["git", "config", "--local", "--get", "core.hooksPath"],
+    ["npm", "run", "lint"],
+    ["npm", "run", "fmt:check"],
+    ["npm", "test"],
+    ["npm", "run", "build"]
+  ],
+  "timeoutMinutes": 15
+}

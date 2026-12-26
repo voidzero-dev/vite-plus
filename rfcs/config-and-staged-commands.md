@@ -107,7 +107,7 @@ Behavior:
 5. Safe to run multiple times (idempotent)
 6. Exits 0 and skips hooks if `VP_GIT_HOOKS=0`, `VITE_GIT_HOOKS=0` (deprecated alias), or `HUSKY=0` environment variable is set (backwards compatible)
 7. Exits 0 and skips hooks if `.git` directory doesn't exist (safe during `npm install` in consumer projects)
-8. Exits 1 on real errors (git command not found, `git config` failed)
+8. Exits 0, prints `skip install (git command not found)`, and skips hooks if the `git` binary is not installed (safe during `npm install` in a container image without git). Exits 1 on real errors (invalid `--hooks-dir`, `git config` failed)
 9. Agent update runs uniformly in all modes (lifecycle script, interactive, non-interactive). New agent file creation is handled by `vp create`/`vp migrate`.
 10. Lifecycle script mode (`prepare`/`postinstall`): sets up hooks automatically without prompting
 11. Interactive mode: prompts on first run — unless the project already has `staged` config in `vite.config.ts` (which implies prior opt-in)
@@ -292,6 +292,8 @@ Husky <9.0.0 is not supported by auto migration — `vp migrate` detects unsuppo
 vp config
 │
 ├─ VP_GIT_HOOKS=0 / VITE_GIT_HOOKS=0 / HUSKY=0? ──→ Skip hooks (exit 0)
+│
+├─ git binary not installed? ──→ Skip hooks with a note (exit 0)
 │
 ├─ Not inside a git repo? ──→ Skip hooks (exit 0)
 │

@@ -1,6 +1,6 @@
 {
   "name": "@voidzero-dev/vite-plus-core",
-  "version": "1.0.0",
+  "version": "8.4.6000",
   "description": "The Unified Toolchain for the Web",
   "homepage": "https://viteplus.dev/guide",
   "bugs": {
@@ -19,13 +19,6 @@
   "type": "module",
   "main": "./dist/vite/node/index.js",
   "types": "./dist/vite/node/index.d.ts",
-  "typesVersions": {
-    "*": {
-      "module-runner": [
-        "dist/node/module-runner.d.ts"
-      ]
-    }
-  },
   "imports": {
     "#module-sync-enabled": {
       "module-sync": "./dist/vite/misc/true.js",
@@ -42,13 +35,6 @@
     "./dist/client/*": "./dist/vite/client/*",
     "./internal": "./dist/vite/node/internal.js",
     "./module-runner": "./dist/vite/node/module-runner.js",
-    "./pack": {
-      "default": "./dist/tsdown/index.js",
-      "types": "./dist/tsdown/index-types.d.ts"
-    },
-    "./pack/client": {
-      "types": "./dist/tsdown/client.d.ts"
-    },
     "./package.json": "./package.json",
     "./rolldown": {
       "default": "./dist/rolldown/index.mjs",
@@ -76,10 +62,6 @@
     "./rolldown/getLogFilter": {
       "default": "./dist/rolldown/get-log-filter.mjs",
       "types": "./dist/rolldown/get-log-filter.d.mts"
-    },
-    "./rolldown/parallelPlugin": {
-      "default": "./dist/rolldown/parallel-plugin.mjs",
-      "types": "./dist/rolldown/parallel-plugin.d.mts"
     },
     "./rolldown/parseAst": {
       "default": "./dist/rolldown/parse-ast-index.mjs",
@@ -110,82 +92,48 @@
     "build": "oxnode -C dev ./build.ts"
   },
   "dependencies": {
-    "@oxc-project/runtime": "catalog:",
     "@oxc-project/types": "catalog:",
     "lightningcss": "catalog:",
-    "postcss": "^8.5.6",
-    "yuku-codegen": "^0.9.3",
-    "yuku-parser": "^0.9.3"
+    "postcss": "^8.5.35"
   },
   "devDependencies": {
-    "@ast-grep/napi": "^0.43.0",
+    "@ast-grep/napi": "^0.51.0",
     "@emnapi/core": "catalog:",
     "@emnapi/runtime": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@oxc-node/cli": "catalog:",
-    "@tsdown/css": "catalog:",
-    "@tsdown/exe": "catalog:",
-    "@vitejs/devtools": "^0.7.5",
-    "es-module-lexer": "^1.7.0",
-    "hookable": "^6.0.1",
-    "magic-string": "^0.30.21",
-    "oxc-parser": "catalog:",
+    "@vitejs/devtools": "^0.9.2",
+    "locate-character": "catalog:",
     "oxfmt": "catalog:",
     "picocolors": "catalog:",
-    "picomatch": "catalog:",
-    "pkg-types": "^2.3.0",
     "rolldown": "workspace:*",
-    "rolldown-plugin-dts": "catalog:",
     "rollup": "catalog:",
     "rollup-plugin-license": "^3.6.0",
     "semver": "catalog:",
     "tinyglobby": "^0.2.15",
     "tree-kill": "^1.2.2",
-    "tsdown": "catalog:",
+    "typescript": "catalog:",
     "vite": "workspace:*"
   },
   "peerDependencies": {
-    "@arethetypeswrong/core": "^0.18.1",
     "@types/node": "^20.19.0 || >=22.12.0",
-    "@vitejs/devtools": "^0.7.1",
+    "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0",
     "esbuild": "^0.27.0 || ^0.28.0",
     "jiti": ">=1.21.0",
     "less": "^4.0.0",
-    "publint": "^0.3.8",
     "sass": "^1.70.0",
     "sass-embedded": "^1.70.0",
     "stylus": ">=0.54.8",
     "sugarss": "^5.0.0",
     "terser": "^5.16.0",
     "tsx": "^4.8.1",
-    "typescript": "^5.0.0 || ^6.0.0 || ^7.0.0",
-    "unplugin-unused": ">=0.5.0",
-    "unrun": "*",
     "yaml": "^2.4.2"
   },
   "peerDependenciesMeta": {
-    "@arethetypeswrong/core": {
+    "@types/node": {
       "optional": true
     },
     "@vitejs/devtools": {
-      "optional": true
-    },
-    "publint": {
-      "optional": true
-    },
-    "tsx": {
-      "optional": true
-    },
-    "typescript": {
-      "optional": true
-    },
-    "unplugin-unused": {
-      "optional": true
-    },
-    "unrun": {
-      "optional": true
-    },
-    "@types/node": {
       "optional": true
     },
     "esbuild": {
@@ -212,19 +160,23 @@
     "terser": {
       "optional": true
     },
+    "tsx": {
+      "optional": true
+    },
     "yaml": {
       "optional": true
     }
   },
   "optionalDependencies": {
-    "fsevents": "~2.3.3"
+    "fsevents": "~2.3.3",
+    "napi-windows-process-start-time": "^0.1.0"
   },
   "engines": {
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
   },
   "bundledVersions": {
-    "vite": "8.3.1",
-    "rolldown": "1.2.11",
-    "tsdown": "0.23.0"
-  }
+    "vite": "8.4.6",
+    "rolldown": "1.6.0"
+  },
+  "vitePlusVersion": "1.12.0"
 }

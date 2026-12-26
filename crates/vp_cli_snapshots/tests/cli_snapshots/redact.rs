@@ -12,8 +12,19 @@ use std::{borrow::Cow, sync::LazyLock};
 static UUID_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap()
 });
+// `vp create --transition` prints the git tree of the files before the run in
+// its undo command. The tree id changes with every file in the case.
+static GIT_RESTORE_SOURCE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(--source=)[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap());
+// After a generator moves HEAD, it prints the commit to reset to. The commit
+// id changes with the commit time of the case.
+static GIT_RESET_SOFT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(git reset --soft )[0-9a-f]{40}(?:[0-9a-f]{24})?\b").unwrap()
+});
+// One optional space covers units printed apart from the number, as in
+// Vite's dev banner (`ready in 123 ms`).
 static DURATION_RE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"\b\d+(\.\d+)?(ns|µs|ms|s)\b").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"\b\d+(\.\d+)? ?(ns|µs|ms|s)\b").unwrap());
 // Yarn prints elapsed times as one or several units (999ms vs 1s 0ms).
 // Match the entire elapsed field, not adjacent values in timing tables.
 static YARN_ELAPSED_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -30,6 +41,30 @@ static YARN_STEP_TIMING_RE: LazyLock<regex::Regex> =
 // zero-cost phases vary between runs, so redact the complete timing detail.
 static VITEST_TIMING_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?m)(Duration\s+<duration>) \((?:[a-z]+ \d+%(?:, )?)+\)").unwrap()
+});
+// Vitest conditionally prints this advisory based on measured transform time.
+// Remove the complete known block, not arbitrary Transform lines or failures.
+static VITEST_TRANSFORM_CACHE_HINT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?m)\n[ \t]*Transform [^\n]*transforming modules took <duration> · \d+% of tracked time, re-done on every run\n",
+        r"[ \t]*persist transforms across runs with fsModuleCache: true\n",
+        r"(?:[ \t]*on CI this only helps when the cache directory is persisted between runs\n)?",
+        r"[ \t]*learn more: https://vitest\.dev/guide/improving-performance#caching-between-reruns(?:\n|$)",
+    ))
+    .unwrap()
+});
+// Rolldown prints this advisory when JavaScript callbacks take most of the
+// measured build time, as the declaration plugin's compiler startup can on a
+// loaded runner. Match only the first and last lines of the block, so a change
+// to its table or notes needs no new rule. A line that starts with `[` stops
+// the match, which keeps other Rolldown diagnostics.
+static ROLLDOWN_BUNDLER_TIMINGS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?m)^\[PLUGIN_TIMINGS\] [^\n]*\n",
+        r"(?:(?:[^\[\n][^\n]*)?\n)*?",
+        r"Learn more at https://rolldown\.rs/reference/InputOptions\.checks#bundlertimings(?:\n\n?|\z)",
+    ))
+    .unwrap()
 });
 // Only v-prefixed versions are masked: tool and runtime banners all print
 // that form (`vite v7.3.2`, `vp v0.2.2`, `Node.js v24.18.0`) and churn on
@@ -58,6 +93,24 @@ static THREAD_RE: LazyLock<regex::Regex> =
 // thread counts.
 static CLEANING_COUNT_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"Cleaning \d+ files").unwrap());
+const TS7_WARNING: &str = "warn: The `tsgo` generator on TypeScript 7.0 is deprecated and will be removed in the next minor. Upgrade to TypeScript 7.1 or later.";
+// Task-cache replay merges stdout and stderr. Only the known compiler warning
+// can move within pack's startup messages; other diagnostics delimit the block.
+static PACK_STARTUP_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"(?m)(?:^(?:ℹ (?:entry: [^\n]*|tsconfig: [^\n]*|Build start|Emit types with typescript@[^\n]*)|{})(?:\n|$))+",
+        regex::escape(TS7_WARNING)
+    ))
+    .unwrap()
+});
+// tsup's JS and declaration workers report progress concurrently. Recognize
+// only progress lines, after duration/size redaction, and keep diagnostics out.
+static TSUP_PROGRESS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?m)(?:^(?:CJS|ESM|DTS) (?:Build start|⚡️ Build success in <duration>|[^\n]+ <size> (?:B|kB|KB|KiB|MB|MiB|GB|GiB))(?:\n|$))+",
+    )
+    .unwrap()
+});
 // Oxlint's summary line prints its active rule count ("with 95 rules"), which
 // grows with every bundled oxlint upgrade; mask it like thread counts so lint
 // baselines survive routine dep bumps.
@@ -100,6 +153,22 @@ static WINDOWS_MANAGED_PM_BIN_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"(<home>/.vite-plus/package_manager/[^"\r\n]+/bin/[A-Za-z0-9._-]+)\.cmd\b"#)
         .unwrap()
 });
+// The namespace separates the version from the tool name, so the general
+// tool-name version mask does not reach it.
+static PM_INSTALL_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(/package_manager/[^/]+/\.(?:verified|cache)-v1/)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?([/:])",
+    )
+    .unwrap()
+});
+// After masking the version, keep the key prefix visible and redact only the
+// fingerprint, which can depend on the test registry's ephemeral port.
+static PM_INSTALL_KEY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(/package_manager/[^/]+/\.(?:verified-v1/<version>/|cache-v1/<version>/[rp]-))[0-9a-f]{32}([/:])",
+    )
+    .unwrap()
+});
 static COMMAND_NOT_FOUND_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
         r"(Command execution failed: )(?:No such file or directory \(os error 2\)|program not found)",
@@ -113,10 +182,11 @@ static COMMAND_NOT_FOUND_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // context while leaving other dep versions (core-js, typescript, ...)
 // assertable. The `vite-plus` key form requires a line-leading key so package
 // NAME values like `"vite-plus-application"` are untouched, and it needs a
-// digit after the separator so `vite-plus: catalog:` stays verbatim.
+// digit after the separator so `vite-plus: catalog:` stays verbatim. The `-- `
+// form is a row of the `npm ls` tree.
 static VP_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r#"(?m)(^\s*"?vite-plus"?\s*:\s*"?|@voidzero-dev/vite-plus-core@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
+        r#"(?m)(^\s*"?vite-plus"?\s*:\s*"?|-- vite-plus@|@voidzero-dev/vite-plus-core@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
     )
     .unwrap()
 });
@@ -130,6 +200,13 @@ static VP_INSTALL_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+// `vp pack` names the declaration compiler with its package version
+// (`ℹ Emit types with tsrs@7.1.0`, `ℹ Emit types with typescript@7.1.2`). The
+// bundled tsrs and the TypeScript that migration installs bump with dependency
+// upgrades, so mask the version in this line only. The compiler name stays,
+// and a case that needs the exact compiler version prints it in its own step.
+static DTS_EMIT_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(Emit types with \S+@)\d[\w.+-]*").unwrap());
 // `vp create`/`vp migrate` pin the exact resolved runtime and package-manager
 // version into a scaffolded manifest's `devEngines` block (`{ "name": "yarn",
 // "version": "4.17.0", ... }`, likewise pnpm/bun/node). Those track whatever
@@ -184,11 +261,11 @@ static VP_UPGRADE_TARGET_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // (`vitest: 4.1.10` in a pnpm catalog, `"@vitest/coverage-v8": "4.1.10"` in a
 // resolutions block), which bumps whenever the bundle refreshes. Mask it by
 // key context like the vite-plus version, matching the YAML (`key: ver`) and
-// JSON (`"key": "ver"`) spellings; the `\d` anchor keeps `vitest: catalog:`
-// verbatim.
+// JSON (`"key": "ver"`) spellings, including wildcard override keys such as
+// `'@vitest/browser@*'`. The `\d` anchor keeps `vitest: catalog:` verbatim.
 static MANAGED_TEST_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r#"(?m)^(\s*['"]?(?:vitest|@vitest/[a-z0-9-]+)['"]?\s*:\s*['"]?)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
+        r#"(?m)^(\s*['"]?(?:vitest|@vitest/[a-z0-9-]+)(?:@\*)?['"]?\s*:\s*['"]?)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
     )
     .unwrap()
 });
@@ -229,6 +306,16 @@ static VITEST_API_PORT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 static NPM_LOG_NAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}_\d{3}Z(-debug-\d+\.log)").unwrap()
 });
+// npm prints the cutoff of `min-release-age`, which is relative to the current time.
+static NPM_BEFORE_DATE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"( with a date before )[^\n]+?(\.\s)").unwrap());
+// pnpm prints the cutoff of `minimumReleaseAge`.
+static PNPM_CUTOFF_DATE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(within the minimumReleaseAge cutoff \()[^)\n]+").unwrap()
+});
+// `vite-plus` pins `yuku`, so an upgrade changes its version.
+static YUKU_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\b(yuku@=?)\d+\.\d+\.\d+").unwrap());
 // A live spinner's captured frame is whichever glyph was on screen when the
 // step ended; normalize all Braille frames to one glyph.
 static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -238,9 +325,18 @@ static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     .unwrap()
 });
 // pnpm's install progress lines (`Progress: resolved 1, ...`, `Packages: +1`)
-// appear and interleave nondeterministically under a PTY; strip them.
+// appear and interleave nondeterministically under a PTY; strip them. A failed
+// install that `vp create` reports indents the progress line.
 static PNPM_PROGRESS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"(?m)^(Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
+    regex::Regex::new(r"(?m)^(?:[ \t]*Progress: resolved .*|Packages: \+\d+|\++)\n?").unwrap()
+});
+// Successful registry requests can emit a warning solely because of network
+// latency. Keep request errors and other warnings in the snapshot.
+static PNPM_SLOW_REQUEST_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?m)^[ \t\u{2009}]*WARN[ \t\u{2009}]+Request took <duration>: https?://\S+[ \t]*(?:\n|$)",
+    )
+    .unwrap()
 });
 // pnpm conditionally explains whether packages were cloned or hard-linked and
 // prints platform-specific store paths. The block depends on store state and
@@ -248,6 +344,14 @@ static PNPM_PROGRESS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 static PNPM_STORE_INFO_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
         r"(?m)^Packages are (?:cloned|copied|hard linked) from the content-addressable store to the virtual store\.\n  Content-addressable store is at: .*\n  Virtual store is at:\s+.*\n?",
+    )
+    .unwrap()
+});
+// Bun emits this warning based on filesystem timing, sometimes after a
+// same-line lifecycle or resolution progress indicator. Neither is part of the result.
+static BUN_SLOW_FILESYSTEM_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?m)^[ \t]*(?:[⚙🔍]\u{FE0F}?[ \t]+\S+[ \t]+\[\d+/\d+\][ \t]+)?warn: Slow filesystem detected\. If [^\n]+ is a network drive, consider setting \$BUN_INSTALL_CACHE_DIR to a local folder\.(?:\n|$)",
     )
     .unwrap()
 });
@@ -454,11 +558,19 @@ fn path_variants(path: &str, label: &'static str) -> Vec<(String, &'static str)>
         .into_iter()
         .flatten()
         .flat_map(|p| {
-            [
-                p.to_owned(),
-                p.cow_replace('\\', r"\\").into_owned(),
-                p.cow_replace('\\', "/").into_owned(),
-            ]
+            let forward = p.cow_replace('\\', "/").into_owned();
+            // A file URL keeps the slash before a drive letter (`file:///D:/ws`) and
+            // percent-encodes its path, so also redact that spelling: the URL becomes
+            // `file://<label>` on every platform. Set as a string, so Windows-style paths
+            // work on Unix too; the setter encodes `#` and `?`, and `%` is encoded first,
+            // as `pathToFileURL` does.
+            let url_path = url::Url::parse("file:///").ok().map(|mut url| {
+                url.set_path(&forward.cow_replace('%', "%25"));
+                url.path().to_owned()
+            });
+            [p.to_owned(), p.cow_replace('\\', r"\\").into_owned(), forward]
+                .into_iter()
+                .chain(url_path)
         })
         .collect();
     variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
@@ -478,6 +590,11 @@ pub fn redact_output(
     paths: &[(&str, &'static str)],
     normalize_separators: bool,
 ) -> String {
+    // Keep installation guidance snapshots portable while matching the full platform command.
+    output = output.replace(
+        "powershell -c \"irm https://vite.plus/ps1 | iex\"",
+        "curl -fsSL https://vite.plus | bash",
+    );
     // Piped Windows commands retain CRLF, unlike the rendered PTY output.
     {
         use cow_utils::CowUtils as _;
@@ -511,16 +628,24 @@ pub fn redact_output(
     output = WINDOWS_MANAGED_NODE_BIN_RE.replace_all(&output, "${1}/bin/${2}").into_owned();
     output = WINDOWS_MANAGED_NODE_PATH_RE.replace_all(&output, "${1}/bin${2}").into_owned();
     output = WINDOWS_MANAGED_PM_BIN_RE.replace_all(&output, "${1}").into_owned();
+    output = PM_INSTALL_VERSION_RE.replace_all(&output, "${1}<version>${2}").into_owned();
+    output = PM_INSTALL_KEY_RE.replace_all(&output, "${1}<key>${2}").into_owned();
     output = COMMAND_NOT_FOUND_RE.replace_all(&output, "${1}program not found").into_owned();
 
     // Redact UUIDs to "<uuid>"
     output = UUID_RE.replace_all(&output, "<uuid>").into_owned();
+
+    // Redact the git tree id in `git restore --source=<id>` to "<tree>".
+    output = GIT_RESTORE_SOURCE_RE.replace_all(&output, "${1}<tree>").into_owned();
+    output = GIT_RESET_SOFT_RE.replace_all(&output, "${1}<commit>").into_owned();
 
     // Redact durations like "0ns", "123ms" or "1.23s" to "<duration>".
     // Runs before version redaction so "1.23s" never half-matches as a version.
     output = YARN_ELAPSED_RE.replace_all(&output, "${1}<duration>").into_owned();
     output = DURATION_RE.replace_all(&output, "<duration>").into_owned();
     output = VITEST_TIMING_RE.replace_all(&output, "$1 (<timing>)").into_owned();
+    output = VITEST_TRANSFORM_CACHE_HINT_RE.replace_all(&output, "").into_owned();
+    output = ROLLDOWN_BUNDLER_TIMINGS_RE.replace_all(&output, "").into_owned();
 
     // Redact semver-shaped versions (bundled tool versions, Node versions).
     output = VERSION_RE.replace_all(&output, "<version>").into_owned();
@@ -551,6 +676,10 @@ pub fn redact_output(
 
     // Redact the release version in standalone installation progress output.
     output = VP_INSTALL_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
+
+    // Redact the declaration compiler version that `vp pack` prints
+    // (see DTS_EMIT_VERSION_RE), which bumps with tsrs and TypeScript upgrades.
+    output = DTS_EMIT_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
 
     // Redact scaffolded devEngines runtime/package-manager pins by name
     // context (see DEV_ENGINES_VERSION_RE), which track upstream releases.
@@ -646,13 +775,18 @@ pub fn redact_output(
     output = STASH_HASH_RE.replace_all(&output, "${1}<hash>${2}").into_owned();
 
     // Mask the local-registry proxy's ephemeral port, npm's timestamped debug
-    // log name, live spinner frames, and pnpm's nondeterministic progress lines
+    // log name, live spinner frames, and timing-dependent pnpm/Bun diagnostics
     output = LOCAL_REGISTRY_URL_RE.replace_all(&output, "http://127.0.0.1:<port>").into_owned();
     output = VITEST_API_PORT_RE.replace_all(&output, "${1}<port>").into_owned();
     output = NPM_LOG_NAME_RE.replace_all(&output, "<timestamp>${1}").into_owned();
+    output = NPM_BEFORE_DATE_RE.replace_all(&output, "${1}<date>${2}").into_owned();
+    output = PNPM_CUTOFF_DATE_RE.replace_all(&output, "${1}<date>").into_owned();
+    output = YUKU_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
     output = SPINNER_FRAME_RE.replace_all(&output, "\u{283F}").into_owned();
     output = PNPM_PROGRESS_RE.replace_all(&output, "").into_owned();
+    output = PNPM_SLOW_REQUEST_RE.replace_all(&output, "").into_owned();
     output = PNPM_STORE_INFO_RE.replace_all(&output, "").into_owned();
+    output = BUN_SLOW_FILESYSTEM_RE.replace_all(&output, "").into_owned();
 
     if output.contains("Done in <duration> using pnpm <version>")
         || PNPM_REMOVAL_COUNT_RE.is_match(&output)
@@ -702,6 +836,18 @@ pub fn redact_output(
         output = sort_diagnostic_blocks(&output);
     }
 
+    if output.contains(TS7_WARNING) {
+        output = PACK_STARTUP_RE
+            .replace_all(&output, |caps: &regex::Captures| normalize_pack_startup(&caps[0]))
+            .into_owned();
+    }
+
+    if output.contains("DTS Build start") {
+        output = TSUP_PROGRESS_RE
+            .replace_all(&output, |caps: &regex::Captures| normalize_tsup_progress(&caps[0]))
+            .into_owned();
+    }
+
     output
 }
 
@@ -713,6 +859,54 @@ pub fn redact_output(
 #[expect(clippy::disallowed_types, reason = "String required by regex replace_all API")]
 pub fn redact_version_probe_output(output: String) -> String {
     BARE_VERSION_BLOCK_RE.replace_all(&output, "${1}<version>${2}").into_owned()
+}
+
+#[expect(clippy::disallowed_types, reason = "String return required by regex replace_all API")]
+fn normalize_pack_startup(block: &str) -> String {
+    let lines: Vec<_> = block.split('\n').collect();
+    let warnings = lines.iter().filter(|&&line| line == TS7_WARNING).count();
+    let starts = lines.iter().filter(|&&line| line == "ℹ Build start").count();
+    let entries = lines.iter().filter(|line| line.starts_with("ℹ entry: ")).count();
+    if warnings == 0 || starts != 1 || entries != 1 {
+        return block.to_owned();
+    }
+
+    let mut ordered = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line == TS7_WARNING {
+            continue;
+        }
+        ordered.push(line);
+        if line == "ℹ Build start" {
+            ordered.extend(std::iter::repeat_n(TS7_WARNING, warnings));
+        }
+    }
+    ordered.join("\n")
+}
+
+#[expect(clippy::disallowed_types, reason = "String return required by regex replace_all API")]
+fn normalize_tsup_progress(block: &str) -> String {
+    const PHASES: [&str; 3] = ["CJS ", "ESM ", "DTS "];
+    let mut lines: Vec<_> = block.split('\n').collect();
+    for phase in PHASES {
+        let progress: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix(phase)).collect();
+        if progress.is_empty() {
+            continue;
+        }
+        let starts = progress.iter().filter(|&&line| line == "Build start").count();
+        let successes =
+            progress.iter().filter(|&&line| line == "⚡️ Build success in <duration>").count();
+        if starts != 1 || successes != 1 {
+            return block.to_owned();
+        }
+    }
+
+    // Stable sorting preserves every line and each worker's order.
+    // An empty final element preserves the original trailing newline.
+    lines.sort_by_key(|line| {
+        PHASES.iter().position(|phase| line.starts_with(phase)).unwrap_or(PHASES.len())
+    });
+    lines.join("\n")
 }
 
 #[expect(

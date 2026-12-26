@@ -1,19 +1,19 @@
 # shim_inherits_parent_node_version
 
-## `vp env exec node -v`
+## `vp env exec node -p 'process.version === `v20.20.2`'`
 
-Root: uses .node-version directly
+Root: uses .node-version directly. Snapshots mask versions, so compare first.
 
 ```
-<version>
+true
 ```
 
-## `cd packages/app && vp env exec node -v`
+## `cd packages/app && vp env exec node -p 'process.version === `v20.20.2`'`
 
 Sub-package: inherits parent .node-version
 
 ```
-<version>
+true
 ```
 
 ## `vpt stat-file packages/app/.node-version --assert-not file`

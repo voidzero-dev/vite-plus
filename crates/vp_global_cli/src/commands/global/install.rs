@@ -1,49 +1,66 @@
 //! Global package installation handling.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
-    process::Stdio,
-    time::Duration,
 };
 
 use console::style;
 use futures::{StreamExt, stream::FuturesUnordered};
 use indexmap::IndexMap;
-use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
-use tokio::process::Command;
 use uuid::Uuid;
+use vp_cli_help::error::format_command_args;
 use vp_js_runtime::NodeProvider;
-use vp_shared::{PrependOptions, ToolPathEnv, output};
-use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
+use vp_shared::{output, progress::Progress};
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::{
     commands::{
         env::{
-            bin_config::BinConfig,
-            config::{get_bin_dir, get_node_modules_dir, resolve_version, resolve_version_alias},
-            package_metadata::{PackageMetadata, is_legacy_install_id, is_nested_install_id},
+            bin_config::{BinConfig, validate_bin_name},
+            config::{
+                get_bin_dir, get_node_modules_dir, resolve_global_version, resolve_version_alias,
+            },
+            package_metadata::{
+                PackageMetadata, RegistryInstall, is_legacy_install_id, is_nested_install_id,
+            },
         },
         global::{
-            LEGACY_PACKAGE_MANAGER_PACKAGES, is_local_package_spec, parse_package_spec,
-            update_version_spec,
+            LEGACY_PACKAGE_MANAGER_PACKAGES, NpmRegistry, bin_lock, deprecation_message,
+            exact_version_spec, is_local_package_spec, non_registry_spec, parse_package_spec,
+            real_folder_path, split_package_spec, unsupported_node_message, update_version_spec,
+            version_satisfies,
         },
     },
     error::Error,
 };
 
+mod reuse;
+
 struct Package<'a> {
-    spec: &'a str,
-    install: Option<InstalledPackage>,
+    target: &'a InstallTarget,
+    install: Option<InstallOutcome>,
+}
+
+enum InstallOutcome {
+    Reused(String),
+    Prepared(Box<InstalledPackage>),
 }
 
 struct InstalledPackage {
+    registry_install: Option<RegistryInstall>,
     installed_version: Option<String>,
+    /// The package's `engines.node` constraint.
+    node_engine: Option<String>,
+    /// Install scripts that npm did not run, see [`blocked_scripts`].
+    blocked_scripts: Vec<String>,
     bin_names: Vec<String>,
     js_bins: HashSet<String>,
     install_id: String,
     install_dir: AbsolutePathBuf,
+    /// Keep the new prefix alive until activation and cleanup finish.
+    lock_file: File,
 }
 
 type InstallError = (Option<String>, Box<Error>);
@@ -83,7 +100,7 @@ pub(crate) fn is_vp_shim_target(shim_path: &vt_path::AbsolutePath) -> bool {
                     .is_some_and(|name| name == vp_shared::VP_BINARY_NAME || name == "vp")
             } else {
                 let expected = package_shim_target();
-                let resolved = shim_path.parent().map(|parent| parent.join(&target).clean());
+                let resolved = shim_path.parent().and_then(|parent| parent.join(&target).clean());
                 resolved.as_ref().is_some_and(|path| path.as_path() == expected.as_path())
                     || (target.file_name().is_some_and(|name| name == "vp")
                         && std::fs::exists(shim_path.as_path()).unwrap_or(false))
@@ -115,10 +132,9 @@ pub(crate) fn is_protected_shim(bin_name: &str, ignore_case: bool) -> bool {
 
 /// Options for [`install`].
 pub struct InstallOptions<'a> {
-    /// Node.js version to install with; resolved from the current directory
-    /// when `None`.
+    /// Node.js version to install with; `None` uses [`resolve_global_version`].
     pub node_version: Option<&'a str>,
-    /// Auto-uninstall packages whose binaries conflict.
+    /// Reinstall even if unchanged and auto-uninstall packages whose binaries conflict.
     pub force: bool,
     /// Do not run lifecycle scripts.
     pub ignore_scripts: bool,
@@ -128,26 +144,42 @@ pub struct InstallOptions<'a> {
     pub update: bool,
 }
 
+/// A package to install.
+pub struct InstallTarget {
+    /// Spec the installed package records for later updates.
+    pub spec: String,
+    /// Registry version to install. npm's own resolution of a range or bare
+    /// name prefers releases whose `engines` fit the current Node.js, so it
+    /// can pick another version than the caller resolved.
+    pub version: Option<String>,
+    /// Registry deprecation message of `version`. npm prints its own warning
+    /// only in output that stays hidden on success.
+    pub deprecated: Option<String>,
+}
+
+impl From<String> for InstallTarget {
+    fn from(spec: String) -> Self {
+        Self { spec, version: None, deprecated: None }
+    }
+}
+
 /// Install global packages in parallel.
 pub async fn install(
-    package_specs: &[String],
+    targets: &[InstallTarget],
     options: InstallOptions<'_>,
 ) -> Result<(), InstallError> {
-    let InstallOptions { node_version, force, ignore_scripts, concurrency, update } = options;
-    if package_specs.is_empty() {
+    let InstallOptions { node_version, force, update, .. } = options;
+    if targets.is_empty() {
         return Ok(());
     }
 
-    let operation_progress = if update { "Updating" } else { "Installing" };
     let operation_past = if update { "Updated" } else { "Installed" };
 
     // 1. Parse package specs and skip legacy globals now provided by Vite+.
     let mut packages = IndexMap::<String, Package>::new();
-    for package_spec in package_specs {
-        let package_name = match parse_package_spec(package_spec) {
-            Ok((package_name, _)) => package_name,
-            Err(error) => return Err((Some(package_spec.clone()), Box::new(error))),
-        };
+    for target in targets {
+        let (package_name, _) =
+            parse_package_spec(&target.spec).map_err(|error| package_error(&target.spec, error))?;
         if package_name == "corepack" {
             return Err(package_error(
                 &package_name,
@@ -158,7 +190,7 @@ pub async fn install(
             output::warn(&format!("Vite+ already includes '{package_name}'; skipping."));
             continue;
         }
-        packages.insert(package_name, Package { spec: package_spec, install: None });
+        packages.insert(package_name, Package { target, install: None });
     }
     if packages.is_empty() {
         return Ok(());
@@ -172,16 +204,10 @@ pub async fn install(
             Err(error) => return Err((None, Box::new(error))),
         }
     } else {
-        // Resolve from current directory
-        let cwd = match current_dir() {
-            Ok(cwd) => cwd,
-            Err(error) => return Err((None, Box::new(error.into()))),
-        };
-        let resolution = match resolve_version(&cwd).await {
-            Ok(resolution) => resolution,
+        match resolve_global_version().await {
+            Ok(version) => version,
             Err(error) => return Err((None, Box::new(error))),
-        };
-        resolution.version
+        }
     };
 
     // 3. Ensure Node.js is installed
@@ -196,96 +222,49 @@ pub async fn install(
             }
         };
 
-    let node_bin_dir = runtime.get_bin_prefix();
-    let npm_path =
-        if cfg!(windows) { node_bin_dir.join("npm.cmd") } else { node_bin_dir.join("npm") };
-
     // 4. Install packages in parallel
+    let registry = match NpmRegistry::with_selected_npm(runtime.get_bin_prefix()).await {
+        Ok(registry) => registry,
+        Err(error) => return Err((None, Box::new(error))),
+    };
+    let mut first_error = prepare_installs(&mut packages, &registry, &node_version, &options).await;
     let packages_count = packages.len();
 
-    let concurrency = concurrency.max(1);
-    output::info(&format!(
-        "{} {} global {} with Node.js {}",
-        operation_progress,
-        packages_count,
-        if packages_count == 1 { "package" } else { "packages" },
-        node_version
-    ));
-
-    let progress = ProgressBar::new(packages_count as u64);
-    if vp_shared::is_stderr_terminal() && std::env::var_os("CI").is_none() {
-        let style = ProgressStyle::with_template("{spinner:.cyan} {msg} ({pos}/{len})")
-            .unwrap_or_else(|_| ProgressStyle::default_spinner())
-            .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]);
-        progress.set_style(style);
-        progress.set_message(format!("{} global packages", operation_progress));
-        progress.enable_steady_tick(Duration::from_millis(80));
-    } else {
-        progress.set_draw_target(ProgressDrawTarget::hidden());
-    }
-
-    // We have to clone it because we will modify `packages` to storage package names
-    let package_names = packages.keys().cloned().collect::<Vec<_>>();
-    let mut package_names = package_names.iter();
-
-    let mut installs = FuturesUnordered::new();
-    let mut install_locks = HashMap::<String, File>::new();
-    let mut first_error = None;
-    let mut stop_scheduling = false;
-    loop {
-        while !stop_scheduling && installs.len() < concurrency {
-            let Some(package_name) = package_names.next() else { break };
-            let package = packages.get(package_name).unwrap();
-
-            installs.push(async {
-                (
-                    package_name.clone(),
-                    install_one(
-                        package_name,
-                        package.spec,
-                        &npm_path,
-                        &node_bin_dir,
-                        ignore_scripts,
-                    )
-                    .await,
-                )
-            });
-        }
-
-        if installs.is_empty() {
-            break;
-        }
-
-        match installs.next().await {
-            Some((package_name, Ok((installed_package, lock_file)))) => {
-                progress.inc(1);
-                packages.get_mut(&package_name).unwrap().install = Some(installed_package);
-                install_locks.insert(package_name, lock_file);
-            }
-            Some((package_name, Err(error))) => {
-                stop_scheduling = true;
-                if first_error.is_none() {
-                    first_error = Some((Some(package_name), Box::new(error)));
-                }
-            }
-            None => break,
-        }
-    }
-    progress.finish_and_clear();
-
     // 5. Finalize installed packages.
-    let mut bin_owners = HashMap::<String, String>::new();
-    for (index, (package_name, Package { spec, install })) in packages.into_iter().enumerate() {
-        let lock_file = install_locks.remove(&package_name);
-        let Some(InstalledPackage {
+    for (index, (package_name, Package { target, install })) in packages.into_iter().enumerate() {
+        let Some(install) = install else { continue };
+        let InstalledPackage {
+            registry_install,
             installed_version,
+            node_engine,
+            blocked_scripts,
             mut bin_names,
             mut js_bins,
             install_id,
             install_dir,
-        }) = install
-        else {
-            continue;
+            lock_file,
+        } = match install {
+            InstallOutcome::Prepared(install) => *install,
+            InstallOutcome::Reused(version) => {
+                output::raw(&format!(
+                    "Already installed {} {} (use --force to reinstall)",
+                    style(&package_name).bold(),
+                    style(version).bold()
+                ));
+                continue;
+            }
+        };
+
+        // Re-read ownership under the shared lock and hold it through rollback and cleanup.
+        let activation_lock = match bin_lock::acquire().await {
+            Ok(lock) => lock,
+            Err(error) => {
+                let _ = cleanup_failed_install(&install_dir).await;
+                if first_error.is_none() {
+                    first_error = Some(package_error(&package_name, error));
+                }
+                continue;
+            }
         };
 
         // Load previous metadata once for stale-bin detection below.
@@ -335,15 +314,8 @@ pub async fn install(
         let mut conflicts = Vec::<(String, String)>::new();
         let mut finalize_blocked = false;
 
-        // 5.1 Detect binary ownership conflicts before writing metadata.
+        // 5.1 Detect binary ownership conflicts and foreign files before changing any installation.
         for bin_name in &bin_names {
-            if let Some(owner) = bin_owners.get(bin_name)
-                && owner != &package_name
-            {
-                conflicts.push((bin_name.clone(), owner.clone()));
-                continue;
-            }
-
             match BinConfig::load(bin_name).await {
                 Ok(Some(config)) => {
                     if config.package != package_name {
@@ -365,6 +337,34 @@ pub async fn install(
             continue;
         }
 
+        let bin_dir = match get_bin_dir().map_err(|error| package_error(&package_name, error)) {
+            Ok(bin_dir) => bin_dir,
+            Err(error) => {
+                let _ = cleanup_failed_install(&install_dir).await;
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                continue;
+            }
+        };
+        // Reject foreign files at new shim paths here, because `--force` uninstalls owners in 5.2.
+        if let Some(path) = bin_names.iter().find_map(|bin_name| foreign_bin(&bin_dir, bin_name)) {
+            let _ = cleanup_failed_install(&install_dir).await;
+            if first_error.is_none() {
+                first_error = Some(package_error(
+                    &package_name,
+                    Error::Other(
+                        format!(
+                            "{} already exists and is not managed by Vite+",
+                            path.as_path().display()
+                        )
+                        .into(),
+                    ),
+                ));
+            }
+            continue;
+        }
+
         // 5.2 Resolve conflicts, either by force-uninstalling owners or rolling back this install.
         if !conflicts.is_empty() {
             if force {
@@ -376,7 +376,7 @@ pub async fn install(
                         "Uninstalling {} (conflicts with {})...",
                         pkg, package_name
                     ));
-                    if let Err(error) = Box::pin(uninstall(&pkg, false)).await {
+                    if let Err(error) = uninstall_locked(&pkg, false).await {
                         let _ = cleanup_failed_install(&install_dir).await;
                         if first_error.is_none() {
                             first_error = Some(package_error(&package_name, error));
@@ -405,21 +405,9 @@ pub async fn install(
         }
 
         // 5.3 Prepare metadata and remove binaries that the new install no longer provides.
-        let bin_dir = match get_bin_dir().map_err(|error| package_error(&package_name, error)) {
-            Ok(bin_dir) => bin_dir,
-            Err(error) => {
-                let _ = cleanup_failed_install(&install_dir).await;
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-                continue;
-            }
-        };
-        let metadata_version = installed_version.as_deref().unwrap_or("unknown");
-
         let mut metadata = PackageMetadata::new(
             package_name.clone(),
-            metadata_version.to_string(),
+            installed_version.as_deref().unwrap_or("unknown").to_owned(),
             node_version.clone(),
             None,
             bin_names.clone(),
@@ -427,103 +415,51 @@ pub async fn install(
             "npm".to_string(),
         );
         metadata.install_id = install_id.clone();
-        metadata.version_spec = update_version_spec(spec);
+        metadata.version_spec = update_version_spec(&target.spec);
+        metadata.source_spec = non_registry_spec(&target.spec);
+        metadata.registry_install = registry_install;
+        metadata.blocked_scripts = !blocked_scripts.is_empty();
 
-        let mut finalized = true;
-        for bin_name in &stale_bin_names {
-            let result = async {
+        let mut rollback = BinRollback::default();
+        let result = async {
+            for bin_name in &stale_bin_names {
+                rollback.capture_bin(&bin_dir, bin_name).await?;
                 remove_package_shim(&bin_dir, bin_name).await?;
                 BinConfig::delete(bin_name).await?;
-                Ok::<(), Error>(())
             }
-            .await;
 
-            if let Err(error) = result.map_err(|error| package_error(&package_name, error)) {
-                restore_previous_install_state(
-                    &bin_dir,
-                    &package_name,
-                    previous_metadata.as_ref(),
-                    &bin_names,
-                )
+            // 5.4 Activate the new installation through metadata.
+            metadata.save().await?;
+
+            // 5.5 Expose each binary and record its ownership.
+            for bin_name in &bin_names {
+                rollback.capture_bin(&bin_dir, bin_name).await?;
+                create_package_shim(&bin_dir, bin_name, &package_name).await?;
+                metadata.bin_config(bin_name.clone()).save().await?;
+            }
+            Ok::<(), Error>(())
+        }
+        .await;
+
+        if let Err(error) = result {
+            restore_previous_install_state(&package_name, previous_metadata.as_ref(), rollback)
                 .await;
-                let _ = cleanup_failed_install(&install_dir).await;
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-                finalized = false;
-                break;
-            }
-        }
-
-        if !finalized {
-            continue;
-        }
-
-        // 5.4 Activate the new installation through metadata.
-        if let Err(error) =
-            metadata.save().await.map_err(|error| package_error(&package_name, error))
-        {
-            restore_previous_install_state(
-                &bin_dir,
-                &package_name,
-                previous_metadata.as_ref(),
-                &bin_names,
-            )
-            .await;
             let _ = cleanup_failed_install(&install_dir).await;
             if first_error.is_none() {
-                first_error = Some(error);
+                first_error = Some(package_error(&package_name, error));
             }
             continue;
-        }
-
-        // 5.5 Expose each binary and record its ownership.
-        for bin_name in &bin_names {
-            let result = async {
-                create_package_shim(&bin_dir, bin_name, &package_name).await?;
-                BinConfig::new(
-                    bin_name.clone(),
-                    package_name.clone(),
-                    metadata_version.to_string(),
-                    node_version.clone(),
-                )
-                .save()
-                .await
-            }
-            .await;
-
-            if let Err(error) = result.map_err(|error| package_error(&package_name, error)) {
-                restore_previous_install_state(
-                    &bin_dir,
-                    &package_name,
-                    previous_metadata.as_ref(),
-                    &bin_names,
-                )
-                .await;
-                let _ = cleanup_failed_install(&install_dir).await;
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-                finalized = false;
-                break;
-            }
-        }
-
-        if !finalized {
-            continue;
-        }
-
-        for bin_name in &bin_names {
-            bin_owners.insert(bin_name.clone(), package_name.clone());
         }
 
         // 5.6 Remove stale installations for this package.
         cleanup_stale_installations(&package_name, &install_id).await;
         drop(lock_file);
+        drop(activation_lock);
 
         // 5.7 Print success message
-        output::success(&format!(
-            "{} {} {}{}",
+        output::raw(&format!(
+            "{} {} {} {}{}",
+            style("+").green(),
             operation_past,
             style(&package_name).bold(),
             if update { "to " } else { "" },
@@ -537,6 +473,34 @@ pub async fn install(
                 .join(", ");
             output::raw(&format!("  Bins: {}", bins));
         }
+        // npm only warns about an unsupported Node.js, and its output stays
+        // hidden on success.
+        if let Some(node_engine) = node_engine.as_deref()
+            && !version_satisfies(&node_version, node_engine)
+        {
+            output::warn(&unsupported_node_message(
+                &node_version,
+                node_engine,
+                &package_name,
+                installed_version.as_deref().unwrap_or("unknown"),
+            ));
+        }
+        if let (Some(version), Some(message)) = (&target.version, &target.deprecated) {
+            output::warn(&deprecation_message(&package_name, version, message));
+        }
+        if !blocked_scripts.is_empty() {
+            let hint = BlockedScriptsHint {
+                package_name: &package_name,
+                spec: &target.spec,
+                update,
+                // An update always passes the Node.js version, so it is not a choice of the user.
+                node_option: options.node_version.filter(|_| !update),
+                // npm copies the folder if the `install-links` setting is on.
+                local_folder: metadata.linked_folder().or_else(|| real_folder_path(&target.spec)),
+                env_name: vp_pm_cli::npm_config_env_name("allow-scripts"),
+            };
+            output::warn(&hint.message(&blocked_scripts));
+        }
         if index + 1 < packages_count {
             output::raw("");
         }
@@ -545,36 +509,94 @@ pub async fn install(
     if let Some(error) = first_error { Err(error) } else { Ok(()) }
 }
 
-/// Install one package into a unique final prefix.
+/// Prepare packages concurrently, keeping results in input order for activation.
+async fn prepare_installs(
+    packages: &mut IndexMap<String, Package<'_>>,
+    registry: &NpmRegistry,
+    node_version: &str,
+    options: &InstallOptions<'_>,
+) -> Option<InstallError> {
+    let operation = if options.update { "Updating" } else { "Installing" };
+    let count = packages.len();
+    let noun = if count == 1 { "package" } else { "packages" };
+    let npm = match &registry.selected_npm {
+        Some(npm) => format!(" and npm {}", npm.version),
+        None => String::new(),
+    };
+    output::info(&format!("{operation} {count} global {noun} with Node.js {node_version}{npm}"));
+    let progress = Progress::counter(&format!("{operation} global packages"), count as u64);
+
+    let mut queue = packages.iter_mut().map(|(name, package)| async move {
+        let result = install_one(name, package.target, registry, node_version, options).await;
+        (name, package, result)
+    });
+    let mut installs: FuturesUnordered<_> =
+        queue.by_ref().take(options.concurrency.max(1)).collect();
+    let mut first_error = None;
+    while let Some((name, package, result)) = installs.next().await {
+        match result {
+            Ok(outcome) => {
+                package.install = Some(outcome);
+                if let Some(progress) = &progress {
+                    progress.bar().inc(1);
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert_with(|| package_error(name, error));
+            }
+        }
+        // After an error, finish in-flight installs without starting new ones.
+        if first_error.is_none()
+            && let Some(next) = queue.next()
+        {
+            installs.push(next);
+        }
+    }
+    first_error
+}
+
+/// Reuse an active registry installation or prepare a unique final prefix.
 async fn install_one(
     package_name: &str,
-    package_spec: &str,
-    npm_path: &AbsolutePathBuf,
-    node_bin_dir: &AbsolutePathBuf,
-    ignore_scripts: bool,
-) -> Result<(InstalledPackage, File), Error> {
+    target: &InstallTarget,
+    registry: &NpmRegistry,
+    node_version: &str,
+    options: &InstallOptions<'_>,
+) -> Result<InstallOutcome, Error> {
+    let pinned = target
+        .version
+        .as_deref()
+        .map(|version| exact_version_spec(package_name, &target.spec, version));
+    let package_spec = pinned.as_deref().unwrap_or(&target.spec);
+    let source = reuse::RegistrySpec::parse(package_spec, options.ignore_scripts);
+    if !options.force
+        && !options.update
+        && let Some(source) = &source
+        && let Some(version) = source.try_reuse(package_name, registry, node_version).await?
+    {
+        return Ok(InstallOutcome::Reused(version));
+    }
+
     // 1. Create an immutable install directory.
     let install_id = new_install_id();
     let install_dir = PackageMetadata::installation_dir_for(package_name, &install_id)?;
     let lock_file = lock_install_dir(&install_dir)?;
-    tokio::fs::create_dir_all(&install_dir).await?;
+    // With `strict-allow-scripts`, npm fails if the parent of `node_modules` does not exist.
+    let root = if cfg!(windows) { install_dir.clone() } else { install_dir.join("lib") };
+    tokio::fs::create_dir_all(&root).await?;
 
     // 2. Run npm install with prefix set to the final installation directory.
-    //    Pipe stdout/stderr so npm output is hidden on success, shown on failure
-    let mut env = ToolPathEnv::from_env();
-    env.prepend(node_bin_dir, &["node", "npm", "npx"], PrependOptions::default())?;
-    let mut command = Command::new(npm_path.as_path());
-    command.args(["install", "-g", "--no-fund", &package_spec]);
-    if ignore_scripts {
+    let mut command = registry.command()?;
+    command.args(["install", "-g", "--no-fund", package_spec]);
+    // `blocked_scripts` reads a warning that a lower log level or `json` in `.npmrc` hides.
+    // This also overrides a higher log level, but the log file of npm keeps the details.
+    command.args(["--loglevel=notice", "--no-json"]);
+    if options.ignore_scripts {
         command.arg("--ignore-scripts");
     }
     let output = command
         .env("npm_config_prefix", install_dir.as_path())
         .env("npm_config_update_notifier", "false")
-        .envs(env.into_envs())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .output()
         .await?;
 
@@ -621,22 +643,133 @@ async fn install_one(
     };
 
     let installed_version = package_json["version"].as_str().map(ToString::to_string);
-    let binary_infos = extract_binaries(&package_json);
+    let node_engine = package_json["engines"]["node"].as_str().map(ToString::to_string);
+    let binary_infos = extract_binaries(&package_json, &node_modules_dir);
 
     let mut bin_names = Vec::new();
     let mut js_bins = HashSet::new();
     for info in &binary_infos {
         bin_names.push(info.name.clone());
         let binary_path = node_modules_dir.join(&info.path);
-        if is_javascript_binary(&binary_path) {
-            js_bins.insert(info.name.clone());
+        match is_javascript_binary(&binary_path).and_then(|is_js| {
+            ensure_executable_bits(&binary_path, &node_modules_dir).map(|()| is_js)
+        }) {
+            Ok(true) => {
+                js_bins.insert(info.name.clone());
+            }
+            Ok(false) => {}
+            Err(error) => {
+                cleanup_failed_install(&install_dir).await?;
+                return Err(Error::Other(
+                    format!(
+                        "Failed to inspect binary '{}' at {}: {error}",
+                        info.name,
+                        binary_path.as_path().display()
+                    )
+                    .into(),
+                ));
+            }
         }
     }
 
-    Ok((
-        InstalledPackage { installed_version, bin_names, js_bins, install_id, install_dir },
+    let blocked_scripts = blocked_scripts(&output.stderr);
+    Ok(InstallOutcome::Prepared(Box::new(InstalledPackage {
+        // Another npm version can run the blocked scripts, so do not reuse this installation.
+        registry_install: source
+            .filter(|_| blocked_scripts.is_empty())
+            .map(|source| source.settings),
+        installed_version,
+        node_engine,
+        blocked_scripts,
+        bin_names,
+        js_bins,
+        install_id,
+        install_dir,
         lock_file,
-    ))
+    })))
+}
+
+/// The packages whose install scripts npm blocked, such as
+/// `esbuild@0.28.1 (postinstall: node install.js)`.
+///
+/// npm 12 skips the scripts that its `allow-scripts` setting does not cover and exits
+/// successfully. npm 11 runs them and only prints a similar notice.
+fn blocked_scripts(npm_stderr: &[u8]) -> Vec<String> {
+    let stderr = String::from_utf8_lossy(npm_stderr);
+    console::strip_ansi_codes(&stderr)
+        .lines()
+        // The `heading` setting replaces `npm`.
+        .filter_map(|line| Some(line.split_once(" warn install-scripts ")?.1))
+        .skip_while(|line| !line.contains("install scripts blocked because"))
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|entry| entry.contains(" ("))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How to run the scripts that npm blocked while it installed a package.
+#[derive(Default)]
+struct BlockedScriptsHint<'a> {
+    package_name: &'a str,
+    spec: &'a str,
+    /// Whether `vp update -g` installed the package.
+    update: bool,
+    /// Value of `--node`.
+    node_option: Option<&'a str>,
+    /// Real path of the local folder that `spec` names.
+    local_folder: Option<AbsolutePathBuf>,
+    /// Environment variable that overrides `allow-scripts` in `.npmrc`.
+    env_name: Option<String>,
+}
+
+impl BlockedScriptsHint<'_> {
+    fn message(&self, blocked_scripts: &[String]) -> String {
+        let source = non_registry_spec(self.spec);
+        // npm matches a folder, tarball, Git repository, or URL by its source, not by its name.
+        let allowed_source = source.as_deref().map(|source| match &self.local_folder {
+            Some(folder) => folder.as_path().display().to_string(),
+            // `#` starts a comment in `.npmrc`, and npm does not match a Git tag or branch.
+            None => source.split('#').next().unwrap_or(source).to_owned(),
+        });
+        let allowed: Vec<_> = blocked_scripts
+            .iter()
+            .filter_map(|entry| entry.split_once(' '))
+            .map(|(package, _)| match (split_package_spec(package).0, &allowed_source) {
+                (name, Some(source)) if name == self.package_name => source.as_str(),
+                (name, _) => name,
+            })
+            .collect();
+        let allowed = format!("`{}`", allowed.join(","));
+        // `vp install -g` can resolve a name or range to an older release than the update did.
+        let operation = if self.update { "update" } else { "install" };
+        // An update by name uses the recorded tag or range, but `latest` is not recorded.
+        let is_recorded = self.update && update_version_spec(self.spec).is_some();
+        let spec = if is_recorded { self.package_name } else { self.spec };
+        let mut args = vec!["vp", operation, "-g"];
+        if let Some(node_version) = self.node_option {
+            args.extend(["--node", node_version]);
+        }
+        args.push(source.as_deref().unwrap_or(spec));
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let command = format_command_args(None, &args);
+        // A setting or a command with a redacted credential would fail.
+        let is_usable = |text: &String| !text.contains("***");
+        let allowed = Some(allowed).filter(is_usable);
+        let command = command.filter(is_usable).map(|command| format!("run `{command}` again"));
+        let list = match &self.env_name {
+            Some(name) => {
+                format!("list in the `{name}` environment variable, which overrides .npmrc files,")
+            }
+            None => "`allow-scripts` list in your user .npmrc file".to_owned(),
+        };
+        format!(
+            "npm blocked these install scripts:\n  {}\nTo allow them, add {} to the \
+             comma-separated {list} and {}.",
+            blocked_scripts.join("\n  "),
+            allowed.as_deref().unwrap_or("the packages"),
+            command.as_deref().unwrap_or("install the package again"),
+        )
+    }
 }
 
 fn new_install_id() -> String {
@@ -653,55 +786,165 @@ async fn restore_package_metadata(package_name: &str, previous_metadata: Option<
     }
 }
 
-async fn restore_previous_install_state(
-    bin_dir: &AbsolutePath,
-    package_name: &str,
-    previous_metadata: Option<&PackageMetadata>,
-    current_bin_names: &[String],
-) {
-    restore_package_metadata(package_name, previous_metadata).await;
+/// The regular file at `bin_name`'s shim path when Vite+ does not own it.
+fn foreign_bin(bin_dir: &AbsolutePath, bin_name: &str) -> Option<AbsolutePathBuf> {
+    if is_protected_shim(bin_name, true) {
+        return None;
+    }
+    let path = if cfg!(windows) {
+        bin_dir.join(format!("{bin_name}.exe"))
+    } else {
+        bin_dir.join(bin_name)
+    };
+    let metadata = std::fs::symlink_metadata(path.as_path()).ok()?;
+    (metadata.is_file() && !is_vp_shim_target(&path)).then_some(path)
+}
 
-    let previous_bin_names = previous_metadata
-        .map(|metadata| metadata.bins.iter().cloned().collect::<HashSet<_>>())
-        .unwrap_or_default();
-    let bin_names =
-        current_bin_names.iter().chain(previous_bin_names.iter()).cloned().collect::<HashSet<_>>();
+/// Save only paths an installation is about to change, including their original owners.
+#[derive(Default)]
+struct BinRollback {
+    directory: Option<tempfile::TempDir>,
+    files: Vec<(AbsolutePathBuf, Option<AbsolutePathBuf>)>,
+}
 
-    for bin_name in bin_names {
-        let result = if previous_bin_names.contains(&bin_name) {
-            async {
-                create_package_shim(bin_dir, &bin_name, package_name).await?;
-                if let Some(metadata) = previous_metadata {
-                    BinConfig::new(
-                        bin_name.clone(),
-                        package_name.to_string(),
-                        metadata.version.clone(),
-                        metadata.platform.node.clone(),
-                    )
-                    .save()
-                    .await
-                } else {
-                    Ok(())
+impl BinRollback {
+    async fn capture_bin(&mut self, bin_dir: &AbsolutePath, bin_name: &str) -> Result<(), Error> {
+        let config_path = BinConfig::path(bin_name)?;
+        let captured_len = self.files.len();
+        let result = async {
+            #[cfg(unix)]
+            let suffixes = [""];
+            #[cfg(windows)]
+            let suffixes = [".exe", ".shim", ".cmd", ".ps1", ""];
+            if !is_protected_shim(bin_name, false) {
+                for suffix in suffixes {
+                    self.capture(bin_dir.join(format!("{bin_name}{suffix}"))).await?;
                 }
             }
-            .await
-        } else {
-            async {
-                remove_package_shim(bin_dir, &bin_name).await?;
-                BinConfig::delete(&bin_name).await
-            }
-            .await
-        };
+            self.capture(config_path).await
+        }
+        .await;
+        if result.is_err() {
+            // The caller has not changed these paths when capture fails.
+            self.files.truncate(captured_len);
+        }
+        result
+    }
 
-        if let Err(error) = result {
-            tracing::warn!(
-                "Failed to restore '{}' binary state for global package '{}': {}",
-                bin_name,
-                package_name,
-                error
-            );
+    async fn capture(&mut self, path: AbsolutePathBuf) -> Result<(), Error> {
+        if self.files.iter().any(|(captured, _)| *captured == path) {
+            return Ok(());
+        }
+        let backup = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => {
+                let directory = match &self.directory {
+                    Some(directory) => directory,
+                    None => self.directory.insert(tempfile::tempdir()?),
+                };
+                let backup =
+                    AbsolutePathBuf::new(directory.path().join(self.files.len().to_string()))
+                        .expect("temporary directory is absolute");
+                if metadata.file_type().is_symlink() {
+                    let target = tokio::fs::read_link(&path).await?;
+                    #[cfg(unix)]
+                    tokio::fs::symlink(target, &backup).await?;
+                    #[cfg(windows)]
+                    tokio::fs::symlink_file(target, &backup).await?;
+                } else if metadata.is_file() {
+                    tokio::fs::copy(&path, &backup).await?;
+                } else {
+                    return Err(Error::Other(
+                        format!("Cannot replace non-file {}", path.as_path().display()).into(),
+                    ));
+                }
+                Some(backup)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        self.files.push((path, backup));
+        Ok(())
+    }
+
+    async fn restore(self) {
+        let mut failed = false;
+        for (path, backup) in self.files.into_iter().rev() {
+            let result = async {
+                if let Some(backup) = &backup {
+                    let metadata = tokio::fs::symlink_metadata(backup).await?;
+                    if metadata.file_type().is_symlink()
+                        && tokio::fs::read_link(&path).await.ok()
+                            == Some(tokio::fs::read_link(backup).await?)
+                    {
+                        return Ok::<(), std::io::Error>(());
+                    }
+                }
+
+                #[cfg(windows)]
+                {
+                    crate::commands::env::remove_or_rename_to_old(&path).await;
+                    match tokio::fs::symlink_metadata(&path).await {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                        Ok(_) => {
+                            return Err(std::io::Error::other(
+                                "Could not remove replacement binary",
+                            ));
+                        }
+                    }
+                }
+                #[cfg(unix)]
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                if let Some(backup) = &backup {
+                    if tokio::fs::symlink_metadata(backup).await?.file_type().is_symlink() {
+                        let target = tokio::fs::read_link(backup).await?;
+                        #[cfg(unix)]
+                        tokio::fs::symlink(target, &path).await?;
+                        #[cfg(windows)]
+                        tokio::fs::symlink_file(target, &path).await?;
+                    } else {
+                        tokio::fs::copy(backup, &path).await?;
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                failed = true;
+                if let Some(backup) = backup {
+                    output::warn(&format!(
+                        "Failed to restore {} from {}: {error}",
+                        path.as_path().display(),
+                        backup.as_path().display()
+                    ));
+                } else {
+                    output::warn(&format!(
+                        "Failed to remove new binary {}: {error}",
+                        path.as_path().display()
+                    ));
+                }
+            }
+        }
+        if failed && let Some(directory) = self.directory {
+            output::warn(&format!(
+                "Could not fully restore global binaries. Backups kept at {}",
+                directory.keep().display()
+            ));
         }
     }
+}
+
+async fn restore_previous_install_state(
+    package_name: &str,
+    previous_metadata: Option<&PackageMetadata>,
+    rollback: BinRollback,
+) {
+    restore_package_metadata(package_name, previous_metadata).await;
+    rollback.restore().await;
 }
 
 async fn cleanup_failed_install(install_dir: &AbsolutePathBuf) -> Result<(), Error> {
@@ -959,6 +1202,9 @@ async fn stale_bin_names_for_package(
     }
 
     previous_bin_names.extend(BinConfig::find_by_package(package_name).await?);
+    for bin_name in &previous_bin_names {
+        validate_bin_name(bin_name)?;
+    }
     previous_bin_names.retain(|bin_name| !current_bin_names.contains(bin_name));
 
     Ok(previous_bin_names.into_iter().collect())
@@ -970,6 +1216,12 @@ async fn stale_bin_names_for_package(
 /// 1. Try to use PackageMetadata for binary list
 /// 2. Fallback to scanning BinConfig files for orphaned binaries
 pub async fn uninstall(package_name: &str, dry_run: bool) -> Result<(), Error> {
+    let _lock = bin_lock::acquire().await?;
+    uninstall_locked(package_name, dry_run).await
+}
+
+// Called directly by forced activation, which already holds the global bin lock.
+async fn uninstall_locked(package_name: &str, dry_run: bool) -> Result<(), Error> {
     if is_local_package_spec(package_name) {
         // We can't resolve local packages for uninstall, follow npm's behavior
         return Err(Error::Other(
@@ -995,6 +1247,10 @@ pub async fn uninstall(package_name: &str, dry_run: bool) -> Result<(), Error> {
         }
         orphan_bins
     };
+
+    for bin_name in &bins {
+        validate_bin_name(bin_name)?;
+    }
 
     if dry_run {
         let bin_dir = get_bin_dir()?;
@@ -1044,31 +1300,31 @@ pub async fn uninstall(package_name: &str, dry_run: bool) -> Result<(), Error> {
     // Remove metadata file
     PackageMetadata::delete(&package_name).await?;
 
-    output::raw(&format!("Uninstalled {}", package_name));
+    output::raw(&format!("{} Uninstalled {}", style("-").red(), style(&package_name).bold()));
 
     Ok(())
 }
 
 /// Binary info extracted from package.json.
-struct BinaryInfo {
+pub(crate) struct BinaryInfo {
     /// Binary name (the command users will run)
-    name: String,
-    /// Relative path to the binary file from package root
-    path: String,
+    pub name: String,
+    /// Path to the binary file from package root
+    pub path: String,
 }
 
-/// Extract binary names and paths from package.json.
-fn extract_binaries(package_json: &serde_json::Value) -> Vec<BinaryInfo> {
+/// Extract safe binary names and paths from package.json, skipping invalid entries.
+pub(crate) fn extract_binaries(
+    package_json: &serde_json::Value,
+    package_dir: &AbsolutePath,
+) -> Vec<BinaryInfo> {
     let mut bins = Vec::new();
 
     if let Some(bin) = package_json.get("bin") {
         match bin {
-            serde_json::Value::String(path) => {
-                // Single binary with package name
+            serde_json::Value::String(path) if !path.is_empty() => {
                 if let Some(name) = package_json["name"].as_str() {
-                    // Get just the package name without scope
-                    let bin_name = name.split('/').last().unwrap_or(name);
-                    bins.push(BinaryInfo { name: bin_name.to_string(), path: path.clone() });
+                    bins.push(BinaryInfo { name: name.to_string(), path: path.clone() });
                 }
             }
             serde_json::Value::Object(map) => {
@@ -1083,7 +1339,28 @@ fn extract_binaries(package_json: &serde_json::Value) -> Vec<BinaryInfo> {
         }
     }
 
-    bins
+    let Some(package_root) = package_dir.clean() else {
+        return Vec::new();
+    };
+    bins.retain_mut(|bin| {
+        if bin.name.starts_with('@') {
+            if let Some((_, name)) = bin.name.split_once('/') {
+                bin.name = name.to_string();
+            }
+        }
+        // Like pnpm, check lexical containment without requiring the target to exist.
+        validate_bin_name(&bin.name).is_ok()
+            && package_dir
+                .join(&bin.path)
+                .clean()
+                .is_some_and(|p| p.as_path().starts_with(package_root.as_path()))
+    });
+    // Match npm: later valid entries overwrite earlier targets for the same command.
+    bins.into_iter()
+        .map(|bin| (bin.name.clone(), bin))
+        .collect::<IndexMap<_, _>>()
+        .into_values()
+        .collect()
 }
 
 /// Check if a file is a JavaScript file that should be run with Node.
@@ -1092,36 +1369,71 @@ fn extract_binaries(package_json: &serde_json::Value) -> Vec<BinaryInfo> {
 /// - The file has a .js, .mjs, or .cjs extension
 /// - The file has a shebang containing "node"
 ///
-/// This function safely reads only the first 256 bytes to check the shebang,
-/// avoiding issues with binary files that may not have newlines.
-fn is_javascript_binary(path: &AbsolutePath) -> bool {
-    // Check extension first (fast path, no file I/O)
+/// Reads only the first 256 bytes, tolerating genuinely missing targets.
+fn is_javascript_binary(path: &AbsolutePath) -> std::io::Result<bool> {
+    // Probe even known extensions so directories and unreadable files fail installation.
+    let mut buffer = [0u8; 256];
+    let n = match std::fs::File::open(path.as_path()).and_then(|mut file| file.read(&mut buffer)) {
+        Ok(n) => n,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Windows can report NotFound when opening an existing directory with a trailing separator.
+            match std::fs::metadata(path.as_path()) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(error),
+                Ok(metadata) if metadata.is_dir() => {
+                    return Err(std::io::ErrorKind::IsADirectory.into());
+                }
+                Ok(_) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+
+    // Keep extension-based classification for targets not yet created by lifecycle scripts.
     if let Some(ext) = path.as_path().extension() {
         let ext = ext.to_string_lossy().to_lowercase();
         if ext == "js" || ext == "mjs" || ext == "cjs" {
-            return true;
+            return Ok(true);
         }
     }
 
-    // For extensionless files, read only first 256 bytes to check shebang
-    // This is safe even for binary files
-    if let Ok(mut file) = std::fs::File::open(path.as_path()) {
-        let mut buffer = [0u8; 256];
-        if let Ok(n) = file.read(&mut buffer) {
-            if n >= 2 && buffer[0] == b'#' && buffer[1] == b'!' {
-                // Found shebang, check for "node" in the first line
-                // Find newline or use entire buffer
-                let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
-                if let Ok(shebang) = std::str::from_utf8(&buffer[..end]) {
-                    if shebang.contains("node") {
-                        return true;
-                    }
-                }
-            }
+    if buffer[..n].starts_with(b"#!") {
+        let end = buffer[..n].iter().position(|&b| b == b'\n').unwrap_or(n);
+        if let Ok(shebang) = std::str::from_utf8(&buffer[..end]) {
+            return Ok(shebang.contains("node"));
         }
     }
 
-    false
+    Ok(false)
+}
+
+/// Add missing executable bits to a binary target inside the package, like pnpm.
+///
+/// npm only fixes the targets selected by its own normalization, so a target Vite+
+/// retains instead can stay non-executable. Missing targets are skipped.
+fn ensure_executable_bits(path: &AbsolutePath, package_root: &AbsolutePath) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let target = match std::fs::canonicalize(path.as_path()) {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        // Never chmod a file that a symlink resolves to outside the package.
+        if !target.starts_with(std::fs::canonicalize(package_root.as_path())?) {
+            return Ok(());
+        }
+        let mode = std::fs::metadata(&target)?.permissions().mode();
+        // Skip files that are already executable so files owned by other users still work.
+        if mode & 0o111 != 0o111 {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode | 0o111))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, package_root);
+    Ok(())
 }
 
 /// Create a shim for a package binary.
@@ -1133,6 +1445,7 @@ pub(crate) async fn create_package_shim(
     bin_name: &str,
     package_name: &str,
 ) -> Result<(), Error> {
+    validate_bin_name(bin_name)?;
     // Defense in depth: the finalize loop already filters protected bin
     // names; keep the guard here so no other caller can hand one to a package.
     if is_protected_shim(bin_name, true) {
@@ -1198,6 +1511,7 @@ pub(crate) async fn create_package_shim(
 
 /// Remove a shim for a package binary.
 async fn remove_package_shim(bin_dir: &vt_path::AbsolutePath, bin_name: &str) -> Result<(), Error> {
+    validate_bin_name(bin_name)?;
     // Don't remove protected shims.
     if is_protected_shim(bin_name, false) {
         return Ok(());
@@ -1231,6 +1545,8 @@ async fn remove_package_shim(bin_dir: &vt_path::AbsolutePath, bin_name: &str) ->
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use vp_shared::env_vars;
 
     use super::*;
@@ -1244,11 +1560,414 @@ mod tests {
         trampoline
     }
 
+    #[tokio::test]
+    async fn test_uninstall_waits_for_global_activation() {
+        let temp = tempfile::tempdir().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |_| async {
+            let metadata = PackageMetadata::new(
+                "test-package".into(),
+                "1.0.0".into(),
+                "22.18.0".into(),
+                None,
+                vec![],
+                HashSet::new(),
+                "npm".into(),
+            );
+            metadata.save().await.unwrap();
+            let bin_dir = get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(bin_dir.join(".vp-global-bin.lock"))
+                .unwrap();
+            lock.lock().unwrap();
+
+            let removal = uninstall("test-package", false);
+            tokio::pin!(removal);
+            assert!(tokio::time::timeout(Duration::from_millis(150), &mut removal).await.is_err());
+            assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+            drop(lock);
+            tokio::time::timeout(Duration::from_secs(5), removal).await.unwrap().unwrap();
+            assert!(PackageMetadata::load("test-package").await.unwrap().is_none());
+        })
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_concurrent_installs_prepare_outside_lock_and_keep_active_installation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use tokio::process::Command;
+
+        let temp = tempfile::tempdir().unwrap();
+        let vars = [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)];
+        vp_shared::EnvConfig::with_vars_async(vars, |env| async move {
+            // A local npm stand-in exercises activation without downloads or lifecycle scripts.
+            let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
+            std::fs::create_dir_all(&node_bin).unwrap();
+            std::fs::write(node_bin.join("node"), b"").unwrap();
+            let npm = node_bin.join("npm");
+            std::fs::write(&npm, r#"#!/bin/sh
+set -eu
+package="$npm_config_prefix/lib/node_modules/test-package"
+mkdir -p "$package"
+printf '%s' '{"name":"test-package","version":"1.0.0","bin":{"test-cli":"cli"}}' > "$package/package.json"
+printf '#!/bin/sh\nprintf working' > "$package/cli"
+touch "$npm_config_prefix/prepared"
+"#).unwrap();
+            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let lock = bin_lock::acquire().await.unwrap();
+            let specs = [InstallTarget::from("test-package".to_string())];
+            let options = || InstallOptions {
+                node_version: Some("22.18.0"),
+                force: false,
+                ignore_scripts: true,
+                concurrency: 5,
+                update: false,
+            };
+            let mut installs = Box::pin(async {
+                tokio::join!(install(&specs, options()), install(&specs, options()))
+            });
+            let package_dir = PackageMetadata::installation_dir_for("test-package", "").unwrap();
+            let prepared = async {
+                loop {
+                    let count = std::fs::read_dir(&package_dir).into_iter().flatten().flatten()
+                        .filter(|entry| entry.path().join("prepared").exists()).count();
+                    if count == 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                _ = &mut installs => panic!("installation finished while activation was locked"),
+                result = tokio::time::timeout(Duration::from_secs(10), prepared) => result.unwrap(),
+            }
+            assert!(tokio::time::timeout(Duration::from_millis(150), &mut installs).await.is_err());
+            assert!(PackageMetadata::load("test-package").await.unwrap().is_none());
+            drop(lock);
+            let (first, second) = tokio::time::timeout(Duration::from_secs(10), installs).await.unwrap();
+            first.unwrap();
+            second.unwrap();
+            let active = PackageMetadata::load("test-package").await.unwrap().unwrap();
+            let installation = active.installation_dir().unwrap();
+            let binary = get_node_modules_dir(&installation, "test-package").join("cli");
+            let output = Command::new(binary.as_path()).output().await.unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"working");
+            let installations: Vec<_> = std::fs::read_dir(&package_dir).unwrap()
+                .map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_dir()).collect();
+            assert_eq!(installations.len(), 1);
+            assert_eq!(installations[0].path(), installation.as_path());
+        }).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_force_install_rejected_by_foreign_bin_keeps_conflicting_package() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        vp_shared::EnvConfig::with_vars_async(
+            [(env_vars::VP_HOME, Some(temp.path())), (env_vars::VP_NPM_VERSION, None)],
+            |env| async move {
+                // A local npm stand-in installs `pkg-a` with `shared`, and `pkg-b` with `shared` and `foreign`.
+                let node_bin = env.dirs.data.join("js_runtime/node/22.18.0/bin");
+                std::fs::create_dir_all(&node_bin).unwrap();
+                std::fs::write(node_bin.join("node"), b"").unwrap();
+                let npm = node_bin.join("npm");
+                std::fs::write(
+                    &npm,
+                    r#"#!/bin/sh
+set -eu
+name="$4"
+package="$npm_config_prefix/lib/node_modules/$name"
+mkdir -p "$package"
+if [ "$name" = pkg-a ]; then bins='"shared":"cli"'; else bins='"shared":"cli","foreign":"cli"'; fi
+printf '{"name":"%s","version":"1.0.0","bin":{%s}}' "$name" "$bins" > "$package/package.json"
+printf '#!/bin/sh\n' > "$package/cli"
+"#,
+                )
+                .unwrap();
+                std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let options = |force| InstallOptions {
+                    node_version: Some("22.18.0"),
+                    force,
+                    ignore_scripts: true,
+                    concurrency: 1,
+                    update: false,
+                };
+
+                install(&["pkg-a".to_string().into()], options(false)).await.unwrap();
+                let bin_dir = get_bin_dir().unwrap();
+                std::fs::write(bin_dir.join("foreign").as_path(), b"user file").unwrap();
+
+                assert!(install(&["pkg-b".to_string().into()], options(true)).await.is_err());
+                assert!(PackageMetadata::load("pkg-a").await.unwrap().is_some());
+                assert_eq!(BinConfig::load("shared").await.unwrap().unwrap().package, "pkg-a");
+                assert!(PackageMetadata::load("pkg-b").await.unwrap().is_none());
+            },
+        )
+        .await;
+    }
+
+    #[test]
+    fn test_blocked_scripts_come_from_the_npm_12_warning() {
+        // npm 12.2.3 wrote this for `npm install -g`; the second entry is added.
+        let stderr = b"npm warn deprecated old@1.0.0: use (new) instead\n\
+            npm warn install-scripts 2 packages had install scripts blocked because they are not covered by allowScripts:\n\
+            npm warn install-scripts   @opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)\n\
+            npm warn install-scripts   native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)\n\
+            npm warn install-scripts\n\
+            npm warn install-scripts Run `npm install -g --allow-scripts=@opencode/cli,native` to allow these scripts once, or `npm config set allow-scripts=@opencode/cli,native --location=user` to allow them for all global installs.\n";
+        let blocked = blocked_scripts(stderr);
+        assert_eq!(
+            blocked,
+            [
+                "@opencode/cli@2.6.7 (postinstall: node ./postinstall.mjs)",
+                "native@1.0.0 (preinstall: node a.js; install: node-gyp rebuild)",
+            ]
+        );
+        let stderr = String::from_utf8_lossy(stderr).replace("npm warn", "custom warn");
+        assert_eq!(blocked_scripts(stderr.as_bytes()), blocked);
+
+        // npm 11 runs the scripts that it lists.
+        let notice = b"npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:\n\
+            npm warn install-scripts   esbuild@0.28.1 (postinstall: node install.js)\n";
+        assert!(blocked_scripts(notice).is_empty());
+    }
+
+    #[test]
+    fn test_blocked_scripts_message_names_the_setting_and_the_command() {
+        let blocked = ["tool@1.0.0 (install: a)", "@scope/native@2.0.0 (install: b)"];
+        let blocked = blocked.map(str::to_owned);
+        let last_line =
+            |hint: BlockedScriptsHint| hint.message(&blocked).lines().last().unwrap().to_owned();
+        let hint = |spec: &str| {
+            last_line(BlockedScriptsHint { package_name: "tool", spec, ..Default::default() })
+        };
+        let expected = |packages: &str, retry: &str| {
+            format!(
+                "To allow them, add {packages} to the comma-separated `allow-scripts` list in \
+                 your user .npmrc file and {retry}."
+            )
+        };
+
+        assert_eq!(
+            hint("tool@next"),
+            expected("`tool,@scope/native`", "run `vp install -g \"tool@next\"` again")
+        );
+        assert_eq!(
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                node_option: Some("24.24.0"),
+                ..Default::default()
+            }),
+            expected("`tool,@scope/native`", "run `vp install -g --node 24.24.0 tool` again")
+        );
+        assert_eq!(
+            last_line(BlockedScriptsHint {
+                package_name: "tool",
+                spec: "tool",
+                env_name: Some("npm_config_allow_scripts".to_owned()),
+                ..Default::default()
+            }),
+            "To allow them, add `tool,@scope/native` to the comma-separated list in the \
+             `npm_config_allow_scripts` environment variable, which overrides .npmrc files, and \
+             run `vp install -g tool` again."
+        );
+        // No shell-independent quotes exist for `^`.
+        assert_eq!(hint("tool@^1"), expected("`tool,@scope/native`", "install the package again"));
+        let update_hint = |spec: &str| {
+            let package_name = "tool";
+            last_line(BlockedScriptsHint { package_name, spec, update: true, ..Default::default() })
+        };
+        for spec in ["tool", "tool@^1", "tool@npm:other@1"] {
+            assert_eq!(
+                update_hint(spec),
+                expected("`tool,@scope/native`", "run `vp update -g tool` again")
+            );
+        }
+        // The `tag` setting of npm can give a bare name another release.
+        assert_eq!(
+            update_hint("tool@latest"),
+            expected("`tool,@scope/native`", "run `vp update -g \"tool@latest\"` again")
+        );
+        let url = "tool@https://example.com/tool.tgz";
+        assert_eq!(
+            update_hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp update -g \"{url}\"` again")
+            )
+        );
+        assert_eq!(
+            hint(url),
+            expected(
+                &format!("`{url},@scope/native`"),
+                &format!("run `vp install -g \"{url}\"` again")
+            )
+        );
+        let git = "tool@git+https://example.com/tool.git";
+        assert_eq!(
+            hint(&format!("{git}#v1")),
+            expected(&format!("`{git},@scope/native`"), "install the package again")
+        );
+        assert_eq!(
+            hint("tool@https://user:secret@example.com/tool.tgz"),
+            expected("the packages", "install the package again")
+        );
+    }
+
     #[test]
     fn test_default_shims_are_protected() {
         for shim in crate::shim::DEFAULT_SHIM_TOOLS.iter().chain([&"vp"]) {
             assert!(is_protected_shim(shim, false), "{shim} should be protected");
         }
+    }
+
+    #[test]
+    fn test_extract_binaries_filters_unsafe_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let package_dir = AbsolutePathBuf::new(temp.path().join("package")).unwrap();
+        for manifest in [
+            serde_json::json!({ "name": "my-tool", "bin": "./dist/cli.js" }),
+            serde_json::json!({ "name": "@scope/my-tool", "bin": "./dist/cli.js" }),
+            serde_json::json!({ "bin": { "my-tool": "./dist/cli.js" } }),
+            serde_json::json!({ "bin": { "@scope/my-tool": "./dist/cli.js" } }),
+        ] {
+            let bins = extract_binaries(&manifest, &package_dir);
+            assert_eq!(bins.len(), 1);
+            assert_eq!(bins[0].name, "my-tool");
+            assert_eq!(bins[0].path, "./dist/cli.js");
+        }
+        for manifest in [
+            serde_json::json!({ "bin": { "../../outside/victim": "./cli.js" } }),
+            serde_json::json!({ "bin": { "@scope/../../victim": "./cli.js" } }),
+            serde_json::json!({ "bin": { "my-tool": "../outside/cli.js" } }),
+            serde_json::json!({ "name": "my-tool", "bin": "../outside/cli.js" }),
+            serde_json::json!({ "name": "my-tool", "bin": "" }),
+            serde_json::json!({ "name": "..", "bin": "./cli.js" }),
+            serde_json::json!({ "name": r"..\outside", "bin": "./cli.js" }),
+            serde_json::json!({ "name": "../my-tool", "bin": "./cli.js" }),
+            serde_json::json!({ "bin": { "my-tool": temp.path().join("outside/cli.js") } }),
+            serde_json::json!({ "bin": { "my-tool": "dist/../../outside/cli.js" } }),
+            serde_json::json!({ "bin": { "my-tool": "../package-sibling/cli.js" } }),
+            serde_json::json!({ "name": "my-tool" }),
+            serde_json::json!({ "bin": 42 }),
+            serde_json::json!({ "bin": { "my-tool": 42 } }),
+        ] {
+            assert!(extract_binaries(&manifest, &package_dir).is_empty(), "{manifest}");
+        }
+        let manifest = serde_json::json!({ "bin": {
+            "my-tool": "./dist/cli.js",
+            "./node": "./dist/cli.js",
+            "outside": "../outside/cli.js",
+            "with space": "./dist/cli.js",
+        } });
+        let bins = extract_binaries(&manifest, &package_dir);
+        assert_eq!(bins.len(), 1);
+        assert_eq!(bins[0].name, "my-tool");
+        for path in [
+            "dist/../cli.js".to_string(),
+            "../package/cli.js".to_string(),
+            package_dir.join("cli.js").as_path().display().to_string(),
+        ] {
+            let manifest = serde_json::json!({"bin": {"my-tool": path}});
+            let bins = extract_binaries(&manifest, &package_dir);
+            assert_eq!(bins.len(), 1);
+            assert_eq!(bins[0].path, path);
+        }
+        #[cfg(windows)]
+        for path in [r"..\outside\cli.js", r"C:\outside\cli.js", r"\\server\share\cli.js"] {
+            let manifest = serde_json::json!({"bin": {"my-tool": path}});
+            assert!(extract_binaries(&manifest, &package_dir).is_empty(), "{manifest}");
+        }
+    }
+
+    #[test]
+    fn test_extract_binaries_keeps_last_valid_normalized_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let package_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        for (first_name, last_name) in
+            [("@z/foo", "@a/foo"), ("foo", "@scope/foo"), ("@scope/foo", "foo")]
+        {
+            for (first, last, expected) in [
+                ("./native-tool", "./cli.js", "./cli.js"),
+                ("./cli.js", "./native-tool", "./native-tool"),
+                ("../outside", "./cli.js", "./cli.js"),
+                ("./cli.js", "../outside", "./cli.js"),
+            ] {
+                let manifest = serde_json::json!({ "bin": {
+                    (first_name): first,
+                    "@b/other": "./other.js",
+                    (last_name): last,
+                } });
+                let bins = extract_binaries(&manifest, &package_dir);
+                assert_eq!(bins.len(), 2);
+                let foo = bins.iter().find(|bin| bin.name == "foo").unwrap();
+                assert_eq!(foo.path, expected);
+                assert!(bins.iter().any(|bin| bin.name == "other" && bin.path == "./other.js"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_invalid_binary_name_in_metadata_preserves_existing_install() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp_dir.path())], |_| async {
+            let metadata = PackageMetadata::new(
+                "test-package".to_string(),
+                "1.0.0".to_string(),
+                "22.18.0".to_string(),
+                None,
+                vec!["valid-command".to_string(), "../outside".to_string()],
+                HashSet::new(),
+                "npm".to_string(),
+            );
+            metadata.save().await.unwrap();
+            let bin_dir = get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            std::fs::write(bin_dir.join("valid-command"), b"keep command").unwrap();
+            let outside = temp_dir.path().join("outside");
+            std::fs::write(&outside, b"keep outside").unwrap();
+
+            assert!(
+                stale_bin_names_for_package(Some(&metadata), "test-package", &[]).await.is_err()
+            );
+            assert!(uninstall("test-package", false).await.is_err());
+            assert_eq!(std::fs::read(bin_dir.join("valid-command")).unwrap(), b"keep command");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep outside");
+            assert!(PackageMetadata::load("test-package").await.unwrap().is_some());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_invalid_binary_name_cannot_create_capture_or_remove_shim() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp_dir.path())], |_| async {
+            let bin_dir = get_bin_dir().unwrap();
+            tokio::fs::create_dir_all(&bin_dir).await.unwrap();
+            let outside = temp_dir.path().join("outside");
+            std::fs::write(&outside, b"keep me").unwrap();
+            assert!(create_package_shim(&bin_dir, "../new-command", "test-package").await.is_err());
+            assert!(std::fs::symlink_metadata(temp_dir.path().join("new-command")).is_err());
+            assert!(std::fs::symlink_metadata(temp_dir.path().join("new-command.exe")).is_err());
+
+            let mut rollback = BinRollback::default();
+            assert!(rollback.capture_bin(&bin_dir, "../outside").await.is_err());
+            assert!(rollback.files.is_empty());
+            assert!(remove_package_shim(&bin_dir, "../outside").await.is_err());
+            assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1592,6 +2311,23 @@ mod tests {
                     "npm".to_string(),
                 );
                 previous_metadata.install_id = "#123e4567-e89b-42d3-a456-426614174000".to_string();
+                previous_metadata.save().await.unwrap();
+                for bin_name in &previous_metadata.bins {
+                    create_package_shim(&bin_dir, bin_name, "test-package").await.unwrap();
+                    BinConfig::new(
+                        bin_name.clone(),
+                        "test-package".into(),
+                        "1.0.0".into(),
+                        "20.0.0".into(),
+                    )
+                    .save()
+                    .await
+                    .unwrap();
+                }
+                let mut rollback = BinRollback::default();
+                rollback.capture_bin(&bin_dir, "drop").await.unwrap();
+                remove_package_shim(&bin_dir, "drop").await.unwrap();
+                BinConfig::delete("drop").await.unwrap();
 
                 let mut new_metadata = PackageMetadata::new(
                     "test-package".to_string(),
@@ -1606,6 +2342,7 @@ mod tests {
                 new_metadata.save().await.unwrap();
 
                 for bin_name in ["keep", "new"] {
+                    rollback.capture_bin(&bin_dir, bin_name).await.unwrap();
                     create_package_shim(&bin_dir, bin_name, "test-package").await.unwrap();
                     BinConfig::new(
                         bin_name.to_string(),
@@ -1618,13 +2355,8 @@ mod tests {
                     .unwrap();
                 }
 
-                restore_previous_install_state(
-                    &bin_dir,
-                    "test-package",
-                    Some(&previous_metadata),
-                    &new_metadata.bins,
-                )
-                .await;
+                restore_previous_install_state("test-package", Some(&previous_metadata), rollback)
+                    .await;
 
                 let restored = PackageMetadata::load("test-package").await.unwrap().unwrap();
                 assert_eq!(restored.install_id, previous_metadata.install_id);
@@ -1643,6 +2375,217 @@ mod tests {
                 }
             },
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_rollback_preserves_protected_shims_and_restores_bin_config() {
+        let temp = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |_| async {
+            let bin_dir = get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            #[cfg(unix)]
+            let suffixes = [""];
+            #[cfg(windows)]
+            let suffixes = [".exe", ".shim", ".cmd", ".ps1", ""];
+            for suffix in suffixes {
+                let path = bin_dir.join(format!("node{suffix}"));
+                std::fs::write(&path, b"protected shim").unwrap();
+                std::fs::hard_link(&path, temp.path().join(format!("original-node{suffix}")))
+                    .unwrap();
+            }
+            BinConfig::new(
+                "node".into(),
+                "legacy-package".into(),
+                "1.0.0".into(),
+                "22.18.0".into(),
+            )
+            .save()
+            .await
+            .unwrap();
+            let config_path = BinConfig::path("node").unwrap();
+            let original_config = std::fs::read(&config_path).unwrap();
+            let stale_bins =
+                stale_bin_names_for_package(None, "legacy-package", &[]).await.unwrap();
+            assert_eq!(stale_bins, ["node"]);
+
+            let mut rollback = BinRollback::default();
+            for bin_name in stale_bins {
+                rollback.capture_bin(&bin_dir, &bin_name).await.unwrap();
+                remove_package_shim(&bin_dir, &bin_name).await.unwrap();
+                BinConfig::delete(&bin_name).await.unwrap();
+            }
+            std::fs::create_dir(bin_dir.join(format!("blocked{}", std::env::consts::EXE_SUFFIX)))
+                .unwrap();
+            assert!(rollback.capture_bin(&bin_dir, "blocked").await.is_err());
+            rollback.restore().await;
+
+            assert_eq!(std::fs::read(&config_path).unwrap(), original_config);
+            for suffix in suffixes {
+                let path = bin_dir.join(format!("node{suffix}"));
+                assert_eq!(std::fs::read(&path).unwrap(), b"protected shim");
+                assert!(
+                    same_file::is_same_file(
+                        &path,
+                        temp.path().join(format!("original-node{suffix}"))
+                    )
+                    .unwrap()
+                );
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_failed_capture_preserves_untouched_files_and_prior_backups() {
+        let temp = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |_| async {
+            let bin_dir = get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let changed = bin_dir.join(format!("changed{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&changed, b"original contents").unwrap();
+            BinConfig::new("changed".into(), "package".into(), "1.0.0".into(), "22.18.0".into())
+                .save()
+                .await
+                .unwrap();
+            let config_path = BinConfig::path("changed").unwrap();
+            let original_config = std::fs::read(&config_path).unwrap();
+            let mut rollback = BinRollback::default();
+            rollback.capture_bin(&bin_dir, "changed").await.unwrap();
+            std::fs::write(&changed, b"replacement contents").unwrap();
+            BinConfig::delete("changed").await.unwrap();
+
+            let untouched = bin_dir.join(format!("untouched{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&untouched, b"untouched contents").unwrap();
+            let original = temp.path().join("original-untouched");
+            std::fs::hard_link(&untouched, &original).unwrap();
+            std::fs::create_dir(BinConfig::path("untouched").unwrap()).unwrap();
+            assert!(rollback.capture_bin(&bin_dir, "untouched").await.is_err());
+
+            rollback.restore().await;
+
+            assert_eq!(std::fs::read(&changed).unwrap(), b"original contents");
+            assert_eq!(std::fs::read(&config_path).unwrap(), original_config);
+            assert_eq!(std::fs::read(&untouched).unwrap(), b"untouched contents");
+            assert!(same_file::is_same_file(&untouched, &original).unwrap());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_rollback_restores_regular_wrappers_and_sidecars() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let bin_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let mut rollback = BinRollback::default();
+        for suffix in [".exe", ".shim", ".cmd", ".ps1", ""] {
+            let path = bin_dir.join(format!("tool{suffix}"));
+            std::fs::write(&path, b"original contents").unwrap();
+            rollback.capture(path.clone()).await.unwrap();
+            std::fs::write(&path, b"replacement contents").unwrap();
+            rollback.capture(path.clone()).await.unwrap();
+            std::fs::remove_file(&path).unwrap();
+        }
+        rollback.restore().await;
+        for suffix in [".exe", ".shim", ".cmd", ".ps1", ""] {
+            assert_eq!(
+                std::fs::read(bin_dir.join(format!("tool{suffix}"))).unwrap(),
+                b"original contents"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rollback_restores_changed_regular_files() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = AbsolutePathBuf::new(temp.path().join("tool")).unwrap();
+        std::fs::write(&path, b"original contents").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        let mut rollback = BinRollback::default();
+        rollback.capture(path.clone()).await.unwrap();
+        std::fs::write(&path, b"replacement contents").unwrap();
+
+        rollback.restore().await;
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"original contents");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
+    }
+
+    #[tokio::test]
+    async fn test_rollback_keeps_backup_when_restoration_fails() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let parent = temp.path().join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let path = AbsolutePathBuf::new(parent.join("tool")).unwrap();
+        std::fs::write(&path, b"original contents").unwrap();
+        let mut rollback = BinRollback::default();
+        rollback.capture(path.clone()).await.unwrap();
+        let backup = rollback.files[0].1.clone().unwrap();
+        let backup_dir = rollback.directory.as_ref().unwrap().path().to_path_buf();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&parent).unwrap();
+        std::fs::write(&parent, b"blocks restoration").unwrap();
+
+        rollback.restore().await;
+
+        assert_eq!(std::fs::read(&backup).unwrap(), b"original contents");
+        assert_eq!(std::fs::read(&parent).unwrap(), b"blocks restoration");
+        std::fs::remove_dir_all(backup_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_foreign_bin_detects_only_unowned_regular_files() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let bin_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        std::fs::write(bin_dir.join("foreign"), b"original executable").unwrap();
+        std::os::unix::fs::symlink(temp.path().join("cli.js"), bin_dir.join("npm-link")).unwrap();
+        std::fs::write(bin_dir.join("node"), b"protected shim").unwrap();
+
+        assert_eq!(foreign_bin(&bin_dir, "foreign"), Some(bin_dir.join("foreign")));
+        assert_eq!(foreign_bin(&bin_dir, "npm-link"), None);
+        assert_eq!(foreign_bin(&bin_dir, "missing"), None);
+        assert_eq!(foreign_bin(&bin_dir, "node"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_rollback_restores_replaced_npm_link_and_owner() {
+        let temp = tempfile::TempDir::new().unwrap();
+        vp_shared::EnvConfig::with_vars_async([(env_vars::VP_HOME, temp.path())], |_| async {
+            let bin_dir = get_bin_dir().unwrap();
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let old_target = temp.path().join("original-cli.js");
+            std::fs::write(&old_target, b"original npm binary").unwrap();
+            std::os::unix::fs::symlink(&old_target, bin_dir.join("replaced")).unwrap();
+            BinConfig::new_npm("replaced".into(), "test-package".into(), "22.18.0".into())
+                .save()
+                .await
+                .unwrap();
+            let config_path = BinConfig::path("replaced").unwrap();
+            let old_config = std::fs::read(&config_path).unwrap();
+
+            let mut rollback = BinRollback::default();
+            rollback.capture_bin(&bin_dir, "replaced").await.unwrap();
+            create_package_shim(&bin_dir, "replaced", "test-package").await.unwrap();
+            BinConfig::new(
+                "replaced".into(),
+                "test-package".into(),
+                "2.0.0".into(),
+                "22.18.0".into(),
+            )
+            .save()
+            .await
+            .unwrap();
+            restore_previous_install_state("test-package", None, rollback).await;
+
+            assert_eq!(std::fs::read_link(bin_dir.join("replaced")).unwrap(), old_target);
+            assert_eq!(std::fs::read(config_path).unwrap(), old_config);
+        })
         .await;
     }
 
@@ -1736,6 +2679,39 @@ mod tests {
         assert_eq!(version, Some("20.0.0".to_string()));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_executable_bits_only_changes_package_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let package_dir = temp.path().join("package");
+        std::fs::create_dir(&package_dir).unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let write = |path: &std::path::Path, mode: u32| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let package_root = AbsolutePathBuf::new(package_dir.clone()).unwrap();
+
+        let native = package_dir.join("native.sh");
+        write(&native, 0o640);
+        ensure_executable_bits(&AbsolutePathBuf::new(native.clone()).unwrap(), &package_root)
+            .unwrap();
+        assert_eq!(mode(&native), 0o751);
+
+        let outside = temp.path().join("outside.sh");
+        write(&outside, 0o644);
+        let link = package_dir.join("link.sh");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        ensure_executable_bits(&AbsolutePathBuf::new(link).unwrap(), &package_root).unwrap();
+        assert_eq!(mode(&outside), 0o644);
+
+        let missing = AbsolutePathBuf::new(package_dir.join("missing.sh")).unwrap();
+        ensure_executable_bits(&missing, &package_root).unwrap();
+    }
+
     #[test]
     fn test_is_javascript_binary_with_js_extension() {
         use tempfile::TempDir;
@@ -1746,7 +2722,7 @@ mod tests {
         std::fs::write(&js_file, "console.log('hello')").unwrap();
 
         let path = AbsolutePathBuf::new(js_file).unwrap();
-        assert!(is_javascript_binary(&path));
+        assert!(is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1759,7 +2735,7 @@ mod tests {
         std::fs::write(&mjs_file, "export default 'hello'").unwrap();
 
         let path = AbsolutePathBuf::new(mjs_file).unwrap();
-        assert!(is_javascript_binary(&path));
+        assert!(is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1772,7 +2748,7 @@ mod tests {
         std::fs::write(&cjs_file, "module.exports = 'hello'").unwrap();
 
         let path = AbsolutePathBuf::new(cjs_file).unwrap();
-        assert!(is_javascript_binary(&path));
+        assert!(is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1785,7 +2761,7 @@ mod tests {
         std::fs::write(&cli_file, "#!/usr/bin/env node\nconsole.log('hello')").unwrap();
 
         let path = AbsolutePathBuf::new(cli_file).unwrap();
-        assert!(is_javascript_binary(&path));
+        assert!(is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1798,7 +2774,7 @@ mod tests {
         std::fs::write(&cli_file, "#!/usr/bin/node\nconsole.log('hello')").unwrap();
 
         let path = AbsolutePathBuf::new(cli_file).unwrap();
-        assert!(is_javascript_binary(&path));
+        assert!(is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1812,7 +2788,7 @@ mod tests {
         std::fs::write(&native_file, b"\x7fELF").unwrap();
 
         let path = AbsolutePathBuf::new(native_file).unwrap();
-        assert!(!is_javascript_binary(&path));
+        assert!(!is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1825,7 +2801,7 @@ mod tests {
         std::fs::write(&shell_file, "#!/bin/bash\necho hello").unwrap();
 
         let path = AbsolutePathBuf::new(shell_file).unwrap();
-        assert!(!is_javascript_binary(&path));
+        assert!(!is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1838,7 +2814,7 @@ mod tests {
         std::fs::write(&python_file, "#!/usr/bin/env python3\nprint('hello')").unwrap();
 
         let path = AbsolutePathBuf::new(python_file).unwrap();
-        assert!(!is_javascript_binary(&path));
+        assert!(!is_javascript_binary(&path).unwrap());
     }
 
     #[test]
@@ -1851,6 +2827,29 @@ mod tests {
         std::fs::write(&empty_file, "").unwrap();
 
         let path = AbsolutePathBuf::new(empty_file).unwrap();
-        assert!(!is_javascript_binary(&path));
+        assert!(!is_javascript_binary(&path).unwrap());
+    }
+
+    #[test]
+    fn test_is_javascript_binary_rejects_directories() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        for name in ["directory", "directory.js", "directory.mjs", "directory.cjs"] {
+            let path = AbsolutePathBuf::new(temp_dir.path().join(name)).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            for target in [path.clone(), path.join(""), path.join(".")] {
+                assert!(is_javascript_binary(&target).is_err(), "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_is_javascript_binary_preserves_missing_target_classification() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        for (name, expected) in
+            [("missing", false), ("missing.js", true), ("missing.mjs", true), ("missing.cjs", true)]
+        {
+            let path = AbsolutePathBuf::new(temp_dir.path().join(name)).unwrap();
+            assert_eq!(is_javascript_binary(&path).unwrap(), expected, "{name}");
+        }
     }
 }

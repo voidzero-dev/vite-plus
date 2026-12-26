@@ -1,11 +1,17 @@
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
-import semver from 'semver';
+import { log } from '@voidzero-dev/vite-plus-prompts';
 
-import { downloadPackageManager as downloadPackageManagerBinding } from '../../binding/index.js';
+import type { DownloadPackageManagerResult } from '../../binding/index.js';
+import {
+  availablePackageManagers,
+  downloadPackageManager as downloadPackageManagerBinding,
+} from '../../binding/index.js';
 import { PackageManager } from '../types/index.ts';
 import { isPnpmIgnoredBuildsError, parseInstallGatedBuilds } from './approve-builds.ts';
-import { runCommandSilently } from './command.ts';
+import { cancelAndExit, confirm, select } from './cli-prompts.ts';
+import { getVpCommand, runCommandSilently } from './command.ts';
+import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
+import { describeReleaseAgeBlock } from './release-age.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
 
@@ -15,63 +21,60 @@ export interface CommandRunSummary {
   status: 'installed' | 'formatted' | 'failed' | 'skipped';
   /**
    * Packages whose build (install/postinstall) scripts the package manager
-   * gated during the install. Only populated when `runViteInstall` is called
-   * with `detectIgnoredBuilds`. See {@link runViteInstall}.
+   * gated during an install run by `runViteInstall` (pnpm, yarn, npm >= 12).
+   * See {@link runViteInstall}.
    */
-  pendingBuilds?: string[];
+  pendingBuilds?: Array<string>;
+  /** What to do when a release-age policy blocked the install. */
+  releaseAgeBlock?: string;
 }
 
-/**
- * pnpm v11 promoted `ERR_PNPM_IGNORED_BUILDS` from a warning to a hard
- * exit-1. Auto-installs run by `vp migrate` / `vp create` happen before the
- * user has a chance to approve build scripts via `pnpm.onlyBuiltDependencies`,
- * so transitive deps like `esbuild` would fail the install. Pass
- * `--ignore-scripts` in that window so the orchestration succeeds; the user's
- * own subsequent `vp install` keeps default pnpm behavior.
- */
-export function shouldIgnoreScriptsForAutoInstall(
-  packageManager: PackageManager | undefined,
-  packageManagerVersion: string | undefined,
-): boolean {
-  if (packageManager !== PackageManager.pnpm) {
-    return false;
+// npm comes before yarn: it ships with Node.js, while a yarn on PATH is often Yarn Classic.
+const DEFAULT_PACKAGE_MANAGER_ORDER = [
+  PackageManager.pnpm,
+  PackageManager.npm,
+  PackageManager.yarn,
+  PackageManager.bun,
+];
+
+export async function selectPackageManager(interactive?: boolean, silent = false, cwd?: string) {
+  // Without a global install, Vite+ cannot download package managers, so only those on PATH work.
+  // Check from the directory the download will use, so relative PATH entries resolve the same way.
+  const available = new Set(await availablePackageManagers(cwd));
+  const defaultPackageManager = DEFAULT_PACKAGE_MANAGER_ORDER.find((packageManager) =>
+    available.has(packageManager),
+  );
+  if (!defaultPackageManager) {
+    cancelAndExit(
+      'No supported package manager found. Install pnpm, npm, yarn, or bun, or install the global `vp` CLI so Vite+ can manage one.',
+      1,
+    );
   }
-  const coerced = packageManagerVersion ? semver.coerce(packageManagerVersion)?.version : undefined;
-  if (!coerced) {
-    return false;
-  }
-  return semver.gte(coerced, '11.0.0');
-}
 
-export function cancelAndExit(message = 'Operation cancelled', exitCode = 0): never {
-  prompts.cancel(message);
-  process.exit(exitCode);
-}
-
-export async function selectPackageManager(interactive?: boolean, silent = false) {
   if (interactive) {
-    const selected = await prompts.select({
+    return await select({
       message: 'Which package manager would you like to use?',
       options: [
-        { value: PackageManager.pnpm, hint: 'recommended' },
-        { value: PackageManager.yarn },
-        { value: PackageManager.npm },
-        { value: PackageManager.bun },
-      ],
-      initialValue: PackageManager.pnpm,
+        PackageManager.pnpm,
+        PackageManager.yarn,
+        PackageManager.npm,
+        PackageManager.bun,
+      ].map((value) =>
+        available.has(value)
+          ? { value, hint: value === PackageManager.pnpm ? 'recommended' : undefined }
+          : { value, hint: 'not installed', disabled: true },
+      ),
+      initialValue: defaultPackageManager,
     });
-
-    if (prompts.isCancel(selected)) {
-      cancelAndExit();
-    }
-
-    return selected;
   } else {
-    // --no-interactive: use pnpm as default
     if (!silent) {
-      prompts.log.info(`Using default package manager: ${accent(PackageManager.pnpm)}`);
+      log.info(
+        defaultPackageManager === PackageManager.pnpm
+          ? `Using default package manager: ${accent(PackageManager.pnpm)}`
+          : `${accent(PackageManager.pnpm)} is not installed, using ${accent(defaultPackageManager)}`,
+      );
     }
-    return PackageManager.pnpm;
+    return defaultPackageManager;
   }
 }
 
@@ -80,36 +83,39 @@ export async function downloadPackageManager(
   version: string,
   interactive?: boolean,
   silent = false,
-) {
+  cwd?: string,
+  expectedHash?: string,
+  fallbackToNpm?: boolean,
+): Promise<DownloadPackageManagerResult> {
   const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`${packageManager}@${version} installing...`);
   const downloadResult = await downloadPackageManagerBinding({
     name: packageManager,
     version,
+    cwd,
+    expectedHash,
+    fallbackToNpm,
   });
-  spinner.stop(`${packageManager}@${downloadResult.version} installed`);
+  spinner.stop(`${downloadResult.name}@${downloadResult.version} installed`);
   return downloadResult;
 }
 
 export async function runViteInstall(
   cwd: string,
   interactive?: boolean,
-  extraArgs?: string[],
+  extraArgs?: Array<string>,
   options?: {
     silent?: boolean;
     packageManager?: PackageManager;
-    packageManagerVersion?: string;
+    /** Keep creation's resolved version when installation runs in the generated project. */
+    packageManagerOverride?: string;
     /**
-     * Surface the package manager's gated build scripts instead of suppressing
-     * them. When set, the auto `--ignore-scripts` workaround is skipped (so
-     * pnpm records which packages need approval), a pnpm >= 11
-     * `ERR_PNPM_IGNORED_BUILDS` exit is treated as a successful install (deps
-     * are on disk), and the gated package names (pnpm, yarn, npm >= 12) are
-     * returned in `pendingBuilds`.
+     * Keep the project's lifecycle scripts from setting up Git hooks or agent
+     * files: `vp config` does nothing, and Husky skips its install.
      */
-    detectIgnoredBuilds?: boolean;
+    skipLifecycleSetup?: boolean;
   },
-) {
+): Promise<CommandRunSummary> {
   // Reconcile the project's registry with this build before installing: a
   // preview/test build points it at the registry bridge so the
   // `0.0.0-commit.<sha>` versions migrate/create just pinned resolve (npmjs has
@@ -124,39 +130,32 @@ export async function runViteInstall(
     return { durationMs: 0, status: 'skipped' } satisfies CommandRunSummary;
   }
 
-  const detectIgnoredBuilds = options?.detectIgnoredBuilds === true;
-  const installArgs = [...(extraArgs ?? [])];
-  // `--ignore-scripts` keeps auto-installs from hard-failing on pnpm >= 11, but
-  // it also makes the gated builds unrecoverable (`approve-builds` then reports
-  // nothing pending). When the caller wants to act on those builds, leave the
-  // flag off and instead tolerate the resulting `ERR_PNPM_IGNORED_BUILDS` exit
-  // below.
-  if (
-    !detectIgnoredBuilds &&
-    shouldIgnoreScriptsForAutoInstall(options?.packageManager, options?.packageManagerVersion) &&
-    !installArgs.includes('--ignore-scripts')
-  ) {
-    installArgs.push('--ignore-scripts');
-  }
-
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
   const startTime = Date.now();
   spinner.start(`Installing dependencies...`);
+  const envs: NodeJS.ProcessEnv = { ...process.env };
+  if (options?.packageManagerOverride) {
+    envs.VP_PACKAGE_MANAGER = options.packageManagerOverride;
+  }
+  if (options?.skipLifecycleSetup) {
+    envs[SKIP_LIFECYCLE_CONFIG_ENV] = '1';
+    envs.HUSKY = '0';
+  }
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    command: process.env.VP_CLI_BIN ?? 'vp',
-    args: ['install', ...installArgs],
+    ...getVpCommand(['install', ...(extraArgs ?? [])]),
     cwd,
-    envs: process.env,
+    envs,
   });
   const combinedOutput = `${stdout.toString()}\n${stderr.toString()}`;
-  const pendingBuilds = detectIgnoredBuilds
-    ? parseInstallGatedBuilds(combinedOutput, options?.packageManager)
-    : undefined;
+  const pendingBuilds = parseInstallGatedBuilds(combinedOutput, options?.packageManager);
   // pnpm >= 11 exits 1 when it gates a build script, but the install itself
-  // completed (deps are on disk). Treat that one case as success so callers can
-  // offer to approve the builds rather than report a broken install.
-  const ignoredBuildsOnly =
-    exitCode !== 0 && detectIgnoredBuilds && isPnpmIgnoredBuildsError(combinedOutput);
+  // completed: deps are on disk and approved builds ran. Treat that one case as
+  // success so callers can offer to approve the builds rather than report a
+  // broken install. Do not pass `--ignore-scripts` to avoid the exit: it also
+  // skips approved builds such as a git dependency's `prepare`, which pnpm never
+  // runs again. The `strict-dep-builds` setting is no replacement either, because
+  // some pnpm releases ignore it on the command line or in the environment.
+  const ignoredBuildsOnly = exitCode !== 0 && isPnpmIgnoredBuildsError(combinedOutput);
   if (exitCode === 0 || ignoredBuildsOnly) {
     spinner.stop(`Dependencies installed`);
     return {
@@ -167,13 +166,14 @@ export async function runViteInstall(
     } satisfies CommandRunSummary;
   } else {
     spinner.stop(`Install failed`);
-    prompts.log.info(stdout.toString());
-    prompts.log.error(stderr.toString());
-    prompts.log.info(`You may need to run "vp install" manually in ${cwd}`);
+    log.info(stdout.toString());
+    log.error(stderr.toString());
+    log.info(`You may need to run "vp install" manually in ${cwd}`);
     return {
       durationMs: Date.now() - startTime,
       exitCode,
       status: 'failed',
+      releaseAgeBlock: describeReleaseAgeBlock(combinedOutput),
     } satisfies CommandRunSummary;
   }
 }
@@ -181,16 +181,15 @@ export async function runViteInstall(
 export async function runViteFmt(
   cwd: string,
   interactive?: boolean,
-  paths?: string[],
-  options?: { silent?: boolean; command?: string; commandArgs?: string[] },
+  paths?: Array<string>,
+  options?: { silent?: boolean; command?: string; commandArgs?: Array<string> },
 ) {
   const spinner = options?.silent ? getSilentSpinner() : getSpinner(interactive);
   const startTime = Date.now();
   spinner.start(`Formatting code...`);
 
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    command: options?.command ?? process.env.VP_CLI_BIN ?? 'vp',
-    args: [...(options?.commandArgs ?? []), 'fmt', ...(paths ?? [])],
+    ...getVpCommand([...(options?.commandArgs ?? []), 'fmt', ...(paths ?? [])], options?.command),
     cwd,
     envs: process.env,
   });
@@ -204,8 +203,8 @@ export async function runViteFmt(
     } satisfies CommandRunSummary;
   } else {
     spinner.stop(`Format failed`);
-    prompts.log.info(stdout.toString());
-    prompts.log.error(stderr.toString());
+    log.info(stdout.toString());
+    log.error(stderr.toString());
     // Migration can pass batches of thousands of paths; interpolating them all
     // would bury the formatter's diagnostic above under one enormous line.
     const joinedPaths = (paths ?? []).join(' ');
@@ -215,7 +214,7 @@ export async function runViteFmt(
         : joinedPaths.length <= 256
           ? `You may need to run "vp fmt ${joinedPaths}" manually in ${cwd}`
           : `You may need to run "vp fmt" manually on the ${paths?.length} changed files in ${cwd}`;
-    prompts.log.info(hint);
+    log.info(hint);
     return {
       durationMs: Date.now() - startTime,
       exitCode,
@@ -224,11 +223,18 @@ export async function runViteFmt(
   }
 }
 
-export async function upgradeYarn(cwd: string, interactive?: boolean, silent = false) {
+/** Upgrade the Yarn of the project, and return whether that succeeded. */
+export async function upgradeYarn(
+  cwd: string,
+  // The executable, because PATH can have another Yarn than the project, or none.
+  launcher: string,
+  interactive?: boolean,
+  silent = false,
+): Promise<boolean> {
   const spinner = silent ? getSilentSpinner() : getSpinner(interactive);
   spinner.start(`Running yarn set version stable...`);
   const { exitCode, stderr, stdout } = await runCommandSilently({
-    command: 'yarn',
+    command: launcher,
     args: ['set', 'version', 'stable'],
     cwd,
     envs: process.env,
@@ -237,9 +243,10 @@ export async function upgradeYarn(cwd: string, interactive?: boolean, silent = f
     spinner.stop(`Yarn upgraded to stable version`);
   } else {
     spinner.stop(`yarn upgrade failed`);
-    prompts.log.info(stdout.toString());
-    prompts.log.error(stderr.toString());
+    log.info(stdout.toString());
+    log.error(stderr.toString());
   }
+  return exitCode === 0;
 }
 
 export async function promptGitHooks(options: {
@@ -254,17 +261,12 @@ export async function promptGitHooks(options: {
     return true;
   }
   if (options.interactive) {
-    const selected = await prompts.confirm({
+    return await confirm({
       message:
         options.message ??
         'Set up pre-commit hooks to run formatting, linting, and type checking with auto-fixes?',
       initialValue: true,
     });
-    if (prompts.isCancel(selected)) {
-      cancelAndExit();
-      return false;
-    }
-    return selected;
   }
   return true; // non-interactive default
 }
@@ -280,15 +282,10 @@ export async function promptGitInit(options: {
     return true;
   }
   if (options.interactive) {
-    const selected = await prompts.confirm({
+    return await confirm({
       message: 'Initialize a git repository?',
       initialValue: true,
     });
-    if (prompts.isCancel(selected)) {
-      cancelAndExit();
-      return false;
-    }
-    return selected;
   }
   return false; // non-interactive default
 }

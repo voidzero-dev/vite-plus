@@ -1,0 +1,7 @@
+{
+  "name": "migration-hooks-commonjs-return",
+  "type": "module",
+  "devDependencies": {
+    "vite-plus": "latest"
+  }
+}

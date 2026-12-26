@@ -7,7 +7,7 @@ migration should detect prettier and auto-migrate including lint-staged
 ```
 VITE+ - The Unified Toolchain for the Web
 
-Prettier configuration detected. Auto-migrating to Oxfmt...
+● Prettier configuration detected. Auto-migrating to Oxfmt...
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • 2 config updates applied
@@ -28,13 +28,6 @@ check prettier removed, scripts rewritten, lint-staged rewritten
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
   }
 }
 ```
@@ -49,11 +42,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `vpt print-file vite.config.ts`
@@ -64,7 +52,7 @@ check oxfmt config and staged config merged into vite.config.ts
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  lint: {"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"rules":{"vite-plus/prefer-vite-plus-imports":"error"},"options":{"typeAware":true,"typeCheck":true}},
+  lint: {"rules":{"vite-plus/prefer-vite-plus-imports":"error","vite-plus/vitest-matcher-types":"error"},"jsPlugins":[{"name":"vite-plus","specifier":"vite-plus/oxlint-plugin"}],"options":{"typeAware":true,"typeCheck":true}},
   staged: {
     "*.ts": "vp fmt"
   },

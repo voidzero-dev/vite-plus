@@ -2,6 +2,8 @@
 
 You can configure Vite Task under the `run` field in `vite.config.ts`. Check out [`vp run`](/guide/run) to learn more about running scripts and tasks with Vite+.
 
+`vp run` reads the `run` settings you export, including settings returned by an async config function. Vite plugin hooks cannot add or change tasks. If a plugin defines your tasks, move them to `run.tasks`.
+
 <!-- prettier-ignore -->
 ```ts [vite.config.ts]
 import { defineConfig } from 'vite-plus';
@@ -36,9 +38,32 @@ export default defineConfig({
 This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
 :::
 
+## `run.bail`
+
+- **Type:** `boolean`
+- **Default:** `true`
+
+Whether a failing task stops the run. When enabled (the default), `vp run` kills the tasks that are still running and starts no new ones after a task fails.
+
+Set it to `false` to keep running the other tasks, as [`vp run --no-bail`](/guide/run#failures) does. Tasks that depend on a failed task still don't run, and the run still exits with a non-zero status.
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    bail: false, // Keep running other tasks after a task fails
+  },
+});
+```
+
+`--bail`, `--no-bail`, and the `VP_RUN_BAIL` environment variable override this option.
+
+::: warning
+This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
+:::
+
 ## `run.cache`
 
-- **Type:** `boolean | { scripts?: boolean, tasks?: boolean }`
+- **Type:** `boolean | { scripts?: boolean, tasks?: boolean, remote?: { url?: string, headers?: Record<string, string | undefined> } }`
 - **Default:** `{ scripts: false, tasks: true }`
 
 Controls whether task results are cached and replayed on subsequent runs.
@@ -49,12 +74,83 @@ export default defineConfig({
     cache: {
       scripts: true, // Cache package.json scripts (default: false)
       tasks: true, // Cache task definitions (default: true)
+      remote: {
+        url: 'https://cache.example.com/projects/my-app',
+      },
     },
   },
 });
 ```
 
 `cache: true` enables both task and script caching, `cache: false` disables both.
+
+Cached `package.json` scripts use the default cache settings. Scripts cannot set `cache.env` or `cache.untrackedEnv`, so the command inherits only the [default untracked environment variables](#cache-untrackedenv). Tools that use [cooperative tracking](/guide/automatic-data-tracking#cooperative-tracking) still track the variables that they report. For example, a cached `vp build` script tracks `VITE_*` and `NODE_ENV`, and a cached `vp pack` script tracks its [env prefixes](/config/pack#environment-variables), so both can stay in `package.json`. If the command must inherit other variables directly, move the command from `package.json` to a [task](#run-tasks) with an explicit `command`.
+
+::: warning
+Do not cache `package.json` scripts that have side effects, such as `publish` or `deploy`. On a cache hit, Vite Task skips the command and replays its terminal output. Run these scripts with `vp run --no-cache <script>`, or define them as tasks with [`cache: false`](#cache).
+:::
+
+::: warning
+This option can only be set in the workspace root's `vite.config.ts`. Setting it in a package's config will result in an error.
+:::
+
+### `run.cache.remote`
+
+- **Type:** `{ url?: string, headers?: Record<string, string | undefined> }`
+
+::: warning Experimental
+Remote caching is experimental and currently intended for sharing task outputs across CI runs (sharing with developer machines is not supported yet). Configuration options, runtime behavior, and HTTP APIs are subject to change.
+:::
+
+Configures [remote caching](/guide/remote-caching) so `vp run` can share cached task outputs across CI runs.
+
+When a remote endpoint is configured (via `run.cache.remote.url` or `VP_REMOTE_CACHE_URL`), `vp run` defaults to `read` mode (downloads cache hits without uploading). Enable uploads in trusted CI with `VP_REMOTE_CACHE=read-write` or `--remote-cache read-write`, or disable remote caching with `off`. Remote cache errors are non-fatal; inspect details with `vp run --last-details`.
+
+```ts [vite.config.ts]
+export default defineConfig({
+  run: {
+    cache: {
+      remote: {
+        url: 'https://cache.example.com/projects/my-app',
+        headers: {
+          'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID,
+          'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET,
+        },
+      },
+    },
+  },
+});
+```
+
+### `run.cache.remote.url`
+
+- **Type:** `string`
+
+HTTP or HTTPS namespace endpoint for the remote cache (for example, `https://cache.example.com/projects/my-app`).
+
+Optional if `VP_REMOTE_CACHE_URL` is set in the environment. When both are set, `VP_REMOTE_CACHE_URL` overrides `run.cache.remote.url`.
+
+### `run.cache.remote.headers`
+
+- **Type:** `Record<string, string | undefined>`
+
+Extra HTTP headers sent on all remote cache requests (both reads and writes). Entries with `undefined` values are omitted, while empty strings (`''`) are preserved.
+
+Never hardcode secrets in `vite.config.ts`. For credentials, either pass `VP_REMOTE_CACHE_HEADER_<NAME>` environment variables directly, or read `process.env` in `vite.config.ts` (unset variables evaluate to `undefined` and are automatically omitted):
+
+```ts [vite.config.ts]
+headers: {
+  'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID,
+  'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET,
+  Authorization: process.env.REMOTE_CACHE_TOKEN
+    ? `Bearer ${process.env.REMOTE_CACHE_TOKEN}`
+    : undefined,
+}
+```
+
+Headers can also be set or overridden via `VP_REMOTE_CACHE_HEADER_<NAME>` environment variables, where underscores map to hyphens (for example, `VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_ID` sends `CF-Access-Client-Id`). Environment headers override matching entries in `run.cache.remote.headers`.
+
+Setting an `Authorization` header disables automatic GitHub Actions OIDC authentication. Setting HTTP transport or framing headers (such as `Host`, `Content-Type`, `Content-Length`, or `Transfer-Encoding`) fails with a configuration error because they are managed by the HTTP client.
 
 ## `run.tasks`
 
@@ -86,7 +182,11 @@ Use the object form when a task needs other fields like `cache`, `dependsOn`, or
 
 - **Type:** `string | string[]`
 
-Defines the shell command to run for the task. The string is interpreted by a shell, so spaces, quoting, `&&`, pipes, and redirects all work as written on the command line.
+Defines the command to run for the task.
+
+::: info
+Vite Task parses simple commands and `&&` chains itself instead of passing them to a shell, so they behave the same on every platform. Other shell syntax, such as pipes or redirects, may behave differently across platforms.
+:::
 
 ```ts [vite.config.ts]
 tasks: {
@@ -113,7 +213,7 @@ tasks: {
 
 Each task defined in `vite.config.ts` must include its own `command`. You cannot define a task in both `vite.config.ts` and `package.json` with the same task name.
 
-Commands joined with `&&` (or supplied as an array) are automatically split into independently cached sub-tasks. See [Compound Commands](/guide/run#compound-commands).
+Array entries, and `&&` chains without other shell syntax, are automatically split into independently cached sub-tasks. See [Compound Commands](/guide/run#compound-commands).
 
 ### `dependsOn`
 
@@ -156,12 +256,12 @@ See [Task Dependencies](/guide/run#task-dependencies) for details on how explici
 
 ### `cache`
 
-- **Type:** `boolean | { env?: string[], untrackedEnv?: string[], input?: Array<...>, output?: Array<...> }`
+- **Type:** `boolean | { env?: string[], untrackedEnv?: string[], input?: Array<...>, output?: Array<...>, remote?: boolean }`
 - **Default:** `true`
 
 Whether and how to cache this task. Caching is enabled with default settings when `cache` is omitted, `true`, or `{}`.
 
-Use an object to configure how the task is cached with [`cache.env`](#cache-env), [`cache.untrackedEnv`](#cache-untrackedenv), [`cache.input`](#cache-input), and [`cache.output`](#cache-output):
+Use an object to configure how the task is cached with [`cache.env`](#cache-env), [`cache.untrackedEnv`](#cache-untrackedenv), [`cache.input`](#cache-input), [`cache.output`](#cache-output), and [`cache.remote`](#cache-remote):
 
 ```ts [vite.config.ts]
 tasks: {
@@ -206,7 +306,7 @@ tasks: {
 
 Wildcard patterns and `!` exclusion patterns are supported: `VITE_*` matches all variables starting with `VITE_`, and `!VITE_SECRET` excludes the `VITE_SECRET` variable from the match.
 
-For `vp build`, Vite reports Vite environment variables through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking). Do not add `VITE_*` or `NODE_ENV` here for a standard Vite build unless your project has extra build behavior Vite cannot report.
+For `vp build`, Vite reports Vite environment variables through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking). Do not add `VITE_*` or `NODE_ENV` here for a standard Vite build unless your project has extra build behavior Vite cannot report. `vp pack` reports the variables that match its [env prefixes](/config/pack#environment-variables) in the same way.
 
 ```bash
 $ NODE_ENV=development vp run build    # first run
@@ -235,12 +335,11 @@ tasks: {
 
 Do not put a variable in `untrackedEnv` if its value changes the task result. If a cache-reporting tool covers the variable through [automatic tracking](/guide/automatic-data-tracking#cooperative-tracking), leave it out of both `env` and `untrackedEnv`.
 
-Vite Task passes a set of common environment variables to all tasks:
+Common system, tool, and `VP_*` environment variables are passed through untracked by default. See [`DEFAULT_UNTRACKED_ENV`](https://github.com/voidzero-dev/vite-task/blob/e551e4071492ff8558eed5aa3e86c9b61c64a0dc/crates/vt_graph/src/config/mod.rs#L477) and [`vp_untracked_env_vars`](https://github.com/voidzero-dev/vite-plus/blob/main/packages/cli/binding/src/cli/mod.rs#L270) for the full list.
 
-- **System:** `HOME`, `USER`, `PATH`, `SHELL`, `LANG`, `TZ`
-- **Node.js:** `NODE_OPTIONS`, `COREPACK_HOME`, `PNPM_HOME`
-- **CI/CD:** `CI`, `VERCEL_*`, `NEXT_*`, `GITHUB_*`, `RUNNER_*`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN`
-- **Terminal:** Color variables (`FORCE_COLOR`, `NO_COLOR`, `COLORTERM`, `TERM`, `TERM_PROGRAM`) aren't passed to tasks unless you list them under `env` (the value gets fingerprinted, so changing it invalidates the cache) or `untrackedEnv` (passed without fingerprinting). If `FORCE_COLOR` isn't in either list, the child gets `FORCE_COLOR=1` so cached logs stay colored. Colors get stripped on display when the terminal can't render them.
+The defaults do not include platform, container, or credential variables such as `GITHUB_*`, `VERCEL_*`, `NEXT_*`, `DOCKER_*`, or `*_TOKEN`. Add each one that a task reads to `env` if its value changes the task result, or to `untrackedEnv` if it does not.
+
+Color variables such as `FORCE_COLOR`, `NO_COLOR`, `COLORTERM`, `TERM`, and `TERM_PROGRAM` require an explicit `env` or `untrackedEnv` entry. If `FORCE_COLOR` isn't listed, Vite Task sets `FORCE_COLOR=1` to keep cached logs colored. Colors are stripped on display when the terminal can't render them.
 
 ### `cache.input`
 
@@ -253,11 +352,12 @@ Vite Task automatically detects which files a command uses. See [Automatic Data 
 
 ```ts [vite.config.ts]
 tasks: {
-  build: {
-    command: 'vp build',
+  lint: {
+    command: 'vp lint',
     cache: {
       // Use `{ auto: true }` to use automatic fingerprinting (default).
-      input: [{ auto: true }, '!**/*.tsbuildinfo', '!dist/**'],
+      // Keep the build task's `dist` folder from affecting this task.
+      input: [{ auto: true }, '!dist/**'],
     },
   },
 }
@@ -321,7 +421,7 @@ String glob patterns are resolved relative to the package directory by default. 
 
 Vite Task automatically archives files generated by a successful task run and restores them on a cache hit.
 
-If you omit `output`, Vite Task uses automatic write tracking to choose those files. Add explicit `output` entries when you need to override which files are restored.
+If you omit `output`, Vite Task uses automatic write tracking to choose those files. An output glob such as `dist/**` captures matching files that exist when the task finishes. Use a glob for [generators that skip unchanged files](/guide/automatic-data-tracking#generators-that-skip-unchanged-files).
 
 ```ts [vite.config.ts]
 tasks: {
@@ -336,14 +436,14 @@ tasks: {
 
 Use `{ auto: true }` to keep automatic write tracking while adding explicit output globs.
 
-This is useful when a task writes files that should not be restored from the cache. For example, exclude TypeScript `.tsbuildinfo` files:
+This is useful when a task writes files that should not be restored from the cache, such as a debug log:
 
 ```ts [vite.config.ts]
 tasks: {
-  typecheck: {
-    command: 'tsc --build',
+  build: {
+    command: 'node build.mjs',
     cache: {
-      output: [{ auto: true }, '!*.tsbuildinfo'],
+      output: [{ auto: true }, '!build.log'],
     },
   },
 }
@@ -379,6 +479,26 @@ tasks: {
 ```
 
 Unlike `cache: false`, `output: []` still lets Vite Task fingerprint the task. On a cache hit, Vite Task skips the command and replays its terminal output. Use this for local caches when the task's output files are already there and do not need to be restored.
+
+### `cache.remote`
+
+- **Type:** `boolean`
+- **Default:** `true`
+
+Whether this task participates in experimental [remote caching](/guide/remote-caching) when a remote cache is configured.
+
+Set `remote: false` to keep a task cached locally without reading from or writing to the remote cache:
+
+```ts [vite.config.ts]
+tasks: {
+  'local-setup': {
+    command: 'node scripts/local-setup.mjs',
+    cache: {
+      remote: false,
+    },
+  },
+}
+```
 
 ### `cwd`
 

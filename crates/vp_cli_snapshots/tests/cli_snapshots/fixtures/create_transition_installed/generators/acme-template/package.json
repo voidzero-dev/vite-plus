@@ -1,0 +1,16 @@
+{
+  "name": "@acme/template",
+  "version": "1.0.0",
+  "description": "The template of the acme-app repository",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/acme/acme-app.git"
+  },
+  "bin": {
+    "acme-template": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

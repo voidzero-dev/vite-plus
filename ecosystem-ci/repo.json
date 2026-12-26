@@ -13,7 +13,7 @@
   "vibe-dashboard": {
     "repository": "https://github.com/voidzero-dev/vibe-dashboard.git",
     "branch": "main",
-    "hash": "92a143a57478723987e778439a355291835135ec",
+    "hash": "be10551d4b73b7bcb53491311b574fb214a38e1f",
     "forceFreshMigration": true,
     "playwright": true
   },
@@ -80,7 +80,7 @@
   "vinext": {
     "repository": "https://github.com/cloudflare/vinext.git",
     "branch": "main",
-    "hash": "2a2ce31ecc286ae38ab1f0bce13d94418da8a513",
+    "hash": "43ad0ec4cf513237df5414415a33a5dd5f00dada",
     "forceFreshMigration": true
   },
   "videojs-v10": {
@@ -104,20 +104,20 @@
   "npmx.dev": {
     "repository": "https://github.com/npmx-dev/npmx.dev.git",
     "branch": "main",
-    "hash": "0e44738831077879c7ab00469fc50f5dbcf18650",
+    "hash": "3472596fa5e63dea39bd6c5f3fb561371d2f6034",
     "forceFreshMigration": true,
     "playwright": true
   },
   "codiff": {
     "repository": "https://github.com/nkzw-tech/codiff.git",
     "branch": "main",
-    "hash": "1bfbe4506f5321bd419d56f40d8b02a5f6fc82c7",
+    "hash": "937a13f83bfe2471d63dece8bcfb5ecc60edc967",
     "forceFreshMigration": true
   },
   "vite-plus-jest-dom-repro": {
     "repository": "https://github.com/why-reproductions-are-required/vite-plus-jest-dom-repro.git",
     "branch": "master",
-    "hash": "01bd9ce1ac66ee3c21ed8a7f14311317d87fb999",
+    "hash": "7b37379a257da03fc06658863ed3b61685ba63c7",
     "forceFreshMigration": true
   },
   "bun-vite-template": {
@@ -163,7 +163,7 @@
   "tiptap": {
     "repository": "https://github.com/ueberdosis/tiptap.git",
     "branch": "main",
-    "hash": "f434577e6bb2010b321653cb132a57bda18764fa",
+    "hash": "e198d2bd50230848f16d8e01f6d11c48ed149fc3",
     "forceFreshMigration": true
   },
   "10ten-ja-reader": {
@@ -187,5 +187,11 @@
     "branch": "next",
     "hash": "5b6612bb8d5c51777dce9564f5dc48aabbdf848f",
     "playwright": true
+  },
+  "pkg-pr-registry-bridge": {
+    "repository": "https://github.com/voidzero-dev/pkg-pr-registry-bridge.git",
+    "branch": "main",
+    "hash": "11db9d7bd905b404e5dc2f877d45ae1d7f64a300",
+    "forceFreshMigration": true
   }
 }

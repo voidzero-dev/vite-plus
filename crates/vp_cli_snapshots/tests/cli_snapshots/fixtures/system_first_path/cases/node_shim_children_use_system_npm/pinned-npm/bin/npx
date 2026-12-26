@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "npx pinned by the project"

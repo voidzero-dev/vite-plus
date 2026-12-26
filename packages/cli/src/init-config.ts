@@ -4,16 +4,18 @@ import path from 'node:path';
 import { hasConfigKey, mergeJsonConfig } from '../binding/index.js';
 import { createDefaultVitePlusLintConfig } from './oxlint-plugin-config.ts';
 import { fmt as resolveFmt } from './resolve-fmt.ts';
-import { BASEURL_TSCONFIG_WARNING, VITE_CONFIG_FILES, VITE_PLUS_NAME } from './utils/constants.ts';
+import { BASEURL_TSCONFIG_WARNING, VITE_PLUS_NAME } from './utils/constants.ts';
+import { hasOwnKey } from './utils/object.ts';
 import { warnMsg } from './utils/terminal.ts';
+import { findViteConfig } from './utils/vite-config-lookup.ts';
 
 interface InitCommandSpec {
   configKey: 'lint' | 'fmt';
-  triggerFlags: string[];
-  defaultConfigFiles: string[];
+  triggerFlags: Array<string>;
+  defaultConfigFiles: Array<string>;
 }
 
-const INIT_COMMAND_SPECS: Record<string, InitCommandSpec> = {
+const INIT_COMMAND_SPECS = {
   lint: {
     configKey: 'lint',
     triggerFlags: ['--init'],
@@ -24,32 +26,38 @@ const INIT_COMMAND_SPECS: Record<string, InitCommandSpec> = {
     triggerFlags: ['--init', '--migrate'],
     defaultConfigFiles: ['.oxfmtrc.json', '.oxfmtrc.jsonc'],
   },
-};
+} satisfies Record<string, InitCommandSpec>;
 
 function normalizeInitCommand(command: string | undefined): string | undefined {
   return command === 'format' ? 'fmt' : command;
 }
 
-export interface InitCommandInspection {
-  handled: boolean;
-  configKey?: 'lint' | 'fmt';
-  existingViteConfigPath?: string;
-  hasExistingConfigKey?: boolean;
-}
+export type InitCommandInspection =
+  | { handled: false }
+  | {
+      handled: true;
+      configKey: 'lint' | 'fmt';
+      projectPath: string;
+      viteConfigPathWithExistingKey?: string;
+      configPathsAbsentBeforeRun: Array<string>;
+    };
 
-export interface ApplyToolInitResult {
-  handled: boolean;
-  action?: 'added' | 'skipped-existing' | 'no-generated-config';
-  configKey?: 'lint' | 'fmt';
-  viteConfigPath?: string;
-}
+export type ApplyToolInitResult =
+  | { handled: false; action?: never }
+  | { handled: true; action: 'no-generated-config'; configKey: 'lint' | 'fmt' }
+  | {
+      handled: true;
+      action: 'added' | 'skipped-existing';
+      configKey: 'lint' | 'fmt';
+      viteConfigPath: string;
+    };
 
-function optionTerminatorIndex(args: string[]): number {
+function optionTerminatorIndex(args: Array<string>): number {
   const index = args.indexOf('--');
   return index === -1 ? args.length : index;
 }
 
-function hasTriggerFlag(args: string[], triggerFlags: string[]): boolean {
+function hasTriggerFlag(args: Array<string>, triggerFlags: Array<string>): boolean {
   const limit = optionTerminatorIndex(args);
   for (let i = 0; i < limit; i++) {
     const arg = args[i];
@@ -60,59 +68,8 @@ function hasTriggerFlag(args: string[], triggerFlags: string[]): boolean {
   return false;
 }
 
-function extractConfigPathArg(args: string[]): string | null {
-  const limit = optionTerminatorIndex(args);
-  for (let i = 0; i < limit; i++) {
-    const arg = args[i];
-    if (arg === '-c' || arg === '--config') {
-      const value = args[i + 1];
-      return value ? value : null;
-    }
-    if (arg.startsWith('--config=')) {
-      return arg.slice('--config='.length);
-    }
-    if (arg.startsWith('-c=')) {
-      return arg.slice('-c='.length);
-    }
-  }
-  return null;
-}
-
-function resolveGeneratedConfigPath(
-  projectPath: string,
-  args: string[],
-  defaultConfigFiles: readonly string[],
-): string | null {
-  const configArg = extractConfigPathArg(args);
-  if (configArg) {
-    const resolved = path.isAbsolute(configArg) ? configArg : path.join(projectPath, configArg);
-    if (fs.existsSync(resolved)) {
-      return resolved;
-    }
-  }
-
-  for (const filename of defaultConfigFiles) {
-    const fullPath = path.join(projectPath, filename);
-    if (fs.existsSync(fullPath)) {
-      return fullPath;
-    }
-  }
-
-  return null;
-}
-
-function findViteConfigPath(projectPath: string): string | null {
-  for (const filename of VITE_CONFIG_FILES) {
-    const fullPath = path.join(projectPath, filename);
-    if (fs.existsSync(fullPath)) {
-      return fullPath;
-    }
-  }
-  return null;
-}
-
 function ensureViteConfigPath(projectPath: string): string {
-  const existing = findViteConfigPath(projectPath);
+  const existing = findViteConfig(projectPath);
   if (existing) {
     return existing;
   }
@@ -146,9 +103,9 @@ async function vpFmt(cwd: string, filePath: string): Promise<void> {
   }
 }
 
-function resolveInitSpec(command: string | undefined, args: string[]): InitCommandSpec | null {
+function resolveInitSpec(command: string | undefined, args: Array<string>): InitCommandSpec | null {
   const normalizedCommand = normalizeInitCommand(command);
-  if (!normalizedCommand) {
+  if (!normalizedCommand || !hasOwnKey(INIT_COMMAND_SPECS, normalizedCommand)) {
     return null;
   }
   const spec = INIT_COMMAND_SPECS[normalizedCommand];
@@ -160,7 +117,7 @@ function resolveInitSpec(command: string | undefined, args: string[]): InitComma
 
 export function inspectInitCommand(
   command: string | undefined,
-  args: string[],
+  args: Array<string>,
   projectPath = process.cwd(),
 ): InitCommandInspection {
   const spec = resolveInitSpec(command, args);
@@ -168,63 +125,45 @@ export function inspectInitCommand(
     return { handled: false };
   }
 
-  const viteConfigPath = findViteConfigPath(projectPath);
-  if (!viteConfigPath) {
-    return {
-      handled: true,
-      configKey: spec.configKey,
-      hasExistingConfigKey: false,
-    };
-  }
-
+  const viteConfigPath = findViteConfig(projectPath);
   return {
     handled: true,
     configKey: spec.configKey,
-    existingViteConfigPath: viteConfigPath,
-    hasExistingConfigKey: hasConfigKey(viteConfigPath, spec.configKey),
+    projectPath,
+    viteConfigPathWithExistingKey:
+      viteConfigPath && hasConfigKey(viteConfigPath, spec.configKey) ? viteConfigPath : undefined,
+    // The tools write their default filenames. --config is not an output path.
+    configPathsAbsentBeforeRun: spec.defaultConfigFiles
+      .map((filename) => path.join(projectPath, filename))
+      .filter((file) => !fs.lstatSync(file, { throwIfNoEntry: false })),
   };
 }
 
-/**
- * Merge generated tool config from `vp lint/fmt --init` (and fmt --migrate)
- * into the project's vite config, then remove the generated standalone file.
- *
- * Returns true when the command was an init/migrate command (handled), false otherwise.
- */
 export async function applyToolInitConfigToViteConfig(
-  command: string | undefined,
-  args: string[],
-  projectPath = process.cwd(),
+  inspection: InitCommandInspection,
 ): Promise<ApplyToolInitResult> {
-  const inspection = inspectInitCommand(command, args, projectPath);
-  if (!inspection.handled || !inspection.configKey) {
+  if (!inspection.handled) {
     return { handled: false };
   }
-  const spec = INIT_COMMAND_SPECS[normalizeInitCommand(command) as keyof typeof INIT_COMMAND_SPECS];
-  const viteConfigPath = ensureViteConfigPath(projectPath);
-  const generatedConfigPath = resolveGeneratedConfigPath(
-    projectPath,
-    args,
-    spec.defaultConfigFiles,
+  const { configKey, projectPath, configPathsAbsentBeforeRun } = inspection;
+  const generatedConfigPath = configPathsAbsentBeforeRun.find((file) =>
+    fs.lstatSync(file, { throwIfNoEntry: false })?.isFile(),
   );
-
-  if (hasConfigKey(viteConfigPath, spec.configKey)) {
-    if (generatedConfigPath) {
-      fs.rmSync(generatedConfigPath, { force: true });
-    }
-    return {
-      handled: true,
-      action: 'skipped-existing',
-      configKey: spec.configKey,
-      viteConfigPath,
-    };
+  if (!generatedConfigPath) {
+    return { handled: true, action: 'no-generated-config', configKey };
   }
 
-  if (spec.configKey === 'lint' && hasTriggerFlag(args, ['--init'])) {
-    const lintInitConfigPath = path.join(projectPath, '.vite-plus-lint-init.oxlintrc.json');
+  const viteConfigPath = ensureViteConfigPath(projectPath);
+  if (hasConfigKey(viteConfigPath, configKey)) {
+    fs.rmSync(generatedConfigPath, { force: true });
+    return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
+  }
+
+  if (configKey === 'lint') {
+    fs.unlinkSync(generatedConfigPath);
     const { fixBaseUrlInTsconfig, hasBaseUrlInTsconfig } = await import('./utils/tsconfig.ts');
     await fixBaseUrlInTsconfig(projectPath);
-    // Skip typeAware/typeCheck when tsconfig still has baseUrl (unsupported by tsgolint)
+    // Skip typeAware/typeCheck when tsconfig still has baseUrl (unsupported by TypeScript 7)
     const hasBaseUrl = hasBaseUrlInTsconfig(projectPath);
     const initConfig = createDefaultVitePlusLintConfig({
       includeTypeAwareDefaults: !hasBaseUrl,
@@ -232,40 +171,15 @@ export async function applyToolInitConfigToViteConfig(
     if (hasBaseUrl) {
       warnMsg(BASEURL_TSCONFIG_WARNING);
     }
-    fs.writeFileSync(lintInitConfigPath, JSON.stringify(initConfig));
-    const mergeResult = mergeJsonConfig(viteConfigPath, lintInitConfigPath, spec.configKey);
-
-    if (!mergeResult.updated) {
-      throw new Error(`Failed to initialize lint config in ${path.basename(viteConfigPath)}`);
-    }
-
-    fs.writeFileSync(viteConfigPath, mergeResult.content);
-    fs.rmSync(lintInitConfigPath, { force: true });
-    if (generatedConfigPath) {
-      fs.rmSync(generatedConfigPath, { force: true });
-    }
-    await vpFmt(projectPath, path.relative(projectPath, viteConfigPath));
-    return {
-      handled: true,
-      action: 'added',
-      configKey: spec.configKey,
-      viteConfigPath,
-    };
+    fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
   }
 
-  if (!generatedConfigPath) {
-    return {
-      handled: true,
-      action: 'no-generated-config',
-      configKey: inspection.configKey,
-      viteConfigPath,
-    };
-  }
-
-  const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, spec.configKey);
+  const mergeResult = mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey);
   if (!mergeResult.updated) {
     throw new Error(
-      `Failed to merge ${path.basename(generatedConfigPath)} into ${path.basename(viteConfigPath)}`,
+      configKey === 'lint'
+        ? `Failed to initialize lint config in ${path.basename(viteConfigPath)}`
+        : `Failed to merge ${path.basename(generatedConfigPath)} into ${path.basename(viteConfigPath)}`,
     );
   }
 
@@ -275,7 +189,7 @@ export async function applyToolInitConfigToViteConfig(
   return {
     handled: true,
     action: 'added',
-    configKey: spec.configKey,
+    configKey,
     viteConfigPath,
   };
 }

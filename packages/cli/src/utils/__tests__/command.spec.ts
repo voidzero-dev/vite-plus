@@ -1,8 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+
+import spawn from 'cross-spawn';
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { runCommand, runCommandSilently } from '../command.ts';
 
+vi.mock('cross-spawn', { spy: true });
+
 describe('command runners', () => {
+  // Windows has no POSIX signals to send to a process.
+  it.skipIf(process.platform === 'win32')(
+    'outlives SIGTERM with outliveSignals and passes it on to the child',
+    async () => {
+      const listeners = process.listenerCount('SIGTERM');
+      const running = runCommand({
+        command: process.execPath,
+        args: ['-e', 'setInterval(() => {}, 1000)'],
+        cwd: process.cwd(),
+        envs: process.env,
+        outliveSignals: true,
+      });
+      process.kill(process.pid, 'SIGTERM');
+      // 128 + SIGTERM (15): the child stopped on the forwarded signal.
+      await expect(running).resolves.toEqual({ exitCode: 143 });
+      expect(process.listenerCount('SIGTERM')).toBe(listeners);
+    },
+  );
+
   it('resolves with the child output when no timeout is set', async () => {
     const result = await runCommandSilently({
       command: process.execPath,
@@ -15,16 +41,51 @@ describe('command runners', () => {
   });
 
   it('kills a wedged child and rejects once timeoutMs is exceeded', async () => {
-    await expect(
-      runCommandSilently({
-        command: process.execPath,
-        // A child that never exits on its own (the blocking-plugin-factory case).
-        args: ['-e', 'setInterval(() => {}, 1000)'],
-        cwd: process.cwd(),
-        envs: process.env,
-        timeoutMs: 200,
-      }),
-    ).rejects.toThrow(/timed out after 200ms/);
+    const running = runCommandSilently({
+      command: process.execPath,
+      // A child that never exits on its own (the blocking-plugin-factory case).
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: process.cwd(),
+      envs: process.env,
+      timeoutMs: 200,
+    });
+    const spawned = vi.mocked(spawn).mock.results.at(-1);
+    assert(spawned?.type === 'return');
+    const child = spawned.value;
+    onTestFinished(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    });
+
+    await Promise.all([
+      expect(running).rejects.toThrow(/timed out after 200ms/),
+      once(child, 'exit', { signal: AbortSignal.timeout(2000) }),
+    ]);
+    expect(child.signalCode).toBe('SIGKILL');
+  });
+
+  it('times out and releases inherited pipes without waiting for close', async () => {
+    const child = Object.assign(new ChildProcess(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => false,
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child);
+
+    const running = runCommandSilently({
+      command: process.execPath,
+      args: [],
+      cwd: process.cwd(),
+      envs: process.env,
+      timeoutMs: 10,
+    });
+    // A descendant can keep both pipes open after the direct child exits.
+    child.emit('exit', 0, null);
+
+    await expect(running).rejects.toThrow(/timed out after 10ms/);
+    expect(child.stdout.destroyed).toBe(true);
+    expect(child.stderr.destroyed).toBe(true);
   });
 
   it('does not reject a fast child because a timeout is configured', async () => {

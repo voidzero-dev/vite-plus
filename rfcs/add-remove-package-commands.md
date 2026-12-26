@@ -103,18 +103,10 @@ vp install <PACKAGES>... [OPTIONS]
 -> vp add <PACKAGES>... [OPTIONS]
 ```
 
-##### Install global packages with npm cli only
+##### Install global packages
 
-For global packages, we will use npm cli only (except for bun, which natively supports `bun add -g`).
-
-> Because yarn do not support global packages install on [version>=2.x](https://yarnpkg.com/migration/guide#use-yarn-dlx-instead-of-yarn-global), and pnpm global install has some bugs like `wrong bin file` issues.
-
-```bash
-vp install -g <PACKAGES>...
-vp add -g <PACKAGES>...
-
--> npm install -g <PACKAGES>...
-```
+`vp add -g` and `vp install -g` use the [global package installer](./env-command.md#installation-flow).
+It checks each requested package for reuse before running `npm install -g`.
 
 #### Remove Command
 

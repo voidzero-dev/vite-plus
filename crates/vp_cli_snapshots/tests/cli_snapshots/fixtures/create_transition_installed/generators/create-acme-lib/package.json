@@ -1,0 +1,12 @@
+{
+  "name": "create-acme-lib",
+  "version": "1.0.0",
+  "description": "Acme library layout",
+  "type": "module",
+  "bin": {
+    "create-acme-lib": "bin/index.mjs"
+  },
+  "dependencies": {
+    "bingo": "^0.17.0"
+  }
+}

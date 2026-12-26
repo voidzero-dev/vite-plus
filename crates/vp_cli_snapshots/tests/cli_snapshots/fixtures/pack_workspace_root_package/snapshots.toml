@@ -1,0 +1,9 @@
+[[case]]
+name = "pack_workspace_root_package"
+vp = "local"
+comment = "A workspace glob that selects the root package builds it with the root pack block once, so each plugin runs once."
+steps = [
+  { argv = ["vp", "pack"], comment = "builds the root package and package a", snapshot = false },
+  { argv = ["vpt", "print-file", "dist/index.mjs"], comment = "the transform runs once for the root package" },
+  { argv = ["vpt", "print-file", "packages/a/dist/index.mjs"], comment = "the transform runs once for package a" },
+]

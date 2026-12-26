@@ -1,9 +1,35 @@
-import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import lintStagedPackageJson from 'lint-staged/package.json' with { type: 'json' };
 import { defineConfig } from 'tsdown';
 
-const require = createRequire(import.meta.url);
-const lintStagedPackageJson = require('lint-staged/package.json') as { version: string };
+import { bundleSbom } from '../../scripts/bundle-sbom.ts';
+import { packPeerNames } from './build/bundle-tsdown.ts';
+
+if (typeof lintStagedPackageJson?.version !== 'string') {
+  throw new Error('Expected lint-staged to have a package version');
+}
+
+const oxcNodeCli = fileURLToPath(new URL('../../oxc-node/packages/cli/', import.meta.url));
+
+/**
+ * Bundle oxc-node's watcher (`@oxc-node/cli/watch`) from the vendored source.
+ *
+ * `src/script-watch.ts` imports `oxc-node/packages/cli/watch.js`, which exists only as
+ * upstream's hand-written `watch.d.ts`, so type checking sees that declaration rather
+ * than upstream's sources, which upstream checks against its own `@types/node`. This
+ * resolves the import to the sources for the bundle.
+ */
+const vendoredWatcherPlugin = {
+  name: 'vendored-oxc-node-watcher',
+  resolveId(source: string, importer: string | undefined) {
+    if (importer && path.resolve(path.dirname(importer), source) === `${oxcNodeCli}watch.js`) {
+      return `${oxcNodeCli}src/watch/index.ts`;
+    }
+    return undefined;
+  },
+};
 
 /**
  * Rewrite `../versions.js` → `./versions.js` at resolve time.
@@ -39,6 +65,15 @@ const inlineLintStagedVersionPlugin = {
   },
 };
 
+/**
+ * The bundled tsdown loads its optional peers at run time, so `package.json`
+ * declares them. Without this function, the CLI's own bundles would also import
+ * a peer such as `yaml` at run time, and a user project does not install it.
+ */
+const packPeers = packPeerNames();
+const alwaysBundle = (id: string) =>
+  packPeers.some((name) => id === name || id.startsWith(`${name}/`));
+
 export default defineConfig([
   // ESM — all entry points bundled to dist/
   {
@@ -47,6 +82,7 @@ export default defineConfig([
       bin: './src/bin.ts',
       index: './src/index.ts',
       'define-config': './src/define-config.ts',
+      config: './src/load-user-config.ts',
       fmt: './src/fmt.ts',
       lint: './src/lint.ts',
       'lint-plugins': './src/lint-plugins.ts',
@@ -64,15 +100,33 @@ export default defineConfig([
       'config/bin': './src/config/bin.ts',
       'hooks/bin': './src/hooks/bin.ts',
       'staged/bin': './src/staged/bin.ts',
+      // `vpx <script>` loader: `--import` entry and its off-thread ESM hooks
+      // (the `--require` preload is built as CommonJS below).
+      'script-register': './src/script-register.ts',
+      'script-esm-hooks': './src/script-esm-hooks.ts',
+      // Public Node.js preload; reuses the emitted loader entries above/below.
+      register: './src/register.ts',
+      // `vpx --watch`: oxc-node's watcher with that loader.
+      'script-watch': './src/script-watch.ts',
+      // Project-local `vpx` bin; kept apart from bin.js so it loads no binding.
+      'vpx-bin': './src/vpx-bin.ts',
     },
     outDir: 'dist',
     format: 'esm',
     fixedExtension: false,
     shims: true,
     dts: true,
-    clean: true,
-    // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
-    deps: { neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+    // `build.ts` empties `dist` before it bundles tsdown into `dist/tsdown`.
+    clean: false,
+    deps: {
+      alwaysBundle,
+      neverBundle: [
+        // NAPI binding uses a relative path that tsdown can't auto-detect from package.json
+        /\.\.\/binding\/index\.(js|cjs)/,
+        // The bundled tsdown, see `imports` in package.json
+        /^#tsdown/,
+      ],
+    },
     inputOptions: {
       resolve: {
         // Prefer ESM entry (module field) over CJS/UMD (main field) for bundled deps.
@@ -81,7 +135,32 @@ export default defineConfig([
         mainFields: ['module', 'main'],
       },
     },
-    plugins: [fixVersionsPathPlugin, inlineLintStagedVersionPlugin],
+    plugins: [
+      fixVersionsPathPlugin,
+      inlineLintStagedVersionPlugin,
+      vendoredWatcherPlugin,
+      bundleSbom('cli'),
+    ],
+  },
+
+  // `vpx <script>` `--require` preload. CommonJS, so it loads before any user
+  // `--require` without going through `require(esm)`; see src/script-preload.ts.
+  {
+    name: 'script-preload',
+    plugins: [bundleSbom('cli-preload')],
+    entry: {
+      'script-preload': './src/script-preload.ts',
+    },
+    outDir: 'dist',
+    format: 'cjs',
+    fixedExtension: true,
+    shims: true,
+    dts: false,
+    clean: false,
+    deps: { alwaysBundle, neverBundle: [/\.\.\/binding\/index\.(js|cjs)/] },
+    outputOptions: {
+      codeSplitting: false,
+    },
   },
 
   // Standalone machine protocol shipped with the prebuilt `vp` archive.
@@ -89,6 +168,7 @@ export default defineConfig([
   // verified release asset without installing npm dependencies.
   {
     name: 'sync-versions',
+    plugins: [bundleSbom('cli-sync-versions')],
     entry: {
       'sync-versions/bin': './src/sync-versions/bin.ts',
     },
@@ -97,6 +177,7 @@ export default defineConfig([
     fixedExtension: true,
     dts: false,
     clean: false,
+    deps: { alwaysBundle },
     outputOptions: {
       codeSplitting: false,
     },
@@ -110,6 +191,7 @@ export default defineConfig([
   // CJS — dual-format entries
   {
     name: 'cli-cjs',
+    plugins: [bundleSbom('cli-cjs')],
     entry: {
       'define-config': './src/define-config.ts',
       index: './src/index.cts',
@@ -121,5 +203,6 @@ export default defineConfig([
     format: 'cjs',
     dts: false,
     clean: false,
+    deps: { alwaysBundle },
   },
 ]);

@@ -22,6 +22,7 @@ const npmArchive = createArchive({
   'package/bin/npm-cli.js': '// fixture\n',
   'package/bin/npx-cli.js': '// fixture\n',
 });
+const npmIntegrity = `sha512-${createHash('sha512').update(npmArchive).digest('base64')}`;
 let downloads = 0;
 const server = createServer(function handleRequest(request, response) {
   if (request.url.endsWith('/SHASUMS256.txt.asc')) {
@@ -30,6 +31,11 @@ const server = createServer(function handleRequest(request, response) {
   }
   if (request.url.endsWith('/SHASUMS256.txt')) {
     response.end(`${createHash('sha256').update(nodeArchive).digest('hex')}  ${nodeRoot}.tar.gz\n`);
+    return;
+  }
+  if (request.url === `/npm/${version}`) {
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ dist: { integrity: npmIntegrity } }));
     return;
   }
   let body;
@@ -73,7 +79,7 @@ try {
         ...process.env,
         VP_HOME: home,
         VP_NODE_DIST_MIRROR: mirror,
-        npm_config_registry: mirror,
+        VP_PM_REGISTRY: mirror,
       },
     });
     const [code, signal] = await once(child, 'exit');

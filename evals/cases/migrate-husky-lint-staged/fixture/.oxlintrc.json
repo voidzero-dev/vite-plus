@@ -1,0 +1,8 @@
+{
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "eqeqeq": "error"
+  }
+}

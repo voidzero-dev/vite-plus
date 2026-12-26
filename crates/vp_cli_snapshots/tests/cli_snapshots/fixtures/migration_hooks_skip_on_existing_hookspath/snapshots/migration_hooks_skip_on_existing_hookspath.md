@@ -13,7 +13,7 @@ should skip hooks because core.hooksPath is already set
 ```
 VITE+ - The Unified Toolchain for the Web
 
-⚠ core.hooksPath is already set to ".custom-hooks" — leaving the existing hook setup unchanged.
+▲ ⚠ core.hooksPath is already set to ".custom-hooks" — leaving the existing hook setup unchanged.
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • 1 config update applied
@@ -29,13 +29,6 @@ the package should not gain hook policy or lifecycle changes
   "devDependencies": {
     "vite": "catalog:",
     "vite-plus": "catalog:"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
   }
 }
 ```
@@ -50,11 +43,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `git config --local core.hooksPath`

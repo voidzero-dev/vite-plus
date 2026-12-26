@@ -104,7 +104,9 @@ should hit cache from sub dir
 ```
 ~/packages/array-config$ vp pack ◉ cache hit, replaying
 ℹ entry: ./src/sub/index.ts
+ℹ tsconfig: tsconfig.json
 ℹ Build start
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB
@@ -121,7 +123,9 @@ should hit cache from root after sub dir build
 ```
 ~/packages/array-config$ vp pack ◉ cache hit, replaying
 ℹ entry: ./src/sub/index.ts
+ℹ tsconfig: tsconfig.json
 ℹ Build start
+ℹ Emit types with typescript@<version>
 ℹ dist/index.mjs    <size> kB │ gzip: <size> kB
 ℹ dist/index.d.mts  <size> kB │ gzip: <size> kB
 ℹ 2 files, total: <size> kB

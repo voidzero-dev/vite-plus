@@ -1,0 +1,9 @@
+[[case]]
+name = "storybook_project_scopes"
+vp = "global"
+comment = "Use Storybook story patterns to keep jsdom text assertions unchanged without ownership reviews, while still migrating browser assertions."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "src/account.test.tsx", "src/routes/account.stories.tsx", "src/unrelated.js", ".storybook-test/main.ts"],
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+]

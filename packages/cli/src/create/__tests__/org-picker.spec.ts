@@ -1,22 +1,12 @@
+import { CANCEL_SYMBOL, cancel, select } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { OrgManifest } from '../org-manifest.js';
-import {
-  formatManifestTable,
-  ORG_PICKER_BUILTIN_ESCAPE,
-  ORG_PICKER_CANCEL,
-  pickOrgTemplate,
-} from '../org-picker.js';
+import type { OrgManifest } from '../org-manifest.ts';
+import { formatManifestTable, ORG_PICKER_BUILTIN_ESCAPE, pickOrgTemplate } from '../org-picker.ts';
 
-const { mockSelect, mockIsCancel } = vi.hoisted(() => ({
-  mockSelect: vi.fn(),
-  mockIsCancel: vi.fn((value: unknown) => value === '__cancel__'),
-}));
+vi.mock('@voidzero-dev/vite-plus-prompts', { spy: true });
 
-vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
-  select: mockSelect,
-  isCancel: mockIsCancel,
-}));
+const mockSelect = vi.mocked(select);
 
 function manifest(overrides?: Partial<OrgManifest>): OrgManifest {
   return {
@@ -36,15 +26,15 @@ function manifest(overrides?: Partial<OrgManifest>): OrgManifest {
 
 describe('pickOrgTemplate', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     mockSelect.mockReset();
-    mockIsCancel.mockClear();
   });
 
   it('appends a built-in escape-hatch entry as the last option', async () => {
     mockSelect.mockResolvedValue('web');
     await pickOrgTemplate(manifest(), { isMonorepo: false });
     const passedOptions = mockSelect.mock.calls[0][0].options;
-    expect(passedOptions.map((o: { value: string }) => o.value).slice(0, -1)).toEqual([
+    expect(passedOptions.map((option) => option.value).slice(0, -1)).toEqual([
       'monorepo',
       'web',
       'library',
@@ -56,10 +46,7 @@ describe('pickOrgTemplate', () => {
     mockSelect.mockResolvedValue('web');
     await pickOrgTemplate(manifest(), { isMonorepo: true });
     const passedOptions = mockSelect.mock.calls[0][0].options;
-    expect(passedOptions.map((o: { value: string }) => o.value).slice(0, -1)).toEqual([
-      'web',
-      'library',
-    ]);
+    expect(passedOptions.map((option) => option.value).slice(0, -1)).toEqual(['web', 'library']);
     expect(passedOptions.at(-1)).toMatchObject({ label: 'Vite+ built-in templates' });
   });
 
@@ -77,17 +64,21 @@ describe('pickOrgTemplate', () => {
     // to its escape-hatch option. If the option isn't in the list at all,
     // the assertion below fails.
     mockSelect.mockImplementation(
-      async (opts: { options: { value: string; label: string }[] }) =>
-        opts.options.find((o) => o.label === 'Vite+ built-in templates')?.value,
+      async (opts) => opts.options.find((o) => o.label === 'Vite+ built-in templates')?.value,
     );
     expect(await pickOrgTemplate(manifest(), { isMonorepo: false })).toBe(
       ORG_PICKER_BUILTIN_ESCAPE,
     );
   });
 
-  it('returns the cancel sentinel when the prompt is cancelled', async () => {
-    mockSelect.mockResolvedValue('__cancel__');
-    expect(await pickOrgTemplate(manifest(), { isMonorepo: false })).toBe(ORG_PICKER_CANCEL);
+  it('exits when the prompt is cancelled', async () => {
+    mockSelect.mockResolvedValue(CANCEL_SYMBOL);
+    vi.mocked(cancel).mockImplementationOnce(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('exit');
+    });
+    await expect(pickOrgTemplate(manifest(), { isMonorepo: false })).rejects.toThrow('exit');
+    expect(exit).toHaveBeenCalledWith(0);
   });
 
   it('returns the escape-hatch sentinel when every entry is filtered out', async () => {

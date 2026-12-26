@@ -2,9 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use node_semver::{Range, Version};
+use js_semver::{Range, Version};
 use serde::{Deserialize, Serialize};
-use vt_path::{AbsolutePath, AbsolutePathBuf};
+use sha2::{Digest, Sha256};
+use vt_path::AbsolutePathBuf;
 use vt_str::Str;
 
 // Only referenced on non-musl builds, where official releases are signed.
@@ -12,7 +13,7 @@ use vt_str::Str;
 use crate::provider::ShasumsSignature;
 use crate::{
     Error, Platform,
-    download::fetch_json_with_cache_headers,
+    download::{DOWNLOAD_RETRIES, fetch_json_with_cache_headers},
     platform::Os,
     provider::{ArchiveFormat, DownloadInfo, HashVerification, JsRuntimeProvider},
 };
@@ -46,6 +47,12 @@ impl NodeVersionEntry {
     pub const fn is_lts(&self) -> bool {
         matches!(self.lts, LtsInfo::Codename(_))
     }
+
+    /// Return the version for comparisons and its original spelling without the `v` prefix.
+    fn parsed_version(&self) -> Option<(Version, &str)> {
+        let version = self.version.strip_prefix('v').unwrap_or(&self.version);
+        Some((Version::parse(version).ok()?, version))
+    }
 }
 
 /// LTS field can be false or a codename string
@@ -62,13 +69,17 @@ pub enum LtsInfo {
 }
 
 /// Cached version index with expiration
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Clone, Deserialize, Serialize, Debug)]
 struct VersionIndexCache {
     /// Unix timestamp when cache expires
     expires_at: u64,
     /// `ETag` from HTTP response (for conditional requests)
     #[serde(default)]
     etag: Option<Str>,
+    /// Fingerprint of the distribution URL the index came from, because another
+    /// mirror can publish other versions. See [`source_fingerprint`].
+    #[serde(default)]
+    source_fingerprint: Option<Str>,
     /// Cached version entries
     versions: Vec<NodeVersionEntry>,
 }
@@ -93,34 +104,72 @@ impl NodeProvider {
         Version::parse(version_str).is_ok()
     }
 
-    /// Find a locally cached version that satisfies the version requirement.
-    ///
-    /// This checks the local cache directory for installed Node.js versions
-    /// and returns a version that satisfies the semver range. Prefers LTS
-    /// versions over non-LTS versions.
-    ///
-    /// # Arguments
-    /// * `version_req` - A semver range requirement (e.g., "^20.18.0")
-    /// * `cache_dir` - The cache directory path (e.g., `<DATA>/js_runtime`)
-    ///
-    /// # Returns
-    /// The highest LTS cached version that satisfies the requirement, or the
-    /// highest non-LTS version if no LTS version matches, or `None` if no
-    /// cached version matches.
-    ///
-    /// # Errors
-    /// Returns an error if the version requirement is invalid.
-    pub async fn find_cached_version(
+    /// Resolve a project range, preferring installed versions and returning the index if used.
+    pub async fn resolve_project_range(
         &self,
         version_req: &str,
-        cache_dir: &AbsolutePath,
-    ) -> Result<Option<Str>, Error> {
-        let node_cache = cache_dir.join("node");
+    ) -> Result<(Str, Option<Vec<NodeVersionEntry>>), Error> {
+        let matches = self.matching_installs(version_req).await?;
+        crate::runtime::ensure_managed_node_allowed()?;
+        if let [version] = matches.as_slice() {
+            return Ok((version.to_string().into(), None));
+        }
+
+        // Installed matches need the index only to prefer LTS. Retries would delay every offline
+        // command by several seconds.
+        let retries = if matches.is_empty() { DOWNLOAD_RETRIES } else { 0 };
+        let index = match self.version_index(retries).await {
+            Ok(index) => index,
+            // Without an index, LTS status is unknown, but an installed match beats failing.
+            Err(error) => {
+                return Self::preferred_install(&matches, &[])
+                    .map(|version| (version, None))
+                    .ok_or(error);
+            }
+        };
+        let version = Self::preferred_install(&matches, &index)
+            .map_or_else(|| resolve_version_from_list(version_req, &index), Ok)?;
+        Ok((version, Some(index)))
+    }
+
+    /// Find a matching install using only local LTS metadata.
+    /// A single matching install wins regardless of its LTS status.
+    pub async fn find_cached_version_offline(&self, version_req: &str) -> Option<Str> {
+        crate::runtime::ensure_managed_node_allowed().ok()?;
+        let matches = self.matching_installs(version_req).await.ok()?;
+        match matches.as_slice() {
+            [] => None,
+            [version] => Some(version.to_string().into()),
+            _ => {
+                let cache = load_cache(&index_cache_path()).await?;
+                Self::preferred_install(&matches, &cache.versions)
+            }
+        }
+    }
+
+    /// Resolve an LTS or `latest` alias from the cached version index without fetching it.
+    /// As in the offline fallback of [`Self::fetch_version_index`], any cached index answers.
+    pub async fn resolve_cached_alias(&self, alias: &str) -> Option<Str> {
+        crate::runtime::ensure_managed_node_allowed().ok()?;
+        let cache = load_cache(&index_cache_path()).await?;
+        if alias.eq_ignore_ascii_case("lts") {
+            find_latest_lts_version(&cache.versions).ok()
+        } else if Self::is_lts_alias(alias) {
+            Self::resolve_lts_alias_from_list(alias, &cache.versions).ok()
+        } else if Self::is_latest_alias(alias) {
+            find_absolute_latest_version(&cache.versions).ok()
+        } else {
+            None
+        }
+    }
+
+    async fn matching_installs(&self, version_req: &str) -> Result<Vec<Version>, Error> {
+        let node_cache = crate::cache::runtime_root().join("node");
 
         // List directories in cache
         let mut entries = match tokio::fs::read_dir(&node_cache).await {
             Ok(entries) => entries,
-            Err(_) => return Ok(None), // Cache dir doesn't exist
+            Err(_) => return Ok(Vec::new()), // Cache dir doesn't exist
         };
 
         let range = Range::parse(version_req)?;
@@ -141,37 +190,31 @@ impl NodeProvider {
             }
         }
 
-        if matching_versions.is_empty() {
-            return Ok(None);
-        }
+        Ok(matching_versions)
+    }
 
-        // Fetch version index to check LTS status
-        let version_index = self.fetch_version_index().await?;
-
-        // Build a set of LTS versions for fast lookup
-        let lts_versions: std::collections::HashSet<String> = version_index
+    fn preferred_install(
+        matching_versions: &[Version],
+        version_index: &[NodeVersionEntry],
+    ) -> Option<Str> {
+        let lts_versions: std::collections::HashSet<&str> = version_index
             .iter()
-            .filter(|e| e.is_lts())
-            .map(|e| e.version.strip_prefix('v').unwrap_or(&e.version).to_string())
+            .filter(|entry| entry.is_lts())
+            .map(|entry| entry.version.strip_prefix('v').unwrap_or(&entry.version))
             .collect();
 
-        // Prefer LTS: find highest LTS cached version first
-        let lts_max =
-            matching_versions.iter().filter(|v| lts_versions.contains(&v.to_string())).max();
-
-        if let Some(version) = lts_max {
-            return Ok(Some(version.to_string().into()));
-        }
-
-        // Fallback to highest non-LTS
-        Ok(matching_versions.into_iter().max().map(|v| v.to_string().into()))
+        // LTS status takes precedence over the version number.
+        matching_versions
+            .iter()
+            .max_by_key(|&version| (lts_versions.contains(version.to_string().as_str()), version))
+            .map(|version| version.to_string().into())
     }
 
     /// Get the archive format for a platform
     const fn archive_format(platform: Platform) -> ArchiveFormat {
         match platform.os {
             Os::Windows => ArchiveFormat::Zip,
-            Os::Linux | Os::Darwin => ArchiveFormat::TarGz,
+            Os::Linux | Os::Android | Os::Darwin => ArchiveFormat::TarGz,
         }
     }
 
@@ -185,42 +228,56 @@ impl NodeProvider {
     ///
     /// Returns an error only if the download fails and no local cache exists.
     pub async fn fetch_version_index(&self) -> Result<Vec<NodeVersionEntry>, Error> {
-        let cache_dir = crate::cache::get_cache_dir()?;
-        let cache_path = cache_dir.join("node/index_cache.json");
+        self.version_index(DOWNLOAD_RETRIES).await
+    }
+
+    /// As [`Self::fetch_version_index`], with a limit for the retries of a failed request.
+    async fn version_index(&self, retries: usize) -> Result<Vec<NodeVersionEntry>, Error> {
+        // VP_ENV_FORBIDDEN resolves no managed versions, even from the cache.
+        crate::runtime::ensure_managed_node_allowed()?;
+        let cache_path = index_cache_path();
 
         // Try to load from cache
         let Some(cache) = load_cache(&cache_path).await else {
             // No cache - must fetch
-            return self.fetch_and_cache(&cache_path).await;
+            return self.fetch_and_cache(&cache_path, retries).await;
         };
 
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        // Another mirror can publish other versions, so only this mirror's cache
+        // may answer while fresh or revalidate with its `ETag`.
+        if cache.from_current_mirror() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
 
-        // If cache is still fresh, use it
-        if now < cache.expires_at {
-            tracing::debug!("Using cached version index (expires in {}s)", cache.expires_at - now);
-            return Ok(cache.versions);
-        }
+            // If cache is still fresh, use it
+            if now < cache.expires_at {
+                tracing::debug!(
+                    "Using cached version index (expires in {}s)",
+                    cache.expires_at - now
+                );
+                return Ok(cache.versions);
+            }
 
-        // Cache expired - try conditional request with ETag if available
-        if let Some(ref etag) = cache.etag {
-            tracing::debug!("Cache expired, trying conditional request with ETag");
-            match self.fetch_with_etag(etag, &cache, &cache_path).await {
-                Ok(versions) => return Ok(versions),
-                Err(e) => {
-                    // Network error with ETag request - return cached version
-                    tracing::warn!("Conditional request failed: {e}, using expired cache");
-                    return Ok(cache.versions);
+            // Cache expired - try conditional request with ETag if available
+            if let Some(ref etag) = cache.etag {
+                tracing::debug!("Cache expired, trying conditional request with ETag");
+                match self.fetch_with_etag(etag, &cache, &cache_path, retries).await {
+                    Ok(versions) => return Ok(versions),
+                    Err(e) => {
+                        // Network error with ETag request - return cached version
+                        tracing::warn!("Conditional request failed: {e}, using expired cache");
+                        return Ok(cache.versions);
+                    }
                 }
             }
         }
 
-        // No ETag - try full fetch, fallback to cache
-        tracing::debug!("Cache expired, no ETag available for conditional request");
-        match self.fetch_and_cache(&cache_path).await {
+        // Full fetch. When the mirror cannot answer, any cached list still resolves
+        // installed runtimes, which beats failing.
+        tracing::debug!("Fetching the version index without a usable cache entry");
+        match self.fetch_and_cache(&cache_path, retries).await {
             Ok(versions) => Ok(versions),
             Err(e) => {
-                tracing::warn!("Failed to fetch version index: {e}, using expired cache");
+                tracing::warn!("Failed to fetch version index: {e}, using the cached index");
                 Ok(cache.versions)
             }
         }
@@ -232,23 +289,24 @@ impl NodeProvider {
         etag: &str,
         cache: &VersionIndexCache,
         cache_path: &AbsolutePathBuf,
+        retries: usize,
     ) -> Result<Vec<NodeVersionEntry>, Error> {
         let base_url = get_dist_url();
         let index_url = vt_str::format!("{base_url}/index.json");
 
         let response =
-            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, Some(etag)).await?;
+            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, Some(etag), retries)
+                .await?;
 
         if response.not_modified {
             // Server confirmed data hasn't changed, refresh TTL
             tracing::debug!("Server returned 304 Not Modified, refreshing cache TTL");
             let new_cache = VersionIndexCache {
                 expires_at: calculate_expires_at(response.max_age),
-                etag: cache.etag.clone(),
-                versions: cache.versions.clone(),
+                ..cache.clone()
             };
             save_cache(cache_path, &new_cache).await;
-            return Ok(cache.versions.clone());
+            return Ok(new_cache.versions);
         }
 
         // Got new data
@@ -259,6 +317,7 @@ impl NodeProvider {
         let new_cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &new_cache).await;
@@ -270,13 +329,14 @@ impl NodeProvider {
     async fn fetch_and_cache(
         &self,
         cache_path: &AbsolutePathBuf,
+        retries: usize,
     ) -> Result<Vec<NodeVersionEntry>, Error> {
         let base_url = get_dist_url();
         let index_url = vt_str::format!("{base_url}/index.json");
 
-        tracing::debug!("Fetching version index from {index_url}");
         let response =
-            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, None).await?;
+            fetch_json_with_cache_headers::<Vec<NodeVersionEntry>>(&index_url, None, retries)
+                .await?;
 
         let versions = response.body.ok_or_else(|| Error::VersionIndexParseFailed {
             reason: "Empty response body".into(),
@@ -285,6 +345,7 @@ impl NodeProvider {
         let cache = VersionIndexCache {
             expires_at: calculate_expires_at(response.max_age),
             etag: response.etag,
+            source_fingerprint: Some(source_fingerprint(&base_url)),
             versions: versions.clone(),
         };
         save_cache(cache_path, &cache).await;
@@ -315,11 +376,13 @@ impl NodeProvider {
         find_latest_lts_version(&versions)
     }
 
-    /// Get the absolute latest version, including non-LTS.
+    /// Get the absolute latest stable version, including non-LTS.
+    ///
+    /// Pre-release versions are excluded.
     ///
     /// # Errors
     ///
-    /// Returns an error if no version is found or the version index cannot be fetched.
+    /// Returns an error if no stable version is found or the version index cannot be fetched.
     pub async fn resolve_absolute_latest_version(&self) -> Result<Str, Error> {
         let versions = self.fetch_version_index().await?;
         find_absolute_latest_version(&versions)
@@ -366,89 +429,73 @@ impl NodeProvider {
     /// - The codename is not recognized
     /// - The offset is too large (not enough LTS lines)
     pub async fn resolve_lts_alias(&self, alias: &str) -> Result<Str, Error> {
+        if !Self::is_lts_alias(alias) {
+            return Err(Error::InvalidLtsAlias { alias: alias.into() });
+        }
+        let versions = self.fetch_version_index().await?;
+        Self::resolve_lts_alias_from_list(alias, &versions)
+    }
+
+    /// Resolve an LTS alias from an existing version index without fetching it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid alias or a missing LTS line.
+    pub fn resolve_lts_alias_from_list(
+        alias: &str,
+        versions: &[NodeVersionEntry],
+    ) -> Result<Str, Error> {
         let suffix = alias
             .strip_prefix("lts/")
             .ok_or_else(|| Error::InvalidLtsAlias { alias: alias.into() })?;
 
-        // lts/* - latest LTS
         if suffix == "*" {
-            return self.resolve_latest_version().await;
+            return find_latest_lts_version(versions);
         }
 
-        // lts/-n - nth-highest LTS (e.g., lts/-1 = second highest)
-        if suffix.starts_with('-')
-            && let Ok(n) = suffix.parse::<i32>()
-            && n < 0
+        if let Ok(offset) = suffix.parse::<i32>()
+            && offset < 0
         {
-            return self.resolve_lts_by_offset(n).await;
+            return Self::resolve_lts_by_offset(offset, versions);
         }
 
-        // lts/<codename> - specific LTS line
-        self.resolve_lts_by_codename(suffix).await
+        Self::resolve_lts_by_codename(suffix, versions)
     }
 
     /// Resolve LTS by codename (e.g., "iron" → 20.x, "jod" → 22.x).
-    async fn resolve_lts_by_codename(&self, codename: &str) -> Result<Str, Error> {
-        let versions = self.fetch_version_index().await?;
+    fn resolve_lts_by_codename(
+        codename: &str,
+        versions: &[NodeVersionEntry],
+    ) -> Result<Str, Error> {
         let target = codename.to_lowercase();
 
-        // Find all versions matching the codename
-        let matching: Vec<_> = versions
+        versions
             .iter()
             .filter(|v| matches!(&v.lts, LtsInfo::Codename(name) if name.to_lowercase() == target))
-            .collect();
-
-        if matching.is_empty() {
-            return Err(Error::UnknownLtsCodename { codename: codename.into() });
-        }
-
-        // Find the highest matching version
-        let highest = matching
-            .into_iter()
-            .filter_map(|entry| {
-                let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-                Version::parse(version_str).ok().map(|v| (v, version_str))
-            })
-            .max_by(|(a, _), (b, _)| a.cmp(b));
-
-        highest
-            .map(|(_, version_str)| version_str.into())
+            .filter_map(NodeVersionEntry::parsed_version)
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, version)| version.into())
             .ok_or_else(|| Error::UnknownLtsCodename { codename: codename.into() })
     }
 
-    /// Resolve LTS by offset (e.g., -1 = second highest LTS line).
-    ///
-    /// The offset is negative: lts/-1 means "one below the latest LTS line".
-    async fn resolve_lts_by_offset(&self, offset: i32) -> Result<Str, Error> {
-        let versions = self.fetch_version_index().await?;
-
-        // Get unique LTS codenames ordered by highest version in each line
+    /// Resolve a negative offset from the latest LTS line (`lts/-1` is the previous line).
+    fn resolve_lts_by_offset(offset: i32, versions: &[NodeVersionEntry]) -> Result<Str, Error> {
         let mut lts_lines: Vec<(String, u64)> = Vec::new();
-
-        for entry in &versions {
-            if let LtsInfo::Codename(name) = &entry.lts {
-                let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-                if let Ok(ver) = Version::parse(version_str) {
-                    let key = name.to_lowercase();
-                    // Only add if we haven't seen this codename yet (keeping highest version)
-                    if !lts_lines.iter().any(|(n, _)| n == &key) {
-                        lts_lines.push((key, ver.major));
-                    }
-                }
+        for entry in versions {
+            let LtsInfo::Codename(name) = &entry.lts else { continue };
+            let Some((version, _)) = entry.parsed_version() else { continue };
+            let codename = name.to_lowercase();
+            if !lts_lines.iter().any(|(seen, _)| seen == &codename) {
+                lts_lines.push((codename, version.major));
             }
         }
-
-        // Sort by major version descending (highest first)
-        lts_lines.sort_by_key(|b| std::cmp::Reverse(b.1));
-
-        // offset is negative, so lts/-1 = index 1 (second highest)
-        let index = (-offset) as usize;
+        lts_lines.sort_by_key(|&(_, major)| std::cmp::Reverse(major));
 
         let (codename, _) = lts_lines
-            .get(index)
+            .get((-offset) as usize)
             .ok_or_else(|| Error::InvalidLtsOffset { offset, available: lts_lines.len() })?;
 
-        self.resolve_lts_by_codename(codename).await
+        Self::resolve_lts_by_codename(codename, versions)
     }
 }
 
@@ -458,32 +505,34 @@ impl NodeProvider {
 ///
 /// Returns an error if no LTS version is found in the list.
 fn find_latest_lts_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> {
-    let latest_lts = versions
+    versions
         .iter()
         .filter(|entry| entry.is_lts())
-        .filter_map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            Version::parse(version_str).ok().map(|v| (v, version_str))
+        .filter_map(NodeVersionEntry::parsed_version)
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, version)| version.into())
+        .ok_or_else(|| Error::VersionIndexParseFailed {
+            reason: "No LTS version found in version index".into(),
         })
-        .max_by(|(a, _), (b, _)| a.cmp(b));
-
-    latest_lts.map(|(_, version_str)| version_str.into()).ok_or_else(|| {
-        Error::VersionIndexParseFailed { reason: "No LTS version found in version index".into() }
-    })
 }
 
-/// Find the absolute latest version, regardless of LTS status.
+/// Find the absolute latest stable version, regardless of LTS status.
 ///
-/// The version index is sorted newest-first, so we take the first entry.
-fn find_absolute_latest_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> {
+/// Pre-release versions (e.g. `v27.0.0-alpha.0.0.0`) are excluded even when
+/// they appear first in the version index.
+///
+/// # Errors
+///
+/// Returns an error if the list contains no stable version.
+pub fn find_absolute_latest_version(versions: &[NodeVersionEntry]) -> Result<Str, Error> {
     versions
-        .first()
-        .map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            version_str.into()
-        })
+        .iter()
+        .filter_map(NodeVersionEntry::parsed_version)
+        .filter(|(version, _)| version.pre_release.is_empty())
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, version_str)| version_str.into())
         .ok_or_else(|| Error::VersionIndexParseFailed {
-            reason: "No version found in version index".into(),
+            reason: "No stable Node.js version found in version index".into(),
         })
 }
 
@@ -506,11 +555,8 @@ pub fn resolve_version_from_list(
     let matching_versions: Vec<(Version, &str, bool)> = versions
         .iter()
         .filter_map(|entry| {
-            let version_str = entry.version.strip_prefix('v').unwrap_or(&entry.version);
-            Version::parse(version_str)
-                .ok()
-                .filter(|v| range.satisfies(v))
-                .map(|v| (v, version_str, entry.is_lts()))
+            let (version, raw) = entry.parsed_version()?;
+            range.satisfies(&version).then_some((version, raw, entry.is_lts()))
         })
         .collect();
 
@@ -533,9 +579,29 @@ pub fn resolve_version_from_list(
 }
 
 /// Load cache from file.
+fn index_cache_path() -> AbsolutePathBuf {
+    crate::cache::runtime_root().join("node/index_cache.json")
+}
+
 async fn load_cache(cache_path: &AbsolutePathBuf) -> Option<VersionIndexCache> {
     let content = tokio::fs::read_to_string(cache_path).await.ok()?;
     serde_json::from_str(&content).ok()
+}
+
+impl VersionIndexCache {
+    /// Whether the current distribution URL served this index. A cache from a
+    /// release that did not record its source counts as another mirror's.
+    fn from_current_mirror(&self) -> bool {
+        self.source_fingerprint.as_deref() == Some(source_fingerprint(&get_dist_url()).as_str())
+    }
+}
+
+/// An irreversible fingerprint of a distribution URL for the index cache.
+///
+/// A private mirror URL can carry credentials or an access token, so the cache
+/// stores this hash instead of the URL.
+fn source_fingerprint(url: &str) -> Str {
+    vt_str::format!("sha256.{}", hex::encode(Sha256::digest(url.as_bytes())))
 }
 
 /// Save cache to file.
@@ -546,8 +612,8 @@ async fn save_cache(cache_path: &AbsolutePathBuf, cache: &VersionIndexCache) {
     }
 
     // Write cache file (ignore errors)
-    if let Ok(cache_json) = serde_json::to_string(cache) {
-        tokio::fs::write(cache_path, cache_json).await.ok();
+    if let Ok(cache_json) = serde_json::to_vec(cache) {
+        vp_shared::replace_file(cache_path, cache_json.as_slice()).ok();
     }
 }
 
@@ -597,6 +663,9 @@ impl JsRuntimeProvider for NodeProvider {
     fn platform_string(&self, platform: Platform) -> Str {
         let os = match platform.os {
             Os::Linux => "linux",
+            // Node.js publishes no Android archives, so only a custom mirror can have one.
+            // The Linux archives need glibc or musl and do not run on Android.
+            Os::Android => "android",
             Os::Darwin => "darwin",
             Os::Windows => "win",
         };
@@ -631,6 +700,7 @@ impl JsRuntimeProvider for NodeProvider {
         #[cfg(not(target_env = "musl"))]
         let signature = Some(ShasumsSignature {
             url: vt_str::format!("{base_url}/v{version}/SHASUMS256.txt.asc"),
+            detached_url: vt_str::format!("{base_url}/v{version}/SHASUMS256.txt.sig"),
             // Require the signature based on the resolved host: official
             // nodejs.org always ships it (including when VP_NODE_DIST_MIRROR
             // points back at nodejs.org). A custom mirror (e.g. an internal
@@ -653,14 +723,14 @@ impl JsRuntimeProvider for NodeProvider {
     fn binary_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "node.exe".into(),
-            Os::Linux | Os::Darwin => "bin/node".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin/node".into(),
         }
     }
 
     fn bin_dir_relative_path(&self, platform: Platform) -> Str {
         match platform.os {
             Os::Windows => "".into(),
-            Os::Linux | Os::Darwin => "bin".into(),
+            Os::Linux | Os::Android | Os::Darwin => "bin".into(),
         }
     }
 
@@ -688,13 +758,41 @@ mod tests {
     use super::*;
     use crate::platform::{Arch, Os};
 
-    /// Shared VP_HOME for tests that fetch the real Node.js version index:
-    /// pinning isolates them from concurrent `with_vars` scopes, and one
-    /// shared root keeps the index cache warm across tests and runs.
-    fn shared_vp_home() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join("vp-js-runtime-tests-vp-home");
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fixed version index, so alias resolution doesn't move with new Node.js releases.
+    const NODE_INDEX: &str = r#"[
+        {"version": "v25.1.0", "lts": false},
+        {"version": "v24.11.0", "lts": "Krypton"},
+        {"version": "v24.10.0", "lts": false},
+        {"version": "v22.21.0", "lts": "Jod"},
+        {"version": "v22.20.0", "lts": "Jod"},
+        {"version": "v21.0.0", "lts": false},
+        {"version": "v20.19.0", "lts": "Iron"},
+        {"version": "v20.18.0", "lts": "Iron"},
+        {"version": "v20.17.0", "lts": "Iron"}
+    ]"#;
+
+    /// Run `test` against a local mirror serving [`NODE_INDEX`] with an empty `VP_HOME`.
+    /// The index cache must absorb repeated lookups, so the mirror expects one request.
+    async fn with_mock_index<Fut: Future<Output = ()>>(test: impl FnOnce(NodeProvider) -> Fut) {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(NODE_INDEX);
+            })
+            .await;
+        vp_shared::EnvConfig::with_vars_async(
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
+            |_| test(NodeProvider::new()),
+        )
+        .await;
+        index.assert_hits_async(1).await;
     }
 
     #[test]
@@ -705,6 +803,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),
@@ -714,6 +813,7 @@ mod tests {
         let cases = [
             (Platform { os: Os::Linux, arch: Arch::X64 }, "linux-x64-musl"),
             (Platform { os: Os::Linux, arch: Arch::Arm64 }, "linux-arm64-musl"),
+            (Platform { os: Os::Android, arch: Arch::Arm64 }, "android-arm64"),
             (Platform { os: Os::Darwin, arch: Arch::X64 }, "darwin-x64"),
             (Platform { os: Os::Darwin, arch: Arch::Arm64 }, "darwin-arm64"),
             (Platform { os: Os::Windows, arch: Arch::X64 }, "win-x64"),
@@ -730,12 +830,15 @@ mod tests {
         let provider = NodeProvider::new();
         let platform = Platform { os: Os::Linux, arch: Arch::X64 };
 
-        // VP_NODE_DIST_MIRROR is left unset, so this exercises the
+        // Clear VP_NODE_DIST_MIRROR so this exercises the
         // official (default) source where signature verification is required.
-        let info =
-            vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, std::env::temp_dir())], |_| {
-                provider.get_download_info("22.13.1", platform)
-            });
+        let info = vp_shared::EnvConfig::with_vars(
+            [
+                (env_vars::VP_HOME, Some(std::env::temp_dir().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, None),
+            ],
+            |_| provider.get_download_info("22.13.1", platform),
+        );
 
         #[cfg(not(target_env = "musl"))]
         {
@@ -749,6 +852,10 @@ mod tests {
                 assert_eq!(url, "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt");
                 let signature = signature.as_ref().expect("official builds are signature-verified");
                 assert_eq!(signature.url, "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt.asc");
+                assert_eq!(
+                    signature.detached_url,
+                    "https://nodejs.org/dist/v22.13.1/SHASUMS256.txt.sig"
+                );
                 assert!(signature.required, "official builds must require signature verification");
             } else {
                 panic!("Expected ShasumsFile verification");
@@ -926,9 +1033,13 @@ fedcba987654  node-v22.13.1-win-x64.zip";
 
     #[test]
     fn test_get_dist_url_default() {
-        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, std::env::temp_dir())], |_| {
-            assert_eq!(get_dist_url(), DEFAULT_NODE_DIST_URL)
-        });
+        vp_shared::EnvConfig::with_vars(
+            [
+                (env_vars::VP_HOME, Some(std::env::temp_dir().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, None),
+            ],
+            |_| assert_eq!(get_dist_url(), DEFAULT_NODE_DIST_URL),
+        );
     }
 
     #[test]
@@ -971,25 +1082,16 @@ fedcba987654  node-v22.13.1-win-x64.zip";
 
     #[tokio::test]
     async fn test_fetch_version_index() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-                let versions = provider.fetch_version_index().await.unwrap();
+        with_mock_index(|provider| async move {
+            let versions = provider.fetch_version_index().await.unwrap();
+            assert_eq!(versions.len(), 9);
+            assert_eq!(&*versions[0].version, "v25.1.0");
+            assert!(matches!(&versions[1].lts, LtsInfo::Codename(name) if name == "Krypton"));
 
-                // Should have at least some versions
-                assert!(!versions.is_empty());
-
-                // First entry should be the latest version
-                let first = &versions[0];
-                assert!(first.version.starts_with('v'));
-
-                // Should contain some known versions
-                let has_v20 = versions.iter().any(|v| v.version.starts_with("v20."));
-                assert!(has_v20, "Should contain Node.js v20.x versions");
-            },
-        )
+            // The second call is served from the index cache.
+            let cached = provider.fetch_version_index().await.unwrap();
+            assert_eq!(cached.len(), versions.len());
+        })
         .await;
     }
 
@@ -1236,63 +1338,202 @@ fedcba987654  node-v22.13.1-win-x64.zip";
     }
 
     #[tokio::test]
-    async fn test_find_cached_version() {
-        use tempfile::TempDir;
-        use vt_path::AbsolutePathBuf;
+    async fn cached_alias_resolution_reads_only_the_local_index() {
+        with_mock_index(|provider| async move {
+            assert_eq!(provider.resolve_cached_alias("lts").await, None);
+            assert_eq!(provider.resolve_cached_alias("lts/jod").await, None);
 
-        let temp_dir = TempDir::new().unwrap();
-        let cache_dir = AbsolutePathBuf::new(temp_dir.path().to_path_buf()).unwrap();
-        let vp_home = shared_vp_home();
+            let lts = provider.resolve_latest_version().await.unwrap();
+            let latest = provider.resolve_absolute_latest_version().await.unwrap();
+            for (alias, expected) in [
+                ("lts", lts.as_str()),
+                ("lts/*", lts.as_str()),
+                ("lts/Jod", "22.21.0"),
+                ("lts/-1", "22.21.0"),
+                ("LATEST", latest.as_str()),
+            ] {
+                assert_eq!(
+                    provider.resolve_cached_alias(alias).await.as_deref(),
+                    Some(expected),
+                    "{alias}"
+                );
+            }
+            assert_eq!(provider.resolve_cached_alias("22").await, None);
+        })
+        .await;
+    }
 
+    #[tokio::test]
+    async fn offline_lookup_uses_only_installed_versions_and_local_lts_metadata() {
+        with_mock_index(|provider| async move {
+            let dir = crate::cache::runtime_root().join("node");
+            let binary = provider.binary_relative_path(Platform::current());
+            for version in ["24.11.0", "25.1.0"] {
+                let path = dir.join(version).join(&binary);
+                tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+                tokio::fs::write(path, "node").await.unwrap();
+            }
+            assert_eq!(provider.find_cached_version_offline("22.x").await, None);
+            assert_eq!(
+                provider.find_cached_version_offline("25.x").await.as_deref(),
+                Some("25.1.0")
+            );
+            // Without the index, we cannot tell which matching version is LTS.
+            assert_eq!(provider.find_cached_version_offline(">=24").await, None);
+            assert!(!dir.join("index_cache.json").as_path().exists());
+
+            provider.fetch_version_index().await.unwrap();
+            assert_eq!(
+                provider.find_cached_version_offline(">=24").await.as_deref(),
+                Some("24.11.0")
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn installed_matches_resolve_without_the_index() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
         vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, Some(vp_home.as_os_str())), (env_vars::VP_NODE_DIST_MIRROR, None)],
+            [
+                (env_vars::VP_HOME, vp_home.path().as_os_str()),
+                (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&server.base_url())),
+            ],
             |_| async {
                 let provider = NodeProvider::new();
+                let root = crate::cache::runtime_root();
+                // Only the second match needs the index. A failed request for it is not retried.
+                for (installed, requests) in [("22.12.0", 0), ("22.13.0", 1)] {
+                    let binary = root
+                        .join("node")
+                        .join(installed)
+                        .join(provider.binary_relative_path(Platform::current()));
+                    tokio::fs::create_dir_all(binary.parent().unwrap()).await.unwrap();
+                    tokio::fs::write(binary, "node").await.unwrap();
 
-                // Initially, no cache exists
-                let result = provider.find_cached_version("^20.18.0", &cache_dir).await.unwrap();
-                assert!(result.is_none());
-
-                // Create mock cached versions
-                let node_cache = cache_dir.join("node");
-                tokio::fs::create_dir_all(&node_cache).await.unwrap();
-
-                // Create version directories with mock binary
-                let platform = Platform::current();
-                let binary_path = provider.binary_relative_path(platform);
-
-                for version in ["20.17.0", "20.18.0", "20.19.0", "21.0.0"] {
-                    let version_dir = node_cache.join(version);
-                    let binary_full_path = version_dir.join(&binary_path);
-                    tokio::fs::create_dir_all(binary_full_path.parent().unwrap()).await.unwrap();
-                    tokio::fs::write(&binary_full_path, "mock binary").await.unwrap();
+                    let (version, versions) = provider.resolve_project_range("^22").await.unwrap();
+                    assert_eq!(version, installed);
+                    assert!(versions.is_none());
+                    index.assert_hits_async(requests).await;
                 }
-
-                // Create incomplete installation (no binary)
-                let incomplete_dir = node_cache.join("20.20.0");
-                tokio::fs::create_dir_all(&incomplete_dir).await.unwrap();
-
-                // Test: ^20.18.0 should find highest matching version (20.19.0)
-                let result = provider.find_cached_version("^20.18.0", &cache_dir).await.unwrap();
-                assert_eq!(result, Some("20.19.0".into()));
-
-                // Test: ~20.18.0 should find highest 20.18.x (only 20.18.0)
-                let result = provider.find_cached_version("~20.18.0", &cache_dir).await.unwrap();
-                assert_eq!(result, Some("20.18.0".into()));
-
-                // Test: ^21.0.0 should find 21.0.0
-                let result = provider.find_cached_version("^21.0.0", &cache_dir).await.unwrap();
-                assert_eq!(result, Some("21.0.0".into()));
-
-                // Test: ^22.0.0 should find nothing
-                let result = provider.find_cached_version("^22.0.0", &cache_dir).await.unwrap();
-                assert!(result.is_none());
-
-                // Test: ^20.20.0 should find nothing (20.20.0 exists but no binary)
-                let result = provider.find_cached_version("^20.20.0", &cache_dir).await.unwrap();
-                assert!(result.is_none());
+                assert!(provider.resolve_project_range("^24").await.is_err());
+                index.assert_hits_async(1 + 1 + DOWNLOAD_RETRIES).await;
             },
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn version_index_cache_belongs_to_its_mirror() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let first = MockServer::start_async().await;
+        let second = MockServer::start_async().await;
+        let first_index = first
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(NODE_INDEX);
+            })
+            .await;
+        let second_index = second
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(r#"[{"version": "v20.17.0", "lts": "Iron"}]"#);
+            })
+            .await;
+        let resolve_with = |mirror: String| {
+            let vp_home = vp_home.path().as_os_str().to_owned();
+            async move {
+                vp_shared::EnvConfig::with_vars_async(
+                    [
+                        (env_vars::VP_HOME, vp_home.as_os_str()),
+                        (env_vars::VP_NODE_DIST_MIRROR, std::ffi::OsStr::new(&mirror)),
+                    ],
+                    |_| async {
+                        let resolved = NodeProvider::new().resolve_version("*").await.unwrap();
+                        let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+                        let cache = tokio::fs::read_to_string(cache_path).await.unwrap();
+                        // A private mirror URL can carry credentials, so only its hash is stored.
+                        assert!(!cache.contains(&mirror), "{cache}");
+                        resolved
+                    },
+                )
+                .await
+            }
+        };
+
+        assert_eq!(resolve_with(first.base_url()).await, "24.11.0");
+        assert_eq!(resolve_with(second.base_url()).await, "20.17.0");
+        first_index.assert_hits_async(1).await;
+        second_index.assert_hits_async(1).await;
+
+        // An unreachable mirror falls back to the index another mirror cached.
+        let unreachable = MockServer::start_async().await;
+        let unreachable_index = unreachable
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(500);
+            })
+            .await;
+        assert_eq!(resolve_with(unreachable.base_url()).await, "20.17.0");
+        // The client retries a failing mirror, so only require that it was tried.
+        assert!(unreachable_index.hits_async().await > 0);
+    }
+
+    #[tokio::test]
+    async fn version_index_cache_without_source_is_refetched() {
+        with_mock_index(|provider| async move {
+            let cache_path = crate::cache::runtime_root().join("node/index_cache.json");
+            tokio::fs::create_dir_all(cache_path.parent().unwrap()).await.unwrap();
+            let legacy = serde_json::json!({
+                "expires_at": u64::MAX,
+                "versions": [{ "version": "v20.17.0", "lts": "Iron" }],
+            });
+            tokio::fs::write(&cache_path, legacy.to_string()).await.unwrap();
+
+            assert_eq!(provider.resolve_version("*").await.unwrap(), "24.11.0");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_resolve_project_range() {
+        with_mock_index(|provider| async move {
+            let node_cache = crate::cache::runtime_root().join("node");
+            let binary_path = provider.binary_relative_path(Platform::current());
+
+            let (version, index) = provider.resolve_project_range("^22").await.unwrap();
+            assert_eq!(version, "22.21.0");
+            assert!(index.is_some());
+
+            for version in ["20.17.0", "20.18.0", "20.19.0", "21.0.0", "22.20.0"] {
+                let path = node_cache.join(version).join(&binary_path);
+                tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+                tokio::fs::write(path, "mock binary").await.unwrap();
+            }
+            tokio::fs::create_dir_all(node_cache.join("22.21.0")).await.unwrap();
+
+            for (range, expected) in [
+                ("^20.18.0", "20.19.0"),
+                ("~20.18.0", "20.18.0"),
+                ("^21.0.0", "21.0.0"),
+                ("^22", "22.20.0"),
+                ("22.21", "22.21.0"),
+            ] {
+                let (version, _) = provider.resolve_project_range(range).await.unwrap();
+                assert_eq!(version, expected, "{range}");
+            }
+        })
         .await;
     }
 
@@ -1403,6 +1644,37 @@ fedcba987654  node-v22.13.1-win-x64.zip";
         assert!(result.is_err());
     }
 
+    #[test]
+    fn test_find_absolute_latest_version_skips_prerelease() {
+        use super::find_absolute_latest_version;
+
+        let versions = vec![
+            NodeVersionEntry { version: "v27.0.0-alpha.0.0.0".into(), lts: LtsInfo::NotLts },
+            NodeVersionEntry {
+                version: "v26.13.0".into(),
+                lts: LtsInfo::Codename("Lithium".into()),
+            },
+            NodeVersionEntry { version: "v26.12.1".into(), lts: LtsInfo::NotLts },
+        ];
+
+        // Should skip the pre-release at the top of the index.
+        let result = find_absolute_latest_version(&versions).unwrap();
+        assert_eq!(result, "26.13.0");
+    }
+
+    #[test]
+    fn test_find_absolute_latest_version_only_prerelease() {
+        use super::find_absolute_latest_version;
+
+        let versions = vec![
+            NodeVersionEntry { version: "v27.0.0-alpha.0.0.0".into(), lts: LtsInfo::NotLts },
+            NodeVersionEntry { version: "v27.0.0-nightly".into(), lts: LtsInfo::NotLts },
+        ];
+
+        let result = find_absolute_latest_version(&versions);
+        assert!(result.is_err());
+    }
+
     // ========================================================================
     // LTS Alias Tests
     // ========================================================================
@@ -1465,128 +1737,106 @@ fedcba987654  node-v22.13.1-win-x64.zip";
 
     #[tokio::test]
     async fn test_resolve_lts_alias_latest() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // lts/* should resolve to the latest LTS version
-                let version = provider.resolve_lts_alias("lts/*").await.unwrap();
-
-                // Should be a valid semver version
-                let parsed = Version::parse(&version).expect("Should parse as semver");
-
-                // As of 2026, latest LTS is at least v24.x (Krypton)
-                assert!(parsed.major >= 24, "Latest LTS should be at least v24.x, got {}", version);
-            },
-        )
+        with_mock_index(|provider| async move {
+            // The newest LTS line wins over newer non-LTS releases.
+            assert_eq!(&*provider.resolve_lts_alias("lts/*").await.unwrap(), "24.11.0");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_codename_iron() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // lts/iron should resolve to v20.x
-                let version = provider.resolve_lts_alias("lts/iron").await.unwrap();
-                let parsed = Version::parse(&version).expect("Should parse as semver");
-                assert_eq!(parsed.major, 20, "lts/iron should resolve to v20.x, got {}", version);
-            },
-        )
+        with_mock_index(|provider| async move {
+            assert_eq!(&*provider.resolve_lts_alias("lts/iron").await.unwrap(), "20.19.0");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_codename_jod() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // lts/jod should resolve to v22.x
-                let version = provider.resolve_lts_alias("lts/jod").await.unwrap();
-                let parsed = Version::parse(&version).expect("Should parse as semver");
-                assert_eq!(parsed.major, 22, "lts/jod should resolve to v22.x, got {}", version);
-            },
-        )
+        with_mock_index(|provider| async move {
+            assert_eq!(&*provider.resolve_lts_alias("lts/jod").await.unwrap(), "22.21.0");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_codename_case_insensitive() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // Should be case-insensitive for codenames
-                let version_lower = provider.resolve_lts_alias("lts/iron").await.unwrap();
-                let version_mixed = provider.resolve_lts_alias("lts/Iron").await.unwrap();
-
-                assert_eq!(version_lower, version_mixed, "LTS codename should be case-insensitive");
-            },
-        )
+        with_mock_index(|provider| async move {
+            assert_eq!(&*provider.resolve_lts_alias("lts/Iron").await.unwrap(), "20.19.0");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_offset() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // lts/-1 should resolve to the second-highest LTS line
-                // As of 2026: lts/* = 24.x (Krypton), lts/-1 = 22.x (Jod)
-                let version = provider.resolve_lts_alias("lts/-1").await.unwrap();
-                let parsed = Version::parse(&version).expect("Should parse as semver");
-                assert_eq!(
-                    parsed.major, 22,
-                    "lts/-1 should resolve to v22.x (Jod), got {}",
-                    version
-                );
-            },
-        )
+        with_mock_index(|provider| async move {
+            assert_eq!(&*provider.resolve_lts_alias("lts/-1").await.unwrap(), "22.21.0");
+            assert_eq!(&*provider.resolve_lts_alias("lts/-2").await.unwrap(), "20.19.0");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_unknown_codename() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // Unknown codename should error
-                let result = provider.resolve_lts_alias("lts/unknown").await;
-                assert!(result.is_err(), "Unknown LTS codename should return error");
-            },
-        )
+        with_mock_index(|provider| async move {
+            let result = provider.resolve_lts_alias("lts/unknown").await;
+            assert!(matches!(result, Err(Error::UnknownLtsCodename { .. })), "{result:?}");
+        })
         .await;
     }
 
     #[tokio::test]
     async fn test_resolve_lts_alias_invalid_offset() {
-        let vp_home = shared_vp_home();
-        vp_shared::EnvConfig::with_vars_async(
-            [(env_vars::VP_HOME, vp_home.as_os_str())],
-            |_| async {
-                let provider = NodeProvider::new();
-
-                // Too large offset should error (there aren't 100 LTS lines)
-                let result = provider.resolve_lts_alias("lts/-100").await;
-                assert!(result.is_err(), "Invalid LTS offset should return error");
-            },
-        )
+        with_mock_index(|provider| async move {
+            let result = provider.resolve_lts_alias("lts/-3").await;
+            assert!(
+                matches!(result, Err(Error::InvalidLtsOffset { offset: -3, available: 3 })),
+                "{result:?}"
+            );
+        })
         .await;
+    }
+
+    /// `VP_ENV_FORBIDDEN=1` neither queries the mirror nor reads the index cache.
+    #[tokio::test]
+    async fn test_env_forbidden_rejects_version_index_without_network() {
+        use httpmock::prelude::*;
+
+        let vp_home = tempfile::TempDir::new().unwrap();
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/index.json");
+                then.status(200).body(NODE_INDEX);
+            })
+            .await;
+        let mirror = server.base_url();
+        let vars = |forbidden: Option<&'static str>| {
+            [
+                (env_vars::VP_HOME, Some(vp_home.path().as_os_str())),
+                (env_vars::VP_NODE_DIST_MIRROR, Some(std::ffi::OsStr::new(mirror.as_str()))),
+                (env_vars::VP_ENV_FORBIDDEN, forbidden.map(std::ffi::OsStr::new)),
+            ]
+        };
+
+        // Without a cache, the lookup fails before any request.
+        vp_shared::EnvConfig::with_vars_async(vars(Some("1")), |_| async {
+            let error = NodeProvider::new().fetch_version_index().await.unwrap_err();
+            assert!(matches!(error, Error::DisabledByEnvForbidden));
+        })
+        .await;
+        index.assert_hits_async(0).await;
+
+        // A fresh cache is not used either.
+        vp_shared::EnvConfig::with_vars_async(vars(None), |_| async {
+            NodeProvider::new().fetch_version_index().await.unwrap();
+        })
+        .await;
+        vp_shared::EnvConfig::with_vars_async(vars(Some("1")), |_| async {
+            assert!(NodeProvider::new().fetch_version_index().await.is_err());
+        })
+        .await;
+        index.assert_hits_async(1).await;
     }
 }

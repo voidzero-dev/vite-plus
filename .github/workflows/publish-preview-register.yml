@@ -25,9 +25,12 @@ name: Register preview build
 #   - the artifact is treated as hostile bytes, and its download pins run-id to
 #     the triggering run
 #   - no job that installs or executes preview content holds id-token
+#   - local packages publish first; the PR tag moves only after the global
+#     packages contain the lockfile generated from the published local CLI
 #   - `publish` of a fork PR is gated on an environment with required
-#     reviewers; a same-repo PR publishes without approval because the
-#     maintainer-applied label already binds consent to the exact built sha
+#     reviewers; a same-repo PR publishes without approval because a
+#     maintainer applied the label and only people with write access can
+#     push to its branch
 #
 # zizmor's dangerous-triggers audit warns that workflow_run is "almost always
 # used insecurely". The danger it names is real here and the trigger is
@@ -85,6 +88,7 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         with:
@@ -127,9 +131,19 @@ jobs:
               );
               return;
             }
+            // Only people with write access can push to a branch of this
+            // repository, so every commit on it carries the same consent as the
+            // head. A same-repo PR that gets new commits while its preview
+            // builds still publishes the built commit. Both the signed payload
+            // and the PR must name this repository: a fork in the same org
+            // matches the same `owner:branch` filter.
+            const thisRepo = `${owner}/${repo}`;
+            const sameRepoRun = process.env.HEAD_REPO === thisRepo;
+            const candidates = forBranch.filter(
+              (p) => (sameRepoRun && p.head.repo?.full_name === thisRepo) || p.head.sha === headSha,
+            );
             // Separated from the branch lookup so the message says which of the
-            // two happened: no such PR, or the PR moved on since this build.
-            const candidates = forBranch.filter((p) => p.head.sha === headSha);
+            // two happened: no such PR, or the fork PR moved on since this build.
             if (candidates.length === 0) {
               core.setFailed(
                 `PR ${forBranch.map((p) => `#${p.number}`).join(', ')} for ` +
@@ -139,15 +153,16 @@ jobs:
               );
               return;
             }
-            // More than one open PR can share a head commit (the same branch
-            // opened against two bases, for instance). The workflow_run payload
-            // does not say which PR caused the run, and `pull_requests` is empty
-            // for forks, so there is no way to pick the right one. Taking the
-            // first would let an UNLABELED PR's run borrow a labeled PR's
-            // authorization and publish under that PR's tag, so refuse instead.
+            // More than one open PR can share a head commit, or a head branch for
+            // a same-repo run (the same branch opened against two bases, for
+            // instance). The workflow_run payload does not say which PR caused
+            // the run, and `pull_requests` is empty for forks, so there is no
+            // way to pick the right one. Taking the first would let an UNLABELED
+            // PR's run borrow a labeled PR's authorization and publish under
+            // that PR's tag, so refuse instead.
             if (candidates.length > 1) {
               core.setFailed(
-                `head ${headSha} is the head of ${candidates.length} open PRs (` +
+                `${headOwner}:${headBranch} at ${headSha} matches ${candidates.length} open PRs (` +
                   candidates.map((p) => `#${p.number}`).join(', ') +
                   '); cannot tell which triggered this run, refusing to publish',
               );
@@ -191,6 +206,13 @@ jobs:
               return;
             }
 
+            if (!artifacts.some((a) => a.name === 'bridge-cli-packages' && !a.expired)) {
+              core.setFailed(
+                `run ${process.env.RUN_ID} has no active bridge-cli-packages artifact; re-apply preview-build`,
+              );
+              return;
+            }
+
             const installerTargets = {
               installer_x64_id: 'vp-setup-x86_64-pc-windows-msvc',
               installer_arm64_id: 'vp-setup-aarch64-pc-windows-msvc',
@@ -205,7 +227,9 @@ jobs:
             }
 
             const headRepo = pr.head.repo?.full_name ?? '(deleted fork)';
-            const isFork = headRepo !== `${owner}/${repo}`;
+            // A run from a same-org fork can match a same-repo PR by sha. Treat
+            // it as a fork so the approval gate and the head re-check apply.
+            const isFork = !sameRepoRun || headRepo !== thisRepo;
             core.setOutput('eligible', 'true');
             core.setOutput('pr', String(pr.number));
             core.setOutput('pr_url', pr.html_url);
@@ -213,12 +237,12 @@ jobs:
             core.setOutput('head_repo', headRepo);
             core.info(`authorized PR #${pr.number} from ${headRepo} (fork: ${isFork})`);
 
-  publish:
-    name: Pkg Preview
+  publish-local:
+    name: Publish preview local CLI and dependencies
     needs: authorize
     if: needs.authorize.outputs.eligible == 'true'
     runs-on: ubuntu-latest
-    # Required-reviewer gate on the ONE job that mints a publish credential,
+    # Required-reviewer gate before either publishing job can run,
     # applied to FORK PRs only. The `authorize` job proves the PR is open and
     # labeled; for a fork, the gate proves a human looked at this specific run
     # before a token existed, and records who. It is the only defense here that
@@ -227,9 +251,9 @@ jobs:
     # code.
     #
     # Same-repo PRs skip the gate. The label is already a deliberate maintainer
-    # action, the build runs only on `labeled` events, and `authorize` plus the
-    # re-check below pin the publish to the head sha the label was applied to,
-    # so approving a self-labeled run confirmed nothing the label had not. The
+    # action, the build runs only on `labeled` events, and only people with
+    # write access can push the commits it builds, so approving a self-labeled
+    # run confirmed nothing the label and the push had not. The
     # approval wait was also easy to miss: reviewer notifications follow each
     # reviewer's Actions notification settings.
     #
@@ -259,14 +283,18 @@ jobs:
       # run the window is seconds, but the check is cheap, so it runs for both.
       # Re-assert the verdict here, before a token exists: the PR can have been
       # closed, had the label removed (which is how a maintainer revokes
-      # consent), or advanced to a new head commit, in which case publishing
-      # this artifact would move the pr-<n> dist-tag BACKWARDS onto an older
-      # commit than the PR now points at.
-      - name: Re-check authorization before publish
+      # consent), or, for a fork PR, advanced to a new head commit, in which
+      # case publishing this artifact would move the pr-<n> dist-tag BACKWARDS
+      # onto an older commit than the PR now points at. A same-repo PR skips
+      # the head check (see `authorize`): its pr-<n> tag points at the built
+      # commit until the label is applied again.
+      - &check-preview-authorization
+        name: Re-check authorization before publish
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ needs.authorize.outputs.pr }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          IS_FORK: ${{ needs.authorize.outputs.is-fork }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -280,7 +308,8 @@ jobs:
             if (!pr.labels.some((l) => l.name === 'preview-build')) {
               reasons.push('preview-build label was removed');
             }
-            if (pr.head.sha !== process.env.HEAD_SHA) {
+            // Fails closed: anything but an explicit 'false' counts as a fork.
+            if (process.env.IS_FORK !== 'false' && pr.head.sha !== process.env.HEAD_SHA) {
               reasons.push(
                 `PR head moved to ${pr.head.sha.slice(0, 7)}, this build is ${process.env.HEAD_SHA.slice(0, 7)}`,
               );
@@ -293,7 +322,7 @@ jobs:
             }
 
       - name: Download packed packages
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bridge-packages
           path: bridge-packages
@@ -302,10 +331,9 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
-      # Validates every archive against the canonical policy, rebuilds each one
-      # under the commit version, uploads, and registers the ref last so the
-      # version flips visible atomically. Authenticates with an OIDC token
-      # minted here; no admin-token, so no bridge secret lives in this repo.
+      # Publish the local CLI and dependencies under the exact commit version.
+      # Omit pr-url so this first phase does not move the pr-<n> tag. The bridge
+      # validates and rebuilds every archive before it becomes installable.
       - name: Publish to the registry bridge
         id: bridge
         uses: voidzero-dev/pkg-pr-registry-bridge@4ca2c31c250c7137ae191bf01a8bb106d30aa106 # main
@@ -315,11 +343,220 @@ jobs:
           # version derives from it, never from the artifact's own manifest.
           sha: ${{ github.event.workflow_run.head_sha }}
           input-dir: bridge-packages
-          # SR-2: derived from the API in `authorize`, never from the artifact.
-          # The bridge maps this to the pr-<n> dist-tag, which VP_PR_VERSION
-          # resolves, so an attacker-supplied value would change what installs
-          # for a different PR.
+          # Must match the build workflow's pack step, which validates the same
+          # batch. The bridge's own WORKSPACE_PACKAGES must also allow each name.
+          workspace-packages: vite-plus,create-vite-plus,@voidzero-dev/vite-plus-*
+
+  prepare-global:
+    name: Generate preview installation lockfile
+    needs: [authorize, publish-local]
+    runs-on: ubuntu-latest
+    # Resolve published dependencies without any publishing credentials. Code
+    # comes from the default branch; the artifacts remain data, never programs.
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.publish-local.outputs.version }}
+    steps:
+      - name: Find prepared global CLI packages from an earlier attempt
+        id: prepared
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...context.repo,
+              run_id: context.runId,
+            });
+            core.setOutput('exists', String(artifacts.some(
+              (artifact) => artifact.name === 'prepared-preview-cli' && !artifact.expired,
+            )));
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.prepared.outputs.exists != 'true'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clone
+        if: steps.prepared.outputs.exists != 'true'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.prepared.outputs.exists != 'true'
+      - name: Install lockfile generator dependencies
+        if: steps.prepared.outputs.exists != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Download packed global CLI packages
+        if: steps.prepared.outputs.exists != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bridge-cli-packages
+          path: bridge-cli-packages
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Wait for the published local CLI
+        if: steps.prepared.outputs.exists != 'true'
+        run: node .github/scripts/wait-for-npm-packages.ts "vite-plus@${VERSION}"
+        env:
+          PUBLISH_REGISTRY: https://registry-bridge.viteplus.dev
+
+      - name: Generate and bundle the pnpm lockfile
+        if: steps.prepared.outputs.exists != 'true'
+        run: node packages/cli/generate-preview-install-lockfile.ts bridge-cli-packages
+
+      # Save before any global package is published. Retries reuse the same
+      # pnpm resolution even if dependency versions change in the registry.
+      - name: Save prepared global CLI packages
+        if: steps.prepared.outputs.exists != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared-preview-cli
+          path: bridge-cli-packages
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    name: Publish preview global CLI and update PR tag
+    needs: [authorize, publish-local, prepare-global]
+    runs-on: ubuntu-latest
+    # publish-local already passed the required environment approval for forks.
+    # Re-check authorization below before minting this job's publishing token.
+    permissions:
+      id-token: write
+      actions: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.bridge.outputs.version }}
+    steps:
+      - *check-preview-authorization
+
+      - name: Download prepared global CLI packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepared-preview-cli
+          path: bridge-cli-packages
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Publish global CLI packages and update the PR tag
+        id: bridge
+        uses: voidzero-dev/pkg-pr-registry-bridge@4ca2c31c250c7137ae191bf01a8bb106d30aa106 # main
+        with:
+          mode: upload
+          sha: ${{ github.event.workflow_run.head_sha }}
+          input-dir: bridge-cli-packages
           pr-url: ${{ needs.authorize.outputs.pr-url }}
+          workspace-packages: '@voidzero-dev/vite-plus-cli-*'
+
+  # Use trusted code and a read-only token. An optional report must not gate
+  # publication or prevent the existing binary size comment from updating.
+  preview-advisories:
+    name: Format bundled dependency updates from the preview build
+    needs: authorize
+    if: needs.authorize.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      report: ${{ steps.updates.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the inventory from this preview build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundled-sbom
+          path: ${{ runner.temp }}/bundled-sbom
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Prepare the dependency section
+        id: updates
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPORT_DIRECTORY: ${{ runner.temp }}/bundled-sbom
+        with:
+          result-encoding: string
+          script: |
+            const { previewAdvisories } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-advisories/report.ts`
+            );
+            return await previewAdvisories(process.env.REPORT_DIRECTORY);
+
+  # Read the triggering run's binaries as data using code from the default
+  # branch. Never execute a preview binary in this write-enabled job.
+  comment-binary-size:
+    name: Compare preview binaries with latest release
+    needs: [authorize, preview-advisories]
+    if: "!cancelled() && needs.authorize.outputs.eligible == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Download preview CLI binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vp-global-cli-*
+          path: ${{ runner.temp }}/preview-binary-size
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Download preview NAPI binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vite-plus-native-*
+          path: ${{ runner.temp }}/preview-binary-size
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Download preview installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vp-setup-*
+          path: ${{ runner.temp }}/preview-binary-size
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Compare and comment binary sizes
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          ARTIFACT_DIRECTORY: ${{ runner.temp }}/preview-binary-size
+          DEPENDENCY_REPORT: ${{ needs.preview-advisories.outputs.report }}
+          PR_NUMBER: ${{ needs.authorize.outputs.pr }}
+          IS_FORK: ${{ needs.authorize.outputs.is-fork }}
+        with:
+          script: |
+            const { comparePreviewBinaries, postSizeComment } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-binary-size.mjs`
+            );
+            const { data: release } = await github.rest.repos.getLatestRelease(context.repo);
+            const run = context.payload.workflow_run;
+            const sizes = await comparePreviewBinaries({
+              release,
+              artifactDirectory: process.env.ARTIFACT_DIRECTORY,
+              headSha: run.head_sha,
+              runUrl: run.html_url,
+            });
+            const updates = process.env.DEPENDENCY_REPORT ||
+              '### Bundled dependency updates\n\nReport unavailable. See the preview build and registration logs.';
+            const body = [sizes, updates].join('\n\n');
+            await core.summary.addRaw(body).write();
+            await postSizeComment({
+              github, context, core, body,
+              prNumber: Number(process.env.PR_NUMBER),
+              isFork: process.env.IS_FORK !== 'false',
+            });
 
   # Sticky comment with the resolved versions and per-package-manager registry
   # config. Separate job: it needs write permissions, and SR-5 keeps those away
@@ -329,6 +566,7 @@ jobs:
     needs: [authorize, publish]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
       # issues:write as well as pull-requests:write, because createComment is
       # the issues endpoint and the create path runs on a PR that has no comment
@@ -351,7 +589,8 @@ jobs:
           script: |
             const version = process.env.BRIDGE_VERSION;
             const pr = Number(process.env.PR_NUMBER);
-            const shortSha = process.env.HEAD_SHA.slice(0, 7);
+            const headSha = process.env.HEAD_SHA;
+            const shortSha = headSha.slice(0, 7);
             const isFork = process.env.IS_FORK === 'true';
             const marker = '<!-- pkg-pr-bridge-version -->';
             const bridge = 'https://registry-bridge.viteplus.dev/';
@@ -359,6 +598,20 @@ jobs:
               `https://raw.githubusercontent.com/${process.env.HEAD_REPO}/${process.env.HEAD_SHA}/packages/cli`;
             const artifactUrl = (id) =>
               `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${process.env.RUN_ID}/artifacts/${id}`;
+            // Inspect the formula as data; never execute PR code in this job.
+            const [headOwner, headRepo] = process.env.HEAD_REPO.split('/');
+            let hasHomebrewFormula = false;
+            try {
+              const { data } = await github.rest.repos.getContent({
+                owner: headOwner,
+                repo: headRepo,
+                path: 'HomebrewFormula/vp.rb',
+                ref: headSha,
+              });
+              hasHomebrewFormula = data.type === 'file';
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
             // Built as a line array (not a template literal) so the inline
             // backticks and the fenced json block don't need backslash-escaping.
             const body = [
@@ -383,6 +636,7 @@ jobs:
               '| --- | --- |',
               `| \`vite-plus\` | \`${version}\` |`,
               `| \`@voidzero-dev/vite-plus-core\` | \`${version}\` |`,
+              `| \`create-vite-plus\` | \`${version}\` |`,
               '',
               '**Install the Vite+ CLI built from this commit, then migrate a project:**',
               '',
@@ -395,6 +649,36 @@ jobs:
               `$env:VP_PR_VERSION="${pr}"; $env:VP_LEGACY_INSTALLER_URL="${installerScripts}/install-legacy.ps1"; irm ${installerScripts}/install.ps1 | iex`,
               '```',
               '',
+              ...(hasHomebrewFormula
+                ? [
+                    '**Or install with Homebrew (macOS / glibc Linux):**',
+                    '',
+                    'These commands use the formula and binary from this published commit. Replace `brew install` with `brew reinstall` if the tap package is already installed.',
+                    'If Homebrew Core’s `vite-plus` is installed, run `brew uninstall vite-plus` first. This keeps your user data; do not run `vp implode` to switch installations.',
+                    '',
+                    '```bash',
+                    '(',
+                    '  set -eu',
+                    '  export HOMEBREW_NO_AUTO_UPDATE=1',
+                    `  export HOMEBREW_VP_PR_VERSION=${headSha}`,
+                    '  brew tap voidzero-dev/vite-plus https://github.com/voidzero-dev/vite-plus',
+                    '  preview_tap="$(brew --repository voidzero-dev/vite-plus)"',
+                    `  git -C "$preview_tap" fetch --depth=1 https://github.com/${process.env.HEAD_REPO}.git "$HOMEBREW_VP_PR_VERSION"`,
+                    '  git -C "$preview_tap" switch --detach "$HOMEBREW_VP_PR_VERSION"',
+                    '  brew install voidzero-dev/vite-plus/vp',
+                    '  brew test voidzero-dev/vite-plus/vp',
+                    '  "$(brew --prefix)/bin/vp"',
+                    ')',
+                    '```',
+                    '',
+                    'The tap stays at the tested commit. Return it to `main` after testing:',
+                    '',
+                    '```bash',
+                    'git -C "$(brew --repository voidzero-dev/vite-plus)" switch main',
+                    '```',
+                    '',
+                  ]
+                : []),
               '**Or download the standalone Windows installer built from this commit:**',
               '',
               '| Architecture | Installer |',
@@ -413,6 +697,19 @@ jobs:
               '```bash',
               'vp migrate',
               '```',
+              '',
+              '**Or create a new project from this commit without installing the CLI:**',
+              '',
+              '```bash',
+              `export npm_config_registry=${bridge} pnpm_config_registry=${bridge}`,
+              `pnpm create vite-plus@${version} # or: npm create vite-plus@${version}`,
+              '```',
+              '```powershell',
+              `$env:npm_config_registry="${bridge}"; $env:pnpm_config_registry="${bridge}"`,
+              `pnpm create vite-plus@${version} # or: npm create vite-plus@${version}`,
+              '```',
+              '',
+              'pnpm 11+ reads `pnpm_config_registry`, npm and older pnpm read `npm_config_registry`. The new project pins this build, so keep the registry set for later installs, or configure it as below.',
               '',
               `**Or** point your package manager at the bridge registry \`${bridge}\`:`,
               '',
@@ -486,7 +783,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -523,7 +820,7 @@ jobs:
       PR_NUMBER: ${{ needs.authorize.outputs.pr }}
     steps:
       - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

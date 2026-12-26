@@ -1,0 +1,27 @@
+name: Setup Node and pnpm for CI
+description: Install CI dependencies without slow pnpm cache restores on macOS and Windows.
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node and pnpm with caching on Linux
+      if: runner.os == 'Linux'
+      uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+
+    # Restoring the pnpm store archive costs more than a fresh install on
+    # these runners, and the archives use a large part of the repository's
+    # cache limit. Keep the same Node, pnpm, and install settings.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      if: runner.os != 'Linux'
+      with:
+        node-version-file: .node-version
+        registry-url: https://registry.npmjs.org
+        package-manager-cache: false
+
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      if: runner.os != 'Linux'
+
+    - name: Install dependencies
+      if: runner.os != 'Linux'
+      shell: bash
+      run: pnpm install --frozen-lockfile --ignore-scripts

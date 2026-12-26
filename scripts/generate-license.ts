@@ -1,29 +1,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import type { OutputAsset, OutputChunk } from 'rolldown';
+
+import type { JsonObject, JsonValue } from '../packages/cli/src/utils/json-value.ts';
+import { isObjectValue } from '../packages/cli/src/utils/json-value.ts';
+import { modulePackage } from './bundle-sbom.ts';
+import { readJsonObject } from './json.ts';
+
 interface GenerateLicenseFileOptions {
   title: string;
   packageName: string;
   outputPath: string;
   coreLicensePath: string;
-  bundledPaths: string[];
-  resolveFrom?: string[];
-  extraPackages?: PackageReference[];
-  excludePackageNames?: string[];
+  // IDs of the modules in the published files, see `bundledModuleIds`.
+  bundledModules: Iterable<string>;
+  extraPackages?: Array<PackageReference>;
+  excludePackageNames?: Array<string>;
 }
 
 interface PackageReference {
   packageDir: string;
-  licensePath?: string;
+  // The bundled version, if it can differ from the version in `packageDir`.
+  version?: string;
+  // License files to use when the package directory does not contain all of them.
+  licensePaths?: Array<string>;
 }
 
 interface DependencyInfo {
-  name: string;
+  // `name@version`
+  id: string;
   license?: string;
   licenseText?: string;
   author?: string;
-  contributors: string[];
-  maintainers: string[];
+  contributors: Array<string>;
+  maintainers: Array<string>;
   repository?: string;
 }
 
@@ -33,58 +44,33 @@ interface FormattedDependencyInfo {
   repository?: string;
 }
 
-const LICENSE_FILE_NAMES = [
-  'LICENSE',
-  'LICENSE.md',
-  'LICENSE.txt',
-  'LICENCE',
-  'LICENCE.md',
-  'LICENCE.txt',
-  'license',
-  'license.md',
-  'license.txt',
-  'COPYING',
-] as const;
+const LICENSE_FILE_RE = /^(?:licen[cs]e|copying)(?:-[\w.-]+)?(?:\.(?:md|txt))?$/i;
 
-const TEXT_FILE_SUFFIXES = [
-  '.js',
-  '.mjs',
-  '.cjs',
-  '.ts',
-  '.mts',
-  '.cts',
-  '.d.ts',
-  '.d.mts',
-  '.d.cts',
-  '.css',
-  '.html',
-] as const;
-
-const NODE_MODULES_REGION_RE = /\/\/#region\s+([^\r\n]*node_modules[^\r\n]*)/g;
-const pnpmStoreResolutionCache = new Map<string, Map<string, string | null>>();
+// The module IDs of the emitted chunks are the source of truth for bundled code.
+// The path comments in the chunks are debug output: Rolldown omits some of them
+// and changed their format in 1.2.15.
+export function bundledModuleIds(outputs: Array<OutputChunk | OutputAsset>): Array<string> {
+  return outputs.flatMap((output) => (output.type === 'chunk' ? output.moduleIds : []));
+}
 
 export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   const packageRefs = new Map<string, PackageReference>();
-  const resolveFrom = options.resolveFrom ?? [process.cwd()];
   const excludedPackageNames = new Set(options.excludePackageNames ?? []);
 
-  for (const packageName of collectBundledPackageNames(options.bundledPaths)) {
-    if (excludedPackageNames.has(packageName)) {
-      continue;
+  for (const id of options.bundledModules) {
+    const bundledPackage = path.isAbsolute(id) ? modulePackage(id) : undefined;
+    if (bundledPackage && !excludedPackageNames.has(bundledPackage.name)) {
+      addPackageReference(packageRefs, { packageDir: bundledPackage.dir });
     }
-
-    const packageDir = resolvePackageDir(packageName, resolveFrom);
-    if (!packageDir) {
-      throw new Error(`Could not resolve bundled package "${packageName}" for license generation`);
-    }
-
-    addPackageReference(packageRefs, { packageDir });
+  }
+  if (packageRefs.size === 0) {
+    throw new Error(`Found no bundled packages for ${options.outputPath}`);
   }
 
   for (const extraPackage of options.extraPackages ?? []) {
     const packageInfo = readPackageJson(extraPackage.packageDir);
     if (!packageInfo) {
-      continue;
+      throw new Error(`Missing bundled package ${extraPackage.packageDir}`);
     }
 
     const packageName = typeof packageInfo.name === 'string' ? packageInfo.name : undefined;
@@ -95,11 +81,16 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
     addPackageReference(packageRefs, extraPackage);
   }
 
-  const dependencies = Array.from(packageRefs.values())
-    .map((packageRef) => readDependencyInfo(packageRef))
-    .filter((dependency): dependency is DependencyInfo => dependency !== null);
+  // pnpm can install one version several times. List it once per license text.
+  const dependencies = new Map<string, DependencyInfo>();
+  for (const packageRef of packageRefs.values()) {
+    const dependency = readDependencyInfo(packageRef);
+    if (dependency) {
+      dependencies.set(`${dependency.id}\n${dependency.licenseText ?? ''}`, dependency);
+    }
+  }
 
-  const deps = sortDependencies(dependencies);
+  const deps = sortDependencies([...dependencies.values()]);
   const licenses = sortLicenses(
     new Set(
       deps
@@ -107,7 +98,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
         .filter((license): license is string => typeof license === 'string'),
     ),
   );
-  const coreLicense = fs.readFileSync(options.coreLicensePath, 'utf-8');
+  const coreLicense = fs.readFileSync(options.coreLicensePath, 'utf8');
 
   let dependencyLicenseTexts = '';
   for (let i = 0; i < deps.length; i++) {
@@ -122,7 +113,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       }
     }
 
-    let text = `## ${sameDeps.map((dependency) => dependency.name).join(', ')}\n`;
+    let text = `## ${sameDeps.map((dependency) => dependency.id).join(', ')}\n`;
     const depInfos = sameDeps.map((dependency) => getDependencyInformation(dependency));
 
     if (
@@ -132,10 +123,9 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       )
     ) {
       const { license, names } = depInfos[0];
-      const repositoryText = depInfos
-        .map((info) => info.repository)
-        .filter(Boolean)
-        .join(', ');
+      const repositories = new Set(
+        depInfos.flatMap((info) => (info.repository ? [info.repository] : [])),
+      );
 
       if (license) {
         text += `License: ${license}\n`;
@@ -143,8 +133,9 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
       if (names) {
         text += `By: ${names}\n`;
       }
-      if (repositoryText) {
-        text += `Repositories: ${repositoryText}\n`;
+      if (repositories.size > 0) {
+        const label = repositories.size === 1 ? 'Repository' : 'Repositories';
+        text += `${label}: ${[...repositories].join(', ')}\n`;
       }
     } else {
       for (let j = 0; j < depInfos.length; j++) {
@@ -169,7 +160,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
         '\n' +
         licenseText
           .trim()
-          .replace(/\r\n|\r/g, '\n')
+          .replaceAll(/\r\n|\r/g, '\n')
           .split('\n')
           .map((line) => `> ${line}`)
           .join('\n') +
@@ -196,7 +187,7 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
 
   let existingContent: string | undefined;
   try {
-    existingContent = fs.readFileSync(options.outputPath, 'utf-8');
+    existingContent = fs.readFileSync(options.outputPath, 'utf8');
   } catch {
     // File does not exist yet.
   }
@@ -204,156 +195,42 @@ export function generateLicenseFile(options: GenerateLicenseFileOptions) {
   if (existingContent !== licenseFileContent) {
     fs.writeFileSync(options.outputPath, licenseFileContent);
     const outputFileName = path.basename(options.outputPath);
-    console.error(
-      `\x1b[33m\n${outputFileName} updated. You should commit the updated file.\n\x1b[0m`,
-    );
+    console.error(`\u001b[33m\n${outputFileName} updated.\n\u001b[0m`);
   }
 }
 
-function collectBundledPackageNames(bundledPaths: string[]): Set<string> {
-  const packageNames = new Set<string>();
+export interface LicenseNotice {
+  hasLicense: boolean;
+  hasText: boolean;
+}
 
-  for (const bundledPath of bundledPaths) {
-    if (!fs.existsSync(bundledPath)) {
-      continue;
+// Map each `name@version` in a generated license file to its notice. The CLI
+// quotes the file of prompts, so read the sections in quoted texts too.
+export function readLicenseNotices(content: string): Map<string, LicenseNotice> {
+  const notices = new Map<string, LicenseNotice>();
+  for (const section of content.split(/^(?=## )/m).slice(1)) {
+    const [heading, ...lines] = section.split('\n');
+    const text = lines
+      .filter((line) => line.startsWith('>'))
+      .map((line) => line.replace(/^> ?/, ''))
+      .join('\n');
+    const notice = {
+      hasLicense: lines.some((line) => line.startsWith('License: ')),
+      hasText: text.trim() !== '',
+    };
+    for (const id of heading.slice('## '.length).split(', ')) {
+      // Skip the headings without a version. They belong to a quoted text.
+      if (id.includes('@', 1)) {
+        notices.set(id, notice);
+      }
     }
-
-    for (const filePath of walkTextFiles(bundledPath)) {
-      const content = fs.readFileSync(filePath, 'utf-8');
-      for (const match of content.matchAll(NODE_MODULES_REGION_RE)) {
-        const packageName = extractPackageName(match[1]);
-        if (packageName) {
-          packageNames.add(packageName);
-        }
+    for (const [id, nested] of readLicenseNotices(text)) {
+      if (!notices.has(id)) {
+        notices.set(id, nested);
       }
     }
   }
-
-  return packageNames;
-}
-
-function* walkTextFiles(targetPath: string): Generator<string> {
-  const stats = fs.statSync(targetPath);
-
-  if (stats.isFile()) {
-    if (isTextFile(targetPath)) {
-      yield targetPath;
-    }
-    return;
-  }
-
-  if (!stats.isDirectory()) {
-    return;
-  }
-
-  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
-    const entryPath = path.join(targetPath, entry.name);
-    if (entry.isDirectory()) {
-      yield* walkTextFiles(entryPath);
-      continue;
-    }
-
-    if (entry.isFile() && isTextFile(entryPath)) {
-      yield entryPath;
-    }
-  }
-}
-
-function isTextFile(filePath: string): boolean {
-  return TEXT_FILE_SUFFIXES.some((suffix) => filePath.endsWith(suffix));
-}
-
-function extractPackageName(regionPath: string): string | undefined {
-  const normalized = regionPath.replaceAll('\\', '/');
-  const nodeModulesIndex = normalized.lastIndexOf('/node_modules/');
-  if (nodeModulesIndex === -1) {
-    return undefined;
-  }
-
-  const afterNodeModules = normalized.slice(nodeModulesIndex + '/node_modules/'.length);
-  if (afterNodeModules.startsWith('@')) {
-    const parts = afterNodeModules.split('/');
-    if (parts.length < 2) {
-      return undefined;
-    }
-    return `${parts[0]}/${parts[1]}`;
-  }
-
-  const packageName = afterNodeModules.split('/')[0];
-  if (!packageName || packageName.startsWith('.')) {
-    return undefined;
-  }
-  return packageName;
-}
-
-function resolvePackageDir(packageName: string, resolveFrom: string[]): string | undefined {
-  const seen = new Set<string>();
-
-  for (const startPath of resolveFrom) {
-    let currentDir = path.resolve(startPath);
-    while (true) {
-      if (seen.has(currentDir)) {
-        break;
-      }
-      seen.add(currentDir);
-
-      const packageDir = path.join(currentDir, 'node_modules', packageName);
-      const packageJsonPath = path.join(packageDir, 'package.json');
-      if (fs.existsSync(packageJsonPath)) {
-        return packageDir;
-      }
-
-      const pnpmStoreDir = path.join(currentDir, 'node_modules', '.pnpm');
-      const pnpmPackageDir = resolvePackageDirInPnpmStore(pnpmStoreDir, packageName);
-      if (pnpmPackageDir) {
-        return pnpmPackageDir;
-      }
-
-      const parentDir = path.dirname(currentDir);
-      if (parentDir === currentDir) {
-        break;
-      }
-      currentDir = parentDir;
-    }
-  }
-
-  return undefined;
-}
-
-function resolvePackageDirInPnpmStore(
-  pnpmStoreDir: string,
-  packageName: string,
-): string | undefined {
-  if (!fs.existsSync(pnpmStoreDir)) {
-    return undefined;
-  }
-
-  let storeCache = pnpmStoreResolutionCache.get(pnpmStoreDir);
-  if (!storeCache) {
-    storeCache = new Map<string, string | null>();
-    pnpmStoreResolutionCache.set(pnpmStoreDir, storeCache);
-  }
-
-  const cachedPackageDir = storeCache.get(packageName);
-  if (cachedPackageDir !== undefined) {
-    return cachedPackageDir ?? undefined;
-  }
-
-  for (const entry of fs.readdirSync(pnpmStoreDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-
-    const packageDir = path.join(pnpmStoreDir, entry.name, 'node_modules', packageName);
-    const packageJsonPath = path.join(packageDir, 'package.json');
-    if (fs.existsSync(packageJsonPath)) {
-      storeCache.set(packageName, packageDir);
-      return packageDir;
-    }
-  }
-
-  storeCache.set(packageName, null);
-  return undefined;
+  return notices;
 }
 
 function addPackageReference(
@@ -365,15 +242,15 @@ function addPackageReference(
     return;
   }
 
-  const normalizedDir = fs.realpathSync(packageRef.packageDir);
-  const existing = packageRefs.get(normalizedDir);
+  const key = `${fs.realpathSync(packageRef.packageDir)}\n${packageRef.version ?? ''}`;
+  const existing = packageRefs.get(key);
   if (!existing) {
-    packageRefs.set(normalizedDir, packageRef);
+    packageRefs.set(key, packageRef);
     return;
   }
 
-  if (!existing.licensePath && packageRef.licensePath) {
-    packageRefs.set(normalizedDir, packageRef);
+  if (!existing.licensePaths && packageRef.licensePaths) {
+    packageRefs.set(key, packageRef);
   }
 }
 
@@ -385,87 +262,72 @@ function readDependencyInfo(packageRef: PackageReference): DependencyInfo | null
 
   const name =
     typeof pkgJson.name === 'string' ? pkgJson.name : path.basename(packageRef.packageDir);
+  const version = packageRef.version ?? pkgJson.version;
   const dependency: DependencyInfo = {
-    name,
+    id: typeof version === 'string' ? `${name}@${version}` : name,
     license: typeof pkgJson.license === 'string' ? pkgJson.license : undefined,
     contributors: [],
     maintainers: [],
   };
 
-  if (pkgJson.author) {
-    dependency.author =
-      typeof pkgJson.author === 'string'
-        ? pkgJson.author
-        : (pkgJson.author as Record<string, string>).name;
-  }
-
-  if (Array.isArray(pkgJson.contributors)) {
-    for (const contributor of pkgJson.contributors) {
-      const name = typeof contributor === 'string' ? contributor : contributor?.name;
-      if (name) {
-        dependency.contributors.push(name);
+  dependency.author = personName(pkgJson.author);
+  for (const field of ['contributors', 'maintainers'] as const) {
+    const people = pkgJson[field];
+    if (Array.isArray(people)) {
+      for (const person of people) {
+        const name = personName(person);
+        if (name) {
+          dependency[field].push(name);
+        }
       }
     }
   }
-
-  if (Array.isArray(pkgJson.maintainers)) {
-    for (const maintainer of pkgJson.maintainers) {
-      const name = typeof maintainer === 'string' ? maintainer : maintainer?.name;
-      if (name) {
-        dependency.maintainers.push(name);
-      }
-    }
-  }
-
-  if (pkgJson.repository) {
-    const repositoryUrl =
-      typeof pkgJson.repository === 'string'
-        ? pkgJson.repository
-        : (pkgJson.repository as Record<string, string>).url;
-    if (repositoryUrl) {
-      dependency.repository = normalizeGitUrl(repositoryUrl);
-    }
+  const repository = pkgJson.repository;
+  const url = isObjectValue(repository) ? repository.url : repository;
+  if (typeof url === 'string' && url) {
+    dependency.repository = normalizeGitUrl(url);
   }
 
   dependency.licenseText = readLicenseText(packageRef);
   return dependency;
 }
 
-function readPackageJson(packageDir: string): Record<string, unknown> | null {
+function personName(person: JsonValue | undefined): string | undefined {
+  const name = isObjectValue(person) ? person.name : person;
+  return typeof name === 'string' ? name : undefined;
+}
+
+function readPackageJson(packageDir: string): JsonObject | null {
   const packageJsonPath = path.join(packageDir, 'package.json');
   if (!fs.existsSync(packageJsonPath)) {
     return null;
   }
 
   try {
-    return JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
+    return readJsonObject(packageJsonPath);
   } catch {
     return null;
   }
 }
 
-function readLicenseText(packageRef: PackageReference): string | undefined {
-  if (packageRef.licensePath && fs.existsSync(packageRef.licensePath)) {
-    return fs.readFileSync(packageRef.licensePath, 'utf-8');
-  }
-
-  for (const licenseFileName of LICENSE_FILE_NAMES) {
-    const licensePath = path.join(packageRef.packageDir, licenseFileName);
-    if (fs.existsSync(licensePath)) {
-      return fs.readFileSync(licensePath, 'utf-8');
-    }
-  }
-
-  return undefined;
+function readLicenseText({ packageDir, licensePaths }: PackageReference): string | undefined {
+  const paths =
+    licensePaths ??
+    fs
+      .readdirSync(packageDir)
+      .filter((name) => LICENSE_FILE_RE.test(name))
+      .toSorted()
+      .map((name) => path.join(packageDir, name));
+  return paths.map((file) => fs.readFileSync(file, 'utf8').trim()).join('\n\n') || undefined;
 }
 
-function sortDependencies(dependencies: DependencyInfo[]): DependencyInfo[] {
-  return dependencies.toSorted((a, b) => a.name.localeCompare(b.name));
+function sortDependencies(dependencies: Array<DependencyInfo>): Array<DependencyInfo> {
+  return dependencies.toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
-function sortLicenses(licenses: Set<string>): string[] {
-  const withParenthesis: string[] = [];
-  const withoutParenthesis: string[] = [];
+function sortLicenses(licenses: Set<string>): Array<string> {
+  const withParenthesis: Array<string> = [];
+  const withoutParenthesis: Array<string> = [];
 
   for (const license of licenses) {
     if (license.startsWith('(')) {

@@ -1,0 +1,23 @@
+[[case]]
+name = "configless_defaults"
+vp = "global"
+comment = "Migrate a configless workspace member's source APIs without a review or a new compatibility config."
+steps = [
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "stat-file", "packages/unit/vite.config.ts", "--assert", "missing"],
+  ["vpt", "stat-file", "packages/unit/.gitignore", "--assert", "missing"],
+  ["vpt", "print-file", ".gitignore"],
+  ["vpt", "print-file", "packages/unit/example.test.ts"],
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+]
+
+[[case]]
+name = "configless_interactive"
+vp = "global"
+comment = "Complete interactive migration without prompting to create a Vitest compatibility config in a configless workspace member."
+steps = [
+  { argv = ["vp", "pm", "config", "get", "registry"], snapshot = false },
+  ["vp", "migrate", "--interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "stat-file", "packages/unit/vite.config.ts", "--assert", "missing"],
+  ["vpt", "print-file", "packages/unit/example.test.ts"],
+]

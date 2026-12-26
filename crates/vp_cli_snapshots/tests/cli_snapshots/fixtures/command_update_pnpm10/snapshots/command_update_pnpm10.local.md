@@ -5,7 +5,7 @@
 should show help
 
 ```
-Update packages to their latest versions
+Update packages
 
 Usage: vp update [OPTIONS] [PACKAGES]... [-- <PASS_THROUGH_ARGS>...]
 
@@ -14,7 +14,7 @@ Arguments:
   [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
 
 Options:
-  -L, --latest                     Update to latest version (ignore semver range)
+  -L, --latest                     Update to the latest versions, ignoring version ranges
   -g, --global                     Update global packages
       --concurrency <CONCURRENCY>  Number of global package updates to run in parallel (only with -g)
       --reinstall-node-mismatch    Reinstall up-to-date global packages installed with a different Node.js version
@@ -22,11 +22,11 @@ Options:
   -r, --recursive                  Update recursively in all workspace packages
       --filter <PATTERN>           Filter packages in monorepo (can be used multiple times)
   -w, --workspace-root             Include workspace root
-  -D, --dev                        Update only devDependencies
-  -P, --prod                       Update only dependencies (production)
+  -D, --dev                        Update devDependencies
+  -P, --prod                       Update dependencies (production)
   -i, --interactive                Interactive mode
-      --no-optional                Don't update optionalDependencies
-      --no-save                    Update lockfile only, don't modify package.json
+      --no-optional                Exclude optionalDependencies
+      --no-save                    Don't update dependency ranges in package.json
       --workspace                  Only update if package exists in workspace (pnpm-specific)
   -h, --help                       Print help
 ```

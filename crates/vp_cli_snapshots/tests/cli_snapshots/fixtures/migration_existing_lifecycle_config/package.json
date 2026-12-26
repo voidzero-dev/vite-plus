@@ -1,0 +1,12 @@
+{
+  "name": "migration-existing-lifecycle-config",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "prepare": "vp config"
+  },
+  "devDependencies": {
+    "vite-plus": "^0.1.20"
+  }
+}

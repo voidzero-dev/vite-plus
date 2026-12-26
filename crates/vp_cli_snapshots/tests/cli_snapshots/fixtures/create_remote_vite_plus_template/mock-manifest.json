@@ -1,0 +1,21 @@
+{
+  "create-vp-test-vite-plus": {
+    "name": "create-vp-test-vite-plus",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-vite-plus",
+        "version": "1.0.0",
+        "bin": {
+          "create-vp-test-vite-plus": "index.cjs"
+        },
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-vite-plus/-/create-vp-test-vite-plus-1.0.0.tgz",
+          "integrity": "sha512-C5UtW8CRmI9SK4cpcuH8ncz/RTrpSGYT5aHtu8rB//1KFiI40+isaa8qu60zYTFQ/4sdcX4yhaw4AgtaRk0KLg=="
+        }
+      }
+    }
+  }
+}

@@ -1,10 +1,15 @@
-import { block, getColumns, settings } from '@clack/core';
+import readline from 'node:readline';
+import type { Writable } from 'node:stream';
+
+import { getColumns, isAccessible, settings } from '@clack/core';
 import { wrapAnsi } from 'fast-wrap-ansi';
 import color from 'picocolors';
 import { cursor, erase } from 'sisteransi';
 
+import type { CommonOptions } from './common.js';
 import {
-  type CommonOptions,
+  getGuide,
+  isTTY,
   completeColor,
   isCI as isCIFn,
   S_BAR,
@@ -19,7 +24,7 @@ export interface SpinnerOptions extends CommonOptions {
   onCancel?: () => void;
   cancelMessage?: string;
   errorMessage?: string;
-  frames?: string[];
+  frames?: Array<string>;
   delay?: number;
   styleFrame?: (frame: string) => string;
 }
@@ -36,7 +41,7 @@ export interface SpinnerResult {
   readonly isCancelled: boolean;
 }
 
-const defaultStyleFn: SpinnerOptions['styleFrame'] = color.magenta;
+const defaultStyleFn: SpinnerOptions['styleFrame'] = color.blue;
 
 const removeTrailingDots = (msg: string): string => {
   return msg.replace(/\.+$/, '');
@@ -47,6 +52,82 @@ const formatTimer = (durationMs: number): string => {
   const min = Math.floor(duration / 60);
   const secs = Math.floor(duration % 60);
   return color.gray(min > 0 ? `(${min}m ${secs}s)` : `(${secs}s)`);
+};
+
+const PROCESS_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+type ProcessSignal = (typeof PROCESS_SIGNALS)[number];
+
+const spinnerSignalListeners = new Set<unknown>();
+
+// Windows has no signals, so exit with the matching status there.
+const endBySignal = (signal: ProcessSignal, pid: number): void => {
+  if (process.platform === 'win32') {
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  } else {
+    process.kill(pid, signal);
+  }
+};
+
+// clack's block() exits with 0 on Ctrl+C. This copy reports Ctrl+C and ignores other keys.
+const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  // First, so that the input is not held if the output throws.
+  output.write(cursor.hide);
+  const input = process.stdin;
+  const rl = readline.createInterface({ input, output, prompt: '', tabSize: 1 });
+  readline.emitKeypressEvents(input, rl);
+  if (input.isTTY) {
+    input.setRawMode(true);
+  }
+  const onKeypress = (_char: string | undefined, { name, sequence }: readline.Key): void => {
+    if (sequence === '\u0003') {
+      onInterrupt();
+      return;
+    }
+    // Erase the echoed key.
+    const [dx, dy] = name === 'return' ? [0, -1] : [-1, 0];
+    readline.moveCursor(output, dx, dy);
+    readline.clearLine(output, 1);
+  };
+  input.on('keypress', onKeypress);
+  return () => {
+    input.off('keypress', onKeypress);
+    // Windows keeps raw mode: https://github.com/bombshell-dev/clack/issues/176
+    if (input.isTTY && process.platform !== 'win32') {
+      input.setRawMode(false);
+    }
+    // @ts-expect-error https://github.com/nodejs/node/issues/31762#issuecomment-1441223907
+    rl.terminal = false;
+    rl.close();
+    // Last, so that the input is released even if the output throws.
+    output.write(cursor.show);
+  };
+};
+
+// Active spinners in start order. Only the first one holds the input, so that
+// each Ctrl+C is reported once. The next one takes over when it stops.
+const inputHolds: Array<() => () => void> = [];
+let releaseInput: (() => void) | undefined;
+
+const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  const hold = () => holdInput(output, onInterrupt);
+  releaseInput ??= hold();
+  inputHolds.push(hold);
+  return () => {
+    const index = inputHolds.indexOf(hold);
+    if (index === -1) {
+      return;
+    }
+    inputHolds.splice(index, 1);
+    if (index === 0) {
+      const release = releaseInput;
+      releaseInput = undefined;
+      try {
+        release?.();
+      } finally {
+        releaseInput = inputHolds[0]?.();
+      }
+    }
+  };
 };
 
 export const spinner = ({
@@ -60,9 +141,9 @@ export const spinner = ({
   signal,
   ...opts
 }: SpinnerOptions = {}): SpinnerResult => {
-  const isCI = isCIFn();
+  const isCI = isCIFn() || !isTTY(output) || isAccessible(opts.accessible);
 
-  let unblock: () => void;
+  let unblock: (() => void) | undefined;
   let loop: NodeJS.Timeout;
   let isSpinnerActive = false;
   let isCancelled = false;
@@ -98,6 +179,34 @@ export const spinner = ({
 
   const errorEventHandler = () => handleExit(2);
   const signalEventHandler = () => handleExit(1);
+  // A one-shot listener is removed before it runs, so keep a removal until this callback returns.
+  const removedInDelivery = new Set<string | symbol>();
+  const trackRemoval = (event: string | symbol, listener: unknown) => {
+    if (!spinnerSignalListeners.has(listener)) {
+      removedInDelivery.add(event);
+      process.nextTick(() => removedInDelivery.delete(event));
+    }
+  };
+  const ownedByAnother = (processSignal: ProcessSignal) =>
+    removedInDelivery.has(processSignal) ||
+    process.listeners(processSignal).some((listener) => !spinnerSignalListeners.has(listener));
+  // A listener replaces the default action, so the only owner raises the signal again.
+  // An emit without the signal name only stops the spinner.
+  const processSignalHandlers = PROCESS_SIGNALS.map((processSignal) => {
+    const handler = (received?: NodeJS.Signals) => {
+      const raise = received === processSignal && !ownedByAnother(processSignal);
+      handleExit(1);
+      if (raise) {
+        endBySignal(processSignal, process.pid);
+      }
+    };
+    return [processSignal, handler] as const;
+  });
+  // Raw mode turns Ctrl+C into a key, so send SIGINT to the process group as the terminal would.
+  const interrupt = () => {
+    handleExit(1);
+    endBySignal('SIGINT', 0);
+  };
 
   const registerHooks = () => {
     // Reference: https://nodejs.org/api/process.html#event-uncaughtexception
@@ -105,9 +214,13 @@ export const spinner = ({
     // Reference: https://nodejs.org/api/process.html#event-unhandledrejection
     process.on('unhandledRejection', errorEventHandler);
     // Reference Signal Events: https://nodejs.org/api/process.html#signal-events
-    process.on('SIGINT', signalEventHandler);
-    process.on('SIGTERM', signalEventHandler);
+    for (const [processSignal, handler] of processSignalHandlers) {
+      spinnerSignalListeners.add(handler);
+      // Run first, so that an observer such as signal-exit finds no spinner listener left.
+      process.prependListener(processSignal, handler);
+    }
     process.on('exit', handleExit);
+    process.on('removeListener', trackRemoval);
 
     if (signal) {
       signal.addEventListener('abort', signalEventHandler);
@@ -117,8 +230,11 @@ export const spinner = ({
   const clearHooks = () => {
     process.removeListener('uncaughtExceptionMonitor', errorEventHandler);
     process.removeListener('unhandledRejection', errorEventHandler);
-    process.removeListener('SIGINT', signalEventHandler);
-    process.removeListener('SIGTERM', signalEventHandler);
+    process.removeListener('removeListener', trackRemoval);
+    for (const [processSignal, handler] of processSignalHandlers) {
+      process.removeListener(processSignal, handler);
+      spinnerSignalListeners.delete(handler);
+    }
     process.removeListener('exit', handleExit);
 
     if (signal) {
@@ -131,7 +247,7 @@ export const spinner = ({
       return;
     }
     if (isCI) {
-      output.write('\n');
+      return;
     }
     const wrapped = wrapAnsi(_prevMessage, columns, {
       hard: true,
@@ -145,11 +261,11 @@ export const spinner = ({
     output.write(erase.down());
   };
 
-  const hasGuide = opts.withGuide ?? false;
+  const hasGuide = getGuide(opts);
 
   const startLoop = (): void => {
     isSpinnerActive = true;
-    unblock = block({ output });
+    unblock = isCI ? () => {} : blockInput(output, interrupt);
     _origin = performance.now();
     _prevMessage = undefined;
     if (hasGuide) {
@@ -159,28 +275,33 @@ export const spinner = ({
     let indicatorTimer = 0;
     registerHooks();
     const renderFrame = (): void => {
-      if (isCI && _message === _prevMessage) {
+      if (isCI && _prevMessage !== undefined) {
+        return;
+      }
+      const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
+      // `styleFrame` can stop the spinner, for example when it aborts the signal.
+      if (!isSpinnerActive) {
         return;
       }
       clearPrevMessage();
-      _prevMessage = _message;
-      const frame = styleFn(frames[frameIndex]);
+
       let outputMessage: string;
 
       if (isCI) {
-        outputMessage = `${frame}  ${_message}...`;
+        outputMessage = `${frame} ${_message}...`;
       } else if (indicator === 'timer') {
-        outputMessage = `${frame}  ${_message} ${formatTimer(getElapsedMs())}`;
+        outputMessage = `${frame} ${_message} ${formatTimer(getElapsedMs())}`;
       } else {
         const loadingDots = '.'.repeat(Math.floor(indicatorTimer)).slice(0, 3);
-        outputMessage = `${frame}  ${_message}${loadingDots}`;
+        outputMessage = `${frame} ${_message}${loadingDots}`;
       }
 
       const wrapped = wrapAnsi(outputMessage, columns, {
         hard: true,
         trim: false,
       });
-      output.write(wrapped);
+      output.write(isCI ? `${wrapped}\n` : wrapped);
+      _prevMessage = wrapped;
 
       frameIndex = frameIndex + 1 < frames.length ? frameIndex + 1 : 0;
       // indicator increase by 1 every 8 frames
@@ -192,10 +313,19 @@ export const spinner = ({
     // operation that would otherwise starve the interval. The interval then
     // drives the ongoing animation.
     renderFrame();
-    loop = setInterval(renderFrame, delay);
+    if (!isCI && isSpinnerActive) {
+      loop = setInterval(renderFrame, delay);
+    }
+    if (signal?.aborted) {
+      signalEventHandler();
+    }
   };
 
   const start = (msg = ''): void => {
+    if (isSpinnerActive) {
+      return;
+    }
+    isCancelled = false;
     _elapsedMs = 0;
     _message = removeTrailingDots(msg);
     startLoop();
@@ -206,30 +336,34 @@ export const spinner = ({
     if (!isSpinnerActive) {
       return;
     }
-    isSpinnerActive = false;
-    clearInterval(loop);
-    clearPrevMessage();
     const elapsedMs = getElapsedMs();
-    const step =
-      code === 0
-        ? completeColor(S_STEP_SUBMIT)
-        : code === 1
-          ? color.red(S_STEP_CANCEL)
-          : color.red(S_STEP_ERROR);
-    _message = msg ?? _message;
-    if (!silent) {
-      if (indicator === 'timer') {
-        output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n\n`);
-      } else {
-        output.write(`${step} ${_message}\n\n`);
+    isSpinnerActive = false;
+    isCancelled = code === 1;
+    clearInterval(loop);
+    try {
+      clearPrevMessage();
+      const step =
+        code === 0
+          ? completeColor(S_STEP_SUBMIT)
+          : code === 1
+            ? color.red(S_STEP_CANCEL)
+            : color.red(S_STEP_ERROR);
+      _message = msg ?? _message;
+      if (!silent) {
+        if (indicator === 'timer') {
+          output.write(`${step} ${_message} ${formatTimer(elapsedMs)}\n`);
+        } else {
+          output.write(`${step} ${_message}\n`);
+        }
       }
+    } finally {
+      if (!preserveElapsed) {
+        _elapsedMs = 0;
+      }
+      _prevMessage = undefined;
+      clearHooks();
+      unblock?.();
     }
-    if (!preserveElapsed) {
-      _elapsedMs = 0;
-    }
-    _prevMessage = undefined;
-    clearHooks();
-    unblock();
   };
 
   const pause = (): void => {

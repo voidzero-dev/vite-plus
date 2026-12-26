@@ -11,7 +11,7 @@ VITE+ - The Unified Toolchain for the Web
 
 note: You are running `vp dev` as a Vite+ built-in command. If you meant to run the dev npm script, use `vpr dev` instead.
 error when starting dev server:
-Error: No available ports found between 12312312312 and 65535
+  Error: No available ports found between 12312312312 and 65535
 ```
 
 ## `vp build`
@@ -104,6 +104,7 @@ Options:
   -d, --debug [feat]      [string | boolean] show debug logs
   -f, --filter <filter>   [string] filter debug logs
   -m, --mode <mode>       [string] set env mode
+  --bypass-lock           [boolean] disable process locks
   -h, --help              Display this message
 
 Examples:
@@ -124,7 +125,7 @@ no note: this project has no `preview` script
 VITE+ - The Unified Toolchain for the Web
 
 error when starting preview server:
-Error: No available ports found between 12312312312 and 65535
+  Error: No available ports found between 12312312312 and 65535
 ```
 
 ## `vp lint src/`

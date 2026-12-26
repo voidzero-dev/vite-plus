@@ -1,4 +1,4 @@
-import { emitMilestone } from './milestone';
+import { emitMilestone } from './milestone.ts';
 
 export default {
   clearScreen: false,
@@ -17,9 +17,13 @@ export default {
     {
       name: 'dev-ready-milestone',
       configureServer(server) {
-        server.httpServer?.once('listening', () => {
+        // The listening event precedes CLI shortcut registration. Wait until
+        // the input handler is attached before the runner sends `q`.
+        const bindCLIShortcuts = server.bindCLIShortcuts.bind(server);
+        server.bindCLIShortcuts = (options) => {
+          bindCLIShortcuts(options);
           emitMilestone('dev-server:ready');
-        });
+        };
       },
     },
   ],

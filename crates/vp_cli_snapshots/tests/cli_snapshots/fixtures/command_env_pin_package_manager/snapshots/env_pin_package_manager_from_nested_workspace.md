@@ -9,6 +9,8 @@ VITE+ - The Unified Toolchain for the Web
 
 warn: Current environment resolves to npm from devEngines.packageManager, but yarn was requested.
 ✓ Pinned package manager to yarn@4.12.0
+  File: ../../package.json
+  Field: devEngines.packageManager
 note: Package manager will be downloaded on first use.
 ```
 
@@ -25,8 +27,8 @@ the nested project resolves the new root pin
     "source_path": "<workspace>/package.json",
     "project_root": "<workspace>",
     "bin_paths": {
-      "yarn": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarn",
-      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/<version>/yarn/bin/yarnpkg"
+      "yarn": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarn",
+      "yarnpkg": "<home>/.vite-plus/package_manager/yarn/.cache-v1/<version>/r-<key>/yarn/bin/yarnpkg"
     },
     "installed": false,
     "mode": "managed"

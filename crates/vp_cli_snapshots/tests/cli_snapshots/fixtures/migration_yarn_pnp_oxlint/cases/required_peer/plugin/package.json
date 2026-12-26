@@ -1,0 +1,7 @@
+{
+  "name": "lint-plugin",
+  "version": "1.0.0",
+  "peerDependencies": {
+    "@oxlint/plugins": "*"
+  }
+}

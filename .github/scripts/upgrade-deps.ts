@@ -1,7 +1,23 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { findLatestStableVersionForMajor } from './upgrade-deps-utils.ts';
+import type { JsonObject } from '../../packages/cli/src/utils/json-value.ts';
+import { isObjectValue, isJsonObject } from '../../packages/cli/src/utils/json-value.ts';
+import {
+  CORE_PACKAGE_NAME,
+  initialCoreVersion,
+  tryDecodeCoreVersion,
+} from '../../packages/tools/src/core-version.ts';
+import { readJsonObject, requireJsonObject } from '../../scripts/json.ts';
+import {
+  findLatestStableVersionForMajor,
+  getBundledDependencyRanges,
+  getLatestNodeVersion,
+  getPnpmInstallerIntegrity,
+  selectNativeDtsTypeScript,
+  updatePnpmInstallerPins,
+} from './upgrade-deps-utils.ts';
 
 const ROOT = process.cwd();
 const META_DIR = process.env.UPGRADE_DEPS_META_DIR;
@@ -10,13 +26,6 @@ type Change = {
   old: string | null;
   new: string;
   tag?: string;
-};
-
-type GitHubTag = {
-  name?: unknown;
-  commit?: {
-    sha?: unknown;
-  };
 };
 
 type LatestTag = {
@@ -28,23 +37,15 @@ type LatestTagOptions = {
   stableOnly?: boolean;
 };
 
-type NpmLatestResponse = {
-  version?: unknown;
-  dependencies?: Record<string, string>;
-};
-
-type NpmPackumentResponse = {
-  versions?: Record<string, unknown>;
-};
-
-type UpstreamVersions = {
-  rolldown: {
-    hash: string;
-  };
-  vite: {
-    hash: string;
-  };
-};
+const upstreamNames = ['rolldown', 'vite', 'oxc-node'] as const;
+// `preview` marks a Rolldown commit without an npm release. The download-rolldown-binaries
+// action then takes the binding from pkg.pr.new. Only nightly builds set it
+// (rfcs/rolldown-nightly-builds.md). They also set `canary`, the Vite commits that
+// packages/tools/src/merge-vite-canary.ts adds to the pinned Vite source.
+type UpstreamVersions = Record<
+  (typeof upstreamNames)[number],
+  { hash: string; preview?: boolean; canary?: string }
+>;
 
 type PnpmWorkspaceVersions = {
   vitest: string;
@@ -55,33 +56,30 @@ type PnpmWorkspaceVersions = {
   oxcNodeCore: string;
   oxfmt: string;
   oxlint: string;
-  oxlintTsgolint: string;
-  oxcProjectRuntime: string;
-  oxcProjectTypes: string;
-  oxcMinify: string;
+  tsrs: string;
   oxcParser: string;
-  oxcTransform: string;
 };
 
 type PnpmWorkspaceEntry = {
   name: string;
   pattern: RegExp;
   replacement: string;
-  newVersion: string;
+  newVersion: string | undefined;
 };
 
 const STABLE_SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+$/;
 // Vitest major upgrades can change the bundled API, export shims, and CLI
 // behavior. Advance this only after Vite+ has adapted to the new major.
 const SUPPORTED_VITEST_MAJOR = 5;
+// Review compatibility before advancing the shared development, CI, and installation pin.
+const SUPPORTED_NODE_MAJOR = 24;
+// Installer pnpm is independent of package.json's development package manager.
+// Review install behavior and lockfile compatibility before advancing this major.
+const SUPPORTED_PNPM_INSTALLER_MAJOR = 10;
 
 const isFullSha = (s: string): boolean => /^[0-9a-f]{40}$/.test(s);
 
 const changes = new Map<string, Change>();
-
-function readJsonFile(filePath: string) {
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-}
 
 function recordChange(
   name: string,
@@ -102,58 +100,103 @@ function recordChange(
 }
 
 // ============ GitHub API ============
+function fetchGitHubRepo(owner: string, repo: string, endpoint: string): Promise<Response> {
+  return fetch(`https://api.github.com/repos/${owner}/${repo}/${endpoint}`, {
+    headers: {
+      Authorization: `token ${process.env.GITHUB_TOKEN}`,
+      Accept: 'application/vnd.github.v3+json',
+    },
+  });
+}
+
 async function getLatestTag(
   owner: string,
   repo: string,
   options: LatestTagOptions = {},
 ): Promise<LatestTag> {
   const perPage = options.stableOnly ? 100 : 1;
-  const res = await fetch(
-    `https://api.github.com/repos/${owner}/${repo}/tags?per_page=${perPage}`,
-    {
-      headers: {
-        Authorization: `token ${process.env.GITHUB_TOKEN}`,
-        Accept: 'application/vnd.github.v3+json',
-      },
-    },
-  );
+  const res = await fetchGitHubRepo(owner, repo, `tags?per_page=${perPage}`);
   if (!res.ok) {
     throw new Error(`Failed to fetch tags for ${owner}/${repo}: ${res.status} ${res.statusText}`);
   }
-  const tags = (await res.json()) as GitHubTag[];
+  const tags: unknown = await res.json();
   if (!Array.isArray(tags) || !tags.length) {
     throw new Error(`No tags found for ${owner}/${repo}`);
   }
+  const entries: Array<unknown> = tags;
   const latest = options.stableOnly
-    ? tags.find((tag) => typeof tag.name === 'string' && STABLE_SEMVER_TAG_RE.test(tag.name))
-    : tags[0];
+    ? entries.find(
+        (tag) =>
+          isJsonObject(tag) && typeof tag.name === 'string' && STABLE_SEMVER_TAG_RE.test(tag.name),
+      )
+    : entries[0];
   if (!latest) {
     throw new Error(`No stable semver tags found for ${owner}/${repo}`);
   }
-  if (typeof latest?.commit?.sha !== 'string' || typeof latest.name !== 'string') {
+  if (
+    !isJsonObject(latest) ||
+    !isObjectValue(latest.commit) ||
+    typeof latest.commit.sha !== 'string' ||
+    typeof latest.name !== 'string'
+  ) {
     throw new Error(`Invalid tag structure for ${owner}/${repo}: missing SHA or name`);
   }
   console.log(`${repo} -> ${latest.name} (${latest.commit.sha.slice(0, 7)})`);
   return { sha: latest.commit.sha, tag: latest.name };
 }
 
+// Whether `head` contains every commit of `base`, so moving a pin from `base` to `head`
+// drops nothing.
+async function containsCommit(
+  owner: string,
+  repo: string,
+  base: string,
+  head: string,
+): Promise<boolean> {
+  if (base === head) {
+    return true;
+  }
+  const res = await fetchGitHubRepo(owner, repo, `compare/${base}...${head}`);
+  if (!res.ok) {
+    throw new Error(`Failed to compare ${owner}/${repo} ${base}...${head}: ${res.status}`);
+  }
+  const { status } = requireJsonObject(await res.json(), 'GitHub comparison');
+  return status === 'ahead' || status === 'identical';
+}
+
 // ============ npm Registry ============
-async function fetchNpmLatest(packageName: string): Promise<NpmLatestResponse> {
-  const res = await fetch(`https://registry.npmjs.org/${packageName}/latest`);
+async function fetchNpmVersion(packageName: string, version = 'latest'): Promise<JsonObject> {
+  const res = await fetch(`https://registry.npmjs.org/${packageName}/${version}`);
   if (!res.ok) {
     throw new Error(
       `Failed to fetch npm metadata for ${packageName}: ${res.status} ${res.statusText}`,
     );
   }
-  return (await res.json()) as NpmLatestResponse;
+  return requireJsonObject(await res.json(), packageName);
 }
 
-async function getLatestNpmVersion(packageName: string): Promise<string> {
-  const data = await fetchNpmLatest(packageName);
+async function getNpmVersion(packageName: string): Promise<string> {
+  const data = await fetchNpmVersion(packageName);
   if (typeof data.version !== 'string') {
     throw new Error(`Invalid npm response for ${packageName}: missing version field`);
   }
   return data.version;
+}
+
+async function getNpmDistTags(packageName: string): Promise<Record<string, string>> {
+  // The full TypeScript packument lists thousands of versions. Read only its tags.
+  const res = await fetch(`https://registry.npmjs.org/-/package/${packageName}/dist-tags`);
+  if (!res.ok) {
+    throw new Error(
+      `Failed to fetch npm dist-tags for ${packageName}: ${res.status} ${res.statusText}`,
+    );
+  }
+  const data = requireJsonObject(await res.json(), packageName);
+  return Object.fromEntries(
+    Object.entries(data).flatMap(([tag, version]) =>
+      typeof version === 'string' ? [[tag, version]] : [],
+    ),
+  );
 }
 
 async function getLatestNpmVersionForMajor(packageName: string, major: number): Promise<string> {
@@ -165,19 +208,31 @@ async function getLatestNpmVersionForMajor(packageName: string, major: number): 
       `Failed to fetch npm metadata for ${packageName}: ${res.status} ${res.statusText}`,
     );
   }
-  const data = (await res.json()) as NpmPackumentResponse;
-  const version = findLatestStableVersionForMajor(Object.keys(data.versions ?? {}), major);
+  const data = requireJsonObject(await res.json(), packageName);
+  const version = findLatestStableVersionForMajor(
+    Object.keys(isObjectValue(data.versions) ? data.versions : {}),
+    major,
+  );
   if (!version) {
     throw new Error(`No stable ${major}.x version found for ${packageName}`);
   }
   return version;
 }
 
+async function getLatestPnpmInstaller(): Promise<{ version: string; integrity: string }> {
+  const version = await getLatestNpmVersionForMajor('pnpm', SUPPORTED_PNPM_INSTALLER_MAJOR);
+  return { version, integrity: await getPnpmInstallerIntegrity(version) };
+}
+
 // Read a dependency range from the latest published version of `packageName`,
 // e.g. the `lightningcss` range that the bundled `@tsdown/css` depends on.
-async function getNpmDependencyRange(packageName: string, dependencyName: string): Promise<string> {
-  const data = await fetchNpmLatest(packageName);
-  const range = data.dependencies?.[dependencyName];
+async function getNpmDependencyRange(
+  packageName: string,
+  dependencyName: string,
+  version?: string,
+): Promise<string> {
+  const data = await fetchNpmVersion(packageName, version);
+  const range = isObjectValue(data.dependencies) ? data.dependencies[dependencyName] : undefined;
   if (typeof range !== 'string') {
     throw new Error(
       `Invalid npm response for ${packageName}: missing dependencies.${dependencyName}`,
@@ -186,32 +241,64 @@ async function getNpmDependencyRange(packageName: string, dependencyName: string
   return range;
 }
 
+function hasUpstreamHashes(data: JsonObject): data is JsonObject & UpstreamVersions {
+  return upstreamNames.every((name) => {
+    const upstream = data[name];
+    return isObjectValue(upstream) && typeof upstream.hash === 'string';
+  });
+}
+
 // ============ Update .upstream-versions.json ============
-async function updateUpstreamVersions(): Promise<void> {
-  const filePath = path.join(ROOT, 'packages/tools/.upstream-versions.json');
-  const data: UpstreamVersions = readJsonFile(filePath);
+const UPSTREAM_VERSIONS_PATH = path.join(ROOT, 'packages/tools/.upstream-versions.json');
 
-  const oldRolldownHash = data.rolldown.hash;
-  const oldViteHash = data.vite.hash;
-  const [rolldown, vite] = await Promise.all([
-    getLatestTag('rolldown', 'rolldown'),
-    getLatestTag('vitejs', 'vite', { stableOnly: true }),
-  ]);
-  data.rolldown.hash = rolldown.sha;
-  data.vite.hash = vite.sha;
-  recordChange('rolldown', oldRolldownHash, rolldown.sha, rolldown.tag);
-  recordChange('vite', oldViteHash, vite.sha, vite.tag);
+function readUpstreamVersions(): JsonObject & UpstreamVersions {
+  const data = readJsonObject(UPSTREAM_VERSIONS_PATH);
+  if (!hasUpstreamHashes(data)) {
+    throw new Error(`Invalid upstream hashes in ${UPSTREAM_VERSIONS_PATH}`);
+  }
+  return data;
+}
 
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n');
+function writeUpstreamVersions(data: UpstreamVersions): void {
+  fs.writeFileSync(UPSTREAM_VERSIONS_PATH, JSON.stringify(data, null, 2) + '\n');
   console.log('Updated .upstream-versions.json');
 }
 
+async function updateUpstreamVersions(): Promise<void> {
+  const data = readUpstreamVersions();
+
+  const oldRolldownHash = data.rolldown.hash;
+  const oldViteHash = data.vite.hash;
+  const oldOxcNodeHash = data['oxc-node'].hash;
+  const [rolldown, vite, oxcNode] = await Promise.all([
+    getLatestTag('rolldown', 'rolldown'),
+    getLatestTag('vitejs', 'vite', { stableOnly: true }),
+    // Vendored into the native binding; `sync-remote` re-applies its patch.
+    getLatestTag('oxc-project', 'oxc-node', { stableOnly: true }),
+  ]);
+  data.rolldown.hash = rolldown.sha;
+  delete data.rolldown.preview;
+  delete data.vite.canary;
+  data.vite.hash = vite.sha;
+  recordChange('rolldown', oldRolldownHash, rolldown.sha, rolldown.tag);
+  recordChange('vite', oldViteHash, vite.sha, vite.tag);
+  // A pin to an unreleased fix on oxc-node's main stays until a release contains it.
+  if (await containsCommit('oxc-project', 'oxc-node', oldOxcNodeHash, oxcNode.sha)) {
+    data['oxc-node'].hash = oxcNode.sha;
+    recordChange('oxc-node', oldOxcNodeHash, oxcNode.sha, oxcNode.tag);
+  } else {
+    recordChange('oxc-node', oldOxcNodeHash, oldOxcNodeHash);
+  }
+
+  writeUpstreamVersions(data);
+}
+
 // ============ Update pnpm-workspace.yaml ============
-async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<void> {
+// Entries without a selected version keep their current pin.
+function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
   const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
   let content = fs.readFileSync(filePath, 'utf8');
 
-  // oxlint's trailing \n in the pattern disambiguates from oxlint-tsgolint.
   // Official @vitest/* catalog entries (browser + core direct deps) stay pinned
   // to the same exact version as `vitest` itself, otherwise the catalog drifts
   // from VITEST_VERSION.
@@ -225,13 +312,15 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
     '@vitest/spy',
     '@vitest/utils',
   ];
-  const vitestExactVersionEntries: PnpmWorkspaceEntry[] = vitestExactVersionPackages.map((pkg) => ({
-    name: pkg,
-    pattern: new RegExp(`'${pkg.replaceAll('/', '\\/')}': ([\\d.]+(?:-[\\w.]+)?)`),
-    replacement: `'${pkg}': ${versions.vitest}`,
-    newVersion: versions.vitest,
-  }));
-  const entries: PnpmWorkspaceEntry[] = [
+  const vitestExactVersionEntries: Array<PnpmWorkspaceEntry> = vitestExactVersionPackages.map(
+    (pkg) => ({
+      name: pkg,
+      pattern: new RegExp(`'${pkg.replaceAll('/', String.raw`\/`)}': ([\\d.]+(?:-[\\w.]+)?)`),
+      replacement: `'${pkg}': ${versions.vitest}`,
+      newVersion: versions.vitest,
+    }),
+  );
+  const entries: Array<PnpmWorkspaceEntry> = [
     {
       name: 'vitest',
       // The `@voidzero-dev/vite-plus-test` wrapper (which used to be aliased
@@ -246,26 +335,26 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
     ...vitestExactVersionEntries,
     {
       name: 'tsdown',
-      pattern: /tsdown: \^([\d.]+(?:-[\w.]+)?)/,
-      replacement: `tsdown: ^${versions.tsdown}`,
+      pattern: /tsdown: =([\d.]+(?:-[\w.]+)?)/,
+      replacement: `tsdown: =${versions.tsdown}`,
       newVersion: versions.tsdown,
     },
-    // `@tsdown/css` and `@tsdown/exe` are bundled into core and published in
+    // `@tsdown/css` and `@tsdown/exe` are bundled into the CLI and published in
     // lockstep with tsdown (they exact-peer-depend on the same tsdown version),
     // so pin both catalog entries to the tsdown version to avoid drift.
     {
       name: '@tsdown/css',
-      pattern: /'@tsdown\/css': \^([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@tsdown/css': ^${versions.tsdown}`,
+      pattern: /'@tsdown\/css': =([\d.]+(?:-[\w.]+)?)/,
+      replacement: `'@tsdown/css': =${versions.tsdown}`,
       newVersion: versions.tsdown,
     },
     {
       name: '@tsdown/exe',
-      pattern: /'@tsdown\/exe': \^([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@tsdown/exe': ^${versions.tsdown}`,
+      pattern: /'@tsdown\/exe': =([\d.]+(?:-[\w.]+)?)/,
+      replacement: `'@tsdown/exe': =${versions.tsdown}`,
       newVersion: versions.tsdown,
     },
-    // `lightningcss` is a core dependency consumed by the bundled `@tsdown/css`.
+    // `lightningcss` is a dependency of core and of the CLI, which bundles `@tsdown/css`.
     // Track exactly what `@tsdown/css` requires (already an `^x.y.z` range) so a
     // tsdown upgrade that bumps lightningcss is mirrored here.
     {
@@ -307,28 +396,18 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
       newVersion: versions.oxlint,
     },
     {
-      name: 'oxlint-tsgolint',
-      pattern: /oxlint-tsgolint: =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `oxlint-tsgolint: =${versions.oxlintTsgolint}`,
-      newVersion: versions.oxlintTsgolint,
+      // Oxc versions this package in the same release group as oxlint.
+      // See https://github.com/oxc-project/oxc/blob/main/oxc_release.toml
+      name: '@oxlint/plugins',
+      pattern: /'@oxlint\/plugins': =([\d.]+(?:-[\w.]+)?)/,
+      replacement: `'@oxlint/plugins': =${versions.oxlint}`,
+      newVersion: versions.oxlint,
     },
     {
-      name: '@oxc-project/runtime',
-      pattern: /'@oxc-project\/runtime': =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@oxc-project/runtime': =${versions.oxcProjectRuntime}`,
-      newVersion: versions.oxcProjectRuntime,
-    },
-    {
-      name: '@oxc-project/types',
-      pattern: /'@oxc-project\/types': =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `'@oxc-project/types': =${versions.oxcProjectTypes}`,
-      newVersion: versions.oxcProjectTypes,
-    },
-    {
-      name: 'oxc-minify',
-      pattern: /oxc-minify: =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `oxc-minify: =${versions.oxcMinify}`,
-      newVersion: versions.oxcMinify,
+      name: 'tsrs',
+      pattern: /tsrs: =([\d.]+(?:-[\w.-]+)?)/,
+      replacement: `tsrs: =${versions.tsrs}`,
+      newVersion: versions.tsrs,
     },
     {
       name: 'oxc-parser',
@@ -336,15 +415,12 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
       replacement: `oxc-parser: =${versions.oxcParser}`,
       newVersion: versions.oxcParser,
     },
-    {
-      name: 'oxc-transform',
-      pattern: /oxc-transform: =([\d.]+(?:-[\w.]+)?)/,
-      replacement: `oxc-transform: =${versions.oxcTransform}`,
-      newVersion: versions.oxcTransform,
-    },
   ];
 
   for (const { name, pattern, replacement, newVersion } of entries) {
+    if (newVersion === undefined) {
+      continue;
+    }
     let oldVersion: string | undefined;
     content = content.replace(pattern, (_match: string, captured: string) => {
       oldVersion = captured;
@@ -363,87 +439,55 @@ async function updatePnpmWorkspace(versions: PnpmWorkspaceVersions): Promise<voi
   console.log('Updated pnpm-workspace.yaml');
 }
 
-// ============ Update VITEST_VERSION constant ============
-// Keeps the TypeScript source-of-truth (`packages/cli/src/utils/constants.ts`)
-// in sync with the `vitest:` catalog entry in pnpm-workspace.yaml. The
+// `pnpm tool sync-remote` copies these pins from the Rolldown catalog, so the
+// upgrade script records the results instead of selecting versions.
+const ROLLDOWN_OXC_PACKAGES = ['@oxc-project/runtime', '@oxc-project/types'];
+
+function readCatalogExactVersion(name: string): string {
+  const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
+  const match = new RegExp(`'${name}': '?=([\\d.]+(?:-[\\w.]+)?)`).exec(
+    fs.readFileSync(filePath, 'utf8'),
+  );
+  if (!match) {
+    throw new Error(`Failed to match ${name} in ${filePath}`);
+  }
+  return match[1];
+}
+
+// ============ Update version constants ============
+// Updates a version in the TypeScript source-of-truth (`packages/cli/src/utils/constants.ts`).
+// VITEST_VERSION follows the `vitest:` catalog entry in pnpm-workspace.yaml. The
 // constant is consumed by both `packages/cli` and `ecosystem-ci/patch-project.ts`
 // (which re-imports it), so daily upstream bumps must update it here too.
-async function updateVitestVersionConstant(vitestVersion: string): Promise<void> {
+function updateCliVersionConstant(name: string, version: string, changeName: string): void {
   const filePath = path.join(ROOT, 'packages/cli/src/utils/constants.ts');
   const content = fs.readFileSync(filePath, 'utf8');
-  const pattern = /export const VITEST_VERSION = '([\d.]+(?:-[\w.]+)?)';/;
+  const pattern = new RegExp(`export const ${name} = '([\\d.]+(?:-[\\w.]+)?)';`);
   let oldVersion: string | undefined;
   const updated = content.replace(pattern, (_match: string, captured: string) => {
     oldVersion = captured;
-    return `export const VITEST_VERSION = '${vitestVersion}';`;
+    return `export const ${name} = '${version}';`;
   });
   if (oldVersion === undefined) {
     throw new Error(
-      `Failed to match VITEST_VERSION in ${filePath} — the pattern ${pattern} is stale, ` +
+      `Failed to match ${name} in ${filePath} — the pattern ${pattern} is stale, ` +
         `please update it in .github/scripts/upgrade-deps.ts`,
     );
   }
   fs.writeFileSync(filePath, updated);
-  recordChange('VITEST_VERSION constant', oldVersion, vitestVersion);
+  recordChange(changeName, oldVersion, version);
   console.log('Updated packages/cli/src/utils/constants.ts');
 }
 
-// ============ Update README.md manual-migration vitest pins ============
-// The manual-migration guide pins `vitest` to an exact version in three places —
-// the npm/Bun `overrides` block, the pnpm-workspace `overrides` block, and the
-// Yarn `resolutions` block — so a hand-migrated project shares one Vitest copy
-// with the bundled `vp test`. Those literals are NOT interpolated from
-// VITEST_VERSION, so a daily bump must rewrite them or the guide drifts behind the
-// bundled version. The packages/cli/README.md mirror (refreshed from the root
-// README's suffix at build time) is kept in sync here too so the daily PR stays
-// self-consistent without depending on a build step running first.
-async function updateReadmeVitestPins(vitestVersion: string): Promise<void> {
-  const readmePaths = [path.join(ROOT, 'README.md'), path.join(ROOT, 'packages/cli/README.md')];
-  // JSON form: `"vitest": "4.1.9"` — npm/Bun `overrides` + Yarn `resolutions` (2 blocks)
-  const jsonPattern = /("vitest": ")[\d.]+(?:-[\w.]+)?(")/g;
-  // YAML form: `  vitest: 4.1.9` — pnpm-workspace `overrides` (1 block)
-  const yamlPattern = /(\n\s*vitest: )[\d.]+(?:-[\w.]+)?(\n)/g;
-  // Both READMEs carry the same three manual-migration pins (the cli copy mirrors the
-  // root's suffix). Assert the exact shape so a daily run fails loudly — like every
-  // other updater here — if a block is reworded or removed, instead of silently
-  // shipping a README where only some pins were bumped.
-  const EXPECTED_JSON = 2;
-  const EXPECTED_YAML = 1;
-  let oldVersion: string | undefined;
-  const capture = (match: string): void => {
-    const found = /(\d[\d.]*(?:-[\w.]+)?)/.exec(match)?.[1];
-    if (found && oldVersion === undefined) {
-      oldVersion = found;
-    }
-  };
-  for (const filePath of readmePaths) {
-    if (!fs.existsSync(filePath)) {
-      continue;
-    }
-    const content = fs.readFileSync(filePath, 'utf8');
-    let jsonMatched = 0;
-    let yamlMatched = 0;
-    let updated = content.replace(jsonPattern, (match: string, pre: string, post: string) => {
-      jsonMatched++;
-      capture(match);
-      return `${pre}${vitestVersion}${post}`;
-    });
-    updated = updated.replace(yamlPattern, (match: string, pre: string, post: string) => {
-      yamlMatched++;
-      capture(match);
-      return `${pre}${vitestVersion}${post}`;
-    });
-    if (jsonMatched !== EXPECTED_JSON || yamlMatched !== EXPECTED_YAML) {
-      throw new Error(
-        `Expected ${EXPECTED_JSON} JSON + ${EXPECTED_YAML} YAML vitest pins in ${filePath}, ` +
-          `found ${jsonMatched} + ${yamlMatched} — the manual-migration section changed, ` +
-          `please update updateReadmeVitestPins in .github/scripts/upgrade-deps.ts`,
-      );
-    }
-    fs.writeFileSync(filePath, updated);
-    console.log(`Updated ${path.relative(ROOT, filePath)}`);
+// Update the shared Node.js pin for development, CI, and installation.
+function updateNodeVersionFile(nodeVersion: string): void {
+  const filePath = path.join(ROOT, '.node-version');
+  const oldVersion = fs.readFileSync(filePath, 'utf8').trim();
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(oldVersion)) {
+    throw new Error(`Expected an exact stable Node.js version in ${filePath}`);
   }
-  recordChange('README vitest pins', oldVersion ?? null, vitestVersion);
+  fs.writeFileSync(filePath, `${nodeVersion}\n`);
+  recordChange('Node.js', oldVersion, nodeVersion);
 }
 
 // ============ Write metadata files for PR description ============
@@ -466,6 +510,16 @@ const formatOld = (v: Change): string => {
   return v.old;
 };
 
+function versionTable(changed: ReadonlyArray<[string, Change]>): Array<string> {
+  return [
+    '| Package | From | To |',
+    '| --- | --- | --- |',
+    ...changed.map(
+      ([name, v]) => `| \`${name}\` | \`${formatOld(v)}\` | \`${formatVersion(v)}\` |`,
+    ),
+  ];
+}
+
 function writeMetaFiles(): void {
   if (!META_DIR) {
     return;
@@ -479,8 +533,12 @@ function writeMetaFiles(): void {
     JSON.stringify(versionsObj, null, 2) + '\n',
   );
 
-  const changed = [...changes.entries()].filter(([, v]) => v.old !== v.new);
-  const unchanged = [...changes.entries()].filter(([, v]) => v.old === v.new);
+  // Keep the integrity in versions.json, but report the installer as one dependency.
+  const dependencies = [...changes.entries()].filter(
+    ([name]) => name !== 'pnpm installer integrity',
+  );
+  const changed = dependencies.filter(([, v]) => v.old !== v.new);
+  const unchanged = dependencies.filter(([, v]) => v.old === v.new);
 
   const commitLines = ['feat(deps): upgrade upstream dependencies', ''];
   if (changed.length) {
@@ -501,11 +559,7 @@ function writeMetaFiles(): void {
   }
   bodyLines.push('', '## Dependency updates', '');
   if (changed.length) {
-    bodyLines.push('| Package | From | To |');
-    bodyLines.push('| --- | --- | --- |');
-    for (const [name, v] of changed) {
-      bodyLines.push(`| \`${name}\` | \`${formatOld(v)}\` | \`${formatVersion(v)}\` |`);
-    }
+    bodyLines.push(...versionTable(changed));
   } else {
     bodyLines.push('_No version changes._');
   }
@@ -522,75 +576,338 @@ function writeMetaFiles(): void {
   console.log(`Wrote metadata files to ${META_DIR}`);
 }
 
-console.log('Fetching latest versions…');
+// Run after installation so Yuku follows the plugin actually bundled with
+// tsdown, including transitive updates made by pnpm dedupe.
+function syncBundledDependencies(): void {
+  if (META_DIR) {
+    const versionsPath = path.join(META_DIR, 'versions.json');
+    const previous = readJsonObject(versionsPath);
+    for (const [name, change] of Object.entries(previous)) {
+      if (
+        !isObjectValue(change) ||
+        (change.old !== null && typeof change.old !== 'string') ||
+        typeof change.new !== 'string' ||
+        (change.tag !== undefined && typeof change.tag !== 'string')
+      ) {
+        throw new Error(`Invalid version change for ${name} in ${versionsPath}`);
+      }
+      changes.set(name, { old: change.old, new: change.new, tag: change.tag });
+    }
+  }
 
-const [
-  vitestVersion,
-  tsdownVersion,
-  lightningcssVersion,
-  lintStagedVersion,
-  oxcNodeCliVersion,
-  oxcNodeCoreVersion,
-  oxfmtVersion,
-  oxlintVersion,
-  oxlintTsgolintVersion,
-  oxcProjectRuntimeVersion,
-  oxcProjectTypesVersion,
-  oxcMinifyVersion,
-  oxcParserVersion,
-  oxcTransformVersion,
-] = await Promise.all([
-  getLatestNpmVersionForMajor('vitest', SUPPORTED_VITEST_MAJOR),
-  getLatestNpmVersion('tsdown'),
-  // Mirror exactly what the bundled @tsdown/css depends on.
-  getNpmDependencyRange('@tsdown/css', 'lightningcss'),
-  getLatestNpmVersion('lint-staged'),
-  getLatestNpmVersion('@oxc-node/cli'),
-  getLatestNpmVersion('@oxc-node/core'),
-  getLatestNpmVersion('oxfmt'),
-  getLatestNpmVersion('oxlint'),
-  getLatestNpmVersion('oxlint-tsgolint'),
-  getLatestNpmVersion('@oxc-project/runtime'),
-  getLatestNpmVersion('@oxc-project/types'),
-  getLatestNpmVersion('oxc-minify'),
-  getLatestNpmVersion('oxc-parser'),
-  getLatestNpmVersion('oxc-transform'),
-]);
+  for (const name of ROLLDOWN_OXC_PACKAGES) {
+    const version = readCatalogExactVersion(name);
+    recordChange(name, changes.get(name)?.old ?? version, version);
+  }
 
-console.log(`vitest: ${vitestVersion}`);
-console.log(`tsdown: ${tsdownVersion}`);
-console.log(`lightningcss (from @tsdown/css): ${lightningcssVersion}`);
-console.log(`lint-staged: ${lintStagedVersion}`);
-console.log(`@oxc-node/cli: ${oxcNodeCliVersion}`);
-console.log(`@oxc-node/core: ${oxcNodeCoreVersion}`);
-console.log(`oxfmt: ${oxfmtVersion}`);
-console.log(`oxlint: ${oxlintVersion}`);
-console.log(`oxlint-tsgolint: ${oxlintTsgolintVersion}`);
-console.log(`@oxc-project/runtime: ${oxcProjectRuntimeVersion}`);
-console.log(`@oxc-project/types: ${oxcProjectTypesVersion}`);
-console.log(`oxc-minify: ${oxcMinifyVersion}`);
-console.log(`oxc-parser: ${oxcParserVersion}`);
-console.log(`oxc-transform: ${oxcTransformVersion}`);
+  const ranges = getBundledDependencyRanges(ROOT);
+  const manifests = (['cli', 'core'] as const).map((name) => {
+    const filePath = path.join(ROOT, 'packages', name, 'package.json');
+    return { name, filePath, pkg: readJsonObject(filePath) };
+  });
+  for (const { name, field, range, packages } of ranges) {
+    for (const { filePath, pkg } of manifests.filter((entry) => packages.includes(entry.name))) {
+      const dependencies = pkg[field];
+      if (!isObjectValue(dependencies) || typeof dependencies[name] !== 'string') {
+        throw new Error(`Missing ${field}.${name} in ${filePath}`);
+      }
+      // Preserve the original version if synchronization runs again after fixups.
+      recordChange(name, changes.get(name)?.old ?? dependencies[name], range);
+      dependencies[name] = range;
+    }
+  }
+  for (const { name, filePath, pkg } of manifests) {
+    if (name === 'core') {
+      syncCoreVersion(pkg);
+    }
+    fs.writeFileSync(filePath, JSON.stringify(pkg, null, 2) + '\n');
+  }
+  writeMetaFiles();
+}
 
-await updateUpstreamVersions();
-await updatePnpmWorkspace({
-  vitest: vitestVersion,
-  tsdown: tsdownVersion,
-  lightningcss: lightningcssVersion,
-  lintStaged: lintStagedVersion,
-  oxcNodeCli: oxcNodeCliVersion,
-  oxcNodeCore: oxcNodeCoreVersion,
-  oxfmt: oxfmtVersion,
-  oxlint: oxlintVersion,
-  oxlintTsgolint: oxlintTsgolintVersion,
-  oxcProjectRuntime: oxcProjectRuntimeVersion,
-  oxcProjectTypes: oxcProjectTypesVersion,
-  oxcMinify: oxcMinifyVersion,
-  oxcParser: oxcParserVersion,
-  oxcTransform: oxcTransformVersion,
-});
-await updateVitestVersionConstant(vitestVersion);
-await updateReadmeVitestPins(vitestVersion);
-writeMetaFiles();
+// The core version encodes the bundled Vite version (rfcs/core-version-alignment.md).
+// When the bundled Vite changes, restart the release counter at 0. The release
+// workflow selects the next unpublished counter.
+function syncCoreVersion(pkg: JsonObject) {
+  const vitePath = path.join(ROOT, 'vite/packages/vite/package.json');
+  const viteVersion = readJsonObject(vitePath).version;
+  if (typeof viteVersion !== 'string' || !viteVersion.trim()) {
+    throw new Error(`Missing version in ${vitePath}`);
+  }
+  if (!isObjectValue(pkg.bundledVersions)) {
+    pkg.bundledVersions = {};
+  }
+  pkg.bundledVersions.vite = viteVersion;
+  const current = typeof pkg.version === 'string' ? pkg.version : undefined;
+  const next = initialCoreVersion(viteVersion);
+  if (
+    current === next ||
+    (current !== undefined && tryDecodeCoreVersion(current)?.vite === viteVersion)
+  ) {
+    return;
+  }
+  recordChange(CORE_PACKAGE_NAME, changes.get(CORE_PACKAGE_NAME)?.old ?? current, next);
+  pkg.version = next;
+}
 
-console.log('Done!');
+async function upgradeDependencies(): Promise<void> {
+  console.log('Fetching latest versions…');
+
+  const [
+    nodeVersion,
+    pnpmInstaller,
+    vitestVersion,
+    tsdownVersion,
+    lightningcssVersion,
+    lintStagedVersion,
+    oxcNodeCliVersion,
+    oxcNodeCoreVersion,
+    oxfmtVersion,
+    oxlintVersion,
+    tsrsVersion,
+    oxcParserVersion,
+    typescriptDistTags,
+  ] = await Promise.all([
+    getLatestNodeVersion(SUPPORTED_NODE_MAJOR),
+    getLatestPnpmInstaller(),
+    getLatestNpmVersionForMajor('vitest', SUPPORTED_VITEST_MAJOR),
+    getNpmVersion('tsdown'),
+    // Mirror exactly what the bundled @tsdown/css depends on.
+    getNpmDependencyRange('@tsdown/css', 'lightningcss'),
+    getNpmVersion('lint-staged'),
+    getNpmVersion('@oxc-node/cli'),
+    getNpmVersion('@oxc-node/core'),
+    getNpmVersion('oxfmt'),
+    getNpmVersion('oxlint'),
+    getNpmVersion('tsrs'),
+    getNpmVersion('oxc-parser'),
+    getNpmDistTags('typescript'),
+  ]);
+
+  console.log(`Node.js: ${nodeVersion}`);
+  console.log(`pnpm (installer): ${pnpmInstaller.version}`);
+  console.log(`vitest: ${vitestVersion}`);
+  console.log(`tsdown: ${tsdownVersion}`);
+  console.log(`lightningcss (from @tsdown/css): ${lightningcssVersion}`);
+  console.log(`lint-staged: ${lintStagedVersion}`);
+  console.log(`@oxc-node/cli: ${oxcNodeCliVersion}`);
+  console.log(`@oxc-node/core: ${oxcNodeCoreVersion}`);
+  console.log(`oxfmt: ${oxfmtVersion}`);
+  console.log(`oxlint: ${oxlintVersion}`);
+  console.log(`@oxlint/plugins (from oxlint): ${oxlintVersion}`);
+  console.log(`tsrs: ${tsrsVersion}`);
+  console.log(`oxc-parser: ${oxcParserVersion}`);
+
+  const { oldVersion, oldIntegrity } = updatePnpmInstallerPins(
+    ROOT,
+    pnpmInstaller.version,
+    pnpmInstaller.integrity,
+  );
+  recordChange('pnpm (installer)', oldVersion, pnpmInstaller.version);
+  recordChange('pnpm installer integrity', oldIntegrity, pnpmInstaller.integrity);
+  await updateUpstreamVersions();
+  updatePnpmWorkspace({
+    vitest: vitestVersion,
+    tsdown: tsdownVersion,
+    lightningcss: lightningcssVersion,
+    lintStaged: lintStagedVersion,
+    oxcNodeCli: oxcNodeCliVersion,
+    oxcNodeCore: oxcNodeCoreVersion,
+    oxfmt: oxfmtVersion,
+    oxlint: oxlintVersion,
+    tsrs: tsrsVersion,
+    oxcParser: oxcParserVersion,
+  });
+  updateCliVersionConstant('VITEST_VERSION', vitestVersion, 'VITEST_VERSION constant');
+  updateNodeVersionFile(nodeVersion);
+  installAndSync(typescriptDistTags);
+
+  console.log('Done!');
+}
+
+// The migration target for TypeScript moves only when the caller passes its dist-tags.
+function installAndSync(typescriptDistTags?: Readonly<Record<string, string>>): void {
+  // Keep the old versions in the metadata until sync-remote selects the new ones.
+  for (const name of ROLLDOWN_OXC_PACKAGES) {
+    const version = readCatalogExactVersion(name);
+    recordChange(name, version, version);
+  }
+  // Keep the selected versions available if installation or upstream sync fails.
+  writeMetaFiles();
+
+  for (const args of [['install', '--no-frozen-lockfile'], ['tool', 'sync-remote'], ['dedupe']]) {
+    execFileSync('pnpm', args, { cwd: ROOT, stdio: 'inherit' });
+  }
+  // sync-remote installs the merged workspace. Dedupe can select a newer dts
+  // plugin, so sync its external dependencies only after both operations finish.
+  syncBundledDependencies();
+  if (typescriptDistTags) {
+    // The migration target must satisfy the TypeScript peer range of the bundled plugin.
+    updateCliVersionConstant(
+      'NATIVE_DTS_TYPESCRIPT_VERSION',
+      selectNativeDtsTypeScript(ROOT, typescriptDistTags),
+      'typescript (native-preview migration)',
+    );
+  }
+  writeMetaFiles();
+  execFileSync('pnpm', ['install', '--no-frozen-lockfile'], { cwd: ROOT, stdio: 'inherit' });
+}
+
+// ============ Rolldown nightly ============
+// Pins unreleased Rolldown and Vite commits for .github/workflows/rolldown-nightly.yml. Only
+// the packages that must move with them change, so a failure points at one of the inputs.
+// Every other dependency keeps its version from main, but sync-remote replaces the range of
+// each catalog entry that Rolldown or Vite also declare.
+type NightlyPins = {
+  rolldown: string;
+  vite: string;
+  // Range of rolldown-canary commits to add to the Vite commit.
+  viteCanary?: string;
+  // The workflow selects both, so that a later run can build the same versions again.
+  oxcNode: string;
+  tsdown: string;
+};
+
+async function pinUpstreamCommits(pins: NightlyPins): Promise<void> {
+  const lightningcssVersion = await getNpmDependencyRange(
+    '@tsdown/css',
+    'lightningcss',
+    pins.tsdown,
+  );
+
+  const data = readUpstreamVersions();
+  recordChange('rolldown', data.rolldown.hash, pins.rolldown);
+  recordChange('vite', data.vite.hash, pins.vite);
+  recordChange('oxc-node', data['oxc-node'].hash, pins.oxcNode);
+  data.rolldown.hash = pins.rolldown;
+  data.rolldown.preview = true;
+  data.vite.hash = pins.vite;
+  data.vite.canary = pins.viteCanary;
+  data['oxc-node'].hash = pins.oxcNode;
+  writeUpstreamVersions(data);
+  updatePnpmWorkspace({ tsdown: pins.tsdown, lightningcss: lightningcssVersion });
+
+  const catalog = readCatalog();
+  installAndSync();
+  // sync-remote takes these ranges from Rolldown and Vite, for example the TypeScript range
+  // of Vite. One of them can be the cause of a failure, so the table lists each one.
+  for (const [name, range] of readCatalog()) {
+    if (!changes.has(name) && catalog.get(name) !== range) {
+      recordChange(name, catalog.get(name), range);
+    }
+  }
+  writeNightlyPullRequestBody(pins.rolldown, pins.vite, pins.viteCanary);
+
+  console.log('Done!');
+}
+
+function readCatalog(): Map<string, string> {
+  const filePath = path.join(ROOT, 'pnpm-workspace.yaml');
+  const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+  const catalog = new Map<string, string>();
+  for (const line of lines.slice(lines.indexOf('catalog:') + 1)) {
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const entry = /^ {2}(['"]?)([^'"\s#:]+)\1: (['"]?)(.+)\3$/.exec(line);
+    if (entry) {
+      catalog.set(entry[2], entry[4]);
+    }
+  }
+  if (catalog.size === 0) {
+    throw new Error(`Failed to read the catalog of ${filePath}`);
+  }
+  return catalog;
+}
+
+// The source of an unreleased commit still has the version of the last release.
+function describeCommit(name: string, repo: string, packageDir: string, sha: string): string {
+  const { version } = readJsonObject(path.join(ROOT, packageDir, 'package.json'));
+  if (typeof version !== 'string') {
+    throw new Error(`Missing version in ${packageDir}`);
+  }
+  return `- ${name} [\`${sha.slice(0, 7)}\`](${repo}/commit/${sha}) ([changes since v${version}](${repo}/compare/v${version}...${sha}))`;
+}
+
+function writeNightlyPullRequestBody(
+  commit: string,
+  viteCommit: string,
+  viteCanary: string | undefined,
+): void {
+  if (!META_DIR) {
+    return;
+  }
+  const changed = [...changes.entries()].filter(([, change]) => change.old !== change.new);
+  fs.writeFileSync(
+    path.join(META_DIR, 'pr-body.md'),
+    [
+      'Builds Vite+ against these upstream commits:',
+      '',
+      describeCommit(
+        'Rolldown',
+        'https://github.com/rolldown/rolldown',
+        'rolldown/packages/rolldown',
+        commit,
+      ),
+      describeCommit('Vite', 'https://github.com/vitejs/vite', 'vite/packages/vite', viteCommit),
+      ...(viteCanary
+        ? [
+            `- The [changes](https://github.com/vitejs/vite/compare/${viteCanary.replace('..', '...')}) that Vite keeps on \`rolldown-canary\` for the next Rolldown`,
+          ]
+        : []),
+      '',
+      '**Do not merge.** The Rolldown Nightly workflow replaces the commit on this branch. See [the RFC](https://github.com/voidzero-dev/vite-plus/blob/main/rfcs/rolldown-nightly-builds.md).',
+      '',
+      ...versionTable(changed),
+      '',
+    ].join('\n'),
+  );
+}
+
+function readOption(name: string): string | undefined {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? undefined : (process.argv[index + 1] ?? '');
+}
+
+function readCommitOption(name: string): string | undefined {
+  const commit = readOption(name);
+  if (commit !== undefined && !isFullSha(commit)) {
+    throw new Error(`${name} requires a full commit SHA`);
+  }
+  return commit;
+}
+
+function readNightlyPins(): NightlyPins {
+  const rolldown = readCommitOption('--rolldown-commit');
+  const vite = readCommitOption('--vite-commit');
+  const oxcNode = readCommitOption('--oxc-node-commit');
+  const tsdown = readOption('--tsdown-version');
+  if (!rolldown || !vite || !oxcNode || tsdown === undefined) {
+    throw new Error(
+      'A nightly build requires --rolldown-commit, --vite-commit, --oxc-node-commit, and --tsdown-version',
+    );
+  }
+  // `none` lets the workflow pass a value for each option.
+  const viteCanary = readOption('--vite-canary');
+  if (viteCanary !== undefined && !/^(?:none|[0-9a-f]{40}\.\.[0-9a-f]{40})$/.test(viteCanary)) {
+    throw new Error("--vite-canary requires a '<base>..<head>' range of full SHAs, or 'none'");
+  }
+  if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(tsdown)) {
+    throw new Error('--tsdown-version requires an exact version');
+  }
+  return {
+    rolldown,
+    vite,
+    viteCanary: viteCanary === 'none' ? undefined : viteCanary,
+    oxcNode,
+    tsdown,
+  };
+}
+
+if (process.argv.includes('--sync-bundled-deps')) {
+  syncBundledDependencies();
+} else if (process.argv.includes('--rolldown-commit')) {
+  await pinUpstreamCommits(readNightlyPins());
+} else {
+  await upgradeDependencies();
+}

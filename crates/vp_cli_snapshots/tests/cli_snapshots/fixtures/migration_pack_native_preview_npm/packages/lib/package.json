@@ -1,0 +1,9 @@
+{
+  "name": "lib",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@typescript/native-preview": "7.0.0-dev.20260707.2",
+    "typescript": "~5.9.3"
+  }
+}

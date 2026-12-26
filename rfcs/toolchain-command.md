@@ -33,7 +33,8 @@ peer dependencies must not change these versions.
 
 Package managers cannot show the full toolchain:
 
-- `@voidzero-dev/vite-plus-core` bundles Vite, Rolldown, and tsdown.
+- `@voidzero-dev/vite-plus-core` bundles Vite and Rolldown.
+- `vite-plus` bundles tsdown.
 - Vite+ compiles Rolldown's native binding into its native addon.
 - Oxc and other Rust engines may have no installed npm package.
 - `pnpm why`, `npm explain`, Yarn, and Bun describe the installed package graph.
@@ -81,7 +82,7 @@ compatibility:
 1. Vite+ distribution packages, including `vite-plus` and
    `@voidzero-dev/vite-plus-core`.
 2. User-facing tools invoked or composed by Vite+, including Vite, Rolldown,
-   Vitest, Oxlint, Oxfmt, oxlint-tsgolint, tsdown, and Vite Task.
+   Vitest, Oxlint, Oxfmt, tsrs, tsdown, and Vite Task.
 3. Bundled or compiled engines whose versions affect tool behavior.
    Version 1 includes Oxc and Oxc Resolver.
 
@@ -108,7 +109,7 @@ Arguments:
 
 Options:
       --json    Print the graph as JSON
-      --global  Use the global Vite+ toolchain
+  -g, --global  Use the global Vite+ toolchain
   -h, --help    Print help
 ```
 
@@ -142,7 +143,7 @@ The global binary sends the full command to the selected local Vite+ package.
 It reads the global manifest only when no local package exists. It also reads
 the global manifest when the user passes `--global`.
 
-The project lockfile cannot describe code bundled into core. It also cannot
+The project lockfile cannot describe code bundled into core or `vite-plus`. It also cannot
 describe crates compiled into the native addon. The lockfile can contain
 unrelated copies of Vite, Rolldown, or Oxc. Thus, the command does not use the
 lockfile as release version information.
@@ -158,19 +159,19 @@ vite-plus@0.2.4
 ├── depends on @voidzero-dev/vite-plus-core@0.2.4
 │   ├── bundles vite@8.1.3
 │   │   └── uses rolldown@1.1.4
-│   ├── bundles rolldown@1.1.4
-│   │   ├── compiles oxc@0.138.0
-│   │   └── compiles oxc-resolver@11.22.0
-│   └── bundles tsdown@0.22.3
+│   └── bundles rolldown@1.1.4
+│       ├── compiles oxc@0.138.0
+│       └── compiles oxc-resolver@11.22.0
+├── bundles tsdown@0.22.3
 ├── depends on vitest@4.1.10
 ├── depends on oxlint@1.72.0
-├── depends on oxlint-tsgolint@0.24.0
+├── depends on tsrs@7.1.0-beta.tsrs2
 ├── depends on oxfmt@0.57.0
 └── compiles vite-task (built 2026-08-06T09:30:00Z, revision <revision>)
 ```
 
-These versions show the repository state when this RFC was written. They are
-not part of the command contract.
+These versions illustrate the output format. They are not part of the command
+contract. The tsrs row identifies the default backend.
 
 The readable tree can repeat a shared node to show two relationships. JSON has
 one entry for each node ID.
@@ -212,9 +213,11 @@ Initial aliases include:
 | Query            | Node                           |
 | ---------------- | ------------------------------ |
 | `vite-plus-core` | `@voidzero-dev/vite-plus-core` |
-| `tsgolint`       | `oxlint-tsgolint`              |
+| `tsrs-lint`      | `tsrs`                         |
 | `vite-task`      | Vite Task                      |
 | `oxc-resolver`   | Oxc Resolver                   |
+
+The manifest uses `tsrs` as the backend node ID and package name.
 
 Package and tool names are case-sensitive. This matches npm and Cargo names.
 
@@ -412,6 +415,13 @@ the local Vite+ release to use the command. To show the global release, run
 It reads tool rows from the manifest. Use `vp toolchain` to select tools and show
 relationships or engine details.
 
+The local and global version commands report the `tsrs` version.
+The `vite-plus/versions` export uses the `tsrs` key.
+
+The manifest describes the bundled backend. An `OXLINT_TSGOLINT_PATH` override
+does not change its nodes or the version exports.
+See the [backend design](./check-command.md#type-aware-backend).
+
 ## Relationship to `vp why`
 
 `vp why` sends the command to the detected package manager. It keeps the
@@ -439,8 +449,9 @@ Change `packages/cli/build.ts`. The versions-export step first generates the
 toolchain graph. It then creates `versions.js` and its type declaration from the
 graph.
 
-Core generates `bundledVersions` while it builds Vite, Rolldown, and tsdown.
-The CLI generator combines these versions with npm package data and Cargo data.
+Core generates `bundledVersions` while it builds Vite and Rolldown. The CLI
+generator combines these versions with npm package data, such as the version of
+the bundled tsdown, and Cargo data.
 
 ### Command implementation
 
@@ -486,21 +497,21 @@ The documentation states that `vp why` is a package-manager operation.
 
 ### CLI snapshot tests
 
-New cases belong in `crates/vite_cli_snapshots/tests/cli_snapshots/`:
+New cases belong in `crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/`:
 
-| Scenario                          | Expected coverage                                        |
-| --------------------------------- | -------------------------------------------------------- |
-| Full local manifest               | Complete tree and local source                           |
-| `vp toolchain vite`               | Core, Vite, Rolldown, Oxc, and Oxc Resolver chain        |
-| Multiple filters                  | Stable union of branches                                 |
-| Alias filter                      | `vite-plus-core`, `vite-task`, and `tsgolint` resolution |
-| `--json`                          | Valid JSON without header, styling, or trailing text     |
-| No local package                  | Global source selection                                  |
-| `--global` inside a local project | Global source forced                                     |
-| Old local Vite+ package           | Unknown-command failure from the local CLI               |
-| Unknown tool                      | Status 1 and `vp why` hint                               |
-| `vp why vite`                     | Package-manager output followed by toolchain hint        |
-| `vp why vite --json`              | Unmodified JSON package-manager output                   |
+| Scenario                          | Expected coverage                                    |
+| --------------------------------- | ---------------------------------------------------- |
+| Full local manifest               | Complete tree and local source                       |
+| `vp toolchain vite`               | Core, Vite, Rolldown, Oxc, and Oxc Resolver chain    |
+| Multiple filters                  | Stable union of branches                             |
+| Alias filter                      | `vite-plus-core`, `vite-task`, and `tsrs-lint`       |
+| `--json`                          | Valid JSON without header, styling, or trailing text |
+| No local package                  | Global source selection                              |
+| `--global` inside a local project | Global source forced                                 |
+| Old local Vite+ package           | Unknown-command failure from the local CLI           |
+| Unknown tool                      | Status 1 and `vp why` hint                           |
+| `vp why vite`                     | Package-manager output followed by toolchain hint    |
+| `vp why vite --json`              | Unmodified JSON package-manager output               |
 
 Release artifact tests load the same manifest with each platform binding. The
 tests compare native versions with the compiled release inputs.

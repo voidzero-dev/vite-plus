@@ -1,6 +1,6 @@
 [package]
 name = "vp_global_cli"
-version = "1.0.0"
+version = "1.12.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,7 @@ name = "vp"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { workspace = true }
-clap = { workspace = true, features = ["derive"] }
+clap = { workspace = true, features = ["derive", "string"] }
 clap_complete = { workspace = true, features = ["unstable-dynamic"] }
 directories = { workspace = true }
 dialoguer = { workspace = true }
@@ -22,7 +21,6 @@ futures = { workspace = true }
 flate2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-node-semver = { workspace = true }
 thiserror = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
@@ -31,11 +29,15 @@ tracing = { workspace = true }
 console = { workspace = true }
 same-file = { workspace = true }
 oxc_resolver = { workspace = true }
+pathdiff = { workspace = true }
+vt_pty_terminal_test_client = { workspace = true, features = ["testing"] }
 rustc-hash = { workspace = true }
 crossterm = { workspace = true }
 indexmap = { workspace = true }
-indicatif = { workspace = true }
 indoc = { workspace = true }
+jiff = { workspace = true }
+js-semver = { workspace = true }
+vp_app_target = { workspace = true }
 vp_error = { workspace = true }
 vp_js_runtime = { workspace = true }
 vp_pm_cli = { workspace = true }
@@ -43,14 +45,26 @@ vt_path = { workspace = true }
 vp_command = { workspace = true }
 vp_cli_help = { workspace = true }
 vp_setup = { workspace = true }
-vp_shared = { workspace = true }
+vp_shared = { workspace = true, features = ["local-vite-plus"] }
+vp_static_config = { workspace = true }
 vp_toolchain = { workspace = true }
 vt_str = { workspace = true }
 vt_workspace = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+junction = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+winreg = { workspace = true }
+
 [dev-dependencies]
+base64-simd = { workspace = true }
+httpmock = { workspace = true }
 serial_test = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
 temp-env = { workspace = true }
 vp_shared = { workspace = true, features = ["test-utils"] }
 

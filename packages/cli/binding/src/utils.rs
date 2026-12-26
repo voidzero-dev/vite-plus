@@ -1,9 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use fspy::AccessMode;
 use napi::{anyhow, bindgen_prelude::*};
 use napi_derive::napi;
-use vp_command::run_command_with_fspy;
+use vp_command::{AccessMode, run_command_with_fspy};
 use vt_path::AbsolutePathBuf;
 
 /// Build documentation links with the same compiled origin as the native CLI.
@@ -92,7 +91,6 @@ pub struct RunCommandResult {
 /// ```
 #[napi]
 pub async fn run_command(options: RunCommandOptions) -> Result<RunCommandResult> {
-    tracing::debug!("Run command options: {:?}", options);
     // Parse and validate the working directory
     let cwd = AbsolutePathBuf::new(PathBuf::from(&options.cwd)).ok_or_else(|| {
         anyhow::Error::msg(format!("Invalid working directory: {} (must be absolute)", options.cwd))

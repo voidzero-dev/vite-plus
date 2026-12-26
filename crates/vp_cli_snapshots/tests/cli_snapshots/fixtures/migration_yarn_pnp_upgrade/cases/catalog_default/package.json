@@ -1,0 +1,11 @@
+{
+  "name": "pnp-catalog",
+  "private": true,
+  "scripts": {
+    "test": "vp test"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  },
+  "packageManager": "yarn@4.12.0"
+}

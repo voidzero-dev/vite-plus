@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { parseSyncVersionsRequest, planSyncVersions, type SyncVersionsToolchain } from './plan.ts';
+import type { SyncVersionsToolchain } from './plan.ts';
+import { parseSyncVersionsRequest, planSyncVersions } from './plan.ts';
 
 const exactVersionSchema = z
   .string()
@@ -35,6 +36,7 @@ export function toolchainFromManifest(input: unknown): SyncVersionsToolchain {
   const manifest = toolchainManifestSchema.parse(input);
   return {
     vitePlus: requiredToolVersion(manifest.nodes, 'vite-plus'),
+    vitePlusCore: requiredToolVersion(manifest.nodes, 'vite-plus-core'),
     vitest: requiredToolVersion(manifest.nodes, 'vitest'),
   };
 }

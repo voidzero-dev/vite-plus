@@ -9,7 +9,7 @@ use console::style;
 use vp_pm_cli::HttpClient;
 use vp_setup::{install, integrity, platform, registry};
 use vp_shared::output;
-use vt_path::AbsolutePathBuf;
+use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use crate::error::Error;
 
@@ -41,18 +41,37 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
         return Ok(ExitStatus::default());
     }
 
-    if crate::homebrew::owns_current_exe() {
-        if options.check && !options.rollback {
-            if !options.silent {
-                output::info(
-                    "Homebrew manages this installation. Run `brew outdated vite-plus` to check for updates.",
-                );
-            }
-            return Ok(ExitStatus::default());
+    if let Some(homebrew) = crate::homebrew::current() {
+        let (action, purpose) = if options.check {
+            ("outdated", "check for updates")
+        } else {
+            ("upgrade", "update it")
+        };
+        let mut message = format!(
+            "{} manages this installation. Run `brew {action} {}` to {purpose}.",
+            homebrew.source_label(),
+            homebrew.formula,
+        );
+        if homebrew.source == crate::homebrew::Source::Core && !options.silent {
+            message.push_str(&format!(
+                concat!(
+                    "\n\nTo switch to the official Vite+ tap while keeping your settings:\n\n",
+                    "  brew uninstall {}\n",
+                    "  brew tap voidzero-dev/vite-plus https://github.com/voidzero-dev/vite-plus\n",
+                    "  brew install voidzero-dev/vite-plus/vp\n",
+                    "  \"$(brew --prefix)/bin/vp\" env setup --refresh\n",
+                    "  hash -r",
+                ),
+                homebrew.formula,
+            ));
         }
-        return Err(Error::Upgrade(
-            "Homebrew manages this installation. Run `brew upgrade vite-plus` to update it.".into(),
-        ));
+        if !options.check {
+            return Err(Error::Upgrade(message.into()));
+        }
+        if !options.silent {
+            output::info(&message);
+        }
+        return Ok(ExitStatus::default());
     }
 
     let config = vp_shared::EnvConfig::get();
@@ -91,11 +110,7 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     // Step 4: Handle --check (report and exit)
     if options.check {
         if resolved.version == current_version {
-            vp_shared::output::print_stdout_line(format_args!(
-                "\n{} Already up to date ({})",
-                style(output::CHECK).green(),
-                current_version
-            ));
+            print_up_to_date(current_version);
         } else {
             vp_shared::output::print_stdout_line(format_args!(
                 "Update available: {} \u{2192} {}",
@@ -109,11 +124,7 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     // Step 5: Handle already up-to-date
     if resolved.version == current_version && !options.force {
         if !options.silent {
-            vp_shared::output::print_stdout_line(format_args!(
-                "\n{} Already up to date ({})",
-                style(output::CHECK).green(),
-                current_version
-            ));
+            print_up_to_date(current_version);
         }
         return Ok(ExitStatus::default());
     }
@@ -147,17 +158,86 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     // Step 6: Download platform tarball (main package is installed via npm)
     let client = HttpClient::new();
 
-    let platform_data = client
-        .get_bytes(&resolved.platform_tarball_url)
-        .await
-        .map_err(|e| Error::Upgrade(format!("Failed to download platform package: {e}").into()))?;
+    let platform_data = if options.silent {
+        client.get_bytes(&resolved.platform_tarball_url).await
+    } else {
+        client
+            .download_bytes(
+                &resolved.platform_tarball_url,
+                &format!("Downloading vite-plus@{}...", resolved.version),
+            )
+            .await
+    }
+    .map_err(|e| Error::Upgrade(format!("Failed to download platform package: {e}").into()))?;
 
     // Step 7: Verify integrity
     integrity::verify_integrity(&platform_data, &resolved.platform_integrity)?;
 
+    // Hold the lock until cleanup finishes. Another process may have activated
+    // the target version while this one waited. A `current` link whose binary
+    // is missing still needs this install to repair it.
+    let _install_lock = install::lock_install_dir(install_dir).await?;
+    let active_install_dir = install::read_current_version(install_dir).await;
+    if !options.force
+        && active_install_dir
+            .as_deref()
+            .is_some_and(|active| install::is_install_dir_for_version(active, &resolved.version))
+        && tokio::fs::try_exists(
+            install_dir.join("current").join("bin").join(vp_setup::VP_BINARY_NAME),
+        )
+        .await
+        .unwrap_or(false)
+    {
+        if !options.silent {
+            print_up_to_date(&resolved.version);
+        }
+        return Ok(ExitStatus::default());
+    }
+
     if !options.silent {
         output::info("installing...");
     }
+
+    install_version(
+        &platform_data,
+        install_dir,
+        &resolved,
+        current_version,
+        options.force,
+        options.silent,
+        options.registry.as_deref(),
+    )
+    .await
+}
+
+fn print_up_to_date(version: &str) {
+    output::print_stdout_line(format_args!(
+        "\n{} Already up to date ({})",
+        style(output::CHECK).green(),
+        version
+    ));
+}
+
+/// Install `resolved` from its platform tarball and switch to it.
+async fn install_version(
+    platform_data: &[u8],
+    install_dir: &AbsolutePathBuf,
+    resolved: &registry::ResolvedVersion,
+    current_version: &str,
+    force: bool,
+    silent: bool,
+    registry: Option<&str>,
+) -> Result<ExitStatus, Error> {
+    let version = &resolved.version;
+    // Refuse before touching the install directory: the target may be the
+    // retained previous version, which failed-install cleanup would delete.
+    ensure_staged_env_forbidden_support(platform_data, version).await?;
+    // Select the system node and pnpm before touching it for the same reason.
+    let system_tools = if vp_shared::EnvConfig::get().env_forbidden {
+        Some(install::system_install_tools(resolved.node_engines.as_deref()).await?)
+    } else {
+        None
+    };
 
     // Step 8: Create version directory.
     //
@@ -166,31 +246,27 @@ pub async fn execute(options: UpgradeOptions) -> Result<ExitStatus, Error> {
     // Install into a unique semver build-metadata directory instead, then
     // repoint `current` after the install has completed.
     let active_install_dir = install::read_current_version(install_dir).await;
-    let install_dir_name = install::target_install_dir_name(
-        &resolved.version,
-        active_install_dir.as_deref(),
-        options.force,
-    );
+    let install_dir_name =
+        install::target_install_dir_name(version, active_install_dir.as_deref(), force);
     let version_dir = install_dir.join(&install_dir_name);
-    tokio::fs::create_dir_all(&version_dir).await?;
+    let created = install::create_version_dir(&version_dir).await?;
 
     // Step 9: Extract platform binary and install via npm
     let result = install_platform_and_main(
-        &platform_data,
+        platform_data,
         &version_dir,
         install_dir,
         &install_dir_name,
-        &resolved.version,
+        resolved,
         current_version,
-        options.silent,
-        options.registry.as_deref(),
+        silent,
+        registry,
+        system_tools.as_ref(),
     )
     .await;
 
-    // On failure, clean up the version directory
     if result.is_err() {
-        tracing::debug!("Cleaning up failed install at {}", version_dir.as_path().display());
-        let _ = tokio::fs::remove_dir_all(&version_dir).await;
+        install::discard_failed_version_dir(&version_dir, created).await;
     }
 
     result
@@ -203,28 +279,23 @@ async fn install_platform_and_main(
     version_dir: &AbsolutePathBuf,
     install_dir: &AbsolutePathBuf,
     install_dir_name: &str,
-    new_version: &str,
+    resolved: &registry::ResolvedVersion,
     current_version: &str,
     silent: bool,
     registry: Option<&str>,
+    system_tools: Option<&install::SystemInstallTools>,
 ) -> Result<ExitStatus, Error> {
-    // Extract platform package (binary only; .node files installed via npm optionalDeps)
-    install::extract_platform_package(platform_data, version_dir).await?;
-
-    // Verify binary was extracted
-    let binary_name = vp_setup::VP_BINARY_NAME;
-    let binary_path = version_dir.join("bin").join(binary_name);
-    if !tokio::fs::try_exists(&binary_path).await.unwrap_or(false) {
-        return Err(Error::Upgrade(
-            "Binary not found after extraction. The download may be corrupted.".into(),
-        ));
-    }
-
-    // Generate wrapper package.json that declares vite-plus as a dependency
+    let new_version = &resolved.version;
+    // Generate wrapper package.json that declares vite-plus as a dependency.
+    // It comes first: it lets a retry reuse this directory when extraction is interrupted.
     install::generate_wrapper_package_json(version_dir, new_version).await?;
+    extract_binary(platform_data, version_dir).await?;
 
     // Install production dependencies (pnpm installs vite-plus + all transitive deps)
-    install::install_production_deps(version_dir, registry, !silent).await?;
+    let node_version = system_tools
+        .map(install::NodeVersion::System)
+        .or_else(|| resolved.node_version.as_deref().map(install::NodeVersion::Required));
+    install::install_production_deps(version_dir, registry, !silent, node_version).await?;
 
     // Save previous version for rollback
     let previous_version = install::save_previous_version(install_dir).await?;
@@ -259,6 +330,10 @@ async fn install_platform_and_main(
             new_version
         ));
         vp_shared::output::print_stdout_line(format_args!(
+            "\n  Run `vp migrate` in any Vite+ project using a version under {} to upgrade that project's Vite+ version.",
+            new_version
+        ));
+        vp_shared::output::print_stdout_line(format_args!(
             "\n  Release notes: https://github.com/voidzero-dev/vite-plus/releases/tag/v{}",
             new_version
         ));
@@ -267,12 +342,91 @@ async fn install_platform_and_main(
     Ok(ExitStatus::default())
 }
 
+/// Extract the platform package into `dir` and return the path of its binary.
+async fn extract_binary(
+    platform_data: &[u8],
+    dir: &AbsolutePath,
+) -> Result<AbsolutePathBuf, Error> {
+    // Extract platform package (binary only; .node files installed via npm optionalDeps)
+    install::extract_platform_package(platform_data, dir).await?;
+
+    // Verify binary was extracted
+    let binary_path = dir.join("bin").join(vp_setup::VP_BINARY_NAME);
+    if !tokio::fs::try_exists(&binary_path).await.unwrap_or(false) {
+        return Err(Error::Upgrade(
+            "Binary not found after extraction. The download may be corrupted.".into(),
+        ));
+    }
+    Ok(binary_path)
+}
+
+/// Refuse a target without `VP_ENV_FORBIDDEN` support while
+/// `VP_ENV_FORBIDDEN=1` is set. The probe runs from a temporary
+/// directory, so a refusal leaves every install directory unchanged.
+async fn ensure_staged_env_forbidden_support(
+    platform_data: &[u8],
+    target: &str,
+) -> Result<(), Error> {
+    if !vp_shared::EnvConfig::get().env_forbidden {
+        return Ok(());
+    }
+    let staging = tempfile::tempdir().map_err(|e| {
+        Error::Upgrade(format!("Failed to create a temporary directory: {e}").into())
+    })?;
+    let dir = AbsolutePathBuf::new(staging.path().to_path_buf())
+        .ok_or_else(|| Error::Upgrade("Temporary directory must be absolute".into()))?;
+    let binary = extract_binary(platform_data, &dir).await?;
+    let support = vp_setup::support::probe_self_setup(&binary, true).await.map_err(|e| {
+        Error::Upgrade(
+            format!(
+                "Failed to run the downloaded vp binary from a temporary directory ({}): {e}. \
+                 Set TMPDIR (TMP or TEMP on Windows) to a directory that allows running programs.",
+                dir.as_path().display()
+            )
+            .into(),
+        )
+    })?;
+    require_env_forbidden_support(support, target)
+}
+
+/// Refuse to roll back to `binary` when it cannot run, or when `VP_ENV_FORBIDDEN=1`
+/// is set and the binary does not support `VP_ENV_FORBIDDEN`.
+async fn ensure_rollback_target_runs(binary: &AbsolutePath, target: &str) -> Result<(), Error> {
+    let env_forbidden = vp_shared::EnvConfig::get().env_forbidden;
+    let support =
+        vp_setup::support::probe_self_setup(binary, env_forbidden).await.map_err(|e| {
+            Error::Upgrade(
+                format!(
+                    "Cannot run the vp binary of the previous version ({target}) at {}: {e}. Cannot rollback.",
+                    binary.as_path().display()
+                )
+                .into(),
+            )
+        })?;
+    if !env_forbidden {
+        return Ok(());
+    }
+    require_env_forbidden_support(support, target)
+}
+
+/// A target without `VP_ENV_FORBIDDEN` support would download managed tools.
+fn require_env_forbidden_support(
+    support: vp_setup::support::SelfSetupSupport,
+    target: &str,
+) -> Result<(), Error> {
+    if support == vp_setup::support::SelfSetupSupport::EnvForbidden {
+        return Ok(());
+    }
+    Err(Error::Upgrade(vp_setup::support::env_forbidden_unsupported_message(target).into()))
+}
+
 /// Execute rollback to the previous version.
 #[allow(clippy::print_stderr)]
 async fn execute_rollback(
     install_dir: &AbsolutePathBuf,
     silent: bool,
 ) -> Result<ExitStatus, Error> {
+    let _install_lock = install::lock_install_dir(install_dir).await?;
     let previous = install::read_previous_version(install_dir)
         .await?
         .ok_or_else(|| Error::Upgrade("No previous version found. Cannot rollback.".into()))?;
@@ -285,6 +439,15 @@ async fn execute_rollback(
                 .into(),
         ));
     }
+
+    // Switching to a directory without the binary would remove the `vp` command.
+    let prev_binary = prev_dir.join("bin").join(vp_setup::VP_BINARY_NAME);
+    if !tokio::fs::metadata(&prev_binary).await.is_ok_and(|m| m.is_file()) {
+        return Err(Error::Upgrade(
+            format!("Previous version ({previous}) has no vp binary. Cannot rollback.").into(),
+        ));
+    }
+    ensure_rollback_target_runs(&prev_binary, &previous).await?;
 
     if !silent {
         let current_version = env!("CARGO_PKG_VERSION");
@@ -310,4 +473,306 @@ async fn execute_rollback(
     }
 
     Ok(ExitStatus::default())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use vp_shared::{EnvConfig, env_vars};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn rollback_target_must_run_and_support_env_forbidden() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use vp_setup::support::{
+            ENV_FORBIDDEN_SUPPORT_CHECK, ENV_FORBIDDEN_SUPPORT_RESPONSE,
+            SELF_SETUP_SUPPORT_RESPONSE,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            AbsolutePathBuf::new(path).unwrap()
+        };
+        let supported = script(
+            "supported",
+            &format!(
+                r#"echo {SELF_SETUP_SUPPORT_RESPONSE}; [ "$VP_SELF_SETUP_SUPPORT_CHECK" = {ENV_FORBIDDEN_SUPPORT_CHECK} ] && echo {ENV_FORBIDDEN_SUPPORT_RESPONSE}; exit 0"#
+            ),
+        );
+        let unsupported = script("unsupported", &format!("echo {SELF_SETUP_SUPPORT_RESPONSE}"));
+        let failing = script("failing", "exit 1");
+
+        // Only the exact value `1` requires support.
+        for value in [None, Some("true")] {
+            EnvConfig::with_vars_async([(env_vars::VP_ENV_FORBIDDEN, value)], |_| async {
+                ensure_rollback_target_runs(&unsupported, "0.1.0").await.unwrap();
+                ensure_rollback_target_runs(&failing, "0.1.0").await.unwrap();
+            })
+            .await;
+        }
+        EnvConfig::with_vars_async(env_forbidden(), |_| async {
+            ensure_rollback_target_runs(&supported, "9.0.0").await.unwrap();
+            let error = ensure_rollback_target_runs(&unsupported, "0.1.0").await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&vp_setup::support::env_forbidden_unsupported_message("0.1.0")),
+                "{error}"
+            );
+        })
+        .await;
+    }
+
+    fn env_forbidden() -> [(&'static str, Option<&'static str>); 1] {
+        [(env_vars::VP_ENV_FORBIDDEN, Some("1"))]
+    }
+
+    /// A registry resolution of `version` without a Node.js pin.
+    fn resolved(version: &str) -> registry::ResolvedVersion {
+        registry::ResolvedVersion {
+            version: version.into(),
+            platform_tarball_url: String::new(),
+            platform_integrity: String::new(),
+            has_install_lockfile: false,
+            node_version: None,
+            node_engines: None,
+        }
+    }
+
+    /// A platform tarball whose `vp` binary is the shell script `vp_script`.
+    fn platform_tarball(vp_script: &str) -> Vec<u8> {
+        use flate2::{Compression, write::GzEncoder};
+
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        for (path, data, mode) in
+            [("package/package.json", "{}", 0o644), ("package/vp", vp_script, 0o755)]
+        {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            archive.append_data(&mut header, path, data.as_bytes()).unwrap();
+        }
+        archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn cold_upgrade_uses_the_same_registry_for_the_cli_and_pnpm() {
+        use httpmock::prelude::*;
+        use sha2::{Digest, Sha512};
+
+        let mirror = MockServer::start_async().await;
+        let version = "9.0.0";
+        let tarball = platform_tarball("#!/bin/sh\nexit 0\n");
+        let digest = base64_simd::STANDARD.encode_to_string(Sha512::digest(&tarball));
+        let suffix = platform::detect_platform_suffix().unwrap();
+        let metadata = serde_json::json!({
+            "version": version,
+            "dist": {
+                "tarball": mirror.url("/cli.tgz"),
+                "integrity": format!("sha512-{digest}"),
+                "attestations": {"provenance": {"predicateType": "https://slsa.dev/provenance/v1"}}
+            }
+        });
+        let main = mirror.mock(|when, then| {
+            when.path("/vite-plus/latest");
+            then.json_body(metadata.clone());
+        });
+        let platform = mirror.mock(|when, then| {
+            when.path(format!("/@voidzero-dev/vite-plus-cli-{suffix}/{version}"));
+            then.json_body(metadata);
+        });
+        let cli = mirror.mock(|when, then| {
+            when.path("/cli.tgz");
+            then.body(tarball);
+        });
+        // Stop at the pinned pnpm request, before downloading Node.js or running an install.
+        let pnpm = mirror.mock(|when, then| {
+            when.path(format!("/pnpm/{}", vp_pm_cli::PINNED_PNPM_VERSION));
+            then.status(404);
+        });
+
+        let url = mirror.base_url();
+        let cases = [(url.as_str(), None), ("http://127.0.0.1:9", Some(url.as_str()))];
+        for (env_registry, flag_registry) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let home = temp.path().to_str().unwrap();
+            let vars = [
+                ("HOME", Some(home)),
+                (env_vars::VP_HOME, Some(home)),
+                (env_vars::VP_SELF_SETUP_NO_MODIFY_PATH, Some("1")),
+                (env_vars::VP_ENV_FORBIDDEN, None),
+                (env_vars::VP_PM_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY, None),
+                (env_vars::NPM_CONFIG_REGISTRY_UPPER, Some(env_registry)),
+                ("NPM_CONFIG_USERCONFIG", None),
+                ("NPM_CONFIG_GLOBALCONFIG", None),
+            ];
+            let options = UpgradeOptions {
+                version: None,
+                tag: "latest".into(),
+                check: false,
+                rollback: false,
+                force: true,
+                silent: true,
+                registry: flag_registry.map(str::to_owned),
+                background_check: false,
+            };
+            let error =
+                EnvConfig::with_vars_async(vars, |_| Box::pin(execute(options))).await.unwrap_err();
+            assert!(error.to_string().contains("Failed to install pnpm"), "{error}");
+        }
+        for request in [main, platform, cli, pnpm] {
+            request.assert_calls(cases.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_extraction_can_be_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let version_dir = install_dir.join("1.2.3");
+        assert!(install::create_version_dir(&version_dir).await.unwrap());
+
+        // Stop at extraction, then leave the temporary file of a killed process.
+        Box::pin(install_platform_and_main(
+            b"not a tarball",
+            &version_dir,
+            &install_dir,
+            "1.2.3",
+            &resolved("1.2.3"),
+            "1.0.0",
+            true,
+            None,
+            None,
+        ))
+        .await
+        .unwrap_err();
+        std::fs::create_dir_all(version_dir.join("bin")).unwrap();
+        std::fs::write(version_dir.join("bin/.tmpAbCdEf"), "partial").unwrap();
+
+        assert!(!install::create_version_dir(&version_dir).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn env_forbidden_refusal_preserves_retained_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let retained = install_dir.join("0.1.0");
+        std::fs::create_dir_all(&retained).unwrap();
+        std::fs::write(retained.join("marker"), "").unwrap();
+        std::fs::write(install_dir.join(".previous-version"), "0.1.0").unwrap();
+        let tarball = platform_tarball(&format!(
+            "#!/bin/sh\necho {}\n",
+            vp_setup::support::SELF_SETUP_SUPPORT_RESPONSE
+        ));
+
+        EnvConfig::with_vars_async(env_forbidden(), |_| async {
+            let error = Box::pin(install_version(
+                &tarball,
+                &install_dir,
+                &resolved("0.1.0"),
+                "9.9.9",
+                false,
+                true,
+                None,
+            ))
+            .await
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&vp_setup::support::env_forbidden_unsupported_message("0.1.0")),
+                "{error}"
+            );
+        })
+        .await;
+
+        assert!(retained.join("marker").as_path().exists(), "retained version was removed");
+        assert!(!retained.join("bin").as_path().exists(), "retained version was modified");
+        assert_eq!(
+            std::fs::read_to_string(install_dir.join(".previous-version")).unwrap(),
+            "0.1.0"
+        );
+    }
+
+    // The probe must succeed, which needs the shell-script binary.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_forbidden_system_tool_refusal_preserves_retained_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let retained = install_dir.join("0.1.0");
+        std::fs::create_dir_all(&retained).unwrap();
+        std::fs::write(retained.join("marker"), "").unwrap();
+        std::fs::write(install_dir.join(".previous-version"), "0.1.0").unwrap();
+        let tarball = platform_tarball(&format!(
+            "#!/bin/sh\necho {}\necho {}\n",
+            vp_setup::support::SELF_SETUP_SUPPORT_RESPONSE,
+            vp_setup::support::ENV_FORBIDDEN_SUPPORT_RESPONSE
+        ));
+        // No Node.js satisfies this range, so the check fails whatever PATH holds.
+        let resolved =
+            registry::ResolvedVersion { node_engines: Some("<0.0.1".into()), ..resolved("0.1.0") };
+
+        EnvConfig::with_vars_async(env_forbidden(), |_| async {
+            let error = Box::pin(install_version(
+                &tarball,
+                &install_dir,
+                &resolved,
+                "9.9.9",
+                false,
+                true,
+                None,
+            ))
+            .await
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("Vite+ installs its dependencies with the system"),
+                "{error}"
+            );
+        })
+        .await;
+
+        assert!(retained.join("marker").as_path().exists(), "retained version was removed");
+        assert!(!retained.join("bin").as_path().exists(), "retained version was modified");
+        assert_eq!(
+            std::fs::read_to_string(install_dir.join(".previous-version")).unwrap(),
+            "0.1.0"
+        );
+    }
+
+    #[tokio::test]
+    async fn env_forbidden_probe_launch_failure_explains_temporary_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let install_dir = AbsolutePathBuf::new(temp.path().to_path_buf()).unwrap();
+        let tarball = platform_tarball("#!/nonexistent/sh\n");
+
+        EnvConfig::with_vars_async(env_forbidden(), |_| async {
+            let error = Box::pin(install_version(
+                &tarball,
+                &install_dir,
+                &resolved("9.0.0"),
+                "0.1.0",
+                false,
+                true,
+                None,
+            ))
+            .await
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Failed to run the downloaded vp binary from a temporary directory"),
+                "{error}"
+            );
+        })
+        .await;
+
+        assert!(!install_dir.join("9.0.0").as_path().exists(), "version directory was created");
+    }
 }

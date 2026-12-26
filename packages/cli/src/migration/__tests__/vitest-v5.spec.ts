@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PackageManager } from '../../types/index.ts';
+import { parseSource } from '../ast-utils.ts';
 import {
   applyVitestV5Migration,
   applyVitestV5NodeMigration,
@@ -15,13 +16,12 @@ import {
   refreshVitestV5Migration,
   vitestV5NeedsMigration,
 } from '../migrator.ts';
-import { parseSource } from '../vitest-v5/ast.ts';
 import { literalTestCommands, migrateVitestV5Command } from '../vitest-v5/commands.ts';
 import { migrateVitestV5Config } from '../vitest-v5/config.ts';
 import { migrateVitestV5Source } from '../vitest-v5/source.ts';
 
 const v4 = { preserveV4: true, browser: true };
-const directories: string[] = [];
+const directories: Array<string> = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -83,19 +83,99 @@ test('clock', () => { vi.setSystemTime(0); });`,
       });
       const plan = planProject(root);
       expect(plan.projects[0].options.temporalPolyfill).toBe(true);
-      const expected = vitest.startsWith('4')
-        ? [
-            expect.objectContaining({
-              code: 'temporal-system-time',
-              file: path.join(root, 'clock.test.ts'),
-            }),
-          ]
-        : [];
+      const temporalFinding = expect.objectContaining({
+        code: 'temporal-system-time',
+        file: path.join(root, 'clock.test.ts'),
+      });
+      const expected = vitest.startsWith('4') ? [temporalFinding] : [];
       expect(plan.findings.filter(({ code }) => code === 'temporal-system-time')).toEqual(expected);
       applyVitestV5Migration(plan);
       expect(
         finishVitestV5Migration(plan).filter(({ code }) => code === 'temporal-system-time'),
       ).toEqual(expected);
+    },
+  );
+
+  it.each([
+    ['4.1.12', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    ['4.1.12', 'vitest-pool-workers', 'vitest-plugin', '1.13.0', false],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.2', true],
+    ['4.1.12', 'vitest-plugin', 'vitest-plugin', '1.4.3', false],
+    [undefined, 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', true],
+    [undefined, 'vitest-plugin', 'vitest-plugin', '1.4.2', false],
+    ['5.1.2', 'vitest-pool-workers', 'vitest-pool-workers', '0.23.0', false],
+  ])(
+    'checks Vitest 5 support on Vitest %s with @cloudflare/%s resolved to %s %s',
+    (vitest, declared, name, version, blocks) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          devDependencies: { vitest, [`@cloudflare/${declared}`]: '*' },
+        }),
+        [`node_modules/@cloudflare/${declared}/package.json`]: JSON.stringify({
+          name: `@cloudflare/${name}`,
+          version,
+        }),
+      });
+      expect(
+        planProject(root).findings.some(
+          ({ code, severity }) => code === 'cloudflare-vitest-plugin' && severity === 'block',
+        ),
+      ).toBe(blocks);
+    },
+  );
+
+  it.each([
+    ['vitest-plugin', '1.4.2', undefined, true],
+    ['vitest-plugin', '1.4.3', undefined, false],
+    ['vitest-plugin', '^1.4.0', undefined, false],
+    ['vitest-plugin', '^1.4.0', '1.4.2(vitest@4.1.12)', true],
+    ['vitest-plugin', '^1.4.0', '1.4.3(vitest@4.1.12)', false],
+    ['vitest-pool-workers', '^0.18.0', undefined, true],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.8', undefined, false],
+    ['vitest-pool-workers', 'npm:@cloudflare/vitest-plugin@1.4.2', undefined, true],
+    [
+      'vitest-pool-workers',
+      'npm:@cloudflare/vitest-plugin@^1.4.0',
+      '@cloudflare/vitest-plugin@1.4.2(vitest@4.1.12)',
+      true,
+    ],
+  ])(
+    'checks Vitest 5 support of @cloudflare/%s %s without node_modules, locked to %s',
+    (name, spec, locked, blocks) => {
+      const dependency = `@cloudflare/${name}`;
+      for (const specifier of [spec, 'catalog:']) {
+        const root = project({
+          'package.json': JSON.stringify({
+            devDependencies: { vitest: '4.1.12', [dependency]: specifier },
+          }),
+          'pnpm-workspace.yaml': JSON.stringify({ catalog: { [dependency]: spec } }),
+          ...(locked && {
+            'pnpm-lock.yaml': JSON.stringify({
+              importers: {
+                '.': { devDependencies: { [dependency]: { specifier, version: locked } } },
+              },
+            }),
+          }),
+        });
+        expect(planProject(root).findings.some(({ severity }) => severity === 'block')).toBe(
+          blocks,
+        );
+      }
+    },
+  );
+
+  it.each(['devDependencies', 'peerDependencies'])(
+    'does not suggest the codemod when the new Cloudflare package is in %s too',
+    (field) => {
+      const root = project({
+        'package.json': JSON.stringify({
+          dependencies: { '@cloudflare/vitest-pool-workers': '^0.18.0' },
+          [field]: { '@cloudflare/vitest-plugin': '^1.6.1' },
+        }),
+      });
+      const blocker = planProject(root).findings.find(({ severity }) => severity === 'block');
+      expect(blocker?.message).toContain('remove the old package by hand');
+      expect(blocker?.message).not.toContain('npx @cloudflare/codemods');
     },
   );
 
@@ -503,7 +583,7 @@ test('async', () => { expect(Promise.resolve(1)).resolves.toBe(1); });`,
     expect(plan.changes.find(({ file }) => file.endsWith('example.test.ts'))?.after).toContain(
       'await expect(',
     );
-    expect(() => applyVitestV5Migration(plan)).toThrow();
+    expect(() => applyVitestV5Migration(plan)).toThrow(/Vitest/i);
   });
 });
 
@@ -723,6 +803,41 @@ describe('Vitest v5 config compatibility', () => {
       }
     },
   );
+
+  it('does not read files in gitignored directories', () => {
+    const input = `import { test } from 'vitest';\ntest.sequential('works', () => {});`;
+    const root = project({
+      '.gitignore': 'static/\n',
+      'unit.test.js': input,
+      'static/assets/bundle.test.js': input,
+    });
+    const plan = planProject(root);
+    expect(plan.inputs.has(path.join(root, 'unit.test.js'))).toBe(true);
+    expect(plan.inputs.has(path.join(root, 'static/assets/bundle.test.js'))).toBe(false);
+    applyVitestV5Migration(plan);
+    expect(fs.readFileSync(path.join(root, 'unit.test.js'), 'utf8')).toContain('concurrent: false');
+    expect(fs.readFileSync(path.join(root, 'static/assets/bundle.test.js'), 'utf8')).toBe(input);
+  });
+
+  it('reads every file in a gitignored workspace package', () => {
+    const root = project({
+      '.git': 'gitdir: external',
+      '.gitignore': 'packages/sandbox/\n',
+      'packages/sandbox/package.json': JSON.stringify({ devDependencies: { vitest: '^4.1.0' } }),
+      'packages/sandbox/src/runner.test.ts': `import { startTests } from '@vitest/runner';\nstartTests([]);`,
+    });
+    const plan = planVitestV5Migration({
+      rootDir: root,
+      packageManager: PackageManager.pnpm,
+      packages: [{ name: 'sandbox', path: 'packages/sandbox' }],
+    });
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({
+        severity: 'block',
+        file: path.join(root, 'packages/sandbox/src/runner.test.ts'),
+      }),
+    );
+  });
 
   it.each<{ projects: string; files: Record<string, string> }>([
     { projects: `[{ extends: true, test: {} }]`, files: {} },
@@ -1629,12 +1744,12 @@ describe('Vitest v5 source migration', () => {
       );
       expect(result.findings).toEqual([]);
       expect(source(result.content).content).toBe(result.content);
-      const calls: unknown[][] = [];
+      const calls: Array<Array<unknown>> = [];
       runInNewContext(result.content.replace(/^import[^;]+;/, ''), {
-        [api]: (...args: unknown[]) => calls.push(args),
+        [api]: (...args: Array<unknown>) => calls.push(args),
       });
       expect(calls[0]).toHaveLength(3);
-      expect(calls[0][1]).toEqual({ concurrent: false, timeout: 15000 });
+      expect(calls[0][1]).toEqual({ concurrent: false, timeout: 15_000 });
     }
   });
 
@@ -1870,6 +1985,176 @@ function publicSync() { return { screen: mount(Component) }; }`);
     expect(result.content).toContain('(await mount(Component))');
     expect(result.content).toContain("describe('suite', () => { mount(Component); })");
     expect(result.findings.filter((finding) => finding.code === 'async-render')).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    'recognizes an assertion awaited after a type check (preserveV4: %s)',
+    (preserveV4) => {
+      const input = `import { expect, expectTypeOf, it } from 'vite-plus/test';
+it('checks an asynchronous matcher return type', async () => {
+  const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+  expectTypeOf(assertion).toEqualTypeOf<Promise<void>>();
+  await assertion;
+});`;
+      const result = source(input, { preserveV4, browser: false });
+      expect(result).toEqual({ content: input, findings: [] });
+      expect(source(result.content, { preserveV4: false, browser: false })).toEqual(result);
+    },
+  );
+
+  it.each([
+    ['expect(Promise.resolve(1)).resolves.toBe(1)', 'await assertion;'],
+    ['expect(Promise.reject(1)).rejects.toBe(1)', 'return assertion;'],
+    ['expect.poll(() => 1).toBe(1)', 'return await assertion;'],
+    ['expect.element(element).toBeVisible()', 'await assertion;'],
+    ["expect('value').toMatchFileSnapshot('snapshot.txt')", 'return assertion;'],
+    ['expect.element(element).toMatchScreenshot()', 'return await assertion;'],
+  ])('recognizes a local promise from %s consumed by %s', (assertion, consume) => {
+    const input = `import { expect, it } from 'vite-plus/test';
+it('assertion', async function () {
+  const assertion = ${assertion};
+  const description = 'assertion result';
+  function unrelated() { return description; }
+  ;
+  ${consume}
+});`;
+    expect(source(input, { preserveV4: false, browser: true })).toEqual({
+      content: input,
+      findings: [],
+    });
+  });
+
+  it('recognizes an assertion returned from a synchronous helper and awaited in a nested block', () => {
+    const input = `import { expect, it } from 'vite-plus/test';
+function helper() {
+  const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+  return assertion;
+}
+it('nested', async () => {
+  if (enabled) {
+    const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+    await assertion;
+  }
+});`;
+    expect(source(input)).toEqual({ content: input, findings: [] });
+  });
+
+  it.each([
+    ['ASSERTION as Promise<void>', 'await assertion;'],
+    ['ASSERTION satisfies Promise<void>', 'return assertion;'],
+    ['ASSERTION!', 'return await assertion;'],
+    ['<Promise<void>>ASSERTION', 'await assertion;'],
+    ['(ASSERTION as Promise<void>)!', 'await (assertion as Promise<void>);'],
+    ['ASSERTION', 'return assertion satisfies Promise<void>;'],
+    ['ASSERTION', 'await assertion!;'],
+    ['ASSERTION', 'return <Promise<void>>assertion;'],
+    ['ASSERTION', 'return (await assertion) as void;'],
+  ])('recognizes transparent wrappers in %s and %s', (initializer, consume) => {
+    const input = `import { expect, it } from 'vite-plus/test';
+it('wrapped assertion', async () => {
+  const assertion = ${initializer.replace('ASSERTION', 'expect(Promise.resolve(1)).resolves.toBe(1)')};
+  ${consume}
+});`;
+    expect(source(input)).toEqual({ content: input, findings: [] });
+  });
+
+  it('does not cross a function boundary when checking enclosing try blocks', () => {
+    const input = `import { expect, it } from 'vite-plus/test';
+try {
+  it('assertion', async () => {
+    const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+    await assertion;
+  });
+} catch {}`;
+    expect(source(input)).toEqual({ content: input, findings: [] });
+  });
+
+  it.each([
+    ['unused', 'const assertion = ASSERTION;'],
+    ['mutable binding', 'let assertion = ASSERTION; await assertion;'],
+    ['reassigned binding', 'let assertion = ASSERTION; assertion = other; await assertion;'],
+    ['reassigned const', 'const assertion = ASSERTION; assertion = other; await assertion;'],
+    ['destructured binding', 'const { assertion } = ASSERTION; await assertion;'],
+    ['conditional await', 'const assertion = ASSERTION; if (enabled) await assertion;'],
+    ['conditional return', 'const assertion = ASSERTION; if (enabled) return assertion;'],
+    ['short-circuit await', 'const assertion = ASSERTION; enabled && await assertion;'],
+    ['loop', 'const assertion = ASSERTION; while (enabled) { await assertion; }'],
+    ['early return', 'const assertion = ASSERTION; return; await assertion;'],
+    [
+      'conditional early return',
+      'const assertion = ASSERTION; if (enabled) return; await assertion;',
+    ],
+    ['throw', 'const assertion = ASSERTION; throw new Error(); await assertion;'],
+    ['try block', 'const assertion = ASSERTION; try { await assertion; } catch {}'],
+    [
+      'caught call error',
+      'try { const assertion = ASSERTION; mayThrow(); await assertion; } catch {}',
+    ],
+    [
+      'caught initializer error',
+      'try { const assertion = ASSERTION; const value = mayThrow(); return assertion; } catch {}',
+    ],
+    [
+      'caught error in the same declaration',
+      'try { const assertion = ASSERTION, value = mayThrow(); await assertion; } catch {}',
+    ],
+    [
+      'caught rejection',
+      'try { const assertion = ASSERTION; await mayReject(); await assertion; } catch {}',
+    ],
+    [
+      'nested try block',
+      'try { try { const assertion = ASSERTION; mayThrow(); await assertion; } finally {} } catch {}',
+    ],
+    [
+      'wrapped conditional await',
+      'const assertion = ASSERTION as Promise<void>; if (enabled) await assertion!;',
+    ],
+    [
+      'wrapped different binding',
+      'const assertion = ASSERTION as Promise<void>; const other = Promise.resolve(); await other!;',
+    ],
+    [
+      'overridden return',
+      'try { const assertion = ASSERTION; return assertion; } finally { return; }',
+    ],
+    ['break before await', 'label: { const assertion = ASSERTION; break label; await assertion; }'],
+    [
+      'nested callback',
+      'const assertion = ASSERTION; const callback = async () => await assertion;',
+    ],
+    ['nested return', 'const assertion = ASSERTION; function helper() { return assertion; }'],
+    [
+      'shadowed binding',
+      'const assertion = ASSERTION; { const assertion = other; await assertion; }',
+    ],
+    [
+      'different binding',
+      'const assertion = ASSERTION; const other = Promise.resolve(); await other;',
+    ],
+    ['await before declaration', 'await assertion; const assertion = ASSERTION;'],
+  ])('keeps the assertion review for %s', (_name, body) => {
+    const input = `import { expect, it } from 'vite-plus/test';
+it('assertion', async () => {
+  ${body.replace('ASSERTION', 'expect(Promise.resolve(1)).resolves.toBe(1)')}
+});`;
+    const result = source(input);
+    expect(result.content).toBe(input);
+    expect(result.findings).toEqual([
+      expect.objectContaining({ code: 'unawaited-assertion', severity: 'review' }),
+    ]);
+  });
+
+  it('keeps the assertion review when a generator can suspend before awaiting it', () => {
+    const input = `import { expect } from 'vite-plus/test';
+async function* helper() {
+  const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+  yield;
+  await assertion;
+}`;
+    expect(source(input).findings).toEqual([
+      expect.objectContaining({ code: 'unawaited-assertion' }),
+    ]);
   });
 
   it('migrates runner aliases and preserves unsupported type-only imports for review', () => {
@@ -2232,9 +2517,9 @@ export default defineConfig(CONFIG);`,
       'checks.ts': 'export default { test: {} };',
     });
     const plan = planProject(root);
-    expect([...plan.projects[0].configFiles].map((file) => path.basename(file)).toSorted()).toEqual(
-      ['checks.ts', 'test-base.ts', 'vite.config.ts'],
-    );
+    expect(
+      Array.from(plan.projects[0].configFiles, (file) => path.basename(file)).toSorted(),
+    ).toEqual(['checks.ts', 'test-base.ts', 'vite.config.ts']);
     expect(plan.findings.some(({ code }) => code === 'source-parse')).toBe(false);
     expect(plan.changes.some(({ file }) => /plugin-(?:options|base)\.ts$/.test(file))).toBe(false);
   });
@@ -2592,6 +2877,21 @@ export default defineConfig(CONFIG);`,
       );
     },
   );
+
+  it('keeps an ambiguous runner version unresolved when only a PnP loader can identify it', () => {
+    const rootDir = project({
+      'package.json': JSON.stringify({ devDependencies: { vitest: '4.1.11 || 5.0.0' } }),
+      '.yarnrc.yml': 'nodeLinker: pnp\n',
+      '.yarn/cache/vitest/package.json': JSON.stringify({ name: 'vitest', version: '4.1.11' }),
+      '.pnp.cjs':
+        "module.exports = { resolveToUnqualified: () => __dirname + '/.yarn/cache/vitest' };",
+    });
+    const plan = planVitestV5Migration({ rootDir, packageManager: PackageManager.yarn });
+    expect(plan.projects[0].sourceVersion).toBeUndefined();
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ code: 'source-version', severity: 'block' }),
+    );
+  });
 
   it.each(['4.1.11', '5.0.0'])(
     'uses installed runner %s to disambiguate a cross-major range',
@@ -3097,16 +3397,17 @@ export default defineConfig(CONFIG);`,
       '.git': 'gitdir: external',
       '.gitignore': '.vitest/\n',
       'packages/unit/package.json': JSON.stringify({ devDependencies: { vitest: '4.1.11' } }),
-      ...(nested ? { 'packages/unit/.git': 'gitdir: nested' } : {}),
+      ...(nested ? { 'packages/unit/.git': 'gitdir: nested' } : undefined),
     });
     const directory = path.join(root, 'packages/unit');
     const plan = planProject(directory);
     applyVitestV5Migration(plan);
     expect(finishVitestV5Migration(plan)).toEqual([]);
     expect(fs.existsSync(path.join(directory, '.gitignore'))).toBe(nested);
-    if (nested) {
-      expect(fs.readFileSync(path.join(directory, '.gitignore'), 'utf8')).toBe('.vitest/\n');
-    }
+    const ignored = nested
+      ? fs.readFileSync(path.join(directory, '.gitignore'), 'utf8')
+      : undefined;
+    expect(ignored).toBe(nested ? '.vitest/\n' : undefined);
   });
 
   it('preserves defaults in a config created by another migration step', () => {

@@ -7,12 +7,9 @@ migration should merge vite.config.ts and remove oxlintrc and oxfmtrc
 ```
 VITE+ - The Unified Toolchain for the Web
 
-✔ Merged .oxlintrc.json into vite.config.ts
-
-✔ Merged .oxfmtrc.json into vite.config.ts
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 4 config updates applied, 1 file had imports rewritten
+• 6 config updates applied, 1 file had imports rewritten
 • Inline Vite plugins wrapped with lazyPlugins for check/lint/fmt
 ```
 
@@ -38,7 +35,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -130,25 +128,23 @@ catalog:
   vite-plus: <version>
 
 minimumReleaseAge: 1440
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  # Keep the project's existing exception.
+  - testnpm2@1.0.0
 overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-    - vitest
-  allowedVersions:
-    vite: '*'
-    vitest: '*'
 minimumReleaseAgeExclude:
   - vite-plus
   - '@voidzero-dev/*'
   - oxlint
   - '@oxlint/*'
-  - oxlint-tsgolint
-  - '@oxlint-tsgolint/*'
+  - tsrs
+  - '@tsrs/*'
   - oxfmt
   - '@oxfmt/*'
+  - '@oxc-project/*'
   - vitest
   - '@vitest/*'
 ```
@@ -232,7 +228,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "warn",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,

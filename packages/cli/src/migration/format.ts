@@ -1,21 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { runCommandSilently } from '../utils/command.ts';
-import { type CommandRunSummary, runViteFmt } from '../utils/prompts.ts';
-import { addMigrationWarning, type MigrationReport } from './report.ts';
+import { chunkPathsByArgLength, runCommandSilently } from '../utils/command.ts';
+import type { CommandRunSummary } from '../utils/prompts.ts';
+import { runViteFmt } from '../utils/prompts.ts';
+import { STANDALONE_RENOVATE_CONFIG_FILES } from './renovate.ts';
+import type { MigrationReport } from './report.ts';
+import { addMigrationWarning } from './report.ts';
 
-type FormatRunner = (
+export type FormatRunner = (
   cwd: string,
   interactive?: boolean,
-  paths?: string[],
-  options?: { silent?: boolean; command?: string; commandArgs?: string[] },
+  paths?: Array<string>,
+  options?: { silent?: boolean; command?: string; commandArgs?: Array<string> },
 ) => Promise<CommandRunSummary>;
 
 type FormatPathCollector = (
   cwd: string,
   excludedPaths?: ReadonlySet<string>,
-) => Promise<string[] | undefined>;
+) => Promise<Array<string> | undefined>;
 
 interface FormatMigratedProjectOptions {
   format?: FormatRunner;
@@ -26,35 +29,7 @@ interface FormatMigratedProjectOptions {
 const FORMAT_FAILURE_MESSAGE =
   'Automatic formatting failed. Run `vp fmt` manually after migration.';
 
-// Keep each `vp fmt <...paths>` argument list well under the OS command-line
-// limit. Migrating a large monorepo can rewrite thousands of files, so the
-// path list is split into batches to avoid a spawn failure that would leave
-// the migrated source unformatted. The limit differs sharply by platform:
-// ARG_MAX is ~256KB on macOS, but Windows CreateProcess caps the whole joined
-// command line at 32,767 characters (shared with the node path and CLI entry).
-const MAX_FORMAT_ARG_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
-
-function chunkPathsByArgLength(paths: string[]): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let currentBytes = 0;
-  for (const filePath of paths) {
-    const bytes = Buffer.byteLength(filePath) + 1; // +1 for the argument separator
-    if (current.length > 0 && currentBytes + bytes > MAX_FORMAT_ARG_BYTES) {
-      chunks.push(current);
-      current = [];
-      currentBytes = 0;
-    }
-    current.push(filePath);
-    currentBytes += bytes;
-  }
-  if (current.length > 0) {
-    chunks.push(current);
-  }
-  return chunks;
-}
-
-function parseNullDelimitedPaths(output: Buffer): string[] {
+function parseNullDelimitedPaths(output: Buffer): Array<string> {
   return output.toString().split('\0').filter(Boolean);
 }
 
@@ -65,6 +40,14 @@ function isExistingFile(projectRoot: string, relativePath: string): boolean {
   } catch {
     return false;
   }
+}
+
+function wholeProjectFormatPaths(projectRoot: string): Array<string> | undefined {
+  // Anchor the exclusions so nested files with the same name still get formatted.
+  const exclusions = STANDALONE_RENOVATE_CONFIG_FILES.filter((file) =>
+    isExistingFile(projectRoot, file),
+  ).map((file) => `!/${file}`);
+  return exclusions.length > 0 ? ['.', ...exclusions] : undefined;
 }
 
 /**
@@ -78,9 +61,9 @@ function isExistingFile(projectRoot: string, relativePath: string): boolean {
 export async function collectChangedFormatPaths(
   projectRoot: string,
   excludedPaths?: ReadonlySet<string>,
-): Promise<string[] | undefined> {
+): Promise<Array<string> | undefined> {
   try {
-    const git = (args: string[]) =>
+    const git = (args: Array<string>) =>
       runCommandSilently({ command: 'git', args, cwd: projectRoot, envs: process.env });
 
     // Only fall back to whole-project formatting when the project is genuinely
@@ -124,9 +107,12 @@ export async function collectChangedFormatPaths(
       ...parseNullDelimitedPaths(staged.stdout),
       ...parseNullDelimitedPaths(untracked.stdout),
     ]);
+    // The Renovate migration preserves the original formatting around its edit.
+    for (const config of STANDALONE_RENOVATE_CONFIG_FILES) {
+      changedPaths.delete(config);
+    }
 
-    // Oxfmt owns the supported-file list and skips unknown formats. Passing
-    // every existing changed file keeps migration aligned as Oxfmt evolves.
+    // Oxfmt handles file type detection for the remaining paths.
     return [...changedPaths]
       .filter((file) => !excludedPaths?.has(file) && isExistingFile(projectRoot, file))
       .toSorted();
@@ -172,11 +158,17 @@ export async function formatMigratedProject(
       silent: false,
       ...(cliEntry
         ? { command: process.execPath, commandArgs: [...process.execArgv, cliEntry] }
-        : {}),
+        : undefined),
     };
     // `undefined` means "format the whole project" (single invocation); a path
     // list is batched so a huge monorepo cannot overflow the command line.
-    const batches = paths === undefined ? [undefined] : chunkPathsByArgLength(paths);
+    // Oxfmt fails when it supports none of the paths, such as only `.npmrc`.
+    const batches =
+      paths === undefined
+        ? [wholeProjectFormatPaths(projectRoot)]
+        : chunkPathsByArgLength(paths).map((batch) =>
+            ['--no-error-on-unmatched-pattern'].concat(batch),
+          );
     let allFormatted = true;
     for (const batch of batches) {
       const result = await format(projectRoot, interactive, batch, formatOptions);

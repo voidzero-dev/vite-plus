@@ -1,0 +1,41 @@
+[[case]]
+name = "run_reads_declared_tasks"
+vp = "local"
+steps = [
+  { argv = ["vpt", "cp", "run.mjs", "vite.config.js"], snapshot = false },
+  { argv = ["vp", "run", "probe"], comment = "Run the task from the async config without letting a Vite plugin replace it." },
+]
+
+[[case]]
+name = "staged_reads_declared_rules"
+vp = "local"
+unset-env = ["NODE_ENV"]
+steps = [
+  { argv = ["vpt", "cp", "declared.mjs", "vite.config.js"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], snapshot = false },
+  { argv = ["git", "add", "input.txt"], snapshot = false },
+  { argv = ["git", "commit", "--quiet", "-m", "initial"], snapshot = false },
+  { argv = ["vpt", "write-file", "input.txt", "changed\n"], snapshot = false },
+  { argv = ["git", "add", "input.txt"], snapshot = false },
+  { argv = ["vp", "staged", "--verbose", "--no-stash"], comment = "Run the declared task function without letting a plugin replace it." },
+]
+
+[[case]]
+name = "staged_ignores_plugin_only_rules"
+vp = "local"
+unset-env = ["NODE_ENV"]
+steps = [
+  { argv = ["vp", "staged"], comment = "Report missing rules when only a plugin supplies them." },
+]
+
+[[case]]
+name = "pack_reads_declared_options"
+vp = "local"
+env = { NODE_ENV = "development" }
+steps = [
+  { argv = ["vpt", "cp", "pack.mjs", "vite.config.mjs"], snapshot = false },
+  { argv = ["vp", "pack", "--logLevel", "silent"], comment = "Apply both eager and lazy pack transforms without the top-level Vite transform." },
+  ["vpt", "print-file", "dist/index.mjs"],
+  { argv = ["vp", "pack", "--logLevel", "silent", "--out-dir", "dist-vite", "--from-vite"], comment = "Apply the top-level Vite transform alongside both pack transforms." },
+  ["vpt", "print-file", "dist-vite/index.mjs"],
+]

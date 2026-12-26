@@ -2,11 +2,152 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import validateNpmPackageName from 'validate-npm-package-name';
+import { parseDocument } from 'yaml';
 
-import { editJsonFile } from '../utils/json.ts';
+import type { PackageManagerOverride } from '../../binding/index.js';
+import { effectivePackageManagerVersion } from '../../binding/index.js';
+import { loadUserConfig } from '../load-user-config.ts';
+import { declaresPackageManager } from '../migration/migrator/setup.ts';
+import type { WorkspaceInfo, WorkspaceInfoOptional } from '../types/index.ts';
+import { PackageManager } from '../types/index.ts';
+import { isPackageManager } from '../types/package.ts';
+import {
+  bunSupportsMergedDefaultCatalogs,
+  getBunCatalogConfig,
+  getYamlCatalogPath,
+  isNamedCatalog,
+  readBunCatalogDependencyResolver,
+} from '../utils/catalog.ts';
+import {
+  VITEST_VERSION,
+  VITE_PLUS_NAME,
+  VITE_PLUS_OVERRIDE_PACKAGES,
+  VITE_PLUS_VERSION,
+} from '../utils/constants.ts';
+import { editJsonFile, readJsonFile } from '../utils/json.ts';
+import { hasVitePlusDependency } from '../utils/package.ts';
+import { downloadPackageManager } from '../utils/prompts.ts';
+import { VITEST_EXACT_VERSION_PACKAGES } from '../utils/vitest-ecosystem.ts';
+import type { NpmWorkspaces } from '../utils/workspace.ts';
+import { detectWorkspace } from '../utils/workspace.ts';
 import { getRandomProjectName } from './random-name.ts';
 
 export type CreateEditorOption = string | false | undefined;
+
+const WORKSPACE_FILES = ['package.json', 'pnpm-workspace.yaml', '.yarnrc.yml'];
+
+/**
+ * Return a function that lists the workspace files that changed since this call, for the
+ * format step. It compares the content because the package manager writes these files too.
+ *
+ * The list is empty when the root does not depend on Vite+ or sets `check.fmt: false`. That
+ * workspace can have another formatter, and `vp fmt` would rewrite lines that `vp create`
+ * did not add.
+ */
+export function trackWorkspaceFiles(rootDir: string): () => Promise<Array<string>> {
+  const packageJsonPath = path.join(rootDir, 'package.json');
+  if (!fs.existsSync(packageJsonPath) || !hasVitePlusDependency(readJsonFile(packageJsonPath))) {
+    return async () => [];
+  }
+  const read = (name: string) => {
+    const file = path.join(rootDir, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+  };
+  const before = new Map(WORKSPACE_FILES.map((name) => [name, read(name)]));
+  return async () => {
+    const changed = WORKSPACE_FILES.filter((name) => read(name) !== before.get(name));
+    if (changed.length === 0) {
+      return changed;
+    }
+    // Ignore a load error here, because `vp fmt` loads the same config and reports it.
+    const loaded = await loadUserConfig({ cwd: rootDir, fields: ['check'] }).catch(() => undefined);
+    return loaded?.config.check?.fmt === false ? [] : changed;
+  };
+}
+
+/** Complete only the managed catalog references of a newly created workspace member.
+ * Running the full root migrator here would also change unrelated packages and overrides.
+ */
+export function ensureCreateCatalogEntries(
+  rootDir: string,
+  projectDir: string,
+  packageManager: PackageManager,
+  packageManagerVersion = 'latest',
+): void {
+  const packageJsonPath = path.join(projectDir, 'package.json');
+  if (packageManager === PackageManager.npm || !fs.existsSync(packageJsonPath)) {
+    return;
+  }
+  const pkg = readJsonFile(packageJsonPath) as Partial<
+    Record<'dependencies' | 'devDependencies' | 'optionalDependencies', Record<string, string>>
+  >;
+  const versions: NonNullable<typeof pkg.dependencies> = {
+    ...VITE_PLUS_OVERRIDE_PACKAGES,
+    [VITE_PLUS_NAME]: VITE_PLUS_VERSION,
+  };
+  if ('vitest' in VITE_PLUS_OVERRIDE_PACKAGES) {
+    for (const name of VITEST_EXACT_VERSION_PACKAGES) {
+      versions[name] ??= VITEST_VERSION;
+    }
+  }
+  const entries = (['dependencies', 'devDependencies', 'optionalDependencies'] as const)
+    .flatMap((field) => Object.entries(pkg[field] ?? {}))
+    .filter(([name, spec]) => Object.hasOwn(versions, name) && spec.startsWith('catalog:'));
+  if (entries.length === 0) {
+    return;
+  }
+  if (packageManager === PackageManager.bun) {
+    editJsonFile<{
+      workspaces?: NpmWorkspaces;
+      catalog?: Record<string, string>;
+      catalogs?: Record<string, Record<string, string>>;
+    }>(path.join(rootDir, 'package.json'), (root) => {
+      const target = getBunCatalogConfig(root);
+      const resolveCatalog = readBunCatalogDependencyResolver(root, packageManagerVersion);
+      const mergeDefaults = bunSupportsMergedDefaultCatalogs(packageManagerVersion);
+      let changed = false;
+      for (const [name, spec] of entries) {
+        if (resolveCatalog(spec, name) !== undefined) {
+          continue;
+        }
+        const catalogName = spec.slice('catalog:'.length);
+        let catalog: Record<string, string>;
+        if (isNamedCatalog(catalogName, packageManager, packageManagerVersion)) {
+          catalog = (target.catalogs ??= {})[catalogName] ??= {};
+        } else if (mergeDefaults && target.catalogs?.default) {
+          catalog = target.catalogs.default;
+        } else {
+          catalog = target.catalog ??= {};
+        }
+        catalog[name] = versions[name];
+        changed = true;
+      }
+      return changed ? root : undefined;
+    });
+    return;
+  }
+  const workspacePath = path.join(
+    rootDir,
+    packageManager === PackageManager.yarn ? '.yarnrc.yml' : 'pnpm-workspace.yaml',
+  );
+  const workspaceExists = fs.existsSync(workspacePath);
+  if (packageManager === PackageManager.pnpm && !workspaceExists) {
+    return;
+  }
+  const doc = parseDocument(workspaceExists ? fs.readFileSync(workspacePath, 'utf8') : '');
+  let changed = false;
+  for (const [name, spec] of entries) {
+    const catalogPath = getYamlCatalogPath(doc, spec, packageManager);
+    const entryPath = [...catalogPath, name];
+    if (!doc.hasIn(entryPath)) {
+      doc.setIn(entryPath, versions[name]);
+      changed = true;
+    }
+  }
+  if (changed) {
+    fs.writeFileSync(workspacePath, doc.toString({ singleQuote: true }));
+  }
+}
 
 function hasExplicitEditorOptIn(editor: CreateEditorOption): boolean {
   return typeof editor === 'string' && editor.trim() !== '';
@@ -26,6 +167,26 @@ export function shouldConfigureEditorsForCreate({
     return true;
   }
   return hasExplicitEditorOptIn(editor);
+}
+
+// Package managers stamp `npm_config_user_agent` (`pnpm/11.0.0 npm/? node/v24.0.0 ...`) on what they launch, e.g. `pnpm create vite-plus`; `vp run` prefixes it with `vp/<version>`, so it never matches.
+export function detectLauncherPackageManager(): PackageManager | undefined {
+  const name = process.env.npm_config_user_agent?.split('/')[0];
+  return Object.values(PackageManager).find((packageManager) => packageManager === name);
+}
+
+export function formatLocalVpCommand(packageManager: PackageManager, command: string) {
+  switch (packageManager) {
+    case PackageManager.pnpm:
+      return `pnpm exec ${command}`;
+    case PackageManager.yarn:
+      return `yarn exec ${command}`;
+    case PackageManager.bun:
+      return `bunx ${command}`;
+    case PackageManager.npm:
+    default:
+      return `npx ${command}`;
+  }
 }
 
 // Helper functions for file operations
@@ -69,11 +230,7 @@ export function copyDir(srcDir: string, destDir: string) {
  * ./foo/bar/@scope/my-package -> { directory: './foo/bar/my-package', packageName: '@scope/my-package' }
  * ```
  */
-export function formatTargetDir(input: string): {
-  directory: string;
-  packageName: string;
-  error?: string;
-} {
+export function formatTargetDir(input: string) {
   let targetDir = path.normalize(input.trim());
 
   // "." or "./" means current directory — valid directory, but no package name derivable
@@ -89,7 +246,7 @@ export function formatTargetDir(input: string): {
       error: 'Absolute path is not allowed',
     };
   }
-  if (targetDir.includes('..')) {
+  if (targetDir.split(/[\\/]/).includes('..')) {
     return {
       directory: '',
       packageName: '',
@@ -169,12 +326,12 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
   const gitignorePath = path.join(projectDir, '.gitignore');
   let content = '';
   try {
-    content = fs.readFileSync(gitignorePath, 'utf-8');
+    content = fs.readFileSync(gitignorePath, 'utf8');
   } catch {
     // No existing .gitignore — we'll write a fresh one below.
   }
 
-  const lines: string[] = [];
+  const lines: Array<string> = [];
   if (!hasNodeModulesGitignoreLine(content)) {
     lines.push('node_modules');
   }
@@ -193,8 +350,32 @@ export function ensureDefaultGitignoreEntries(projectDir: string): void {
   appendGitignoreLines(gitignorePath, content, lines);
 }
 
+/**
+ * Ignore a folder at the project root unless `.gitignore` already lists it.
+ */
+export function ensureGitignoreFolder(projectDir: string, name: string): void {
+  const gitignorePath = path.join(projectDir, '.gitignore');
+  let content = '';
+  try {
+    content = fs.readFileSync(gitignorePath, 'utf8');
+  } catch {
+    // No existing .gitignore — we'll write a fresh one below.
+  }
+  const listed = content
+    .split(/\r?\n/)
+    .some((entry) => entry.trim().replaceAll(/^\/|\/$/g, '') === name);
+  if (!listed) {
+    appendGitignoreLines(gitignorePath, content, [`/${name}/`]);
+  }
+}
+
+// Git ignores a byte order mark, trailing spaces, and the CR of a CRLF line
+// ending. Other whitespace is part of the pattern, so that line has no effect.
 function hasNodeModulesGitignoreLine(content: string): boolean {
-  return /^\s*node_modules\/?\s*$/m.test(content);
+  return content
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .some((line) => /^(?:\*\*\/)?node_modules\/? *\r?$/.test(line));
 }
 
 function hasGitignoreLine(content: string, line: string): boolean {
@@ -204,7 +385,7 @@ function hasGitignoreLine(content: string, line: string): boolean {
 function appendGitignoreLines(
   gitignorePath: string,
   content: string,
-  lines: readonly string[],
+  lines: ReadonlyArray<string>,
 ): void {
   if (lines.length === 0) {
     return;
@@ -213,38 +394,110 @@ function appendGitignoreLines(
   fs.appendFileSync(gitignorePath, `${prefix}${lines.join('\n')}\n`);
 }
 
+/**
+ * Append missing template patterns and repeat generated example exceptions
+ * when a new `.env.*` rule would override them.
+ *
+ * Returns the appended patterns.
+ */
+export function appendMissingGitignorePatterns(
+  gitignorePath: string,
+  templateContent: string,
+  nestedExamples: ReadonlyArray<string> = [],
+): Array<string> {
+  const content = fs.readFileSync(gitignorePath, 'utf8');
+  const existing = new Set(content.split(/\r?\n/).map((entry) => entry.trim()));
+  const hasNodeModules = hasNodeModulesGitignoreLine(content);
+  const hasCoverage = [...existing].some((entry) =>
+    /^!?(?:\*\*\/|\/)?coverage(?:\/|$)/.test(entry),
+  );
+  const missing = new Set<string>();
+  for (const rawLine of templateContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || missing.has(line)) {
+      continue;
+    }
+    // `/coverage/` would override an exception such as `!coverage/.gitkeep`.
+    if (line === '/coverage/' && hasCoverage) {
+      continue;
+    }
+    const present = hasNodeModulesGitignoreLine(line) ? hasNodeModules : existing.has(line);
+    // A new .env.* rule takes precedence over an earlier example exception.
+    if (
+      !present ||
+      (missing.has('.env.*') && (line === '!/.env.example' || nestedExamples.includes(line)))
+    ) {
+      missing.add(line);
+    }
+  }
+  if (missing.size > 0) {
+    const separator = content.trim() === '' ? [] : [''];
+    appendGitignoreLines(gitignorePath, content, [
+      ...separator,
+      '# Added by vp create',
+      ...missing,
+    ]);
+  }
+  return [...missing];
+}
+
 const VSCODE_SETTINGS_PATH = '.vscode/settings.json';
 const VSCODE_EXTENSIONS_PATH = '.vscode/extensions.json';
-const VSCODE_CONFIG_UNIGNORE_BLOCK = [
-  '!.vscode/',
-  `!${VSCODE_SETTINGS_PATH}`,
-  `!${VSCODE_EXTENSIONS_PATH}`,
-] as const;
+export const VSCODE_CONFIG_PATHS = [VSCODE_SETTINGS_PATH, VSCODE_EXTENSIONS_PATH] as const;
 
 /**
  * Make generated VS Code workspace config trackable when `vp create` writes VS Code config.
+ *
+ * After a scaffold around existing files, `createdPaths` lists the paths that
+ * the copy created. An existing `.vscode` directory belongs to the user: Git
+ * may enter it, but only the config files in `createdPaths` become trackable,
+ * and its other contents stay ignored.
  */
-export function ensureGitignoreVsCodeEditorConfigs(projectDir: string): void {
+export function ensureGitignoreVsCodeEditorConfigs(
+  projectDir: string,
+  createdPaths?: ReadonlyArray<string>,
+): void {
+  const gitignorePath = path.join(projectDir, '.gitignore');
+  if (
+    createdPaths &&
+    (!fs.lstatSync(gitignorePath, { throwIfNoEntry: false })?.isFile() ||
+      !fs.lstatSync(path.join(projectDir, '.vscode'), { throwIfNoEntry: false })?.isDirectory())
+  ) {
+    return;
+  }
   if (!fs.existsSync(path.join(projectDir, VSCODE_SETTINGS_PATH))) {
     return;
   }
 
-  const gitignorePath = path.join(projectDir, '.gitignore');
   let content: string;
   try {
-    content = fs.readFileSync(gitignorePath, 'utf-8');
+    content = fs.readFileSync(gitignorePath, 'utf8');
   } catch {
     return;
   }
 
-  appendGitignoreVsCodeEditorConfigsBlock(gitignorePath, content);
+  const existingDir = createdPaths && !createdPaths.includes('.vscode');
+  const files = existingDir
+    ? VSCODE_CONFIG_PATHS.filter((file) => createdPaths.includes(file))
+    : VSCODE_CONFIG_PATHS;
+  if (files.length > 0) {
+    appendGitignoreBlock(gitignorePath, content, [
+      createdPaths ? '!/.vscode/' : '!.vscode/',
+      ...(existingDir ? ['.vscode/*'] : []),
+      ...files.map((file) => `!${file}`),
+    ]);
+  }
 }
 
-function appendGitignoreVsCodeEditorConfigsBlock(gitignorePath: string, content: string): void {
-  if (content.trimEnd().endsWith(VSCODE_CONFIG_UNIGNORE_BLOCK.join('\n'))) {
+function appendGitignoreBlock(
+  gitignorePath: string,
+  content: string,
+  block: ReadonlyArray<string>,
+): void {
+  if (content.trimEnd().endsWith(block.join('\n'))) {
     return;
   }
-  appendGitignoreLines(gitignorePath, content, VSCODE_CONFIG_UNIGNORE_BLOCK);
+  appendGitignoreLines(gitignorePath, content, block);
 }
 
 export function formatDisplayTargetDir(targetDir: string) {
@@ -273,4 +526,131 @@ export function deriveDefaultPackageName(
   return validateNpmPackageName(candidate).validForNewPackages
     ? candidate
     : getRandomProjectName({ scope, fallbackName });
+}
+
+/**
+ * Download the package manager that `vp create` runs, and return the
+ * workspace with it. The version and its hash come from the override, then from
+ * the project when it uses the same package manager, else `latest`. Under a
+ * `VP_PACKAGE_MANAGER` override, the result names the downloaded version and
+ * the expected hash for the project.
+ */
+export async function withDownloadedPackageManager(
+  workspace: WorkspaceInfoOptional,
+  packageManager: PackageManager,
+  override: PackageManagerOverride | null,
+  options: { interactive: boolean; silent: boolean; fallbackToNpm: boolean },
+): Promise<WorkspaceInfo> {
+  const project = packageManager === workspace.packageManager ? workspace : undefined;
+  const { version, expectedHash } = override ?? {
+    version: project?.packageManagerVersion ?? 'latest',
+    // The install looks for the download that this hash pins.
+    expectedHash: project?.packageManagerHash,
+  };
+  const download = await downloadPackageManager(
+    packageManager,
+    version,
+    options.interactive,
+    options.silent,
+    workspace.rootDir,
+    expectedHash,
+    options.fallbackToNpm,
+  );
+  if (!isPackageManager(download.name)) {
+    throw new Error(`Unsupported package manager: ${download.name}`);
+  }
+  let packageManagerOverride: string | undefined;
+  if (override) {
+    packageManagerOverride = `${download.name}@${download.version}`;
+    if (override.expectedHash) {
+      packageManagerOverride += `+${override.expectedHash}`;
+    }
+  }
+  return {
+    ...workspace,
+    packageManager: download.name,
+    packageManagerVersion: download.version,
+    // A package manager from PATH can have another version than the hash pins.
+    packageManagerHash: download.version === version ? expectedHash : undefined,
+    downloadPackageManager: download,
+    packageManagerOverride,
+  };
+}
+
+/** The lockfiles that `detectWorkspace()` reads. */
+const LOCKFILES: Record<PackageManager, ReadonlyArray<string>> = {
+  [PackageManager.pnpm]: ['pnpm-lock.yaml'],
+  [PackageManager.npm]: ['package-lock.json'],
+  [PackageManager.yarn]: ['yarn.lock'],
+  [PackageManager.bun]: ['bun.lock', 'bun.lockb'],
+};
+
+/**
+ * Return the workspace with the package manager that `vp install` runs for the
+ * new project in `projectDir`, and with the version that runs there.
+ */
+export async function withProjectPackageManager(
+  workspace: WorkspaceInfo,
+  projectDir: string,
+  options: { interactive: boolean; silent: boolean; isDefault: boolean },
+): Promise<WorkspaceInfo> {
+  const selected = await selectProjectPackageManager(workspace, projectDir, options);
+  if (selected.packageManager !== PackageManager.yarn) {
+    return selected;
+  }
+  // `yarnPath` can select a release that rejects the settings of a newer launcher.
+  const version = await effectivePackageManagerVersion(selected.downloadPackageManager, projectDir);
+  return {
+    ...selected,
+    packageManagerVersion: version,
+    // Yarn is already on disk in this version, and it starts the release in `yarnPath`.
+    packageManagerPinVersion: selected.packageManagerVersion,
+    downloadPackageManager: { ...selected.downloadPackageManager, version },
+  };
+}
+
+/**
+ * A template can declare another package manager than the one that ran it, and
+ * `setPackageManager()` keeps that declaration.
+ *
+ * Without a declaration, `setPackageManager()` pins the current package manager.
+ * A lockfile then replaces it only when `isDefault` says that the user did not
+ * select it. A settings file such as `pnpm-workspace.yaml` does not replace it.
+ */
+async function selectProjectPackageManager(
+  workspace: WorkspaceInfo,
+  projectDir: string,
+  { isDefault, ...options }: { interactive: boolean; silent: boolean; isDefault: boolean },
+): Promise<WorkspaceInfo> {
+  // `vp install` also applies `VP_PACKAGE_MANAGER` before the files of the project.
+  if (workspace.packageManagerOverride) {
+    return workspace;
+  }
+  const project = await detectWorkspace(projectDir);
+  if (!project.packageManager) {
+    return workspace;
+  }
+  const hasLockfile = LOCKFILES[project.packageManager].some((name) =>
+    fs.existsSync(path.join(projectDir, name)),
+  );
+  if (
+    !declaresPackageManager(readJsonFile(path.join(projectDir, 'package.json'))) &&
+    (!isDefault || !hasLockfile || project.packageManager === workspace.packageManager)
+  ) {
+    return workspace;
+  }
+  const { packageManager, packageManagerVersion, packageManagerHash, downloadPackageManager } =
+    await withDownloadedPackageManager(
+      { ...project, rootDir: projectDir },
+      project.packageManager,
+      null,
+      { ...options, fallbackToNpm: false },
+    );
+  return {
+    ...workspace,
+    packageManager,
+    packageManagerVersion,
+    packageManagerHash,
+    downloadPackageManager,
+  };
 }

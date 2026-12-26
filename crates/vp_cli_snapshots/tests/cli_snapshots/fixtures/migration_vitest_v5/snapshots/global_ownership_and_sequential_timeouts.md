@@ -2,23 +2,6 @@
 
 Migrate only the Vitest globals and preserve numeric sequential timeouts in runtime collection. Leave the separate Jest suite unchanged.
 
-## `vpt write-file vite.config.ts 'export default { test: { globals: true, include: ['\''unit/**/*.test.js'\''] } };
-'`
-
-
-## `vpt write-file jest.config.cjs 'module.exports = { testMatch: ['\''<rootDir>/integration/**/*.test.js'\''] };
-'`
-
-
-## `vpt write-file unit/slow.test.js 'test.sequential('\''slow test'\'', async () => {}, 15000);
-it.sequential('\''slow it'\'', async () => {}, 12000);
-'`
-
-
-## `vpt write-file integration/other.test.js 'test('\''throws'\'', () => { expect(() => { throw new Error('\''boom'\''); }).toThrow('\'''\''); });
-'`
-
-
 ## `vp migrate --no-interactive --no-hooks --no-agent --no-editor`
 
 ```

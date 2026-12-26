@@ -12,6 +12,22 @@ steps = [
 ]
 
 [[case]]
+name = "root_dev_script"
+vp = ["local", "global"]
+comment = "The root dev script selects only web. The recursive command targets every package."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "vp run web#dev"], snapshot = false },
+  { argv = ["vpt", "json-edit", "apps/web/package.json", "scripts.dev", "echo web"], snapshot = false },
+  { argv = ["vpt", "json-edit", "apps/admin/package.json", "scripts.dev", "echo admin"], snapshot = false },
+  { argv = ["vp", "dev"], tty = false, continue-on-failure = true },
+  { argv = ["vpr", "dev"], tty = false, comment = "The suggested command runs only web." },
+  { argv = ["vp", "dev"], tty = false, envs = [["VP_RUN", "1"]], continue-on-failure = true },
+  { argv = ["vp", "dev"], tty = false, envs = [["npm_lifecycle_event", "dev"]], continue-on-failure = true },
+  { argv = ["vpt", "json-edit", "package.json", "scripts.dev", "  vp dev  "], snapshot = false },
+  { argv = ["vp", "dev"], tty = false, comment = "Running the root script would repeat the listing." },
+]
+
+[[case]]
 name = "picker_select"
 vp = ["local", "global"]
 comment = """

@@ -2,17 +2,14 @@
 
 ## `vp migrate --no-interactive`
 
-workspace packages get the SAME aggressive cleanup as the root (deps, configs, lint-staged)
+migrate ESLint across the workspace
 
 ```
 VITE+ - The Unified Toolchain for the Web
 
-✔ Created vite.config.ts in vite.config.ts
-
-✔ Merged .oxlintrc.json into vite.config.ts
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• 3 config updates applied
+• 5 config updates applied
 • ESLint rules migrated to Oxlint
 ```
 
@@ -56,13 +53,21 @@ workspace: eslint, eslint-plugin-vue, @typescript-eslint/parser removed; @typesc
 
 ## `vpt print-file packages/lint-config/package.json`
 
-workspace: all eslint-plugin-* removed; peerDeps.eslint scrubbed (field deleted when empty)
+the shared lint config keeps its plugin dependencies and ESLint peer
 
 ```
 {
   "name": "@test/lint-config",
   "scripts": {
     "lint": "vp lint ."
+  },
+  "dependencies": {
+    "@stylistic/eslint-plugin": "^2.0.0",
+    "eslint-plugin-import": "^2.0.0",
+    "eslint-plugin-vue": "^10.0.0"
+  },
+  "peerDependencies": {
+    "eslint": ">=9"
   }
 }
 ```

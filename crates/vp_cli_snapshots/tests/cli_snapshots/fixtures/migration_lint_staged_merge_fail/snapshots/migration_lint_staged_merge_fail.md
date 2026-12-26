@@ -12,7 +12,6 @@ VITE+ - The Unified Toolchain for the Web
 
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
-• Git hooks configured
 ! Warnings:
   - Failed to merge staged config into vite.config.ts
 → Manual follow-up:
@@ -33,16 +32,6 @@ lint-staged config should be preserved when merge fails
   },
   "lint-staged": {
     "*.css": "stylelint --fix"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
-  },
-  "scripts": {
-    "prepare": "vp config"
   }
 }
 ```
@@ -57,11 +46,6 @@ catalog:
   vite-plus: <version>
 overrides:
   vite@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-  allowedVersions:
-    vite: '*'
 ```
 
 ## `vpt print-file vite.config.ts`

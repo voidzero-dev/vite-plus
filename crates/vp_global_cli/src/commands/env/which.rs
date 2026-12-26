@@ -8,11 +8,11 @@
 
 use std::process::ExitStatus;
 
-use chrono::Local;
 use console::style;
+use jiff::tz::TimeZone;
 use vp_pm_cli::{
-    PackageManagerType, package_manager_bin_path, package_manager_install_dir,
-    resolve_package_manager_version,
+    PackageManagerType, package_manager_bin_path, resolve_package_manager_install_dir,
+    resolve_package_manager_version_for_cwd,
 };
 use vp_shared::output;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
@@ -23,7 +23,7 @@ use super::{
     package_manager,
     package_metadata::PackageMetadata,
 };
-use crate::{cli::exit_status, error::Error, shim};
+use crate::{cli::exit_status, commands::global::install::extract_binaries, error::Error, shim};
 
 /// Core tools (node, npm, npx)
 const CORE_TOOLS: &[&str] = &["node", "npm", "npx"];
@@ -160,24 +160,28 @@ async fn execute_package_manager_tool(
         return Ok(None);
     };
     let resolution = package_manager::resolve_shim_for(cwd, expected_type).await?;
-    let (version, source) = match &resolution {
+    let (version, source, expected_hash) = match &resolution {
         Some(resolution) => (
             resolution.version.to_string(),
             resolution.source_path.as_ref().map_or_else(
                 || resolution.source.to_string(),
                 |path| path.as_path().display().to_string(),
             ),
+            resolution.hash.clone(),
         ),
         None if expected_type == PackageManagerType::Npm => return Ok(None),
         None => (
-            resolve_package_manager_version(expected_type, "latest").await?.to_string(),
+            resolve_package_manager_version_for_cwd(cwd, expected_type, "latest")
+                .await?
+                .to_string(),
             "registry fallback".into(),
+            None,
         ),
     };
 
-    let Some(install_dir) = package_manager_install_dir(expected_type, &version) else {
-        return Ok(None);
-    };
+    // Report only the install the shim selects for this workspace.
+    let install_dir =
+        resolve_package_manager_install_dir(expected_type, &version, expected_hash.as_deref())?;
     let bin_name = expected_type.bin_name_for_tool(tool);
     let tool_path = package_manager_bin_path(&install_dir, bin_name);
 
@@ -217,22 +221,15 @@ async fn execute_core_tool(cwd: AbsolutePathBuf, tool: &str) -> Result<ExitStatu
     let resolution = resolve_version(&cwd).await?;
 
     // Get the tool path
-    let home_dir = vp_shared::EnvConfig::get()
-        .dirs
-        .data
-        .join("js_runtime")
-        .join("node")
-        .join(&resolution.version);
-
-    #[cfg(windows)]
+    let runtime =
+        vp_js_runtime::JsRuntime::managed(vp_js_runtime::JsRuntimeType::Node, &resolution.version);
     let tool_path = if tool == "node" {
-        home_dir.join("node.exe")
+        runtime.get_binary_path()
+    } else if cfg!(windows) {
+        runtime.get_bin_prefix().join(format!("{tool}.cmd"))
     } else {
-        home_dir.join(format!("{tool}.cmd"))
+        runtime.get_bin_prefix().join(tool)
     };
-
-    #[cfg(not(windows))]
-    let tool_path = home_dir.join("bin").join(tool);
 
     // Check if the tool exists
     if !tokio::fs::try_exists(&tool_path).await.unwrap_or(false) {
@@ -292,9 +289,7 @@ async fn execute_package_binary(
         return Ok(exit_status(1));
     }
 
-    // Format installation timestamp (date only)
-    let installed_local = metadata.installed_at.with_timezone(&Local);
-    let installed_str = installed_local.format("%Y-%m-%d").to_string();
+    let installed_date = TimeZone::system().to_datetime(metadata.installed_at).date();
 
     // Print binary path (first line, uncolored, pipe-friendly)
     vp_shared::output::print_stdout_line(format_args!("{}", binary_path.as_path().display()));
@@ -318,7 +313,7 @@ async fn execute_package_binary(
     vp_shared::output::print_stdout_line(format_args!(
         "  {:<LABEL_WIDTH$}  {}",
         style("Installed:").dim(),
-        style(&installed_str).dim()
+        style(installed_date).dim()
     ));
 
     Ok(ExitStatus::default())
@@ -346,35 +341,11 @@ fn locate_package_binary(
     let package_json: serde_json::Value = serde_json::from_str(&content)
         .map_err(|e| Error::Other(format!("Failed to parse package.json: {e}").into()))?;
 
-    let binary_path = match package_json.get("bin") {
-        Some(serde_json::Value::String(path)) => {
-            // Single binary - check if it matches the name
-            let pkg_name = package_json["name"].as_str().unwrap_or("");
-            let expected_name = pkg_name.split('/').last().unwrap_or(pkg_name);
-            if expected_name == binary_name {
-                node_modules_dir.join(path)
-            } else {
-                return Err(Error::Other(
-                    format!("Binary {} not found in package", binary_name).into(),
-                ));
-            }
-        }
-        Some(serde_json::Value::Object(map)) => {
-            // Multiple binaries - find the one we need
-            if let Some(serde_json::Value::String(path)) = map.get(binary_name) {
-                node_modules_dir.join(path)
-            } else {
-                return Err(Error::Other(
-                    format!("Binary {} not found in package", binary_name).into(),
-                ));
-            }
-        }
-        _ => {
-            return Err(Error::Other(
-                format!("No bin field in package.json for {}", package_name).into(),
-            ));
-        }
-    };
-
-    Ok(binary_path)
+    let bin = extract_binaries(&package_json, &node_modules_dir)
+        .into_iter()
+        .find(|bin| bin.name == binary_name)
+        .ok_or_else(|| {
+            Error::Other(format!("Binary {} not found in package", binary_name).into())
+        })?;
+    Ok(node_modules_dir.join(&bin.path))
 }

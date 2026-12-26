@@ -1,0 +1,13 @@
+[[case]]
+name = "command_env_default_install"
+vp = "global"
+seed-runtime = false
+comment = "A default is installed before it is saved, so the list shows it right away. --no-install saves it and leaves the download for first use."
+steps = [
+  { argv = ["vp", "env", "default", "pnpm@10.18.0"], comment = "install pnpm, then save it as the default" },
+  { argv = ["vp", "env", "list", "pnpm"], comment = "the new default is listed as installed" },
+  { argv = ["vp", "env", "default", "pnpm@10.18.0+sha512.e804f889f1cecc40d572db084eec3e4881739f8dec69c0ff10d2d1beff9a4e309383ba27b5b750059d7f4c149535b6cd0d2cb1ed3aeb739239a4284a68f40cfb"], comment = "a hash that the pnpm tarball does not match fails the install and leaves the previous default", continue-on-failure = true },
+  { argv = ["vp", "env", "default", "pnpm"], comment = "the default is still pnpm 10.18.0 without a hash" },
+  { argv = ["vp", "env", "default", "yarn@4.12.0", "--no-install"], comment = "save the default without downloading it" },
+  { argv = ["vp", "env", "list", "yarn"], comment = "yarn is not installed yet" },
+]

@@ -1,0 +1,11 @@
+[[case]]
+name = "create_org_registry_paths"
+vp = "local"
+local-registry = true
+comment = "Two registries on one host serve different archives for the same scope and version, so the second project must not reuse the first extraction."
+steps = [
+  { argv = ["vp", "create", "@your-org:demo", "--no-interactive", "--directory", "app-a"], envs = [["npm_config_@your-org:registry", "${npm_config_registry}/team-a/"]], comment = "scaffold from the team-a registry", snapshot = false },
+  { argv = ["vpt", "print-file", "app-a/src/index.ts"], comment = "the team-a template", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org:demo", "--no-interactive", "--directory", "app-b"], envs = [["npm_config_@your-org:registry", "${npm_config_registry}/team-b/"]], comment = "scaffold from the team-b registry on the same host", snapshot = false },
+  { argv = ["vpt", "print-file", "app-b/src/index.ts"], comment = "the team-b template, not the cached team-a extraction", continue-on-failure = true },
+]

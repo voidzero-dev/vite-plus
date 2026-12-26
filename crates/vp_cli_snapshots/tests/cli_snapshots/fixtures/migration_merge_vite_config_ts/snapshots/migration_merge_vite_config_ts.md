@@ -15,13 +15,13 @@ VITE+ - The Unified Toolchain for the Web
   - Vitest v5: 1 review item
 
 vite.config.ts
-  38:10 REVIEW [global-api-ownership] Resolve test.dir before migrating global APIs. The test discovery directory is not statically known.
+  42:10 REVIEW [global-api-ownership] Resolve test.dir before migrating global APIs. The test discovery directory is not statically known.
     Docs: https://viteplus.dev/guide/vitest-v5#resolve-migration-findings
 ```
 
 ## `vpt print-file vite.config.ts`
 
-check vite.config.ts
+check merged config preserves the Rolldown chunk name callback
 
 ```
 import { join } from 'node:path';
@@ -44,7 +44,8 @@ export default defineConfig({
   lint: {
     "rules": {
       "no-unused-vars": "error",
-      "vite-plus/prefer-vite-plus-imports": "error"
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error"
     },
     "options": {
       "typeAware": true,
@@ -80,6 +81,22 @@ export default defineConfig({
       instances: [{ browser: 'chromium' }],
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name(id) {
+                const c = id.includes('node_modules') ? 'vendor' : null;
+                return c;
+              },
+            },
+          ],
+        },
+      },
+    },
+  },
 });
 ```
 
@@ -108,6 +125,7 @@ check package.json
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
+    "build:staging": "vp build --mode staging",
     "test:run": "vp test run",
     "test:ui": "vp test --ui",
     "test:coverage": "vp test run --coverage",
@@ -129,13 +147,6 @@ check package.json
     "vitest": "catalog:",
     "playwright": "*",
     "vite-plus": "catalog:"
-  },
-  "devEngines": {
-    "packageManager": {
-      "name": "pnpm",
-      "version": "<version>",
-      "onFail": "download"
-    }
   }
 }
 ```
@@ -153,11 +164,4 @@ catalog:
 overrides:
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
-peerDependencyRules:
-  allowAny:
-    - vite
-    - vitest
-  allowedVersions:
-    vite: '*'
-    vitest: '*'
 ```

@@ -1,0 +1,18 @@
+{
+  "name": "vp-test-native",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "vp-test-native": "cli.cjs"
+  },
+  "optionalDependencies": {
+    "@vp-test/binding-darwin-arm64": "npm:vp-test-upper@1.0.0",
+    "@vp-test/binding-darwin-x64": "npm:vp-test-upper@1.0.0",
+    "@vp-test/binding-freebsd-x64": "npm:vp-test-echo@1.0.0",
+    "@vp-test/binding-linux-arm64": "npm:vp-test-upper@1.0.0",
+    "@vp-test/binding-linux-x64": "npm:vp-test-upper@1.0.0",
+    "@vp-test/binding-win32-arm64": "npm:vp-test-upper@1.0.0",
+    "@vp-test/binding-win32-x64": "npm:vp-test-upper@1.0.0"
+  }
+}

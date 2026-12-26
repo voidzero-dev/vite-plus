@@ -1,6 +1,6 @@
 # Format
 
-`vp fmt` formats code with Oxfmt.
+`vp fmt` and `vp check` use the version of Oxfmt that comes with Vite+. Installing `oxfmt` separately in your project does not change that version.
 
 ## Overview
 
@@ -45,3 +45,16 @@ export default defineConfig({
   },
 });
 ```
+
+## Migrating from Prettier
+
+Use `vp migrate` (or `vp migrate --full` on an existing Vite+ project) for a full Prettier migration: it runs `vp fmt --migrate=prettier`, deletes old Prettier config files, removes `prettier` and `prettier-plugin-*` from `devDependencies`, and rewrites `package.json` scripts. It preserves Prettier when the config format is unsupported or a custom `fmt` block already exists.
+
+Standalone `vp fmt --migrate=prettier` only converts the Prettier config and merges it into the `fmt` block in `vite.config.ts` (and skips conversion if a `fmt` block already exists). Verify that your settings were merged into `fmt` (merging them manually if skipped) before deleting the old Prettier config files, removing `prettier` dependencies, and rewriting `package.json` scripts.
+
+When migrating manually or matching Prettier defaults, note two default differences:
+
+- `printWidth` defaults to `100` in Oxfmt (Prettier defaults to `80`).
+- `sortPackageJson` defaults to `true` in Oxfmt (Prettier defaults to `false`).
+
+Oxfmt loads `.prettierignore` from the current working directory by default (unless `--ignore-path` is passed), so moving ignore entries into `fmt.ignorePatterns` in root `vite.config.ts` is recommended when running `vp fmt` from subdirectories and keeps all formatting configuration in one file. See [Prettier migration](/guide/migrate#prettier) for details.

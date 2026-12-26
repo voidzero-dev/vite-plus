@@ -1,0 +1,19 @@
+[[case]]
+name = "workspace_app_first"
+vp = "global"
+comment = "The `app` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `app` first."
+steps = [
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "cp", "packages/kit/vite.config.ts", "packages/app/vite.config.ts"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "`app` and `kit` get the `esbuild.drop` warning, because the switch in `shared` changes their minifier. `lib` gets no warning", continue-on-failure = true },
+]
+
+[[case]]
+name = "workspace_shared_first"
+vp = "global"
+comment = "The `web` package spreads the config of the `shared` package and sets `esbuild.drop`. The `kit` package does the same and declares esbuild. The `lib` package sets `esbuild.drop` and does not select esbuild. The migration visits `shared` first."
+steps = [
+  { argv = ["vpt", "write-file", "packages/web/package.json", "{ \"name\": \"web\", \"private\": true }\n"], snapshot = false },
+  { argv = ["vpt", "cp", "packages/kit/vite.config.ts", "packages/web/vite.config.ts"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"], comment = "the warnings are the same as with `app` first", continue-on-failure = true },
+]

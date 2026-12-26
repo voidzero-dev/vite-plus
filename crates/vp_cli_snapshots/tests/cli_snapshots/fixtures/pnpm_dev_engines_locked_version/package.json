@@ -1,0 +1,7 @@
+{
+  "name": "pnpm-dev-engines-locked-version",
+  "private": true,
+  "devEngines": {
+    "packageManager": { "name": "pnpm", "version": "^12.0.0", "onFail": "download" }
+  }
+}

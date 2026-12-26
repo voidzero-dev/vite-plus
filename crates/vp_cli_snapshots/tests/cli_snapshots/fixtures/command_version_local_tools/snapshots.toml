@@ -5,3 +5,12 @@ comment = "Resolve bundled tool versions from the local vite-plus package."
 steps = [
   ["vp", "-V"],
 ]
+
+[[case]]
+name = "unresolved_with_pnp"
+vp = "local"
+comment = "Both version flags report a missing local vite-plus when only the project's PnP file can resolve it."
+steps = [
+  ["node", "unresolved.cjs", "--version"],
+  ["node", "unresolved.cjs", "-V"],
+]

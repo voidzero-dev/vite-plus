@@ -1,0 +1,24 @@
+{
+  "description": "Migrate a TypeScript library using tsup, Vitest, and tsx to Vite+ while preserving dual ESM/CJS builds, declarations, source maps, banner, dependency bundling boundaries, tests, and TypeScript scripts.",
+  "baseline": [
+    ["npm", "run", "build"],
+    ["npm", "test"],
+    ["npm", "run", "inspect"],
+    ["npm", "run", "check:register"],
+    ["npm", "run", "release:note"],
+    [
+      "node",
+      "--input-type=module",
+      "-e",
+      "const { formatBadge } = await import('eval-tsup-tsx-lib'); if (!formatBadge('ci', 'ok').includes('[OK] ci')) process.exit(1);"
+    ],
+    [
+      "node",
+      "--input-type=module",
+      "-e",
+      "import { createRequire } from 'node:module'; const { formatBadge } = createRequire(import.meta.url)('eval-tsup-tsx-lib'); if (!formatBadge('ci', 'ok').includes('[OK] ci')) process.exit(1);"
+    ]
+  ],
+  "reference": false,
+  "timeoutMinutes": 15
+}

@@ -11,8 +11,15 @@ import {
   PREFER_VITE_PLUS_IMPORTS_RULE,
   PREFER_VITE_PLUS_IMPORTS_RULE_NAME,
   VITE_PLUS_OXLINT_PLUGIN_SPECIFIER,
-} from '../oxlint-plugin-config.js';
-import { preferVitePlusImportsRule, rewriteVitePlusImportSpecifier } from '../oxlint-plugin.js';
+  VITEST_MATCHER_TYPES_RULE,
+  VITEST_MATCHER_TYPES_RULE_NAME,
+} from '../oxlint-plugin-config.ts';
+import {
+  preferVitePlusImportsRule,
+  rewriteVitePlusImportSpecifier,
+  vitestMatcherTypesRule,
+} from '../oxlint-plugin.ts';
+import type { JsonObject } from '../utils/json-value.ts';
 
 const nuxtTestFilename = path.join(
   import.meta.dirname,
@@ -37,6 +44,35 @@ const oxlintOptionalToolPackageFilename = path.join(
   import.meta.dirname,
   'fixtures/oxlint-optional-tool-package/rule.ts',
 );
+// Packages the migrator leaves alone: `vite` or `vitest` as a peer or runtime
+// dependency, or a published Vite plugin. Their consumers may not use Vite+.
+const vitePeerPackageConfig = path.join(
+  import.meta.dirname,
+  'fixtures/vite-peer-package/vite.config.ts',
+);
+const vitePluginPackageConfig = path.join(
+  import.meta.dirname,
+  'fixtures/vite-plugin-package/vite.config.ts',
+);
+const vitestPeerPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-peer-package/src/index.ts',
+);
+// Migration keeps a browser package declared at runtime, including as optional,
+// so only that package's imports stay upstream.
+const vitestBrowserOptionalPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-optional-package/src/index.ts',
+);
+const vitestBrowserPreviewPeerPackageSource = path.join(
+  import.meta.dirname,
+  'fixtures/vitest-browser-preview-peer-package/src/index.ts',
+);
+// `vite` and `vitest` only as devDependencies: the imports are still reported.
+const viteDevPackageConfig = path.join(
+  import.meta.dirname,
+  'fixtures/vite-dev-package/vite.config.ts',
+);
 
 describe('oxlint plugin config defaults', () => {
   it('adds vite-plus js plugin and lint rule defaults', () => {
@@ -57,6 +93,7 @@ describe('oxlint plugin config defaults', () => {
       },
       rules: {
         [PREFER_VITE_PLUS_IMPORTS_RULE]: 'error',
+        [VITEST_MATCHER_TYPES_RULE]: 'error',
       },
     });
   });
@@ -74,9 +111,32 @@ describe('oxlint plugin config defaults', () => {
       jsPlugins: [VITE_PLUS_OXLINT_PLUGIN_SPECIFIER],
       rules: {
         [PREFER_VITE_PLUS_IMPORTS_RULE]: 'off',
+        [VITEST_MATCHER_TYPES_RULE]: 'error',
         eqeqeq: 'warn',
       },
     });
+  });
+
+  it('honors aliases and explicit rule settings inherited from a shared plugin', () => {
+    const config = ensureVitePlusImportRuleDefaults({
+      extends: [
+        {
+          jsPlugins: [{ name: 'vp', specifier: VITE_PLUS_OXLINT_PLUGIN_SPECIFIER }],
+          rules: { 'vp/vitest-matcher-types': 'off' },
+        },
+      ],
+    });
+    expect(config.rules).toEqual({ 'vp/prefer-vite-plus-imports': 'error' });
+    expect(config.jsPlugins).toEqual([]);
+  });
+
+  it('preserves matcher rules configured by shared configs and overrides', () => {
+    const config = ensureVitePlusImportRuleDefaults({
+      extends: [{ rules: { [VITEST_MATCHER_TYPES_RULE]: 'off' } }],
+      overrides: [{ files: ['*.ts'], rules: { [PREFER_VITE_PLUS_IMPORTS_RULE]: 'off' } }],
+    });
+    expect(config.rules).toEqual({ [PREFER_VITE_PLUS_IMPORTS_RULE]: 'error' });
+    expect(config.jsPlugins).toHaveLength(1);
   });
 });
 
@@ -138,6 +198,10 @@ describe('rewriteVitePlusImportSpecifier', () => {
     // `./test/package.json`, so rewriting would break resolution. Mirrors the
     // migrate rewriter's exclusion.
     expect(rewriteVitePlusImportSpecifier('vitest/package.json')).toBeNull();
+    // Same for `vite/rolldown` and its subpaths.
+    expect(rewriteVitePlusImportSpecifier('vite/rolldown')).toBeNull();
+    expect(rewriteVitePlusImportSpecifier('vite/rolldown/plugins')).toBeNull();
+    expect(rewriteVitePlusImportSpecifier('vite/rolldownish')).toBe('vite-plus/rolldownish');
     // ...but other `vitest/<sub>` specifiers still rewrite normally.
     expect(rewriteVitePlusImportSpecifier('vitest/node')).toBe('vite-plus/test/node');
     expect(rewriteVitePlusImportSpecifier('vitest/coverage')).toBe('vite-plus/test/node');
@@ -167,7 +231,7 @@ describe('rewriteVitePlusImportSpecifier', () => {
   });
 });
 
-function checkImports(filename: string, preservedSpecifiers: readonly string[]): void {
+function checkImports(filename: string, preservedSpecifiers: ReadonlyArray<string>): void {
   const tests: RuleTester.TestCases = { valid: [], invalid: [] };
   for (const [specifier, binding, replacement] of [
     ['vitest', 'expect', 'vite-plus/test'],
@@ -188,7 +252,24 @@ function checkImports(filename: string, preservedSpecifiers: readonly string[]):
   new RuleTester().run(PREFER_VITE_PLUS_IMPORTS_RULE_NAME, preferVitePlusImportsRule, tests);
 }
 
-describe('package import exceptions', () => {
+function jestDeclaration(directory: string): RuleTester.ValidTestCase {
+  return {
+    filename: path.join(directory, 'test/matchers.d.ts'),
+    code: 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }',
+  };
+}
+
+function checkJestDeclarations(valid: Array<string>, invalid: Array<string>): void {
+  new RuleTester().run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+    valid: valid.map(jestDeclaration),
+    invalid: invalid.map((directory) => ({
+      ...jestDeclaration(directory),
+      errors: [{ messageId: 'jestMatcher' }],
+    })),
+  });
+}
+
+describe('package-specific lint exceptions', () => {
   let projectPath: string;
 
   beforeEach(() => {
@@ -197,6 +278,142 @@ describe('package import exceptions', () => {
 
   afterEach(() => {
     fs.rmSync(projectPath, { recursive: true, force: true });
+  });
+
+  function writePackage(relativePath: string, manifest: JsonObject): string {
+    const directory = path.join(projectPath, relativePath);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify(manifest));
+    return directory;
+  }
+
+  function writeMemberWithJestConfig(name: string, manifest: JsonObject = {}): string {
+    const directory = writePackage(`packages/${name}`, manifest);
+    fs.writeFileSync(path.join(directory, 'jest.config.cjs'), 'module.exports = {}');
+    return directory;
+  }
+
+  it.each(['jest --ci', 'vp exec jest --ci'])(
+    'reports leftover Jest declarations after switching from %s to Vitest',
+    (test) => {
+      const manifest = path.join(projectPath, 'package.json');
+      const devDependencies = { jest: '*', '@types/jest': '*', 'vite-plus': '*' };
+      writePackage('.', { devDependencies, scripts: { test } });
+      fs.utimesSync(manifest, 100, 100);
+      expect(() => checkJestDeclarations([projectPath], [])).not.toThrow();
+
+      // The old dependencies can still be installed when the test script changes.
+      writePackage('.', { devDependencies, scripts: { test: 'vp test run' } });
+      fs.utimesSync(manifest, 101, 101);
+      expect(() => checkJestDeclarations([], [projectPath])).not.toThrow();
+    },
+  );
+
+  it('respects --projects with or without a local Jest config', () => {
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: 'jest --projects packages/app --runInBand --ci' },
+    });
+    const selected = writeMemberWithJestConfig('app');
+    const sibling = writeMemberWithJestConfig('app-next', { scripts: { test: 'vp test' } });
+    const direct = writePackage('packages/legacy', { scripts: { test: 'vp exec jest --ci' } });
+    expect(() => checkJestDeclarations([selected, direct], [sibling])).not.toThrow();
+
+    fs.unlinkSync(path.join(selected, 'jest.config.cjs'));
+    expect(() => checkJestDeclarations([selected], [sibling])).not.toThrow();
+  });
+
+  it('allows a Jest project defined entirely by the workspace root', () => {
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: 'jest --ci --runInBand' },
+      jest: {
+        projects: [
+          {
+            displayName: 'app',
+            rootDir: '<rootDir>/packages/app',
+            testMatch: ['<rootDir>/test/**/*.test.js'],
+          },
+        ],
+      },
+    });
+    const app = writePackage('packages/app', { name: 'app', private: true });
+    const sibling = writePackage('packages/sibling', { scripts: { test: 'vp test' } });
+    expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
+  });
+
+  it.each([
+    { via: 'package.json', jest: { projects: ['<rootDir>/packages/app'] } },
+    { via: 'config path', command: 'jest --projects packages/app/jest.config.cjs' },
+    { via: 'CommonJS', config: "module.exports = { projects: ['<rootDir>/packages/app'] }" },
+    {
+      via: 'ESM',
+      config: "export default { rootDir: 'packages', projects: ['<rootDir>/app'] }",
+      esm: true,
+    },
+  ])('respects workspace Jest projects selected via $via', ({ jest, command, config, esm }) => {
+    writePackage('.', {
+      workspaces: ['packages/*'],
+      scripts: { test: command ?? 'jest --ci' },
+      jest,
+    });
+    const app = writeMemberWithJestConfig('app');
+    const other = writeMemberWithJestConfig('other');
+    if (config) {
+      fs.writeFileSync(path.join(projectPath, esm ? 'jest.config.mjs' : 'jest.config.cjs'), config);
+    }
+    expect(() => checkJestDeclarations([app], [other])).not.toThrow();
+  });
+
+  it('does not execute dynamic Jest config or exempt a sibling that moved to Vitest', () => {
+    writePackage('.', { workspaces: ['packages/*'], scripts: { test: 'jest --ci' } });
+    const app = writeMemberWithJestConfig('app');
+    const sibling = writeMemberWithJestConfig('sibling', { scripts: { test: 'vp test' } });
+    const marker = path.join(projectPath, 'evaluated');
+    fs.writeFileSync(
+      path.join(projectPath, 'jest.config.cjs'),
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed');
+       module.exports = { projects: getProjects() };`,
+    );
+    expect(() => checkJestDeclarations([app], [sibling])).not.toThrow();
+    fs.unlinkSync(path.join(app, 'jest.config.cjs'));
+    expect(() => checkJestDeclarations([], [app, sibling])).not.toThrow();
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('checks a pnpm member again once the root stops selecting its Jest project', () => {
+    fs.writeFileSync(path.join(projectPath, 'pnpm-workspace.yaml'), "packages: ['packages/*']");
+    const selected = writePackage('packages/app', { jest: {} });
+    writePackage('.', { scripts: { test: 'vp exec jest --projects=./packages/app' } });
+    expect(() => checkJestDeclarations([selected], [])).not.toThrow();
+    writePackage('.', { scripts: { test: 'vp test run' } });
+    expect(() => checkJestDeclarations([], [selected])).not.toThrow();
+  });
+
+  it('limits the Jest exception to its package and still checks Vitest matchers there', () => {
+    writePackage('.', { scripts: { test: 'vp test', 'test:legacy': 'pnpm exec jest --ci' } });
+    const child = writePackage('packages/app', {
+      scripts: { test: 'vp test', lint: 'vp lint jest.config.ts' },
+    });
+    const filename = path.join(projectPath, 'matchers.d.ts');
+    const code = 'declare namespace jest { interface Matchers<R, T> { toBePositive(): R } }';
+    expect(() =>
+      new RuleTester().run(VITEST_MATCHER_TYPES_RULE_NAME, vitestMatcherTypesRule, {
+        valid: [{ filename, code }],
+        invalid: [
+          {
+            filename: path.join(child, 'matchers.d.ts'),
+            code,
+            errors: [{ messageId: 'jestMatcher' }],
+          },
+          {
+            filename,
+            code: "declare module 'vite-plus/test' { interface Matchers<R, T> { toBePositive(): T } }",
+            errors: [{ messageId: 'matcherReturn' }],
+          },
+        ],
+      }),
+    ).not.toThrow();
   });
 
   it('refreshes independent exceptions when the manifest changes', () => {
@@ -309,6 +526,11 @@ new RuleTester({
       `export { 'defineRule' as rule } from 'oxlint'`,
       `import { RuleTester } from 'oxlint/plugins-dev'`,
     ].map((code) => ({ code, filename: oxlintOptionalPluginPackageFilename })),
+    // Migration keeps optional `oxlint`, so its plugin API imports stay upstream too.
+    {
+      code: `import { defineRule } from 'oxlint'`,
+      filename: oxlintOptionalToolPackageFilename,
+    },
     // `declare module` keeps the upstream module identity, so augmentations
     // still merge with the upstream declarations.
     {
@@ -400,15 +622,42 @@ new RuleTester({
       code: `import 'vite/client'`,
       filename: 'src/env.ts',
     },
+    {
+      code: `import { defineConfig } from 'vite'`,
+      filename: vitePeerPackageConfig,
+    },
+    {
+      code: `import { defineConfig } from 'vite'`,
+      filename: vitePluginPackageConfig,
+    },
+    {
+      code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vitest/config';\nimport { page } from '@vitest/browser/context';`,
+      filename: vitestPeerPackageSource,
+    },
+    {
+      code: `export * from '@vitest/browser';\nimport { page } from '@vitest/browser/context';\nimport { userEvent } from '@vitest/browser/locators';`,
+      filename: vitestBrowserOptionalPackageSource,
+    },
+    {
+      code: `export * from '@vitest/browser-preview';`,
+      filename: vitestBrowserPreviewPeerPackageSource,
+    },
+    // `vite-plus` exports no `rolldown` subpaths, so these stay on `vite` even
+    // in config entry files (same as the migrate rewriter).
+    {
+      code: `import { rolldown } from 'vite/rolldown'`,
+      filename: 'vite.config.ts',
+    },
+    {
+      code: `import { viteJsonPlugin } from 'vite/rolldown/plugins'`,
+      filename: 'vite.config.ts',
+    },
+    {
+      code: `import vitePackage from 'vite/package.json' with { type: 'json' }`,
+      filename: 'vite.config.mjs',
+    },
   ],
   invalid: [
-    {
-      // Optional oxlint retains the existing tool-migration policy.
-      code: `import { defineRule } from 'oxlint'`,
-      filename: oxlintOptionalToolPackageFilename,
-      errors: 1,
-      output: `import { defineRule } from 'vite-plus/lint/plugins'`,
-    },
     {
       code: `import { definePlugin, defineRule } from '@oxlint/plugins'`,
       errors: 1,
@@ -519,6 +768,45 @@ new RuleTester({
       output: `import foo = require('vite-plus/client')`,
     },
     {
+      // Keeping `vite` doesn't keep `vitest`.
+      code: `import { expect } from 'vitest'`,
+      errors: 1,
+      filename: vitePeerPackageConfig,
+      output: `import { expect } from 'vite-plus/test'`,
+    },
+    {
+      // Keeping one browser package doesn't keep `vitest` or the other browser package.
+      code: `export * from '@vitest/browser-preview';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from 'vite-plus/test/browser-preview';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      code: `export * from '@vitest/browser';\nimport { expect } from 'vitest';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `export * from 'vite-plus/test/browser';\nimport { expect } from 'vite-plus/test';`,
+    },
+    {
+      // Removed and types-only entries of a kept browser package still migrate.
+      code: `export * from '@vitest/browser/providers/webdriverio';`,
+      errors: 1,
+      filename: vitestBrowserOptionalPackageSource,
+      output: `export * from '@vitest/browser-webdriverio';`,
+    },
+    {
+      code: `import { page } from '@vitest/browser-preview/context';\nexport * from '@vitest/browser-preview/provider';`,
+      errors: 2,
+      filename: vitestBrowserPreviewPeerPackageSource,
+      output: `import { page } from 'vite-plus/test/browser/context';\nexport * from 'vite-plus/test/browser/providers/preview';`,
+    },
+    {
+      code: `import { expect } from 'vitest';\nimport { defineConfig } from 'vite';`,
+      errors: 2,
+      filename: viteDevPackageConfig,
+      output: `import { expect } from 'vite-plus/test';\nimport { defineConfig } from 'vite-plus';`,
+    },
+    {
       // In a config file both `vitest` and `vite` are flagged.
       code: `export * from 'vitest';\nimport { defineConfig } from 'vite';`,
       errors: 2,
@@ -528,14 +816,173 @@ new RuleTester({
     {
       code: `import { vi } from 'vitest';\nimport { startVitest } from 'vitest/node';\nimport { mockNuxtImport } from '@nuxt/test-utils/runtime';`,
       errors: 2,
-      filename: path.join(import.meta.dirname, 'ordinary.spec.ts'),
+      filename: path.join(import.meta.dirname, 'fixtures/vite-dev-package/ordinary.spec.ts'),
       output: `import { vi } from 'vite-plus/test';\nimport { startVitest } from 'vite-plus/test/node';\nimport { mockNuxtImport } from '@nuxt/test-utils/runtime';`,
     },
     {
       code: `import { vi } from 'vitest';\nimport { mockNuxtImport } from '@nuxt/test-utils/runtime';`,
       errors: 1,
-      filename: path.join(import.meta.dirname, 'ordinary.spec.ts'),
+      filename: path.join(import.meta.dirname, 'fixtures/vite-dev-package/ordinary.spec.ts'),
       output: `import { vi } from 'vite-plus/test';\nimport { mockNuxtImport } from '@nuxt/test-utils/runtime';`,
     },
   ],
 });
+
+new RuleTester({ languageOptions: { sourceType: 'module' } }).run(
+  VITEST_MATCHER_TYPES_RULE_NAME,
+  vitestMatcherTypesRule,
+  {
+    valid: [
+      {
+        name: 'matcher declarations may omit the unused received type',
+        code: `import 'vite-plus/test';
+          declare module 'vite-plus/test' {
+            interface Matchers<R> { toBePositive(): R }
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'async matchers may omit both defaulted type parameters',
+        code: `import 'vite-plus/test';
+          declare module 'vite-plus/test' {
+            interface Matchers { toBeReady(): Promise<void> }
+            interface Assertion { toBeLoaded: () => Promise<void> }
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'a shortened assertion can bind the result to custom matchers',
+        code: `import 'vitest';
+          interface CustomMatchers<R> { toBePositive(): R }
+          declare module 'vitest' {
+            interface Assertion<R> extends CustomMatchers<R> {}
+          }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'async matchers return a promise on plain assertions',
+        code: `declare module 'vite-plus/test' {
+          interface Assertion<R, T> {
+            toBeValidAsync(): Promise<void>
+            toMatchAsync: (expected: T) => Promise<void>
+          }
+        }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `import 'vite-plus/test';
+       declare module 'vite-plus/test' {
+         interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
+           toBePositive(expected?: T): R;
+           property: (expected: T) => R;
+         }
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare module 'vitest' {
+         interface Assertion<Result, Received> {
+           toBeWithinRange(floor: number, ceiling: number): Result;
+         }
+         interface AsymmetricMatchersContaining {
+           toBePositive(): any;
+         }
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `interface CustomMatchers<R = unknown> { toBePositive(): R }
+       declare module 'vite-plus/test' {
+         interface Assertion<R, T> extends CustomMatchers<R> {}
+       }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `interface Assertion<T> { local(): T }
+       interface Matchers<T> { local(): T }
+       declare namespace other { interface Matchers<R, T> { custom(): R } }
+       declare namespace jest { interface Mock<T> { value: T } }`,
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest { interface Matchers<R, T> { custom(): R } }`,
+        filename: path.join('node_modules', 'dependency', 'index.d.ts'),
+      },
+      {
+        code: `declare module 'vitest' { interface Assertion<T = any> { custom(): T } }`,
+        filename: vitestPeerPackageSource,
+      },
+    ],
+    invalid: [
+      {
+        name: 'shortened declarations still require a matcher result',
+        code: `declare module 'vite-plus/test' {
+          interface Matchers<R> { toBePositive(): unknown }
+          interface Assertion { toBeReady(): any }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }, { messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'the legacy received type alone is not the matcher result',
+        code: `declare module 'vitest' { interface Assertion<T> { toBePositive(): T } }`,
+        errors: [{ messageId: 'legacyVitestMatcher' }, { messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare module 'vite-plus/test' {
+          interface Assertion<R, T> { toBeValidAsync(): Promise<T> }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'legacy CustomMatchers binding',
+        code: `import 'vite-plus/test';
+          interface CustomMatchers<R = unknown> { toBePositive(): R }
+          declare module 'vite-plus/test' {
+            interface Assertion<T = any> extends CustomMatchers<T> {}
+            interface AsymmetricMatchersContaining extends CustomMatchers {}
+          }`,
+        errors: [{ messageId: 'legacyVitestMatcher' }, { messageId: 'customMatchersBinding' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        name: 'legacy assertion and wrong modern returns',
+        code: `declare module 'vitest' {
+          interface Assertion<T = any> { toBeWithinRange(): T }
+          interface Matchers<R, T> { toBePositive(): T; other(): unknown; property: () => any }
+        }`,
+        errors: [
+          { messageId: 'legacyVitestMatcher' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+          { messageId: 'matcherReturn' },
+        ],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare module 'vite-plus/test' {
+          interface Matchers<Result, Received> { custom(): Received }
+        }`,
+        errors: [{ messageId: 'matcherReturn' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest {
+          interface Matchers<R, T> { toBePositive(): R }
+          interface CustomMatchers<R> { custom(): R }
+          interface Mock<T> { value: T }
+        }`,
+        errors: [{ messageId: 'jestMatcher' }, { messageId: 'jestMatcher' }],
+        filename: 'matchers.d.ts',
+      },
+      {
+        code: `declare namespace jest { interface AsymmetricMatchers { custom(): unknown } }`,
+        errors: [{ messageId: 'jestMatcher' }],
+        filename: 'matchers.d.ts',
+      },
+    ],
+  },
+);

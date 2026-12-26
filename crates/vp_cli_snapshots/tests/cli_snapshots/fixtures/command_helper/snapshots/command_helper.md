@@ -11,7 +11,7 @@ Usage: vp <COMMAND>
 
 Core Commands:
   create         Create a new project from a template
-  migrate        Migrate an existing project to Vite+
+  migrate        Migrate all tools to Vite+
   dev            Run the development server
   build          Build for production
   test           Run tests
@@ -28,12 +28,21 @@ Core Commands:
   staged         Run linters on staged files
   toolchain      Show Vite+ tool versions and relationships
 
+Migration:
+  Run `vp migrate --no-interactive` before installing vite-plus.
+  Use the same command to upgrade an existing Vite+ project.
+  For full setup after installation, run `vp migrate --full --no-interactive`.
+  Migration covers dependencies, scripts, Vite/Vitest, Oxlint/Oxfmt, and configs.
+  Manual migration guide: https://viteplus.dev/guide/migrate
+
 Package Manager Commands:
   install    Install all dependencies, or add packages if package names are provided
 
 Options:
   -C <DIR>    Run as if vp was started in <DIR> instead of the current working directory
   -h, --help  Print help
+
+Documentation: https://viteplus.dev/guide/
 ```
 
 ## `vp pack -h`
@@ -45,51 +54,54 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp pack [...files] [OPTIONS]
 
-Build a library.
+Build a library. Configure under `pack` in `vite.config.ts`.
 Options are forwarded to Vite+ Pack.
 
 Arguments:
   [...files]  Bundle files
 
 Options:
-  --no-config                   Disable config file
-  -f, --format <format>         Bundle format: esm, cjs, iife, umd (default: esm)
-  --clean                       Clean output directory, --no-clean to disable
-  --deps.never-bundle <module>  Mark dependencies as external
-  --minify                      Minify output
-  --devtools                    Enable devtools integration
-  --debug [feat]                Show debug logs
-  --target <target>             Bundle target, e.g "es2015", "esnext"
-  -l, --logLevel <level>        Set log level: info, warn, error, silent
-  --fail-on-warn                Fail on warnings (default: true)
-  --no-write                    Disable writing files to disk, incompatible with watch mode (default: true)
-  -d, --out-dir <dir>           Output directory (default: dist)
-  --treeshake                   Tree-shake bundle (default: true)
-  --sourcemap                   Generate source map (default: false)
-  --shims                       Enable cjs and esm shims (default: false)
-  --platform <platform>         Target platform (default: node)
-  --dts                         Generate dts files
-  --publint                     Enable publint (default: false)
-  --attw                        Enable Are the types wrong integration (default: false)
-  --unused                      Enable unused dependencies check (default: false)
-  -w, --watch [path]            Watch mode
-  --ignore-watch <path>         Ignore custom paths in watch mode
-  --from-vite [vitest]          Reuse config from Vite or Vitest
-  --report                      Size report (default: true)
-  --env.* <value>               Define compile-time env variables
-  --env-file <file>             Load environment variables from a file, when used together with --env, variables in --env take precedence
-  --env-prefix <prefix>         Prefix for env variables to inject into the bundle (default: TSDOWN_)
-  --on-success <command>        Command to run on success
-  --copy <dir>                  Copy files to output dir
-  --tsconfig <tsconfig>         Set tsconfig path
-  --unbundle                    Unbundle mode
-  --root <dir>                  Root directory of input files
-  --exe                         Bundle as executable
-  -W, --workspace [dir]         Enable workspace mode
-  --concurrency <count>         Maximum number of Rolldown builds to run in parallel
-  -F, --filter <pattern>        Filter configs (cwd or name), e.g. /pkg-name$/ or pkg-name
-  --exports                     Generate export-related metadata for package.json (experimental)
-  -h, --help                    Display this message
+  --no-config                    Disable config file
+  -f, --format <format>          Bundle format: esm, cjs, iife, umd (default: esm)
+  --clean                        Clean output directory, --no-clean to disable
+  --deps.never-bundle <module>   Mark dependencies as external
+  --deps.always-bundle <module>  Force dependencies to be bundled, can be repeated
+  --deps.only-bundle <module>    Allow only listed dependencies to be bundled, can be repeated (--no-deps.only-bundle to disable)
+  --minify                       Minify output
+  --devtools                     Enable devtools integration
+  --debug [feat]                 Show debug logs
+  --target <target>              Bundle target, e.g "es2015", "esnext"
+  -l, --logLevel <level>         Set log level: info, warn, error, silent
+  --fail-on-warn                 Fail on warnings
+  --no-write                     Disable writing files to disk, incompatible with watch mode (default: true)
+  -d, --out-dir <dir>            Output directory (default: dist)
+  --no-fixed-extension           Use extensions based on package.json "type" instead of fixed .mjs/.cjs
+  --treeshake                    Tree-shake bundle (default: true)
+  --sourcemap                    Generate source map (default: false)
+  --shims                        Enable cjs and esm shims (default: false)
+  --platform <platform>          Target platform (default: node)
+  --dts                          Generate dts files
+  --publint                      Enable publint (default: false)
+  --attw                         Enable Are the types wrong integration (default: false)
+  --unused                       Enable unused dependencies check (default: false)
+  -w, --watch [path]             Watch mode
+  --ignore-watch <path>          Ignore custom paths in watch mode
+  --from-vite [vitest]           Reuse config from Vite or Vitest
+  --report                       Size report (default: true)
+  --env.* <value>                Define compile-time env variables
+  --env-file <file>              Load environment variables from a file, can be repeated
+  --env-prefix <prefix>          Prefix for env variables to inject into the bundle (default: VITE_PACK_, TSDOWN_)
+  --on-success <command>         Command to run on success
+  --copy <dir>                   Copy files to output dir
+  --tsconfig <tsconfig>          Set tsconfig path
+  --unbundle                     Unbundle mode
+  --root <dir>                   Root directory of input files
+  --exe                          Bundle as executable
+  -W, --workspace [dir]          Enable workspace mode
+  --concurrency <count>          Maximum number of Rolldown builds to run in parallel
+  -F, --filter <pattern>         Filter configs (cwd or name), e.g. /pkg-name$/ or pkg-name
+  --exports                      Generate export-related metadata for package.json (experimental)
+  -h, --help                     Display this message
 
 Examples:
   vp pack
@@ -108,7 +120,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp fmt [PATH]... [OPTIONS]
 
-Format code.
+Format code. Configure under `fmt` in `vite.config.ts`.
 Options are forwarded to Oxfmt.
 
 Available positional items:
@@ -116,6 +128,7 @@ Available positional items:
 
 Mode Options:
   --stdin-filepath=PATH  Specify the file name to use to infer which parser to use
+  --migrate=prettier     Migrate Prettier config into `fmt` in `vite.config.ts`
 
 Output Options:
   --write           Format and write files in place (default)
@@ -123,8 +136,13 @@ Output Options:
   --list-different  List files that would be changed
 
 Ignore Options:
-  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.
+  --ignore-path=PATH   Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.
   --with-node-modules  Format code in node_modules directory (skipped by default)
+  --no-ignore          Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                        * `vcs` - `.gitignore` files and `.git/info/exclude`
+                        * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)
+                        * `config` - `ignorePatterns` in config files
+                        * `all` - all of the above
 
 Runtime Options:
   --no-error-on-unmatched-pattern  Do not exit with error when pattern is unmatched
@@ -150,7 +168,7 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp lint [PATH]... [OPTIONS]
 
-Lint code.
+Lint code. Configure under `lint` in `vite.config.ts` (including `categories`, `rules`, `options.typeAware`, `options.typeCheck`).
 Options are forwarded to Oxlint.
 
 Available positional items:
@@ -163,7 +181,7 @@ Allowing / Denying Multiple Lints:
   Accumulate rules and categories from left to right on the command-line.
   For example `-D correctness -A no-debugger` or `-A all -D no-debugger`.
   The categories are:
-  * `correctness` - Code that is outright wrong or useless (default)
+  * `correctness` - Code that is outright wrong or useless (default: warn)
   * `suspicious`  - Code that is most likely wrong or useless
   * `pedantic`    - Lints which are rather strict or have occasional false positives
   * `perf`        - Code that could be written in a more performant way
@@ -199,7 +217,11 @@ Fix Problems:
 Ignore Files:
   --ignore-path=PATH    Specify the file to use as your `.eslintignore`
   --ignore-pattern=PAT  Specify patterns of files to ignore (in addition to those in `.eslintignore`)
-  --no-ignore           Disable excluding files from `.eslintignore` files, --ignore-path flags and --ignore-pattern flags
+  --no-ignore           Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:
+                         * `vcs` - `.gitignore` files and `.git/info/exclude`
+                         * `cli` - `.eslintignore` files, `--ignore-path` and `--ignore-pattern` flags (those flags are ignored even when passed)
+                         * `config` - `ignorePatterns` in config files
+                         * `all` - all of the above
 
 Handle Warnings:
   --quiet             Disable reporting on warnings, only errors are reported
@@ -225,7 +247,7 @@ Inline Configuration Comments:
 Available options:
   --rules       List all the rules that are currently registered
   --type-aware  Enable rules that require type information
-  --type-check  Enable experimental type checking (includes TypeScript compiler diagnostics)
+  --type-check  Enable type checking (includes TypeScript compiler diagnostics)
   -h, --help    Prints help information
 
 Examples:
@@ -270,6 +292,7 @@ Options:
   -d, --debug [feat]            [string | boolean] show debug logs
   -f, --filter <filter>         [string] filter debug logs
   -m, --mode <mode>             [string] set env mode
+  --bypass-lock                 [boolean] disable process locks
   -h, --help                    Display this message
 
 Examples:
@@ -289,8 +312,8 @@ VITE+ - The Unified Toolchain for the Web
 
 Usage: vp test [COMMAND] [FILTERS]... [OPTIONS]
 
-Run tests once by default.
-Options are forwarded to Vitest.
+Run tests once by default. Import test APIs from `vite-plus/test` instead of `vitest`.
+Configure under `test` in `vite.config.ts`. Options are forwarded to Vitest.
 
 Commands:
   run      Run tests once
@@ -311,7 +334,7 @@ Options:
   --dir <path>                        Base directory to scan for the test files
   --ui                                Enable UI
   --open                              Open UI automatically (default: !process.env.CI)
-  --api [port]                        Specify server port. Note if the port is already being used, Vite will automatically try the next available port so this may not be the actual port the server ends up listening on. If true will be set to 51204 or 63315 in browser mode. Use '--help --api' for more info.
+  --api [port]                        Specify server port. Note if the port is already being used, Vite will automatically try the next available port so this may not be the actual port the server ends up listening on. If true will be set to 51204 or 23315 in browser mode. Use '--help --api' for more info.
   --silent [value]                    Silent console output from tests. Use 'passed-only' to see logs from failing tests only.
   --hideSkippedTests                  Hide logs for skipped tests
   --reporter <name>                   Specify reporters (default, agent, minimal, blob, verbose, dot, json, tap, tap-flat, junit, tree, hanging-process, github-actions)
@@ -336,12 +359,14 @@ Options:
   --dangerouslyIgnoreUnhandledErrors  Ignore any unhandled errors that occur
   --shard <shards>                    Test suite shard to execute in a format of <index>/<count>
   --changed [since]                   Run tests that are affected by the changed files (default: false)
+  --sinceLastRun                      Run tests with dependencies modified since their last run, plus tests that failed (default: false)
+  --lastFailed                        Run only the tests that failed in the last run (default: false)
   --sequence <options>                Options for how tests should be sorted. Use '--help --sequence' for more info.
   --inspect [[host:]port]             Enable Node.js inspector (default: 127.0.0.1:9229)
   --inspectBrk [[host:]port]          Enable Node.js inspector and break before the test starts
   --testTimeout <timeout>             Default timeout of a test in milliseconds (default: 5000). Use 0 to disable timeout completely.
   --hookTimeout <timeout>             Default hook timeout in milliseconds (default: 10000). Use 0 to disable timeout completely.
-  --bail <number>                     Stop test execution when given number of tests have failed (default: 0)
+  --bail [number]                     Stop test execution when given number of tests have failed (default: 0)
   --retry <times>                     Retry the test specific number of times if it fails (default: 0). Use '--help --retry' for more info.
   --repeats <number>                  Repeat every test a specific number of times regardless of the result (default: 0)
   --diff <path>                       DiffOptions object or a path to a module which exports DiffOptions object. Use '--help --diff' for more info.
@@ -352,9 +377,9 @@ Options:
   -p, --project <name>                The name of the project to run if you are using Vitest workspace feature. This can be repeated for multiple projects: --project=1 --project=2. You can also filter projects using wildcards like --project=packages*, and exclude projects with --project=!pattern. A project runs if it matches no negated pattern and, when regular patterns are also given, matches at least one of them.
   --slowTestThreshold <threshold>     Threshold in milliseconds for a test or suite to be considered slow (default: 300)
   --teardownTimeout <timeout>         Default timeout of a teardown function in milliseconds (default: 10000)
-  --cache                             Enable cache. Use '--help --cache' for more info.
+  --cache                             Store the results of test runs to run failed and longer test files first (default: true)
   --maxConcurrency <number>           Maximum number of concurrent tests and suites during test file execution (default: 5)
-  --fsModuleCache                     Cache transformed modules on the file system and reuse them between reruns (default: false)
+  --fsModuleCache                     Cache transformed modules on the file system and reuse them between reruns (default: true)
   --fsModuleCachePath <path>          Directory where the fsModuleCache is stored (default: node_modules/.vitest-cache)
   --expect                            Configuration options for expect() matches. Use '--help --expect' for more info.
   --printConsoleTrace                 Always print console stack traces
@@ -414,6 +439,7 @@ Options:
   -d, --debug [feat]      [string | boolean] show debug logs
   -f, --filter <filter>   [string] filter debug logs
   -m, --mode <mode>       [string] set env mode
+  --bypass-lock           [boolean] disable process locks
   -h, --help              Display this message
 
 Examples:
@@ -452,6 +478,7 @@ Options:
   -d, --debug [feat]      [string | boolean] show debug logs
   -f, --filter <filter>   [string] filter debug logs
   -m, --mode <mode>       [string] set env mode
+  --bypass-lock           [boolean] disable process locks
   -h, --help              Display this message
 
 Examples:

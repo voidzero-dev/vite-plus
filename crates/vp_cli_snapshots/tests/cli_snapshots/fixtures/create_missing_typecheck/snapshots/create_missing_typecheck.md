@@ -18,8 +18,11 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
+    rules: {
+      "vite-plus/prefer-vite-plus-imports": "error",
+      "vite-plus/vitest-matcher-types": "error",
+    },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
-    rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },
   },
 });
@@ -35,6 +38,7 @@ create monorepo
 check monorepo root vite.config.ts has typeAware and typeCheck
 
 ```
+import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
@@ -43,9 +47,21 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
+    extends: [cloudflare],
+    env: cloudflare.env,
+    ignorePatterns: [...cloudflare.ignorePatterns, "**/worker-configuration.d.ts"],
+    options: { typeCheck: true },
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
-    rules: { "vite-plus/prefer-vite-plus-imports": "error" },
-    options: { typeAware: true, typeCheck: true },
+    rules: {
+      "no-console": ["error", { allow: ["error"] }],
+      "react/jsx-no-target-blank": "off",
+      "typescript/no-non-null-assertion": "off",
+      "vite-plus/prefer-vite-plus-imports": "error",
+    },
+    overrides: [
+      { files: ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"], env: { svelte: true } },
+      { files: ["**/*.vue"], env: { vue: true } },
+    ],
   },
   run: {
     cache: true,
@@ -77,7 +93,7 @@ export default defineConfig({
       resolveDepSubpath: true,
     },
     dts: {
-      generator: "tsgo",
+      generator: "tsrs",
     },
     exports: true,
   },

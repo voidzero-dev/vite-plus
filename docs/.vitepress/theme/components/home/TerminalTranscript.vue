@@ -20,7 +20,7 @@ const emit = defineEmits<{
 const visibleLineCount = ref(0);
 const renderedPrompt = ref('');
 const promptFinished = ref(false);
-let timers: number[] = [];
+let timers: Array<number> = [];
 
 const promptText = computed(() => `${props.transcript.prompt ?? '$'} ${props.transcript.command}`);
 
@@ -56,8 +56,9 @@ const restartAnimation = () => {
               visibleLineCount.value = lineIndex + 1;
               if (lineIndex === props.transcript.lines.length - 1) {
                 const completionTimer = window.setTimeout(
-                  () => emit('complete'),
+                  emit,
                   props.transcript.completionDelay ?? 900,
+                  'complete',
                 );
                 timers.push(completionTimer);
               }

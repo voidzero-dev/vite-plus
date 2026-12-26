@@ -1,0 +1,9 @@
+{
+  "name": "web",
+  "version": "0.0.0",
+  "private": true,
+  "devDependencies": {
+    "@acme/generator": "2.0.0",
+    "@acme/web-generator": "1.0.0"
+  }
+}

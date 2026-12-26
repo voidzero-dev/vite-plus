@@ -3,16 +3,6 @@
 ## `git init`
 
 
-## `vpt mkdir -p .husky`
-
-
-## `vpt write-file .husky/pre-commit '#'\!'/usr/bin/env sh
-export NODE_OPTIONS="--max-old-space-size=4096"
-npx lint-staged
-npm test
-'`
-
-
 ## `vpt chmod 755 .husky/pre-commit`
 
 
@@ -34,7 +24,7 @@ migration should preserve the existing Husky hook
 ```
 VITE+ - The Unified Toolchain for the Web
 
-⚠ Detected Husky — leaving its hooks, configuration, and dependencies unchanged. Migrate Husky manually before enabling Vite+ hooks.
+▲ ⚠ Detected Husky — leaving its hooks, configuration, and dependencies unchanged. Migrate Husky manually before enabling Vite+ hooks.
 ◇ Migrated . to Vite+ <version>
 • Node <version>  pnpm <version>
 • 1 config update applied

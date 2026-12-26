@@ -4,9 +4,11 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prepareNpmViteAliasReinstall } from '../npm-reinstall.ts';
+import { readJsonFile } from '../../utils/json.ts';
+import { prepareNpmReinstall } from '../npm-reinstall.ts';
+import { fixtureObject } from './fixture-json.ts';
 
-const tempDirs: string[] = [];
+const tempDirs: Array<string> = [];
 
 function createTempDir(): string {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-plus-npm-reinstall-'));
@@ -25,8 +27,8 @@ afterEach(() => {
   }
 });
 
-describe('prepareNpmViteAliasReinstall', () => {
-  it('prunes stale real-Vite lock entries and installations while preserving the core alias', () => {
+describe('prepareNpmReinstall', () => {
+  it('prunes every Vite lock entry and stale installations while preserving installed core', () => {
     const rootDir = createTempDir();
     const staleRootVite = path.join(rootDir, 'node_modules', 'vite');
     const staleNestedVite = path.join(rootDir, 'node_modules', 'consumer', 'node_modules', 'vite');
@@ -57,16 +59,14 @@ describe('prepareNpmViteAliasReinstall', () => {
     );
 
     expect(
-      prepareNpmViteAliasReinstall(rootDir, [rootDir, path.join(rootDir, 'packages', 'app')])
-        .changed,
+      prepareNpmReinstall(rootDir, [rootDir, path.join(rootDir, 'packages', 'app')]).changed,
     ).toBe(true);
 
-    const lock = JSON.parse(fs.readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8')) as {
-      packages: Record<string, unknown>;
-    };
-    expect(lock.packages['node_modules/vite']).toBeUndefined();
-    expect(lock.packages['node_modules/consumer/node_modules/vite']).toBeUndefined();
-    expect(lock.packages['packages/app/node_modules/vite']).toBeDefined();
+    const lock = readJsonFile(path.join(rootDir, 'package-lock.json'));
+    const packages = fixtureObject(lock, 'packages');
+    expect(packages['node_modules/vite']).toBeUndefined();
+    expect(packages['node_modules/consumer/node_modules/vite']).toBeUndefined();
+    expect(packages['packages/app/node_modules/vite']).toBeUndefined();
     expect(fs.existsSync(staleRootVite)).toBe(false);
     expect(fs.existsSync(staleNestedVite)).toBe(false);
     expect(fs.existsSync(coreVite)).toBe(true);
@@ -78,9 +78,9 @@ describe('prepareNpmViteAliasReinstall', () => {
     const staleVite = path.join(workspaceDir, 'node_modules', 'vite');
     writePackage(staleVite, 'vite');
 
-    expect(prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(true);
+    expect(prepareNpmReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(true);
     expect(fs.existsSync(staleVite)).toBe(false);
-    expect(prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(false);
+    expect(prepareNpmReinstall(rootDir, [rootDir, workspaceDir]).changed).toBe(false);
   });
 
   it('restores the moved-aside Vite install when the reinstall fails and deletes it on commit', () => {
@@ -88,7 +88,7 @@ describe('prepareNpmViteAliasReinstall', () => {
     const staleVite = path.join(rootDir, 'node_modules', 'vite');
     writePackage(staleVite, 'vite');
 
-    const preparation = prepareNpmViteAliasReinstall(rootDir);
+    const preparation = prepareNpmReinstall(rootDir);
     expect(preparation.changed).toBe(true);
     expect(fs.existsSync(staleVite)).toBe(false);
 
@@ -96,12 +96,91 @@ describe('prepareNpmViteAliasReinstall', () => {
     preparation.restore();
     expect(fs.existsSync(path.join(staleVite, 'package.json'))).toBe(true);
 
-    const secondPreparation = prepareNpmViteAliasReinstall(rootDir);
+    const secondPreparation = prepareNpmReinstall(rootDir);
     expect(secondPreparation.changed).toBe(true);
     // Install succeeded: the backup is deleted for good.
     secondPreparation.commit();
     expect(fs.existsSync(staleVite)).toBe(false);
     expect(fs.readdirSync(path.join(rootDir, 'node_modules'))).toEqual([]);
+  });
+
+  it('moves aside the TypeScript installs of packages whose pin changed', () => {
+    const rootDir = createTempDir();
+    const libDir = path.join(rootDir, 'packages', 'lib');
+    const otherDir = path.join(rootDir, 'packages', 'other');
+    const libTypeScript = path.join(libDir, 'node_modules', 'typescript');
+    const otherTypeScript = path.join(otherDir, 'node_modules', 'typescript');
+    writePackage(libTypeScript, 'typescript');
+    writePackage(otherTypeScript, 'typescript');
+    fs.writeFileSync(
+      path.join(rootDir, 'package-lock.json'),
+      JSON.stringify({
+        packages: {
+          'node_modules/typescript': { version: '7.1.2' },
+          'packages/lib/node_modules/typescript': { version: '7.1.0-beta' },
+          'packages/other/node_modules/typescript': { version: '5.9.3' },
+        },
+      }),
+    );
+
+    const preparation = prepareNpmReinstall(rootDir, [rootDir, libDir, otherDir], [libDir]);
+    expect(preparation.changed).toBe(true);
+    expect(fs.existsSync(libTypeScript)).toBe(false);
+    // Packages whose pin migration did not change keep their compiler.
+    expect(fs.existsSync(otherTypeScript)).toBe(true);
+    expect(
+      Object.keys(fixtureObject(readJsonFile(path.join(rootDir, 'package-lock.json')), 'packages')),
+    ).toEqual(['node_modules/typescript', 'packages/other/node_modules/typescript']);
+
+    preparation.restore();
+    expect(fs.existsSync(path.join(libTypeScript, 'package.json'))).toBe(true);
+  });
+
+  const vueRule = { overrides: { vitepress: { vite: '^5.4.14' } } };
+  it.each([
+    { name: 'with the rule for VitePress 1', manifest: vueRule, plugin: '5.2.4', moved: true },
+    { name: 'without that rule', manifest: {}, plugin: '5.2.4', moved: false },
+    { name: 'when it is an own plugin 6', manifest: vueRule, plugin: '6.1.2', moved: false },
+  ])('installs the hoisted Vue plugin again only $name', ({ manifest, plugin, moved }) => {
+    const rootDir = createTempDir();
+    const pluginInstall = path.join(rootDir, 'node_modules', '@vitejs', 'plugin-vue');
+    writePackage(pluginInstall, '@vitejs/plugin-vue');
+    fs.writeFileSync(path.join(rootDir, 'package.json'), JSON.stringify(manifest));
+    const lockFile = path.join(rootDir, 'package-lock.json');
+    const locked = {
+      'node_modules/vitepress': { version: '1.6.4' },
+      'node_modules/@vitejs/plugin-vue': { version: plugin },
+    };
+    fs.writeFileSync(lockFile, JSON.stringify({ packages: locked }));
+
+    expect(prepareNpmReinstall(rootDir).changed).toBe(moved);
+    expect(fs.existsSync(pluginInstall)).toBe(!moved);
+    const packages = fixtureObject(readJsonFile(lockFile), 'packages');
+    expect(Object.keys(packages)).toEqual(moved ? ['node_modules/vitepress'] : Object.keys(locked));
+  });
+
+  it('restores a Vite install inside a Vue plugin that was moved aside too', () => {
+    const rootDir = createTempDir();
+    const pluginInstall = path.join(rootDir, 'node_modules', '@vitejs', 'plugin-vue');
+    const nestedVite = path.join(pluginInstall, 'node_modules', 'vite');
+    writePackage(pluginInstall, '@vitejs/plugin-vue');
+    writePackage(nestedVite, 'vite');
+    fs.writeFileSync(path.join(rootDir, 'package.json'), JSON.stringify(vueRule));
+    fs.writeFileSync(
+      path.join(rootDir, 'package-lock.json'),
+      JSON.stringify({
+        packages: {
+          'node_modules/@vitejs/plugin-vue': { version: '5.2.4' },
+          'node_modules/@vitejs/plugin-vue/node_modules/vite': { version: '5.4.21' },
+        },
+      }),
+    );
+
+    const preparation = prepareNpmReinstall(rootDir);
+    expect(fs.existsSync(pluginInstall)).toBe(false);
+
+    preparation.restore();
+    expect(fs.existsSync(path.join(nestedVite, 'package.json'))).toBe(true);
   });
 
   it('does not throw on a malformed package-lock.json and still prunes install trees', () => {
@@ -116,7 +195,7 @@ describe('prepareNpmViteAliasReinstall', () => {
       '<<<<<<< HEAD\n{ "lockfileVersion": 3 }\n=======\n{}\n>>>>>>> incoming\n',
     );
 
-    expect(() => prepareNpmViteAliasReinstall(rootDir, [rootDir, workspaceDir])).not.toThrow();
+    expect(() => prepareNpmReinstall(rootDir, [rootDir, workspaceDir])).not.toThrow();
     expect(fs.existsSync(staleVite)).toBe(false);
   });
 });

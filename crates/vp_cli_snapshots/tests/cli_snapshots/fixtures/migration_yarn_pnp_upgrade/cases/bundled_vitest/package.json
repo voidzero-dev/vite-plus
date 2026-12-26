@@ -1,0 +1,11 @@
+{
+  "name": "pnp-app",
+  "private": true,
+  "scripts": {
+    "test": "vp test"
+  },
+  "devDependencies": {
+    "vite-plus": "1.10.0"
+  },
+  "packageManager": "yarn@4.12.0"
+}

@@ -1,36 +1,48 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
-import * as prompts from '@voidzero-dev/vite-plus-prompts';
+import { log } from '@voidzero-dev/vite-plus-prompts';
+import type { ParseError } from 'jsonc-parser';
 import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
+import { minimatch } from 'minimatch';
 
 import vitestV5EntryPoints from '../vitest-v5-entry-points.json' with { type: 'json' };
-import { runCommandSilently } from './command.ts';
+import { confirm } from './cli-prompts.ts';
+import { getVpCommand, runCommandSilently } from './command.ts';
 import { BASEURL_TSCONFIG_FIX_PACKAGE, createBaseUrlTsconfigFixArgs } from './constants.ts';
-import { cancelAndExit } from './prompts.ts';
+import type { JsonObject, JsonValue } from './json-value.ts';
+import { isJsonObject, isObjectValue } from './json-value.ts';
+import { hasOwnKey } from './object.ts';
+import { displayRelative } from './path.ts';
+
+function parseCompilerOptions(text: string): JsonObject | undefined {
+  const parsed: unknown = parseJsonc(text);
+  return isJsonObject(parsed) && isObjectValue(parsed.compilerOptions)
+    ? parsed.compilerOptions
+    : undefined;
+}
 
 export type BaseUrlFixStatus = 'not-needed' | 'fixed' | 'declined' | 'failed';
 
 /**
  * Check if tsconfig.json has compilerOptions.baseUrl set.
- * oxlint's TypeScript checker (tsgolint) does not support baseUrl,
+ * Oxlint's TypeScript 7 backend does not support baseUrl,
  * so typeAware/typeCheck must be disabled when it is present.
  */
 export function hasBaseUrlInTsconfigFile(filePath: string): boolean {
   try {
-    const tsconfig = parseJsonc(fs.readFileSync(filePath, 'utf-8')) as {
-      compilerOptions?: { baseUrl?: string | null };
-    };
-    return tsconfig?.compilerOptions?.baseUrl != null;
+    const options = parseCompilerOptions(fs.readFileSync(filePath, 'utf8'));
+    return options?.baseUrl !== undefined && options.baseUrl !== null;
   } catch {
     return false;
   }
 }
 
-const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
+export const TSCONFIG_FILE_RE = /^tsconfig(\.[\w-]+)?\.json$/i;
 
-export function findTsconfigFiles(projectPath: string): string[] {
+export function findTsconfigFiles(projectPath: string): Array<string> {
   try {
     const entries = fs.readdirSync(projectPath);
     return entries
@@ -41,11 +53,243 @@ export function findTsconfigFiles(projectPath: string): string[] {
   }
 }
 
+/** Collect project references first. TypeScript does not inherit references through extends. */
+export function findReferencedTsconfigFiles(projectPath: string): Array<string> {
+  const roots = findTsconfigFiles(projectPath);
+  if (roots.length === 0) {
+    return [];
+  }
+  const root = fs.realpathSync(projectPath);
+  const projects = new Set(roots.map((file) => path.join(root, path.basename(file))));
+  const bases = new Set<string>();
+  const configs = new Set<string>();
+  for (const files of [projects, bases]) {
+    for (const file of files) {
+      if (configs.has(file) || !isPackageConfig(root, file)) {
+        continue;
+      }
+      configs.add(file);
+      const config = readTsconfig(file);
+      if (!config) {
+        continue;
+      }
+      if (files === projects) {
+        for (const target of referencedConfigs(config, file)) {
+          projects.add(target);
+        }
+      }
+      for (const specifier of [config.extends].flat()) {
+        if (typeof specifier === 'string' && isLocalExtends(specifier)) {
+          const base = resolveExtends(specifier, file);
+          if (base) {
+            bases.add(base);
+          }
+        }
+      }
+    }
+  }
+  return [...configs];
+}
+
+function referencedConfigs(config: JsonObject, file: string): Array<string> {
+  const targets: Array<string> = [];
+  if (Array.isArray(config.references)) {
+    for (const ref of config.references) {
+      if (isObjectValue(ref) && typeof ref.path === 'string') {
+        const target = path.resolve(path.dirname(file), ref.path.replaceAll('\\', '/'));
+        targets.push(target.endsWith('.json') ? target : path.join(target, 'tsconfig.json'));
+      }
+    }
+  }
+  return targets;
+}
+
+function isPackageConfig(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  const parts = relative.split(path.sep);
+  if (path.isAbsolute(relative) || parts[0] === '..' || parts.includes('node_modules')) {
+    return false;
+  }
+  let dir = root;
+  for (const part of parts.slice(0, -1)) {
+    dir = path.join(dir, part);
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return false;
+    }
+  }
+  try {
+    const target = fs.realpathSync(file);
+    if (target === file) {
+      return fs.statSync(file).isFile();
+    }
+    // Follow file links within the package, but avoid cycles through linked directories.
+    const parent = path.dirname(file);
+    return fs.realpathSync(parent) === parent && isPackageConfig(root, target);
+  } catch {
+    return false;
+  }
+}
+
+/** The value of `field`, which a project can get from a base, and the file that sets it. */
+function readTsconfigField(tsconfigPath: string, field: string): OptionSource | undefined {
+  return readTsconfigOption(tsconfigPath, field, (tsconfig) => tsconfig);
+}
+
+/** Resolve a path in a tsconfig. A base can use `${configDir}` for the directory of the project. */
+function resolveTsconfigPath(tsconfigPath: string, { file }: OptionSource, value: string): string {
+  const [, inProject] = /^\$\{configDir\}[/\\]?(.*)$/.exec(value) ?? [];
+  return inProject === undefined
+    ? path.resolve(path.dirname(file), value)
+    : path.resolve(path.dirname(tsconfigPath), inProject);
+}
+
+function matchesTsconfigList(tsconfigPath: string, field: string, file: string): boolean {
+  const list = readTsconfigField(tsconfigPath, field);
+  if (!Array.isArray(list?.value)) {
+    return false;
+  }
+  return list.value.some((entry) => {
+    if (typeof entry !== 'string') {
+      return false;
+    }
+    const from = path.dirname(entry.startsWith('${configDir}') ? tsconfigPath : list.file);
+    const target = path.relative(from, file).replaceAll('\\', '/');
+    const pattern = entry.replaceAll(/^(?:\$\{configDir\}|\.)\/|\/$/g, '');
+    // An entry can name a directory.
+    return [pattern, `${pattern}/**`].some((glob) => minimatch(target, glob, { dot: true }));
+  });
+}
+
+/** Whether `files`, `include`, and `exclude` make the file a root of the project. */
+function isInProject(tsconfigPath: string, file: string): boolean {
+  if (matchesTsconfigList(tsconfigPath, 'files', file)) {
+    return true;
+  }
+  const hasLists = ['files', 'include'].some((field) => readTsconfigField(tsconfigPath, field));
+  return (
+    (hasLists
+      ? matchesTsconfigList(tsconfigPath, 'include', file)
+      : isInside(path.dirname(tsconfigPath), file)) &&
+    !matchesTsconfigList(tsconfigPath, 'exclude', file)
+  );
+}
+
+function isInside(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file);
+  return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
+}
+
+/** The directory that must contain the source files of a project, if it has one. */
+function findSourceRoot(tsconfigPath: string): string | undefined {
+  const rootDir = readTsconfigOption(tsconfigPath, 'rootDir');
+  if (typeof rootDir?.value === 'string') {
+    return resolveTsconfigPath(tsconfigPath, rootDir, rootDir.value);
+  }
+  // These options need a root directory, and its default is the directory of the project.
+  return ['outDir', 'declarationDir', 'mapRoot', 'sourceRoot'].some(
+    (option) => typeof readTsconfigOption(tsconfigPath, option)?.value === 'string',
+  )
+    ? path.dirname(tsconfigPath)
+    : undefined;
+}
+
+/**
+ * TypeScript files, and for each file an import in it that ends with a TypeScript extension.
+ * The first file imports the others.
+ */
+export type TypeScriptModules = ReadonlyMap<string, string | undefined>;
+
+/** The projects of these packages that check `importer`. */
+function findProjectsOf(packageDirs: ReadonlyArray<string>, importer: string): Array<string> {
+  const file = path.join(fs.realpathSync(path.dirname(importer)), path.basename(importer));
+  return [...new Set(packageDirs.flatMap(findReferencedTsconfigFiles))].filter((tsconfigPath) =>
+    isInProject(tsconfigPath, file),
+  );
+}
+
+/** The list that can name more files. A list from a base also applies to other projects. */
+function findOwnList(tsconfigPath: string): string | undefined {
+  const config = readTsconfig(tsconfigPath);
+  return ['include', 'files'].find((field) => Array.isArray(config?.[field]));
+}
+
+/**
+ * Find a project that fails if `importer` starts to import these modules, and the reason.
+ * A project that already checks the first module gets no new files.
+ */
+export function findImportProblem(
+  packageDirs: ReadonlyArray<string>,
+  importer: string,
+  modules: TypeScriptModules,
+): { tsconfigPath: string; reason: string } | undefined {
+  const files = [...modules.keys()];
+  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
+    if (isInProject(tsconfigPath, files[0])) {
+      continue;
+    }
+    const added = files.filter((file) => !isInProject(tsconfigPath, file));
+    const sourceRoot = findSourceRoot(tsconfigPath);
+    const outside =
+      sourceRoot && added.find((file) => !file.endsWith('.json') && !isInside(sourceRoot, file));
+    if (outside) {
+      return {
+        tsconfigPath,
+        reason: `TS6059: ${displayRelative(outside)} is outside its root directory`,
+      };
+    }
+    const allowsExtensions = ['allowImportingTsExtensions', 'rewriteRelativeImportExtensions'].some(
+      (option) => readTsconfigBooleanOption(tsconfigPath, option),
+    );
+    const specifier = added.map((file) => modules.get(file)).find((name) => name !== undefined);
+    if (specifier !== undefined && !allowsExtensions) {
+      return { tsconfigPath, reason: `TS5097: it does not allow the import of '${specifier}'` };
+    }
+    const unlisted = findOwnList(tsconfigPath)
+      ? added.find((file) => matchesTsconfigList(tsconfigPath, 'exclude', file))
+      : added[0];
+    if (unlisted && readTsconfigBooleanOption(tsconfigPath, 'composite')) {
+      return {
+        tsconfigPath,
+        reason: `TS6307: migration cannot add ${displayRelative(unlisted)} to its files`,
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * List these modules in each composite project that checks `importer`. TypeScript reports TS6307
+ * if a file of such a project imports a file outside its list.
+ */
+export function includeInCompositeProjects(
+  packageDirs: ReadonlyArray<string>,
+  importer: string,
+  modules: TypeScriptModules,
+): void {
+  for (const tsconfigPath of findProjectsOf(packageDirs, importer)) {
+    const field = findOwnList(tsconfigPath);
+    const missing = [...modules.keys()].filter((file) => !isInProject(tsconfigPath, file));
+    if (!field || !missing.length || !readTsconfigBooleanOption(tsconfigPath, 'composite')) {
+      continue;
+    }
+    let text = fs.readFileSync(tsconfigPath, 'utf8');
+    for (const file of missing) {
+      const entry = path.relative(path.dirname(tsconfigPath), file).replaceAll('\\', '/');
+      const edits = modify(text, [field, -1], entry, {
+        formattingOptions: { insertSpaces: true, tabSize: 2 },
+        isArrayInsertion: true,
+      });
+      text = applyEdits(text, edits);
+    }
+    fs.writeFileSync(tsconfigPath, text);
+  }
+}
+
 export function hasBaseUrlInTsconfig(projectPath: string): boolean {
   return findTsconfigFiles(projectPath).some((filePath) => hasBaseUrlInTsconfigFile(filePath));
 }
 
-export function findTsconfigFilesWithBaseUrl(projectPath: string): string[] {
+export function findTsconfigFilesWithBaseUrl(projectPath: string): Array<string> {
   return findTsconfigFiles(projectPath).filter((filePath) => hasBaseUrlInTsconfigFile(filePath));
 }
 
@@ -58,7 +302,7 @@ export async function confirmBaseUrlFix(interactive: boolean): Promise<boolean> 
     BASEURL_TSCONFIG_FIX_PACKAGE,
     ...createBaseUrlTsconfigFixArgs('<tsconfig path>'),
   ].join(' ');
-  const confirmed = await prompts.confirm({
+  return await confirm({
     message:
       'Your tsconfig contains `baseUrl`, which prevents enabling type-aware linting.\n  ' +
       styleText(
@@ -69,10 +313,6 @@ export async function confirmBaseUrlFix(interactive: boolean): Promise<boolean> 
       styleText('gray', `Equivalent command: \`vp dlx ${command}\``),
     initialValue: true,
   });
-  if (prompts.isCancel(confirmed)) {
-    cancelAndExit();
-  }
-  return confirmed;
 }
 
 export async function fixBaseUrlInTsconfig(
@@ -100,20 +340,21 @@ export async function fixBaseUrlInTsconfig(
       const target = path.relative(projectPath, filePath) || filePath;
       const fixArgs = createBaseUrlTsconfigFixArgs(target);
       if (!options?.silent) {
-        prompts.log.info(`Running vp dlx ${BASEURL_TSCONFIG_FIX_PACKAGE} ${fixArgs.join(' ')}`);
+        log.info(`Running vp dlx ${BASEURL_TSCONFIG_FIX_PACKAGE} ${fixArgs.join(' ')}`);
       }
+      const configs = readFixerConfigs(projectPath, files);
       const result = await runCommandSilently({
-        command: process.env.VP_CLI_BIN ?? 'vp',
-        args: ['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs],
+        ...getVpCommand(['dlx', BASEURL_TSCONFIG_FIX_PACKAGE, ...fixArgs]),
         cwd: projectPath,
         envs: process.env,
       });
+      repairFixerConfigs(configs);
 
       if (result.exitCode !== 0) {
         if (!options?.silent) {
           const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim();
           if (output) {
-            prompts.log.warn(output);
+            log.warn(output);
           }
         }
         options?.onStatus?.('failed', projectPath);
@@ -123,14 +364,14 @@ export async function fixBaseUrlInTsconfig(
 
     if (hasBaseUrlInTsconfig(projectPath)) {
       if (!options?.silent) {
-        prompts.log.warn('tsconfig still contains baseUrl after running the fixer.');
+        log.warn('tsconfig still contains baseUrl after running the fixer.');
       }
       options?.onStatus?.('failed', projectPath);
       return 'failed';
     }
   } catch (error) {
     if (!options?.silent && error instanceof Error) {
-      prompts.log.warn(error.message);
+      log.warn(error.message);
     }
     options?.onStatus?.('failed', projectPath);
     return 'failed';
@@ -140,22 +381,99 @@ export async function fixBaseUrlInTsconfig(
   return 'fixed';
 }
 
-// jsonc-parser is in dependencies (not devDependencies) so it's available at
-// runtime for tsc-compiled code (init-config.ts imports this file).
-// TODO: move back to devDependencies once the bundle refactoring lands
-// https://github.com/voidzero-dev/vite-plus/issues/744
+/**
+ * The text of the valid configs that ts5to6 can change: the ones that it finds in the package, and
+ * the ones that they extend or reference.
+ */
+function readFixerConfigs(projectPath: string, projects: Array<string>): Map<string, string> {
+  const root = findFixerRoot(projectPath);
+  const files = new Set(projects);
+  for (const file of fs.globSync('**/tsconfig*.json', {
+    cwd: root,
+    exclude: ['**/node_modules/**'],
+  })) {
+    files.add(path.join(root, file));
+  }
+  const configs = new Map<string, string>();
+  for (const file of files) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const config = parseTsconfig(text);
+      if (!config) {
+        continue;
+      }
+      configs.set(file, text);
+      for (const target of referencedConfigs(config, file)) {
+        files.add(target);
+      }
+      for (const specifier of [config.extends].flat()) {
+        const base = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
+        if (base !== undefined) {
+          files.add(base);
+        }
+      }
+    } catch {
+      // ts5to6 reports a file that it needs and cannot read.
+    }
+  }
+  return configs;
+}
+
+/** ts5to6 1.1.1 can leave `,,` or `{,` when it removes `baseUrl`. */
+function repairFixerConfigs(configs: Map<string, string>): void {
+  for (const [file, original] of configs) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const cleaned = parseTsconfig(text) ? text : removeExtraCommas(text, original);
+      if (cleaned !== text) {
+        fs.writeFileSync(file, cleaned);
+      }
+    } catch {
+      // The user can delete a config while ts5to6 runs.
+    }
+  }
+}
+
+function removeExtraCommas(text: string, original: string): string {
+  let previous = '';
+  let hasNewComment = false;
+  const tokens = /"(?:[^"\\]|\\.)*"|\/\/.*|\/\*[^]*?\*\/|\S/g;
+  const cleaned = text.replaceAll(tokens, (token) => {
+    if (/^\/[/*]/.test(token)) {
+      hasNewComment ||= !original.includes(token);
+      return token;
+    }
+    const isExtra = token === ',' && (previous === ',' || previous === '{');
+    previous = token;
+    return isExtra ? '' : token;
+  });
+  // ts5to6 can also write an option into a comment. An invalid config is then better than one
+  // that lost the option.
+  return !hasNewComment && parseTsconfig(cleaned) ? cleaned : text;
+}
+
+/** The folder in which ts5to6 looks for configs. */
+function findFixerRoot(projectPath: string): string {
+  let dir = path.resolve(projectPath);
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  return projectPath;
+}
+
 export function removeDeprecatedTsconfigFalseOption(filePath: string, optionName: string): boolean {
   let text: string;
   try {
-    text = fs.readFileSync(filePath, 'utf-8');
+    text = fs.readFileSync(filePath, 'utf8');
   } catch {
     return false;
   }
 
-  const parsed = parseJsonc(text) as {
-    compilerOptions?: Record<string, unknown>;
-  } | null;
-  if (parsed?.compilerOptions?.[optionName] !== false) {
+  const options = parseCompilerOptions(text);
+  if (options?.[optionName] !== false) {
     return false;
   }
 
@@ -174,7 +492,7 @@ export function removeDeprecatedTsconfigFalseOption(filePath: string, optionName
 // files (a tsconfig is not a `vite.config.*`), and `vite/client` still resolves
 // through the `@voidzero-dev/vite-plus-core` alias. Only `tsdown/client` is
 // rewritten here (tsdown is not part of the vite scoping).
-const TSCONFIG_TYPE_REPLACEMENTS: Record<string, string> = {
+const TSCONFIG_TYPE_REPLACEMENTS = {
   'tsdown/client': 'vite-plus/pack/client',
   // Removed Vite+ exports must also migrate in type-only entry lists.
   ...Object.fromEntries(
@@ -182,38 +500,43 @@ const TSCONFIG_TYPE_REPLACEMENTS: Record<string, string> = {
   ),
 };
 
-export function hasTypesToRewriteInTsconfig(filePath: string): boolean {
+// A package that keeps tsdown keeps its `tsdown/client` types, like its tsdown imports.
+function tsconfigTypeReplacement(type: unknown, keepTsdown: boolean): string | undefined {
+  if (
+    typeof type !== 'string' ||
+    !hasOwnKey(TSCONFIG_TYPE_REPLACEMENTS, type) ||
+    (keepTsdown && type === 'tsdown/client')
+  ) {
+    return undefined;
+  }
+  return TSCONFIG_TYPE_REPLACEMENTS[type];
+}
+
+export function hasTypesToRewriteInTsconfig(filePath: string, keepTsdown = false): boolean {
   let text: string;
   try {
-    text = fs.readFileSync(filePath, 'utf-8');
+    text = fs.readFileSync(filePath, 'utf8');
   } catch {
     return false;
   }
 
-  const parsed = parseJsonc(text) as {
-    compilerOptions?: { types?: unknown[] };
-  } | null;
-
-  const types = parsed?.compilerOptions?.types;
+  const options = parseCompilerOptions(text);
+  const types = options?.types;
   return (
-    Array.isArray(types) &&
-    types.some((t) => typeof t === 'string' && t in TSCONFIG_TYPE_REPLACEMENTS)
+    Array.isArray(types) && types.some((t) => tsconfigTypeReplacement(t, keepTsdown) !== undefined)
   );
 }
 
 export function hasVitestTypesInTsconfig(filePath: string): boolean {
   let text: string;
   try {
-    text = fs.readFileSync(filePath, 'utf-8');
+    text = fs.readFileSync(filePath, 'utf8');
   } catch {
     return false;
   }
 
-  const parsed = parseJsonc(text) as {
-    compilerOptions?: { types?: unknown[] };
-  } | null;
-
-  const types = parsed?.compilerOptions?.types;
+  const options = parseCompilerOptions(text);
+  const types = options?.types;
   return (
     Array.isArray(types) &&
     types.some((type) =>
@@ -222,29 +545,25 @@ export function hasVitestTypesInTsconfig(filePath: string): boolean {
   );
 }
 
-export function rewriteTypesInTsconfig(filePath: string): boolean {
+export function rewriteTypesInTsconfig(filePath: string, keepTsdown = false): boolean {
   let text: string;
   try {
-    text = fs.readFileSync(filePath, 'utf-8');
+    text = fs.readFileSync(filePath, 'utf8');
   } catch {
     return false;
   }
 
-  const parsed = parseJsonc(text) as {
-    compilerOptions?: { types?: unknown[] };
-  } | null;
-
-  const types = parsed?.compilerOptions?.types;
+  const options = parseCompilerOptions(text);
+  const types = options?.types;
   if (!Array.isArray(types)) {
     return false;
   }
 
   const toReplace = types
-    .map((t, i) =>
-      typeof t === 'string' && t in TSCONFIG_TYPE_REPLACEMENTS
-        ? { i, newVal: TSCONFIG_TYPE_REPLACEMENTS[t] }
-        : null,
-    )
+    .map((t, i) => {
+      const newVal = tsconfigTypeReplacement(t, keepTsdown);
+      return newVal === undefined ? null : { i, newVal };
+    })
     .filter((x): x is { i: number; newVal: string } => x !== null);
 
   if (toReplace.length === 0) {
@@ -263,4 +582,262 @@ export function rewriteTypesInTsconfig(filePath: string): boolean {
 
   fs.writeFileSync(filePath, currentText);
   return true;
+}
+
+/**
+ * Whether a tsconfig `include` pattern can match hidden files or directories.
+ * TypeScript's `*` and `**` wildcards skip path segments that start with `.`,
+ * so a pattern only reaches them when one of its segments names a hidden entry
+ * explicitly (`.react-router/types/**\/*`, `**\/.server/**\/*`, `**\/.*`).
+ * `.` and `..` are the current and parent directory, not hidden entries.
+ */
+export function includePatternCoversDotFiles(pattern: string): boolean {
+  return pattern
+    .split(/[\\/]/)
+    .some((segment) => segment.startsWith('.') && segment !== '.' && segment !== '..');
+}
+
+const DEFAULT_INCLUDE_PATTERN = '**/*';
+
+function keepEntry(entry: JsonValue): boolean {
+  return (
+    typeof entry === 'string' &&
+    (entry === DEFAULT_INCLUDE_PATTERN || includePatternCoversDotFiles(entry))
+  );
+}
+
+/**
+ * Widens the `include` list of a project's `tsconfig.json` to TypeScript's
+ * default `**\/*`, so it covers `vite.config.ts`, tests and scripts as well as
+ * `src`. Otherwise type-aware linting and editors check those files in an
+ * inferred program with default compiler options.
+ *
+ * Without patterns for hidden paths, `include` is removed so the default
+ * applies. Patterns for hidden paths, such as React Router's
+ * `.react-router/types/**\/*`, are kept next to `**\/*` because the default
+ * skips hidden directories.
+ *
+ * A tsconfig with `files` or project references keeps its layout. Returns
+ * whether the file changed.
+ */
+export function widenTsconfigInclude(projectPath: string): boolean {
+  const tsconfigPath = path.join(projectPath, 'tsconfig.json');
+  let text: string;
+  try {
+    text = fs.readFileSync(tsconfigPath, 'utf8');
+  } catch {
+    return false;
+  }
+  const config: unknown = parseJsonc(text);
+  if (
+    !isJsonObject(config) ||
+    !Array.isArray(config.include) ||
+    config.files !== undefined ||
+    (Array.isArray(config.references) && config.references.length > 0)
+  ) {
+    return false;
+  }
+
+  const include = config.include;
+
+  let newText: string;
+  if (!include.some((entry) => typeof entry === 'string' && includePatternCoversDotFiles(entry))) {
+    newText = applyEdits(text, modify(text, ['include'], undefined, {}));
+  } else {
+    // Remove entries right-to-left so earlier element offsets stay valid, and
+    // edit in place so comments inside the list survive.
+    const formattingOptions = {
+      insertSpaces: true,
+      tabSize: 2,
+      eol: text.includes('\r\n') ? '\r\n' : '\n',
+    };
+    newText = text;
+    for (let i = include.length - 1; i >= 0; i--) {
+      if (!keepEntry(include[i])) {
+        newText = applyEdits(
+          newText,
+          modify(newText, ['include', i], undefined, { formattingOptions }),
+        );
+      }
+    }
+    if (!include.includes(DEFAULT_INCLUDE_PATTERN)) {
+      newText = applyEdits(
+        newText,
+        modify(newText, ['include', 0], DEFAULT_INCLUDE_PATTERN, {
+          formattingOptions,
+          isArrayInsertion: true,
+        }),
+      );
+    }
+  }
+
+  if (newText === text) {
+    return false;
+  }
+  fs.writeFileSync(tsconfigPath, newText);
+  return true;
+}
+
+/** Returns the nearest `tsconfig.json` in `dir` or one of its parents. */
+export function findNearestTsconfig(dir: string): string | undefined {
+  let current = path.resolve(dir);
+  while (true) {
+    const file = path.join(current, 'tsconfig.json');
+    if (fs.existsSync(file)) {
+      return file;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
+/**
+ * Reads the effective value of a boolean `compilerOptions` entry, including
+ * `extends`. Returns `undefined` when a file in the chain cannot be read or
+ * resolved, or when the chain has a cycle.
+ */
+export function readTsconfigBooleanOption(
+  tsconfigPath: string,
+  option: string,
+): boolean | undefined {
+  const result = readOption(tsconfigPath, option, compilerOptionsOf, new Set());
+  return result === UNREADABLE ? undefined : result?.value === true;
+}
+
+/**
+ * Finds the effective value of a `compilerOptions` entry and the file that sets
+ * it. Returns `undefined` when no readable file in the `extends` chain sets it.
+ */
+export function readTsconfigOption(
+  tsconfigPath: string,
+  option: string,
+  optionsOf: OptionsReader = compilerOptionsOf,
+): OptionSource | undefined {
+  const result = readOption(tsconfigPath, option, optionsOf, new Set());
+  return result === UNREADABLE ? undefined : result;
+}
+
+type OptionsReader = (tsconfig: JsonObject) => JsonValue | undefined;
+
+function compilerOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
+  return tsconfig.compilerOptions;
+}
+
+/** ts-node overrides `compilerOptions` with its own section. */
+export function tsNodeOptionsOf(tsconfig: JsonObject): JsonValue | undefined {
+  const tsNode = tsconfig['ts-node'];
+  return isObjectValue(tsNode) ? tsNode.compilerOptions : undefined;
+}
+
+const UNREADABLE = Symbol('unreadable');
+
+interface OptionSource {
+  value: JsonValue;
+  file: string;
+}
+
+type OptionValue = OptionSource | undefined | typeof UNREADABLE;
+
+/** `ancestors` holds the files on the current `extends` path, so a shared base is not a cycle. */
+function readOption(
+  file: string,
+  option: string,
+  optionsOf: OptionsReader,
+  ancestors: Set<string>,
+): OptionValue {
+  if (ancestors.has(file)) {
+    return UNREADABLE;
+  }
+  ancestors.add(file);
+  const value = readOwnOrInheritedOption(file, option, optionsOf, ancestors);
+  ancestors.delete(file);
+  return value;
+}
+
+function readTsconfig(file: string): JsonObject | undefined {
+  try {
+    return parseTsconfig(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseTsconfig(text: string): JsonObject | undefined {
+  const errors: Array<ParseError> = [];
+  const json = text.replace(/^\uFEFF/, '');
+  const tsconfig: unknown = parseJsonc(json, errors, { allowTrailingComma: true });
+  return errors.length === 0 && isJsonObject(tsconfig) ? tsconfig : undefined;
+}
+
+function readOwnOrInheritedOption(
+  file: string,
+  option: string,
+  optionsOf: OptionsReader,
+  ancestors: Set<string>,
+): OptionValue {
+  const tsconfig = readTsconfig(file);
+  if (!tsconfig) {
+    return UNREADABLE;
+  }
+
+  const options = optionsOf(tsconfig);
+  if (isObjectValue(options)) {
+    const value = options[option];
+    // `null` resets an inherited value to the default.
+    if (value !== undefined) {
+      return { value, file };
+    }
+  }
+
+  const extendsValue = tsconfig.extends;
+  const parents: Array<JsonValue> =
+    typeof extendsValue === 'string'
+      ? [extendsValue]
+      : Array.isArray(extendsValue)
+        ? extendsValue
+        : [];
+  // Later entries in an `extends` array override earlier ones.
+  for (const specifier of parents.toReversed()) {
+    const parent = typeof specifier === 'string' ? resolveExtends(specifier, file) : undefined;
+    if (parent === undefined) {
+      return UNREADABLE;
+    }
+    const value = readOption(parent, option, optionsOf, ancestors);
+    if (value !== undefined) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function isLocalExtends(specifier: string): boolean {
+  return path.isAbsolute(specifier) || /^\.{1,2}(?:[/\\]|$)/.test(specifier);
+}
+
+function resolveExtends(specifier: string, fromFile: string): string | undefined {
+  const dir = path.dirname(fromFile);
+  if (isLocalExtends(specifier)) {
+    const file = path.resolve(dir, specifier.replaceAll('\\', '/'));
+    // Only `.` and `..` can name a folder.
+    const isFolder = specifier === '.' || specifier === '..';
+    const candidates = isFolder ? [path.join(file, 'tsconfig.json')] : [file, `${file}.json`];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+  const require = createRequire(fromFile);
+  for (const candidate of [specifier, `${specifier}.json`, `${specifier}/tsconfig.json`]) {
+    try {
+      return require.resolve(candidate);
+    } catch {
+      // Try the next form. TypeScript resolves these forms for package `extends`.
+    }
+  }
+  return undefined;
 }

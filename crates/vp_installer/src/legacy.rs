@@ -4,8 +4,6 @@ use vp_setup::{VP_BINARY_NAME, install};
 use vp_shared::VpDirs;
 use vt_path::AbsolutePathBuf;
 
-#[cfg(windows)]
-use super::windows_path;
 use super::{cli, print_info, print_warn};
 
 pub(super) async fn install(
@@ -14,6 +12,8 @@ pub(super) async fn install(
     target_version: &str,
     platform_data: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Serialize activation with `vp upgrade` and standalone deployment.
+    let install_lock = install::lock_install_dir(&dirs.data).await?;
     let current_version = install::read_current_version(&dirs.data).await;
 
     // Same version only if the binary is intact — a corrupted install needs a full reinstall.
@@ -40,7 +40,7 @@ pub(super) async fn install(
     if !same_version {
         let install_dir = &dirs.data;
         let version_dir = install_dir.join(target_version);
-        tokio::fs::create_dir_all(&version_dir).await?;
+        let created = install::create_version_dir(&version_dir).await?;
 
         let result = install_new_version(
             opts,
@@ -52,13 +52,13 @@ pub(super) async fn install(
         )
         .await;
 
-        // On failure, clean up the partial version directory (matches vp upgrade behavior)
         if result.is_err() {
-            let _ = tokio::fs::remove_dir_all(&version_dir).await;
+            install::discard_failed_version_dir(&version_dir, created).await;
         }
 
         result?;
     }
+    drop(install_lock);
 
     // --- Post-activation setup (always runs, even for same-version repair) ---
     // All steps below are best-effort: the core install succeeded once `current`
@@ -71,7 +71,7 @@ pub(super) async fn install(
         print_warn(&format!("Shim setup failed (non-fatal): {e}"));
     }
 
-    if !opts.no_node_manager {
+    if opts.node_manager == cli::NodeManager::Enabled {
         if !opts.quiet {
             print_info("setting up Node.js and package-manager version management...");
         }
@@ -118,6 +118,8 @@ async fn install_new_version(
     if !opts.quiet {
         print_info("extracting binary...");
     }
+    // The wrapper lets a retry reuse this directory when extraction is interrupted.
+    install::generate_wrapper_package_json(version_dir, version).await?;
     install::extract_platform_package(platform_data, version_dir).await?;
 
     let binary_path = version_dir.join("bin").join(VP_BINARY_NAME);
@@ -132,12 +134,11 @@ async fn install_new_version(
         );
     }
 
-    install::generate_wrapper_package_json(version_dir, version).await?;
-
     if !opts.quiet {
         print_info("installing dependencies (this may take a moment)...");
     }
-    install::install_production_deps(version_dir, opts.registry.as_deref(), !opts.quiet).await?;
+    install::install_production_deps(version_dir, opts.registry.as_deref(), !opts.quiet, None)
+        .await?;
 
     let previous_version =
         if has_previous { install::save_previous_version(install_dir).await? } else { None };
@@ -214,7 +215,7 @@ async fn setup_bin_shims(dirs: &VpDirs) -> Result<(), Box<dyn std::error::Error>
 fn modify_path(bin_dir: &str, quiet: bool) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
-        windows_path::add_to_user_path(bin_dir)?;
+        vp_setup::windows_path::add_to_user_path(bin_dir, None)?;
         if !quiet {
             print_info("added to User PATH (restart your terminal to pick up changes)");
         }

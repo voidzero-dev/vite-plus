@@ -9,10 +9,10 @@ The unchanged guard must return before installation so --silent-if-unchanged rem
 ## `VP_PNPM_VERSION=10.18.0 vp env use pm --silent-if-unchanged`
 
 
-## `vpt stat-file $VP_HOME/package_manager/pnpm/10.18.0/pnpm/bin/pnpm --assert missing`
+## `vpt stat-file $VP_HOME/package_manager/pnpm/.cache-v1/10.18.0/$VPT_REGISTRY_KEY/pnpm/bin/pnpm --assert missing`
 
 silent unchanged mode preserves the legacy no-op behavior
 
 ```
-<home>/.vite-plus/package_manager/pnpm/<version>/pnpm/bin/pnpm: missing
+<home>/.vite-plus/package_manager/pnpm/.cache-v1/<version>/r-<key>/pnpm/bin/pnpm: missing
 ```

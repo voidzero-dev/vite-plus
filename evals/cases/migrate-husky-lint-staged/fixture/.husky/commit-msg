@@ -1,0 +1,10 @@
+msg=$(head -n 1 "$1")
+case "$msg" in
+  feat:*|fix:*|chore:*|docs:*|refactor:*|test:*)
+    exit 0
+    ;;
+  *)
+    echo "Commit message must start with feat:, fix:, chore:, docs:, refactor:, or test:" >&2
+    exit 1
+    ;;
+esac

@@ -98,7 +98,8 @@ fn is_in_managed_scope(resolved: &AbsolutePath, vp_home: Option<&AbsolutePath>) 
 /// Return `true` when `resolved` is `<...>/node_modules/.bin/<file>`. Compare
 /// the `.bin` and `node_modules` components without case sensitivity. Windows
 /// is not case-sensitive, and pnpm hoisted layouts can use different case.
-fn is_in_node_modules_bin(resolved: &AbsolutePath) -> bool {
+#[must_use]
+pub fn is_in_node_modules_bin(resolved: &AbsolutePath) -> bool {
     let mut parents = resolved.as_path().components().rev();
     parents.next(); // shim filename
     let Some(bin) = parents.next() else { return false };

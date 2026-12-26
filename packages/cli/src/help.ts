@@ -1,6 +1,12 @@
 import { documentationUrl } from './utils/documentation.ts';
-import { renderCliDoc, type CliDoc } from './utils/help.ts';
+import type { CliDoc } from './utils/help.ts';
+import { findLocalDocumentation, renderCliDoc } from './utils/help.ts';
+import { hasOwnKey } from './utils/object.ts';
 import { log, printHeader } from './utils/terminal.ts';
+
+type CommandHelpDoc = Omit<CliDoc, 'documentationUrl' | 'localDocumentation'> & {
+  docPath: `/${string}`;
+};
 
 // Tool-backed docs mirror upstream even when Vite+ overrides the documented behavior.
 const commandHelpDocs = {
@@ -46,6 +52,7 @@ const commandHelpDocs = {
           { label: '-d, --debug [feat]', description: '[string | boolean] show debug logs' },
           { label: '-f, --filter <filter>', description: '[string] filter debug logs' },
           { label: '-m, --mode <mode>', description: '[string] set env mode' },
+          { label: '--bypass-lock', description: '[boolean] disable process locks' },
           { label: '-h, --help', description: 'Display this message' },
         ],
       },
@@ -54,7 +61,7 @@ const commandHelpDocs = {
         lines: ['  vp dev', '  vp dev --open', '  vp dev --host localhost --port 5173'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/dev'),
+    docPath: '/guide/dev',
   },
   build: {
     usage: 'vp build [ROOT] [OPTIONS]',
@@ -125,6 +132,7 @@ const commandHelpDocs = {
           { label: '-d, --debug [feat]', description: '[string | boolean] show debug logs' },
           { label: '-f, --filter <filter>', description: '[string] filter debug logs' },
           { label: '-m, --mode <mode>', description: '[string] set env mode' },
+          { label: '--bypass-lock', description: '[boolean] disable process locks' },
           { label: '-h, --help', description: 'Display this message' },
         ],
       },
@@ -133,7 +141,7 @@ const commandHelpDocs = {
         lines: ['  vp build', '  vp build --watch', '  vp build --sourcemap'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/build'),
+    docPath: '/guide/build',
   },
   preview: {
     usage: 'vp preview [ROOT] [OPTIONS]',
@@ -168,16 +176,20 @@ const commandHelpDocs = {
           { label: '-d, --debug [feat]', description: '[string | boolean] show debug logs' },
           { label: '-f, --filter <filter>', description: '[string] filter debug logs' },
           { label: '-m, --mode <mode>', description: '[string] set env mode' },
+          { label: '--bypass-lock', description: '[boolean] disable process locks' },
           { label: '-h, --help', description: 'Display this message' },
         ],
       },
       { title: 'Examples', lines: ['  vp preview', '  vp preview --port 4173'] },
     ],
-    documentationUrl: documentationUrl('/guide/build'),
+    docPath: '/guide/build',
   },
   test: {
     usage: 'vp test [COMMAND] [FILTERS]... [OPTIONS]',
-    summary: ['Run tests once by default.', 'Options are forwarded to Vitest.'],
+    summary: [
+      'Run tests once by default. Import test APIs from `vite-plus/test` instead of `vitest`.',
+      'Configure under `test` in `vite.config.ts`. Options are forwarded to Vitest.',
+    ],
     sections: [
       {
         title: 'Commands',
@@ -213,7 +225,7 @@ const commandHelpDocs = {
           {
             label: '--api [port]',
             description:
-              "Specify server port. Note if the port is already being used, Vite will automatically try the next available port so this may not be the actual port the server ends up listening on. If true will be set to 51204 or 63315 in browser mode. Use '--help --api' for more info.",
+              "Specify server port. Note if the port is already being used, Vite will automatically try the next available port so this may not be the actual port the server ends up listening on. If true will be set to 51204 or 23315 in browser mode. Use '--help --api' for more info.",
           },
           {
             label: '--silent [value]',
@@ -312,6 +324,15 @@ const commandHelpDocs = {
             description: 'Run tests that are affected by the changed files (default: false)',
           },
           {
+            label: '--sinceLastRun',
+            description:
+              'Run tests with dependencies modified since their last run, plus tests that failed (default: false)',
+          },
+          {
+            label: '--lastFailed',
+            description: 'Run only the tests that failed in the last run (default: false)',
+          },
+          {
             label: '--sequence <options>',
             description:
               "Options for how tests should be sorted. Use '--help --sequence' for more info.",
@@ -335,7 +356,7 @@ const commandHelpDocs = {
               'Default hook timeout in milliseconds (default: 10000). Use 0 to disable timeout completely.',
           },
           {
-            label: '--bail <number>',
+            label: '--bail [number]',
             description: 'Stop test execution when given number of tests have failed (default: 0)',
           },
           {
@@ -386,7 +407,8 @@ const commandHelpDocs = {
           },
           {
             label: '--cache',
-            description: "Enable cache. Use '--help --cache' for more info.",
+            description:
+              'Store the results of test runs to run failed and longer test files first (default: true)',
           },
           {
             label: '--maxConcurrency <number>',
@@ -396,7 +418,7 @@ const commandHelpDocs = {
           {
             label: '--fsModuleCache',
             description:
-              'Cache transformed modules on the file system and reuse them between reruns (default: false)',
+              'Cache transformed modules on the file system and reuse them between reruns (default: true)',
           },
           {
             label: '--fsModuleCachePath <path>',
@@ -495,11 +517,14 @@ const commandHelpDocs = {
         lines: ['  vp test', '  vp test src/foo.test.ts', '  vp test watch --coverage'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/test'),
+    docPath: '/guide/test',
   },
   lint: {
     usage: 'vp lint [PATH]... [OPTIONS]',
-    summary: ['Lint code.', 'Options are forwarded to Oxlint.'],
+    summary: [
+      'Lint code. Configure under `lint` in `vite.config.ts` (including `categories`, `rules`, `options.typeAware`, `options.typeCheck`).',
+      'Options are forwarded to Oxlint.',
+    ],
     sections: [
       {
         title: 'Available positional items',
@@ -526,7 +551,7 @@ const commandHelpDocs = {
           '  Accumulate rules and categories from left to right on the command-line.',
           '  For example `-D correctness -A no-debugger` or `-A all -D no-debugger`.',
           '  The categories are:',
-          '  * `correctness` - Code that is outright wrong or useless (default)',
+          '  * `correctness` - Code that is outright wrong or useless (default: warn)',
           '  * `suspicious`  - Code that is most likely wrong or useless',
           '  * `pedantic`    - Lints which are rather strict or have occasional false positives',
           '  * `perf`        - Code that could be written in a more performant way',
@@ -638,8 +663,13 @@ const commandHelpDocs = {
           },
           {
             label: '--no-ignore',
-            description:
-              'Disable excluding files from `.eslintignore` files, --ignore-path flags and --ignore-pattern flags',
+            description: [
+              'Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:',
+              ' * `vcs` - `.gitignore` files and `.git/info/exclude`',
+              ' * `cli` - `.eslintignore` files, `--ignore-path` and `--ignore-pattern` flags (those flags are ignored even when passed)',
+              ' * `config` - `ignorePatterns` in config files',
+              ' * `all` - all of the above',
+            ],
           },
         ],
       },
@@ -721,8 +751,7 @@ const commandHelpDocs = {
           { label: '--type-aware', description: 'Enable rules that require type information' },
           {
             label: '--type-check',
-            description:
-              'Enable experimental type checking (includes TypeScript compiler diagnostics)',
+            description: 'Enable type checking (includes TypeScript compiler diagnostics)',
           },
           { label: '-h, --help', description: 'Prints help information' },
         ],
@@ -736,11 +765,14 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/lint'),
+    docPath: '/guide/lint',
   },
   fmt: {
     usage: 'vp fmt [PATH]... [OPTIONS]',
-    summary: ['Format code.', 'Options are forwarded to Oxfmt.'],
+    summary: [
+      'Format code. Configure under `fmt` in `vite.config.ts`.',
+      'Options are forwarded to Oxfmt.',
+    ],
     sections: [
       {
         title: 'Available positional items',
@@ -758,6 +790,10 @@ const commandHelpDocs = {
           {
             label: '--stdin-filepath=PATH',
             description: 'Specify the file name to use to infer which parser to use',
+          },
+          {
+            label: '--migrate=prettier',
+            description: 'Migrate Prettier config into `fmt` in `vite.config.ts`',
           },
         ],
       },
@@ -778,11 +814,21 @@ const commandHelpDocs = {
           {
             label: '--ignore-path=PATH',
             description:
-              'Path to ignore file(s). Can be specified multiple times. If not specified, .gitignore and .prettierignore in the current directory are used.',
+              'Path to ignore file(s). Can be specified multiple times. If not specified, `.prettierignore` in the current directory is used.',
           },
           {
             label: '--with-node-modules',
             description: 'Format code in node_modules directory (skipped by default)',
+          },
+          {
+            label: '--no-ignore',
+            description: [
+              'Disable ignore sources; without a value, disables `all`. Takes an optional comma-separated list of kinds attached with `=`, e.g. `--no-ignore=vcs,config`:',
+              ' * `vcs` - `.gitignore` files and `.git/info/exclude`',
+              ' * `cli` - `.prettierignore` files, `--ignore-path` flags and `!` prefixed exclude paths (those are ignored even when passed)',
+              ' * `config` - `ignorePatterns` in config files',
+              ' * `all` - all of the above',
+            ],
           },
         ],
       },
@@ -805,7 +851,7 @@ const commandHelpDocs = {
       },
       { title: 'Examples', lines: ['  vp fmt', '  vp fmt src --check', '  vp fmt . --write'] },
     ],
-    documentationUrl: documentationUrl('/guide/fmt'),
+    docPath: '/guide/fmt',
   },
   check: {
     usage: 'vp check [OPTIONS] [PATHS]...',
@@ -820,9 +866,19 @@ const commandHelpDocs = {
         rows: [
           { label: '--fix', description: 'Auto-fix format and lint issues' },
           {
+            label: '--fix-dangerously',
+            description:
+              'Auto-fix format and lint issues, including dangerous fixes and suggestions',
+          },
+          {
+            label: '--continue-on-error',
+            description: 'Run remaining checks even if an earlier check fails',
+          },
+          {
             label: '--quiet',
             description: 'Disable reporting on warnings, only errors are reported',
           },
+          { label: '--deny-warnings', description: 'Treat lint warnings as errors' },
           { label: '--no-fmt', description: 'Skip format check' },
           {
             label: '--no-lint',
@@ -838,14 +894,22 @@ const commandHelpDocs = {
       },
       {
         title: 'Examples',
-        lines: ['  vp check', '  vp check --fix', '  vp check --no-lint src/index.ts'],
+        lines: [
+          '  vp check',
+          '  vp check --fix',
+          '  vp check --continue-on-error',
+          '  vp check --no-lint src/index.ts',
+        ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/check'),
+    docPath: '/guide/check',
   },
   pack: {
     usage: 'vp pack [...files] [OPTIONS]',
-    summary: ['Build a library.', 'Options are forwarded to Vite+ Pack.'],
+    summary: [
+      'Build a library. Configure under `pack` in `vite.config.ts`.',
+      'Options are forwarded to Vite+ Pack.',
+    ],
     sections: [
       {
         title: 'Arguments',
@@ -864,6 +928,15 @@ const commandHelpDocs = {
             label: '--deps.never-bundle <module>',
             description: 'Mark dependencies as external',
           },
+          {
+            label: '--deps.always-bundle <module>',
+            description: 'Force dependencies to be bundled, can be repeated',
+          },
+          {
+            label: '--deps.only-bundle <module>',
+            description:
+              'Allow only listed dependencies to be bundled, can be repeated (--no-deps.only-bundle to disable)',
+          },
           { label: '--minify', description: 'Minify output' },
           { label: '--devtools', description: 'Enable devtools integration' },
           { label: '--debug [feat]', description: 'Show debug logs' },
@@ -875,13 +948,17 @@ const commandHelpDocs = {
             label: '-l, --logLevel <level>',
             description: 'Set log level: info, warn, error, silent',
           },
-          { label: '--fail-on-warn', description: 'Fail on warnings (default: true)' },
+          { label: '--fail-on-warn', description: 'Fail on warnings' },
           {
             label: '--no-write',
             description:
               'Disable writing files to disk, incompatible with watch mode (default: true)',
           },
           { label: '-d, --out-dir <dir>', description: 'Output directory (default: dist)' },
+          {
+            label: '--no-fixed-extension',
+            description: 'Use extensions based on package.json "type" instead of fixed .mjs/.cjs',
+          },
           { label: '--treeshake', description: 'Tree-shake bundle (default: true)' },
           { label: '--sourcemap', description: 'Generate source map (default: false)' },
           { label: '--shims', description: 'Enable cjs and esm shims (default: false)' },
@@ -906,12 +983,12 @@ const commandHelpDocs = {
           },
           {
             label: '--env-file <file>',
-            description:
-              'Load environment variables from a file, when used together with --env, variables in --env take precedence',
+            description: 'Load environment variables from a file, can be repeated',
           },
           {
             label: '--env-prefix <prefix>',
-            description: 'Prefix for env variables to inject into the bundle (default: TSDOWN_)',
+            description:
+              'Prefix for env variables to inject into the bundle (default: VITE_PACK_, TSDOWN_)',
           },
           { label: '--on-success <command>', description: 'Command to run on success' },
           { label: '--copy <dir>', description: 'Copy files to output dir' },
@@ -940,7 +1017,7 @@ const commandHelpDocs = {
         lines: ['  vp pack', '  vp pack src/index.ts --dts', '  vp pack --watch'],
       },
     ],
-    documentationUrl: documentationUrl('/guide/pack'),
+    docPath: '/guide/pack',
   },
   run: {
     usage: 'vp run [OPTIONS] [TASK_SPECIFIER] [ADDITIONAL_ARGS]...',
@@ -981,9 +1058,37 @@ const commandHelpDocs = {
             label: '--ignore-depends-on',
             description: 'Do not run dependencies specified in `dependsOn` fields',
           },
-          { label: '-v, --verbose', description: 'Show the full detailed summary after execution' },
-          { label: '--cache', description: 'Force caching on for all tasks and scripts' },
+          {
+            label: '--if-present',
+            description:
+              'Exit successfully without running anything when no selected package has the task',
+          },
+          {
+            label: '--no-bail',
+            description:
+              'Keep running other tasks after a task fails; tasks that depend on it still do not run',
+          },
+          {
+            label: '--bail',
+            description: 'Stop the run after the first task fails (default)',
+          },
+          {
+            label: '-v, --verbose',
+            description:
+              'Show the full detailed summary after execution; `-vv` also lists the inputs and outputs of each cached run',
+          },
+          {
+            label: '--cache',
+            description: [
+              'Run tasks and scripts with caching and a restricted environment',
+              'Use `cache.env` in `run.tasks` for extra variables that affect output',
+            ],
+          },
           { label: '--no-cache', description: 'Force caching off for all tasks and scripts' },
+          {
+            label: '--remote-cache <MODE>',
+            description: 'Set remote cache mode: off, read, or read-write',
+          },
           {
             label: '--log <MODE>',
             description: 'Set output mode: interleaved (default), labeled, or grouped',
@@ -996,6 +1101,16 @@ const commandHelpDocs = {
             label: '--parallel',
             description:
               'Run tasks without dependency ordering; concurrency is unlimited unless `--concurrency-limit` is specified',
+          },
+          {
+            label: '--dry-run',
+            description:
+              'Show what the run would do and whether each command would hit the cache, without running anything',
+          },
+          {
+            label: '--json',
+            description:
+              'Print JSON: every package and task without a task, or the run plan with `--dry-run`',
           },
           { label: '--last-details', description: 'Display the detailed summary of the last run' },
           { label: '-h, --help', description: 'Print help' },
@@ -1014,7 +1129,7 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/run'),
+    docPath: '/guide/run',
   },
   exec: {
     usage: 'vp exec [OPTIONS] [COMMAND]...',
@@ -1078,7 +1193,7 @@ const commandHelpDocs = {
         ],
       },
     ],
-    documentationUrl: documentationUrl('/guide/vpx'),
+    docPath: '/guide/vpx',
   },
   cache: {
     usage: 'vp cache <COMMAND>',
@@ -1087,17 +1202,17 @@ const commandHelpDocs = {
       { title: 'Commands', rows: [{ label: 'clean', description: 'Clean up all the cache' }] },
       { title: 'Options', rows: [{ label: '-h, --help', description: 'Print help' }] },
     ],
-    documentationUrl: documentationUrl('/guide/cache'),
+    docPath: '/guide/cache',
   },
-} satisfies Record<string, CliDoc>;
+} satisfies Record<string, CommandHelpDoc>;
 
-export function maybePrintCommandHelp(args: readonly string[]): boolean {
+export function maybePrintCommandHelp(args: ReadonlyArray<string>): boolean {
   const command = args[0] === 'format' ? 'fmt' : args[0];
-  const doc = commandHelpDocs[command as keyof typeof commandHelpDocs];
-  if (!doc) {
+  if (!hasOwnKey(commandHelpDocs, command)) {
     return false;
   }
 
+  const { docPath, ...doc } = commandHelpDocs[command];
   const commandArgs = args.slice(1);
   const isTopLevelHelp =
     commandArgs.length === 1 && (commandArgs[0] === '-h' || commandArgs[0] === '--help');
@@ -1106,6 +1221,12 @@ export function maybePrintCommandHelp(args: readonly string[]): boolean {
   }
 
   printHeader();
-  log(renderCliDoc(doc));
+  log(
+    renderCliDoc({
+      ...doc,
+      documentationUrl: documentationUrl(docPath),
+      localDocumentation: findLocalDocumentation(docPath),
+    }),
+  );
   return true;
 }

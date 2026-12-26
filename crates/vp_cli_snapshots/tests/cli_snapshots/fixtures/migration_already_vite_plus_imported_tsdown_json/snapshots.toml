@@ -1,0 +1,10 @@
+[[case]]
+name = "migration_already_vite_plus_imported_tsdown_json"
+vp = "global"
+skip-platforms = [{ os = "linux", libc = "musl" }]
+comment = "An existing Vite+ project reads its pack config from tsdown.config.json through an import, so migration must keep the file."
+steps = [
+  { argv = ["vp", "migrate", "--no-interactive"], continue-on-failure = true },
+  { argv = ["vpt", "stat-file", "tsdown.config.json", "--assert", "file"], comment = "the imported config is kept", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "vite.config.ts"], comment = "the import is unchanged", continue-on-failure = true },
+]

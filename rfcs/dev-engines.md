@@ -51,14 +51,16 @@ Spec semantics that matter for this RFC:
 
 ### Current Vite+ behavior
 
+Directory placeholders follow the [`VpDirs` category mapping](./directory-layout.md#category-mapping).
+
 **Node.js resolution chain** (`crates/vp_global_cli/src/commands/env/config.rs`, `crates/vp_js_runtime/src/runtime.rs`):
 
 1. `VP_NODE_VERSION` env var (session)
-2. `~/.vite-plus/.session-node-version` (session)
+2. `<STATE>/.session-node-version` (session)
 3. `.node-version` (walk up)
 4. `package.json#engines.node` (walk up)
 5. `package.json#devEngines.runtime[name="node"]` (walk up)
-6. User default (`~/.vite-plus/config.json`)
+6. User default (`<CONFIG>/config.json`)
 7. Latest LTS
 
 **Package manager detection chain** (`crates/vp_pm_cli/src/package_manager.rs`; [rfcs/package-manager-detection.md](./package-manager-detection.md) has been updated alongside this RFC and now documents the new chain):
@@ -149,7 +151,7 @@ The walk-up algorithm is unchanged: at each directory, sources are checked in th
 
 #### 2.3 `onFail` semantics
 
-> **Status:** As of this PR, `runtime.onFail` is **parsed and preserved but not yet acted on**. Managed mode always resolves and downloads the requested version (equivalent to `onFail: "download"`), and a resolution/download failure surfaces as an error regardless of the declared `onFail`. The matrix below is the intended future behavior, tracked under [Deferred / Future Work](#deferred--future-work).
+> **Status:** `runtime.onFail` is acted on only for an invalid `devEngines.runtime.version` (see the rule in section 2.4). Otherwise it is **parsed and preserved but not yet acted on**: managed mode always resolves and downloads the requested version (equivalent to `onFail: "download"`), and a resolution/download failure surfaces as an error regardless of the declared `onFail`. The matrix below is the intended future behavior, tracked under [Deferred / Future Work](#deferred--future-work).
 
 The intended semantics, once implemented: managed mode already implements the strongest remediation (`download`), so `onFail` mainly matters when remediation is impossible or when system-first mode (`vp env off`) is active:
 
@@ -198,7 +200,18 @@ ranges, it just does not author them through `vp env pin`. The alias-to-semver
 conversion table in section 5.2 applies to `vp migrate` (which preserves the
 floating intent of `.nvmrc` values), not to pin.
 
-Rule: Vite+ is lenient when **reading** (`devEngines.runtime.version` containing an alias still resolves, with a doctor warning about spec non-compliance) but strict when **writing** (only valid semver ranges or exact versions are ever written to `devEngines`).
+Rule: `devEngines.runtime.version` accepts only semver exact versions and ranges, for both reading and writing, like npm and pnpm. Vite+ does not resolve Node.js aliases (`lts`, `lts/*`, `lts/iron`, `lts/-1`, `latest`) in this field. CLI inputs such as `vp env pin lts` still accept aliases and write the resolved exact version. `.node-version` and `.nvmrc` keep their alias support.
+
+When an invalid version (an alias or any other non-semver value) would select the Node.js version, the entry's effective `onFail` applies:
+
+| `onFail`          | Invalid `devEngines.runtime.version`                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `error` (default) | Fail: `devEngines.runtime.version "lts/*" in <path> is not a valid semver range (see devEngines spec)` |
+| `download`        | Fail, as `error`: there is no version to download (npm also treats `download` as `error` here)         |
+| `warn`            | Print the same message as a warning and continue with the lower-priority sources                       |
+| `ignore`          | Continue with the lower-priority sources without a message                                             |
+
+When a valid `.node-version` in the same directory selects the version, `devEngines.runtime` is only a compatibility constraint. An invalid value then prints the warning (unless `onFail` is `ignore`) and does not fail, like a version that does not satisfy the constraint. `vp env doctor` reports the invalid value in both cases.
 
 When `.node-version` is the write target and a `devEngines.runtime` node entry also exists:
 
@@ -229,13 +242,20 @@ When **both** `packageManager` and `devEngines.packageManager` exist:
 
 #### 3.2 Resolving a `devEngines.packageManager` entry
 
-- `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. For other names (the spec leaves the namespace open): in array form, skip to the next entry; if no usable entry remains, apply the effective `onFail` of the last entry (`error` → fail with a clear message; `ignore`/`warn` → continue down the detection chain). `download` for an unsupported manager is an error.
+- `name` must be one of `pnpm`, `yarn`, `npm`, `bun`. For other names (the spec leaves the namespace open): in array form, skip to the next entry; if no usable entry remains, apply the effective `onFail` of the last entry (`error` → commands that run the package manager fail with a clear message, and the shims and `vp env` select none, except that `vp env install pm`, `vp env use pm`, and `vp env print pm` keep the error; `ignore`/`warn` → continue down the detection chain). `download` for an unsupported manager is an error.
 - `version` may be exact, a range, or absent:
   - Exact (`11.5.1`): used directly (same as the `packageManager` field path, minus hash).
   - Range (`^11.0.0`) or absent (= any):
-    1. If an already-downloaded version under `$VP_HOME/package_manager/<name>/` satisfies the range, use the highest satisfying one (offline-friendly, no network).
-    2. Otherwise resolve the latest satisfying version from the npm registry, fetching the abbreviated metadata document (`Accept: application/vnd.npm.install-v1+json`, KBs instead of the multi-MB full packument) and download it.
-  - Once a satisfying version is downloaded, step 1 short-circuits every later resolution, so the registry is only consulted while no satisfying version is cached (no separate TTL cache needed).
+    1. For a pnpm range, use the version that the env document of `pnpm-lock.yaml` locks (`importers["."].packageManagerDependencies.pnpm.version`) when it satisfies the range. pnpm 11+ writes this document first in the lockfile and, under the `download` policy, switches to the locked version on startup, whichever version launched it. Launching another version makes pnpm download the locked one again and depend on its own cache offline (#3790). Like pnpm, Vite+ reads the env document only when the file opens with a `---` line and stops at the next `---` line, so the dependency graph stays unread. An absent version stays "any": pnpm does not switch without a declared version.
+       - Vite+ predicts the decision that pnpm makes before it runs a command, and starts no pnpm process for it. It reads three settings from pnpm's sources in pnpm's order of priority: the command line (`--pm-on-fail`, `--lockfile`/`--no-lockfile`, `--lockfile-dir`, and their `--config.<key>=<value>` forms), `PNPM_CONFIG_*` environment variables (the upper-case name first; an empty value counts as unset), then `pnpm-workspace.yaml`. `pmOnFail` also comes from pnpm's global `config.yaml`, the lowest priority. That file is in `PNPM_CONFIG_HOME`, else `$XDG_CONFIG_HOME/pnpm`, else the platform default (`~/Library/Preferences/pnpm`, `%LOCALAPPDATA%\pnpm\config`, `~/.config/pnpm`). pnpm does not read `lockfile` or `lockfileDir` from the global file for this decision.
+       - Vite+ skips the lock when pnpm does not switch: `pmOnFail`, or the `onFail` of the entry, is not `download`; `lockfile` is `false`; one of the `MANAGE_PACKAGE_MANAGER_VERSIONS` environment variables is `false`; the command is global (`-g`); the command is one that pnpm exempts from version handling (`dlx`, `store`, `env`, `setup`, and similar); or the command reads pnpm's global configuration (`config`, `get`, `set`). `--location project` puts a configuration command, and a global one, back in the project, so the lock applies again. pnpm also keeps its version for an `add` of package managers only and for an `update` or `outdated` of engines only. The scan does not model these two: Vite+ launches the locked version for them, and pnpm runs the command with it.
+       - The lock belongs to the project that pnpm runs the command in. `--dir` (`-C`, `--prefix`) names that directory; without it, pnpm takes the nearest directory at or above the working directory that holds a project marker (`package.json`, `node_modules`, `pnpm-workspace.yaml`, and similar). pnpm reads the version from the manifest at the workspace root of that directory: the nearest `pnpm-workspace.yaml` above it, when its `packages` include the project or the directory has no manifest, or the directory that a `*_CONFIG_WORKSPACE_DIR` environment variable names. A project outside `packages` is standalone, and so is each project under `--ignore-workspace`, which also stops the read of `pnpm-workspace.yaml` settings. When this manifest is not the one that Vite+ resolved the range from, no lockfile selects the version.
+       - The pnpm shim and `vp env exec` look up the project from the `--dir` directory. The child keeps its working directory and its arguments, so pnpm applies a relative `--dir` once.
+       - The lockfile is in `lockfileDir` when a source sets it, else at the workspace root. A relative value from the command line or the environment resolves against the directory that pnpm runs the command in, and one from `pnpm-workspace.yaml` against the workspace root. When that directory has no usable lock, a stale lockfile at the workspace root does not select the version.
+       - The command line is that of the pnpm shim, the pnpm command that a vp command resolves to (`vp install --no-lockfile` runs `pnpm install --no-lockfile`), or the pnpm command that `vp env exec --node <version>` runs. An explicit `--package-manager` has priority over the lock and reads no command line. Arguments after `--`, and after the script or command name of `pnpm run`, `pnpm exec`, and `pnpm create`, belong to the child and do not count. pnpm also runs a first word that is not one of its commands as a script, so `pnpm build --dir ../dist` is `pnpm run build --dir ../dist` and `--dir` goes to the script. The scan holds the command names and aliases of pnpm 12.28.0 to find such a word, and skips the `recursive` and `pm` prefixes before it. Vite+ reads the command line before the `PATH` setup, so that setup and the dispatch select the same version. Commands without a pnpm command line (`vp env`, the `PATH` setup of `vp run` and `vp exec`) select the version that a plain `pnpm install` runs.
+    2. Use the highest satisfying version with a complete [`.cache-v1/<version>/r-<key>/` install](./package-manager-detection.md#installs-without-an-integrity-hash) for the configured registry. This step works offline.
+    3. Otherwise resolve the latest satisfying version from the npm registry, fetching the abbreviated metadata document (`Accept: application/vnd.npm.install-v1+json`, KBs instead of the multi-MB full packument) and download it.
+  - Overrides (`VP_PNPM_VERSION`, session defaults, explicit command specs) keep full precedence and never consult the lockfile.
   - Prereleases are excluded from range resolution, except when the requirement itself contains a prerelease marker (e.g. `^12.0.0-0`) and no stable version satisfies it.
 - `onFail` (current PR): acted on **only when no array entry names a supported package manager** (the bullet above) - `ignore`/`warn` continue down the detection chain, `error`/`download` fail. Once a supported entry is selected, its `onFail` is **not yet** consulted: a later unresolved range or download/install failure surfaces as an error rather than falling back to the next entry. Per-entry fallback (try each supported entry in order, applying its effective `onFail` on failure) is tracked under [Deferred / Future Work](#deferred--future-work).
 
@@ -336,15 +356,15 @@ A small shared Rust helper (in `vp_shared`) will own "edit one field in package.
 
 ## Spec Compliance Matrix
 
-| Spec feature                                           | Vite+ support after this RFC                                                                                                                                                               |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `runtime` (single + array)                             | Yes, for `name: "node"`; other runtimes surfaced by doctor, not managed                                                                                                                    |
-| `packageManager` (single + array)                      | Yes, for pnpm / yarn / npm / bun                                                                                                                                                           |
-| `version` optional, semver range syntax                | Yes (lenient read, strict write)                                                                                                                                                           |
-| `onFail` (`ignore` / `warn` / `error` / `download`)    | Partial: drives the unsupported-name fallthrough for `packageManager`; otherwise parsed/preserved, not yet acted on (see section 2.3 and [Deferred / Future Work](#deferred--future-work)) |
-| Array `onFail` defaults (prior `ignore`, last `error`) | Yes                                                                                                                                                                                        |
-| `os` / `cpu` / `libc`                                  | Out of scope (possible future doctor checks)                                                                                                                                               |
-| Integrity hash                                         | Not part of the spec; the `packageManager` field hash remains supported                                                                                                                    |
+| Spec feature                                           | Vite+ support after this RFC                                                                                                                                                                                                |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime` (single + array)                             | Yes, for `name: "node"`; other runtimes surfaced by doctor, not managed                                                                                                                                                     |
+| `packageManager` (single + array)                      | Yes, for pnpm / yarn / npm / bun                                                                                                                                                                                            |
+| `version` optional, semver range syntax                | Yes. `runtime`: semver only, and an invalid value follows `onFail` (section 2.4). `packageManager`: lenient read (an invalid range counts as any version, with a warning), strict write                                     |
+| `onFail` (`ignore` / `warn` / `error` / `download`)    | Partial: drives the unsupported-name fallthrough for `packageManager` and an invalid `runtime` version; otherwise parsed/preserved, not yet acted on (see section 2.3 and [Deferred / Future Work](#deferred--future-work)) |
+| Array `onFail` defaults (prior `ignore`, last `error`) | Yes                                                                                                                                                                                                                         |
+| `os` / `cpu` / `libc`                                  | Out of scope (possible future doctor checks)                                                                                                                                                                                |
+| Integrity hash                                         | Not part of the spec; the `packageManager` field hash remains supported                                                                                                                                                     |
 
 ## Non-Goals
 
@@ -357,10 +377,10 @@ A small shared Rust helper (in `vp_shared`) will own "edit one field in package.
 
 `onFail` is parsed, preserved, and validated (`vp env doctor` flags unknown values), but the full behavioral matrix is **not yet implemented** in this PR. What is and isn't acted on today:
 
-| Field            | `onFail` behavior today                                                                                                                                                                                                                   |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime`        | Not acted on. Managed mode always resolves and downloads (equivalent to `download`); failures error out regardless of `onFail`. The section 2.3 matrix is future work.                                                                    |
-| `packageManager` | Acted on only when no array entry names a supported package manager: `ignore`/`warn` continue the detection chain, `error`/`download` fail. A selected (supported) entry's `onFail` is not consulted on a later resolve/download failure. |
+| Field            | `onFail` behavior today                                                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime`        | Acted on only for an invalid `devEngines.runtime.version` (section 2.4). Otherwise managed mode always resolves and downloads (equivalent to `download`); failures error out regardless of `onFail`. The section 2.3 matrix is future work. |
+| `packageManager` | Acted on only when no array entry names a supported package manager: `ignore`/`warn` continue the detection chain, `error`/`download` fail. A selected (supported) entry's `onFail` is not consulted on a later resolve/download failure.   |
 
 The deferred behavior, in priority order:
 
@@ -410,7 +430,7 @@ Both are intentionally separated from this PR: the per-entry fallback threads `o
 
 ### Phase 5: Documentation and tests
 
-1. Update `docs/guide/env.md`, `docs/guide/install.md`, `docs/config/*` as applicable.
+1. Update `docs/guide/env.md`, `docs/guide/package-management.md`, `docs/config/*` as applicable.
 2. ~~Update [rfcs/package-manager-detection.md](./package-manager-detection.md) (move `devEngines.packageManager` from Future Enhancements into the algorithm) and [rfcs/env-command.md](./env-command.md) (resolution chain).~~ Done alongside this RFC, together with [rfcs/js-runtime.md](./js-runtime.md) and [rfcs/migration-command.md](./migration-command.md).
 3. Snap tests (local and global) covering: pin into devEngines, pin with existing `.node-version`, unpin from devEngines, install with `devEngines.packageManager` (exact, range, array, unsupported name, conflict with `packageManager` field), doctor conflict output, create/migrate output.
 4. Rust unit tests alongside the existing suites in `package_manager.rs` and `package_json.rs`.

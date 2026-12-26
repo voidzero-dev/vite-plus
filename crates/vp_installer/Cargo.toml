@@ -23,9 +23,6 @@ vp_setup = { workspace = true }
 vp_shared = { workspace = true }
 which = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
-winreg = { workspace = true }
-
 [dev-dependencies]
 vp_shared = { workspace = true, features = ["test-utils"] }
 

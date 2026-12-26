@@ -1,0 +1,39 @@
+[[case]]
+name = "migration_from_oxfmt"
+vp = "global"
+steps = [
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "package.json"],
+  ["vpt", "print-file", "format.js"],
+  ["vpt", "print-file", "types.ts"],
+]
+
+[[case]]
+name = "migration_from_oxfmt_excluded_package"
+vp = "global"
+comment = "Migration does not edit packages outside the workspace, so they keep `oxfmt` and its imports."
+steps = [
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "packages: ['packages/*', '!packages/fixtures']\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/app/package.json", "{ \"name\": \"app\", \"devDependencies\": { \"oxfmt\": \"^0.83.0\" } }\n"], snapshot = false },
+  { argv = ["vpt", "cp", "format.js", "packages/app/format.js"], snapshot = false },
+  { argv = ["vpt", "write-file", "packages/fixtures/package.json", "{ \"name\": \"fixtures\", \"devDependencies\": { \"oxfmt\": \"^0.83.0\" } }\n"], snapshot = false },
+  { argv = ["vpt", "cp", "format.js", "packages/fixtures/format.js"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "packages/app/package.json"],
+  ["vpt", "print-file", "packages/app/format.js"],
+  ["vpt", "print-file", "packages/fixtures/package.json"],
+  ["vpt", "print-file", "packages/fixtures/format.js"],
+]
+
+[[case]]
+name = "migration_from_oxfmt_commonjs"
+vp = "global"
+comment = "A migrated script still formats when it is compiled to CommonJS, where the import becomes `require('vite-plus/fmt')`."
+steps = [
+  { argv = ["vpt", "write-file", "format.cts", "import { format } from 'oxfmt';\n\nformat('source.js', 'let  a=1').then((result) => console.log(result.code));\n"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  ["vpt", "print-file", "format.cts"],
+  { argv = ["vp", "pack", "format.cts", "--format", "cjs", "--deps.never-bundle", "vite-plus/fmt"], snapshot = false },
+  ["vpt", "grep-file", "dist/format.cjs", "require(\"vite-plus/fmt\")"],
+  ["node", "dist/format.cjs"],
+]

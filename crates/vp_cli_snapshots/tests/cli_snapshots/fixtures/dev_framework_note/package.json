@@ -1,0 +1,8 @@
+{
+  "name": "astro-site",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "astro": "*"
+  }
+}

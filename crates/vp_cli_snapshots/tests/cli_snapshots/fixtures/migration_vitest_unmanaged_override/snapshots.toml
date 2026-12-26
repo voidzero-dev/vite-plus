@@ -8,3 +8,15 @@ steps = [
   { argv = ["vpt", "print-file", "pnpm-workspace.yaml"], comment = "no vitest catalog or override should be introduced", continue-on-failure = true },
   { argv = ["vp", "migrate", "--no-interactive"], comment = "unmanaged Vitest ecosystem versions remain stable on rerun", continue-on-failure = true },
 ]
+
+[[case]]
+name = "unmanaged_vitest_without_vite"
+vp = "global"
+env = { VP_OVERRIDE_PACKAGES = "{\"vite\":\"npm:@voidzero-dev/vite-plus-core@latest\"}" }
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", "{\"@vitest/ui\":\"4.0.13\",\"vitest\":\"4.0.13\"}"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  { argv = ["vpt", "print-file", "package.json"], comment = "The project keeps its Vitest and @vitest/ui versions without gaining a direct Vite dependency." },
+  { argv = ["vp", "migrate", "--no-interactive"], snapshot = false },
+  ["vpt", "print-file", "package.json"],
+]
