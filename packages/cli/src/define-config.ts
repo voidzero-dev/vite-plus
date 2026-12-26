@@ -500,6 +500,7 @@ function vitePlusVitestResolverPlugin(): PluginOption {
 
   return {
     name: 'vite-plus:vitest-resolver',
+    apply: 'serve',
     enforce: 'pre',
     config: {
       order: 'post',
@@ -731,6 +732,7 @@ function vitePlusAutoInlineMatcherPlugin(): PluginOption {
   }
   return {
     name: 'vite-plus:auto-inline-matcher-deps',
+    apply: 'serve',
     enforce: 'pre',
     config: {
       order: 'post',
@@ -956,6 +958,7 @@ const coverageGuardedVitestInstances = new WeakSet<object>();
 function vitePlusCoverageVersionGuardPlugin(): PluginOption {
   return {
     name: 'vite-plus:coverage-version-guard',
+    apply: 'serve',
     // Vitest invokes this hook via `getSortedPluginHooks('configureVitest')`.
     configureVitest(context: VitestConfigureContext) {
       const { vitest } = context;
@@ -1024,6 +1027,7 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
   const observedProjectLists = new WeakSet<object>();
   return {
     name: 'vite-plus:vitest-cache-paths',
+    apply: 'serve',
     configureVitest(context: VitestCachePathContext) {
       const { vitest } = context;
       const { projects } = vitest;
@@ -1081,6 +1085,9 @@ function vitePlusVitestCachePathsPlugin(): PluginOption {
  * The shapes overlap (both have an optional top-level `plugins` array and
  * an optional `test.server.deps.inline`), so a shared helper keeps the
  * wiring consistent.
+ *
+ * Vitest runs tests in a Vite server, so each plugin has `apply: 'serve'` and
+ * `vp build` skips it.
  */
 const VITE_PLUS_TEST_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   'vite-plus:vitest-resolver',

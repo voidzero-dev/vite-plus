@@ -7,7 +7,7 @@ import type {
   ignoreOutput as ignoreOutputImplementation,
 } from '@voidzero-dev/vite-task-client';
 import type { Plugin } from 'vite';
-import { normalizePath } from 'vite';
+import { normalizePath, resolveConfig } from 'vite';
 import { assert, afterEach, describe, expect, it, vi } from 'vitest';
 import type { VitestPluginContext } from 'vitest/node';
 import { createVitest } from 'vitest/node';
@@ -54,6 +54,26 @@ describe('defineConfig project plugin injection', () => {
     expect(pluginName(result.plugins![4])).toBe('user-existing-root-plugin');
     expect(result.plugins![0]).toHaveProperty('enforce', 'pre');
     expect(result.plugins![1]).toHaveProperty('enforce', 'pre');
+  });
+
+  it.each([
+    [
+      'serve',
+      [
+        RESOLVER_PLUGIN_NAME,
+        AUTO_INLINE_PLUGIN_NAME,
+        COVERAGE_GUARD_PLUGIN_NAME,
+        CACHE_PATHS_PLUGIN_NAME,
+      ],
+    ],
+    ['build', []],
+  ] as const)('applies its plugins during %s: %j', async (command, expected) => {
+    const config = defineConfig({ plugins: [{ name: 'user-plugin' }] });
+    const { plugins } = await resolveConfig({ ...config, configFile: false }, command);
+    const names = plugins.map(({ name }) => name);
+
+    expect(names.filter((name) => name.startsWith('vite-plus:'))).toEqual(expected);
+    expect(names).toContain('user-plugin');
   });
 
   it('injects resolver + auto-inline plugins into an inline-object project entry, preserving existing plugins', () => {
