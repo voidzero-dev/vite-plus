@@ -1,5 +1,7 @@
 //! Find the config objects of a Vite config with only the syntax of its file.
 
+use std::collections::HashMap;
+
 use ast_grep_core::{Doc, Node};
 
 use super::{
@@ -38,12 +40,7 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             read: Vec::new(),
         };
         for export in default_export_seed_nodes(root) {
-            let value = export
-                .field("value")
-                // `export = config`
-                .or_else(|| export.children().skip_while(|child| child.kind() != "=").nth(1))
-                .unwrap_or(export);
-            config.is_complete &= config.follow(&value, true);
+            config.is_complete &= config.follow(&exported_value(&export), true);
         }
         config.is_complete &= !config.objects.is_empty();
         // `module.exports.fmt = {}`
@@ -62,10 +59,12 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
             "parenthesized_expression" | "non_null_expression" => {
                 children.first().is_some_and(|value| self.follow(value, is_typed))
             }
-            "as_expression" | "satisfies_expression" => {
-                children.first().is_some_and(|value| self.follow(value, true))
+            "as_expression" | "satisfies_expression" | "type_assertion" => {
+                let expression = without_wrapper(value);
+                // `as const` makes the arrays of a new block `readonly`, and `defineConfig` rejects them.
+                let is_typed = !is_const_assertion(value);
+                expression.is_some_and(|value| self.follow(&value, is_typed))
             }
-            "type_assertion" => children.last().is_some_and(|value| self.follow(value, true)),
             "object" if is_typed => {
                 self.is_plain &= !value.children().any(|property| {
                     property.kind() == "spread_element"
@@ -126,25 +125,21 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
         if body.kind() != "statement_block" {
             return self.follow(&body, is_typed);
         }
-        let range = function.range();
-        let returns = body.dfs().filter(|node| {
-            node.kind() == "return_statement"
-                && enclosing_function(node).is_some_and(|function| function.range() == range)
-        });
         let mut is_complete = true;
-        for statement in returns {
+        for statement in returns_of(function, &body) {
             let count = self.objects.len();
             let value = named_children(&statement).into_iter().next();
             if value.as_ref().is_some_and(|value| self.follow(value, is_typed)) {
                 continue;
             }
             match value.filter(|value| value.kind() == "identifier") {
-                Some(variable) => {
+                // A spread of a Promise loses the settings, but an async function can await it.
+                Some(variable) if is_async(function) || is_object(&variable) => {
                     self.read_only.extend(self.objects.drain(count..));
                     self.add(variable);
                     self.is_plain = false;
                 }
-                None => is_complete = false,
+                _ => is_complete = false,
             }
         }
         is_complete
@@ -195,9 +190,13 @@ impl<'a, D: Doc> ConfigObjects<'a, D> {
 /// The declaration and the values of a variable of this file.
 struct Variable<'a, D: Doc> {
     values: Vec<Node<'a, D>>,
+    /// Whether `values` has each value. A parameter or a destructured variable has another one.
+    is_complete: bool,
     /// Whether the variable always has the one value in `values`.
     is_known: bool,
     is_typed: bool,
+    /// Whether the type is `UserConfig`, which excludes a Promise.
+    is_user_config: bool,
     is_used_once: bool,
 }
 
@@ -226,6 +225,8 @@ impl<'a, D: Doc> Variable<'a, D> {
         let mut hidden = Vec::new();
         let mut count = 0;
         let mut is_typed = false;
+        let mut is_user_config = false;
+        let mut is_complete = true;
         let mut values = Vec::new();
         for node in declarations {
             let scope = node.ancestors().find(|ancestor| {
@@ -239,8 +240,14 @@ impl<'a, D: Doc> Variable<'a, D> {
             if let Some(declarator) =
                 node.parent().filter(|parent| parent.kind() == "variable_declarator")
             {
-                is_typed = declarator.field("type").is_some();
+                let annotation = declarator.field("type");
+                is_typed = annotation.is_some();
+                is_user_config = annotation.is_some_and(|annotation| {
+                    annotation.text().trim_start_matches(':').trim() == "UserConfig"
+                });
                 values.extend(declarator.field("value"));
+            } else {
+                is_complete = false;
             }
         }
         let mut reads = 0;
@@ -256,8 +263,11 @@ impl<'a, D: Doc> Variable<'a, D> {
                 None => reads += 1,
             }
         }
-        let is_known = count == 1 && values.len() == 1;
-        Variable { values, is_known, is_typed, is_used_once: reads == 1 }
+        is_complete &= !values.is_empty();
+        let is_known = is_complete && count == 1 && values.len() == 1;
+        is_user_config &= count == 1;
+        let is_used_once = reads == 1;
+        Variable { values, is_complete, is_known, is_typed, is_user_config, is_used_once }
     }
 }
 
@@ -279,6 +289,115 @@ fn is_declaration<D: Doc>(node: &Node<'_, D>) -> bool {
     }
 }
 
+/// Whether each result of the default export sets the key that `sets_key` finds in an object.
+///
+/// A result with unknown properties, such as `load()`, does not count.
+pub(super) fn is_key_in_all_results<D: Doc>(
+    root: &Node<'_, D>,
+    sets_key: impl Fn(&Node<'_, D>) -> bool,
+) -> bool {
+    let mut results = HashMap::new();
+    let exports = default_export_seed_nodes(root);
+    !exports.is_empty()
+        && exports.iter().all(|export| {
+            let value = exported_value(export);
+            has_key_in_all_results(&value, &sets_key, &mut results)
+        })
+}
+
+/// `results` has the answer for each value of a variable, by its offset.
+fn has_key_in_all_results<D: Doc>(
+    value: &Node<'_, D>,
+    sets_key: &impl Fn(&Node<'_, D>) -> bool,
+    results: &mut HashMap<usize, bool>,
+) -> bool {
+    let value = without_wrappers(value);
+    let mut check = |value: &Node<'_, D>| has_key_in_all_results(value, sets_key, results);
+    match value.kind().as_ref() {
+        // `config = { ...config, base: '/' }` keeps the key.
+        "object" => value.children().any(|property| {
+            sets_key(&property)
+                || property.kind() == "spread_element"
+                    && named_children(&property).first().is_some_and(&mut check)
+        }),
+        "ternary_expression" => ["consequence", "alternative"]
+            .iter()
+            .all(|branch| value.field(branch).is_some_and(|branch| check(&branch))),
+        "await_expression" => named_children(&value).first().is_some_and(check),
+        _ if is_function(&value) => match value.field("body") {
+            Some(body) if body.kind() == "statement_block" => {
+                let mut returns = returns_of(&value, &body).peekable();
+                returns.peek().is_some()
+                    && returns
+                        .all(|statement| named_children(&statement).first().is_some_and(&mut check))
+            }
+            body => body.is_some_and(|body| check(&body)),
+        },
+        // One argument of `mergeConfig(a, b)` or `withPreset(config)` is sufficient.
+        "call_expression" => {
+            let arguments = value.field("arguments").map(|list| named_children(&list));
+            arguments.unwrap_or_default().iter().any(&mut check)
+                || value
+                    .field("function")
+                    .is_some_and(|callee| is_function(&resolve(&callee)) && check(&callee))
+        }
+        "identifier" => {
+            let variable = Variable::find(&value);
+            variable.is_complete
+                && variable.values.iter().all(|value| {
+                    let offset = value.range().start;
+                    if let Some(result) = results.get(&offset) {
+                        return *result;
+                    }
+                    // `config = withPreset(config)` reads its own variable.
+                    results.insert(offset, true);
+                    let result = has_key_in_all_results(value, sets_key, results);
+                    results.insert(offset, result);
+                    result
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether `value` is always an object, and not a Promise or a function.
+pub(super) fn is_object<D: Doc>(value: &Node<'_, D>) -> bool {
+    is_unseen_object(value, &mut Vec::new())
+}
+
+/// `seen` has the offsets of the values of variables that this already checked.
+fn is_unseen_object<D: Doc>(value: &Node<'_, D>, seen: &mut Vec<usize>) -> bool {
+    let value = without_wrappers(value);
+    match value.kind().as_ref() {
+        "object" | "await_expression" => true,
+        "ternary_expression" => ["consequence", "alternative"].iter().all(|branch| {
+            value.field(branch).is_some_and(|branch| is_unseen_object(&branch, seen))
+        }),
+        "call_expression" if is_define_config_call(&value) => value
+            .field("arguments")
+            .and_then(|list| named_children(&list).into_iter().next())
+            .is_some_and(|config| is_unseen_object(&config, seen)),
+        "call_expression" => {
+            value.field("function").is_some_and(|callee| callee.text() == "mergeConfig")
+        }
+        "identifier" => {
+            let variable = Variable::find(&value);
+            if variable.is_user_config {
+                return true;
+            }
+            variable.is_complete
+                && variable.values.iter().all(|value| {
+                    let offset = value.range().start;
+                    seen.contains(&offset) || {
+                        seen.push(offset);
+                        is_unseen_object(value, seen)
+                    }
+                })
+        }
+        _ => false,
+    }
+}
+
 /// `node` without wrappers, or the value of the variable that it reads.
 fn resolve<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
     let node = without_wrappers(node);
@@ -297,6 +416,31 @@ fn is_function<D: Doc>(node: &Node<'_, D>) -> bool {
     matches!(node.kind().as_ref(), "arrow_function" | "function_expression")
 }
 
+fn is_async<D: Doc>(function: &Node<'_, D>) -> bool {
+    function.children().any(|child| child.kind() == "async")
+}
+
+/// The `return` statements of `function`, without the ones of the functions in its `body`.
+fn returns_of<'a, D: Doc>(
+    function: &Node<'a, D>,
+    body: &Node<'a, D>,
+) -> impl Iterator<Item = Node<'a, D>> {
+    let range = function.range();
+    body.dfs().filter(move |node| {
+        node.kind() == "return_statement"
+            && enclosing_function(node).is_some_and(|function| function.range() == range)
+    })
+}
+
+/// The value of an item of `default_export_seed_nodes`.
+fn exported_value<'a, D: Doc>(export: &Node<'a, D>) -> Node<'a, D> {
+    export
+        .field("value")
+        // `export = config`
+        .or_else(|| export.children().skip_while(|child| child.kind() != "=").nth(1))
+        .unwrap_or_else(|| export.clone())
+}
+
 /// The children of `node` without punctuation and comments.
 fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
     node.children().filter(|child| child.is_named() && child.kind() != "comment").collect()
@@ -304,13 +448,23 @@ fn named_children<'a, D: Doc>(node: &Node<'a, D>) -> Vec<Node<'a, D>> {
 
 /// `node` without the parentheses and type assertions around it.
 fn without_wrappers<'a, D: Doc>(node: &Node<'a, D>) -> Node<'a, D> {
-    let inner = match node.kind().as_ref() {
+    without_wrapper(node).map_or_else(|| node.clone(), |inner| without_wrappers(&inner))
+}
+
+fn without_wrapper<'a, D: Doc>(node: &Node<'a, D>) -> Option<Node<'a, D>> {
+    match node.kind().as_ref() {
         "parenthesized_expression"
         | "as_expression"
         | "satisfies_expression"
         | "non_null_expression" => named_children(node).into_iter().next(),
         "type_assertion" => named_children(node).pop(),
         _ => None,
-    };
-    inner.map_or_else(|| node.clone(), |inner| without_wrappers(&inner))
+    }
+}
+
+/// `value as const` or `<const>value`.
+fn is_const_assertion<D: Doc>(node: &Node<'_, D>) -> bool {
+    node.children().any(|child| {
+        child.kind() == "const" || child.kind() == "type_arguments" && child.text() == "<const>"
+    })
 }

@@ -8,6 +8,7 @@ import { coerce } from 'verkit';
 
 import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
+  isConfigKeyInAllResults,
   parseConfigArgs,
   parseLiteralCommands,
   readLiteralConfig,
@@ -26,6 +27,7 @@ import { documentationUrl } from '../../utils/documentation.ts';
 import { findGitRoot } from '../../utils/git.ts';
 import { isObjectValue } from '../../utils/json-value.ts';
 import { editJsonFile, isJsonFile, readJsonFile } from '../../utils/json.ts';
+import { displayRelative } from '../../utils/path.ts';
 import { readYamlFile } from '../../utils/yaml.ts';
 import { detectConfigs } from '../detector.ts';
 import {
@@ -72,10 +74,45 @@ const UNSUPPORTED_GIT_HOOK_NAMES = [
 ];
 const SUPPORTED_GIT_HOOK_NAME_SET = new Set<string>(SUPPORTED_GIT_HOOK_NAMES);
 
-function removeReplacedStagedPackage(packageJsonPath: string): void {
-  editJsonFile<DependencyBag>(packageJsonPath, (pkg) =>
-    removeReplacedDevDependency(pkg, 'lint-staged') ? pkg : undefined,
-  );
+const LINT_STAGED_SCRIPT_CALL =
+  /\b(?:(?:npm|pnpm|yarn|bun|vp) run(?:-script)?|pnpm|yarn|vpr)\s+lint-staged(?![\w.-])/g;
+
+/** Remove `lint-staged` from the root package, unless a script still runs it. */
+function removeReplacedStagedPackage(
+  projectPath: string,
+  packages: ReadonlyArray<WorkspacePackage>,
+  report?: MigrationReport,
+): void {
+  editJsonFile<DependencyBag>(path.join(projectPath, 'package.json'), (pkg) => {
+    if (!removeReplacedDevDependency(pkg, 'lint-staged')) {
+      return undefined;
+    }
+    const manifests = new Set(
+      ['.', ...packages.map((workspacePackage) => workspacePackage.path)].map((dir) =>
+        path.join(projectPath, dir, 'package.json'),
+      ),
+    );
+    const users = [...manifests].filter((file) => {
+      const manifest: { scripts?: Record<string, string> } = fs.existsSync(file)
+        ? readJsonFile(file)
+        : {};
+      const scripts = manifest.scripts ?? {};
+      return Object.values(scripts).some((script) =>
+        // `npm run lint-staged` runs the script with this name.
+        runsLintStaged(
+          scripts['lint-staged'] ? script.replaceAll(LINT_STAGED_SCRIPT_CALL, '') : script,
+        ),
+      );
+    });
+    if (users.length === 0) {
+      return pkg;
+    }
+    warnMigration(
+      `Kept lint-staged because a script in ${users.map((file) => displayRelative(file, projectPath)).join(', ')} still runs it. Check that \`staged\` in the Vite config has its rules, change the script to \`vp staged\`, then remove lint-staged.`,
+      report,
+    );
+    return undefined;
+  });
 }
 
 export function detectLegacyGitHooksMigrationCandidate(projectPath: string): boolean {
@@ -605,6 +642,16 @@ export function installGitHooks(
   // Resolve the staged rules before installing a lifecycle script or dispatcher.
   let migratedScripts: Record<string, string> | undefined;
   const hasStagedConfig = hasStagedConfigInViteConfig(projectPath);
+  if (!hasExistingHookPolicy && hasStagedConfig) {
+    const { viteConfig } = detectConfigs(projectPath);
+    if (viteConfig && !isConfigKeyInAllResults(path.join(projectPath, viteConfig), 'staged')) {
+      warnMigration(
+        `Skipped the pre-commit hook because ${viteConfig} does not always set \`staged\`, and \`vp staged\` fails without it. Add \`staged\` to each config that it can return, then run \`vp migrate --hooks\`.`,
+        report,
+      );
+      return false;
+    }
+  }
   if (!hasExistingHookPolicy && !hasStagedConfig) {
     const pkg: DependencyBag & {
       scripts?: Record<string, string>;
@@ -686,7 +733,7 @@ export function installGitHooks(
   // vp config requires a git workspace — skip if no .git found
   if (!gitRoot) {
     if (!hasExistingHookPolicy) {
-      removeReplacedStagedPackage(packageJsonPath);
+      removeReplacedStagedPackage(projectPath, packages, report);
     }
     return true;
   }
@@ -708,7 +755,7 @@ export function installGitHooks(
       return false;
     }
     if (!hasExistingHookPolicy) {
-      removeReplacedStagedPackage(packageJsonPath);
+      removeReplacedStagedPackage(projectPath, packages, report);
     }
     if (report) {
       report.gitHooksConfigured = true;

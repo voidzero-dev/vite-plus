@@ -7,7 +7,7 @@ use vp_error::Error;
 
 mod config_objects;
 
-use config_objects::ConfigObjects;
+use config_objects::{ConfigObjects, is_key_in_all_results, is_object};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -143,7 +143,12 @@ fn property_insertion<D: Doc>(
     let lines: Vec<_> = value.trim_end().lines().collect();
     let property = format!("{config_key}: {}", lines.join(&format!("\n{indent}")));
     let [open, properties @ .., close] = children.as_slice() else {
-        let spread = format!("...{},", object.text());
+        let variable = object.text();
+        let spread = if is_object(object) {
+            format!("...{variable},")
+        } else {
+            format!("...(await {variable}),")
+        };
         let literal = format!("{{\n{indent}{spread}\n{indent}{property}\n{outer}}}");
         return vec![(object.range(), literal)];
     };
@@ -343,12 +348,28 @@ pub fn is_plain_vite_config(vite_config_content: &str) -> bool {
     ConfigObjects::find(&grep.root()).is_plain
 }
 
+/// Whether each result of the default export sets the top-level `config_key`.
+///
+/// This is `false` if a condition selects a config without the key, or if one of the results is
+/// unknown.
+pub fn is_config_key_in_all_results(vite_config_content: &str, config_key: &str) -> bool {
+    let grep = SupportLang::TypeScript.ast_grep(vite_config_content);
+    is_key_in_all_results(&grep.root(), |property| sets_key(property, config_key))
+}
+
 fn sets_key<D: Doc>(property: &Node<'_, D>, config_key: &str) -> bool {
-    match property.kind().as_ref() {
-        "pair" => property.field("key").is_some_and(|key| pair_key_matches(&key, config_key)),
-        "shorthand_property_identifier" => property.text() == config_key,
-        _ => false,
-    }
+    let key = match property.kind().as_ref() {
+        "shorthand_property_identifier" => return property.text() == config_key,
+        "pair" => property.field("key"),
+        // `get fmt() { ... }`
+        "method_definition" => property.field("name"),
+        _ => None,
+    };
+    key.is_some_and(|key| {
+        // `['fmt']: { ... }`
+        let name = if key.kind() == "computed_property_name" { key.child(1) } else { Some(key) };
+        name.is_some_and(|name| pair_key_matches(&name, config_key))
+    })
 }
 
 /// Remove a top-level key from each config object of the default export.
@@ -1205,6 +1226,11 @@ export default {
                 true,
             ),
             ("export default ci ? { fmt: {} } : load();".into(), true),
+            ("export default defineConfig(() => ({ get fmt() { return {}; } }));".into(), true),
+            ("export default defineConfig({ get 'fmt'() { return {}; } });".into(), true),
+            ("export default defineConfig({ ['fmt']: {} });".into(), true),
+            ("export default defineConfig({ get lint() { return { fmt: {} }; } });".into(), false),
+            ("export default defineConfig({ [fmt]: {} });".into(), false),
             (
                 "const withPreset = (config) => mergeConfig(base, config);\nexport default withPreset(defineConfig({ fmt: {} }));".into(),
                 true,
@@ -1227,6 +1253,98 @@ export default {
     }
 
     #[test]
+    fn test_is_config_key_in_all_results() {
+        for (source, expected) in [
+            ("export default defineConfig({ staged: {} });", true),
+            ("export default defineConfig({ ...shared, staged });", true),
+            ("module.exports = { staged: {} };", true),
+            ("export default ci ? { staged: {} } : defineConfig({ staged: {} });", true),
+            ("export default defineConfig(async () => { return { staged: {} }; });", true),
+            ("export default withPreset(defineConfig({ staged: {} }));", true),
+            ("export default mergeConfig({ staged: {} }, load());", true),
+            (
+                "export default defineConfig(async () => mergeConfig(await a, { staged: {} }));",
+                true,
+            ),
+            ("const make = () => ({ staged: {} });\nexport default make();", true),
+            (
+                "const base = { staged: {} };\nexport default mergeConfig(base, defineConfig({}));",
+                true,
+            ),
+            (
+                "let config = { staged: {} };\nif (ci) config = withCi(config);\nexport default config;",
+                true,
+            ),
+            (
+                "let config = { staged: {} };\nif (ci) config = { ...config, base: '/' };\nexport default config;",
+                true,
+            ),
+            (
+                "const make = (m) => { if (m) return make(0); return { staged: {} }; };\nexport default make(1);",
+                true,
+            ),
+            (
+                "const make = (m) => { if (m) return make(0); return {}; };\nexport default make(1);",
+                false,
+            ),
+            ("const make = createFactory({ staged: {} });\nexport default make();", false),
+            ("export default ci ? { staged: {} } : {};", false),
+            ("export default ci ? { staged: {} } : { ...shared };", false),
+            ("export default ci ? { staged: {} } : load();", false),
+            ("export default mergeConfig(base, ci ? { staged: {} } : {});", false),
+            ("export default () => { if (ci) return { staged: {} }; return {}; };", false),
+            ("export default () => { if (ci) return { staged: {} }; return; };", false),
+            ("let config = {};\nif (ci) config = { staged: {} };\nexport default config;", false),
+            ("const a = {};\nexport default ci ? mergeConfig(a, a) : { staged: {} };", false),
+            ("const a = { staged: {} };\nexport default (a) => { return a; };", false),
+            ("export default defineConfig(() => { const a = () => { return {}; }; });", false),
+            ("const config = config;\nexport default config;", true),
+            ("export default load();", false),
+            ("const staged = {};", false),
+        ] {
+            assert_eq!(is_config_key_in_all_results(source, "staged"), expected, "{source}");
+        }
+        let reassigned = format!(
+            "let config = {{ staged: {{}} }};\n{}export default config;",
+            "if (ci) config = withPreset(config);\n".repeat(30)
+        );
+        assert!(is_config_key_in_all_results(&reassigned, "staged"));
+    }
+
+    #[test]
+    fn test_merge_config_into_a_returned_variable() {
+        for (value, spread) in [
+            ("{ base: '/' }", "...config,"),
+            ("ci ? mergeConfig(a, b) : {}", "...config,"),
+            ("await load()", "...config,"),
+            ("load()", "...(await config),"),
+            ("Promise.resolve({ base: '/' })", "...(await config),"),
+            ("ci ? { base: '/' } : load()", "...(await config),"),
+            ("defineConfig(load())", "...(await config),"),
+        ] {
+            let source =
+                format!("export default async () => {{ const config = {value}; return config; }};");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert!(
+                result.content.contains(&format!("return {{\n  {spread}\n  fmt: {{}},\n}};")),
+                "{}",
+                result.content
+            );
+        }
+    }
+
+    #[test]
+    fn test_merge_config_into_a_returned_variable_with_a_type() {
+        for (ty, updated) in [("UserConfig", true), ("Promise<UserConfig>", false)] {
+            let source =
+                format!("export default () => {{ const config: {ty} = load(); return config; }};");
+            let result = merge_json_config_content(&source, "{}", "fmt").unwrap();
+            assert_eq!(result.updated, updated, "{ty}");
+            assert_eq!(result.content.contains("...config,"), updated, "{ty}");
+        }
+    }
+
+    #[test]
     fn test_merge_config_of_a_variable_in_scope() {
         for (source, expected) in [
             // The merge edits the config that `mergeConfig` gets.
@@ -1236,12 +1354,12 @@ export default {
             ),
             // Another function has a variable with the same name.
             (
-                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const { config } = load(); return config; });",
-                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const { config } = load(); return {\n  ...config,\n  fmt: {},\n}; });",
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(async () => { const { config } = load(); return config; });",
+                "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(async () => { const { config } = load(); return {\n  ...(await config),\n  fmt: {},\n}; });",
             ),
             (
-                "const config: UserConfig = {};\nexport default defineConfig((config) => { return config; });",
-                "const config: UserConfig = {};\nexport default defineConfig((config) => { return {\n  ...config,\n  fmt: {},\n}; });",
+                "const config: UserConfig = {};\nexport default defineConfig(async (config) => { return config; });",
+                "const config: UserConfig = {};\nexport default defineConfig(async (config) => { return {\n  ...(await config),\n  fmt: {},\n}; });",
             ),
             (
                 "function preview() { const config: UserConfig = {}; }\nexport default defineConfig(() => { const config: UserConfig = {}; return config; });",
@@ -1516,8 +1634,8 @@ World`) },
             ("{ // The config\n  base: '/',\n}", "{ // The config\n  fmt: {},\n  base: '/',\n}"),
             ("() => {\n  return load();\n}", "() => {\n  return load();\n}"),
             (
-                "(env) => {\n  return env;\n}",
-                "(env) => {\n  return {\n    ...env,\n    fmt: {},\n  };\n}",
+                "async (env) => {\n  return env;\n}",
+                "async (env) => {\n  return {\n    ...(await env),\n    fmt: {},\n  };\n}",
             ),
         ] {
             let source = format!("export default defineConfig({config});\n");
@@ -1569,9 +1687,34 @@ World`) },
             ),
             ("module.exports = {};\nmodule.exports.fmt = load();", 1, false),
             ("module.exports = {};\nObject.assign(module.exports, base);", 1, false),
-            ("export default defineConfig(() => { const a = load(); return a; });", 1, false),
+            ("export default defineConfig(async () => { const a = load(); return a; });", 1, false),
+            (
+                "export default defineConfig(() => { const a = mergeConfig(b, c); return a; });",
+                1,
+                false,
+            ),
             ("export default defineConfig(() => { const a = {}; return a; });", 1, false),
+            (
+                "const config = {} as const;\nexport default defineConfig(() => { return config; });",
+                1,
+                false,
+            ),
             // A merge cannot edit each result.
+            ("const config = {} as const;\nexport default defineConfig(config);", 0, false),
+            ("export default defineConfig({} as const);", 0, false),
+            ("export default defineConfig(<const>{});", 0, false),
+            ("const config = load();\nexport default () => { return config; };", 0, false),
+            (
+                "export default defineConfig(() => { const a = Promise.resolve({}); return a; });",
+                0,
+                false,
+            ),
+            (
+                "export default defineConfig(() => { const a = ci ? {} : load(); return a; });",
+                0,
+                false,
+            ),
+            ("import a from './a';\nexport default defineConfig(() => { return a; });", 0, false),
             ("const config = {};\nexport default defineConfig(config);", 0, false),
             ("export default load();", 0, false),
             ("export default withPreset({});", 0, false),
@@ -1778,7 +1921,7 @@ export default defineConfig(async ({ command, mode }) => {
         for callback in ["(env) =>", "async (env) =>", "function(env)", "async function(env)"] {
             let callback = format!(
                 "{callback} {{
-  const config = createConfig();
+  const config = mergeConfig(createConfig(), {{}});
   if (env.command === 'serve') {{ return config; }}
   return {{ server: {{ port: 4000 }} }};
 }}"
@@ -2211,6 +2354,7 @@ export default defineConfig({});"#;
     #[test]
     fn test_merge_literal_config_into_each_return() {
         let source = r"const label = '__VITE_PLUS_CONFIG__';
+const base = {};
 export default defineConfig(({ mode }) => {
   if (mode === 'test') {
     return base;
@@ -2227,6 +2371,7 @@ export default defineConfig(({ mode }) => {
         assert_eq!(
             result.content,
             r#"const label = '__VITE_PLUS_CONFIG__';
+const base = {};
 export default defineConfig(({ mode }) => {
   if (mode === 'test') {
     return {

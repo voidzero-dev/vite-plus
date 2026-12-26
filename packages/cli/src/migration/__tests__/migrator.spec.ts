@@ -13752,6 +13752,102 @@ export default { define: { RULES: JSON.stringify(rules) } };
     expect(report.warnings).toEqual([]);
   });
 
+  it.each([
+    "defineConfig(({ command }) => command === 'serve' ? { staged: {} } : { base: '/' })",
+    "defineConfig(({ command }) => { if (command === 'serve') return { staged: {} }; return {}; })",
+    'ci ? { staged: {} } : load()',
+  ])('skips the hook if only some results have a staged config: %s', (config) => {
+    writePkgAt(tmpDir, {});
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const viteConfig = `export default ${config};\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(false);
+
+    expect(fs.existsSync(path.join(tmpDir, '.vite-hooks'))).toBe(false);
+    expect(readJson(path.join(tmpDir, 'package.json'))).toEqual({});
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(report.warnings).toEqual([
+      expect.stringMatching(
+        /^Skipped the pre-commit hook because vite\.config\.ts does not always set `staged`/,
+      ),
+    ]);
+  });
+
+  it.each([
+    [{ 'check-staged': 'lint-staged' }, true],
+    [{ 'check-staged': 'vp staged' }, false],
+    [{ precommit: 'npm run lint-staged', 'lint-staged': 'vp staged' }, false],
+    [{ precommit: 'npx lint-staged', 'lint-staged': 'vp staged' }, true],
+  ])('keeps lint-staged for the scripts %j next to a staged config', (scripts, isKept) => {
+    const rules = { '*.ts': 'vp lint' };
+    writePkgAt(tmpDir, {
+      scripts,
+      devDependencies: { 'lint-staged': '^16.2.7' },
+      'lint-staged': rules,
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, 'vite.config.ts'),
+      "const config: UserConfig = { staged: { '*.js': 'vp fmt' } };\nexport default config;\n",
+    );
+    const report = createMigrationReport();
+
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toMatchObject(scripts);
+    expect(pkg['lint-staged']).toEqual(rules);
+    expect(pkg.devDependencies).toEqual(isKept ? { 'lint-staged': '^16.2.7' } : {});
+    expect(
+      report.warnings.map((warning) =>
+        warning.startsWith('Kept lint-staged because a script in package.json still runs it.'),
+      ),
+    ).toEqual(isKept ? [true] : []);
+  });
+
+  it('keeps lint-staged for a script without rules in the root', () => {
+    writePkgAt(tmpDir, { devDependencies: { 'lint-staged': '^16.2.7' } });
+    const packagePath = path.join(tmpDir, 'packages/web');
+    fs.mkdirSync(packagePath, { recursive: true });
+    writePkgAt(packagePath, { scripts: { staged: 'lint-staged --config lint-staged.json' } });
+    const report = createMigrationReport();
+
+    expect(
+      installGitHooks(tmpDir, true, report, undefined, [{ name: 'web', path: 'packages/web' }]),
+    ).toBe(true);
+
+    expect(readJson(path.join(tmpDir, 'package.json')).devDependencies).toHaveProperty([
+      'lint-staged',
+    ]);
+    expect(report.warnings).toEqual([
+      'Kept lint-staged because a script in packages/web/package.json still runs it. Check that `staged` in the Vite config has its rules, change the script to `vp staged`, then remove lint-staged.',
+    ]);
+  });
+
+  it('removes lint-staged after a first migration that moves its rules', () => {
+    writePkgAt(tmpDir, {
+      scripts: { 'lint-staged': 'lint-staged', precommit: 'npm run lint-staged && npm test' },
+      devDependencies: { 'lint-staged': '^16.2.7' },
+      'lint-staged': { '*.ts': 'vp lint' },
+    });
+    const report = createMigrationReport();
+
+    rewriteStandaloneProject(
+      tmpDir,
+      makeWorkspaceInfo(tmpDir, PackageManager.npm),
+      false,
+      true,
+      report,
+    );
+    expect(installGitHooks(tmpDir, true, report)).toBe(true);
+
+    const pkg = readJson(path.join(tmpDir, 'package.json'));
+    expect(pkg.scripts).toMatchObject({ 'lint-staged': 'vp staged' });
+    expect(pkg.devDependencies).not.toHaveProperty(['lint-staged']);
+    expect(report.warnings).toEqual([]);
+  });
+
   it('names the Vite config without its directory in `vp create`', () => {
     writePkgAt(tmpDir, {});
     fs.writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default { ...shared };\n');
@@ -14593,6 +14689,29 @@ export default defineConfig({
     expect(fs.readFileSync(path.join(conflictedDir, 'tsdown.config.ts'), 'utf8')).toBe(
       conflictedTsdownConfig,
     );
+  });
+
+  it('keeps .oxfmtrc.json if only some results of vite.config.ts have a fmt block', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{}');
+    const viteConfigPath = path.join(tmpDir, 'vite.config.ts');
+    const oxfmtPath = path.join(tmpDir, '.oxfmtrc.json');
+    fs.writeFileSync(oxfmtPath, '{ "semi": false }');
+    const mergeWith = (other: string) => {
+      const viteConfig = `export default ({ command }) => command === 'serve' ? { fmt: { singleQuote: true } } : ${other};\n`;
+      fs.writeFileSync(viteConfigPath, viteConfig);
+      const report = createMigrationReport();
+      mergeViteConfigFiles(tmpDir, true, report);
+      expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+      return report.warnings;
+    };
+
+    expect(mergeWith('{}')).toEqual([
+      expect.stringMatching(/^Preserved .* already has a fmt config\. Merge it manually\.$/),
+    ]);
+    expect(fs.existsSync(oxfmtPath)).toBe(true);
+
+    expect(mergeWith('{ fmt: {} }')).toEqual([]);
+    expect(fs.existsSync(oxfmtPath)).toBe(false);
   });
 
   it('preserves standalone .oxfmtrc.json when vite.config.ts already has a fmt block while merging absent lint', () => {

@@ -149,7 +149,7 @@ The migration merges settings into the objects that the default export of the Vi
 - A function around the config, such as `withPreset(defineConfig({}))`.
 - A computed key, such as `[key]: {}`.
 - A variable that other code can change.
-- `return config` in a function, if `config` has no type. The migration changes it to `return { ...config, fmt: {} }`.
+- `return config` in a function, if `config` has no type. The migration changes it to `return { ...config, fmt: {} }`. In an async function, it awaits a variable that can be a Promise.
 
 If the config has such code:
 
@@ -157,7 +157,9 @@ If the config has such code:
 - It does not add the default `lint`, `fmt`, and `staged` blocks, because they could replace shared settings. A warning lists the settings that you can add. `vp create`, `vp lint --init`, and `vp fmt --init` follow the same rule.
 - Without a `staged` config, it adds no pre-commit hook. Add the config, then run `vp migrate --hooks`.
 
-If the default export has a result that the migration cannot edit, such as an imported config or `createConfig()`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit.
+If the config returns different objects, such as one for `serve` and one for `build`, the migration merges settings into each of them. If only some of them already have the block, it does not change them. It keeps the source config, or adds no pre-commit hook for `staged`, and prints a warning. Add the block to the other objects.
+
+If the default export has a result that the migration cannot edit, such as an imported config, `createConfig()`, or an object with `as const`, it leaves the Vite config and the source config unchanged and prints a warning. For `tsdown.config.ts`, it adds the import to the results that it can edit.
 
 ## Pack Configuration
 

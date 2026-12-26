@@ -4532,6 +4532,14 @@ export interface InProcessCommand {
   note?: string;
 }
 
+/**
+ * Whether each result of the default export sets the top-level `config_key`.
+ *
+ * This is `false` if a condition selects a config without the key, or if one of the results is
+ * unknown.
+ */
+export declare function isConfigKeyInAllResults(viteConfigPath: string, configKey: string): boolean;
+
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
 

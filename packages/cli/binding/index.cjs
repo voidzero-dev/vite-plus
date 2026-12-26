@@ -1153,6 +1153,7 @@ module.exports.findRetainedVitestPackages = nativeBinding.findRetainedVitestPack
 module.exports.getPackageManagerOverride = nativeBinding.getPackageManagerOverride;
 module.exports.getVpDirs = nativeBinding.getVpDirs;
 module.exports.hasConfigKey = nativeBinding.hasConfigKey;
+module.exports.isConfigKeyInAllResults = nativeBinding.isConfigKeyInAllResults;
 module.exports.isDirectoryGitignored = nativeBinding.isDirectoryGitignored;
 module.exports.isPlainViteConfig = nativeBinding.isPlainViteConfig;
 module.exports.keepsPrettier = nativeBinding.keepsPrettier;

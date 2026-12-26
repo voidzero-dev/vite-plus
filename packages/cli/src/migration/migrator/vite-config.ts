@@ -22,6 +22,7 @@ import type { LiteralCommandToken } from '../../../binding/index.js';
 import {
   analyzeMigrationSource,
   hasConfigKey,
+  isConfigKeyInAllResults,
   isPlainViteConfig,
   mergeJsonConfig,
   mergeTsdownConfig,
@@ -6907,8 +6908,11 @@ function mergeAndRemoveJsonConfig(
   // run must replace it with the converted config instead. Prettier takes the
   // same decision before its conversion, see `migratePrettierToOxfmt`.
   const defaults = keyExists ? readInjectedDefaults(fullViteConfigPath, configKey) : undefined;
-  // Other code in the Vite config can also set the key. The user must check the result.
-  const isPlain = isPlainViteConfig(fullViteConfigPath);
+  // Other code in the Vite config can also set the key, or only one of its results has the key. The
+  // user must check the result.
+  const isPlain =
+    isPlainViteConfig(fullViteConfigPath) &&
+    (!keyExists || isConfigKeyInAllResults(fullViteConfigPath, configKey));
   if (keyExists && !defaults) {
     const viteConfigSource = fs.readFileSync(fullViteConfigPath, 'utf8');
     const imports = tryConfigImports(fullViteConfigPath, viteConfigSource, [`./${jsonConfigPath}`]);

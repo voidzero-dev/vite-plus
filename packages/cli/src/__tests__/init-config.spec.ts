@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
@@ -368,6 +369,10 @@ export default defineConfig({
       'skipped-existing',
     ],
     ['const config = { fmt: {} };\nexport default defineConfig(config);\n', 'skipped-existing'],
+    [
+      'const config = { base: "/" } as const;\nexport default defineConfig(config);\n',
+      'skipped-conflict',
+    ],
   ])('does not fail for a config that it cannot edit: %s', async (viteConfig, action) => {
     const projectPath = createTempDir();
     const viteConfigPath = path.join(projectPath, 'vite.config.ts');
@@ -383,6 +388,50 @@ export default defineConfig({
 
     expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
     expect(fs.existsSync(path.join(projectPath, '.oxfmtrc.json'))).toBe(false);
+  });
+
+  it.each([
+    [
+      'awaits a Promise',
+      "const config = Promise.resolve({ base: '/app/', server: { port: 3333 } });\nexport default async () => { return config; };\n",
+    ],
+    [
+      'spreads an object',
+      "const config = { base: '/app/', server: { port: 3333 } };\nexport default () => { return config; };\n",
+    ],
+  ])('keeps the settings of a returned variable: %s', async (_name, viteConfig) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.mjs');
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const inspection = inspectInitCommand('fmt', ['--migrate=prettier'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{ "semi": false }');
+
+    await applyToolInitConfigToViteConfig(inspection);
+
+    const config: { default: () => Promise<object> } = await import(
+      pathToFileURL(viteConfigPath).href
+    );
+    expect(await config.default()).toEqual({
+      base: '/app/',
+      server: { port: 3333 },
+      fmt: { semi: false },
+    });
+  });
+
+  it('does not spread a Promise', async () => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.mjs');
+    const viteConfig =
+      "const config = Promise.resolve({ base: '/app/' });\nexport default () => { return config; };\n";
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    const inspection = inspectInitCommand('fmt', ['--migrate=prettier'], projectPath);
+    const generated = path.join(projectPath, '.oxfmtrc.json');
+    fs.writeFileSync(generated, '{ "semi": false }');
+
+    await expect(applyToolInitConfigToViteConfig(inspection)).rejects.toThrow('Failed to merge');
+
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(generated)).toBe(true);
   });
 
   it('adds the Prettier settings after a spread and keeps the generated file', async () => {

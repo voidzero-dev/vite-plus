@@ -383,6 +383,16 @@ pub fn has_config_key(vite_config_path: String, config_key: String) -> Result<bo
     Ok(vp_migration::has_config_key(&content, &config_key).map_err(anyhow::Error::from)?)
 }
 
+/// Whether each result of the default export sets the top-level `config_key`.
+///
+/// This is `false` if a condition selects a config without the key, or if one of the results is
+/// unknown.
+#[napi]
+pub fn is_config_key_in_all_results(vite_config_path: String, config_key: String) -> Result<bool> {
+    let content = std::fs::read_to_string(&vite_config_path).map_err(anyhow::Error::from)?;
+    Ok(vp_migration::is_config_key_in_all_results(&content, &config_key))
+}
+
 /// Whether the config objects of the default export set all properties of the config.
 ///
 /// If not, a spread, a computed key, a function around the config, or a later change of its variable
