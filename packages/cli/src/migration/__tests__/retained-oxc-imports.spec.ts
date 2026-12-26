@@ -705,6 +705,39 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       expect(devDependencies('packages/other')).not.toHaveProperty('oxfmt');
     });
 
+    // `packages/app` and `packages/web` have the script and the config, and the root has neither.
+    it.each([
+      ['pnpm --filter app exec lint-staged --config checks.json', ['app']],
+      ['pnpm --filter app -C packages exec lint-staged --config checks.json', ['app']],
+      ['pnpm --filter app --filter web exec lint-staged --config checks.json', ['app', 'web']],
+      ['pnpm -r --filter=./packages/web exec sh check.sh', ['web']],
+      ['pnpm -r exec ./check.sh', ['app', 'web']],
+      ['yarn workspace app lint-staged --config checks.json', ['app']],
+      ['npm exec --workspace web -- lint-staged --config checks.json', ['web']],
+      ["npx -c 'lint-staged --config checks.json' -w app", ['app']],
+      // npm runs this in the root, with the program of the package.
+      ['npx --prefix packages/app lint-staged --config packages/web/checks.json', ['app']],
+      ['npx --prefix packages/app lint-staged --config checks.json', []],
+    ])('keeps the tool in the packages where the hook runs %s', (command, expected) => {
+      const packages = ['app', 'lib', 'web'];
+      write('package.json', { name: 'root', private: true });
+      for (const name of packages) {
+        write(`packages/${name}/package.json`, { name, devDependencies: { oxfmt: '^0.84.0' } });
+      }
+      for (const name of ['app', 'web']) {
+        write(`packages/${name}/checks.json`, { '*.js': 'oxfmt --check' });
+        write(`packages/${name}/check.sh`, 'npx oxfmt --check .\n');
+      }
+      writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+      rewriteMonorepo(workspace(packages.map((name) => `packages/${name}`)), true, true);
+
+      const declaring = packages.filter((name) =>
+        read(`packages/${name}/package.json`).includes('"oxfmt":'),
+      );
+      expect(declaring).toEqual(expected);
+    });
+
     it('ignores a local script that the hook only names', () => {
       write('scripts/check.sh', 'npx oxfmt --check .\n');
       writeHook(

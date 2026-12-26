@@ -1,0 +1,23 @@
+[[case]]
+name = "migration_existing_git_hook_workspace"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = """
+The pre-commit hook that stays active runs lint-staged in a workspace package. Its config is relative to that package, \
+so migration must look for `checks.json` there, and keep `oxfmt` and its config in that package.
+"""
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/pre-commit", "#!/bin/sh\npnpm --filter app exec lint-staged --config checks.json\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["git", "add", "packages/app/index.js"], snapshot = false },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "the hook passes before the migration" },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-agent", "--no-editor"], snapshot = false },
+  { argv = ["vpt", "print-file", "packages/app/package.json"], comment = "the package keeps `oxfmt`" },
+  { argv = ["vpt", "stat-file", "packages/app/.oxfmtrc.json", "--assert", "file"], comment = "and the config that the hook reads" },
+  { argv = ["vpt", "rm", "-rf", "node_modules", "packages/app/node_modules"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], snapshot = false },
+  { argv = ["git", "hook", "run", "pre-commit"], comment = "after the migration and a clean install, the same hook still passes", continue-on-failure = true },
+]

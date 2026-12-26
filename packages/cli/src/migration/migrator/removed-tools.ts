@@ -86,8 +86,10 @@ const LAUNCHERS = new Map([
     (name): [string, () => boolean] => [name, () => true],
   ),
 ]);
+// Programs that `vpx` can replace.
+const SCRIPT_TOOLS = new Set(['oxnode', 'ts-node', 'ts-node-esm', 'ts-node-transpile-only', 'tsx']);
 // Programs whose arguments are a script and what it gets.
-const RUNTIMES = new Set(['deno', 'node', 'ts-node', 'tsx', 'zx']);
+const RUNTIMES = new Set(['deno', 'node', 'zx', ...SCRIPT_TOOLS]);
 // Programs that run a file in their arguments.
 const SCRIPT_RUNNERS = new Set([
   ...RUNTIMES,
@@ -108,8 +110,8 @@ interface Place {
   cwd: string;
   /** Whether a part of `cwd` is unknown, as after `cd "$DIR"`. */
   isGuess?: boolean;
-  /** The directories of the packages that `pnpm --filter` selects, instead of the one of `cwd`. */
-  packages?: Array<string>;
+  /** Where the programs of `node_modules/.bin` are, if not at `cwd`, as after `npx --prefix app`. */
+  tools?: Place;
   /** Whether a program in `node_modules/.bin` runs by its name alone, as after `npx`. */
   hasBin?: boolean;
   /** Whether that program is from elsewhere, such as the environment that pre-commit creates. */
@@ -135,8 +137,8 @@ interface ToolRun {
   file: string;
   /** The workspace packages that can have the tool. A tool from elsewhere has none. */
   packages: ReadonlyArray<string>;
-  /** Each directory that the command can run in. */
-  directories: ReadonlyArray<string>;
+  /** Where the command runs. */
+  directory: string;
   args: ReadonlyArray<string>;
 }
 
@@ -234,7 +236,7 @@ class ToolUses {
   private enter(place: Place, dir: string): Place {
     const { cwd, isGuess = false } = place;
     if (OUTSIDE_DIRECTORY.test(dir) && !isInside(this.root, dir)) {
-      return { ...place, packages: undefined, cwd: os.tmpdir(), isGuess: false };
+      return { ...place, cwd: os.tmpdir(), isGuess: false };
     }
     const gitRoot = findGitRoot(this.root) ?? this.root;
     const target = dir
@@ -249,7 +251,6 @@ class ToolUses {
     const isAbove = isGuess && isInside(this.root, cwd) && !isInside(this.root, next);
     return {
       ...place,
-      packages: undefined,
       cwd: isCheckout || isAbove ? this.root : next,
       isGuess: isGuess || isCheckout || known !== target,
     };
@@ -259,18 +260,18 @@ class ToolUses {
    * The workspace packages that a command can run in, or none in another project. A project inside
    * the workspace can also run a `tool` that it does not have itself.
    */
-  private packagesAt({ cwd, isGuess, packages }: Place, tool?: string): Array<string> {
+  private packagesAt({ cwd, isGuess }: Place, tool?: string): Array<string> {
     // Nothing in the workspace is in a directory that a CI job creates, such as a second checkout.
     if (!isGuess && !fs.existsSync(cwd)) {
       return [];
     }
     // `cd "$ROOT/frontend"` in a repository without a package.json at its root
     if (isGuess && isInside(cwd, this.root)) {
-      return packages ?? [...this.manifests.keys()];
+      return [...this.manifests.keys()];
     }
     for (let dir = cwd; ; dir = path.dirname(dir)) {
       if (this.manifests.has(dir)) {
-        return packages ?? (isGuess ? [...this.manifests.keys()] : [dir]);
+        return isGuess ? [...this.manifests.keys()] : [dir];
       }
       const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
       if (
@@ -300,7 +301,7 @@ class ToolUses {
       tool,
       file: this.file,
       packages: place.hasOwnTools ? [] : this.packagesAt(place, tool),
-      directories: start.packages ?? [start.isGuess ? this.root : start.cwd],
+      directory: start.isGuess ? this.root : start.cwd,
       args,
     });
   }
@@ -389,7 +390,7 @@ class ToolUses {
         if (program === 'pushd') {
           pushed.push(place);
         }
-        const home = { ...place, packages: undefined, cwd: os.homedir(), isGuess: false };
+        const home = { ...place, cwd: os.homedir(), isGuess: false };
         const next = dir === '-' ? previous : dir ? this.enter(place, dir) : home;
         [place, previous] = [next, place];
       } else {
@@ -407,9 +408,11 @@ class ToolUses {
       this.readRunner(name, args, place);
       return;
     }
-    if (place.hasBin && isTool(name)) {
-      this.use(name, place, args);
-      return;
+    if (place.hasBin && (isTool(name) || SCRIPT_TOOLS.has(name))) {
+      this.use(name, place.tools ?? place, args, place);
+      if (isTool(name)) {
+        return;
+      }
     }
     for (const script of scriptsIn(name, args)) {
       this.readRunner('npm', ['run', ...script.split(' ')], place);
@@ -426,11 +429,12 @@ class ToolUses {
     // Behind `timeout 30` or `docker run --rm node`, look for the next program that is known here.
     const next = args.findIndex((arg, index) => {
       const names = [RUNNERS, WRAPPERS, LAUNCHERS, INERT];
-      const isKnown = names.some((known) => known.has(programName(arg)));
+      const program = programName(arg);
+      const isKnown = names.some((known) => known.has(program));
       return WRAPPERS.has(name)
-        ? isKnown || (place.hasBin && isTool(programName(arg)) && canRunTool(index))
-        : LAUNCHERS.has(programName(arg)) ||
-            (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
+        ? isKnown ||
+            (place.hasBin && (isTool(program) || SCRIPT_TOOLS.has(program)) && canRunTool(index))
+        : LAUNCHERS.has(program) || (args[index - 1] === '--' && (isKnown || !RUNTIMES.has(name)));
     });
     const isWrapper = next >= 0;
     for (const [index, word] of [program, ...(isWrapper ? args.slice(0, next) : args)].entries()) {
@@ -442,8 +446,8 @@ class ToolUses {
       }
       if (STAGED_PROGRAM.test(word)) {
         // Its commands find the programs in `node_modules/.bin`, even if it is from elsewhere.
-        const { cwd, isGuess, packages } = place;
-        const start = { cwd, isGuess, packages };
+        const { cwd, isGuess, tools } = place;
+        const start = { cwd, isGuess, tools };
         const configs = findConfigArgs(args.slice(index));
         for (const { value } of configs) {
           this.readScript(this.findScript(value, start), { ...start, isCommands: true });
@@ -461,7 +465,11 @@ class ToolUses {
   /** Read the arguments of a package manager, or of an executor such as `npx`. */
   private readRunner(runner: string, args: ReadonlyArray<string>, start: Place): void {
     const isNpm = runner === 'npm' || runner === 'npx';
-    let place: Place = { ...start, hasBin: true, hasOwnTools: false };
+    const origin: Place = { ...start, hasBin: true, hasOwnTools: false, tools: undefined };
+    let place = origin;
+    const selectors: Array<string> = [];
+    let isRecursive = false;
+    const shellCommands: Array<string> = [];
     let isExec = EXECUTORS.has(runner);
     let isRun = false;
     const installed: Array<string> = [];
@@ -480,13 +488,13 @@ class ToolUses {
       } else if (
         isNpm ? /^(?:-w|--workspace)$/.test(option) : /^(?:-F|--filter|workspace)$/.test(option)
       ) {
-        place = { ...place, packages: this.selectPackages(value(), place.cwd) };
+        selectors.push(value());
       } else if (/^(?:-r|--recursive|-ws|--workspaces|workspaces|foreach)$/.test(option)) {
-        place = { ...place, packages: [...this.manifests.keys()] };
+        isRecursive = true;
       } else if (/^(?:-w|--workspace-root)$/.test(option)) {
-        place = { ...place, packages: [this.root] };
+        selectors.push(this.root);
       } else if ((isNpm || isExec) && /^(?:-c|--call|--shell-mode)$/.test(option)) {
-        this.readShell(value(), place);
+        shellCommands.push(value());
       } else if (
         /^(?:-p|--(?:package|loglevel|registry|reporter|workspace-concurrency|include|exclude|from))$/.test(
           option,
@@ -503,19 +511,36 @@ class ToolUses {
         isExec = true;
       } else if (!isExec && !isRun && /^run(?:-script)?$/.test(option)) {
         isRun = true;
-      } else if (runner === 'npm' && !isExec) {
-        // `npm run format --workspace=app`
-        script = word;
       } else {
-        this.readRunnerCommand([word, ...words], place, { runner, isExec, isRun });
-        return;
+        script = word;
+        // `npm run format --workspace=app`
+        if (runner !== 'npm' || isExec) {
+          break;
+        }
+      }
+    }
+    const selected =
+      selectors.length > 0
+        ? new Set(selectors.flatMap((selector) => this.selectPackages(selector, place.cwd)))
+        : isRecursive && this.manifests.keys();
+    // npm runs a program of the `--prefix` directory in the current one.
+    const target = isNpm && isExec && place !== origin ? { ...origin, tools: place } : place;
+    // Each selected package runs the command in its own directory. Another project has none of them.
+    const places =
+      selected && this.packagesAt(place, script).length > 0
+        ? Array.from(selected, (cwd): Place => ({ ...origin, cwd, isGuess: false }))
+        : [target];
+    for (const command of shellCommands) {
+      for (const place of places) {
+        // This shell does not find the programs of the `--prefix` directory.
+        this.readShell(command, { ...place, tools: undefined });
       }
     }
     if (script !== undefined) {
-      this.readRunnerCommand([script, ...words], place, { runner, isExec, isRun });
+      this.readRunnerCommand([script, ...words], places, { runner, isExec, isRun });
       return;
     }
-    if (this.packagesAt(place).length > 0) {
+    if (places.some((place) => this.packagesAt(place).length > 0)) {
       for (const tool of installed) {
         this.installed.add(tool);
       }
@@ -524,17 +549,19 @@ class ToolUses {
 
   private readRunnerCommand(
     [name, ...args]: Array<string>,
-    place: Place,
+    places: ReadonlyArray<Place>,
     { runner, isExec, isRun }: { runner: string; isExec: boolean; isRun: boolean },
   ): void {
-    const packages = this.packagesAt(place);
+    const packages = places.flatMap((place) => this.packagesAt(place));
     // `pnpm eslint` and `yarn run eslint` run a script of that name first.
     const isShorthand =
       runner !== 'npm' &&
       !(isRun && runner === 'pnpm') &&
       !packages.some((dir) => this.manifests.get(dir)?.scripts?.[name] !== undefined);
     if (isExec || isShorthand) {
-      this.readCommand([name, ...args], place);
+      for (const place of places) {
+        this.readCommand([name, ...args], place);
+      }
       return;
     }
     const forwarded = args.map((arg) => ` '${arg.replaceAll("'", '')}'`).join('');
