@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -605,6 +605,44 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
   return result.status === 0 ? result.stdout?.toString().trim() : '';
 }
 
+/**
+ * SHA-256 of each file that Husky 9.1.3 to 9.1.7 write to `.husky/_`, by file
+ * name. These files only call the hooks in `.husky/`, so they hold no checks of
+ * the project. The files of other versions need an explicit replacement.
+ */
+const GENERATED_HUSKY_FILE_HASHES = new Map<string, Array<string>>([
+  ['.gitignore', ['684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1']],
+  ['h', ['70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680']],
+  [
+    'husky.sh',
+    [
+      // 9.1.3
+      'ce73c58739f81ba56686a0be0d956abcfde81f63662ee5769581a82d6b9bee91',
+      // 9.1.4 to 9.1.7
+      '21122903fca7209a13c991e5be68780636e28f1b8f0ae7ea07ed0065dfe37268',
+    ],
+  ],
+  // Husky writes the same stub for each hook.
+  ...SUPPORTED_GIT_HOOK_NAMES.map((name): [string, Array<string>] => [
+    name,
+    ['34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2'],
+  ]),
+]);
+
+function isGeneratedHuskyFile(directory: string, name: string): boolean {
+  const hashes = GENERATED_HUSKY_FILE_HASHES.get(name);
+  if (!hashes) {
+    return false;
+  }
+  try {
+    const contents = readFileSync(join(directory, name));
+    return hashes.includes(createHash('sha256').update(contents).digest('hex'));
+  } catch {
+    // A file that cannot be read is not known to be unchanged.
+    return false;
+  }
+}
+
 type HuskyReplacement =
   | { kind: 'automatic' }
   | { kind: 'explicit' }
@@ -641,11 +679,12 @@ function getHuskyReplacement(
   ) {
     return blocked('repository has multiple git worktrees sharing git config');
   }
-  let hasEntries = false;
+  let hasCustomEntries = false;
   try {
     const huskyDir = join(location.toplevel, '.husky');
     const activeHooksDir = resolve(location.toplevel, normalized);
-    // Never inspect script contents or infer that leftover files are generated.
+    // Husky ignores `.husky/_` in Git, so its files stay in existing clones. Only
+    // unchanged generated files may go inactive without an explicit replacement.
     // An explicit replacement may stop custom checks, but must not bypass the
     // path/link protections or write through any of the old files.
     for (const directory of [huskyDir, join(huskyDir, '_')]) {
@@ -656,21 +695,19 @@ function getHuskyReplacement(
       if (!stats.isDirectory() || stats.isSymbolicLink()) {
         return blocked('existing Husky directory contains unsupported links or nested directories');
       }
-      const names = readdirSync(directory);
-      if (directory === activeHooksDir && names.length > 0) {
-        hasEntries = true;
-      }
-      for (const name of names) {
+      for (const name of readdirSync(directory)) {
         if (directory === huskyDir && name === '_') {
+          // Husky 9 selects `.husky/_`, so a path of `.husky` is not a setup that it left.
+          hasCustomEntries ||= directory === activeHooksDir;
           continue;
         }
-        hasEntries = true;
         const entry = lstatSync(join(directory, name));
         if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink > 1) {
           return blocked(
             'existing Husky directory contains unsupported links or nested directories',
           );
         }
+        hasCustomEntries ||= directory === huskyDir || !isGeneratedHuskyFile(directory, name);
       }
     }
   } catch {
@@ -745,7 +782,7 @@ function getHuskyReplacement(
   if (replaceHusky) {
     return { kind: 'explicit' };
   }
-  return hasEntries ? { kind: 'non-empty' } : { kind: 'automatic' };
+  return hasCustomEntries ? { kind: 'non-empty' } : { kind: 'automatic' };
 }
 
 function unsetScopedHooksPath(scope: 'local' | 'worktree'): InstallResult | null {
@@ -865,19 +902,16 @@ export function install(dir?: string, options: InstallOptions = {}): InstallResu
     !hooksPathsEqual(existingHooksPath, location.target, location.toplevel)
   ) {
     replacement = getHuskyReplacement(existingHooksPath, location, options.replaceHusky === true);
-    if (
-      replacement === null ||
-      replacement.kind === 'non-empty' ||
-      replacement.kind === 'blocked'
-    ) {
-      const guidance =
-        replacement?.kind === 'non-empty'
-          ? `. Vite+ hooks at ${displayHooksDir(location)} are not active. Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`
-          : replacement?.kind === 'blocked'
-            ? `: ${replacement.reason}`
-            : '';
+    if (replacement?.kind === 'non-empty') {
       return {
-        message: `core.hooksPath is already set to "${existingHooksPath}", skipping${guidance}`,
+        message: `Vite+ hooks at ${displayHooksDir(location)} are not running in this clone because core.hooksPath is still "${existingHooksPath}". Migrate any custom Husky checks, then run \`vp hooks enable --replace-husky\` (with the same --hooks-dir if customized). Switching stops running hooks from "${existingHooksPath}"; the old files are preserved.`,
+        isError: false,
+      };
+    }
+    if (replacement === null || replacement.kind === 'blocked') {
+      const reason = replacement ? `: ${replacement.reason}` : '';
+      return {
+        message: `core.hooksPath is already set to "${existingHooksPath}", skipping${reason}`,
         isError: false,
       };
     }
