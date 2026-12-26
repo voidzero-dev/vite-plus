@@ -1,0 +1,10 @@
+{
+  "name": "env-default-system-alias",
+  "private": true,
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "lts/*"
+    }
+  }
+}

@@ -285,6 +285,7 @@ their single root. The presence of `~/.vite-plus` alone is insufficient.
   // Alternatively, use aliases:
   // "defaultNodeVersion": "lts"     // Always use latest LTS
   // "defaultNodeVersion": "latest"  // Always use latest (not recommended)
+  // "defaultNodeVersion": "system"  // Use the next node on PATH after the shims
 
   // Node.js mode: controls how all vp commands and shims resolve Node.js
   // Set via: vp env on (managed) or vp env off (system_first)
@@ -418,6 +419,7 @@ When resolving which Node.js version to use, vite-plus checks the following sour
 
 6. **User default** (`<CONFIG>/config.json`)
    - Set via `vp env default <version>`
+   - `system` selects the next `node` on PATH after the shims (see [Default `system`](#default-system))
 
 7. **System default** (latest LTS)
    - Fallback when no version source is found
@@ -432,7 +434,7 @@ Without a system npm, the npm of the selected Node.js release runs the template 
 
 After `vp env off npm`, a system npm on PATH goes before the npm of each Node.js release. It keeps that position on the selected release, whichever package manager the new project uses. A new npm project gets the version of that system npm.
 
-Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the resolved version in an existing monorepo, and when it finds no matching release, cannot download it, or cannot start it. If no release is available for the version that the package manager selected, `vp create` passes the original specifier to `vp dlx`. For a template without a version, npm can then select an older version that supports the resolved Node.js version.
+Sources 0 to 5 are a choice for the session or the project, so `vp create` keeps them. It also keeps the system Node.js of the default `system`, and it keeps the resolved version in an existing monorepo, and when it finds no matching release, cannot download it, or cannot start it. If no release is available for the version that the package manager selected, `vp create` passes the original specifier to `vp dlx`. For a template without a version, npm can then select an older version that supports the resolved Node.js version.
 
 The selection does not change the user default and writes no Node.js version to the new project. If the project declares no version, the summary suggests a `vp env pin` command. After `vp env off npm`, and without such a system npm, a new project gets the npm version of the Node.js release that installs it, also when `VP_PACKAGE_MANAGER` names another version. With `--keep-existing`, the version files that the target already has can select that release. If that release cannot be downloaded, `vp create` declares npm without a version, so a later install accepts its npm.
 
@@ -563,10 +565,11 @@ existing `PrependOptions` policy.
 It prevents loops between multiple installations in system-first mode and is
 preserved through `vp env exec`.
 
-Under `VP_BYPASS`, the managed shims can come before another version manager on
-PATH. A manager without a selected version runs the next tool on PATH, which is
-the Vite+ shim again. Each shim therefore records the system tool that it runs
-in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
+Under `VP_BYPASS` and for the [default `system`](#default-system), the managed
+shims can come before another version manager on PATH. A manager without a
+selected version runs the next tool on PATH, which is the Vite+ shim again. Each
+shim therefore records the system tool that it runs in `VP_BYPASS_HANDOFF`, and
+the next shim reads the record:
 
 - If the tool, the arguments, or the working directory differ, a program ran. The
   shim searches PATH from the start, because a manager can select a version for a
@@ -591,15 +594,15 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
   global package can ignore `--version` and start its normal work, so the same rule
   applies to it.
 - After 50 nested tools, each within 10 seconds of the previous one, the shim
-  fails and names the directory to add to `VP_BYPASS`. This stops a manager that
-  adds an argument to every call, or that starts a new process for the binary of a
-  global package.
+  fails and names the directory. Under `VP_BYPASS`, the user can add it to the
+  variable. This stops a manager that adds an argument to every call, or that
+  starts a new process for the binary of a global package.
 
 The limit counts nested runs. A manager without a version that runs several
 different `node` commands for each call can therefore still start many processes.
 The shim cannot stop a manager that clears the environment, because the record is
-lost. A manager that reads `node --version` from the next `node` to select a
-version gets the fixed answer while the shim asks it. The shim can then skip the
+lost. A manager that runs the next `node` with the arguments of the question, to
+select a version from the output, gets the fixed answer. Vite+ can then skip the
 manager although it selects a version.
 
 ## Design Decisions
@@ -686,7 +689,7 @@ The resolution order is below. 2–5 are checked in the current directory, walki
 3. `package.json#devEngines.runtime`
 4. `package.json#engines.node`
 5. `.nvmrc`
-6. **User Default**: Configured via `vp env default <version>` (stored in `<CONFIG>/config.json`)
+6. **User Default**: Configured via `vp env default <version>` (stored in `<CONFIG>/config.json`), or the system Node.js for `system`
 7. **System Default**: Latest LTS version
 
 ### Installation Failure
@@ -968,11 +971,56 @@ $ vp env default 22.13.0
 $ vp env default lts
 ✓ Default Node.js version set to lts (currently 22.13.0)
 
+# Use the system Node.js in directories without a project version
+$ vp env default system
+✓ Default Node.js version set to system (currently 22.13.0)
+
 # When no default is configured
 $ vp env default
 No default version configured. Using latest LTS (22.13.0).
   Run 'vp env default <version>' to set a default.
 ```
+
+#### Default `system`
+
+A user can have a system Node.js and want managed versions only in projects that
+declare one. `vp env default system` does this without a new mode: the shims stay
+first on PATH, and only the last step of the resolution changes. The default
+applies only in managed mode, because system-first mode already searches PATH, in
+projects with a version too.
+
+- **`node` shim**: It runs the next `node` on PATH outside Vite+, with the
+  `VP_BYPASS_HANDOFF` record. PATH stays the same for the child, so a process that
+  starts another `node` in a pinned project gets the managed version. If PATH has
+  no other `node`, the shim runs the latest LTS.
+- **npm shims and `vp` commands**: These need the path of the executable. If the
+  file on PATH has no Node.js headers beside it, Vite+ asks it with
+  `-p process.execPath` and `VP_SYSTEM_TOOL_QUERY`, because it can be a version
+  manager that selects another file for each directory. If the manager comes back
+  to the shim, Vite+ skips it and asks the next `node` on PATH. A failure of the
+  manager is an error.
+- **Child PATH**: Scripts of a package manager or a task keep the Node.js of their
+  parent. The shims come before the system Node.js, so on Unix a directory in
+  `<CACHE>/system-node` that contains only a link to `node` goes first. The
+  directory of the system Node.js can contain unrelated tools. Windows restricts
+  links, so its directory goes first there, and its global packages come before
+  the shims in scripts. `vp env print` prints the same directory, so npm and the
+  other tools stay the shims.
+- **Ignored version**: An invalid project version, such as `lts/*` in
+  `devEngines.runtime` with `onFail` set to `warn`, selects no version. A shim
+  reports it at most once an hour, because the output of the tool must stay as it
+  is. `vp` commands report it each time.
+- **`node_modules`**: The `engines.node` of an installed package is the range that
+  it supports. The search for a project version starts at the directory that
+  contains `node_modules`.
+- **Directory without `package.json`**: Package manager commands such as `vp dlx`
+  run on the managed Node.js of the CLI there, with every other default. The
+  default `system` applies to them, because it needs no managed version.
+- **No managed version**: Global packages and the JavaScript of the global CLI
+  need a managed version, and use the latest LTS.
+- **`VP_ENV_FORBIDDEN=1`**: The shims fail and search no PATH, so the default
+  `system` does not apply. `vp env default` checks only the first `node` on PATH. If
+  that is the shim, the command suggests `vp env off node`.
 
 ### Node.js Mode Commands
 
@@ -1733,7 +1781,8 @@ The `vp env clean` command reclaims space used by managed runtime and package-ma
 ### Behavior
 
 - Preserves the Node.js version currently resolved for the working directory.
-- Preserves the configured global default Node.js version, when one is set.
+- Preserves the configured global default Node.js version, when one is set. The default `system` names no version, so the command preserves the versions that global packages and the JavaScript of the global CLI run on.
+- Does not look for the latest LTS when the default `system` selects a system Node.js.
 - Removes other managed Node.js versions and abandoned downloads.
 - Keeps the configured default for each package manager and the versions selected by `vp` and its shims. These versions can differ. If Vite+ cannot resolve them, it skips that package manager.
 - Removes all copies of unused package-manager versions across registries and integrity pins. Each removed version counts once.
@@ -1788,8 +1837,8 @@ With a project integrity hash, new installs use `p-<key>` instead. The key inclu
 | `VP_LOG`                 | Log level: debug, info, warn, error                                                             | `warn`  |
 | `VP_DEBUG_SHIM`          | Enable extra shim diagnostics                                                                   | unset   |
 | `VP_BYPASS`              | PATH-style list of bin dirs to skip when finding system tools; set `=1` to bypass shim entirely | unset   |
-| `VP_BYPASS_HANDOFF`      | **Internal**: Records the last system tool that a shim ran under `VP_BYPASS`                    | unset   |
-| `VP_SYSTEM_TOOL_QUERY`   | **Internal**: Set when a shim asks a tool on PATH whether it runs the shim again                | unset   |
+| `VP_BYPASS_HANDOFF`      | **Internal**: Records the last system tool that a shim ran                                      | unset   |
+| `VP_SYSTEM_TOOL_QUERY`   | **Internal**: Marks the run that asks a tool on PATH for its version or its executable          | unset   |
 | `VP_PATH_INJECTED_TOOLS` | **Internal**: Records tools with real binary directories injected into PATH                     | unset   |
 | `VP_ENV_USE_EVAL_ENABLE` | **Internal**: Set by shell wrappers to signal that `vp env use` output will be eval'd           | unset   |
 
