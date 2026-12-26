@@ -57,14 +57,14 @@ if (!args.quiet) {
 // Node.js owns signal handling here. Forward termination signals to the engine, which kills
 // the tasks and restores the original state before the run ends. The engine cannot stop a
 // function command or task object that never settles, so a second signal while it waits for
-// one exits at once and leaves the backup in place. Otherwise the restore is already under
+// one exits at once and leaves a backup in place. Otherwise the restore is already under
 // way, and exiting early would orphan tasks that are still being stopped.
 let signals = 0;
 const onSignal = () => {
   signals += 1;
   if (signals > 1 && stagedWaitingOnJavascript()) {
     process.stderr.write(
-      '✖ Stopped while a JavaScript function or task was still running. The original state is backed up: list it with `git for-each-ref refs/staged-backup/`.\n',
+      '✖ Stopped while a JavaScript function or task was still running. If there is a backup of the original state, `git for-each-ref refs/staged-backup/` lists it.\n',
     );
     process.exit(130);
   }

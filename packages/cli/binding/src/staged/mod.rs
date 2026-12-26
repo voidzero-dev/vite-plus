@@ -9,8 +9,8 @@
 mod report;
 
 use std::sync::{
-    Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use napi::{
@@ -96,10 +96,18 @@ pub struct StagedRunOptions {
 
 /// Cancellation for the run in progress. JavaScript calls `cancel_staged` from its signal
 /// handlers: Node.js owns SIGINT, SIGTERM, and SIGHUP in this process.
-static ACTIVE_RUN: Mutex<Option<CancelToken>> = Mutex::new(None);
-/// Set by a signal that arrives after JavaScript installed its handlers but before
-/// `run_staged` registered the run, so that signal is not lost.
-static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
+static CANCELLATION: Mutex<Cancellation> = Mutex::new(Cancellation { run: None, early_signals: 0 });
+
+struct Cancellation {
+    run: Option<CancelToken>,
+    /// Signals that arrived after JavaScript installed its handlers but before `run_staged`
+    /// registered the run. The engine counts signals, so none may be lost.
+    early_signals: u32,
+}
+
+fn cancellation() -> MutexGuard<'static, Cancellation> {
+    CANCELLATION.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Number of engine threads waiting for a JavaScript function command or task object.
 static WAITING_ON_JAVASCRIPT: AtomicUsize = AtomicUsize::new(0);
@@ -114,9 +122,10 @@ pub fn staged_waiting_on_javascript() -> bool {
 /// Stop the run in progress: kill its tasks and restore the original state.
 #[napi]
 pub fn cancel_staged() {
-    CANCEL_REQUESTED.store(true, Ordering::Release);
-    if let Some(cancel) = ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-        cancel.cancel();
+    let mut cancellation = cancellation();
+    match &cancellation.run {
+        Some(run) => run.cancel(),
+        None => cancellation.early_signals += 1,
     }
 }
 
@@ -164,9 +173,12 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
     };
 
     let cancel = CancelToken::new();
-    *ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
-    if CANCEL_REQUESTED.load(Ordering::Acquire) {
-        cancel.cancel();
+    {
+        let mut cancellation = cancellation();
+        for _ in 0..std::mem::take(&mut cancellation.early_signals) {
+            cancel.cancel();
+        }
+        cancellation.run = Some(cancel.clone());
     }
 
     // The engine blocks on processes and on JavaScript callbacks, so it runs on its own
@@ -178,8 +190,7 @@ pub async fn run_staged(options: StagedRunOptions) -> Result<u32> {
         let _ = tx.send(exit_code);
     });
     let exit_code = rx.await;
-    *ACTIVE_RUN.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    CANCEL_REQUESTED.store(false, Ordering::Release);
+    cancellation().run = None;
     // Only reachable in builds that unwind: release builds abort on panic.
     exit_code.map_err(|_| napi::Error::from_reason("The staged engine thread panicked"))
 }

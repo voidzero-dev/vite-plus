@@ -168,13 +168,13 @@ impl StagedReporter {
                 // Function commands that throw or return invalid commands report their own
                 // message, already formatted.
                 self.error(message);
-                self.print_kept_edits(recovery.as_ref());
+                self.print_recovery_of_error(recovery.as_ref());
                 self.print_outputs(&outputs, true);
                 return 1;
             }
             Err(error) => {
                 self.error(&self.paint(&red, &format!("✖ {error}")));
-                self.print_kept_edits(recovery.as_ref());
+                self.print_recovery_of_error(recovery.as_ref());
                 self.print_outputs(&outputs, true);
                 return 1;
             }
@@ -257,23 +257,40 @@ impl StagedReporter {
     /// Where the unstaged edits are that a run without revert could not merge back into the
     /// tasks' changes. Printed even with `--quiet`, like lint-staged's restore hint.
     fn print_recovery(&self, result: &Result<RunOutcome, EngineError>) {
-        let recovery = result.as_ref().ok().and_then(|outcome| outcome.recovery.as_ref());
-        self.print_kept_edits(recovery.filter(|recovery| !recovery.restored));
-    }
-
-    fn print_kept_edits(&self, recovery: Option<&RecoveryInfo>) {
-        let Some(recovery) = recovery else { return };
+        let Ok(RunOutcome { recovery: Some(recovery), .. }) = result else {
+            return;
+        };
+        if recovery.restored {
+            return;
+        }
         if let Some(patch) = &recovery.patch_path {
             self.notice("Unstaged changes have been kept back in a patch file:");
             self.notice(&patch.display().to_string());
         }
-        if let (Some(backup_ref), Some(commit), true) =
-            (&recovery.backup_ref, &recovery.backup_commit, recovery.stash_compatible)
-        {
-            self.notice(&format!(
-                "The original state is backed up in {backup_ref}. To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
+        self.print_backup(recovery);
+    }
+
+    /// The rollback may have put the unstaged edits back before it failed, so this does not say that
+    /// they are missing.
+    fn print_recovery_of_error(&self, recovery: Option<&RecoveryInfo>) {
+        let Some(recovery) = recovery else { return };
+        if let Some(patch) = &recovery.patch_path {
+            self.notice("This patch file has the unstaged changes that conflict with the tasks:");
+            self.notice(&patch.display().to_string());
+        }
+        self.print_backup(recovery);
+    }
+
+    fn print_backup(&self, recovery: &RecoveryInfo) {
+        let Some(backup_ref) = &recovery.backup_ref else { return };
+        let mut notice = format!("The original state is backed up in {backup_ref}.");
+        // Before the first commit, there is no HEAD to apply it to.
+        if let (Some(commit), true) = (&recovery.backup_commit, recovery.stash_compatible) {
+            notice.push_str(&format!(
+                " To restore it, create a worktree at HEAD and run there: git stash apply --index {commit}"
             ));
         }
+        self.notice(&notice);
     }
 
     /// Task output goes to stderr after a failure and to stdout otherwise, even with `--quiet`.
