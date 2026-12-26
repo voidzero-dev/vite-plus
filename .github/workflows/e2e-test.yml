@@ -12,6 +12,7 @@ on:
       - main
     paths-ignore:
       - '**/*.md'
+      - 'crates/vp_cli_snapshots/tests/cli_snapshots/fixtures/**'
   pull_request:
     types: [opened, synchronize, labeled]
 
