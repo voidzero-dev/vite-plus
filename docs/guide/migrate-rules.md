@@ -103,7 +103,7 @@ export default {
 
 Scripts, lint-staged commands, and tasks that pass one of these files with `-c` or `--config` pass `vite.config.ts` instead. Migration prints a warning for a command that it cannot update, such as one with a variable in the path.
 
-If migration keeps lint-staged, for example in a project with [Husky](./migrate.md#git-hook-tools), it leaves the lint-staged commands unchanged and keeps the `oxlint` or `oxfmt` dependency that they run. To move to Vite+, replace `oxlint` with `vp lint` and `oxfmt` with `vp fmt` in them, and pass `vite.config.ts`.
+If migration keeps lint-staged, for example in a project with [Husky](./migrate.md#git-hook-tools), it leaves the lint-staged commands unchanged and keeps the `oxlint`, `oxfmt`, or `vitest` dependency that they run. To move to Vite+, replace `oxlint` with `vp lint` and `oxfmt` with `vp fmt` in them, and pass `vite.config.ts`.
 
 If a composite project, such as `tsconfig.node.json`, lists `vite.config.ts`, migration adds the config and the local files that it imports to the list.
 
@@ -137,6 +137,8 @@ The first `vp migrate` merges `.oxlintrc.json(c)` and `.oxfmtrc.json(c)` into th
 | `oxfmt -c packages/app/.oxfmtrc.json` (root)    | `vp fmt -c packages/app/vite.config.ts` |
 
 If another file or script names a merged config, such as a CI workflow, a `prelint` script or its Node.js helper, or a custom Oxlint config, the migration keeps the JSON file and the `-c` flags that select it, and lists the files that use it. Such a file or script can write new rules to the JSON file before a tool reads it. Commands in the Vite config, such as `staged` and `run.tasks`, count as other uses because they can run in another directory. The migration searches the project directory and the files that the scripts name, so a match in a code comment also keeps the file. A workflow outside the project directory, other files in gitignored directories, Markdown files, and lockfiles do not count. A `package.json` script that selects the separate config of a workspace package, such as `npx oxfmt -c .oxfmtrc.json`, does not keep the root config. The same command in a lint-staged config does, because lint-staged can run it in the root.
+
+The migration also keeps a config that your Git hooks read without naming it. While your [existing hooks](/guide/migrate#git-hook-tools) stay active, an `oxlint` or `oxfmt` command in a hook, in the config of a hook tool, in a lint-staged or nano-staged config, or in a script that one of them starts finds the JSON file on its own.
 
 Commands without `-c` read the Vite config, and a command that still selects a kept JSON file does not see later edits to the Vite config. Update the listed files. Delete the JSON file when no other config `extends` it and no symlink leads to it. If the Vite config already had a `lint` or `fmt` block, the migration did not merge the JSON settings, so merge them manually first. Later `vp migrate --full` runs do not merge a kept JSON file again. If you change the file, they ask you to merge it manually. They recognize the file by a `// vp migrate: merged` comment in the Vite config, so if you delete the file, delete the comment too.
 
@@ -302,9 +304,16 @@ What happens to each toolchain dependency, at a glance:
 
 Vite+ bundles Oxlint, Oxfmt, tsdown, `@vitest/browser`, and `@vitest/browser-preview`, so migration removes their `devDependencies` entries. It keeps `oxlint` or `oxfmt` when an import of the package remains after the migration, such as `defineConfig` in an `oxlint.config.ts` that migration [left alone](#oxlint-and-oxfmt-typescript-configs), or when a lint-staged command that migration keeps runs the tool. A package that also lists one of them in `dependencies`, `optionalDependencies`, or `peerDependencies` keeps every declaration of it, including the development copy. Such a package publishes or runs the tool, and its consumers may not use Vite+. A tsdown plugin, for example, keeps `tsdown` as a peer and as the devDependency it tests against. Its `tsdown` imports also stay unchanged instead of moving to `vite-plus/pack`. Migration also keeps the catalog entries for these declarations, so a kept `catalog:` reference still resolves. A package also keeps `tsdown` for a script that [passes a config file to it](#package-script-rewrite-rules).
 
-The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier and `prettier-plugin-*`, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
+The same rule applies to the tools that migration replaces: ESLint and its plugins, Prettier with its plugins and shareable configs, lint-staged, tsup, tsx, oxnode, and ts-node. A package that keeps tsup also keeps its tsup config and scripts, because migration does not run `tsdown-migrate` there.
 
-Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`.
+Migration also keeps an ESLint or Prettier devDependency that a script or component in the project imports, such as `import { format } from 'prettier'` in a build script. It still deletes the tool's config files, so update code that reads them, such as `new ESLint()`. Prettier can also load a package without an import. If a project file still imports Prettier, migration keeps these packages too:
+
+- plugins that the file can pass to Prettier, such as `plugins: ['@prettier/plugin-xml']`, also if the names come from another module or a JSON file, or from a file that imports this one
+- all plugins and shareable configs, if the file imports a shareable config, or if the project uses Prettier 2, which loads installed plugins without a name
+- plugins that a Prettier config in a workspace package names, if code reads the config with `resolveConfig()` or `getFileInfo()`
+- all plugins and shareable configs, if such a config is a shareable config, JavaScript, or not valid
+
+For Prettier, migration removes `prettier`, `@prettier/*`, `prettier-plugin-*`, `prettier-config-*`, the scoped forms such as `@trivago/prettier-plugin-sort-imports` and `@acme/prettier-config`, and `@types/prettier`. It keeps tools that run Prettier themselves, such as `pretty-quick` and `stylelint-prettier`. When the `"prettier"` field of a workspace package loads the same shared config file as the `"prettier"` field of the root, such as `"prettier": "@acme/prettier-config"`, migration removes that field too. It keeps the field if code can still read the config, as `resolveConfig()` does: a file or a script of that package, a file of another package that names a path in it, or code of the workspace root. Migration converts only the config in the workspace root. If the field loads another file, including another version of the package or a relative path such as `"./prettier.json"`, migration keeps the field and the config package, and reports them.
 
 An ESLint plugin also stays if one of these files loads it in `jsPlugins`, directly, through `imports` in `package.json`, or through a local file that re-exports it:
 

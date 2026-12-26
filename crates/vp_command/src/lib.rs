@@ -21,9 +21,13 @@ use vp_error::Error;
 use vt_path::RelativePathBuf;
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
+#[cfg(windows)]
+mod child_job;
 mod external_tool;
 mod ps1_shim;
 
+#[cfg(windows)]
+pub use child_job::run_in_place;
 pub use external_tool::{
     ExternalToolQuery, FirstPathMatch, classify_first_path_match, find_external_tool,
     is_global_package, is_managed_install,
@@ -134,7 +138,8 @@ pub fn build_command(bin_path: &AbsolutePath, cwd: &AbsolutePath) -> Command {
 ///
 /// On Unix, saves the terminal state before spawning the child process and restores
 /// it after the child exits, and ignores SIGINT meanwhile. On Windows, Ctrl+C is ignored
-/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup.
+/// meanwhile (`ConsoleCtrlGuard`), so this process waits for the child's own cleanup, and
+/// the child ends when this process is terminated (`ChildJob`).
 pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus, Error> {
     // Save terminal state and ignore SIGINT (Unix) or Ctrl+C (Windows) until the child exits.
     #[cfg(unix)]
@@ -143,6 +148,8 @@ pub async fn execute_with_terminal_guard(mut cmd: Command) -> Result<ExitStatus,
     let _guard = ConsoleCtrlGuard::install();
 
     let mut child = cmd.spawn().map_err(|e| Error::Anyhow(e.into()))?;
+    #[cfg(windows)]
+    let _job = child.raw_handle().and_then(child_job::ChildJob::assign);
     child.wait().await.map_err(|e| Error::Anyhow(e.into()))
 }
 

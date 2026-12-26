@@ -152,6 +152,8 @@ Without the global `vp`, Vite+ does not download package managers. The package m
 `--git` and `--no-git` are not available when adding a package to an existing monorepo.
 :::
 
+A new project below the root of an existing Git repository, such as a package in a monorepo, leaves the Git hooks of that repository unchanged. `vp create` skips hook setup there and changes a `"prepare": "vp config"` script from the template to `vp config --no-hooks`, also in the workspace packages of a monorepo template. At the repository root, `--no-hooks` makes the same change when the repository has active hooks. Set up hooks at the repository root, or pass `--git` without `--keep-existing` to give a standalone project its own repository.
+
 After create, manage the dispatcher with `vp hooks status`, `vp hooks disable`, and `vp hooks enable`. See the [Commit Hooks](/guide/commit-hooks).
 
 ### Dependency build scripts
@@ -180,7 +182,7 @@ vp create vite:application --directory . --keep-existing
 - Editor configs follow the same rule: an existing `.vscode/settings.json` keeps its content and its ignore rules, and `vp create` adds only the missing editor files. Git can track the VS Code files that `vp create` added, even when `.gitignore` excludes `.vscode/`.
 - `vp create` appends missing template patterns to an existing `.gitignore` or copies the template’s `.gitignore` if there is none. With `--keep-existing`, the default exceptions for `.env.example` and VS Code settings do not expose previously ignored files in subdirectories. For example, Git can track a new `.env.example` at the project root while continuing to ignore an existing `api/.env.example`.
 - `vp fmt` runs only on the files that `vp create` added.
-- Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`. Without hook setup, lifecycle scripts such as `"prepare": "vp config"` do not change the hooks during the dependency install.
+- Inside an existing Git repository, `vp create` does not initialize a new repository. When you select Git setup, it still adds the default ignore rules for `node_modules` and `.env` files. A non-interactive run sets up pre-commit hooks only with `--hooks`, because Vite+ hooks take over from the hooks in `.git/hooks`. Without hook setup, `vp create` changes a `"prepare": "vp config"` script from the template to `vp config --no-hooks`, so neither the first dependency install nor a later one changes your hooks.
 
 A directory that already has a `package.json`, a lockfile, or `pnpm-workspace.yaml` is an existing JavaScript project: run [`vp migrate`](/guide/migrate) there instead. `--keep-existing` supports the built-in templates and bundled `@org` templates outside an existing monorepo, except templates whose root or workspace packages depend on ESLint, Prettier, or tsup.
 

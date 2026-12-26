@@ -78,9 +78,14 @@ Use `--no-hooks` when you want `vp config` to leave the Git hook dispatcher unch
 
 If `core.hooksPath` points to another hook directory, `vp config` skips dispatcher installation to preserve the existing setup. Run `vp hooks status` to inspect the current configuration.
 
-After migrating from Husky, existing clones can retain a local `core.hooksPath` of `.husky` or `.husky/_`. `vp config` and `vp hooks enable` automatically replace this stale setting only when the old directory is missing or empty, no Husky hook files remain, the Vite+ hooks directory contains a hook script, and the repository and ancestor package manifests no longer declare Husky dependencies, configuration, or scripts.
+After migrating from Husky, existing clones can retain a local `core.hooksPath` of `.husky` or `.husky/_`. `vp config` and `vp hooks enable` automatically replace this stale setting when all of these conditions are met:
 
-If old files remain, both commands preserve the configuration and report that the migrated Vite+ hooks are not active. This includes unmodified Husky-generated files left in existing clones after pulling a migration commit. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
+- The old directory is missing or empty, or `core.hooksPath` is `.husky/_` and that directory has only unchanged files that Husky 9.1.3 to 9.1.7 generated. Husky ignores these files in Git, so they stay in existing clones after pulling a migration commit.
+- No other files remain in `.husky/`.
+- The Vite+ hooks directory contains a hook script.
+- The repository and ancestor package manifests no longer declare Husky dependencies, configuration, or scripts.
+
+If other old files remain, such as a hook script, a changed or renamed Husky file, or the files of an older Husky version, both commands preserve the configuration and report that the migrated Vite+ hooks are not running. `vp hooks enable --replace-husky` requires `husky` (dependencies, config, and scripts) to already be removed from `package.json` and at least one supported hook file to exist in `.vite-hooks/` — otherwise it skips without changing `core.hooksPath`. Once those prerequisites are met, explicitly switch this clone:
 
 ```bash
 vp hooks enable --replace-husky
@@ -90,7 +95,7 @@ vp hooks enable --replace-husky --hooks-dir .custom-hooks
 
 The explicit option changes `core.hooksPath` and preserves the old files. **Hooks from the old directory no longer run after switching.** The replacement notice explains this change. Do not add `--replace-husky` to `prepare` or other lifecycle scripts; it is a one-time choice for the current clone.
 
-Both automatic and explicit replacement preserve global and worktree-scoped hook settings and refuse unsafe paths. Replacement is skipped when multiple worktrees are registered, because local Git configuration is shared and another checkout may still use Husky. Environment opt-outs such as `VP_GIT_HOOKS=0` and `HUSKY=0` remain effective even with `--replace-husky`.
+Both automatic and explicit replacement preserve global and worktree-scoped hook settings and refuse unsafe paths. Replacement is skipped when multiple worktrees are registered, because local Git configuration is shared and another checkout may still use Husky. The branches of a clone share this configuration too. After the switch, a branch that still uses Husky runs no Husky hooks until an install on that branch runs Husky again. Environment opt-outs such as `VP_GIT_HOOKS=0` and `HUSKY=0` remain effective even with `--replace-husky`.
 
 You can also set `VP_GIT_HOOKS=0` to disable hook installation from lifecycle scripts such as `prepare` or `postinstall`.
 

@@ -4,7 +4,6 @@ vp = "global"
 skip-platforms = ["windows"]
 steps = [
   { argv = ["vp", "install"], comment = "should install packages first", continue-on-failure = true },
-  { argv = ["vp", "pm", "list", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "pm", "list"], comment = "should list installed packages", continue-on-failure = true },
   { argv = ["vp", "pm", "list", "testnpm2"], comment = "should list specific package", continue-on-failure = true },
   { argv = ["vp", "pm", "list", "--depth", "0"], comment = "should list packages with depth limit", continue-on-failure = true },

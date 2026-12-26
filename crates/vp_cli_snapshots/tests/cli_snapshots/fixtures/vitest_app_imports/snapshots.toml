@@ -1,0 +1,61 @@
+# https://github.com/voidzero-dev/vite-plus/issues/2307
+[[case]]
+name = "vitest_app_import_missing"
+vp = "local"
+cwd = "single"
+comment = "Only `vp test` uses the Vitest that Vite+ bundles. An application that imports `vitest` without installing it fails in development and in the build."
+steps = [
+  ["vp", "dev"],
+  { argv = ["vp", "build"], continue-on-failure = true },
+  { argv = ["vp", "test", "run"], continue-on-failure = true },
+]
+
+[[case]]
+name = "vitest_app_import_installed"
+vp = "local"
+cwd = "single"
+comment = "An application gets the Vitest that the project installed. `vp test` still runs the one that Vite+ bundles."
+steps = [
+  { argv = ["vpt", "write-file", "node_modules/vitest/package.json", "{\"name\":\"vitest\",\"version\":\"4.0.0\",\"type\":\"module\",\"exports\":\"./index.js\"}\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "node_modules/vitest/index.js", "export const expect = 'Vitest of the project';\n"], snapshot = false },
+  ["vp", "dev"],
+  ["vp", "build"],
+  ["vpt", "grep-file", "dist/main.js", "Vitest of the project"],
+  ["vp", "test", "run"],
+]
+
+[[case]]
+name = "vitest_app_import_both_same_version"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+cwd = "both"
+env = { PLAYWRIGHT_BROWSERS_PATH = "0" }
+comment = "An application that imports both `vitest` and `vite-plus/test` loads two copies of Vitest in the browser, and the page fails. `vp test` uses one copy for both."
+steps = [
+  { argv = ["node", "prepare.mjs"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], timeout = 180000, snapshot = false },
+  ["node", "check-copies.mjs"],
+  ["vp", "dev"],
+  { argv = ["vp", "build"], snapshot = false },
+  ["vp", "preview"],
+  ["vp", "test", "run"],
+]
+
+[[case]]
+name = "vitest_app_import_both_different_versions"
+vp = "global"
+skip-platforms = ["windows"]
+local-registry = true
+cwd = "both"
+env = { PLAYWRIGHT_BROWSERS_PATH = "0" }
+comment = "The page also fails when the versions of the project and Vite+ differ. `vp test` uses the copy of Vite+ for both."
+steps = [
+  { argv = ["node", "prepare.mjs", "5.1.0"], snapshot = false },
+  { argv = ["vp", "install", "--ignore-scripts"], timeout = 180000, snapshot = false },
+  ["node", "check-copies.mjs"],
+  ["vp", "dev"],
+  { argv = ["vp", "build"], snapshot = false },
+  ["vp", "preview"],
+  ["vp", "test", "run"],
+]

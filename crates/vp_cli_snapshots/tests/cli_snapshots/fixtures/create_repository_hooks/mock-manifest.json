@@ -1,0 +1,52 @@
+{
+  "@your-org/create": {
+    "name": "@your-org/create",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "@your-org/create",
+        "version": "1.0.0",
+        "dist": {
+          "tarball": "{REGISTRY}/@your-org/create/-/create-1.0.0.tgz",
+          "integrity": "sha512-2d/KLshK9HS5iCEFukWGj1B0sDwk7RMFIcgRvyNjSLOERS/2iIQnpqUp3XPiLYrN4NQwjyieEmaTMXTgp3iRGA=="
+        },
+        "createConfig": {
+          "templates": [
+            {
+              "name": "app",
+              "description": "Bundled application with a prepare script",
+              "template": "./templates/app"
+            },
+            {
+              "name": "workspace",
+              "description": "Bundled monorepo with prepare scripts",
+              "template": "./templates/workspace",
+              "monorepo": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "create-vp-test-hooks": {
+    "name": "create-vp-test-hooks",
+    "dist-tags": {
+      "latest": "1.0.0"
+    },
+    "versions": {
+      "1.0.0": {
+        "name": "create-vp-test-hooks",
+        "version": "1.0.0",
+        "dist": {
+          "tarball": "{REGISTRY}/create-vp-test-hooks/-/create-vp-test-hooks-1.0.0.tgz",
+          "integrity": "sha512-23kKK4yDDXBtLVpEV2qWufXmKWc3geBBXcLM/LT8PKa364DdUMBFMOM8aev9jo6e5pqQYmQlNAv/QhRxTtGB9Q=="
+        },
+        "bin": {
+          "create-vp-test-hooks": "index.cjs"
+        }
+      }
+    }
+  }
+}

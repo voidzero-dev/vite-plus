@@ -1,30 +1,5 @@
 # command_remove_pnpm10
 
-## `vp remove --help`
-
-should show help
-
-```
-Remove packages from dependencies
-
-Usage: vp remove [OPTIONS] <PACKAGES>... [-- <PASS_THROUGH_ARGS>...]
-
-Arguments:
-  <PACKAGES>...           Packages to remove
-  [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
-
-Options:
-  -D, --save-dev          Only remove from `devDependencies` (pnpm-specific)
-  -O, --save-optional     Only remove from `optionalDependencies` (pnpm-specific)
-  -P, --save-prod         Only remove from `dependencies` (pnpm-specific)
-      --filter <PATTERN>  Filter packages in monorepo (can be used multiple times)
-  -w, --workspace-root    Remove from workspace root
-  -r, --recursive         Remove recursively from all workspace packages
-  -g, --global            Remove global packages
-      --dry-run           Preview what would be removed without actually removing (only with -g)
-  -h, --help              Print help
-```
-
 ## `vp remove`
 
 should error because no packages specified

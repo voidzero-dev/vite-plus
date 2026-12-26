@@ -15,7 +15,10 @@ import {
   hasFrameworkShim,
   injectCreateDefaultTemplate,
   ignoreTanStackRouteTrees,
+  disableLifecycleHooksSetup,
   installGitHooks,
+  keepRepositoryHooks,
+  preflightGitHooksSetup,
   promptEslintMigration,
   promptPrettierMigration,
   promptTsupMigration,
@@ -40,7 +43,11 @@ import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
-import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
+import {
+  isForceOverrideMode,
+  SKIP_LIFECYCLE_CONFIG_ENV,
+  VITE_CONFIG_FILES,
+} from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
 import { errorMessage } from '../utils/error.ts';
@@ -68,7 +75,8 @@ import {
   updatePackageJsonWithDeps,
   updateWorkspaceConfig,
 } from '../utils/workspace.ts';
-import type { ExecutionWithProjectDir } from './command.ts';
+import type { ExecutionWithProjectDir, ExistingProject } from './command.ts';
+import { isProjectReplaced, readExistingProject } from './command.ts';
 import { discoverTemplate, inferParentDir, inferRemoteRepoName } from './discovery.ts';
 import { getInitialTemplateOptions } from './initial-template-options.ts';
 import type { CreateTemplateEntry } from './org-manifest.ts';
@@ -1011,11 +1019,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       isNewPin,
       templateNode,
       hookPackages,
+      packages = hookPackages,
+      userScripts,
     }: {
       /** Whether `vp create` declared the package manager, not the template. */
       isNewPin: boolean;
       templateNode?: ProjectNode;
+      /** Workspace packages whose hook setup can prevent the setup at the root. */
       hookPackages?: Array<WorkspacePackage>;
+      packages?: Array<WorkspacePackage>;
+      /** The scripts of an existing project before a `create-xxx` CLI changed it. */
+      userScripts?: Record<string, string>;
     },
   ) => {
     let merged: MergeResult | undefined;
@@ -1034,9 +1048,23 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     // Only now, because the target can already have a version file that selects another Node.js.
     const projectNode = await setUpProjectNode(workspaceInfo, fullPath, isNewPin);
     const node = templateNode ?? projectNode;
-    const hooksSetUp = shouldSetupHooks && canSetUpHooks(merged);
-    if (hooksSetUp) {
+    // Setup can also find a hook tool of the target and skip.
+    const hooksSetUp =
+      shouldSetupHooks &&
+      canSetUpHooks(merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
+    if (!hooksSetUp && !merged) {
+      keepRepositoryHooks(fullPath, { packages, userScripts });
+    }
+    // `skipLifecycleSetup` covers only the install below. The user owns a kept manifest.
+    if (!hooksSetUp && merged) {
+      const { written } = merged;
+      for (const dir of ['', ...(packages ?? []).map((pkg) => pkg.path)]) {
+        const manifest = path.posix.join(dir, 'package.json');
+        if (written.some((entry) => manifest === entry || manifest.startsWith(`${entry}/`))) {
+          disableLifecycleHooksSetup(path.join(fullPath, dir));
+        }
+      }
     }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
@@ -1198,6 +1226,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let result: ExecutionWithProjectDir;
   let staging: StagingArea | undefined;
+  const existingProjects = new Map<string, ExistingProject>();
   if (templateInfo.type === TemplateType.bundled) {
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Copying template files');
@@ -1232,6 +1261,23 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   } else {
     updateCreateProgress('Generating project');
+    // A `create-xxx` CLI can also add files to an existing project.
+    const templateCwd = path.join(workspaceInfo.rootDir, templateInfo.parentDir ?? '');
+    const possibleDirs = [
+      templateCwd,
+      ...selectedTemplateArgs.map((arg) => path.resolve(templateCwd, arg)),
+      ...workspaceInfo.packages.map((pkg) => path.join(workspaceInfo.rootDir, pkg.path)),
+    ];
+    for (const dir of new Set(possibleDirs)) {
+      const project = readExistingProject(dir);
+      if (project) {
+        existingProjects.set(dir, project);
+      }
+    }
+    // Hook setup comes later, so an install by the CLI must not replace the repository hooks.
+    if (possibleDirs.some((dir) => findGitRoot(dir))) {
+      templateInfo.envs[SKIP_LIFECYCLE_CONFIG_ENV] = '1';
+    }
     result = await executeRemoteTemplate(workspaceInfo, templateInfo, { silent: compactOutput });
   }
 
@@ -1249,6 +1295,11 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   }
 
   const fullPath = path.join(workspaceInfo.rootDir, projectDir);
+  const existingProject = existingProjects.get(fullPath);
+  const userScripts =
+    existingProject && !isProjectReplaced(fullPath, existingProject)
+      ? existingProject.scripts
+      : undefined;
   // A staged project is set up in the staging area, then copied into fullPath.
   const workPath = staging?.projectPath ?? fullPath;
   // A package in an existing monorepo uses the package manager of the monorepo.
@@ -1448,6 +1499,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ) {
       templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
+    keepRepositoryHooks(fullPath, { userScripts });
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
@@ -1517,7 +1569,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     if (!staging) {
       await setUpRepository(fullPath, false);
     }
+    const hookScripts = {
+      packages: await findWorkspacePackages(workPath),
+      userScripts,
+    };
     if (shouldMigrateLintFmtTools) {
+      // This install runs before `finishProject` sets up the hooks.
+      if (!shouldSetupHooks || preflightGitHooksSetup(fullPath) !== null) {
+        keepRepositoryHooks(fullPath, hookScripts);
+      }
       await installAndMigrate(fullPath);
     }
     updateCreateProgress('Applying Vite+ project setup');
@@ -1541,6 +1601,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ({ node, installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath, {
       isNewPin,
       templateNode: node,
+      ...hookScripts,
     }));
   }
 
@@ -1562,6 +1623,15 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 }
 
 const MAX_LISTED_PATHS = 10;
+
+/** The workspace packages of a project, or none when the project is not a workspace root. */
+async function findWorkspacePackages(projectPath: string): Promise<Array<WorkspacePackage>> {
+  // Detection rejects an inexact package manager, which `VP_PACKAGE_MANAGER` can override.
+  const workspace = await detectWorkspace(projectPath).catch(() => undefined);
+  return workspace && path.relative(workspace.rootDir, projectPath) === ''
+    ? workspace.packages
+    : [];
+}
 
 /** Whether the project at `projectPath` or one of its `packages` depends on ESLint, Prettier, or tsup. */
 function shipsLintFmtTools(projectPath: string, packages?: Array<WorkspacePackage>): boolean {

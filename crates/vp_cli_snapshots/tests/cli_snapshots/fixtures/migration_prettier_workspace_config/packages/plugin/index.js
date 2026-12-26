@@ -1,0 +1,1 @@
+exports.defaultOptions = { trailingComma: "none" };

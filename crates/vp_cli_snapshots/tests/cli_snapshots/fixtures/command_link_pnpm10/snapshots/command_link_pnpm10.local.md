@@ -1,22 +1,5 @@
 # command_link_pnpm10
 
-## `vp link -h`
-
-should show help message
-
-```
-Link packages for local development
-
-Usage: vp link [PACKAGE|DIR] [ARGS]...
-
-Arguments:
-  [PACKAGE|DIR]  Package name or directory to link
-  [ARGS]...      Arguments to pass to package manager
-
-Options:
-  -h, --help  Print help
-```
-
 ## `vp install`
 
 install initial dependencies

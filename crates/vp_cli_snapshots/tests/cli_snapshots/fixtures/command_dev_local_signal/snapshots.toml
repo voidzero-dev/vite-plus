@@ -62,6 +62,14 @@ comment = "Global vp dev and vp preview hand their PID to the server, so a signa
 steps = [{ argv = ["node", "probe-signals.mjs", "dev", "preview"], tty = false, timeout = 90000 }]
 
 [[case]]
+name = "command_dev_preview_global_terminate"
+vp = "global"
+requires-js-build = true
+skip-platforms = ["linux", "macos"]
+comment = "On Windows, the server ends with the launch process of global vp dev, global vp preview, and a tool shim."
+steps = [{ argv = ["node", "probe-signals.mjs", "dev", "preview", "node"], tty = false, timeout = 90000 }]
+
+[[case]]
 name = "command_watch_global_signal"
 vp = "global"
 requires-js-build = true

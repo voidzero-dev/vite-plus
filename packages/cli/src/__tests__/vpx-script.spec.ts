@@ -1,18 +1,20 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import Module from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { satisfies } from 'verkit';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ResolveFilename } from '../../../../oxc-node/packages/core/cjs-resolve.mjs';
 import { oxcNode } from '../../binding/index.js';
+import type { CommonJsLookup } from '../script-hooks.ts';
 import {
   canRegisterSyncHooks,
   createGlobMatcher,
   createHelperResolver,
   HELPER_MODULE_NAME,
+  hideCjsHandler,
   isSupportedNodeVersion,
   rejectLostFieldName,
   withRequireAsyncModuleCode,
@@ -422,6 +424,60 @@ describe('script hooks', () => {
     expect(() =>
       rejectLostFieldName(file, "const text = '_decorateElement(_init, 5, null, a, b)';"),
     ).not.toThrow();
+  });
+
+  it('hides the `.cjs` handler of the loader from Node.js only', () => {
+    // @ts-expect-error Node.js has these internals at runtime, but its declarations omit them.
+    const CommonJsModule: CommonJsLookup = Module;
+    const { _extensions: extensions } = CommonJsModule;
+    const dir = project({
+      'a.cjs': "module.exports = 'a';\n",
+      'b.cjs': "module.exports = 'b';\n",
+      'c.cjs': "module.exports = 'c';\n",
+    });
+    const require = createRequire(path.join(dir, 'main.js'));
+    const handler = vi.fn<() => void>();
+    extensions['.cjs'] = handler;
+    try {
+      const keys = Object.keys(extensions);
+      hideCjsHandler(CommonJsModule, undefined);
+      // tsconfig-paths and require-dir find files with the keys, and proxyquire calls each value.
+      expect(Object.keys(extensions)).toEqual(keys);
+      expect(extensions['.cjs']).toBe(handler);
+      // Node.js finds the file by the key, and loads it with the handler for `.js`.
+      expect(require('./a')).toBe('a');
+      expect(handler).not.toHaveBeenCalled();
+
+      // Node.js calls the handler that a tool adds later, until the tool puts the first one back.
+      extensions['.cjs'] = (module) => {
+        module.exports = 'handled';
+      };
+      expect(require('./b')).toBe('handled');
+      extensions['.cjs'] = handler;
+      expect(require('./c')).toBe('c');
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      delete extensions['.cjs'];
+    }
+  });
+
+  it('hides the `.cjs` handler of a second copy of the loader, but not one of another tool', () => {
+    const extensions: CommonJsLookup['_extensions'] = { '.cjs': vi.fn<() => void>() };
+    hideCjsHandler({ _extensions: extensions }, undefined);
+    // The second copy wraps the handler of the first one.
+    const earlier = extensions['.cjs'];
+    const second = vi.fn<() => void>();
+    extensions['.cjs'] = second;
+    hideCjsHandler({ _extensions: extensions }, earlier);
+    expect(extensions['.cjs']).toBe(second);
+    // The mark that oxc-node's `register.mjs` reads and sets too.
+    const mark = Symbol.for('@oxc-node/core:cjsHandler');
+    expect(Object.getOwnPropertySymbols(second)).toContain(mark);
+
+    const wrapped = vi.fn<() => void>();
+    const others: CommonJsLookup['_extensions'] = { '.cjs': wrapped };
+    hideCjsHandler({ _extensions: others }, vi.fn<() => void>());
+    expect(Object.getOwnPropertyDescriptor(others, '.cjs')).toHaveProperty('value', wrapped);
   });
 
   it("gives require() of a module with top-level await Node.js' error code", () => {

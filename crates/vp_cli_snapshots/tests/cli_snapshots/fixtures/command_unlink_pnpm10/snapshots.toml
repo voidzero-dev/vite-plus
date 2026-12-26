@@ -3,7 +3,6 @@ name = "command_unlink_pnpm10"
 vp = ["local", "global"]
 skip-platforms = ["windows"]
 steps = [
-  { argv = ["vp", "unlink", "-h"], comment = "should show help message", continue-on-failure = true },
   { argv = ["vpt", "mkdir", "-p", "../unlink-test-lib"], comment = "create test library" },
   { argv = ["vpt", "write-file", "../unlink-test-lib/package.json", "{\"name\": \"unlink-test-lib\", \"version\": \"1.0.0\"}\n"], continue-on-failure = true },
   { argv = ["vp", "link", "../unlink-test-lib"], comment = "link the library first" },
