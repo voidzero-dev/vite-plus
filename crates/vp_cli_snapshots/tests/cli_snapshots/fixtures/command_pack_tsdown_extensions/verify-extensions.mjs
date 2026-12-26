@@ -4,7 +4,7 @@
 // bundled tsdown loaded them as external top-level packages, so `vp pack --exe`
 // (and CSS bundling) failed with `Failed to import module "@tsdown/exe"`.
 //
-// They are now bundled into core, so this loads the bundled extension chunks
+// They are now bundled into `vite-plus`, so this loads the bundled extension chunks
 // directly to prove they resolve `tsdown/internal` against the bundled tsdown.
 // `vp pack --exe` itself needs Node >= 25.7 (SEA), so it cannot run end-to-end
 // in CI; this check is Node-version independent.
@@ -13,8 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const packEntry = require.resolve('@voidzero-dev/vite-plus-core/pack');
-const tsdownDir = path.dirname(packEntry);
+const tsdownDir = path.join(path.dirname(require.resolve('vite-plus/package.json')), 'dist/tsdown');
 
 for (const chunk of ['tsdown-exe.js', 'tsdown-css.js']) {
   const mod = await import(pathToFileURL(path.join(tsdownDir, chunk)).href);

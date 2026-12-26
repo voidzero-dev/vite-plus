@@ -24,7 +24,7 @@ test.each([false, true])(
   'runs the upgrade pipeline and retains metadata (install fails: %s)',
   async (failInstall) => {
     const root = resolve(import.meta.dirname, '../../..');
-    const { root: tempDir, metaDir, corePath, pluginPath, yukuPath } = createSyncFixture();
+    const { root: tempDir, metaDir, cliPath, pluginPath, yukuPath } = createSyncFixture();
     onTestFinished(() => {
       vi.mocked(execFileSync).mockReset();
       vi.restoreAllMocks();
@@ -47,13 +47,13 @@ test.each([false, true])(
       'crates/vp_pm_cli/tests/package_manager_pin_verification.rs',
       'packages/cli/install-legacy.sh',
       'packages/cli/install-legacy.ps1',
-      'packages/cli/package.json',
       'docs/guide/dotenv.md',
       ...varlockManifests,
     ]) {
       mkdirSync(dirname(join(tempDir, file)), { recursive: true });
       copyFileSync(join(root, file), join(tempDir, file));
     }
+    writeJson(cliPath, { ...readJson(cliPath), peerDependencies: { varlock: '^1.26.0' } });
     const nodeVersionPath = join(tempDir, '.node-version');
     writeFileSync(nodeVersionPath, '24.9.0\n');
     const packageJsonPath = join(tempDir, 'package.json');
@@ -194,7 +194,7 @@ test.each([false, true])(
         writeJson(yukuPath, { version: '0.29.2' });
       }
       if (commands.length === 4) {
-        yukuAtFinalInstall = requireJsonObject(readJson(corePath).dependencies, corePath).yuku;
+        yukuAtFinalInstall = requireJsonObject(readJson(cliPath).dependencies, cliPath).yuku;
       }
       return Buffer.from('');
     });
@@ -217,7 +217,7 @@ test.each([false, true])(
     );
     expect(compareUrls).toEqual([expect.stringContaining(`/compare/${pinnedOxcNode}...`)]);
     expect(yukuAtFinalInstall).toBe(failInstall ? undefined : '0.29.2');
-    expect(readJson(corePath)).toHaveProperty(
+    expect(readJson(cliPath)).toHaveProperty(
       ['dependencies', 'yuku'],
       failInstall ? '^0.27.0' : '0.29.2',
     );
@@ -231,10 +231,7 @@ test.each([false, true])(
     );
     expect(readFileSync(workspacePath, 'utf8')).toContain('\n  varlock: 1.27.4\n');
     // The peer range of vite-plus, the guide, and the fixtures follow the integration.
-    expect(readJson(join(tempDir, 'packages/cli/package.json'))).toHaveProperty(
-      ['peerDependencies', 'varlock'],
-      '^1.27.0',
-    );
+    expect(readJson(cliPath)).toHaveProperty(['peerDependencies', 'varlock'], '^1.27.0');
     expect(readFileSync(join(tempDir, 'docs/guide/dotenv.md'), 'utf8')).toContain(
       '`vp add "varlock@^1.27.0"`',
     );
@@ -308,6 +305,7 @@ function writeJson(file: string, value: unknown) {
 function createSyncFixture() {
   const root = mkdtempSync(join(tmpdir(), 'vite-plus-sync-bundled-deps-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const cliPath = join(root, 'packages/cli/package.json');
   const corePath = join(root, 'packages/core/package.json');
   const pluginPath = join(root, 'store/tsdown/node_modules/rolldown-plugin-dts/package.json');
   const yukuPath = join(dirname(pluginPath), 'node_modules/yuku/package.json');
@@ -316,28 +314,31 @@ function createSyncFixture() {
   const versionsPath = join(metaDir, 'versions.json');
   writeJson(corePath, {
     version: '8.3.5001',
-    dependencies: { yuku: '^0.27.0', postcss: '^8.5.6' },
+    dependencies: { postcss: '^8.5.6' },
     optionalDependencies: { fsevents: '~2.3.3', 'napi-windows-process-start-time': '^0.1.0' },
-    devDependencies: { 'rolldown-plugin-dts': '^0.28.0' },
     bundledVersions: { vite: '8.3.5' },
+  });
+  writeJson(cliPath, {
+    dependencies: { yuku: '^0.27.0', postcss: '^8.5.6' },
+    devDependencies: { 'rolldown-plugin-dts': '^0.28.0' },
   });
   writeJson(join(root, 'store/tsdown/package.json'), { name: 'tsdown', version: '0.23.0' });
   writeJson(pluginPath, {
     dependencies: { yuku: '~0.28.0' },
   });
   writeJson(yukuPath, { version: '0.28.1' });
-  // Core's existing Yuku dependency is not the version used by the bundled plugin.
-  writeJson(join(root, 'packages/core/node_modules/yuku/package.json'), {
+  // The CLI's existing Yuku dependency is not the version used by the bundled plugin.
+  writeJson(join(root, 'packages/cli/node_modules/yuku/package.json'), {
     version: '0.27.0',
   });
   // A pnpm-style symlink ensures resolution starts at the real tsdown package.
-  mkdirSync(join(root, 'packages/core/node_modules'), { recursive: true });
+  mkdirSync(join(root, 'packages/cli/node_modules'), { recursive: true });
   symlinkSync(
     join(root, 'store/tsdown'),
-    join(root, 'packages/core/node_modules/tsdown'),
+    join(root, 'packages/cli/node_modules/tsdown'),
     'junction',
   );
-  writeJson(join(root, 'packages/core/node_modules/rolldown-plugin-dts/package.json'), {
+  writeJson(join(root, 'packages/cli/node_modules/rolldown-plugin-dts/package.json'), {
     dependencies: { yuku: '^0.26.1' },
   });
   writeJson(vitePath, {
@@ -361,20 +362,24 @@ function createSyncFixture() {
         stdio: 'pipe',
       },
     );
-  return { root, corePath, pluginPath, yukuPath, vitePath, metaDir, versionsPath, run };
+  return { root, cliPath, corePath, pluginPath, yukuPath, vitePath, metaDir, versionsPath, run };
 }
 
 test('pins Yuku, syncs Vite ranges, and preserves upgrade metadata', () => {
   const fixture = createSyncFixture();
-  const { corePath, versionsPath, metaDir, run } = fixture;
+  const { cliPath, corePath, versionsPath, metaDir, run } = fixture;
   run();
   expect(readJson(corePath)).toEqual({
     // The bundled Vite did not change, so the release counter stays.
     version: '8.3.5001',
-    dependencies: { yuku: '0.28.1', postcss: '^8.5.28' },
+    dependencies: { postcss: '^8.5.28' },
     optionalDependencies: { fsevents: '~2.4.0', 'napi-windows-process-start-time': '^0.1.1' },
-    devDependencies: { 'rolldown-plugin-dts': '^0.28.0' },
     bundledVersions: { vite: '8.3.5' },
+  });
+  expect(readJson(cliPath)).toEqual({
+    // The bundled `@tsdown/css` shares the PostCSS range of Vite.
+    dependencies: { yuku: '0.28.1', postcss: '^8.5.28' },
+    devDependencies: { 'rolldown-plugin-dts': '^0.28.0' },
   });
   expect(readJson(versionsPath)).toEqual({
     oxlint: { old: '1.86.0', new: '1.87.0' },
@@ -395,7 +400,7 @@ test('pins Yuku, syncs Vite ranges, and preserves upgrade metadata', () => {
   });
   writeJson(fixture.yukuPath, { version: '0.29.2' });
   run();
-  expect(readJson(corePath)).toHaveProperty(['dependencies', 'yuku'], '0.29.2');
+  expect(readJson(cliPath)).toHaveProperty(['dependencies', 'yuku'], '0.29.2');
   expect(readJson(versionsPath).yuku).toEqual({ old: '^0.27.0', new: '0.29.2' });
   expect(readFileSync(join(metaDir, 'commit-message.txt'), 'utf8')).toContain(
     '- yuku: ^0.27.0 -> 0.29.2',
@@ -447,22 +452,22 @@ test('fails without writing core when the Vite source has no version', () => {
 });
 
 test('updates the Yuku pin when its installed version changes within the same range', () => {
-  const { corePath, yukuPath, versionsPath, run } = createSyncFixture();
+  const { cliPath, yukuPath, versionsPath, run } = createSyncFixture();
   run();
   writeJson(yukuPath, { version: '0.28.2' });
   run();
-  expect(readJson(corePath)).toHaveProperty(['dependencies', 'yuku'], '0.28.2');
+  expect(readJson(cliPath)).toHaveProperty(['dependencies', 'yuku'], '0.28.2');
   expect(readJson(versionsPath).yuku).toEqual({ old: '^0.27.0', new: '0.28.2' });
 });
 
 test.each([undefined, '', ' '])(
-  'fails without writing core for an invalid Yuku version: %s',
+  'fails without writing the manifests for an invalid Yuku version: %s',
   (version) => {
-    const { corePath, yukuPath, versionsPath, run } = createSyncFixture();
+    const { cliPath, corePath, yukuPath, versionsPath, run } = createSyncFixture();
     writeJson(yukuPath, { version });
-    const before = readFileSync(corePath, 'utf8');
+    const before = [cliPath, corePath].map((file) => readFileSync(file, 'utf8'));
     expect(run).toThrow('Missing version');
-    expect(readFileSync(corePath, 'utf8')).toBe(before);
+    expect([cliPath, corePath].map((file) => readFileSync(file, 'utf8'))).toEqual(before);
     expect(readJson(versionsPath)).toEqual({
       oxlint: { old: '1.86.0', new: '1.87.0' },
     });
@@ -474,16 +479,20 @@ test.each([
   { source: 'vitePath', field: 'dependencies', name: 'postcss' },
   { source: 'vitePath', field: 'optionalDependencies', name: 'fsevents' },
   { source: 'vitePath', field: 'optionalDependencies', name: 'napi-windows-process-start-time' },
-] as const)('fails without writing core when upstream removes $name', ({ source, field, name }) => {
-  const fixture = createSyncFixture();
-  const pkg = readJson(fixture[source]);
-  const dependencies = requireJsonObject(pkg[field], field);
-  delete dependencies[name];
-  writeJson(fixture[source], pkg);
-  const before = readFileSync(fixture.corePath, 'utf8');
-  expect(fixture.run).toThrow("review core's externals");
-  expect(readFileSync(fixture.corePath, 'utf8')).toBe(before);
-  expect(readJson(fixture.versionsPath)).toEqual({
-    oxlint: { old: '1.86.0', new: '1.87.0' },
-  });
-});
+] as const)(
+  'fails without writing the manifests when upstream removes $name',
+  ({ source, field, name }) => {
+    const fixture = createSyncFixture();
+    const pkg = readJson(fixture[source]);
+    const dependencies = requireJsonObject(pkg[field], field);
+    delete dependencies[name];
+    writeJson(fixture[source], pkg);
+    const manifests = [fixture.cliPath, fixture.corePath];
+    const before = manifests.map((file) => readFileSync(file, 'utf8'));
+    expect(fixture.run).toThrow('review the bundle externals');
+    expect(manifests.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
+    expect(readJson(fixture.versionsPath)).toEqual({
+      oxlint: { old: '1.86.0', new: '1.87.0' },
+    });
+  },
+);

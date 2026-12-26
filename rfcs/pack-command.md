@@ -195,11 +195,11 @@ The local CLI:
 
 ### tsdown Integration
 
-tsdown is bundled inside `@voidzero-dev/vite-plus-core/pack`:
+tsdown is bundled inside `vite-plus`:
 
-- `packages/core/build.ts` bundles tsdown's JS, CJS dependencies, and types
-- `packages/core/package.json` tracks `bundledVersions.tsdown`
-- Re-exported via `packages/cli/src/pack.ts`
+- `packages/cli/build/bundle-tsdown.ts` bundles tsdown's JS, CJS dependencies, and types into `dist/tsdown/`
+- `packages/cli/src/pack.ts` re-exports it as `vite-plus/pack`
+- `packages/cli/src/pack-rolldown/` loads the Rolldown of the active `vite` at run time, see [Rolldown for `vp pack`](../packages/cli/BUNDLING.md#rolldown-for-vp-pack)
 
 The `@tsdown/exe` (executables) and `@tsdown/css` (CSS bundling) extensions are
 bundled alongside tsdown as well, so `vp pack --exe` and CSS bundling work
@@ -215,21 +215,21 @@ resolvable top-level `tsdown` package, installing them at the project level fail
 to resolve `tsdown/internal` (`Failed to import module "@tsdown/exe"`). See
 [issue #1586](https://github.com/voidzero-dev/vite-plus/issues/1586).
 
-To fix this, both extensions are bundled into core instead of left as peers:
+To fix this, both extensions are bundled into `vite-plus` instead of left as peers:
 
-- `packages/core/build.ts` (`bundleTsdown`) builds them as stable named entries
+- `bundleTsdown` builds them as stable named entries
   `dist/tsdown/tsdown-exe.js` and `dist/tsdown/tsdown-css.js`, so `tsdown/internal`
   resolves against the bundled tsdown at build time.
-- `wireBundledTsdownExtensions` rewrites the bundled tsdown call sites to load the
+- `wireBundledExtensions` rewrites the bundled tsdown call sites to load the
   local chunks (`importWithError("@tsdown/exe")` → `import("./tsdown-exe.js")`,
   `pkgExists("@tsdown/css")` → `true`, `import("@tsdown/css")` → `import("./tsdown-css.js")`).
-- `mergePackageJson` drops `@tsdown/exe`/`@tsdown/css` from the published
-  `peerDependencies`; their types are inlined into `dist/tsdown/index-types.d.ts`.
+- `packPeerNames` drops `@tsdown/exe`/`@tsdown/css` from the published
+  `peerDependencies`; their types are inlined into `dist/tsdown/index.d.ts`.
 
 `lightningcss` (which `@tsdown/css` uses for CSS transforms) is a native module and
-cannot be bundled, so it stays external. It is already a core `dependency` (Vite's
-lightningcss transformer uses it too), so the bundled `@tsdown/css` resolves it
-automatically and CSS bundling works without any extra install.
+cannot be bundled, so it stays external. `vite-plus` declares the same `dependency`
+range as core (Vite's lightningcss transformer uses it too), so one copy serves both
+and the bundled `@tsdown/css` resolves it automatically and CSS bundling works without any extra install.
 
 ## `--exe` Feature (Experimental)
 
@@ -291,16 +291,17 @@ These are distinct commands:
 - `TSDOWN_` ensures projects migrating from standalone tsdown continue to work
 - Users can override with `--env-prefix`
 
-### 3. tsdown Bundled Inside Core
+### 3. tsdown Bundled Inside `vite-plus`
 
-**Decision**: tsdown is bundled inside `@voidzero-dev/vite-plus-core/pack` rather than used as a direct dependency. Its `@tsdown/exe` and `@tsdown/css` extensions are bundled the same way (see [tsdown Extensions](#bundled-tsdown-extensions)).
+**Decision**: tsdown is bundled inside `vite-plus` rather than used as a direct dependency. Its `@tsdown/exe` and `@tsdown/css` extensions are bundled the same way (see [tsdown Extensions](#bundled-tsdown-extensions)).
 
 **Rationale**:
 
 - Ensures consistent tsdown version across all vite-plus users
 - Avoids version conflicts in monorepos
-- The core build process bundles JS, CJS deps, and types together
-- The extensions peer-depend on `tsdown`/`tsdown/internal`, which Vite+ does not expose as a top-level package, so bundling them is the only way they resolve (issue #1586). Only `lightningcss` (native, cannot be bundled) stays external; it ships as a regular core dependency.
+- The build process bundles JS, CJS deps, and types together
+- `vp pack` works when an override replaces core with upstream Vite, because core contains no part of tsdown
+- The extensions peer-depend on `tsdown`/`tsdown/internal`, which Vite+ does not expose as a top-level package, so bundling them is the only way they resolve (issue #1586). Only `lightningcss` (native, cannot be bundled) stays external; it ships as a regular dependency.
 
 ### 4. Category C Delegation
 
@@ -404,7 +405,7 @@ This RFC documents an existing command with no breaking changes:
 - All existing `vp pack` options continue to work
 - The new `--exe` flag is purely additive
 - Config format in `vite.config.ts` is unchanged
-- Bundling `@tsdown/exe`/`@tsdown/css` is a strict improvement: projects that previously installed them keep working and no longer need to. CSS bundling works out of the box, `lightningcss` is a core dependency that ships with the toolchain, so nothing extra needs installing.
+- Bundling `@tsdown/exe`/`@tsdown/css` is a strict improvement: projects that previously installed them keep working and no longer need to. CSS bundling works out of the box, `lightningcss` is a dependency that ships with the toolchain, so nothing extra needs installing.
 
 ## Exe Advanced Configuration
 
@@ -431,7 +432,7 @@ export default {
 
 ### Cross-Platform Executable Building
 
-Cross-platform builds are powered by `@tsdown/exe`, which is bundled into core (no separate install needed; see [tsdown Extensions](#bundled-tsdown-extensions)). The `targets` option accepts an array of `{ platform, arch, nodeVersion }` objects to build executables for different platforms from a single host.
+Cross-platform builds are powered by `@tsdown/exe`, which is bundled into `vite-plus` (no separate install needed; see [tsdown Extensions](#bundled-tsdown-extensions)). The `targets` option accepts an array of `{ platform, arch, nodeVersion }` objects to build executables for different platforms from a single host.
 
 ## Conclusion
 

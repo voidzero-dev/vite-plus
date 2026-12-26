@@ -276,6 +276,43 @@ describe('Prettier migration', () => {
     expect(report.prettierMigrated).toBe(true);
   });
 
+  it('keeps Prettier and its config for commands that check ignore pragmas', async () => {
+    fs.writeFileSync(path.join(projectPath, '.prettierrc.json'), '{"semi":false}');
+    writeProjectFile('package.json', {
+      ...packageJson,
+      scripts: {
+        format: 'prettier --write --check-ignore-pragma src/',
+        'format:check': 'prettier --check .',
+      },
+    });
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
+    const report = createMigrationReport();
+
+    await expect(
+      migratePrettierToOxfmt(projectPath, false, '.prettierrc.json', undefined, {
+        silent: true,
+        report,
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(fs.existsSync(path.join(projectPath, '.prettierrc.json'))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'))).toEqual({
+      ...packageJson,
+      scripts: {
+        format: 'prettier --write --check-ignore-pragma src/',
+        'format:check': 'vp fmt --check .',
+      },
+      'lint-staged': { '*.ts': 'vp fmt' },
+    });
+    expect(report.warnings).toEqual([
+      'Kept prettier and its config for package.json scripts "format", because vp fmt has no --check-ignore-pragma and would format files marked @noformat or @noprettier.',
+    ]);
+  });
+
   describe('with eslint-plugin-prettier', () => {
     const prettierPlugin = { 'eslint-plugin-prettier': '^5.0.0', prettier: '^3.0.0' };
     const stillInstalled =

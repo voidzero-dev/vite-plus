@@ -373,7 +373,7 @@ function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
       replacement: `tsdown: =${versions.tsdown}`,
       newVersion: versions.tsdown,
     },
-    // `@tsdown/css` and `@tsdown/exe` are bundled into core and published in
+    // `@tsdown/css` and `@tsdown/exe` are bundled into the CLI and published in
     // lockstep with tsdown (they exact-peer-depend on the same tsdown version),
     // so pin both catalog entries to the tsdown version to avoid drift.
     {
@@ -388,7 +388,7 @@ function updatePnpmWorkspace(versions: Partial<PnpmWorkspaceVersions>): void {
       replacement: `'@tsdown/exe': =${versions.tsdown}`,
       newVersion: versions.tsdown,
     },
-    // `lightningcss` is a core dependency consumed by the bundled `@tsdown/css`.
+    // `lightningcss` is a dependency of core and of the CLI, which bundles `@tsdown/css`.
     // Track exactly what `@tsdown/css` requires (already an `^x.y.z` range) so a
     // tsdown upgrade that bumps lightningcss is mirrored here.
     {
@@ -708,19 +708,27 @@ function syncBundledDependencies(): void {
   }
 
   const ranges = getBundledDependencyRanges(ROOT);
-  const filePath = path.join(ROOT, 'packages/core/package.json');
-  const pkg = readJsonObject(filePath);
-  for (const { name, field, range } of ranges) {
-    const dependencies = pkg[field];
-    if (!isObjectValue(dependencies) || typeof dependencies[name] !== 'string') {
-      throw new Error(`Missing ${field}.${name} in ${filePath}`);
+  const manifests = (['cli', 'core'] as const).map((name) => {
+    const filePath = path.join(ROOT, 'packages', name, 'package.json');
+    return { name, filePath, pkg: readJsonObject(filePath) };
+  });
+  for (const { name, field, range, packages } of ranges) {
+    for (const { filePath, pkg } of manifests.filter((entry) => packages.includes(entry.name))) {
+      const dependencies = pkg[field];
+      if (!isObjectValue(dependencies) || typeof dependencies[name] !== 'string') {
+        throw new Error(`Missing ${field}.${name} in ${filePath}`);
+      }
+      // Preserve the original version if synchronization runs again after fixups.
+      recordChange(name, changes.get(name)?.old ?? dependencies[name], range);
+      dependencies[name] = range;
     }
-    // Preserve the original version if synchronization runs again after fixups.
-    recordChange(name, changes.get(name)?.old ?? dependencies[name], range);
-    dependencies[name] = range;
   }
-  syncCoreVersion(pkg);
-  fs.writeFileSync(filePath, JSON.stringify(pkg, null, 2) + '\n');
+  for (const { name, filePath, pkg } of manifests) {
+    if (name === 'core') {
+      syncCoreVersion(pkg);
+    }
+    fs.writeFileSync(filePath, JSON.stringify(pkg, null, 2) + '\n');
+  }
   writeMetaFiles();
 }
 

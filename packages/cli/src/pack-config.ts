@@ -1,7 +1,7 @@
 import path from 'node:path';
 
-import type { InlineConfig, UserConfigFnContext } from 'vite/pack';
-import { toArray } from 'vite/pack/internal';
+import type { InlineConfig, UserConfigFnContext } from '#tsdown';
+import { toArray } from '#tsdown/internal';
 
 import { findMonorepoRoot } from '../binding/index.js';
 import type { UserConfig } from './index.ts';

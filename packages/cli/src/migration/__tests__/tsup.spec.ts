@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { cancelAndExit, confirm as promptConfirm } from '../../utils/cli-prompts.ts';
 import { fixtureObject, fixtureString } from './fixture-json.ts';
 
-vi.mock('vite/package.json', () => ({
-  default: { bundledVersions: { tsdown: '0.99.0' } },
+vi.mock('tsdown/package.json', () => ({
+  default: { version: '0.99.0' },
 }));
 
 const { mockConfirm, mockInfo, mockProbeVersion, mockRunCommandSilently, mockWarn } = vi.hoisted(

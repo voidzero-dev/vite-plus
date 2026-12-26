@@ -398,8 +398,14 @@ export function canExecDirectly(file: string): boolean {
   return path.isAbsolute(interpreter) && isNativeExecutable(interpreter);
 }
 
-/** Whether a package spec names a version, as in `eslint@9` or `@vue/cli@5`. */
+/**
+ * Whether a package spec names a version, as in `eslint@9` or `@vue/cli@5`. An `@` in an
+ * explicit path, as in `./@scope/deploy.sh`, is part of the path.
+ */
 export function hasVersionSpec(spec: string): boolean {
+  if (isExplicitPath(spec)) {
+    return false;
+  }
   if (spec.startsWith('@')) {
     const slash = spec.indexOf('/');
     return slash !== -1 && spec.slice(slash + 1).includes('@');
@@ -407,8 +413,14 @@ export function hasVersionSpec(spec: string): boolean {
   return spec.includes('@');
 }
 
-/** The binary name a package spec runs: `eslint@9` → `eslint`, `@vue/cli@5` → `cli`. */
+/**
+ * The binary name a package spec runs: `eslint@9` → `eslint`, `@vue/cli@5` → `cli`. An
+ * explicit path is its own name.
+ */
 export function commandName(spec: string): string {
+  if (isExplicitPath(spec)) {
+    return spec;
+  }
   if (spec.startsWith('@')) {
     const slash = spec.indexOf('/');
     return slash === -1 ? spec : spec.slice(slash + 1).split('@')[0];
