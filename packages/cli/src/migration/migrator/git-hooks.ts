@@ -768,7 +768,7 @@ export function listProjectFiles(
       '--',
       ...patterns.map((pattern) => `:(glob)**/${pattern}`),
     ],
-    { cwd: projectPath, encoding: 'utf8' },
+    { cwd: projectPath, encoding: 'utf8', maxBuffer: Infinity },
   );
   return listed.status === 0 ? listed.stdout.split('\0').filter(Boolean) : undefined;
 }

@@ -589,22 +589,32 @@ describe('warnRemovedToolUses', () => {
     ]);
   });
 
-  it.each(['config/checks.json', 'src/.lintstagedrc'])(
-    'reports a use in the lint-staged config %s',
-    (file) => {
-      execFileSync('git', ['init', '-q'], { cwd: rootDir });
-      const files = {
-        'package.json': tools,
-        'lefthook.yml': 'pre-commit: { jobs: [{ run: npx lint-staged -c config/checks.json }] }\n',
-        [file]: '{ "*.js": "eslint --fix" }',
-      };
-      expect(warnings(files)).toEqual([
-        expect.stringContaining(
-          `Migration removed eslint, but these files still use it: ${file}. `,
-        ),
-      ]);
-    },
-  );
+  it.each([
+    ['npx lint-staged -c config/checks.json', 'config/checks.json'],
+    ['npx lint-staged', 'src/.lintstagedrc'],
+  ])('reports a use in the config that %s reads', (command, file) => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    const files = {
+      'package.json': tools,
+      'lefthook.yml': `pre-commit: { jobs: [{ run: ${command} }] }\n`,
+      [file]: '{ "*.js": "eslint --fix" }',
+    };
+    expect(warnings(files)).toEqual([
+      expect.stringContaining(`Migration removed eslint, but these files still use it: ${file}. `),
+    ]);
+  });
+
+  it('reports no data in the tests that a hook starts', () => {
+    execFileSync('git', ['init', '-q'], { cwd: rootDir });
+    const files = {
+      'package.json': tools,
+      'lefthook.yml': 'pre-push: { jobs: [{ run: node --test test/cli.test.js }] }\n',
+      'test/cli.test.js': "assert.equal(advice('js'), 'npx eslint --fix .');\n",
+      'test/fixtures/.lintstagedrc.json': '{ "*.js": "eslint --fix" }',
+      'template/package.json': '{ "lint-staged": { "*.js": "eslint --fix" } }',
+    };
+    expect(warnings(files)).toEqual([]);
+  });
 
   it('reports a use in a hook field of package.json', () => {
     const pkg = { 'simple-git-hooks': { 'pre-commit': 'npx eslint .' } };

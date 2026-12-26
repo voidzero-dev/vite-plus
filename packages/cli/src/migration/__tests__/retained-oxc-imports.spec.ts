@@ -429,6 +429,11 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       ['a script in JavaScript', 'node scripts/start.mjs'],
       ['a package.json script', 'npm run check'],
       ['a package.json script for the package manager', 'pnpm --silent check'],
+      ['npm run-script', 'npm run-script check'],
+      ['node --run', 'node --run check'],
+      ['run-s', 'npx run-s "check:*"'],
+      ['concurrently', 'npx concurrently npm:check'],
+      ['a path from the working directory', 'sh "$(pwd)/scripts/check.sh"'],
       ['lint-staged', 'npx lint-staged'],
     ])('keeps the tool in a local script that the hook runs by %s', (_name, command) => {
       write('package.json', {
@@ -486,6 +491,7 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
       ['.huskyrc', '{ "hooks": { "pre-commit": "oxfmt --check ." } }'],
     ])('keeps the tool in %s', (file, content) => {
       write(file, content);
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx lint-staged\n');
 
       rewriteStandaloneProject(root, workspace(), true, true);
 
@@ -504,6 +510,7 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
         ...pkg,
       });
       write('packages/lib/package.json', { name: 'lib', 'lint-staged': rules, ...pkg });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx lint-staged\n');
 
       rewriteMonorepo(workspace(['packages/app', 'packages/lib']), true, true);
 
@@ -511,6 +518,65 @@ describe('oxlint and oxfmt imports that migration keeps', () => {
         read(`${dir}/package.json`).includes('"oxfmt":'),
       );
       expect(declaring).toEqual(expected);
+    });
+
+    it.each([
+      ['the tool of the workspace', undefined, 'npx lint-staged', ['oxfmt']],
+      ['its own tool', { oxfmt: '^0.84.0' }, 'npx lint-staged', []],
+      ['a config that nothing reads', undefined, 'npm test', []],
+      ['a config that lint-staged ignores', undefined, 'npx lint-staged -c checks.json', []],
+    ])(
+      'checks a project outside the workspace packages with %s',
+      (_name, devDependencies, command, expected) => {
+        for (const dir of ['client', 'server']) {
+          write(`${dir}/package.json`, { name: dir, devDependencies });
+          write(`${dir}/.lintstagedrc.json`, { '*.js': 'oxfmt --check' });
+        }
+        writeHook('.git/hooks/pre-commit', `#!/bin/sh\n${command}\n`);
+
+        rewriteStandaloneProject(root, workspace(), true, true);
+
+        expect(tools()).toEqual(expected);
+      },
+    );
+
+    it('keeps the tool in a lint-staged config above the project', () => {
+      write('.lintstagedrc.json', { '*.js': 'oxfmt --check' });
+      write('app/package.json', { name: 'app', devDependencies: { oxfmt: '^0.84.0' } });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\ncd app && npx lint-staged\n');
+      const rootDir = path.join(root, 'app');
+
+      rewriteStandaloneProject(rootDir, { ...workspace(), rootDir }, true, true);
+
+      expect(devDependencies('app')).toHaveProperty('oxfmt');
+    });
+
+    it('keeps the tool in a lint-staged config if Git cannot list the files', () => {
+      write('package.json', {
+        devDependencies: { oxfmt: '^0.84.0' },
+        'lint-staged': { '*.js': 'oxfmt --check' },
+      });
+      writeHook('.git/hooks/pre-commit', '#!/bin/sh\nnpx lint-staged\n');
+      write('.git/index', 'invalid');
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
+    });
+
+    it('reads a package.json script for each set of arguments', () => {
+      write('package.json', {
+        devDependencies: { oxfmt: '^0.84.0' },
+        scripts: { 'with-env': 'dotenv -e .env --', again: 'npm run again -- again' },
+      });
+      writeHook(
+        '.git/hooks/pre-commit',
+        '#!/bin/sh\nnpm run again\npnpm with-env node check.js\npnpm with-env oxfmt --check .\n',
+      );
+
+      rewriteStandaloneProject(root, workspace(), true, true);
+
+      expect(tools()).toEqual(['oxfmt']);
     });
 
     it.each(['precheck', 'check', 'postcheck'])(
