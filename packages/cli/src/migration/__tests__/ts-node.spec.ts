@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -26,6 +25,7 @@ import {
 import { createMigrationReport } from '../report.ts';
 
 describe('ts-node migration', () => {
+  const initialCwd = process.cwd();
   let root: string;
   const write = (file: string, content: string | JsonObject) => {
     const target = path.join(root, file);
@@ -65,9 +65,12 @@ describe('ts-node migration', () => {
     write('setup.cjs', "process.env.TS_NODE_TYPE_CHECK = 'true';\n");
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // On Windows, `cross-spawn` changes to the mocked `process.cwd()`, and Windows does not remove
+    // the current directory.
+    process.chdir(initialCwd);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it('keeps CommonJS globals that the pinned tsconfig would run as an ES module', () => {

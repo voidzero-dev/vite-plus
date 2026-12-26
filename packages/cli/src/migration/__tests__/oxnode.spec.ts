@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -271,6 +270,7 @@ describe('oxnode inline code', () => {
 });
 
 describe('oxnode migration', () => {
+  const initialCwd = process.cwd();
   let root: string;
   const write = (file: string, content: string | JsonObject) => {
     const target = path.join(root, file);
@@ -285,9 +285,12 @@ describe('oxnode migration', () => {
     vi.spyOn(process, 'cwd').mockReturnValue(root);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // On Windows, `cross-spawn` changes to the mocked `process.cwd()`, and Windows does not remove
+    // the current directory.
+    process.chdir(initialCwd);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it.each(['oxnode -r ./setup.cjs entry.ts', "NODE_OPTIONS='-r ./setup.cjs' oxnode entry.ts"])(
