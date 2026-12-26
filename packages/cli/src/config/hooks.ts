@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -605,6 +605,38 @@ function getScopedHooksPath(scope: 'local' | 'worktree'): string {
   return result.status === 0 ? result.stdout?.toString().trim() : '';
 }
 
+/**
+ * SHA-256 of each file that a Husky 9 release writes to `.husky/_`. These files
+ * only call the hooks in `.husky/`, so they hold no checks of the project.
+ */
+const GENERATED_HUSKY_FILE_HASHES = new Set([
+  // .gitignore
+  '684888c0ebb17f374298b65ee2807526c066094c701bcc7ebbe1c1095f494fc1',
+  // Hook stubs: 9.0.1 to 9.1.0, 9.1.1 to 9.1.7
+  'ac0574d1de5337c5d034f8ea867d42b2e5c41faa68a9ee663a49f1c448c91072',
+  '34fe496008be71d8fdd446b2cce81e4bb0406109c130eafc583fbd9fe33244e2',
+  // h: 9.0.1, 9.0.2 to 9.0.5, 9.0.6, 9.0.7 to 9.0.10, 9.0.11, 9.1.0 to 9.1.1, 9.1.2, 9.1.3 to 9.1.7
+  'd6aaa6f3f7c11008c525e649161df4a93152f1e55d0887fa1d7b8d622735d380',
+  'b02cb91cab7125a9e906be723a1b85297fc435a8307d429ae845546b4ee0ecde',
+  '9db5d129c4eb822a773157d98cd8fb8f1b156b85e3193117fefe527ca6d45e91',
+  '3b2cb21335e544b4ebce658ca47af4a69d2c77026cc4d3f8b2227c34d062b207',
+  '548990e1c11285694096184993d907b258d41235461a7ca2551e3b53ff9d3a38',
+  'c029a943acea5d6e2ddbaa271a1fb22c2da55d56b5c6fb59ca804ac9a4018708',
+  'ae3413a8fe2b39372de48bdc9691f42055f089c0c7529834b2fb07a131585b6a',
+  '70200b200ca709b0622784f93839a5b2872333a917a09afddefd7dc2d8cdc680',
+  // husky.sh: 9.0.1 to 9.0.11 (empty), 9.1.0, 9.1.2 to 9.1.3, 9.1.4 to 9.1.7
+  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  '06066ea99512f392fa7cb8fd21eb0ed18e5f110ef017ddf322eeb732649c2f83',
+  'ce73c58739f81ba56686a0be0d956abcfde81f63662ee5769581a82d6b9bee91',
+  '21122903fca7209a13c991e5be68780636e28f1b8f0ae7ea07ed0065dfe37268',
+]);
+
+function isGeneratedHuskyFile(path: string): boolean {
+  return GENERATED_HUSKY_FILE_HASHES.has(
+    createHash('sha256').update(readFileSync(path)).digest('hex'),
+  );
+}
+
 type HuskyReplacement =
   | { kind: 'automatic' }
   | { kind: 'explicit' }
@@ -641,11 +673,12 @@ function getHuskyReplacement(
   ) {
     return blocked('repository has multiple git worktrees sharing git config');
   }
-  let hasEntries = false;
+  let hasCustomEntries = false;
   try {
     const huskyDir = join(location.toplevel, '.husky');
     const activeHooksDir = resolve(location.toplevel, normalized);
-    // Never inspect script contents or infer that leftover files are generated.
+    // Husky ignores `.husky/_` in Git, so its files stay in existing clones. Only
+    // unchanged generated files may go inactive without an explicit replacement.
     // An explicit replacement may stop custom checks, but must not bypass the
     // path/link protections or write through any of the old files.
     for (const directory of [huskyDir, join(huskyDir, '_')]) {
@@ -656,21 +689,20 @@ function getHuskyReplacement(
       if (!stats.isDirectory() || stats.isSymbolicLink()) {
         return blocked('existing Husky directory contains unsupported links or nested directories');
       }
-      const names = readdirSync(directory);
-      if (directory === activeHooksDir && names.length > 0) {
-        hasEntries = true;
-      }
-      for (const name of names) {
+      for (const name of readdirSync(directory)) {
         if (directory === huskyDir && name === '_') {
+          // Husky 9 selects `.husky/_`, so a path of `.husky` is not a setup that it left.
+          hasCustomEntries ||= directory === activeHooksDir;
           continue;
         }
-        hasEntries = true;
-        const entry = lstatSync(join(directory, name));
+        const path = join(directory, name);
+        const entry = lstatSync(path);
         if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink > 1) {
           return blocked(
             'existing Husky directory contains unsupported links or nested directories',
           );
         }
+        hasCustomEntries ||= directory === huskyDir || !isGeneratedHuskyFile(path);
       }
     }
   } catch {
@@ -745,7 +777,7 @@ function getHuskyReplacement(
   if (replaceHusky) {
     return { kind: 'explicit' };
   }
-  return hasEntries ? { kind: 'non-empty' } : { kind: 'automatic' };
+  return hasCustomEntries ? { kind: 'non-empty' } : { kind: 'automatic' };
 }
 
 function unsetScopedHooksPath(scope: 'local' | 'worktree'): InstallResult | null {

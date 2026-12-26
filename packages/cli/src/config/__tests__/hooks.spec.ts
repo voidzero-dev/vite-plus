@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   HOOK_STUB_SCRIPT,
@@ -60,6 +60,10 @@ function runCommit(
     ],
     { cwd, encoding: 'utf8' },
   );
+}
+
+function getHooksPath(): string {
+  return execFileSync('git', ['config', '--get', 'core.hooksPath'], { encoding: 'utf8' }).trim();
 }
 
 function countDirnameCalls(script: string): number {
@@ -397,63 +401,92 @@ describe('install', { timeout: 15_000 }, () => {
     },
   );
 
-  it.each(['\n', '\r\n'])(
-    'preserves leftover generated Husky files with %j line endings until explicit replacement',
-    (newline) => {
-      const tmp = mkdtempSync(join(tmpdir(), 'hooks-husky-generated-'));
-      const originalCwd = process.cwd();
-      try {
-        execFileSync('git', ['init'], { cwd: tmp, stdio: 'ignore' });
-        execFileSync('git', ['config', 'core.hooksPath', '.husky/_'], { cwd: tmp });
-        const manifest = JSON.stringify({ scripts: { prepare: 'vp config' } });
-        writeFileSync(join(tmp, 'package.json'), manifest);
-        const internal = join(tmp, '.husky', '_');
-        mkdirSync(internal, { recursive: true });
-        const files = {
-          h: HUSKY_DISPATCHER.replaceAll('\n', newline),
-          'husky.sh': readFileSync(
-            new URL('./fixtures/husky-9.1.7/husky.sh', import.meta.url),
-            'utf8',
-          ).replaceAll('\n', newline),
-          '.gitignore': '*',
-          ...Object.fromEntries(
-            SUPPORTED_GIT_HOOK_NAMES.map((name) => [
-              name,
-              HOOK_STUB_SCRIPT.replaceAll('\n', newline),
-            ]),
-          ),
-        };
-        for (const [name, contents] of Object.entries(files)) {
-          writeFileSync(join(internal, name), contents);
-        }
-        mkdirSync(join(tmp, '.vite-hooks'));
-        writeFileSync(join(tmp, '.vite-hooks', 'pre-commit'), 'exit 0\n');
-        process.chdir(tmp);
-        for (const setup of [install, enable]) {
-          const skipped = setup();
-          expect(skipped.isError).toBe(false);
-          expect(skipped.message).toContain('Vite+ hooks at .vite-hooks are not active');
-          expect(skipped.message).toContain('vp hooks enable --replace-husky');
-          expect(existsSync(join(tmp, '.vite-hooks', '_'))).toBe(false);
-        }
-        const replacement = enable(undefined, { replaceHusky: true });
-        expect(replacement.isError).toBe(false);
-        expect(replacement.message).toContain('Old Husky files were preserved');
-        expect(replacement.message).toContain('no longer run');
-        expect(
-          execFileSync('git', ['config', '--get', 'core.hooksPath'], { encoding: 'utf8' }).trim(),
-        ).toBe('.vite-hooks/_');
-        for (const [name, contents] of Object.entries(files)) {
-          expect(readFileSync(join(internal, name), 'utf8')).toBe(contents);
-        }
-        expect(readFileSync(join(tmp, 'package.json'), 'utf8')).toBe(manifest);
-        expect(install()).toEqual({ message: '', isError: false });
-      } finally {
-        process.chdir(originalCwd);
-        rmSync(tmp, { recursive: true, force: true });
+  describe('leftover files that Husky generated', () => {
+    const huskyStub = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"';
+    let tmp: string;
+    let internal: string;
+    let files: Record<string, string>;
+    const originalCwd = process.cwd();
+
+    beforeEach(() => {
+      tmp = mkdtempSync(join(tmpdir(), 'hooks-husky-generated-'));
+      execFileSync('git', ['init'], { cwd: tmp, stdio: 'ignore' });
+      execFileSync('git', ['config', 'core.hooksPath', '.husky/_'], { cwd: tmp });
+      writeFileSync(
+        join(tmp, 'package.json'),
+        JSON.stringify({ scripts: { prepare: 'vp config' } }),
+      );
+      internal = join(tmp, '.husky', '_');
+      mkdirSync(internal, { recursive: true });
+      files = {
+        h: HUSKY_DISPATCHER,
+        'husky.sh': readFileSync(
+          new URL('./fixtures/husky-9.1.7/husky.sh', import.meta.url),
+          'utf8',
+        ),
+        '.gitignore': '*',
+        ...Object.fromEntries(SUPPORTED_GIT_HOOK_NAMES.map((name) => [name, huskyStub])),
+      };
+      for (const [name, contents] of Object.entries(files)) {
+        writeFileSync(join(internal, name), contents);
       }
-    },
-  );
+      mkdirSync(join(tmp, '.vite-hooks'));
+      writeFileSync(join(tmp, '.vite-hooks', 'pre-commit'), 'exit 0\n');
+      process.chdir(tmp);
+    });
+
+    afterEach(() => {
+      process.chdir(originalCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    });
+
+    it.each([
+      ['install', install],
+      ['enable', enable],
+    ])('are replaced automatically by %s and preserved', (_name, setup) => {
+      const result = setup();
+
+      expect(result.isError).toBe(false);
+      expect(result.message).not.toContain('skipping');
+      expect(getHooksPath()).toBe('.vite-hooks/_');
+      for (const [name, contents] of Object.entries(files)) {
+        expect(readFileSync(join(internal, name), 'utf8')).toBe(contents);
+      }
+      expect(install()).toEqual({ message: '', isError: false });
+    });
+
+    it('include the files of older Husky 9 releases', () => {
+      // Husky 9.0.11 writes an empty husky.sh and another stub.
+      writeFileSync(join(internal, 'husky.sh'), '');
+      writeFileSync(join(internal, 'pre-commit'), '#!/usr/bin/env sh\n. "${0%/*}/h"');
+
+      expect(install()).toEqual({ message: '', isError: false });
+      expect(getHooksPath()).toBe('.vite-hooks/_');
+    });
+
+    it.each([
+      ['a changed hook stub', '.husky/_/pre-commit', `${huskyStub}\nnpm test\n`],
+      ['a changed dispatcher', '.husky/_/h', `${HUSKY_DISPATCHER}\nnpm test\n`],
+      ['an unknown file', '.husky/_/helper.sh', 'npm test\n'],
+      ['a project hook', '.husky/pre-push', 'npm test\n'],
+    ])('require explicit replacement next to %s', (_name, file, contents) => {
+      writeFileSync(join(tmp, file), contents);
+
+      for (const setup of [install, enable]) {
+        const skipped = setup();
+        expect(skipped.isError).toBe(false);
+        expect(skipped.message).toContain('Vite+ hooks at .vite-hooks are not active');
+        expect(skipped.message).toContain('vp hooks enable --replace-husky');
+        expect(existsSync(join(tmp, '.vite-hooks', '_'))).toBe(false);
+      }
+      const replacement = enable(undefined, { replaceHusky: true });
+      expect(replacement.isError).toBe(false);
+      expect(replacement.message).toContain('Old Husky files were preserved');
+      expect(replacement.message).toContain('no longer run');
+      expect(getHooksPath()).toBe('.vite-hooks/_');
+      expect(readFileSync(join(tmp, file), 'utf8')).toBe(contents);
+    });
+  });
 
   it('requires explicit replacement even for an empty nested directory under .husky', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'hooks-husky-nested-empty-'));
