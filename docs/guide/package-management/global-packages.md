@@ -92,12 +92,14 @@ An update without `--latest` or a version specification installs the release tha
 
 ## Tools That Update Themselves
 
-Some tools update themselves with `npm install -g`. This updates npm's copy, not the one that Vite+ installed, and the command can keep running the older version. `vp env doctor` warns when npm has a newer copy.
+Some tools update themselves with `npm install -g`. This updates npm's copy, not the one that Vite+ installed, and the command can keep running the older version. `vp env doctor` warns when it finds a newer copy in a global folder of npm.
 
-To update the copy in Vite+, install the new version with Vite+:
+To update the copy in Vite+, install the version from the warning with Vite+:
 
 ```bash
 vp install -g some-pkg@1.2.3
 ```
 
-`vp update -g` then keeps this version. To follow the `latest` tag again, run `vp update -g some-pkg@latest`.
+If npm installed that version from another source than the registry, pass that source instead.
+
+`vp update -g` then keeps this version. To follow the `latest` tag, run `vp update -g some-pkg@latest`, which can install an older version than the one from npm.

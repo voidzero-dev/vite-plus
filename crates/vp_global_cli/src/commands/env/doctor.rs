@@ -1419,9 +1419,7 @@ fn npm_global_node_modules() -> Vec<PathBuf> {
         .into_iter()
         .map(|v| JsRuntime::managed(Node, &v).install_dir.into_path_buf())
         .collect();
-    for d in
-        std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute())
-    {
+    for d in std::env::var_os("PATH").iter().flat_map(std::env::split_paths) {
         #[cfg(not(windows))]
         // A link to a `bin` folder can have another name.
         for bin in [Some(d.clone()), dunce::canonicalize(d).ok()].into_iter().flatten() {
@@ -1441,12 +1439,13 @@ fn npm_global_node_modules() -> Vec<PathBuf> {
             prefixes.push(d);
         }
     }
-    let configured = npm_config_env_name("prefix").and_then(std::env::var_os).map(PathBuf::from);
-    prefixes.extend(configured.filter(|p| p.is_absolute()));
+    prefixes.extend(npm_config_env_name("prefix").and_then(std::env::var_os).map(PathBuf::from));
     let mut seen = HashSet::new();
     prefixes
         .into_iter()
         .map(|p| p.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }))
+        // Only a project's `node_modules` has a `.bin` folder.
+        .filter(|dir| !dir.join(".bin").exists())
         .filter(|dir| dunce::canonicalize(dir).is_ok_and(|real| seen.insert(real)))
         .collect()
 }
@@ -1476,10 +1475,7 @@ async fn newer_npm_copy(
     }
     let package = PackageMetadata::load(name).await.ok()??;
     let newer = npm_package_version(&node_modules.join(name), name)?;
-    if !newer.pre_release.is_empty()
-        || !is_updated_from_registry(&package)
-        || !has_npm_command(node_modules, &package)
-    {
+    if !newer.pre_release.is_empty() || !is_updated_from_registry(&package) {
         return None;
     }
     // A tool can change its version in the folder that Vite+ installed it to.
@@ -1487,20 +1483,6 @@ async fn newer_npm_copy(
     let current = npm_package_version(own.as_path(), name)
         .or_else(|| js_semver::Version::parse(&package.version).ok())?;
     (newer > current).then_some((current, newer))
-}
-
-/// A project can have the same folders as npm, but npm also links the commands.
-fn has_npm_command(node_modules: &Path, package: &PackageMetadata) -> bool {
-    #[cfg(windows)]
-    let is_link = |bin: &String| node_modules.with_file_name(format!("{bin}.cmd")).is_file();
-    #[cfg(not(windows))]
-    let is_link = |bin: &String| {
-        let link = node_modules.parent().map(|lib| lib.with_file_name("bin").join(bin));
-        let target = link.and_then(|link| dunce::canonicalize(link).ok());
-        let folder = dunce::canonicalize(node_modules.join(&package.name));
-        target.zip(folder.ok()).is_some_and(|(target, folder)| target.starts_with(folder))
-    };
-    package.bins.iter().any(is_link)
 }
 
 fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
@@ -2728,24 +2710,16 @@ mod tests {
                 "1.0.0".into(),
                 "24.0.0".into(),
                 None,
-                vec!["other".into(), "demo".into()],
+                vec!["demo".into()],
                 Default::default(),
                 "npm".into(),
             );
             package.save().await.unwrap();
-            // A project has the same folders, but npm has not linked the command.
+            // A project can have the same folders.
+            npm.iter().for_each(|dir| std::fs::create_dir(dir.join(".bin")).unwrap());
             assert_eq!(newer_npm_copies().await, BTreeMap::new());
+            npm.iter().for_each(|dir| std::fs::remove_dir(dir.join(".bin")).unwrap());
 
-            #[cfg(windows)]
-            for prefix in ["a", "b"] {
-                std::fs::write(root.join(prefix).join("npm/demo.cmd"), b"").unwrap();
-            }
-            #[cfg(not(windows))]
-            for prefix in ["a", "b"] {
-                let link = root.join(prefix).join("bin/demo");
-                let target = "../lib/node_modules/@demo/tool/package.json";
-                std::os::unix::fs::symlink(target, link).unwrap();
-            }
             // The record says 1.0.0, but the tool can change the version in Vite+'s folder.
             let own = package.installation_dir().unwrap().join("lib/node_modules");
             for (vite_plus, copies, expected) in [
