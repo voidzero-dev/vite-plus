@@ -46,6 +46,8 @@ export const initialize: InitializeHook<{
   // environment snapshot in the hooks thread.
   oxcNode.initializeLoader(data.tsconfig.path, data.tsconfig.source);
   oxcNode.setTransformDeps(data.transformDeps);
+  // The switch is per thread, as in `script-preload.ts`.
+  oxcNode.setImportGlob(true);
   const port = data.watchPort;
   if (port) {
     port.unref();

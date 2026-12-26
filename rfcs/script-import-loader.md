@@ -88,6 +88,11 @@ CommonJS resolution, JSX defaults, or supported decorator syntax. The acceptance
 claim is complete replacement of the **preload integration surface**, not identical
 output for every program accepted by tsx.
 
+[Glob imports](./vpx-script-execution.md#glob-imports) are part of the shared loader, so
+the public entry expands `import.meta.glob` as `vpx` does.
+Node.js' own watch mode does not read the glob report of the loader, so a new
+matching file restarts the script only under `vpx --watch`.
+
 The first nonempty environment variable in this order selects one tsconfig for
 resolution and transforms:
 

@@ -344,6 +344,10 @@ pub fn should_run_for_command(args: &crate::cli::Args) -> bool {
             | crate::cli::Commands::Lint { .. }
             | crate::cli::Commands::Fmt { .. },
         ) => false,
+        // The tool replaces this process, so nothing could print the notice after it
+        // or reap the check's helper process.
+        #[cfg(unix)]
+        Some(cmd) if cmd.runs_until_stopped() => false,
         Some(cmd) => !cmd.is_quiet_or_machine_readable(),
         None => true,
     }
@@ -626,6 +630,17 @@ mod tests {
     fn should_run_for_command_skips_excluded_and_machine_readable_commands() {
         for (args, expected) in [
             (&["build"][..], true),
+            (&["test"], true),
+            (&["pack"], true),
+            (&["test", "--mode", "dev"], true),
+            (&["test", "run", "watch"], true),
+            (&["pack", "--no-watch"], true),
+            // On Unix, a server or a watcher replaces the launcher.
+            (&["dev"], cfg!(windows)),
+            (&["preview"], cfg!(windows)),
+            (&["build", "--watch"], cfg!(windows)),
+            (&["test", "watch"], cfg!(windows)),
+            (&["pack", "--watch"], cfg!(windows)),
             (&["upgrade"], false),
             (&["install", "--silent"], false),
             (&["dlx", "-s", "pkg"], false),
