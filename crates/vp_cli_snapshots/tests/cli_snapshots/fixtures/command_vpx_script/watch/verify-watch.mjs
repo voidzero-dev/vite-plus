@@ -17,6 +17,18 @@ async function writeGenerated() {
 }
 const removeGenerated = () => rm('generated', { recursive: true, force: true });
 
+// An index that imports each file as `./file<i>.js`. The last file does not compile.
+async function writeModules() {
+  await mkdir('generated');
+  const names = Array.from({ length: 80 }, (_, i) => `file${i}`);
+  const index = names.map((name, i) => `export { value as value${i} } from './${name}.js';\n`);
+  await Promise.all([
+    writeFile('generated/index.ts', index.join('')),
+    ...names.map((name) => writeFile(`generated/${name}.ts`, 'export const value: number = 1;\n')),
+  ]);
+  await writeFile('generated/file79.ts', 'export const value: number = ;\n');
+}
+
 const SCENARIOS = {
   // An imported .ts file changes.
   dependency: {
@@ -91,6 +103,18 @@ const SCENARIOS = {
     restore: '{ "value": "first" }\n',
     second: 'data second',
     done: 'restarted after an imported JSON file with a syntax error was corrected',
+  },
+  // The last of 80 files that a CommonJS package imports as `./file.js` does not compile, and is
+  // corrected. The watcher reads the reports only after the script failed.
+  'broken-commonjs': {
+    cwd: 'commonjs',
+    setup: writeModules,
+    first: 'waiting for changes',
+    file: 'generated/file79.ts',
+    edit: 'export const value: number = 1;\n',
+    reset: removeGenerated,
+    second: 'loaded 80 files',
+    done: 'restarted after the last of many files in a CommonJS package was corrected',
   },
   // A file that matches `import.meta.glob('./routes/**/*.ts')` appears.
   'glob-added': {
@@ -333,4 +357,6 @@ try {
       : writeFile(scenario.file, scenario.restore));
   }
   child.kill();
+  // A stopped watcher ends only after it continues. A script that crashed did not continue it.
+  child.kill('SIGCONT');
 }

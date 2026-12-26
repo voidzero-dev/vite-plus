@@ -158,6 +158,8 @@ describe('vitePlusVitestResolverPlugin', () => {
     }
     const resolver = {
       ...plugin,
+      // The plugin runs only in Vitest servers, but only a build has the native filter.
+      apply: undefined,
       resolveId: {
         ...hook,
         // The stub's external id shows which resolver answered.
@@ -224,22 +226,10 @@ describe('vitePlusVitestResolverPlugin', () => {
     },
   );
 
-  it('does not add browser aliases to builds even with a Vitest environment', () => {
-    const plugin = findResolverPlugin(defineConfig({}).plugins)!;
-    const hook = plugin.config.handler;
-    const config: UserConfig = {
-      environments: { __vitest__: {} },
-      test: { browser: { enabled: true } },
-    };
-    hook(config, { command: 'build', mode: 'test' });
-    expect(config.resolve).toBeUndefined();
-  });
-
   it('anchors Preview optimizer dependencies without changing other providers', () => {
     const plugin = findResolverPlugin(defineConfig({}).plugins)!;
     const hook = plugin.config.handler;
     const config: UserConfig = {
-      environments: { __vitest__: {} },
       test: {
         browser: {
           enabled: true,
@@ -266,7 +256,6 @@ describe('vitePlusVitestResolverPlugin', () => {
     const plugin = findResolverPlugin(defineConfig({}).plugins)!;
     const hook = plugin.config.handler;
     const config: UserConfig = {
-      environments: { __vitest__: {} },
       test: { browser: { enabled: true } },
     };
     hook(config, { command: 'serve', mode: 'test' });
@@ -287,7 +276,6 @@ describe('vitePlusVitestResolverPlugin', () => {
     const plugin = findResolverPlugin(defineConfig({}).plugins)!;
     const hook = plugin.config.handler;
     const config: UserConfig = {
-      environments: { __vitest__: {} },
       resolve: { alias: { vitest: '/custom/vitest' } },
       test: { browser: { enabled: true } },
     };
@@ -297,9 +285,9 @@ describe('vitePlusVitestResolverPlugin', () => {
       replacement: '/custom/vitest',
     });
     expect(config.resolve!.alias).toHaveLength(5);
-    const nodeOnly: UserConfig = { environments: { __vitest__: {} }, test: {} };
+    const nodeOnly: UserConfig = { test: {} };
     hook(nodeOnly, { command: 'serve', mode: 'test' });
-    expect(nodeOnly).toEqual({ environments: { __vitest__: {} }, test: {} });
+    expect(nodeOnly).toEqual({ test: {} });
   });
 
   it('is injected into independent `test.projects` entries', () => {
@@ -385,16 +373,9 @@ function makeCtx(resolveFor: (call: ResolveCall) => ResolveResult) {
   return { ctx, calls };
 }
 
-function resolver(command: 'serve' | 'build', vitestServer: boolean): ResolveId {
-  const plugin = findResolverPlugin(defineConfig({}).plugins)!;
-  const hook = plugin.config.handler;
-  hook(vitestServer ? { environments: { __vitest__: {} } } : {}, { command, mode: 'test' });
-  return plugin.resolveId.handler;
-}
-
 describe('workspace test API identity', () => {
   it('routes the wrapper through Vitest rather than the child package dependency tree', async () => {
-    const resolveId = resolver('serve', true);
+    const resolveId = getResolveId();
     const runnerApi = '/workspace/root-vitest/dist/index.js';
     const { ctx, calls } = makeCtx(({ id, fromProject }) =>
       id === 'vitest' && fromProject ? { id: runnerApi } : null,
@@ -403,24 +384,10 @@ describe('workspace test API identity', () => {
     expect(calls).toEqual([{ id: 'vitest', importer: PROJECT_IMPORTER, fromProject: true }]);
   });
 
-  it.each([
-    ['serve', false],
-    ['build', false],
-    ['build', true],
-  ] as const)(
-    'does not redirect application imports during %s (Vitest: %s)',
-    async (command, active) => {
-      const resolveId = resolver(command, active);
-      const { ctx, calls } = makeCtx(() => ({ id: '/should/not/be/used' }));
-      expect(await resolveId.call(ctx, 'vite-plus/test', PROJECT_IMPORTER, {})).toBeNull();
-      expect(calls).toEqual([]);
-    },
-  );
-
   it.each(['vite-plus', 'vite-plus/testing', 'vite-plus/test?raw', 'vite-plus/test/browser'])(
     'leaves %s on its existing resolution path',
     async (id) => {
-      const resolveId = resolver('serve', true);
+      const resolveId = getResolveId();
       const { ctx, calls } = makeCtx(() => ({ id: '/should/not/be/used' }));
       expect(await resolveId.call(ctx, id, PROJECT_IMPORTER, {})).toBeNull();
       expect(calls).toEqual([]);
@@ -554,12 +521,9 @@ function captureStderr(): Array<string> {
   return chunks;
 }
 
-function resolverForRoot(root: string, command: 'serve' | 'build' = 'serve', vitestServer = true) {
+function resolverForRoot(root: string) {
   const plugin = findResolverPlugin(defineConfig({}).plugins)!;
-  plugin.config.handler(vitestServer ? { root, environments: { __vitest__: {} } } : { root }, {
-    command,
-    mode: 'test',
-  });
+  plugin.config.handler({ root }, { command: 'serve', mode: 'test' });
   return plugin.resolveId.handler;
 }
 
@@ -778,32 +742,6 @@ describe('direct vitest import warning in vitePlusVitestResolverPlugin', () => {
     ]) {
       await resolveId.call(ctx, 'vitest', importer, {});
     }
-
-    expect(stderr).toEqual([]);
-  });
-
-  it('does not warn outside a Vitest server (vp dev / vp build)', async () => {
-    const root = createTempProject({
-      name: 'app',
-      private: true,
-      devDependencies: { 'vite-plus': 'latest' },
-    });
-    tempDirs.push(root);
-    const stderr = captureStderr();
-    const { ctx } = makeCtx(() => ({ id: '/bundled/vitest/dist/index.js' }));
-
-    await resolverForRoot(root, 'serve', false).call(
-      ctx,
-      'vitest',
-      join(root, 'src', 'app.test.ts'),
-      {},
-    );
-    await resolverForRoot(root, 'build', true).call(
-      ctx,
-      'vitest',
-      join(root, 'src', 'app.test.ts'),
-      {},
-    );
 
     expect(stderr).toEqual([]);
   });

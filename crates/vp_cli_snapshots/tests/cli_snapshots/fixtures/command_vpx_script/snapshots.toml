@@ -367,6 +367,18 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_watch_commonjs"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+env = { VP_NODE_VERSION = "22.23.4" }
+comment = "In a CommonJS package, vpx --watch gets the report of each file that the script imports as ./file.js, where file.ts exists, even if it reads none of them before the script fails. Node.js also reports the 13 paths that it tries for each ./file.js, and these reports filled the pipe to the watcher."
+steps = [
+  ["node", "verify-watch.mjs", "broken-commonjs", "--watch"],
+  { argv = ["node", "verify-watch.mjs", "broken-commonjs", "--watch"], envs = [["VP_NODE_VERSION", "24.22.1"]] },
+]
+
+[[case]]
 name = "vpx_script_watch_help"
 vp = ["local", "global"]
 comment = "vpx --watch is the watcher: its help and errors use the vpx --watch name, and --watch-path, which would start Node.js' watch mode, is an error."
