@@ -598,12 +598,22 @@ describe('writeEditorConfigs', () => {
     expect(settings).not.toHaveProperty([...fmtPath, 'fmt.configPath']);
     expect(settings).toHaveProperty([...fmtPath, 'fmt.disableNestedConfig'], true);
 
-    for (const language of ['JavaScript', 'JSX', 'TypeScript', 'TSX', 'Vue.js']) {
+    for (const language of [
+      'Astro',
+      'JavaScript',
+      'JSX',
+      'Svelte',
+      'TypeScript',
+      'TSX',
+      'Vue.js',
+    ]) {
       expect(settings).toHaveProperty(['languages', language, ...fixAllPath], true);
       expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
     }
-    expect(settings).not.toHaveProperty(['languages', 'CSS', 'code_actions_on_format']);
-    expect(settings).toHaveProperty(['languages', 'CSS', 'formatter'], [oxfmt]);
+    for (const language of ['Angular', 'CSS', 'LESS', 'TOML']) {
+      expect(settings).not.toHaveProperty(['languages', language, 'code_actions_on_format']);
+      expect(settings).toHaveProperty(['languages', language, 'formatter'], [oxfmt]);
+    }
   });
 
   it('respects a project-wide Zed fix-all opt-out and explicit language overrides', async () => {
