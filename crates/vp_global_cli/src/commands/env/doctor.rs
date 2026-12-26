@@ -1396,13 +1396,22 @@ async fn check_npm_copies() {
 /// Returns the version that Vite+ has, and the version and folder of npm's newest copy.
 async fn newer_npm_copies() -> BTreeMap<String, (js_semver::Version, js_semver::Version, PathBuf)> {
     let mut copies = BTreeMap::new();
+    let mut seen = HashSet::new();
     for prefix in npm_prefixes() {
         let dir = prefix.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" });
-        // A project has a `package.json` there.
-        if !dir.is_dir() || dir.with_file_name("package.json").exists() {
+        let bin = if cfg!(windows) { prefix } else { prefix.join("bin") };
+        // `/bin` is often a link to `/usr/bin`.
+        let real = (dunce::canonicalize(&dir), dunce::canonicalize(&bin));
+        let (Ok(real_dir), Ok(real_bin)) = real else { continue };
+        if !seen.insert((real_dir, real_bin)) {
             continue;
         }
-        for name in linked_packages(&prefix) {
+        // A project can link its own commands in `bin`. npm also links those in `.bin`.
+        let local = linked_packages(&dir.join(".bin"), LOCAL_LINK);
+        for name in linked_packages(&bin, GLOBAL_LINK) {
+            if local.contains(&name) {
+                continue;
+            }
             let Some((ver, newer)) = newer_npm_copy(&name, &dir).await else { continue };
             if copies.get(&name).is_none_or(|(_, other, _)| newer > *other) {
                 copies.insert(name, (ver, newer, dir.clone()));
@@ -1453,25 +1462,32 @@ fn npm_prefixes() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Returns the packages whose commands npm linked in this prefix.
-fn linked_packages(prefix: &Path) -> BTreeSet<String> {
+/// What stands before the package name in npm's link to a global command.
+const GLOBAL_LINK: &str = if cfg!(windows) { r"\node_modules\" } else { "../lib/node_modules/" };
+/// The same for a command in `node_modules/.bin`.
+const LOCAL_LINK: &str = if cfg!(windows) { r"\..\" } else { "../" };
+
+/// Returns the packages whose commands npm linked in `bin`.
+fn linked_packages(bin: &Path, before_name: &str) -> BTreeSet<String> {
     #[cfg(windows)]
-    let target = |command: PathBuf| {
+    let target = |entry: std::fs::DirEntry| {
+        let command = entry.path();
         let shim = (command.extension()? == "cmd").then(|| std::fs::read_to_string(command))?;
-        Some(shim.ok()?.split_once(r"\node_modules\")?.1.replace('\\', "/"))
+        Some(shim.ok()?.split_once(before_name)?.1.replace('\\', "/"))
     };
     #[cfg(not(windows))]
-    let target = |command: PathBuf| {
-        let link = std::fs::read_link(command).ok()?;
-        Some(link.to_str()?.strip_prefix("../lib/node_modules/")?.to_owned())
+    let target = |entry: std::fs::DirEntry| {
+        // `/usr/bin` can have thousands of files.
+        let is_link = entry.file_type().ok()?.is_symlink();
+        let link = is_link.then(|| std::fs::read_link(entry.path()))?.ok()?;
+        Some(link.to_str()?.strip_prefix(before_name)?.to_owned())
     };
-    let bin = if cfg!(windows) { prefix.to_path_buf() } else { prefix.join("bin") };
     std::fs::read_dir(bin)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            let file = target(entry.path())?;
+            let file = target(entry)?;
             let (end, _) = file.match_indices('/').nth(usize::from(file.starts_with('@')))?;
             Some(file[..end].to_owned())
         })
@@ -2593,7 +2609,7 @@ mod tests {
         #[cfg(not(windows))]
         let (entries, expected) = {
             use std::os::unix::fs::symlink;
-            for dir in ["linked/runtime", "links/bin", "project/tools", "aliased/bin"] {
+            for dir in ["linked/runtime", "links/bin", "project/tools", "aliased/bin", "real/bin"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
             std::fs::write(root.join("linked/runtime/node"), b"").unwrap();
@@ -2601,17 +2617,19 @@ mod tests {
                 symlink(root.join("linked/runtime/node"), root.join(link)).unwrap();
             }
             symlink(root.join("aliased/bin"), root.join("current")).unwrap();
-            let entries = ["project/tools", "links/bin", "missing/bin", "current"];
-            (entries, vec!["linked", "links", "missing", "aliased"])
+            symlink(root.join("real"), root.join("named")).unwrap();
+            let entries = ["project/tools", "links/bin", "missing/bin", "current", "named/bin"];
+            // The name from `PATH` comes before the real one.
+            (entries, vec!["linked", "links", "missing", "aliased", "named", "real"])
         };
         let relative = if cfg!(windows) { "tools/npm" } else { "tools/bin" };
         let paths = entries.map(|entry| root.join(entry)).into_iter().chain([relative.into()]);
         let path = std::env::join_paths(paths).unwrap();
-        let relative = if cfg!(windows) { "tools/npm" } else { "tools" };
-        let relative = std::env::current_dir().unwrap().join(relative);
+        let cwd = std::env::current_dir().unwrap();
+        let relative = cwd.join(if cfg!(windows) { "tools/npm" } else { "tools" });
         let mut expected: Vec<_> =
             std::iter::once(version).chain(expected).map(|prefix| root.join(prefix)).collect();
-        expected.extend([relative, root.join("configured")]);
+        expected.extend([relative, cwd.join("configured")]);
         vp_shared::EnvConfig::with_vars(
             [
                 ("HOME", Some(root.as_os_str())),
@@ -2620,7 +2638,7 @@ mod tests {
                 ("PATH", Some(path.as_os_str())),
                 ("npm_config_prefix", None),
                 ("Npm_Config_Prefix", None),
-                ("NPM_CONFIG_PREFIX", Some(root.join("configured").as_os_str())),
+                ("NPM_CONFIG_PREFIX", Some("configured".as_ref())),
             ],
             |_| assert_eq!(npm_prefixes(), expected),
         );
@@ -2629,33 +2647,33 @@ mod tests {
     #[test]
     fn test_linked_packages() {
         let temp = TempDir::new().unwrap();
-        let bin = if cfg!(windows) { temp.path().into() } else { temp.path().join("bin") };
-        std::fs::create_dir_all(&bin).unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
         for (command, file) in [
-            ("demo", "node_modules/demo/cli.js"),
-            ("demo-too", "node_modules/demo/bin/too.js"),
-            ("scoped", "node_modules/@demo/tool/cli.js"),
+            ("demo", "demo/cli.js"),
+            ("demo-too", "demo/bin/too.js"),
+            ("scoped", "@demo/tool/cli.js"),
         ] {
-            link_command(&bin.join(command), file);
+            link_command(&bin.join(command), GLOBAL_LINK, file);
         }
         std::fs::write(bin.join("script"), "node_modules/project/cli.js").unwrap();
         #[cfg(not(windows))]
         std::os::unix::fs::symlink("../node_modules/project/cli.js", bin.join("link")).unwrap();
         let expected = ["@demo/tool", "demo"].map(String::from);
-        assert_eq!(linked_packages(temp.path()), BTreeSet::from(expected));
-        assert_eq!(linked_packages(&temp.path().join("missing")), BTreeSet::new());
+        assert_eq!(linked_packages(&bin, GLOBAL_LINK), BTreeSet::from(expected));
+        assert_eq!(linked_packages(&temp.path().join("missing"), GLOBAL_LINK), BTreeSet::new());
     }
 
     /// Links a command as npm does.
-    fn link_command(command: &Path, file: &str) {
+    fn link_command(command: &Path, before_name: &str, file: &str) {
         #[cfg(windows)]
         {
             let file = file.replace('/', "\\");
-            let shim = format!("@ECHO off\r\n\"%_prog%\"  \"%dp0%\\{file}\" %*\r\n");
+            let shim = format!("@ECHO off\r\n\"%_prog%\"  \"%dp0%{before_name}{file}\" %*\r\n");
             std::fs::write(command.with_extension("cmd"), shim).unwrap();
         }
         #[cfg(not(windows))]
-        std::os::unix::fs::symlink(format!("../lib/{file}"), command).unwrap();
+        std::os::unix::fs::symlink(format!("{before_name}{file}"), command).unwrap();
     }
 
     #[test]
@@ -2744,17 +2762,18 @@ mod tests {
             assert_eq!(newer_npm_copies().await, BTreeMap::new());
             for prefix in ["a", "b"] {
                 let bin = root.join(prefix).join(bin);
-                link_command(&bin.join("demo"), "node_modules/@demo/tool/cli.js");
-                link_command(&bin.join("piped"), "node_modules/piped/cli.js");
+                link_command(&bin.join("demo"), GLOBAL_LINK, "@demo/tool/cli.js");
+                link_command(&bin.join("piped"), GLOBAL_LINK, "piped/cli.js");
             }
-            // A project can also link its own command.
-            let manifest = npm[0].with_file_name("package.json");
-            std::fs::write(&manifest, "{}").unwrap();
-            assert_eq!(
-                newer_npm_copies().await.remove(NAME).map(|copy| copy.2),
-                Some(npm[1].clone())
-            );
-            std::fs::remove_file(manifest).unwrap();
+            // The folder of the global packages can have `.bin` for another package.
+            let local = npm[0].join(".bin");
+            std::fs::create_dir(&local).unwrap();
+            link_command(&local.join("other"), LOCAL_LINK, "other/cli.js");
+            assert_eq!(newer_npm_copies().await[NAME].2, npm[0]);
+            // A project can link its own command under another name.
+            link_command(&local.join("demo-cli"), LOCAL_LINK, "@demo/tool/cli.js");
+            assert_eq!(newer_npm_copies().await[NAME].2, npm[1]);
+            std::fs::remove_dir_all(local).unwrap();
 
             // The record says 1.0.0, but the tool can change the version in Vite+'s folder.
             let own = package.installation_dir().unwrap().join("lib/node_modules");
