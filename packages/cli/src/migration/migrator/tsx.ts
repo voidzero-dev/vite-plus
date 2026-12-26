@@ -180,7 +180,7 @@ const RESOLUTION = {
   },
   // For `require()` in other JavaScript: what Node.js finds, with the extensions that the loader registers.
   node: {
-    extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cts', '.cjs'],
+    extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cjs', '.cts'],
   },
 };
 // Modules that add a `.cjs` handler to Node.js: every entry of `@babel/register` and

@@ -29,11 +29,11 @@ import {
   createHelperResolver,
   flush,
   HELPER_MODULE_NAME,
+  hideCjsHandler,
   isCommonJsRequire,
   isSupportedNodeVersion,
   loadOxcNode,
   rejectLostFieldName,
-  removeCjsHandler,
   reportLoads,
   resolveWithOxcNode,
   SUPPORTED_NODE_RANGE,
@@ -109,7 +109,7 @@ const SOURCEMAP_PREFIX = '\n//# sourceMappingURL=data:application/json;charset=u
 const transformer = new oxcNode.OxcTransformer(process.cwd(), HELPER_MODULE_NAME);
 
 // oxlint-disable-next-line no-underscore-dangle -- Node.js' CommonJS loader
-const hadCjsHandler = Boolean(CommonJsModule._extensions['.cjs']);
+const earlierCjsHandler = CommonJsModule._extensions['.cjs'];
 
 addHook(
   (code, filename) => {
@@ -145,10 +145,7 @@ addHook(
   },
 );
 
-// A handler that an earlier `--require` added stays in place, wrapped by `pirates`.
-if (!hadCjsHandler) {
-  removeCjsHandler(CommonJsModule);
-}
+hideCjsHandler(CommonJsModule, earlierCjsHandler);
 
 const resolve: ResolveHookSync = (specifier, context, nextResolve) =>
   resolveWithOxcNode(oxcNode, specifier, context, nextResolve);

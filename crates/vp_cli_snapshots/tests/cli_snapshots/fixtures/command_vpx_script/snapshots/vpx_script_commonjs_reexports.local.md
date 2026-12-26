@@ -21,19 +21,22 @@ An ES module imports names from a CommonJS file that re-exports a .cjs file, as 
 
 ```
 22.18.0 local packaged
-local Service
+local Service both.cjs
+.cjs function
 ```
 
 ## `VP_NODE_VERSION=24.22.1 vpx ./main.mjs`
 
 ```
 24.22.1 local packaged
-local Service
+local Service both.cjs
+.cjs function
 ```
 
 ## `VP_NODE_VERSION=26.12.1 vpx ./main.mjs`
 
 ```
 26.12.1 local packaged
-local Service
+local Service both.cjs
+.cjs function
 ```

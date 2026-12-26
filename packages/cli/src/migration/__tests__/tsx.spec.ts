@@ -1379,8 +1379,8 @@ describe('rewriteTsxCommand', () => {
           true,
         ],
         ['{ "main": "./i.js" }', 'module.exports = { [name]: 1 };', false],
-        // The loader finds `both.cts` before `both.cjs`, and Node.js does not read that re-export.
-        ['{ "main": "./i.js" }', "module.exports = require('./both');", false],
+        // The loader finds `both.cjs` before `both.cts`, of which Node.js reads no names.
+        ['{ "main": "./i.js" }', "module.exports = require('./both');", true],
         ['{ "main": "./i.js" }', 'export const other = 1;', false],
         ['{ "main": "./i.js", "type": "module" }', "export * from './other.js';", false],
         [
