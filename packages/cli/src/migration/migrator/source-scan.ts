@@ -6,11 +6,12 @@ import {
   findRetainedVitestPackages,
   GitignoreMatcher,
   isDirectoryGitignored,
+  ResolverFactory,
 } from '../../../binding/index.js';
 import type { WorkspacePackage } from '../../types/index.ts';
 import { VITE_PLUS_NAME } from '../../utils/constants.ts';
 import { findGitRoot } from '../../utils/git.ts';
-import { parseJsonObject } from '../../utils/json-value.ts';
+import { isPlainObject, parseJsonObject } from '../../utils/json-value.ts';
 import { editJsonFile, readJsonFile } from '../../utils/json.ts';
 import { detectPackageMetadata } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
@@ -760,108 +761,316 @@ const IMPORTED_PACKAGE = new RegExp(
 );
 
 /**
- * Find the devDependencies of a replaced tool that project files still import, and report
- * them. Maps each package directory to the names to keep, each with a file that uses it.
- * Call this after the tool's config files are deleted, because their imports do not count.
- * `visitSource` gets each scanned file, so a caller needs no second scan.
- * If a file imports the tool, `findLoadedByName` returns the packages that the tool can load
- * without an import, each with the file that names it.
+ * The devDependencies of a replaced tool that project files still use. Each package directory
+ * has the names to keep, each with a file that uses it.
  */
-export function keepImportedDevDependencies(
-  workspace: WorkspaceProjects,
-  tool: string,
-  isReplaced: (name: string) => boolean,
-  report?: MigrationReport,
-  visitSource?: (content: string, file: string) => void,
-  findLoadedByName?: (names: ReadonlyArray<string>) => ReadonlyArray<readonly [string, string]>,
-): ReadonlyMap<string, ReadonlyMap<string, string>> {
-  const projectPaths = getWorkspaceProjectPaths(workspace);
-  const kept = new Map(projectPaths.map((dir) => [dir, new Map<string, string>()]));
-  const installed = new Map<string, ReadonlySet<string>>();
+export class RetainedDevDependencies {
+  readonly #rootDir: string;
+  readonly #kept: ReadonlyMap<string, Map<string, string>>;
+  readonly #installed = new Map<string, ReadonlySet<string>>();
+  /** The files that import a package of the tool. */
+  readonly importers = new Set<string>();
 
-  function installs(dir: string, name: string): boolean {
-    let names = installed.get(dir);
+  constructor(workspace: WorkspaceProjects) {
+    this.#rootDir = workspace.rootDir;
+    this.#kept = new Map(
+      getWorkspaceProjectPaths(workspace).map((dir) => [dir, new Map<string, string>()]),
+    );
+  }
+
+  get(dir: string): ReadonlyMap<string, string> | undefined {
+    return this.#kept.get(dir);
+  }
+
+  /**
+   * Keep the packages that project files import. Call this after the tool's config files are
+   * deleted, because their imports do not count. `visitSource` gets each scanned file, so a
+   * caller needs no second scan.
+   */
+  scanImports(
+    isReplaced: (name: string) => boolean,
+    visitSource?: (content: string, file: string) => void,
+  ): void {
+    // The callback never reports a match, so the walk visits every file.
+    sourceTreeMatches(
+      this.#rootDir,
+      (content, file) => {
+        visitSource?.(content, file);
+        for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
+          for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
+            this.keepFor(file, name);
+            this.importers.add(file);
+          }
+        }
+        return false;
+      },
+      {
+        crossPackageBoundaries: true,
+        extensions: CODE_EXTENSIONS,
+        includeExtensionless: true,
+        skipDirs: RETENTION_SCAN_SKIP_DIRS,
+        skipGitignoredDirs: true,
+      },
+    );
+  }
+
+  /** Keep a package in the nearest directory that supplies it to `file`. */
+  keepFor(file: string, name: string): void {
+    let nearest = path.dirname(file);
+    while (nearest.length > this.#rootDir.length && !this.#installs(nearest, name)) {
+      nearest = path.dirname(nearest);
+    }
+    // Hoisting can supply a package that only another workspace package declares.
+    const suppliers = this.#installs(nearest, name) ? [nearest] : this.#suppliers(name);
+    for (const dir of suppliers) {
+      this.#keep(dir, name, file);
+    }
+  }
+
+  /**
+   * Keep a package that the tool loads by a name in `file`. The tool can resolve the name from
+   * the working directory, which can be each package around `file` or in `dirs`.
+   */
+  keepLoadedByName(file: string, name: string, dirs: ReadonlySet<string>): void {
+    const suppliers = this.#suppliers(name);
+    const nearby = suppliers.filter((dir) => dirs.has(dir) || isInDirectory(file, dir));
+    for (const dir of nearby.length > 0 ? nearby : suppliers) {
+      this.#keep(dir, name, file);
+    }
+  }
+
+  report(tool: string, report?: MigrationReport): void {
+    for (const [dir, names] of this.#kept) {
+      if (names.size > 0) {
+        const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
+        warnMigration(
+          `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still use: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
+          report,
+        );
+      }
+    }
+  }
+
+  #suppliers(name: string): Array<string> {
+    return [...this.#kept.keys()].filter((dir) => this.#installs(dir, name));
+  }
+
+  #installs(dir: string, name: string): boolean {
+    let names = this.#installed.get(dir);
     if (!names) {
       names = collectInstallDependencyNames(
         readPackageJsonIfExists(path.join(dir, 'package.json')),
       );
-      installed.set(dir, names);
+      this.#installed.set(dir, names);
     }
     return names.has(name);
   }
 
-  function keep(dir: string, name: string, file: string): void {
+  #keep(dir: string, name: string, file: string): void {
     // A package outside the workspace has no entry: migration does not change its manifest.
-    const names = kept.get(dir);
+    const names = this.#kept.get(dir);
     if (names && !names.has(name) && !packageDeclaresRuntimeDependency(dir, name)) {
       names.set(name, file);
     }
   }
+}
 
-  function keepSuppliers(name: string, file: string): void {
-    let nearest = path.dirname(file);
-    while (nearest.length > workspace.rootDir.length && !installs(nearest, name)) {
-      nearest = path.dirname(nearest);
-    }
-    // Hoisting can supply a package that only another workspace package declares.
-    const suppliers = installs(nearest, name)
-      ? [nearest]
-      : projectPaths.filter((dir) => installs(dir, name));
-    for (const dir of suppliers) {
-      keep(dir, name, file);
-    }
-  }
+export function isInDirectory(file: string, dir: string): boolean {
+  return file.startsWith(dir + path.sep);
+}
 
-  const importers: Array<string> = [];
-  // The callback never reports a match, so the walk visits every file.
-  sourceTreeMatches(
-    workspace.rootDir,
-    (content, file) => {
-      visitSource?.(content, file);
-      for (const [, imported] of content.matchAll(IMPORTED_PACKAGE)) {
-        for (const name of [imported, `@types/${imported}`].filter(isReplaced)) {
-          keepSuppliers(name, file);
-          importers.push(file);
+const DATA_EXTENSIONS = ['.json', '.json5', '.jsonc', '.toml', '.yaml', '.yml'];
+const LINKED_EXTENSIONS: ReadonlySet<string> = new Set([...CODE_EXTENSIONS, ...DATA_EXTENSIONS]);
+// These files name packages without using them.
+const PACKAGE_MANAGER_FILES: ReadonlySet<string> = new Set([
+  '.yarnrc.yml',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+]);
+const MODULE_REFERENCE = new RegExp(MODULE_REFERENCE_START + /([^'"`]+)/.source, 'g');
+// The closing quote can start the next match, so an apostrophe in a comment hides no string.
+export const QUOTED_STRING = /['"`]([^'"`\n]+)(?=['"`])/g;
+
+/**
+ * The files and the packages of a workspace, linked by what they load: a file loads its imports
+ * and the files that its strings name, and a package loads its files and what its scripts run.
+ * A package also stands for its files that the scan does not read, such as build output.
+ */
+export class ProjectFileLinks {
+  readonly #rootDir: string;
+  readonly #projects: ReadonlyArray<string>;
+  readonly #files = new Set<string>();
+  readonly #loads = new Map<string, Set<string>>();
+  readonly #loadedBy = new Map<string, Set<string>>();
+
+  constructor(
+    workspace: WorkspaceProjects,
+    visitFile: (content: string, file: string) => void,
+    visitPackage: (dir: string, pkg: DependencyBag) => void,
+  ) {
+    const { rootDir } = workspace;
+    this.#rootDir = rootDir;
+    // A package can contain another one, and the root contains all of them.
+    this.#projects = getWorkspaceProjectPaths(workspace).toSorted(
+      (left, right) => right.length - left.length,
+    );
+    const references: Array<{ file: string; modules: Set<string>; paths: Set<string> }> = [];
+    sourceTreeMatches(
+      rootDir,
+      (content, file) => {
+        if (PACKAGE_MANAGER_FILES.has(path.basename(file))) {
+          return false;
+        }
+        visitFile(content, file);
+        this.#files.add(file);
+        if (!DATA_EXTENSIONS.includes(path.extname(file))) {
+          const strings = Array.from(content.matchAll(QUOTED_STRING), ([, value]) => value);
+          references.push({
+            file,
+            modules: new Set(Array.from(content.matchAll(MODULE_REFERENCE), ([, name]) => name)),
+            paths: new Set(strings.filter((value) => LINKED_EXTENSIONS.has(path.extname(value)))),
+          });
+        }
+        return false;
+      },
+      {
+        crossPackageBoundaries: true,
+        extensions: LINKED_EXTENSIONS,
+        includeExtensionless: true,
+        matchesPackage: (dir, pkg) => {
+          visitPackage(dir, pkg);
+          return false;
+        },
+        skipDirs: RETENTION_SCAN_SKIP_DIRS,
+        skipGitignoredDirs: true,
+      },
+    );
+    for (const file of this.#files) {
+      this.#link(this.projectOf(file), file);
+    }
+
+    const options = {
+      conditionNames: ['node', 'import', 'require', 'module-sync'],
+      extensionAlias: {
+        '.js': ['.js', '.ts', '.tsx', '.jsx'],
+        '.jsx': ['.jsx', '.tsx'],
+        '.mjs': ['.mjs', '.mts'],
+        '.cjs': ['.cjs', '.cts'],
+      },
+      extensions: [...CODE_EXTENSIONS, '.json'],
+    };
+    const resolver = new ResolverFactory(options);
+    const aliasResolver = new ResolverFactory({ ...options, tsconfig: 'auto' });
+    // The resolver returns real paths.
+    const realRoot = fs.realpathSync(rootDir);
+    const linkResolved = (from: string, target: string | undefined) => {
+      const file = target && path.relative(realRoot, target);
+      // An installed package or a package.json file loads no file of the workspace.
+      if (file && !/(?:^|[\\/])(?:node_modules[\\/]|package\.json$)/.test(file)) {
+        this.#link(from, this.#nodeOf(path.join(rootDir, file)));
+      }
+    };
+
+    const packages = new Map<string, string>();
+    const commands = new Map<string, string>();
+    const scripts = new Map<string, Array<string>>();
+    for (const dir of this.#projects) {
+      const pkg: DependencyBag & { name?: unknown; bin?: unknown; scripts?: unknown } =
+        readPackageJsonIfExists(path.join(dir, 'package.json')) ?? {};
+      const name = typeof pkg.name === 'string' ? pkg.name : '';
+      packages.set(name, dir);
+      const bin = typeof pkg.bin === 'string' ? { [name.replace(/^.*\//, '')]: pkg.bin } : pkg.bin;
+      for (const [command, file] of stringEntries(bin)) {
+        commands.set(command, path.resolve(dir, file));
+      }
+      const words = stringEntries(pkg.scripts).flatMap(([, script]) =>
+        script.split(/[\s'"`;&|()=]+/),
+      );
+      scripts.set(dir, words.filter(Boolean));
+    }
+    for (const [dir, words] of scripts) {
+      for (const word of words) {
+        const command = commands.get(word);
+        if (command) {
+          this.#link(dir, this.#nodeOf(command));
+        } else {
+          linkResolved(dir, resolver.sync(dir, `./${word}`).path);
         }
       }
-      return false;
-    },
-    {
-      crossPackageBoundaries: true,
-      extensions: CODE_EXTENSIONS,
-      includeExtensionless: true,
-      skipDirs: RETENTION_SCAN_SKIP_DIRS,
-      skipGitignoredDirs: true,
-    },
-  );
-
-  if (importers.length > 0 && findLoadedByName) {
-    const candidates = new Set(
-      projectPaths.flatMap((dir) =>
-        Object.keys(readPackageJsonIfExists(path.join(dir, 'package.json'))?.devDependencies ?? {}),
-      ),
-    );
-    for (const [name, file] of findLoadedByName([...candidates].filter(isReplaced))) {
-      // A tool can resolve a name from the working directory. That can be each package around
-      // the file that names it or around a file that imports the tool.
-      const suppliers = projectPaths.filter((dir) => installs(dir, name));
-      const nearby = suppliers.filter((dir) =>
-        [file, ...importers].some((user) => user.startsWith(dir + path.sep)),
-      );
-      for (const dir of nearby.length > 0 ? nearby : suppliers) {
-        keep(dir, name, file);
+    }
+    for (const { file, modules, paths } of references) {
+      const dir = path.dirname(file);
+      for (const specifier of modules) {
+        const { path: target } = specifier.startsWith('.')
+          ? resolver.sync(dir, specifier)
+          : aliasResolver.resolveFileSync(file, specifier);
+        linkResolved(file, target);
+        const [name] = /^(?:@[^/]+\/)?[^/]+/.exec(specifier) ?? [];
+        if (!target && name) {
+          // The build output of a workspace package can be missing.
+          this.#link(file, packages.get(name));
+        }
+      }
+      // As in `readFileSync('options.json')`, a path can start at the working directory.
+      for (const base of [dir, this.projectOf(file), rootDir]) {
+        for (const value of paths) {
+          const target = path.resolve(base, value);
+          this.#link(file, this.#files.has(target) ? target : undefined);
+        }
       }
     }
   }
 
-  for (const [dir, names] of kept) {
-    if (names.size > 0) {
-      const list = Array.from(names, ([name, file]) => `${name} (${displayRelative(file)})`);
-      warnMigration(
-        `Kept devDependencies in ${displayRelative(path.join(dir, 'package.json'))} that project files still use: ${list.join(', ')}. Migration removed the ${tool} config, so update any code that reads it.`,
-        report,
-      );
+  /** The innermost workspace package that contains a file, or the root. */
+  projectOf(file: string): string {
+    return this.#projects.find((dir) => file === dir || isInDirectory(file, dir)) ?? this.#rootDir;
+  }
+
+  /** The files and packages, and everything that they load. */
+  loadedFrom(nodes: Iterable<string>): Set<string> {
+    return followLinks(nodes, this.#loads);
+  }
+
+  /** The files and packages, and everything that loads them. */
+  usersOf(nodes: Iterable<string>): Set<string> {
+    return followLinks(nodes, this.#loadedBy);
+  }
+
+  /** The target, or its workspace package, except the root, if the scan did not read it. */
+  #nodeOf(target: string): string | undefined {
+    if (this.#files.has(target)) {
+      return target;
+    }
+    const project = this.projectOf(target);
+    return project === this.#rootDir ? undefined : project;
+  }
+
+  #link(from: string, target: string | undefined): void {
+    if (target && target !== from) {
+      this.#loads.set(from, (this.#loads.get(from) ?? new Set()).add(target));
+      this.#loadedBy.set(target, (this.#loadedBy.get(target) ?? new Set()).add(from));
     }
   }
-  return kept;
+}
+
+function stringEntries(record: unknown): Array<[string, string]> {
+  const entries: Array<[string, unknown]> = isPlainObject(record) ? Object.entries(record) : [];
+  return entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+}
+
+function followLinks(
+  nodes: Iterable<string>,
+  links: ReadonlyMap<string, ReadonlySet<string>>,
+): Set<string> {
+  const found = new Set(nodes);
+  // The loop also visits the nodes that it adds.
+  for (const node of found) {
+    for (const linked of links.get(node) ?? []) {
+      found.add(linked);
+    }
+  }
+  return found;
 }

@@ -1,6 +1,7 @@
 export * from './migrator/shared.ts';
 export * from './migrator/eslint.ts';
 export * from './migrator/prettier.ts';
+export * from './migrator/prettier-usage.ts';
 export * from './migrator/tsup.ts';
 export * from './migrator/native-preview.ts';
 export * from './migrator/tsx.ts';

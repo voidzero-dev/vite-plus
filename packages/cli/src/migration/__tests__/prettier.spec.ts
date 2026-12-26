@@ -187,33 +187,78 @@ describe('Prettier migration', () => {
     expect(report.warnings).toEqual([]);
   });
 
-  it.each([
+  const formats = "import { format } from 'prettier';\n";
+  it.each<[string, Record<string, string>, Array<string>?]>([
     [
       'its own code',
-      'generate.mjs',
-      "await format('', { plugins: ['@acme/prettier-plugin-used'] });",
+      { 'generate.mjs': `${formats}format('', { plugins: ['@acme/prettier-plugin-used'] });` },
     ],
+    ['a subpath', { 'generate.mjs': `${formats}add('@acme/prettier-plugin-used/entry');` }],
     [
       'another module',
-      'options.mjs',
-      "export default { plugins: ['@acme/prettier-plugin-used'] };",
+      {
+        'generate.mjs': formats,
+        'options.mjs': "export const plugins = ['@acme/prettier-plugin-used'];",
+      },
     ],
-    ['a JSON file', 'options.json', '{ "plugins": ["@acme/prettier-plugin-used"] }'],
-    ['a subpath', 'options.mjs', "export const plugins = ['@acme/prettier-plugin-used/entry'];"],
-  ])('keeps a plugin that a script passes to Prettier from %s', async (_, file, content) => {
+    [
+      'a JSON file',
+      { 'generate.mjs': formats, 'options.json': '{ "plugins": ["@acme/prettier-plugin-used"] }' },
+    ],
+    [
+      'an array in another module',
+      {
+        'generate.mjs': `${formats}import list from './list.js';`,
+        'list.ts': "export { default } from '../../shared/list';",
+        '../../shared/list.mjs': "export default ['@acme/prettier-plugin-used'];",
+      },
+    ],
+    [
+      'an array in a JSON file',
+      {
+        'generate.mjs': `${formats}// Don't cache.\nreadFileSync(new URL('list.json', url));`,
+        'list.json': '["@acme/prettier-plugin-used"]',
+      },
+    ],
+    [
+      'a shared config',
+      { 'generate.mjs': `${formats}import config from '@acme/prettier-config';` },
+      ['@acme/prettier-config', '@acme/prettier-plugin-unused', '@acme/prettier-plugin-used'],
+    ],
+    [
+      'node_modules',
+      {
+        'generate.mjs': formats,
+        'node_modules/prettier/package.json': '{ "name": "prettier", "version": "2.8.8" }',
+      },
+      ['@acme/prettier-config', '@acme/prettier-plugin-unused', '@acme/prettier-plugin-used'],
+    ],
+    [
+      'a caller of the script',
+      {
+        'generate.mjs': formats,
+        'cli.mjs': "import run from './generate.mjs';\nrun(['@acme/prettier-plugin-used']);",
+      },
+    ],
+  ])('keeps a plugin that a script passes to Prettier from %s', async (_, files, all) => {
+    const kept = all ?? ['@acme/prettier-plugin-used'];
     const devDependencies = {
+      '@acme/prettier-config': '^1.0.0',
       '@acme/prettier-plugin-unused': '^1.0.0',
       '@acme/prettier-plugin-used': '^1.0.0',
       prettier: '^3.0.0',
-      'prettier-plugin-used': '^1.0.0',
     };
     writeProjectFile('package.json', { devDependencies });
     writeProjectFile('packages/app/package.json', { devDependencies });
     writeProjectFile('packages/unused/package.json', { devDependencies });
-    writeProjectFile('packages/app/generate.mjs', "import { format } from 'prettier';\n");
-    fs.appendFileSync(path.join(projectPath, 'packages/app', file), content);
+    for (const [file, content] of Object.entries(files)) {
+      writeProjectFile(`packages/app/${file}`, content);
+    }
     writeProjectFile('src/names.ts', "export const names = ['@acme/prettier-plugin-unused'];");
     writeProjectFile('package-lock.json', { plugins: {}, packages: devDependencies });
+    for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+      writeProjectFile(file, "plugins: {}\ncatalog:\n  '@acme/prettier-plugin-unused': ^1.0.0\n");
+    }
     const packages = ['app', 'unused'].map((name) => ({ name, path: `packages/${name}` }));
 
     await migratePrettierToOxfmt(projectPath, false, undefined, packages, {
@@ -221,17 +266,21 @@ describe('Prettier migration', () => {
       report: createMigrationReport(),
     });
 
-    expect(readDevDependencies()).toEqual(['@acme/prettier-plugin-used']);
-    expect(readDevDependencies('packages/app')).toEqual(['@acme/prettier-plugin-used', 'prettier']);
+    expect(readDevDependencies()).toEqual(kept);
+    expect(readDevDependencies('packages/app')).toEqual([...kept, 'prettier']);
     expect(readDevDependencies('packages/unused')).toEqual([]);
   });
 
   it.each([
     ['package.json', { prettier: '@acme/prettier-config' }],
-    ['.prettierrc', '"@acme/prettier-config"\n'],
+    ['.prettierrc', '@acme/prettier-config'],
+    ['.prettierrc.yaml', "'@acme/prettier-config' # project config\n"],
+    ['.prettierrc.json5', "// project config\n'@acme/prettier-config'\n"],
     ['.prettierrc.json', '"@acme/prettier-config"'],
     ['prettier.config.mjs', "import base from './base.mjs';\nexport default base;"],
-    ['.prettierrc.yaml', 'plugins:\n  - prettier-plugin-example\n'],
+    ['.prettierrc', '# project config\nplugins:\n  - prettier-plugin-example\n'],
+    ['.prettierrc.toml', 'plugins = ["prettier-plugin-example"]\n'],
+    ['.prettierrc.json5', "{ plugins: ['prettier-plugin-example'], }"],
     ['package.json', { prettier: { plugins: ['prettier-plugin-example'] } }],
   ])('keeps the packages that a workspace %s can load for code', async (file, config) => {
     const devDependencies = {
@@ -259,6 +308,41 @@ describe('Prettier migration', () => {
     expect(readDevDependencies('packages/app')).toEqual(
       Object.keys(devDependencies).filter((name) => !isPluginList || !name.startsWith('@acme/')),
     );
+  });
+
+  it('removes the packages of a workspace config that no code reads', async () => {
+    const devDependencies = { '@acme/prettier-plugin': '^1.0.0', prettier: '^3.0.0' };
+    writeProjectFile('package.json', {});
+    writeProjectFile('packages/app/package.json', { devDependencies });
+    writeProjectFile('packages/app/.prettierrc', { plugins: ['@acme/prettier-plugin'] });
+    writeProjectFile('packages/app/generate.mjs', "import { format } from 'prettier';");
+
+    await migratePrettierToOxfmt(
+      projectPath,
+      false,
+      undefined,
+      [{ name: 'app', path: 'packages/app' }],
+      { silent: true, report: createMigrationReport() },
+    );
+
+    expect(readDevDependencies('packages/app')).toEqual(['prettier']);
+  });
+
+  it('ignores invalid scripts and commands', async () => {
+    const manifest = { scripts: { build: 1 }, devDependencies: { prettier: '^3.0.0' } };
+    writeProjectFile('package.json', { ...manifest, name: 1, bin: null });
+    writeProjectFile('packages/app/package.json', { ...manifest, bin: { app: false } });
+    writeProjectFile('packages/docs/package.json', { ...manifest, scripts: null });
+    writeProjectFile('generate.mjs', "import { format } from 'prettier';");
+    const packages = ['app', 'docs'].map((name) => ({ name, path: `packages/${name}` }));
+
+    await migratePrettierToOxfmt(projectPath, false, undefined, packages, {
+      silent: true,
+      report: createMigrationReport(),
+    });
+
+    expect(readDevDependencies()).toEqual(['prettier']);
+    expect(readDevDependencies('packages/app')).toEqual([]);
   });
 
   describe('with a shared config in package.json', () => {
@@ -304,6 +388,144 @@ describe('Prettier migration', () => {
         devDependencies: [],
         warnings: [],
       });
+    });
+
+    const reader = "import { format, resolveConfig } from 'prettier';";
+    it.each([
+      [
+        'a script of the package',
+        {
+          'packages/app/scripts/generate.mjs': `${reader}
+            import { version } from '../package.json';
+            glob('./*.ts').map((name) => write(\`../src/\${name}\`, '/* Generated */'));`,
+        },
+        ['app'],
+      ],
+      [
+        "Prettier's own command",
+        { 'packages/app/generate.mjs': "fork(require.resolve('prettier/bin/prettier.cjs'));" },
+        ['app'],
+      ],
+      [
+        'a module that gets Prettier from a script',
+        {
+          'packages/app/generate.mjs': "import 'prettier';\nimport './load.mjs';",
+          'packages/app/load.mjs': 'export default (prettier) => prettier.getFileInfo(file);',
+        },
+        ['app'],
+      ],
+      [
+        'a script that imports the reader',
+        {
+          'packages/tools/format.ts': reader,
+          'packages/app/generate.mjs': "import '../tools/format.js';",
+        },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that imports the reader through an alias',
+        {
+          'packages/tools/format.ts': reader,
+          'packages/app/generate.ts': "import '~tools/format';",
+          'packages/app/tsconfig.json':
+            '{ "compilerOptions": { "paths": { "~tools/*": ["../tools/*"] } } }',
+        },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that imports a package before its build',
+        {
+          'packages/tools/src/format.ts': reader,
+          'packages/app/generate.mjs': "import '@acme/generate-code/format';",
+        },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that names the reader from its package',
+        {
+          'packages/tools/format.ts': reader,
+          'packages/app/scripts/generate.mjs': "fork('../tools/format.ts');",
+        },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that runs the reader by its path',
+        { 'packages/tools/run.mjs': reader },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that runs the reader by its command',
+        { 'packages/tools/cli.mjs': reader },
+        ['docs', 'tools'],
+      ],
+      [
+        'a script that formats files of the package',
+        { 'packages/tools/client.mjs': `${reader}\nconst out = '../app/src/client.ts';` },
+        ['app', 'tools'],
+      ],
+      [
+        'a script that formats files of all packages',
+        { 'packages/tools/all.mjs': `${reader}\nconst files = glob('packages/*/src/api.ts');` },
+        ['app', 'docs', 'tools'],
+      ],
+      ['a script of the root', { 'scripts/all.mjs': reader }, ['app', 'docs', 'tools']],
+      [
+        'a script that the root runs',
+        { 'packages/tools/release.ts': reader },
+        ['app', 'docs', 'tools'],
+      ],
+      [
+        'no script',
+        {
+          'scripts/all.mjs': "import { format } from 'prettier';",
+          'packages/app/generate.mjs': "import 'prettier';\nimport './package.json';",
+          'packages/app/dev.mjs': "import { resolveConfig } from 'vite';",
+        },
+        [],
+      ],
+    ])('keeps a copy that is read by %s', async (_, files, expected) => {
+      installSharedConfig('.');
+      const devDependencies = { [shared]: '^1.0.0', prettier: '^3.0.0' };
+      const manifest = { prettier: shared, devDependencies };
+      writeProjectFile('package.json', {
+        ...manifest,
+        scripts: { release: 'tsx packages/tools/release' },
+      });
+      writeProjectFile('packages/app/package.json', {
+        ...manifest,
+        scripts: { generate: 'FORCE=1 node "../tools/run.mjs" --all' },
+      });
+      writeProjectFile('packages/docs/package.json', {
+        ...manifest,
+        scripts: { generate: 'generate-code && echo done' },
+      });
+      writeProjectFile('packages/tools/package.json', {
+        ...manifest,
+        name: '@acme/generate-code',
+        bin: './cli.mjs',
+      });
+      writeProjectFile('packages/tools/cli.mjs', '');
+      for (const [file, content] of Object.entries(files)) {
+        writeProjectFile(file, content);
+      }
+      mockRunCommandSilently.mockResolvedValue({
+        exitCode: 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+      });
+      const packages = ['app', 'docs', 'tools'].map((name) => ({ name, path: `packages/${name}` }));
+
+      await migratePrettierToOxfmt(projectPath, false, PRETTIER_PACKAGE_JSON_CONFIG, packages, {
+        silent: true,
+        report: createMigrationReport(),
+      });
+
+      const kept = packages.filter((pkg) => {
+        const { prettier } = readJsonFile(path.join(projectPath, pkg.path, 'package.json'));
+        expect(readDevDependencies(pkg.path).includes(shared)).toBe(prettier === shared);
+        return prettier === shared;
+      });
+      expect(kept.map(({ name }) => name)).toEqual(expected);
     });
 
     it('keeps another config of a workspace package', async () => {
@@ -352,6 +574,7 @@ describe('Prettier migration', () => {
   });
 
   it('keeps shared config references while Prettier stays', async () => {
+    writeProjectFile('node_modules/@acme/prettier-config/index.js', '');
     const manifest = {
       prettier: '@acme/prettier-config',
       scripts: { schema: 'prettier schema.json > dist/schema.json' },
@@ -360,10 +583,15 @@ describe('Prettier migration', () => {
     writeProjectFile('package.json', manifest);
     writeProjectFile('packages/app/package.json', manifest);
 
+    mockRunCommandSilently.mockResolvedValue({
+      exitCode: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    });
     await migratePrettierToOxfmt(
       projectPath,
       false,
-      undefined,
+      PRETTIER_PACKAGE_JSON_CONFIG,
       [{ name: 'app', path: 'packages/app' }],
       { silent: true, report: createMigrationReport() },
     );

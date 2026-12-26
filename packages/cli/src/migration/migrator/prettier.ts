@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { styleText } from 'node:util';
 
@@ -35,21 +34,23 @@ import {
   collectWorkspaceDirs,
   createEsmViteConfig,
   getWorkspaceProjectPaths,
-  keepImportedDevDependencies,
+  keepPackagesLoadedByName,
   readInjectedDefaults,
   removeEslintPeers,
+  removeSharedConfigCopies,
+  resolveSharedConfig,
+  RetainedDevDependencies,
   rewriteToolLintStagedConfigFiles,
+  scanPrettierUsage,
   sourceTreeMatches,
 } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
-  CODE_EXTENSIONS,
   LINT_STAGED_JSON_CONFIG_FILES,
   PRETTIER_ESLINT_PLUGIN,
   removeMigratedConfigFile,
   removeReplacedDevDependency,
-  RETENTION_SCAN_SKIP_DIRS,
   rewritePackageScriptFields,
   warnMigration,
 } from './shared.ts';
@@ -62,7 +63,7 @@ const PRETTIER_PACKAGE_RE =
  * Whether a package only supports Prettier, so that it has no use without it. `@types/<X>` counts as `<X>`.
  * Tools that run Prettier themselves, such as `eslint-plugin-prettier` and `pretty-quick`, do not match.
  */
-function isPrettierEcosystemDep(name: string): boolean {
+export function isPrettierEcosystemDep(name: string): boolean {
   return PRETTIER_PACKAGE_RE.test(name.replace(/^@types\//, ''));
 }
 
@@ -317,13 +318,10 @@ export async function migratePrettierToOxfmt(
   const eslintMigrated = options?.eslintMigrated ?? options?.report?.eslintMigrated;
   const eslintUsesPrettier = !eslintMigrated && isPrettierUsedByEslint(projectPath, packages);
   const keepPrettier = eslintUsesPrettier || keptCommands.length > 0;
-  const sharedConfigs = keepPrettier
-    ? new Set<string>()
-    : removeSharedConfigCopies(
-        workspace,
-        prettierConfigFile === PRETTIER_PACKAGE_JSON_CONFIG,
-        options?.report,
-      );
+  const convertedSharedConfig =
+    prettierConfigFile === PRETTIER_PACKAGE_JSON_CONFIG
+      ? resolveSharedConfig(projectPath, readJsonFile(path.join(projectPath, 'package.json')))
+      : undefined;
   let pluginReplaced = false;
   if (eslintUsesPrettier) {
     warnMigration(
@@ -338,20 +336,29 @@ export async function migratePrettierToOxfmt(
       !!eslintMigrated && removePrettierLintRule(projectPath, packages, options?.report);
   }
 
-  // Step 3: Remove prettier dependencies that no file imports and rewrite prettier scripts
+  // Step 3: Remove prettier dependencies that no file uses and rewrite prettier scripts
   const isReplaced = (dep: string) =>
-    (!keepPrettier && isPrettierEcosystemDep(dep) && !sharedConfigs.has(dep)) ||
+    (!keepPrettier && isPrettierEcosystemDep(dep)) ||
     (pluginReplaced && dep === PRETTIER_ESLINT_PLUGIN);
-  const imported = keepImportedDevDependencies(
-    workspace,
-    'Prettier',
-    isReplaced,
-    options?.report,
-    undefined,
-    (names) => findPackagesLoadedByName(projectPath, names),
-  );
+  const retained = new RetainedDevDependencies(workspace);
+  retained.scanImports(isReplaced);
+  const usage =
+    !keepPrettier && retained.importers.size > 0
+      ? scanPrettierUsage(workspace, retained.importers)
+      : undefined;
+  const sharedConfigs = keepPrettier
+    ? []
+    : removeSharedConfigCopies(workspace, convertedSharedConfig, usage, options?.report);
+  if (usage) {
+    keepPackagesLoadedByName(usage, retained);
+  }
+  retained.report('Prettier', options?.report);
+  // The warning about a shared config that stays already names its package.
+  for (const { file, name } of sharedConfigs) {
+    retained.keepFor(file, name);
+  }
   for (const dir of getWorkspaceProjectPaths(workspace)) {
-    rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, imported.get(dir));
+    rewritePrettierPackageJson(path.join(dir, 'package.json'), isReplaced, retained.get(dir));
   }
 
   if (!collectInstalledPackageCounts(projectPath, packages).has(PRETTIER_ESLINT_PLUGIN)) {
@@ -378,124 +385,6 @@ export async function migratePrettierToOxfmt(
   }
 
   return 'migrated';
-}
-
-/** The file that a shared config in `package.json#prettier` loads, as Oxfmt resolves it. */
-function resolveSharedConfig(dir: string, config: string): string | undefined {
-  try {
-    return createRequire(path.join(dir, 'package.json')).resolve(config);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Workspace packages often repeat the shared config of the root in `package.json#prettier`.
- * The root `fmt` block replaces a copy that loads the same file, so remove it. Migration does
- * not convert other configs of workspace packages. Report the shared ones, and return their
- * packages to keep them.
- */
-function removeSharedConfigCopies(
-  workspace: { rootDir: string; packages?: Array<WorkspacePackage> },
-  convertedPackageJson: boolean,
-  report?: MigrationReport,
-): Set<string> {
-  const { rootDir } = workspace;
-  const rootConfig =
-    convertedPackageJson && readJsonFile(path.join(rootDir, 'package.json')).prettier;
-  const rootConfigFile =
-    typeof rootConfig === 'string' ? resolveSharedConfig(rootDir, rootConfig) : undefined;
-  const users = new Map<string, Array<string>>();
-  for (const dir of getWorkspaceProjectPaths(workspace)) {
-    const packageJsonPath = path.join(dir, 'package.json');
-    if (dir === rootDir || !fs.existsSync(packageJsonPath)) {
-      continue;
-    }
-    editJsonFile<{ prettier?: unknown }>(packageJsonPath, (pkg) => {
-      const config = pkg.prettier;
-      if (typeof config !== 'string') {
-        return undefined;
-      }
-      if (rootConfigFile && resolveSharedConfig(dir, config) === rootConfigFile) {
-        delete pkg.prettier;
-        return pkg;
-      }
-      users.set(config, [...(users.get(config) ?? []), displayRelative(packageJsonPath, rootDir)]);
-      return undefined;
-    });
-  }
-  for (const [config, files] of users) {
-    warnMigration(
-      `Kept the Prettier config ${config} of ${files.join(', ')}. Migration converts only the Prettier config in the workspace root.`,
-      report,
-    );
-  }
-  return new Set(
-    Array.from(users.keys(), (config) => /^(?:@[^/]+\/)?[^/]+/.exec(config)?.[0] ?? config),
-  );
-}
-
-const PRETTIER_CONFIG_FILE_RE = /^(?:\.prettierrc|prettier\.config)(?:\.\w+)?$/;
-const NPM_LOCKFILE_RE = /^(?:package-lock|npm-shrinkwrap)\.json$/;
-
-/**
- * Find the plugins and shared configs that code can make Prettier load by name:
- * - `format()` takes `plugins`, and the options can come from another module or a JSON file.
- * - `resolveConfig()` reads the configs that migration leaves in workspace packages. A shared
- *   config or a JS config can load any plugin, so keep them all.
- */
-function findPackagesLoadedByName(
-  rootDir: string,
-  names: ReadonlyArray<string>,
-): Array<readonly [string, string]> {
-  const candidates = new Map<string, RegExp>();
-  for (const name of names) {
-    // Imports decide which package.json keeps Prettier itself.
-    if (name !== 'prettier' && name !== '@types/prettier') {
-      const escaped = name.replaceAll('.', String.raw`\.`);
-      // A subpath such as `@acme/prettier-plugin/entry` counts too.
-      candidates.set(name, new RegExp(`(?<![\\w.-]|@[\\w.-]+/)${escaped}(?![\\w.-])`));
-    }
-  }
-  const found: Array<readonly [string, string]> = [];
-  const collect = (content: string, file: string, isOpaque = false): void => {
-    for (const [name, pattern] of candidates) {
-      if (isOpaque || pattern.test(content)) {
-        found.push([name, file]);
-      }
-    }
-  };
-  if (candidates.size > 0) {
-    sourceTreeMatches(
-      rootDir,
-      (content, file) => {
-        const fileName = path.basename(file);
-        if (PRETTIER_CONFIG_FILE_RE.test(fileName)) {
-          const isSharedConfig = /^\s*(["'])[^"']+\1\s*$/.test(content);
-          collect(content, file, isSharedConfig || /\.[cm]?[jt]s$/.test(fileName));
-        } else if (/plugins\b/i.test(content) && !NPM_LOCKFILE_RE.test(fileName)) {
-          collect(content, file);
-        }
-        return false;
-      },
-      {
-        crossPackageBoundaries: true,
-        extensions: new Set([...CODE_EXTENSIONS, '.json']),
-        fileNamePattern: PRETTIER_CONFIG_FILE_RE,
-        includeExtensionless: true,
-        matchesPackage: (dir, pkg: DependencyBag & { prettier?: JsonValue }) => {
-          if (pkg.prettier) {
-            const isSharedConfig = typeof pkg.prettier === 'string';
-            collect(JSON.stringify(pkg.prettier), path.join(dir, 'package.json'), isSharedConfig);
-          }
-          return false;
-        },
-        skipDirs: RETENTION_SCAN_SKIP_DIRS,
-        skipGitignoredDirs: true,
-      },
-    );
-  }
-  return found;
 }
 
 /** The package.json and lint-staged commands that stay on Prettier after the script rewrite. */
