@@ -11,7 +11,7 @@ import { editJsonFile, isJsonFile, readJsonValue, writeJsonFile } from '../../ut
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { NODE_OPTIONS_WITH_VALUE, SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
-import { collectHookToolRuns, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
+import { collectHookUses, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
@@ -1520,9 +1520,11 @@ function findHookUses(
     return pkg && runner.dependencies.some((name) => findDeclaredSpec(pkg, name) !== undefined);
   });
   const names = new Set([runner.name, ...(runner.aliases ?? [])]);
-  const runs = collectHookToolRuns(dirs).filter(({ tool }) => names.has(tool));
+  const hooks = collectHookUses(dirs);
+  const runs = hooks.runs.filter(({ tool }) => names.has(tool));
+  const files = new Set([...findGitHookFiles(dirs[0]).map(({ file }) => file), ...hooks.loaded]);
   // Forms such as `node --import tsx` and a shebang do not tell which package has the runner.
-  const others = findGitHookFiles(dirs[0]).filter(({ file }) => {
+  const others = [...files].filter((file) => {
     try {
       return (
         !runs.some((run) => run.file === file) &&
@@ -1539,7 +1541,7 @@ function findHookUses(
       uses.set(dir, `${displayRelative(file)} still uses ${runner.name}`);
     }
   };
-  for (const { file } of others) {
+  for (const file of others) {
     add(file, declaring);
   }
   for (const { file, packages } of runs) {

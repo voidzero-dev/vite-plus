@@ -109,3 +109,57 @@ steps = [
   { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "--hooks replaces the hook" },
   { argv = ["vpt", "print-file", "package.json"], comment = "`tsx` is gone" },
 ]
+
+[[case]]
+name = "migration_sourced_git_hook_tsx"
+vp = "global"
+comment = "The commit-msg hook that stays active sources a script that loads `tsx` into Node.js."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "sourced-hook-tsx",
+  "scripts": {
+    "seed": "tsx scripts/seed.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0",
+    "vite": "^7.0.0"
+  }
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", "scripts/seed.ts", "export {};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "scripts/commit-msg.ts", "export {};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/commit-msg", "#!/bin/sh\n. \"$(dirname \"$0\")/common.sh\"\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/common.sh", "node --import tsx scripts/commit-msg.ts \"$1\"\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/commit-msg"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive"], comment = "the hook stays active" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "`tsx` stays for the hook" },
+]
+
+[[case]]
+name = "migration_replaced_sourced_git_hook_tsx"
+vp = "global"
+comment = "With `--hooks`, Vite+ hooks replace the commit-msg hook, so nothing loads the script that needs `tsx`."
+steps = [
+  { argv = ["git", "init"], snapshot = false },
+  { argv = ["vpt", "write-file", "package.json", '''
+{
+  "name": "sourced-hook-tsx",
+  "scripts": {
+    "seed": "tsx scripts/seed.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0",
+    "vite": "^7.0.0"
+  }
+}
+'''], snapshot = false },
+  { argv = ["vpt", "write-file", "scripts/seed.ts", "export {};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "scripts/commit-msg.ts", "export {};\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/commit-msg", "#!/bin/sh\n. \"$(dirname \"$0\")/common.sh\"\n"], snapshot = false },
+  { argv = ["vpt", "write-file", ".git/hooks/common.sh", "node --import tsx scripts/commit-msg.ts \"$1\"\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", ".git/hooks/commit-msg"], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--hooks"], comment = "--hooks replaces the hook" },
+  { argv = ["vpt", "print-file", "package.json"], comment = "`tsx` is gone" },
+]

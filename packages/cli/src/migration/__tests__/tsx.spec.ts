@@ -1968,12 +1968,21 @@ describe('migrateTsxToVpx', () => {
       ['a preload', 'node --import tsx scripts/check.ts "$1"'],
       ['NODE_OPTIONS', 'NODE_OPTIONS="--import tsx" node scripts/check.ts "$1"'],
       ['a script next to it', '. "$(dirname "$0")/common.sh"'],
+      ['a preload in a script next to it', '. "$(dirname "$0")/preload.sh"'],
+      ['a preload behind BASH_SOURCE', 'source "$(dirname "${BASH_SOURCE[0]}")/preload.sh"'],
+      ['a preload behind cd', '. "$(cd "$(dirname "$0")" && pwd)/preload.sh"'],
+      ['a preload behind cd ..', '. "$(cd "$(dirname "$0")/../.." && pwd)/.git/hooks/preload.sh"'],
+      ['a preload behind an expansion', '. "${0%/*}/preload.sh"'],
+      ['a preload behind --git-path', '. "$(git rev-parse --git-path hooks)/preload.sh"'],
+      ['a preload in a lint-staged task', 'npx lint-staged --config .git/hooks/checks.json'],
     ])('keeps tsx while the hook runs it by %s', (_name, command) => {
       const seed = 'tsx scripts/seed.ts';
       const pkg = { scripts: { seed }, devDependencies: { tsx: '^4.20.0' } };
       write('package.json', pkg);
       writeHook(`#!/bin/sh\n${command}\n`);
       write('.git/hooks/common.sh', 'npx tsx scripts/check.ts "$1"\n');
+      write('.git/hooks/preload.sh', 'node --import tsx scripts/check.ts "$1"\n');
+      write('.git/hooks/checks.json', { '*.ts': 'node --import tsx scripts/check.ts' });
       const report = createMigrationReport();
 
       expect(migrateTsxToVpx(root, undefined, report)).toEqual({
@@ -1986,7 +1995,7 @@ describe('migrateTsxToVpx', () => {
       });
       expect(report.warnings).toEqual([
         expect.stringMatching(
-          /^Kept the tsx devDependency in package\.json: \.git\/hooks\/(?:commit-msg|common\.sh) still uses tsx\.$/,
+          /^Kept the tsx devDependency in package\.json: \.git\/hooks\/(?:commit-msg|common\.sh|preload\.sh|checks\.json) still uses tsx\.$/,
         ),
       ]);
 
@@ -2014,6 +2023,8 @@ describe('migrateTsxToVpx', () => {
       ],
       ['cd packages/app && sh ../../check.sh', ['packages/app', 'packages/lib'], ['packages/app']],
       ['npm run seed', ['.', 'packages/app', 'packages/lib'], []],
+      // The hook does not load the script with the preload.
+      ['echo .git/hooks/preload.sh', ['.', 'packages/app', 'packages/lib'], []],
     ])('keeps tsx in the packages where the hook runs %s', (command, declaring, expected) => {
       const dirs = ['.', 'packages/app', 'packages/lib'];
       for (const dir of dirs) {
@@ -2025,6 +2036,7 @@ describe('migrateTsxToVpx', () => {
         });
       }
       write('check.sh', 'npx tsx scripts/check.ts\n');
+      write('.git/hooks/preload.sh', 'node --import tsx scripts/check.ts "$1"\n');
       if (!command.endsWith('check.sh')) {
         fs.rmSync(path.join(root, 'check.sh'));
       }
