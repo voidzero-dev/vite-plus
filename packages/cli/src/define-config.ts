@@ -259,7 +259,7 @@ export function isVitestFamilySpecifier(id: string): boolean {
  * resolver, but ROOTED at `vite-plus`'s location ([[vitePlusModuleFile]]) and
  * then the bundled `vitest`'s location ([[getVitestAnchor]]) BEFORE the
  * project. So every such import binds to the same physical (pinned) Vitest that
- * `vp test` spawns as the runner (see `resolveBundled` in `resolve-test.ts`)
+ * `vp test` runs (see `resolveBundled` in `resolve-test.ts`)
  * and that the `vite-plus/test*` shims re-export. Were a project-local Vitest
  * preferred instead, a project that keeps its own `vitest` dependency would
  * split the run across two physical Vitest module instances — the runner
