@@ -297,6 +297,20 @@ impl Commands {
             _ => false,
         }
     }
+
+    /// Whether the command is a server or a watcher, which replaces this process.
+    #[cfg(unix)]
+    pub(crate) fn runs_until_stopped(&self) -> bool {
+        let (command, args) = match self {
+            Self::Dev { args } => ("dev", args),
+            Self::Preview { args } => ("preview", args),
+            Self::Build { args } => ("build", args),
+            Self::Test { args } => ("test", args),
+            Self::Pack { args } => ("pack", args),
+            _ => return false,
+        };
+        crate::js_executor::runs_until_stopped(command, args)
+    }
 }
 
 /// Arguments for the `env` command

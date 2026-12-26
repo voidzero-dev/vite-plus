@@ -43,7 +43,7 @@ vp upgrade --registry <registry>  # use a custom npm registry
 
 ### Automatic Update Checks
 
-The global CLI checks for updates in the background during normal terminal use, caching results for 24 hours. When a newer version is available, it prints a notice to stderr without installing it. On macOS and Linux, `vp dev` and `vp preview` neither check for updates nor print the notice.
+The global CLI checks for updates in the background during normal terminal use, caching results for 24 hours. When a newer version is available, it prints a notice to stderr without installing it. On macOS and Linux, `vp dev`, `vp preview`, and the watch modes of `vp build`, `vp test`, and `vp pack` neither check for updates nor print the notice.
 
 Set `VP_NO_UPDATE_CHECK=1` to disable these checks and notices. They are also disabled in CI and for Homebrew installations.
 

@@ -443,15 +443,35 @@ impl JsExecutor {
 
 /// Whether the JS entry point replaces this process instead of running as its child.
 ///
-/// A process manager stops `vp dev` or `vp preview` through the process ID that it
-/// started, so that process must be the server. Windows has no equivalent.
+/// A process manager stops a server or a watcher through the process ID that it
+/// started, so that process must be the tool. Windows has no equivalent.
 ///
 /// As PID 1, such as in `docker run -it <image> vp dev`, this process stays the
 /// parent. Ctrl+C ends Vite through the default action of SIGINT, and the kernel
 /// discards that signal for PID 1.
 #[cfg(unix)]
 fn replaces_launcher(args: &[String], pid: u32) -> bool {
-    pid != 1 && matches!(args.first().map(String::as_str), Some("dev" | "preview"))
+    pid != 1 && args.split_first().is_some_and(|(command, rest)| runs_until_stopped(command, rest))
+}
+
+/// Whether `vp <command> <args>` is a server or a watcher, which runs until it is stopped.
+///
+/// The local CLI runs all these commands in its own process. A watcher that only the
+/// config turns on is not recognized, and it runs as a child.
+#[cfg(unix)]
+pub(crate) fn runs_until_stopped(command: &str, args: &[String]) -> bool {
+    let mut args = args.iter().map(String::as_str).take_while(|arg| *arg != "--");
+    let is_watch_flag = |arg: &str| {
+        matches!(arg, "-w" | "--watch")
+            || arg.strip_prefix("--watch=").is_some_and(|value| value != "false")
+    };
+    match command {
+        "dev" | "preview" => true,
+        "build" | "pack" => args.any(is_watch_flag),
+        // Vitest accepts its subcommand after options.
+        "test" => args.any(|arg| matches!(arg, "watch" | "dev") || is_watch_flag(arg)),
+        _ => false,
+    }
 }
 
 /// Resolve the version of the project-local `vite-plus`, if one is installed.
@@ -578,14 +598,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn only_a_server_command_outside_pid_1_replaces_the_launcher() {
-        let args = |command: &str| vec![command.to_owned(), "--port".to_owned()];
-        assert!(replaces_launcher(&args("dev"), 100));
-        assert!(replaces_launcher(&args("preview"), 100));
-        assert!(!replaces_launcher(&args("dev"), 1));
-        assert!(!replaces_launcher(&args("preview"), 1));
-        assert!(!replaces_launcher(&args("build"), 100));
-        assert!(!replaces_launcher(&[], 100));
+    fn only_a_server_or_a_watcher_outside_pid_1_replaces_the_launcher() {
+        for (args, expected) in [
+            (&["dev"][..], true),
+            (&["preview", "--port", "80"], true),
+            (&["build", "--watch"], true),
+            (&["build", "--outDir", "out", "-w"], true),
+            (&["pack", "src/index.ts", "--watch=src"], true),
+            (&["test", "watch"], true),
+            (&["test", "--globals", "dev"], true),
+            (&["test", "--watch"], true),
+            (&[], false),
+            (&["build"], false),
+            (&["build", "watch"], false),
+            (&["pack", "--watch=false"], false),
+            (&["test", "run"], false),
+            (&["test", "--", "watch"], false),
+            (&["lint", "--watch"], false),
+        ] {
+            let args: Vec<String> = args.iter().copied().map(String::from).collect();
+            assert_eq!(replaces_launcher(&args, 100), expected, "vp {}", args.join(" "));
+            assert!(!replaces_launcher(&args, 1), "vp {} as PID 1", args.join(" "));
+        }
     }
 
     #[test]
