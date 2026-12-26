@@ -4540,6 +4540,9 @@ export interface JsCommandResolvedResult {
   skipVitestRunPrefix?: boolean;
 }
 
+/** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
+export declare function keepsPrettier(script: string): boolean;
+
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
  * programs that a script runs. `(` and `)` surround the commands of a subshell.
