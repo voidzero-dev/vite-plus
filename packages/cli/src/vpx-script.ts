@@ -158,6 +158,28 @@ function takesNextArg(name: string, next: string): boolean {
   return NODE_OPTIONS_WITH_VALUE.has(name) || WATCH_OPTIONS_WITH_VALUE.has(name);
 }
 
+/**
+ * The option and its separate value as `--name=value` for the watcher, or `undefined` to
+ * keep them separate. The watcher has its own list of the options that take a value. When
+ * that list lacks an option, the watcher takes a separate value for the script and does not
+ * read the options after it, such as `--env-file`. The value stays separate where Node.js
+ * accepts only that form or reads `=` another way: a short option,
+ * `--experimental-config-file` (see `takesNextArg`), and a value that is empty or starts
+ * with `-`. Mirrors `join_value` in the global CLI.
+ */
+function joinValue(option: string, value: string): string | undefined {
+  if (
+    !option.startsWith('--') ||
+    nodeOptionName(option) === '--experimental-config-file' ||
+    value === '' ||
+    value.startsWith('-')
+  ) {
+    return undefined;
+  }
+  // Node.js reads `\-` at the start of a separate value as `-`, but not after `=`.
+  return `${option}=${value.replace(/^\\-/, '-')}`;
+}
+
 export interface VpxFlags {
   packages: Array<string>;
   shellMode: boolean;
@@ -207,7 +229,10 @@ export function parseVpxArgs(args: Array<string>) {
 }
 
 export interface ScriptInvocation {
-  /** Node.js options, the script, and its arguments, in the order given. */
+  /**
+   * Node.js options, the script, and its arguments, in the order given. The watcher gets the
+   * separate value of a long option as `--name=value`.
+   */
   nodeArgs: Array<string>;
   /** `--tsconfig` given among the Node.js options. */
   tsconfig?: string;
@@ -236,7 +261,9 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
   }
 
   // A leading option never named a package bin, so this always runs Node.js.
-  const nodeArgs: Array<string> = [];
+  // Each entry is an option, with its value when that is a separate argument.
+  const options: Array<Array<string>> = [];
+  let scriptArgs: Array<string> = [];
   let tsconfig: string | undefined;
   let watch = false;
   let entry = true;
@@ -247,7 +274,7 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
       if (script !== undefined && entry) {
         checkScriptAfterOptions(script, cwd);
       }
-      nodeArgs.push(...positional.slice(index));
+      scriptArgs = positional.slice(index);
       break;
     }
     if (arg === '--tsconfig') {
@@ -268,12 +295,18 @@ export function detectScript(positional: Array<string>, cwd: string): ScriptInvo
     const name = nodeOptionName(arg);
     watch ||= name === '--watch-path';
     entry &&= !NODE_OPTIONS_WITHOUT_ENTRY.has(name);
-    nodeArgs.push(arg);
     const next = positional[index + 1];
     if (!arg.includes('=') && next !== undefined && takesNextArg(name, next)) {
-      nodeArgs.push(positional[++index]);
+      options.push([arg, next]);
+      index++;
+    } else {
+      options.push([arg]);
     }
   }
+  const nodeArgs = options.flatMap((option) =>
+    watch && option.length === 2 ? (joinValue(option[0], option[1]) ?? option) : option,
+  );
+  nodeArgs.push(...scriptArgs);
   return watch ? { nodeArgs, tsconfig, watch } : { nodeArgs, tsconfig };
 }
 

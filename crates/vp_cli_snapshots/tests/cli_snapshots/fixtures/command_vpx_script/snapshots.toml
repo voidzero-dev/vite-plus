@@ -328,6 +328,18 @@ steps = [
 ]
 
 [[case]]
+name = "vpx_script_watch_option_value"
+vp = ["local", "global"]
+skip-platforms = ["windows"]
+cwd = "watch"
+env = { VP_NODE_VERSION = "22.18.0" }
+comment = "The separate value of a Node.js option before --watch is not the script, for vpx and for oxc-node's watcher, which then sees the --env-file after it and reruns the script when that file changes."
+steps = [
+  ["node", "verify-watch.mjs", "env-test-timeout"],
+  { argv = ["node", "verify-watch.mjs", "env-process-timeout"], envs = [["VP_NODE_VERSION", "26.12.1"]], comment = "Node.js 26 adds --process-timeout" },
+]
+
+[[case]]
 name = "vpx_script_watch_node24"
 vp = ["local", "global"]
 skip-platforms = ["windows"]

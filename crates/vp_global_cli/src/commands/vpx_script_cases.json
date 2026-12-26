@@ -318,7 +318,7 @@
       },
       "args": ["--watch-path", "src", "./server.ts"],
       "expect": {
-        "script": ["--watch-path", "src", "./server.ts"],
+        "script": ["--watch-path=src", "./server.ts"],
         "watch": true
       }
     },
@@ -329,7 +329,7 @@
       },
       "args": ["--watch", "--exclude", "./gen.ts", "--kill-timeout", "100", "./main.ts"],
       "expect": {
-        "script": ["--exclude", "./gen.ts", "--kill-timeout", "100", "./main.ts"],
+        "script": ["--exclude=./gen.ts", "--kill-timeout=100", "./main.ts"],
         "watch": true
       }
     },
@@ -340,7 +340,69 @@
       },
       "args": ["--process-timeout", "30s", "--watch", "./main.ts"],
       "expect": {
-        "script": ["--process-timeout", "30s", "./main.ts"],
+        "script": ["--process-timeout=30s", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets the separate value of each long Node.js option after =, as its own option list can lack one",
+      "files": {
+        "main.ts": ""
+      },
+      "args": [
+        "--test-concurrency",
+        "1",
+        "--watch",
+        "--env-file",
+        ".env",
+        "--redirect_warnings",
+        "w.log",
+        "./main.ts",
+        "--title",
+        "x"
+      ],
+      "expect": {
+        "script": [
+          "--test-concurrency=1",
+          "--env-file=.env",
+          "--redirect_warnings=w.log",
+          "./main.ts",
+          "--title",
+          "x"
+        ],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets the value of a short option as the next argument, because Node.js takes no = there",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["-r", "./setup.cjs", "-C", "dev", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["-r", "./setup.cjs", "-C", "dev", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets an empty value, or one that starts with -, as the next argument, because Node.js reads it another way after =",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--watch", "--title", "", "--title", "-x", "./main.ts"],
+      "expect": {
+        "script": ["--title", "", "--title", "-x", "./main.ts"],
+        "watch": true
+      }
+    },
+    {
+      "name": "the watcher gets a value that starts with \\- without the backslash after =, as Node.js reads it",
+      "files": {
+        "main.ts": ""
+      },
+      "args": ["--test-name-pattern", "\\-x", "--watch", "./main.ts"],
+      "expect": {
+        "script": ["--test-name-pattern=-x", "./main.ts"],
         "watch": true
       }
     },
@@ -390,7 +452,7 @@
       },
       "args": ["--experimental-config-file", "--watch", "--include", "extra.json", "main.ts"],
       "expect": {
-        "script": ["--experimental-config-file", "--include", "extra.json", "main.ts"],
+        "script": ["--experimental-config-file", "--include=extra.json", "main.ts"],
         "watch": true
       }
     },
@@ -458,13 +520,7 @@
         "main.ts"
       ],
       "expect": {
-        "script": [
-          "--experimental-config-file",
-          "custom.json",
-          "--include",
-          "extra.json",
-          "main.ts"
-        ],
+        "script": ["--experimental-config-file", "custom.json", "--include=extra.json", "main.ts"],
         "watch": true
       }
     },
@@ -600,7 +656,7 @@
       },
       "args": ["--security-revert", "CVE-2023-46809", "--watch", "./main.ts"],
       "expect": {
-        "script": ["--security-revert", "CVE-2023-46809", "./main.ts"],
+        "script": ["--security-revert=CVE-2023-46809", "./main.ts"],
         "watch": true
       }
     },

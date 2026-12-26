@@ -59,6 +59,17 @@ const SCENARIOS = {
     second: 'name a',
     done: 'restarted after an edit to the tsconfig it was given',
   },
+  // The env file changes. The scenarios based on this one pass `--env-file=.env`. The watcher
+  // watches the file before the first run, so one edit is enough, and more edits would stop a
+  // run that starts slowly.
+  env: {
+    cwd: 'env',
+    first: 'env first',
+    change: () => writeFile('.env', 'VALUE=second\n'),
+    reset: () => writeFile('.env', 'VALUE=first\n'),
+    second: 'env second',
+    done: 'restarted after the env file changed',
+  },
   // The file that `import('./later.js')` looked for is created.
   created: {
     cwd: 'later',
@@ -188,6 +199,18 @@ SCENARIOS['pinned-config'] = {
     'tsconfig.b.json',
     '--env-file=.env.tsconfig',
   ],
+};
+
+// A Node.js option with a separate value before `--watch` and `--env-file`. The scenarios pass
+// them for the same reason as `pinned-config`. oxc-node's watcher does not list `--test-timeout`,
+// and Node.js 22 has no `--process-timeout`.
+SCENARIOS['env-test-timeout'] = {
+  ...SCENARIOS.env,
+  args: ['--test-timeout', '60000', '--watch', '--env-file=.env'],
+};
+SCENARIOS['env-process-timeout'] = {
+  ...SCENARIOS.env,
+  args: ['--process-timeout', '60s', '--watch', '--env-file=.env'],
 };
 
 // The same file, which `require('./later.js')` looked for.

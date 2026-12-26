@@ -166,10 +166,30 @@ fn takes_next_arg(name: &str, next: &str) -> bool {
     lists_option(NODE_OPTIONS_WITH_VALUE, name) || lists_option(WATCH_OPTIONS_WITH_VALUE, name)
 }
 
+/// The option and its separate value as `--name=value` for the watcher, or `None` to keep
+/// them separate. The watcher has its own list of the options that take a value. When that
+/// list lacks an option, the watcher takes a separate value for the script and does not read
+/// the options after it, such as `--env-file`. The value stays separate where Node.js accepts
+/// only that form or reads `=` another way: a short option, `--experimental-config-file` (see
+/// `takes_next_arg`), and a value that is empty or starts with `-`.
+fn join_value(option: &str, value: &str) -> Option<String> {
+    if !option.starts_with("--")
+        || lists_option(&["--experimental-config-file"], option)
+        || value.is_empty()
+        || value.starts_with('-')
+    {
+        return None;
+    }
+    // Node.js reads `\-` at the start of a separate value as `-`, but not after `=`.
+    let value = if value.starts_with("\\-") { &value[1..] } else { value };
+    Some([option, value].join("="))
+}
+
 /// A `vpx` invocation that runs Node.js with the script loader.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScriptInvocation {
-    /// Node.js options, the script, and its arguments, in the order given.
+    /// Node.js options, the script, and its arguments, in the order given. The watcher gets
+    /// the separate value of a long option as `--name=value`.
     pub node_args: Vec<String>,
     /// `--tsconfig` given among the Node.js options.
     pub tsconfig: Option<String>,
@@ -198,7 +218,7 @@ impl std::fmt::Display for ScriptError {
 
 /// Decide whether `positional` (the arguments after the `vpx` options) runs a
 /// script. Returns `None` for package mode. Never rewrites the arguments except
-/// for removing `--tsconfig` and `--watch`.
+/// for removing `--tsconfig` and `--watch`, and for joining values for the watcher.
 pub fn detect(
     positional: &[String],
     cwd: &AbsolutePath,
@@ -218,7 +238,9 @@ pub fn detect(
     // A leading option never named a package bin, so this always runs Node.js.
     // The first non-option token is the script (or `-` for stdin); everything
     // from it on belongs to the script.
-    let mut node_args = Vec::with_capacity(positional.len());
+    // Each entry of `options` is an option, with its value when that is a separate argument.
+    let mut options: Vec<&[String]> = Vec::with_capacity(positional.len());
+    let mut script_args: &[String] = &[];
     let mut tsconfig = None;
     let mut watch = false;
     let mut entry = true;
@@ -229,7 +251,7 @@ pub fn detect(
             if let Some(script) = script.filter(|_| entry) {
                 check_script_after_options(script, cwd)?;
             }
-            node_args.extend_from_slice(&positional[index..]);
+            script_args = &positional[index..];
             break;
         }
         if arg == "--tsconfig" {
@@ -251,16 +273,25 @@ pub fn detect(
         let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
         watch |= lists_option(&["--watch-path"], name);
         entry &= !lists_option(NODE_OPTIONS_WITHOUT_ENTRY, name);
-        node_args.push(arg.clone());
-        if name.len() == arg.len()
-            && let Some(value) = positional.get(index + 1)
-            && takes_next_arg(name, value)
-        {
-            node_args.push(value.clone());
-            index += 1;
-        }
-        index += 1;
+        let separate_value = name.len() == arg.len()
+            && positional.get(index + 1).is_some_and(|value| takes_next_arg(name, value));
+        let end = index + if separate_value { 2 } else { 1 };
+        options.push(&positional[index..end]);
+        index = end;
     }
+
+    let mut node_args = Vec::with_capacity(positional.len());
+    for option in options {
+        let joined = match option {
+            [option, value] if watch => join_value(option, value),
+            _ => None,
+        };
+        match joined {
+            Some(joined) => node_args.push(joined),
+            None => node_args.extend_from_slice(option),
+        }
+    }
+    node_args.extend_from_slice(script_args);
 
     Ok(Some(ScriptInvocation { node_args, tsconfig, watch }))
 }
