@@ -4,21 +4,24 @@
 //! `node` shim runs the next `node` on PATH as it is. The other commands need the
 //! path of the executable, and ask a version manager for it.
 
-use std::{fs::File, io::Read, path::Path};
+use std::{ffi::OsStr, fs::File, io::Read, path::Path};
 
 use vp_shared::{PrependOptions, ToolPathEnv};
 use vt_path::{AbsolutePath, AbsolutePathBuf};
 
 use super::{
     bypass::{self, Answer, Outcome},
-    dispatch::is_outside_vite_plus,
+    dispatch::{is_outside_vite_plus, warn_ignored_version},
 };
 use crate::error::Error;
 
 /// Run the next system `node` on PATH, or return `None` to use the latest LTS.
-pub(super) fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Option<i32> {
-    match bypass::run_next_system_tool("node", args, cwd, env, is_outside_vite_plus) {
-        Outcome::Ran(exit_code) => Some(exit_code),
+pub(super) async fn run(args: &[String], cwd: &AbsolutePath, env: ToolPathEnv) -> Option<i32> {
+    match bypass::select_next_tool("node", args, cwd, &env, is_outside_vite_plus) {
+        Outcome::Found(node) => {
+            warn_ignored_version(cwd).await;
+            Some(node.run(args, env))
+        }
         Outcome::NotFound { .. } => None,
         Outcome::Loop { directory, .. } => {
             eprintln!(
@@ -102,6 +105,13 @@ pub(crate) fn prepend(env: &mut ToolPathEnv, node: &AbsolutePath) -> std::io::Re
 /// Whether `node` is a link from [`prepend`], which a child process finds first.
 pub(super) fn is_link(node: &AbsolutePath) -> bool {
     node.as_path().starts_with(links_directory())
+}
+
+/// Whether a parent command used [`prepend`]. The first `node` on PATH can still be
+/// another file, because Yarn puts a wrapper of its Node.js first for its scripts.
+pub(super) fn is_linked_on_path(path: &OsStr) -> bool {
+    let links = links_directory();
+    std::env::split_paths(path).any(|entry| entry.starts_with(&links))
 }
 
 /// The Node.js behind `node`, if it is a link from [`prepend`].

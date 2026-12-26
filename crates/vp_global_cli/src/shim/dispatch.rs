@@ -966,9 +966,12 @@ async fn select_core_tool(
         if config.node_shim_mode == ShimMode::SystemFirst {
             find_system_tool("node")
         } else {
-            default_system_node = config::select_default_system_node(&config, cwd)
+            default_system_node = config::find_default_system_node(&config, cwd)
                 .await
                 .map_err(|error| vec![error.to_string()])?;
+            if default_system_node.is_some() {
+                warn_ignored_version(cwd).await;
+            }
             default_system_node.clone()
         }
     } else {
@@ -993,6 +996,9 @@ async fn select_core_tool(
         })?
     };
 
+    let uses_default_system_node = default_system_node.is_some()
+        || (node_is_inherited && super::system_node::is_linked_on_path(env.path()));
+
     // Package managers use a matching project pin or their family-specific
     // fallback. Node and bundled npm tools come from the selected Node.js runtime.
     let mut uses_bundled_tool = false;
@@ -1007,7 +1013,7 @@ async fn select_core_tool(
             let (runtime_path, tool_path) = resolve_bundled_tool(node_path, tool, external_node)
                 .map_err(|error| {
                     let mut lines = vec![format!("Tool '{tool}' not found: {error}")];
-                    if default_system_node.is_some() {
+                    if uses_default_system_node {
                         lines.push(
                             "The system Node.js has no npm. Run 'vp env default npm@latest' to use a managed npm"
                                 .to_string(),
@@ -1042,7 +1048,7 @@ async fn select_core_tool(
     };
     // The npm of a system Node.js can be in a directory with unrelated tools, such as
     // `/usr/bin`. A nested npm goes through the shim, which finds it again.
-    if !(uses_bundled_tool && default_system_node.is_some())
+    if !(uses_bundled_tool && uses_default_system_node)
         && let Some(kind) = PackageManagerType::from_tool(tool)
         && let Some(bin_dir) = tool_path.parent()
     {
@@ -1134,7 +1140,7 @@ pub async fn dispatch(tool: &str, args: &[String], env: ToolPathEnv) -> i32 {
     if tool == "node"
         && let Ok(config) = config::load_config().await
         && let Ok(true) = config::uses_system_default(&config, &cwd).await
-        && let Some(exit_code) = super::system_node::run(args, &cwd, env.clone())
+        && let Some(exit_code) = super::system_node::run(args, &cwd, env.clone()).await
     {
         return exit_code;
     }
@@ -1475,6 +1481,45 @@ pub(crate) async fn resolve_with_cache(cwd: &AbsolutePathBuf) -> Result<ResolveC
     }
 
     Ok(entry)
+}
+
+/// Warn about an invalid version in the project files, which the default `system`
+/// ignores.
+///
+/// The output of a tool must stay as it is, so the shims warn at most once an hour,
+/// as [`resolve_with_cache`] does for a managed version.
+pub(super) async fn warn_ignored_version(cwd: &AbsolutePath) {
+    // The shim that asks the question warns. It does not show the output of this run.
+    if super::bypass::is_question() {
+        return;
+    }
+    let project = super::system_node::project_directory(cwd);
+    let Ok(Some(ignored)) = vp_js_runtime::resolve_node_version(project, true).await else {
+        return;
+    };
+    let (Some(file), Some(cache_path)) = (ignored.source_path, cache::get_cache_path()) else {
+        return;
+    };
+    // The other keys are directories, so no version resolution finds this entry.
+    let mut cache = ResolveCache::load(&cache_path);
+    if cache.get(&file).is_some()
+        || config::resolve_project_version_source(project, true).await.is_err()
+    {
+        return;
+    }
+    let entry = ResolveCacheEntry {
+        version: ignored.version.to_string(),
+        project_version_spec: None,
+        source: ignored.source.to_string(),
+        project_root: None,
+        resolved_at: cache::now_timestamp(),
+        version_file_mtime: cache::get_file_mtime(&file).unwrap_or(0),
+        source_path: Some(file.as_path().display().to_string()),
+        // The entry expires after an hour.
+        is_range: true,
+    };
+    cache.insert(&file, entry);
+    cache.save(&cache_path);
 }
 
 async fn cached_project_source_still_current(

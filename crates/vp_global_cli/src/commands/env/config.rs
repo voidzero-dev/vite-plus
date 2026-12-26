@@ -361,14 +361,19 @@ pub(crate) async fn select_system_node(
 }
 
 /// The system Node.js that the default `system` selects in `cwd`, if any.
+pub(crate) async fn find_default_system_node(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<Option<AbsolutePathBuf>, Error> {
+    if uses_system_default(config, cwd).await? { system_node::resolve(cwd).await } else { Ok(None) }
+}
+
+/// Like [`find_default_system_node`], for a command that reports ignored versions.
 pub(crate) async fn select_default_system_node(
     config: &Config,
     cwd: &AbsolutePath,
 ) -> Result<Option<AbsolutePathBuf>, Error> {
-    if !uses_system_default(config, cwd).await? {
-        return Ok(None);
-    }
-    let node = system_node::resolve(cwd).await?;
+    let node = find_default_system_node(config, cwd).await?;
     if node.is_some() {
         // Warn about an invalid version in a project file, as for the latest LTS.
         resolve_project_version_source(system_node::project_directory(cwd), true).await?;

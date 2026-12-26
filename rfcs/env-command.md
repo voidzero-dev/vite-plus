@@ -1005,6 +1005,10 @@ projects with a version too.
   directory of the system Node.js can contain unrelated tools. Windows restricts
   links, so its directory goes first there, and its global packages come before
   the shims in scripts.
+- **Ignored version**: An invalid project version, such as `lts/*` in
+  `devEngines.runtime` with `onFail` set to `warn`, selects no version. A shim
+  reports it at most once an hour, because the output of the tool must stay as it
+  is. `vp` commands report it each time.
 - **`node_modules`**: The `engines.node` of an installed package is the range that
   it supports. The search for a project version starts at the directory that
   contains `node_modules`.

@@ -119,8 +119,8 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
             return 1;
         }
     };
-    match run_next_system_tool(tool, args, &cwd, env, |_| true) {
-        Outcome::Ran(exit_code) => exit_code,
+    match select_next_tool(tool, args, &cwd, &env, |_| true) {
+        Outcome::Found(tool) => tool.run(args, env),
         Outcome::NotFound { skipped } => {
             eprintln!("vp: VP_BYPASS is set but no system '{tool}' found in PATH");
             for directory in &skipped {
@@ -144,31 +144,48 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
     }
 }
 
-/// The result of [`run_next_system_tool`].
+/// The result of [`select_next_tool`].
 pub(super) enum Outcome {
-    /// The exit code of the tool, or of the attempt to start it.
-    Ran(i32),
+    Found(NextTool),
     /// PATH has no other tool. The tools in the `skipped` directories came back.
-    NotFound { skipped: Vec<String> },
+    NotFound {
+        skipped: Vec<String>,
+    },
     /// [`MAX_DEPTH`] tools run below each other. The last one is in `directory`,
     /// from the PATH entry `path_entry`.
-    Loop { directory: String, path_entry: String },
+    Loop {
+        directory: String,
+        path_entry: String,
+    },
 }
 
-/// Run the next `tool` on PATH that is not a Vite+ shim, and that `accept` allows.
-/// On Unix, this function returns only if it cannot start the tool.
-pub(super) fn run_next_system_tool(
+/// The tool to run, and the [`Handoff`] for the next shim.
+pub(super) struct NextTool {
+    path: AbsolutePathBuf,
+    handoff: Option<String>,
+}
+
+impl NextTool {
+    /// Run the tool and return its exit code. On Unix, this function returns only if
+    /// it cannot start the tool.
+    pub(super) fn run(self, args: &[String], env: ToolPathEnv) -> i32 {
+        let handoff = self.handoff.map(|handoff| (env_vars::VP_BYPASS_HANDOFF, handoff));
+        exec::exec_tool_with_var(&self.path, args, env, handoff)
+    }
+}
+
+/// Select the next `tool` on PATH that is not a Vite+ shim, and that `accept` allows.
+pub(super) fn select_next_tool(
     tool: &str,
     args: &[String],
     cwd: &AbsolutePath,
-    env: ToolPathEnv,
+    env: &ToolPathEnv,
     accept: impl Fn(&AbsolutePath) -> bool,
 ) -> Outcome {
     let pid = std::process::id();
     let call = call_id(tool, args, cwd);
     let time = now_timestamp();
     let mut depth = 0;
-    let is_question = Question::from_env().is_some();
     let mut skipped = asked_directories(tool);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let next = |skipped: &[String]| next_system_tool(tool, &path, skipped, cwd, &accept);
@@ -193,7 +210,7 @@ pub(super) fn run_next_system_tool(
                 system_tools(tool, &path, cwd)
                     .any(|(tool, _)| directory_of(tool.as_path()) == directory)
             };
-            let came_back = if is_question {
+            let came_back = if is_question() {
                 // A tool that comes back during a question has no version either. Do
                 // not ask it here, or the questions could start each other without
                 // end.
@@ -205,7 +222,7 @@ pub(super) fn run_next_system_tool(
                 Some(false)
             } else if is_core_shim_tool(tool) {
                 let question = Question { tool: tool.into(), skipped: for_manager.clone() };
-                ask(&previous.tool, &question, cwd, &env)
+                ask(&previous.tool, &question, cwd, env)
             } else {
                 // The binary of a package can ignore `--version` and do its work.
                 None
@@ -229,9 +246,7 @@ pub(super) fn run_next_system_tool(
         depth: depth + 1,
         time,
     };
-    let handoff = serde_json::to_string(&handoff).ok();
-    let handoff = handoff.map(|handoff| (env_vars::VP_BYPASS_HANDOFF, handoff));
-    Outcome::Ran(exec::exec_tool_with_var(&system_path, args, env, handoff))
+    Outcome::Found(NextTool { path: system_path, handoff: serde_json::to_string(&handoff).ok() })
 }
 
 /// Ask the tool at `path` whether it is a version manager that runs the Vite+ shim
@@ -307,6 +322,11 @@ fn last_line(stdout: &str) -> &str {
 /// A manager can also print other lines after the answer of the shim.
 fn is_shim_answer(stdout: &str) -> bool {
     stdout.lines().any(|line| line == SHIM_ANSWER)
+}
+
+/// Whether this process is a part of a question to a tool.
+pub(super) fn is_question() -> bool {
+    Question::from_env().is_some()
 }
 
 /// The directories to skip for `tool` if this process is a part of a question.

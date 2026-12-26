@@ -70,6 +70,37 @@ steps = [
 ]
 
 [[case]]
+name = "env_default_system_nested_npm"
+vp = "global"
+comment = "The directory of the system Node.js can contain other tools, such as a pnpm. They must not come before the managed shims in scripts."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+# On Windows, the directory of `node.exe` goes first on PATH, with all its tools.
+skip-platforms = ["windows"]
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vpt", "write-file", "system-bin/pnpm", ""], snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
+  { argv = ["npm", "run", "inner"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A script of npm." },
+  { argv = ["npm", "run", "outer"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A script that runs npm again." },
+  { argv = ["vp", "exec", "node", "../run-in-yarn.cjs"], cwd = "project", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "A script of Yarn finds a wrapper before the link to the system Node.js." },
+]
+
+[[case]]
+name = "env_default_system_ignored_version"
+vp = "global"
+comment = "`devEngines.runtime` accepts no alias. With `onFail` set to `warn`, a shim reports the ignored version and uses the default `system`."
+env = { VP_NODE_DIST_MIRROR = "http://127.0.0.1:1" }
+steps = [
+  { argv = ["node", "../setup-system.cjs"], cwd = "pinned", snapshot = false },
+  { argv = ["vp", "env", "default", "system"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${PATH}"]], snapshot = false },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias-warn", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"], ["VP_NODE_VERSION", "20.20.2"]], comment = "The session version applies, so there is no warning." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias-warn", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The first call warns." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias-warn", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The next calls keep the output of the tool as it is." },
+  { argv = ["npm"], cwd = "alias-warn", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The npm shim does not repeat the warning." },
+  { argv = ["node", "../report-node.cjs"], cwd = "alias-ignore", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "With `onFail` set to `ignore`, there is no warning." },
+]
+
+[[case]]
 name = "env_default_system_without_system_node"
 vp = "global"
 comment = "Without a system Node.js, the default `system` selects the latest LTS."
@@ -126,6 +157,7 @@ steps = [
   { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"]], continue-on-failure = true },
   { argv = ["node", "report-node.cjs", "parent", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"]], comment = "This manager runs `node --version` before each call.", continue-on-failure = true },
   { argv = ["npm", "selected"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"]], continue-on-failure = true },
+  { argv = ["npm"], cwd = "alias-warn", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../helper-manager${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH}"]], comment = "The shim that the manager runs during a question must not print the only warning." },
 ]
 
 [[case]]

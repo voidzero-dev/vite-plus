@@ -42,3 +42,12 @@ child in selected: the system Node.js, selected by the manager
 npm: the system Node.js
 script in selected: the system Node.js
 ```
+
+## `cd alias-warn && PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../helper-manager${PATH_SEPARATOR}${workspace}/../system-bin${PATH_SEPARATOR}${PATH} npm`
+
+The shim that the manager runs during a question must not print the only warning.
+
+```
+warn: devEngines.runtime.version "lts/*" in <workspace>/alias-warn/package.json is not a valid semver range (see devEngines spec), ignoring
+npm: the system Node.js
+```
