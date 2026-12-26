@@ -36,6 +36,16 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function writeSharedPackage(projectPath: string, files: Record<string, string>): void {
+  const directory = path.join(projectPath, 'node_modules', '@app', 'config');
+  fs.mkdirSync(directory, { recursive: true });
+  const exports = { import: './index.mjs', require: './index.cjs' };
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports }));
+  for (const [file, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(directory, file), content);
+  }
+}
+
 describe('applyToolInitConfigToViteConfig', () => {
   it('returns false for non-init command invocations', async () => {
     const projectPath = createTempDir();
@@ -377,5 +387,56 @@ console.log(JSON.stringify((typeof config === 'function' ? config({}) : config).
       configKey: 'fmt',
       viteConfigPathWithExistingKey: viteConfigPath,
     });
+  });
+
+  it.each([
+    ['fmt', '.oxfmtrc.json'],
+    ['lint', '.oxlintrc.json'],
+  ])('adds no %s config before a package function that can set it', async (command, file) => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.ts');
+    const viteConfig = `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared() }));\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+    writeSharedPackage(projectPath, {
+      'index.mjs': `export default () => process.env.CI ? { ${command}: {} } : {};\n`,
+    });
+    const inspection = inspectInitCommand(command, ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, file), '{}');
+
+    const result = await applyToolInitConfigToViteConfig(inspection);
+
+    expect(result).toEqual({
+      handled: true,
+      action: 'skipped-conflict',
+      configKey: command,
+      viteConfigPath,
+    });
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toBe(viteConfig);
+    expect(fs.existsSync(path.join(projectPath, file))).toBe(false);
+  });
+
+  it('reads the file of a package that `require` loads', async () => {
+    const projectPath = createTempDir();
+    const viteConfigPath = path.join(projectPath, 'vite.config.cjs');
+    const viteConfig = `const { defineConfig } = require('vite-plus');\nconst shared = require('@app/config');\n\nmodule.exports = defineConfig({ ...shared, server: { port: 3000 } });\n`;
+    fs.writeFileSync(viteConfigPath, viteConfig);
+
+    writeSharedPackage(projectPath, {
+      'index.mjs': "export const base = '/';\n",
+      'index.cjs': 'module.exports = { fmt: {} };\n',
+    });
+    expect(inspectInitCommand('fmt', ['--init'], projectPath)).toMatchObject({
+      viteConfigPathWithExistingKey: viteConfigPath,
+    });
+
+    writeSharedPackage(projectPath, {
+      'index.mjs': 'export const fmt = {};\n',
+      'index.cjs': "module.exports = { base: '/' };\n",
+    });
+    const inspection = inspectInitCommand('fmt', ['--init'], projectPath);
+    fs.writeFileSync(path.join(projectPath, '.oxfmtrc.json'), '{}');
+    const result = await applyToolInitConfigToViteConfig(inspection);
+    expect(result.action).toBe('added');
+    expect(fs.readFileSync(viteConfigPath, 'utf8')).toMatch(/fmt: \{\},\s*\.\.\.shared/);
   });
 });

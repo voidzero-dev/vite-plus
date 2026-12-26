@@ -304,8 +304,9 @@ pub fn append_create_template(source: String, entry_json: String) -> MergeJsonCo
 ///
 /// Returns a `MergeJsonConfigResult` containing:
 /// - `content`: The updated vite config content
-/// - `updated`: Whether any changes were made. A block that another object always replaces is not a
-///   change.
+/// - `updated`: Whether any changes were made. The merge adds no block that another object always
+///   replaces. In a TypeScript config, it also adds no block before a spread that can set the key,
+///   because TypeScript can reject that block.
 ///
 /// # Example
 ///

@@ -797,7 +797,7 @@ function defaultStagedConfig(
   return reason === undefined
     ? { config: NO_FMT_STAGED_CONFIG }
     : {
-        problem: `Skipped the pre-commit hook because ${reason}, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to ${viteConfig}, then run \`vp migrate --full\` again.`,
+        problem: `Skipped the pre-commit hook because ${reason}, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to ${viteConfig}, then run \`vp migrate --hooks\`.`,
       };
 }
 

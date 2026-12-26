@@ -18,6 +18,7 @@ import {
   ignoreTanStackRouteTrees,
   injectFmtDefaults,
   injectLintTypeCheckDefaults,
+  installGitHooks,
   migrateEslintToOxlint,
   rewriteMonorepo,
   rewriteStandaloneProject,
@@ -670,9 +671,9 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
         'packages/app/vite.config.ts',
         `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared, server: { port: 3000 } }));\n`,
       );
-      const isLintTyped = module !== undefined;
       writePackage('@app/config', {
-        index: `declare const shared: { fmt: { printWidth: number }${isLintTyped ? '; lint: {}' : ''} };\nexport default shared;\n`,
+        index:
+          'declare const shared: { fmt: { printWidth: number }; lint: {} };\nexport default shared;\n',
       });
       write('node_modules/@app/config/package.json', { name: '@app/config', type: 'module' });
       if (module) {
@@ -688,7 +689,7 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
       expect(exists('packages/app/.oxfmtrc.json')).toBe(true);
       const viteConfig = read('packages/app/vite.config.ts');
       expect(/\.\.\.shared,\s*fmt: \{[^}]*singleQuote/.test(viteConfig)).toBe(isMerged);
-      expect(viteConfig.includes('lint:')).toBe(!isLintTyped);
+      expect(viteConfig).not.toContain('lint:');
       expect(warnings).toEqual([
         expect.stringMatching(
           isMerged
@@ -696,6 +697,74 @@ describe('oxlint.config.ts and oxfmt.config.ts', () => {
             : /^Preserved .*\.oxfmtrc\.json because vite\.config\.ts already has a fmt config\. /,
         ),
       ]);
+    });
+
+    it.each([
+      ['always sets the keys', '() => ({ fmt: { printWidth: 120 }, lint: {}, staged: {} })', false],
+      [
+        'sets the keys in CI',
+        '() => process.env.CI ? { fmt: {}, lint: {}, staged: {} } : {}',
+        true,
+      ],
+      ['has unknown results', '() => load()', true],
+    ])('adds no default block before a package function that %s', (_, create, isSkipped) => {
+      fs.rmSync(path.join(root, 'packages/app/oxlint.config.ts'));
+      const viteConfig = `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared(), server: { port: 3000 } }));\n`;
+      write('packages/app/vite.config.ts', viteConfig);
+      writePackage('@app/config', {
+        index:
+          'export default function shared(): { fmt: object; lint: object; staged: Record<string, string> };\n',
+      });
+      write('node_modules/@app/config/package.json', { name: '@app/config', type: 'module' });
+      write(
+        'node_modules/@app/config/index.js',
+        `import { load } from 'missing';\nexport default ${create};\n`,
+      );
+      writeProject({ noEmit: true, strict: true });
+      const project = path.join(root, 'packages/app');
+      const report = createMigrationReport();
+
+      injectLintTypeCheckDefaults(project, true, report);
+      injectFmtDefaults(project, true, report);
+      const hasHooks = installGitHooks(project, true, report);
+
+      expect(read('packages/app/vite.config.ts')).toBe(viteConfig);
+      expect(compile(NODE_PROJECT)).toEqual([]);
+      expect(hasHooks).toBe(!isSkipped);
+      const reason = 'because another object in ';
+      expect(report.warnings.map((warning) => warning.split(reason)[0].trim())).toEqual(
+        isSkipped
+          ? [
+              'Skipped the default lint config',
+              'Skipped the default fmt config',
+              'Skipped the pre-commit hook',
+            ]
+          : [],
+      );
+    });
+
+    it('adds the default blocks before a package function without the keys', () => {
+      fs.rmSync(path.join(root, 'packages/app/oxlint.config.ts'));
+      write(
+        'packages/app/vite.config.ts',
+        `import { defineConfig } from 'vite-plus';\nimport shared from '@app/config';\n\nexport default defineConfig(() => ({ ...shared({ port: 3000 }) }));\n`,
+      );
+      writePackage('@app/config', {
+        index:
+          'export default function shared(server: { port: number }): { server: { port: number } };\n',
+      });
+      write('node_modules/@app/config/package.json', { name: '@app/config', type: 'module' });
+      write('node_modules/@app/config/index.js', 'export default (server) => ({ server });\n');
+      writeProject({ noEmit: true, strict: true });
+      const project = path.join(root, 'packages/app');
+      const report = createMigrationReport();
+
+      injectLintTypeCheckDefaults(project, true, report);
+      injectFmtDefaults(project, true, report);
+
+      expect(read('packages/app/vite.config.ts')).toMatch(/fmt: \{\},\s*lint: \{/);
+      expect(compile(NODE_PROJECT)).toEqual([]);
+      expect(report.warnings).toEqual([]);
     });
 
     it.each<[string, () => void]>([

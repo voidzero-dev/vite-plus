@@ -564,7 +564,7 @@ pub(super) fn config_helper<D: Doc>(callee: &Node<'_, D>) -> Option<Helper> {
         return Some(Helper::Merge);
     }
     if let Some(import) = find_import(&callee) {
-        return helper_of(Some(&import.source), &import.export);
+        return helper_of(Some(&import.source.module), &import.export);
     }
     // `mergeConfig`, or `vite.mergeConfig`
     let (object, name) = match callee.field("property") {
@@ -592,9 +592,27 @@ pub(super) fn helper_of(module: Option<&str>, name: &str) -> Option<Helper> {
     }
 }
 
-/// A function or value that the file imports from the module `source`.
+/// How a file loads a module. Each one can select another file of a package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Loader {
+    /// `import shared from 'module'`
+    Import,
+    /// `import('module')`
+    DynamicImport,
+    Require,
+    /// `require` from `createRequire`, with the path of another file
+    OtherRequire,
+}
+
+/// A module that the file loads.
+pub(super) struct Source {
+    pub(super) module: String,
+    pub(super) loader: Loader,
+}
+
+/// A function or value that the file imports from a module.
 pub(super) struct Import {
-    pub(super) source: String,
+    pub(super) source: Source,
     pub(super) export: String,
 }
 
@@ -614,10 +632,10 @@ pub(super) fn find_import<D: Doc>(value: &Node<'_, D>) -> Option<Import> {
                 )
                 .filter(|_| is_constant(&binding, &name));
             }
-            let source = string_value(&binding.field("source")?);
             // The default export of a package usually has the other exports as properties.
-            (import_binding(&binding, &name).is_none() || !source.starts_with('.'))
-                .then_some(source)
+            statement_source(&binding).filter(|source| {
+                import_binding(&binding, &name).is_none() || !source.module.starts_with('.')
+            })
         })?;
         return Some(Import { source, export });
     }
@@ -625,7 +643,7 @@ pub(super) fn find_import<D: Doc>(value: &Node<'_, D>) -> Option<Import> {
     let binding = find_binding(&name, &value)?;
     if binding.kind() == "import_statement" {
         let (_, export) = import_binding(&binding, &name)?;
-        return Some(Import { source: string_value(&binding.field("source")?), export });
+        return Some(Import { source: statement_source(&binding)?, export });
     }
     // `const { defineConfig } = require('vite')`
     let Destructured::Property(export) = destructured(&binding, &name)?.1 else { return None };
@@ -639,21 +657,49 @@ fn is_constant<D: Doc>(declaration: &Node<'_, D>, name: &str) -> bool {
 }
 
 /// The module of `import * as identifier`.
-pub(super) fn namespace_source<D: Doc>(identifier: &Node<'_, D>) -> Option<String> {
+pub(super) fn namespace_source<D: Doc>(identifier: &Node<'_, D>) -> Option<Source> {
     let name = identifier.text();
     let binding = find_binding(&name, identifier)?;
     (binding.kind() == "import_statement" && import_binding(&binding, &name).is_none())
-        .then(|| binding.field("source").map(|source| string_value(&source)))
+        .then(|| statement_source(&binding))
         .flatten()
 }
 
 /// The module that `value` loads, for `require('module')` and `await import('module')`.
-pub(super) fn module_source<D: Doc>(value: &Node<'_, D>) -> Option<String> {
+pub(super) fn module_source<D: Doc>(value: &Node<'_, D>) -> Option<Source> {
     let call = without_wrappers(value);
-    if !matches!(call.field("function")?.text().as_ref(), "require" | "import") {
-        return None;
-    }
-    call_arguments(&call).first().filter(|source| source.kind() == "string").map(string_value)
+    let callee = call.field("function")?;
+    let loader = match callee.text().as_ref() {
+        "require" if find_binding("require", &callee).is_none_or(|b| is_own_require(&b)) => {
+            Loader::Require
+        }
+        "require" => Loader::OtherRequire,
+        "import" => Loader::DynamicImport,
+        _ => return None,
+    };
+    let arguments = call_arguments(&call);
+    let module = string_value(arguments.first().filter(|source| source.kind() == "string")?);
+    Some(Source { module, loader })
+}
+
+/// Whether `declaration` gives `createRequire(import.meta.url)` to `require`, or the same with
+/// another expression for the path of the file.
+fn is_own_require<D: Doc>(declaration: &Node<'_, D>) -> bool {
+    declaration.field("value").is_some_and(|value| {
+        value.field("function").is_some_and(|callee| callee.text().ends_with("createRequire"))
+            && call_arguments(&value).first().is_some_and(|path| {
+                matches!(
+                    path.text().as_ref(),
+                    "import.meta.url" | "import.meta.filename" | "__filename"
+                )
+            })
+    })
+}
+
+/// The module that an `import` or `export` statement loads.
+fn statement_source<D: Doc>(statement: &Node<'_, D>) -> Option<Source> {
+    let module = string_value(&statement.field("source")?);
+    Some(Source { module, loader: Loader::Import })
 }
 
 /// The part of an object that an object pattern reads.
@@ -721,10 +767,9 @@ pub(super) fn import_binding<'a, D: Doc>(
 }
 
 /// The module that supplies `export`, for `export { name } from 'module'`.
-pub(super) fn reexport_source<D: Doc>(export: &Node<'_, D>) -> Option<String> {
+pub(super) fn reexport_source<D: Doc>(export: &Node<'_, D>) -> Option<Source> {
     let specifier = export.parent().filter(|parent| parent.kind() == "export_specifier")?;
-    let statement = specifier.ancestors().find(|node| node.kind() == "export_statement")?;
-    Some(string_value(&statement.field("source")?))
+    statement_source(&specifier.ancestors().find(|node| node.kind() == "export_statement")?)
 }
 
 /// The node that declares `identifier`: a `variable_declarator`, a `function_declaration`, an
@@ -807,6 +852,8 @@ pub(super) enum Change<'a, D: Doc> {
     Call(Node<'a, D>, usize),
     /// `config[key] = value`, or a call that can set any key
     UnknownKey,
+    /// `delete config.key`. `None` for `delete config[key]`
+    Delete(Option<String>),
 }
 
 impl<D: Doc> VariableValues<'_, D> {
@@ -885,6 +932,17 @@ pub(super) fn variable_values<'a, D: Doc>(
                         && left.field("object").is_some_and(|object| aliases.is_object(&object))
                 }) {
                     changes.push((Change::UnknownKey, false));
+                }
+            }
+            "unary_expression" if node.field("operator").is_some_and(|o| o.text() == "delete") => {
+                let Some(target) = node.field("argument") else { continue };
+                let target = without_wrappers(&target);
+                if target.field("object").is_some_and(|object| aliases.is_object(&object)) {
+                    let index = target.field("index").filter(|index| index.kind() == "string");
+                    let key = index.as_ref().map(string_value).or_else(|| {
+                        target.field("property").map(|property| property.text().into_owned())
+                    });
+                    changes.push((Change::Delete(key), false));
                 }
             }
             "call_expression" => {

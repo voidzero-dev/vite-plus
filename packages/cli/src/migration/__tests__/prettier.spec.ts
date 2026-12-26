@@ -441,7 +441,7 @@ export default defineConfig(config);
     expect(readJsonFile(path.join(projectPath, 'package.json'))).toEqual(pkg);
     expect(fs.existsSync(path.join(projectPath, '.vite-hooks'))).toBe(false);
     expect(report.warnings).toEqual([
-      `Skipped the pre-commit hook because ${reason} off lint, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to vite.config.ts, then run \`vp migrate --full\` again.`,
+      `Skipped the pre-commit hook because ${reason} off lint, and \`vp check --fix --no-fmt\` fails without lint. Add a staged config to vite.config.ts, then run \`vp migrate --hooks\`.`,
     ]);
   });
 

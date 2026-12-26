@@ -6643,8 +6643,11 @@ function injectConfigDefaults(
   fs.writeFileSync(tempConfigPath, JSON.stringify(defaults));
   const fullViteConfigPath = path.join(projectPath, viteConfig);
   let result;
+  let canAddLater;
   try {
     result = mergeJsonConfig(fullViteConfigPath, tempConfigPath, configKey);
+    canAddLater =
+      !result.updated && canAddAfterSpreads(fullViteConfigPath, tempConfigPath, configKey);
   } finally {
     fs.rmSync(tempConfigPath, { force: true });
   }
@@ -6652,7 +6655,46 @@ function injectConfigDefaults(
     fs.writeFileSync(fullViteConfigPath, result.content);
     return fullViteConfigPath;
   }
+  if (canAddLater) {
+    // The message names only the options of the default lint config.
+    const settings = 'options' in defaults ? { options: defaults.options } : defaults;
+    warnMigration(
+      `${skippedDefaultReason(fullViteConfigPath, configKey)} If that object does not set it, add \`${configKey}: ${JSON.stringify(settings)}\` after it.`,
+      report,
+    );
+  }
   return undefined;
+}
+
+/**
+ * Whether a merge can add a default block only after an object that can also set the key. Before
+ * that object, TypeScript can reject the block.
+ */
+function canAddAfterSpreads(
+  viteConfigPath: string,
+  jsonConfigPath: string,
+  configKey: string,
+): boolean {
+  return (
+    configKeyOverride(viteConfigPath, configKey) === 'possible' &&
+    mergeJsonConfig(viteConfigPath, jsonConfigPath, configKey, true).updated
+  );
+}
+
+function skippedDefaultReason(viteConfigPath: string, configKey: string): string {
+  return `Skipped the default ${configKey} config because another object in ${displayRelative(viteConfigPath)} can also set it.`;
+}
+
+/** Remove the warning about a default block after a later step added the config. */
+export function removeSkippedDefaultWarning(
+  viteConfigPath: string,
+  configKey: string,
+  report?: MigrationReport,
+): void {
+  if (report) {
+    const reason = skippedDefaultReason(viteConfigPath, configKey);
+    report.warnings = report.warnings.filter((warning) => !warning.startsWith(reason));
+  }
 }
 
 function configImportOffset(filename: string, source: string): number {
@@ -7283,6 +7325,7 @@ function mergeAndRemoveJsonConfig(
       }
     }
     fs.writeFileSync(fullViteConfigPath, content);
+    removeSkippedDefaultWarning(fullViteConfigPath, configKey, report);
     if (!deferRemoval && !keepSource) {
       fs.unlinkSync(fullJsonConfigPath);
     }
@@ -7320,7 +7363,7 @@ function mergeAndRemoveJsonConfig(
  * Writes the config to a temp JSON file, calls mergeJsonConfig NAPI, then cleans up.
  *
  * Returns whether the caller can delete the source of the config. If another object can also set
- * `staged`, the source stays, except for the default config.
+ * `staged`, the source stays. The default config is not added if TypeScript can reject it there.
  */
 export function mergeStagedConfigToViteConfig(
   projectPath: string,
@@ -7362,8 +7405,13 @@ export function mergeStagedConfigToViteConfig(
 
   const keepSource = !isDefault && canBeReplaced(fullViteConfigPath, 'staged');
   let result;
+  let canAddLater;
   try {
     result = mergeJsonConfig(fullViteConfigPath, tempJsonPath, 'staged', keepSource);
+    canAddLater =
+      isDefault &&
+      !result.updated &&
+      canAddAfterSpreads(fullViteConfigPath, tempJsonPath, 'staged');
   } finally {
     fs.unlinkSync(tempJsonPath);
   }
@@ -7384,6 +7432,12 @@ export function mergeStagedConfigToViteConfig(
       );
     }
     return !keepSource;
+  } else if (canAddLater) {
+    warnMigration(
+      `Skipped the pre-commit hook because another object in ${viteConfig} can also set the staged config. Add a staged config after that object, then run \`vp migrate --hooks\`.`,
+      report,
+    );
+    return false;
   } else {
     warnMigration(
       `Failed to merge staged config into ${displayRelative(fullViteConfigPath)}`,

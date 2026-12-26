@@ -13,12 +13,12 @@ use vp_error::Error;
 use super::{
     collect_pattern_bound_names,
     config_objects::{
-        Change, ConfigObjects, Destructured, Helper, VariableValues, call_arguments, config_helper,
-        declares, destructured, exported_value, find_binding, find_config_objects,
-        find_declaration, find_function, find_import, function_results, global_method, has_initial,
-        helper_of, import_binding, module_source, named_children, namespace_source,
-        parameter_position, parameters, reexport_source, string_value, variable_values,
-        without_wrappers,
+        Change, ConfigObjects, Destructured, Helper, Loader, Source, VariableValues,
+        call_arguments, config_helper, declares, destructured, exported_value, find_binding,
+        find_config_objects, find_declaration, find_function, find_import, function_results,
+        global_method, has_initial, helper_of, import_binding, module_source, named_children,
+        namespace_source, parameter_position, parameters, reexport_source, string_value,
+        variable_values, without_wrappers,
     },
     default_export_seed_nodes, export_specifier_name, is_direct_config_object, pair_key_matches,
     property_sets_key, range_in_any,
@@ -65,6 +65,61 @@ pub(super) fn block_applies(
 ) -> Result<bool, Error> {
     Ok(find_origins(vite_config_path, content, config_key)?
         .is_none_or(|origins| origins.contains(Origins::BLOCK)))
+}
+
+/// Whether TypeScript can reject the `config_key` block in `content`, which a merge added. It reports
+/// `TS2783` if the type of a later spread requires the key. This does not read the types, so each
+/// spread that can set the key counts.
+pub(super) fn block_can_be_type_error(
+    vite_config_path: &Path,
+    content: &str,
+    config_key: &str,
+) -> Result<bool, Error> {
+    let vite_config_path = &std::fs::canonicalize(vite_config_path)?;
+    if !has_type_check(vite_config_path, content) {
+        return Ok(false);
+    }
+    let grep = SupportLang::TypeScript.ast_grep(content);
+    let root = grep.root();
+    let configs = find_config_objects(&root, vite_config_path)?.configs;
+    let mut lookup = KeyLookup::new(config_key, vite_config_path);
+    lookup.edited = configs.iter().map(Node::range).collect();
+    lookup.trusts_packages = true;
+    Ok(configs.iter().any(|config| {
+        let properties = named_children(config);
+        let block = properties.iter().rposition(|property| property_sets_key(property, config_key));
+        let spreads: Vec<_> = properties
+            .into_iter()
+            .skip(block.map_or(usize::MAX, |index| index + 1))
+            .filter(|property| property.kind() == "spread_element")
+            .collect();
+        if spreads.is_empty() {
+            return false;
+        }
+        let result = lookup.properties(Origins::ABSENT, &spreads, vite_config_path);
+        lookup.with_assignments(result, &root, vite_config_path).contains(Origins::OTHER)
+    }))
+}
+
+/// Whether TypeScript can check the types of the config. By default, it does not check JavaScript.
+fn has_type_check(vite_config_path: &Path, content: &str) -> bool {
+    let is_typescript = vite_config_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "mts" | "cts"));
+    is_typescript
+        || content.contains("@ts-check")
+        || vite_config_path
+            .ancestors()
+            .skip(1)
+            .flat_map(|directory| {
+                ["tsconfig.json", "jsconfig.json"].map(|name| directory.join(name))
+            })
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|config| {
+                let config: String = config.split_whitespace().collect();
+                config.contains("\"checkJs\":true")
+            })
 }
 
 /// Find out where the default export gets the value of `config_key` after a merge. `None` if the
@@ -128,7 +183,7 @@ impl Origins {
     const OTHER: Self = Self(1 << 2);
     /// There is no object, such as for `undefined`.
     const EMPTY: Self = Self(1 << 3);
-    /// An object of which this module does not know the keys.
+    /// An object that can set the key.
     const UNKNOWN: Self = Self(Self::ABSENT.0 | Self::OTHER.0);
 
     /// One of two values applies, such as a branch of a condition.
@@ -151,6 +206,10 @@ impl Origins {
         Self(result)
     }
 
+    fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -159,6 +218,10 @@ impl Origins {
         self.0 & other.0 != 0
     }
 }
+
+/// The lookup does not follow the functions of larger files in packages. The time for a function
+/// increases faster than the size of the file, and a shared config is usually small.
+const MAX_FUNCTION_FILE_SIZE: u64 = 8 * 1024;
 
 /// Finds out where values get a config key from.
 ///
@@ -172,9 +235,16 @@ struct KeyLookup<'k> {
     /// The calls of the functions around the value that the lookup reads now.
     calls: Vec<Call>,
     visited: Vec<Visited>,
-    /// Whether the lookup reads a file of a package now. It does not follow the functions of a
-    /// package, because this can take minutes.
+    /// Whether the lookup reads a file of a package now.
     in_package: bool,
+    /// Whether Vite adds the file that the lookup reads now to the bundle of the config. Node.js
+    /// loads the other files.
+    in_bundle: bool,
+    /// Whether the keys of the installed packages are enough. Another version can have other keys.
+    trusts_packages: bool,
+    /// How many more bytes of packages the lookup reads: the size of the file for each declaration,
+    /// but not more than [`MAX_FUNCTION_FILE_SIZE`]. Without this limit, a lookup can take minutes.
+    package_budget: u64,
     /// The [`VariableValues::replaced_at`] of the variables by file and offset.
     replaced: Vec<((PathBuf, usize), Option<usize>)>,
 }
@@ -221,6 +291,9 @@ impl<'k> KeyLookup<'k> {
             calls: Vec::new(),
             visited: Vec::new(),
             in_package: false,
+            in_bundle: true,
+            trusts_packages: false,
+            package_budget: 64 * 1024,
             replaced: Vec::new(),
         }
     }
@@ -317,7 +390,7 @@ impl<'k> KeyLookup<'k> {
         if declaration.kind() == "function_declaration" {
             return self.function(&declaration, &Usage::Value, file);
         }
-        if self.in_package && find_function(identifier).is_some() {
+        if self.in_package && (self.package_budget == 0 || find_function(identifier).is_some()) {
             return self.unknown(&[]);
         }
         // One statement can declare more than one name.
@@ -365,7 +438,7 @@ impl<'k> KeyLookup<'k> {
             return self.export(&import.source, &import.export, &Usage::Value, file);
         }
         if let Some(source) = namespace_source(identifier) {
-            return self.namespace(&source, false, file);
+            return self.namespace(&source, file);
         }
         let name = identifier.text();
         let is_variable = declaration.kind() == "variable_declarator";
@@ -404,6 +477,10 @@ impl<'k> KeyLookup<'k> {
                         .map_or(Origins::UNKNOWN, |callee| self.called(&callee, &usage, file))
                 }
                 Change::UnknownKey => Origins::UNKNOWN,
+                Change::Delete(key) => {
+                    let is_key = key.as_ref().is_none_or(|key| key == self.key);
+                    return if is_key { result.or(Origins::ABSENT) } else { result };
+                }
             };
             if let Some(index) = variable.filter(|index| self.visited[*index].is_recursive) {
                 self.visited.truncate(index + 1);
@@ -424,7 +501,7 @@ impl<'k> KeyLookup<'k> {
             (None, _) => self.unknown(&[]),
             // The default value replaces `undefined`.
             (Some(argument), Some(default)) if argument.contains(Origins::EMPTY) => {
-                Origins(argument.0 & !Origins::EMPTY.0).or(self.value(&default, file))
+                argument.without(Origins::EMPTY).or(self.value(&default, file))
             }
             (Some(argument), _) => argument,
         }
@@ -437,7 +514,7 @@ impl<'k> KeyLookup<'k> {
     fn call<D: Doc>(&mut self, call: &Node<'_, D>, file: &Path) -> Origins {
         let Some(callee) = call.field("function") else { return self.unknown(&[]) };
         if let Some(source) = module_source(call) {
-            return self.namespace(&source, callee.text() == "require", file);
+            return self.namespace(&source, file);
         }
         let arguments = self.arguments(call, file);
         self.called(&callee, &Usage::Call(arguments), file)
@@ -474,7 +551,7 @@ impl<'k> KeyLookup<'k> {
     }
 
     fn function<D: Doc>(&mut self, function: &Node<'_, D>, usage: &Usage, file: &Path) -> Origins {
-        if self.in_package {
+        if self.in_package && (*usage == Usage::Value || file_size(file) > MAX_FUNCTION_FILE_SIZE) {
             return self.package_function(None, usage);
         }
         let range = function.range();
@@ -550,6 +627,13 @@ impl<'k> KeyLookup<'k> {
             }
             return visited.result;
         }
+        if self.in_package {
+            if self.package_budget == 0 {
+                return self.package_function(None, usage);
+            }
+            let cost = file_size(file).min(MAX_FUNCTION_FILE_SIZE);
+            self.package_budget = self.package_budget.saturating_sub(cost);
+        }
         let calls = std::mem::replace(&mut self.calls, calls);
         let index = self.visited.len();
         self.visited.push(Visited {
@@ -579,26 +663,108 @@ impl<'k> KeyLookup<'k> {
     }
 
     /// The result for the export `name` of the module `source`.
-    fn export(&mut self, source: &str, name: &str, usage: &Usage, file: &Path) -> Origins {
-        let Some(module) = resolve_module(file, source) else {
-            let helper = helper_of(Some(source), name);
-            return match resolve_package(file, source) {
-                Some(module) if helper.is_none() && *usage == Usage::Value => {
-                    self.package_value(|lookup| lookup.module_export(module, name, usage))
-                }
-                _ => self.package_function(helper, usage),
-            };
+    fn export(&mut self, source: &Source, name: &str, usage: &Usage, file: &Path) -> Origins {
+        // In a CommonJS config, Vite changes an import to `require`. As in Node.js, `default` is then
+        // the result of `require` in an ES module, also for a package that is an ES module.
+        let is_namespace = source.loader == Loader::Import
+            && self.in_bundle
+            && !is_es_module(self.vite_config)
+            && is_es_module(file);
+        let find = |lookup: &mut Self, module: PathBuf, is_package: bool| {
+            let is_other_value = name == "default"
+                && match source.loader {
+                    // `require` returns `module.exports`, which has no `default` property.
+                    Loader::Require => is_common_js(&module),
+                    _ => is_package && is_namespace && !is_common_js(&module),
+                };
+            if is_other_value {
+                lookup.package_function(None, usage)
+            } else {
+                lookup.module_export(module, name, usage)
+            }
         };
-        self.module_export(module, name, usage)
+        if let Some(module) = relative_module(source, file) {
+            return find(self, module, false);
+        }
+        let helper = helper_of(Some(&source.module), name);
+        match usage {
+            Usage::Value | Usage::Call(_) if helper.is_none() => {
+                self.package_value(source, usage, file, |lookup, module| find(lookup, module, true))
+            }
+            _ => self.package_function(helper, usage),
+        }
     }
 
     /// The result for a value from a package. Another version of the package can have other keys, so
-    /// this trusts only a certain result: the package always sets the key.
-    fn package_value(&mut self, find: impl FnOnce(&mut Self) -> Origins) -> Origins {
+    /// this trusts only a certain result: each file that `source` can load always sets the key. A
+    /// function that gets the block can also use its settings in another way, such as for a deep
+    /// merge.
+    fn package_value(
+        &mut self,
+        source: &Source,
+        usage: &Usage,
+        file: &Path,
+        mut find: impl FnMut(&mut Self, PathBuf) -> Origins,
+    ) -> Origins {
+        let unknown = self.package_function(None, usage);
+        let Some(modules) = self.package_modules(source, file) else { return unknown };
+        // Vite bundles the files of subpath imports, such as `#shared`.
+        let in_bundle = self.in_bundle && source.module.starts_with('#');
+        let in_bundle = std::mem::replace(&mut self.in_bundle, in_bundle);
         let in_package = std::mem::replace(&mut self.in_package, true);
-        let result = find(self);
+        let result =
+            modules.into_iter().fold(Origins::NONE, |result, module| result.or(find(self, module)));
         self.in_package = in_package;
-        if result == Origins::OTHER { result } else { self.unknown(&[]) }
+        self.in_bundle = in_bundle;
+        let gets_block = matches!(
+            usage,
+            Usage::Call(arguments) if arguments.iter().any(|value| value.contains(Origins::BLOCK))
+        );
+        if self.trusts_packages || (result == Origins::OTHER && !gets_block) {
+            result
+        } else {
+            unknown
+        }
+    }
+
+    /// The files of a package that `source` can load in `importer`. `None` if the package is not
+    /// installed or a file is too large for a shared config.
+    fn package_modules(&self, source: &Source, importer: &Path) -> Option<Vec<PathBuf>> {
+        const MAX_SIZE: u64 = 256 * 1024;
+        // Node.js uses the first order, and Vite uses the second one.
+        const EXTENSIONS: [[&str; 5]; 2] =
+            [[".js", ".mjs", ".cjs", ".ts", ".mts"], [".mjs", ".js", ".mts", ".ts", ".cjs"]];
+        let conditions: &[&str] = match source.loader {
+            _ if source.module.starts_with('.') => return None,
+            Loader::OtherRequire => return None,
+            Loader::Require => &["require"],
+            // Vite changes `import` to `require` here, but TypeScript still reads the types for
+            // `import`.
+            Loader::Import if self.in_bundle && !is_es_module(self.vite_config) => {
+                &["import", "require"]
+            }
+            Loader::Import | Loader::DynamicImport => &["import"],
+        };
+        let importer = std::path::absolute(importer).ok()?;
+        let mut files = Vec::new();
+        for condition in conditions {
+            for extensions in EXTENSIONS {
+                let resolver = Resolver::new(ResolveOptions {
+                    condition_names: [condition, "node", "module-sync", "default"]
+                        .map(Into::into)
+                        .into(),
+                    extensions: extensions.map(Into::into).into(),
+                    ..ResolveOptions::default()
+                });
+                if let Ok(file) = resolver.resolve(importer.parent()?, &source.module) {
+                    files.push(file.into_path_buf());
+                }
+            }
+        }
+        files.sort();
+        files.dedup();
+        let is_small = |file: &PathBuf| file_size(file) <= MAX_SIZE;
+        (!files.is_empty() && files.iter().all(is_small)).then_some(files)
     }
 
     /// The result for the export `name` of the file `module`.
@@ -628,15 +794,13 @@ impl<'k> KeyLookup<'k> {
 
     /// The result for the object that has the exports of the module `source`. `require` returns this
     /// object for an ES module, and `module.exports` for a CommonJS module.
-    fn namespace(&mut self, source: &str, is_require: bool, file: &Path) -> Origins {
-        if let Some(module) = resolve_module(file, source) {
-            return self.module_namespace(module, is_require);
-        }
-        match resolve_package(file, source) {
-            Some(module) => {
-                self.package_value(|lookup| lookup.module_namespace(module, is_require))
-            }
-            None => self.unknown(&[]),
+    fn namespace(&mut self, source: &Source, file: &Path) -> Origins {
+        let is_require = source.loader == Loader::Require;
+        match relative_module(source, file) {
+            Some(module) => self.module_namespace(module, is_require),
+            None => self.package_value(source, &Usage::Value, file, |lookup, module| {
+                lookup.module_namespace(module, is_require)
+            }),
         }
     }
 
@@ -838,6 +1002,11 @@ fn find_export<'a, D: Doc>(root: &Node<'a, D>, name: &str) -> Option<Node<'a, D>
     )
 }
 
+/// The file of a relative import in `file`.
+fn relative_module(source: &Source, file: &Path) -> Option<PathBuf> {
+    (source.loader != Loader::OtherRequire).then(|| resolve_module(file, &source.module)).flatten()
+}
+
 /// The file of a relative import. A TypeScript file can have a JavaScript extension in the import.
 ///
 /// This returns the canonical path, so that modules in different directories that import each other
@@ -876,22 +1045,29 @@ fn resolve_module(importer: &Path, specifier: &str) -> Option<PathBuf> {
     std::fs::canonicalize(file?).ok()
 }
 
-/// Find the file of a package that `importer` loads. `None` if the package is not installed or the
-/// file is too large for a shared config.
-fn resolve_package(importer: &Path, specifier: &str) -> Option<PathBuf> {
-    const MAX_SIZE: u64 = 256 * 1024;
-    if specifier.starts_with('.') {
-        return None;
+fn file_size(file: &Path) -> u64 {
+    std::fs::metadata(file).map_or(u64::MAX, |metadata| metadata.len())
+}
+
+/// Whether `module` has no `export` statement.
+fn is_common_js(module: &Path) -> bool {
+    std::fs::read_to_string(module).is_ok_and(|content| {
+        exported_names(&SupportLang::TypeScript.ast_grep(&content).root()).is_none()
+    })
+}
+
+/// Whether Vite loads `file` as an ES module.
+fn is_es_module(file: &Path) -> bool {
+    match file.extension().and_then(|extension| extension.to_str()) {
+        Some("mjs" | "mts") => true,
+        Some("cjs" | "cts") => false,
+        _ => file
+            .ancestors()
+            .skip(1)
+            .find_map(|directory| std::fs::read(directory.join("package.json")).ok())
+            .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+            .is_some_and(|manifest| manifest["type"] == "module"),
     }
-    let resolver = Resolver::new(ResolveOptions {
-        condition_names: ["import", "node", "module-sync", "default"].map(Into::into).into(),
-        extensions: [".js", ".mjs", ".cjs", ".ts", ".mts"].map(Into::into).into(),
-        ..ResolveOptions::default()
-    });
-    let importer = std::path::absolute(importer).ok()?;
-    let file = resolver.resolve(importer.parent()?, specifier).ok()?.into_path_buf();
-    let is_small = std::fs::metadata(&file).is_ok_and(|metadata| metadata.len() <= MAX_SIZE);
-    is_small.then_some(file)
 }
 
 #[cfg(test)]
