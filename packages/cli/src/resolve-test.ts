@@ -18,6 +18,7 @@ const VITEST_SUBCOMMANDS = new Set([
   'related',
   'bench',
   'watch',
+  'dev',
 ]);
 
 function isSubcommandCandidate(args: ReadonlyArray<string>): boolean {

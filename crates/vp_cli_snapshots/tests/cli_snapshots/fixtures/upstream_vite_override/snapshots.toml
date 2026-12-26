@@ -1,0 +1,22 @@
+[[case]]
+name = "upstream_vite_override"
+vp = "global"
+# The override must reach the `vite` alias inside the packed CLI, so the case
+# installs the packed checkout and a published upstream Vite.
+local-registry = true
+comment = "Ecosystem CI replaces every `vite` dependency with upstream Vite. `vp pack` then runs the Rolldown of that Vite, and the Vite commands accept the replacement only with VP_USE_PROJECT_VITE=1."
+steps = [
+  { argv = ["vp", "install"], snapshot = false },
+  { argv = ["vpt", "list-dir", "packed"], comment = "The postinstall script ran `vp pack`." },
+  { argv = ["vp", "build"], continue-on-failure = true },
+  { argv = ["vp", "build"], envs = [["VP_USE_PROJECT_VITE", "1"]] },
+  { argv = ["vp", "run", "build:upstream"], comment = "`vp run` resolves `vp build` in its own process, so the resolver reads the prefix of the script." },
+  { argv = ["vp", "run", "nested-build"], envs = [["VP_USE_PROJECT_VITE", "1"]] },
+  { argv = ["vp", "run", "nested-build"], continue-on-failure = true, comment = "Without the variable, `vp run` does not restore the cached build." },
+  { argv = ["vp", "run", "nested-run"], envs = [["VP_USE_PROJECT_VITE", "1"]], comment = "The variable also reaches the tasks of a nested `vp run`." },
+  { argv = ["vp", "run", "nested-run"], continue-on-failure = true },
+  ["vp", "test", "run"],
+  { argv = ["vp", "lint", "--type-aware", "--type-check", "pack-types.ts"], continue-on-failure = true, comment = "The declarations of `vite-plus/pack` find the Rolldown types of upstream Vite, so TypeScript rejects the two wrong values." },
+  { argv = ["vpt", "json-edit", "node_modules/vite/package.json", "name", "@voidzero-dev/vite-plus-core"], snapshot = false },
+  { argv = ["vp", "build"], envs = [["VP_USE_PROJECT_VITE", "1"]], comment = "The variable does not accept a stale core." },
+]

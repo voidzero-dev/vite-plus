@@ -40,6 +40,8 @@ use std::{collections::HashMap, error::Error as StdError, ffi::OsStr, fmt::Write
 
 use napi::{anyhow, bindgen_prelude::*, threadsafe_function::ThreadsafeFunction};
 use napi_derive::napi;
+use vp_shared::env_vars;
+use vt_casefold::EnvName;
 use vt_path::current_dir;
 
 use crate::cli::{
@@ -163,6 +165,9 @@ impl From<cli::InProcessCommand> for ViteCommand {
 pub struct JsCommandContext {
     pub cwd: String,
     pub args: Vec<String>,
+    /// Whether the command's environment sets `VP_USE_PROJECT_VITE=1`. A task
+    /// can set it with a prefix, which is not in the environment of `vp run`.
+    pub use_project_vite: bool,
 }
 
 #[napi(object, object_from_js = false)]
@@ -195,11 +200,18 @@ fn create_resolver(
     tsf: Arc<ThreadsafeFunction<JsCommandContext, Promise<JsCommandResolvedResult>>>,
     error_message: &'static str,
 ) -> BoxedResolverFn {
-    Box::new(move |cwd, args| {
+    Box::new(move |cwd, args, envs| {
+        let use_project_vite = envs
+            .get(EnvName::from_ref(OsStr::new(env_vars::VP_USE_PROJECT_VITE)))
+            .is_some_and(|value| value.as_ref() == OsStr::new("1"));
         let context = cwd
             .as_path()
             .to_str()
-            .map(|cwd| JsCommandContext { cwd: cwd.to_string(), args: args.to_vec() })
+            .map(|cwd| JsCommandContext {
+                cwd: cwd.to_string(),
+                args: args.to_vec(),
+                use_project_vite,
+            })
             .ok_or_else(|| anyhow::anyhow!("command cwd is not valid UTF-8"));
         let tsf = tsf.clone();
         Box::pin(async move {

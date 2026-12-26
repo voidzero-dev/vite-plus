@@ -119,9 +119,9 @@
       "enabled": false
     },
     {
-      "description": "Core's postcss and optional native dependency ranges follow the bundled Vite version through upgrade-deps.ts --sync-bundled-deps.",
+      "description": "The postcss range of core and the CLI and core's optional native dependency ranges follow the bundled Vite version through upgrade-deps.ts --sync-bundled-deps.",
       "matchManagers": ["npm"],
-      "matchFileNames": ["packages/core/package.json"],
+      "matchFileNames": ["packages/cli/package.json", "packages/core/package.json"],
       "matchPackageNames": ["postcss", "fsevents", "napi-windows-process-start-time"],
       "matchDepTypes": ["dependencies", "optionalDependencies"],
       "enabled": false

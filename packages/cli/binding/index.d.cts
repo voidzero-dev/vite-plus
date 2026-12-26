@@ -4526,6 +4526,11 @@ export interface JsCheckConfigContext {
 export interface JsCommandContext {
   cwd: string;
   args: Array<string>;
+  /**
+   * Whether the command's environment sets `VP_USE_PROJECT_VITE=1`. A task
+   * can set it with a prefix, which is not in the environment of `vp run`.
+   */
+  useProjectVite: boolean;
 }
 
 /** Result returned by JavaScript resolver functions. */

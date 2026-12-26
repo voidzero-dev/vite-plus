@@ -1,5 +1,5 @@
-import type { InlineConfig, UserConfig } from 'vite/pack';
-import { mergeConfig } from 'vite/pack';
+import type { InlineConfig, UserConfig } from '#tsdown';
+import { mergeConfig } from '#tsdown';
 
 /** tsdown's `normalizeFormat`, so `es`, `esm`, and `module` name one format. */
 function normalizeFormat(format: string): string {
