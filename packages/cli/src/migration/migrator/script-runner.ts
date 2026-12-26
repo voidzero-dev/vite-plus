@@ -11,13 +11,14 @@ import { editJsonFile, isJsonFile, readJsonValue, writeJsonFile } from '../../ut
 import { readNearestPackageJson } from '../../utils/package.ts';
 import { displayRelative } from '../../utils/path.ts';
 import { NODE_OPTIONS_WITH_VALUE, SCRIPT_EXTENSIONS } from '../../vpx-script.ts';
-import { sourceTreeMatches } from '../migrator.ts';
+import { collectHookUses, findGitHookFiles, sourceTreeMatches } from '../migrator.ts';
 import type { MigrationReport } from '../report.ts';
 import type { DependencyBag } from './shared.ts';
 import {
   CODE_EXTENSIONS,
   COMMAND_LAUNCHERS,
   declaresRuntimeDependency,
+  findDeclaredSpec,
   getCommandStartIndex,
   isPlainRecord,
   LINT_STAGED_JSON_CONFIG_FILES,
@@ -1069,6 +1070,11 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
   return [rootDir, ...(packages ?? []).map((pkg) => path.join(rootDir, pkg.path))];
 }
 
+export interface ScriptRunnerMigrationOptions {
+  /** Whether Git keeps running the current hooks, which the source scan does not reach in `.git`. */
+  keepsHooks?: boolean;
+}
+
 export interface ScriptRunnerDetectionOptions {
   /**
    * Count uses that migration keeps with a warning.
@@ -1513,12 +1519,60 @@ function findCommandFromElsewhere(
   return undefined;
 }
 
-/** Rewrite known command surfaces, then remove dependencies with no remaining uses. */
+/** The packages whose runner a Git hook can start, with the file that starts it. */
+function findHookUses(
+  runner: ScriptRunnerMigration,
+  dirs: ReadonlyArray<string>,
+): ReadonlyMap<string, string> {
+  const declaring = dirs.filter((dir) => {
+    const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
+    return pkg && runner.dependencies.some((name) => findDeclaredSpec(pkg, name) !== undefined);
+  });
+  const names = new Set([runner.name, ...(runner.aliases ?? [])]);
+  const hooks = collectHookUses(dirs);
+  const runs = hooks.runs.filter(({ tool }) => names.has(tool));
+  const files = new Set([...findGitHookFiles(dirs[0]).map(({ file }) => file), ...hooks.loaded]);
+  // Forms such as `node --import tsx` and a shebang do not tell which package has the runner.
+  const others = [...files].filter((file) => {
+    try {
+      return (
+        !runs.some((run) => run.file === file) &&
+        fileUsesRunner(runner, fs.readFileSync(file, 'utf8'), file)
+      );
+    } catch {
+      // A hook that is not valid runs nothing.
+      return false;
+    }
+  });
+  const uses = new Map<string, string>();
+  const add = (file: string, users: ReadonlyArray<string>) => {
+    for (const dir of users) {
+      uses.set(dir, `${displayRelative(file)} still uses ${runner.name}`);
+    }
+  };
+  for (const file of others) {
+    add(file, declaring);
+  }
+  for (const { file, packages } of runs) {
+    if (packages.length > 0) {
+      const owners = declaring.filter((dir) => packages.includes(dir));
+      // The `PATH` can lead to another package, and npm links the programs of each one in the root.
+      add(file, owners.length > 0 ? owners : declaring);
+    }
+  }
+  return uses;
+}
+
+/**
+ * Rewrite known command surfaces, then remove dependencies with no remaining uses. `keepsHooks` is
+ * `false` when Vite+ hooks replace the current Git hooks.
+ */
 export function migrateScriptRunnerToVpx(
   runner: ScriptRunnerMigration,
   rootDir: string,
   packages?: ReadonlyArray<WorkspacePackage>,
   report?: MigrationReport,
+  { keepsHooks = true }: ScriptRunnerMigrationOptions = {},
 ) {
   let changed = false;
   const migrated: Array<string> = [];
@@ -1577,13 +1631,18 @@ export function migrateScriptRunnerToVpx(
   // Remove dependencies after every package is rewritten: the root can serve
   // any package, so its scan covers the whole workspace.
   let dependencyRemoved = false;
+  let hookUses: ReadonlyMap<string, string> | undefined;
   for (const dir of migrated) {
     const packageJsonPath = path.join(dir, 'package.json');
     const devDependencies = readPackageJsonIfExists(packageJsonPath)?.devDependencies;
     if (!runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined)) {
       continue;
     }
-    const use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
+    let use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
+    if (!use && keepsHooks) {
+      hookUses ??= findHookUses(runner, dirs);
+      use = hookUses.get(dir);
+    }
     if (use) {
       warnMigration(
         `Kept the ${runner.dependencies.join(' / ')} devDependency in ${displayRelative(packageJsonPath)}: ${use}.`,
