@@ -18,7 +18,7 @@ use vp_shared::{env_vars, output};
 use vt_path::{AbsolutePath, AbsolutePathBuf, current_dir};
 
 use super::{
-    config::{self, ShimMode, get_bin_dir, load_config, resolve_version},
+    config::{self, ShimMode, get_bin_dir, get_node_modules_dir, load_config, resolve_version},
     list::list_installed_versions,
     package_manager,
     package_metadata::PackageMetadata,
@@ -1387,9 +1387,7 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
     let node_modules = npm_global_node_modules(cwd);
     let (mut latest, mut pinned) = (Vec::new(), Vec::new());
     for pkg in packages {
-        let Ok(ver) = js_semver::Version::parse(&pkg.version) else { continue };
-        let newest = newest_npm_copy(&pkg, &node_modules);
-        let Some((newer, dir)) = newest.filter(|(v, _)| ver < *v) else { continue };
+        let Some((ver, newer, dir)) = newer_npm_copy(&pkg, &node_modules) else { continue };
         if latest.is_empty() && pinned.is_empty() {
             print_section("Global Packages");
         }
@@ -1402,21 +1400,24 @@ async fn check_npm_copies(cwd: &AbsolutePath) {
             latest.push(pkg.name);
         }
     }
-    for (option, mut specs, result) in [
+    for (option, specs, result) in [
         (Some("--latest"), latest, "to move Vite+'s copy to the latest release."),
         (None, pinned, "to update Vite+'s copy. This pins the exact version."),
     ] {
-        // One name that no shell can quote must not hide the command for the other packages.
-        specs.retain(|spec| format_command_args(None, std::slice::from_ref(spec)).is_some());
-        if specs.is_empty() {
-            continue;
-        }
-        let command = ["vp", "update", "-g"].into_iter().chain(option).map(str::to_owned);
-        if let Some(command) = format_command_args(None, &command.chain(specs).collect::<Vec<_>>())
-        {
+        if let Some(command) = update_command(option, specs) {
             print_hint(&format!("Run '{command}' {result}"));
         }
     }
+}
+
+fn update_command(option: Option<&str>, mut specs: Vec<String>) -> Option<String> {
+    // One name that cannot be quoted must not hide the command for the other packages.
+    specs.retain(|spec| format_command_args(None, std::slice::from_ref(spec)).is_some());
+    if specs.is_empty() {
+        return None;
+    }
+    let command = ["vp", "update", "-g"].into_iter().chain(option).map(str::to_owned);
+    format_command_args(None, &command.chain(specs).collect::<Vec<_>>())
 }
 
 fn is_updated_from_registry(package: &PackageMetadata) -> bool {
@@ -1436,7 +1437,7 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
     {
         #[cfg(not(windows))]
         // A link to a `bin` folder can have another name.
-        for bin in [dunce::canonicalize(&d).ok(), Some(d)].into_iter().flatten() {
+        for bin in [Some(d.clone()), dunce::canonicalize(d).ok()].into_iter().flatten() {
             if bin.file_name().is_none_or(|n| n != "bin") {
                 continue;
             }
@@ -1458,28 +1459,30 @@ fn npm_global_node_modules(cwd: &AbsolutePath) -> Vec<PathBuf> {
     prefixes
         .into_iter()
         .map(|p| p.join(if cfg!(windows) { "node_modules" } else { "lib/node_modules" }))
-        .filter(|dir| dunce::canonicalize(dir).is_ok_and(|real| real.is_dir() && seen.insert(real)))
+        .filter(|dir| dunce::canonicalize(dir).is_ok_and(|real| seen.insert(real)))
         .collect()
 }
 
-fn newest_npm_copy<'a>(
+/// Returns the version that Vite+ has, and the newest copy if that is newer.
+fn newer_npm_copy<'a>(
     package: &PackageMetadata,
     node_modules: &'a [PathBuf],
-) -> Option<(js_semver::Version, &'a PathBuf)> {
-    // A tool can update itself in place, inside the folder that Vite+ installed it to.
-    let own = package.installation_dir().ok().and_then(|dir| dunce::canonicalize(dir).ok());
-    node_modules
+) -> Option<(js_semver::Version, js_semver::Version, &'a PathBuf)> {
+    let recorded = js_semver::Version::parse(&package.version).ok()?;
+    let (newest, dir) = node_modules
         .iter()
-        .filter_map(|dir| npm_package_version(dir, &package.name).map(|v| (v, dir)))
-        .filter(|(_, dir)| {
-            own.as_ref()
-                .is_none_or(|own| dunce::canonicalize(dir).is_ok_and(|real| !real.starts_with(own)))
+        .filter_map(|dir| {
+            Some((npm_package_version(&dir.join(&package.name), &package.name)?, dir))
         })
-        .reduce(|a, b| if b.0 > a.0 { b } else { a })
+        .filter(|(v, _)| v.pre_release.is_empty() && *v > recorded)
+        .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    // A tool can update itself in the folder that Vite+ installed it to.
+    let own = get_node_modules_dir(&package.installation_dir().ok()?, &package.name);
+    let current = npm_package_version(own.as_path(), &package.name).max(Some(recorded))?;
+    (newest > current).then_some((current, newest, dir))
 }
 
-fn npm_package_version(node_modules: &Path, package: &str) -> Option<js_semver::Version> {
-    let folder = node_modules.join(package);
+fn npm_package_version(folder: &Path, package: &str) -> Option<js_semver::Version> {
     let manifest = folder.join("package.json");
     let manifest: serde_json::Value = (!folder.is_symlink() && manifest.is_file())
         .then(|| std::fs::read_to_string(manifest).ok())??
@@ -1487,12 +1490,10 @@ fn npm_package_version(node_modules: &Path, package: &str) -> Option<js_semver::
         .ok()?;
     (manifest.get("name")?.as_str()? == package)
         .then(|| js_semver::Version::parse(manifest.get("version")?.as_str()?).ok())?
-        .filter(|v| v.pre_release.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
     use tempfile::TempDir;
 
     use super::*;
@@ -2209,7 +2210,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     #[cfg(not(windows))]
     fn test_abbreviate_home() {
         temp_env::with_var("HOME", Some("/home/user"), || {
@@ -2581,8 +2581,11 @@ mod tests {
         #[cfg(not(windows))]
         let entries = {
             use std::os::unix::fs::symlink;
-            expected.extend(["linked", "system", "aliased"].map(node_modules));
+            // The folder has the name that `PATH` gives it.
+            let system = root.join("system-link").join(nm);
+            expected.extend([node_modules("linked"), system, node_modules("aliased")]);
             node_modules("other");
+            node_modules("system");
             for dir in [
                 "linked/runtime",
                 "other/bin",
@@ -2605,8 +2608,8 @@ mod tests {
             [
                 "project/tools",
                 "links/bin",
-                "system/bin",
                 "system-link/bin",
+                "system/bin",
                 "missing/bin",
                 "current",
             ]
@@ -2629,44 +2632,38 @@ mod tests {
     }
 
     #[test]
-    fn test_npm_package_version_skips_links_and_prereleases() {
+    fn test_npm_package_version_skips_links() {
         let temp = TempDir::new().unwrap();
         let version = |folder: &str, manifest: &str| {
             let dir = temp.path().join(folder);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("package.json"), manifest).unwrap();
-            npm_package_version(temp.path(), folder).map(|v| v.to_string())
+            npm_package_version(&dir, folder).map(|v| v.to_string())
         };
         let release = r#"{"name":"demo-tool","version":"1.0.1"}"#;
         assert_eq!(version("demo-tool", release).as_deref(), Some("1.0.1"));
         assert_eq!(version("other-name", release), None);
-        assert_eq!(version("beta", r#"{"name":"beta","version":"2.0.0-beta.1"}"#), None);
         #[cfg(not(windows))]
         {
             // `npm link` creates such a link.
             let linked = TempDir::new().unwrap();
             let link = linked.path().join("demo-tool");
-            std::os::unix::fs::symlink(temp.path().join("demo-tool"), link).unwrap();
-            assert_eq!(npm_package_version(linked.path(), "demo-tool"), None);
+            std::os::unix::fs::symlink(temp.path().join("demo-tool"), &link).unwrap();
+            assert_eq!(npm_package_version(&link, "demo-tool"), None);
 
             // Reading a named pipe would wait for a writer.
             let folder = temp.path().join("piped");
             std::fs::create_dir(&folder).unwrap();
             let pipe = folder.join("package.json");
             assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
-            assert_eq!(npm_package_version(temp.path(), "piped"), None);
+            assert_eq!(npm_package_version(&folder, "piped"), None);
         }
     }
 
     #[test]
-    #[serial]
-    #[cfg(not(windows))]
-    fn test_newest_npm_copy_skips_the_installation_of_vite_plus() {
+    fn test_newer_npm_copy() {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join("vp_home")).unwrap();
-        std::os::unix::fs::symlink(root.join("vp_home"), root.join("home-link")).unwrap();
-        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, root.join("home-link"))], |_| {
+        vp_shared::EnvConfig::with_vars([(env_vars::VP_HOME, temp.path().join("vp_home"))], |_| {
             let package = PackageMetadata::new(
                 "demo-tool".into(),
                 "1.0.0".into(),
@@ -2676,21 +2673,42 @@ mod tests {
                 Default::default(),
                 "npm".into(),
             );
-            let own = package.installation_dir().unwrap().into_path_buf();
-            std::fs::create_dir_all(&own).unwrap();
-            let own = own.canonicalize().unwrap();
-            let folders = [own, root.join("npm")].map(|prefix| prefix.join("lib/node_modules"));
-            for (folder, version) in folders.iter().zip(["1.0.2", "1.0.1"]) {
-                std::fs::create_dir_all(folder.join("demo-tool")).unwrap();
-                std::fs::write(
-                    folder.join("demo-tool/package.json"),
-                    vt_str::format!(r#"{{"name":"demo-tool","version":"{version}"}}"#).as_str(),
-                )
-                .unwrap();
-            }
-            let newest = newest_npm_copy(&package, &folders).unwrap();
-            assert_eq!((newest.0.to_string().as_str(), newest.1), ("1.0.1", &folders[1]));
+            let own = package.installation_dir().unwrap().join("lib/node_modules").into_path_buf();
+            let folders = [own, temp.path().join("a"), temp.path().join("b")];
+            let newer = |versions: [&str; 3]| {
+                for (folder, version) in folders.iter().zip(versions) {
+                    let folder = folder.join("demo-tool");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    let manifest = serde_json::json!({ "name": "demo-tool", "version": version });
+                    std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+                }
+                newer_npm_copy(&package, &folders).map(|(current, newest, dir)| {
+                    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+                    [current.to_string(), newest.to_string(), name]
+                })
+            };
+            let copy = |version: [&str; 3]| Some(version.map(str::to_owned));
+            assert_eq!(newer(["1.0.0", "1.0.1", "1.0.2"]), copy(["1.0.0", "1.0.2", "b"]));
+            assert_eq!(newer(["1.0.0", "1.0.2", "1.0.1"]), copy(["1.0.0", "1.0.2", "a"]));
+            assert_eq!(newer(["1.0.0", "1.0.0", "2.0.0-beta.1"]), None);
+            // The tool has updated itself, but the record still says 1.0.0.
+            assert_eq!(newer(["1.0.2", "1.0.1", "1.0.2"]), None);
+            assert_eq!(newer(["2.0.0-beta.1", "1.0.1", "1.0.0"]), None);
+            assert_eq!(newer(["1.0.1", "1.0.2", "1.0.0"]), copy(["1.0.1", "1.0.2", "a"]));
         });
+    }
+
+    #[test]
+    fn test_update_command_leaves_out_names_that_cannot_be_quoted() {
+        let command = |option, specs: &[&str]| {
+            update_command(option, specs.iter().map(ToString::to_string).collect())
+        };
+        assert_eq!(command(Some("--latest"), &[]), None);
+        assert_eq!(command(None, &["tool(old)@1.0.1"]), None);
+        assert_eq!(
+            command(Some("--latest"), &["tool(old)", "@demo/tool"]).as_deref(),
+            Some("vp update -g --latest \"@demo/tool\"")
+        );
     }
 
     #[test]
