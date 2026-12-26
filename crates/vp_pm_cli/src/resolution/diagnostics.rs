@@ -55,11 +55,15 @@ impl Diagnostics {
             .map(|version| vt_str::format!("{} {}", version.operator(), version.original()))
             .collect::<Vec<_>>()
             .join(" && ");
-        let message = if versions.is_empty() {
+        let mut message = if versions.is_empty() {
             vt_str::format!("{} does not support {option}.", rule.manager_name())
         } else {
             vt_str::format!("{} {versions} does not support {option}.", rule.manager_name())
         };
+        if let Some(hint) = rule.hint() {
+            message.push(' ');
+            message.push_str(hint);
+        }
         self.warn(DiagnosticKind::UnsupportedOption, message);
     }
 
