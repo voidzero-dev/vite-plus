@@ -1111,11 +1111,14 @@ describe('cleanup of merged Oxc configs', () => {
         ['.oxfmtrc.json', 'packages/a/.oxfmtrc.json'],
       ],
       ['pnpm --filter a exec oxfmt --check .', ['packages/a/.oxfmtrc.json']],
+      ['pnpm --filter a exec lint-staged --config checks.json', ['packages/a/.oxfmtrc.json']],
+      ['npx --prefix packages/a oxfmt --check --disable-nested-config .', ['.oxfmtrc.json']],
       ['cd "$DIR" && npx oxfmt --check .', ['.oxfmtrc.json', 'packages/a/.oxfmtrc.json']],
     ])('keeps the configs in a workspace that the hook finds: %s', (command, expected) => {
       write('package.json', { name: 'root', private: true, workspaces: ['packages/*'] });
       write('packages/a/package.json', { name: 'a' });
       write('packages/a/.oxfmtrc.json', { semi: false });
+      write('packages/a/checks.json', { '*.js': 'oxfmt --check' });
       write('packages/b/package.json', { name: 'b' });
       writeHook(command);
 

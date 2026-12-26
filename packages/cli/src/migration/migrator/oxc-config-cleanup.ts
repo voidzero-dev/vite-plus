@@ -297,21 +297,19 @@ function addHookReferences(
   configs: ReadonlyArray<string>,
   references: Map<string, Set<string>>,
 ): void {
-  for (const { file, tool, directories, args } of collectHookToolRuns(projects)) {
+  for (const { file, tool, directory, args } of collectHookToolRuns(projects)) {
     const names = DISCOVERED_CONFIG_FILES.get(tool) ?? [];
     if (findConfigArgs(args).length > 0) {
       continue;
     }
-    for (const directory of directories) {
-      const nearest = findDirectoryAbove(directory, names);
-      for (const config of configs.filter((name) => names.includes(path.basename(name)))) {
-        const parent = path.dirname(config);
-        if (
-          parent === nearest ||
-          (parent.startsWith(directory + path.sep) && !args.includes('--disable-nested-config'))
-        ) {
-          references.set(config, (references.get(config) ?? new Set()).add(file));
-        }
+    const nearest = findDirectoryAbove(directory, names);
+    for (const config of configs.filter((name) => names.includes(path.basename(name)))) {
+      const parent = path.dirname(config);
+      if (
+        parent === nearest ||
+        (parent.startsWith(directory + path.sep) && !args.includes('--disable-nested-config'))
+      ) {
+        references.set(config, (references.get(config) ?? new Set()).add(file));
       }
     }
   }
