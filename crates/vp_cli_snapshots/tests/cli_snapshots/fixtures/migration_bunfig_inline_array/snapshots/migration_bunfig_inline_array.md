@@ -1,5 +1,7 @@
 # migration_bunfig_inline_array
 
+`mock-publish-times.json` makes `@oxc-project/*` too new for the policy, so the install works only with the exemption. The project starts on Vite 7, which does not depend on these packages: the migration first installs the project as it is.
+
 ## `vp migrate --no-interactive`
 
 ```

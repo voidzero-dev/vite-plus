@@ -8,3 +8,14 @@ steps = [
   { argv = ["vpt", "print-file", "packages/utils/package.json"], comment = "check utils eslint removed and scripts rewritten", continue-on-failure = true },
   { argv = ["vpt", "stat-file", "eslint.config.mjs", "--assert-not", "file"], comment = "check root eslint config is removed", continue-on-failure = true },
 ]
+
+[[case]]
+name = "yarn4"
+vp = "global"
+comment = "Yarn 4 does not offer a script the commands that the workspace root installs, so the package that only used ESLint gets vite-plus."
+steps = [
+  { argv = ["vpt", "replace-file-content", "package.json", "pnpm@10.18.0\"", "yarn@4.12.0\",\n  \"workspaces\": [\"packages/*\"]"], snapshot = false },
+  { argv = ["vpt", "rm", "pnpm-workspace.yaml"], snapshot = false },
+  ["vp", "migrate", "--no-interactive"],
+  ["vpt", "print-file", "packages/utils/package.json"],
+]

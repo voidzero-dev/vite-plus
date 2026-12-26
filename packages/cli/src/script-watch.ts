@@ -15,6 +15,7 @@ import path from 'node:path';
 // Upstream's declaration of `@oxc-node/cli/watch`; tsdown bundles the vendored sources
 // in its place (see `vendoredWatcherPlugin` in tsdown.config.ts).
 import { runWatch } from '../../../oxc-node/packages/cli/watch.js';
+import { createGlobMatcher } from './script-hooks.ts';
 
 const dist = import.meta.dirname;
 
@@ -29,4 +30,5 @@ process.exitCode = await runWatch(process.argv.slice(2), {
   ],
   // The loader's own files and the native binding show up in the module graph.
   ignoreDirs: [path.dirname(dist)],
+  globMatcher: createGlobMatcher,
 });

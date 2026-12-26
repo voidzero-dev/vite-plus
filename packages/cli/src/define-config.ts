@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 
+import type { UserConfigFn } from '#tsdown';
 import { ignoreInput, ignoreOutput } from '@voidzero-dev/vite-task-client';
 import type { OxfmtConfig } from 'oxfmt';
 import type { OxlintConfig } from 'oxlint';
@@ -16,7 +17,6 @@ import type {
   UserConfig,
 } from 'vite';
 import { resolveConfig, searchForWorkspaceRoot } from 'vite';
-import type { UserConfigFn } from 'vite/pack';
 import type {
   ConfigEnv,
   TestProjectConfiguration,
@@ -259,7 +259,7 @@ export function isVitestFamilySpecifier(id: string): boolean {
  * resolver, but ROOTED at `vite-plus`'s location ([[vitePlusModuleFile]]) and
  * then the bundled `vitest`'s location ([[getVitestAnchor]]) BEFORE the
  * project. So every such import binds to the same physical (pinned) Vitest that
- * `vp test` spawns as the runner (see `resolveBundled` in `resolve-test.ts`)
+ * `vp test` runs (see `resolveBundled` in `resolve-test.ts`)
  * and that the `vite-plus/test*` shims re-export. Were a project-local Vitest
  * preferred instead, a project that keeps its own `vitest` dependency would
  * split the run across two physical Vitest module instances — the runner

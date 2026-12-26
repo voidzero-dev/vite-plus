@@ -115,6 +115,23 @@ pub enum SynthesizableSubcommand {
 }
 
 impl SynthesizableSubcommand {
+    /// Whether the launcher can run this command in its own process: the
+    /// command is one `node <entry> ...`, it needs no Node.js option, and `vp`
+    /// has nothing left to do after it.
+    pub(super) fn runs_in_launcher(&self) -> bool {
+        match self {
+            Self::Dev { .. }
+            | Self::Preview { .. }
+            | Self::Build { .. }
+            | Self::Test { .. }
+            | Self::Pack { .. } => true,
+            // `vp lint` starts Node.js with an option. `vp lint --init` and
+            // `vp fmt --init` filter the output and then update the Vite
+            // config. `vp check` runs several tools.
+            Self::Lint { .. } | Self::Fmt { .. } | Self::Check { .. } | Self::Doc { .. } => false,
+        }
+    }
+
     /// The app command that may select a target directory, when its arguments
     /// leave the selection to the CLI.
     pub(super) fn bare_app_command(&self) -> Option<&'static str> {
@@ -173,6 +190,7 @@ pub type BoxedResolverFn = Box<
     dyn Fn(
         &AbsolutePath,
         &[String],
+        &EnvMap,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ResolveCommandResult>> + 'static>>,
 >;
 
@@ -187,9 +205,10 @@ pub type ViteConfigResolverFn<T = String> = Arc<
 /// CLI options containing JavaScript resolver functions (using boxed futures for simplicity)
 pub struct CliOptions {
     pub node_exec_path: Arc<OsStr>,
-    /// When set, `vp dev` returns [`Outcome::InProcess`] and starts no
-    /// process, so the launcher can run Vite in its own process.
-    pub in_process_dev: bool,
+    /// When set, the commands that [`SynthesizableSubcommand::runs_in_launcher`]
+    /// selects return [`Outcome::InProcess`] and start no process, so the
+    /// launcher can run the tool in its own process.
+    pub in_process: bool,
     /// The shell directory used to make dev suggestions copyable.
     pub invocation_dir: Option<PathBuf>,
     pub lint: BoxedResolverFn,
@@ -217,6 +236,9 @@ pub struct InProcessCommand {
     pub cwd: AbsolutePathBuf,
     /// Environment variables that differ from the launcher's environment.
     pub env: Vec<(Str, Str)>,
+    /// Let pipe writes queue, so that a slow reader cannot stall a server. A
+    /// command that exits after it reports an error would lose queued output.
+    pub queue_output: bool,
     pub note: Option<Str>,
 }
 

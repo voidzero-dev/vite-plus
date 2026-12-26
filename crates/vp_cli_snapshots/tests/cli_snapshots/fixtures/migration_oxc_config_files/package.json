@@ -1,0 +1,14 @@
+{
+  "name": "migration-oxc-config-files",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "format": "oxfmt --config oxfmt.config.ts --check src",
+    "lint": "oxlint -c oxlint.config.ts src"
+  },
+  "devDependencies": {
+    "oxfmt": "latest",
+    "oxlint": "latest"
+  }
+}

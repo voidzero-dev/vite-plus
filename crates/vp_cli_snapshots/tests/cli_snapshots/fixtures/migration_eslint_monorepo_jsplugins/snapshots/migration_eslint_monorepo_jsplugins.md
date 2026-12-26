@@ -51,7 +51,6 @@ workspace with its own Oxlint config: the JS plugin of that config stays with es
 lint keeps the eslint-plugin-kumo entry and its rule
 
 ```
-// vp migrate: merged packages%2Fui%2F.oxlintrc.json (5ca739fc8053ba5d210e96dcb0b79f95).
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({

@@ -121,7 +121,7 @@ describe('migration import rule settings', () => {
       collectRetainedImportDependencies(workspace, await resolveImportRuleConfig(root)),
     ).toEqual({
       vitest: new Set([root]),
-      browser: new Map([
+      bundled: new Map([
         [path.join(root, 'packages/app'), new Set(['@vitest/browser', '@vitest/browser-preview'])],
         [root, new Set(['@vitest/browser-preview'])],
       ]),

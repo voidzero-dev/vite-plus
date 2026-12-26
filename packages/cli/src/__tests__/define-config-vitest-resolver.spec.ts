@@ -429,7 +429,7 @@ describe('workspace test API identity', () => {
 });
 
 describe('vitePlusVitestResolverPlugin resolveId (bundle-first)', () => {
-  // The runner `vp test` spawns is the Vitest bundled with vite-plus (see
+  // `vp test` runs the Vitest bundled with vite-plus (see
   // resolve-test.ts). For the run to use a SINGLE physical Vitest, every
   // `vitest` / `@vitest/*` import must resolve to that same bundled copy — even
   // when the project keeps its own `vitest` dependency that the default
@@ -808,6 +808,8 @@ describe('direct vitest import warning in vitePlusVitestResolverPlugin', () => {
     expect(stderr).toEqual([]);
   });
 
+  // macOS CI runners can pause all processes for up to 5 s, and this test runs
+  // `vp test` three times.
   it('warns on stderr without polluting JSON stdout in an end-to-end vp test run', () => {
     const cliRoot = resolve(import.meta.dirname, '..', '..');
     const root = createTempProject({
@@ -879,5 +881,5 @@ describe('direct vitest import warning in vitePlusVitestResolverPlugin', () => {
     );
     expect(declaredResult.status, `${declaredResult.stdout}\n${declaredResult.stderr}`).toBe(0);
     expect(declaredResult.stderr).not.toContain('[vite-plus]');
-  });
+  }, 15_000);
 });

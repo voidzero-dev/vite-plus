@@ -1,6 +1,7 @@
 mod analysis;
 
 use std::{
+    ffi::OsStr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -8,6 +9,7 @@ use std::{
 use vp_error::Error;
 use vp_shared::output;
 use vt::ExitStatus;
+use vt_casefold::EnvName;
 use vt_path::AbsolutePathBuf;
 
 use self::analysis::{
@@ -192,12 +194,7 @@ pub(crate) async fn execute_check(
         if deny_warnings {
             args.push("--deny-warnings".to_string());
         }
-        // `vp check` parses oxlint's human-readable summary output to print
-        // unified pass/fail lines. When `GITHUB_ACTIONS=true`, oxlint auto-switches
-        // to the GitHub reporter, which omits that summary on success and makes the
-        // parser think linting never started. Force the default reporter here so the
-        // captured output is stable across local and CI environments.
-        args.push("--format=default".to_string());
+        args.push(lint_format_arg(envs).to_string());
         if !lint_enabled && type_check_enabled {
             args.push("--type-check-only".to_string());
         }
@@ -341,6 +338,17 @@ fn flush_deferred_pass_lines(
     if let Some((message, detail)) = deferred_lint_pass.take() {
         print_pass_line(&message, Some(&detail));
     }
+}
+
+/// Select the oxlint reporter. `vp check` parses the summary that oxlint prints
+/// after the diagnostics. The default and GitHub reporters print that summary, the
+/// agent reporter does not. Without `--format`, oxlint selects the agent reporter
+/// in an agent environment, also on GitHub Actions, so `vp check` passes a format.
+fn lint_format_arg(envs: &EnvMap) -> &'static str {
+    let github_actions = envs
+        .get(EnvName::from_ref(OsStr::new("GITHUB_ACTIONS")))
+        .is_some_and(|value| value.as_ref() == OsStr::new("true"));
+    if github_actions { "--format=github" } else { "--format=default" }
 }
 
 /// Combine stdout and stderr from a captured command output.

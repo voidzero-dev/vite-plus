@@ -141,6 +141,14 @@ export interface CodegenOptions {
    */
   asciiOnly?: boolean;
   /**
+   * Preserve annotation and JSDoc comments. `true` enables both kinds;
+   * an object enables each kind individually. Regular comments are always removed.
+   * Legal comments are controlled separately by `legalComments`.
+   *
+   * @default false
+   */
+  comments?: boolean | CommentsOptions;
+  /**
    * How to handle legal comments (comments containing `@license`, `@preserve`, or starting with `//!`/`/*!`).
    *
    * * `"none"` - Do not preserve any legal comments.
@@ -152,6 +160,23 @@ export interface CodegenOptions {
    * @default "none" (when minifying)
    */
   legalComments?: 'none' | 'inline' | 'eof' | 'external' | { linked: string };
+}
+
+export interface CommentsOptions {
+  /**
+   * Preserve annotation comments, e.g. `@__PURE__`, `#__PURE__`,
+   * `@__NO_SIDE_EFFECTS__`, `@__KEY__`, `webpackChunkName`, `@vite-ignore`,
+   * and coverage pragmas (`v8 ignore`, `c8 ignore`, `istanbul ignore`, …).
+   *
+   * @default false
+   */
+  annotation?: boolean;
+  /**
+   * Preserve JSDoc comments.
+   *
+   * @default false
+   */
+  jsdoc?: boolean;
 }
 
 export interface CompressOptions {
@@ -1318,6 +1343,18 @@ export interface DecoratorOptions {
    */
   legacy?: boolean;
   /**
+   * Lower standard decorators and auto-accessors.
+   *
+   * When omitted, lowering follows the target: a concrete target lowers them, and `esnext`
+   * or no target preserves them. Set to `false` to preserve this syntax for a later transform
+   * at any target while stripping TypeScript types. Set to `true` to lower it regardless of
+   * target. Other target-selected transforms still run on unrelated syntax.
+   * `legacy: true` takes precedence over this option.
+   *
+   * @default undefined
+   */
+  lower?: boolean;
+  /**
    * Enables emitting decorator metadata.
    *
    * This option the same as [emitDecoratorMetadata](https://www.typescriptlang.org/tsconfig/#emitDecoratorMetadata)
@@ -1361,6 +1398,9 @@ export declare const enum HelperMode {
   /**
    * External mode: Helper functions are accessed from a global `babelHelpers` object.
    *
+   * Lowered decorators, legacy or standard, call helpers that only `@oxc-project/runtime`
+   * provides and Babel's helpers lack, so use the `Runtime` mode when decorators are lowered.
+   *
    * Example:
    *
    * ```js
@@ -1371,6 +1411,12 @@ export declare const enum HelperMode {
 }
 
 export interface Helpers {
+  /**
+   * How helper functions are loaded. Defaults to `Runtime`.
+   *
+   * Lowered decorators, legacy or standard, call helpers that only `@oxc-project/runtime`
+   * provides and Babel's helpers lack, so use the `Runtime` mode when decorators are lowered.
+   */
   mode?: HelperMode;
 }
 
@@ -2449,6 +2495,11 @@ export declare class BindingPluginContext {
   ): boolean;
   getModuleIds(): Array<string>;
   addWatchFile(file: string): void;
+}
+
+export declare class BindingRenderBundleChunk {
+  get chunk(): BindingRenderedChunk;
+  takeCode(): string;
 }
 
 export declare class BindingRenderedChunk {
@@ -3602,6 +3653,12 @@ export interface BindingPluginOptions {
   ) => MaybePromise<VoidNullable<BindingHookRenderChunkOutput>>;
   renderChunkMeta?: BindingPluginHookMeta;
   renderChunkFilter?: BindingHookFilter;
+  renderBundle?: (
+    ctx: BindingPluginContext,
+    opts: BindingNormalizedOptions,
+    chunks: BindingRenderBundleChunk[],
+  ) => MaybePromise<VoidNullable<BindingRenderBundleEdit[]>>;
+  renderBundleMeta?: BindingPluginHookMeta;
   augmentChunkHash?: (
     ctx: BindingPluginContext,
     chunk: BindingRenderedChunk,
@@ -3713,6 +3770,11 @@ export declare const enum BindingPropertyWriteSideEffects {
 export declare const enum BindingRebuildStrategy {
   Always = 0,
   Never = 1,
+}
+
+export interface BindingRenderBundleEdit {
+  fileName: string;
+  output: BindingHookRenderChunkOutput;
 }
 
 export interface BindingReplacePluginConfig {
@@ -4229,10 +4291,11 @@ export interface CliOptions {
   /** Original shell directory for dev suggestions. */
   invocationDir?: string;
   /**
-   * Return the `vp dev` command in `RunResult.devCommand` instead of
-   * starting it, so that the launcher runs Vite in its own process.
+   * Return a `vp dev`, `vp preview`, `vp build`, `vp test`, or `vp pack`
+   * command in `RunResult.inProcessCommand` instead of starting it, so that
+   * the launcher runs the tool in its own process.
    */
-  devInProcess?: boolean;
+  inProcess?: boolean;
   /** CLI arguments (should be process.argv.slice(2) from JavaScript) */
   args?: Array<string>;
   /**
@@ -4314,20 +4377,6 @@ export interface DetectWorkspaceResult {
   packageManagerHash?: string;
   isMonorepo: boolean;
   root?: string;
-}
-
-/** A `node <entry> ...` command that the launcher runs in its own process. */
-export interface DevCommand {
-  /** The JavaScript entry point to import. */
-  entry: string;
-  /** The arguments after the entry point. */
-  args: Array<string>;
-  /** The working directory. */
-  cwd: string;
-  /** Environment variables that differ from the launcher's environment. */
-  env: Record<string, string>;
-  /** Diagnostic to print before starting Vite. */
-  note?: string;
 }
 
 /** Build documentation links with the same compiled origin as the native CLI. */
@@ -4422,11 +4471,22 @@ export declare function ensureBlockingStdio(): void;
  */
 export declare function findMonorepoRoot(cwd: string): string | null;
 
+/**
+ * `oxlint` and `oxfmt` imports that `rewriteImportsInDirectory` leaves alone when it gets the
+ * same options, in files under each manifest.
+ */
+export declare function findRetainedOxcPackages(
+  root: string,
+  oxlintOwnerDirs: Array<string>,
+  importRuleConfig: string | undefined | null,
+  projectDirs: Array<string>,
+): RetainedOxcImports;
+
 /** Upstream Vitest and browser imports preserved in files under each manifest. */
 export declare function findRetainedVitestPackages(
   root: string,
   importRuleConfig: string,
-): Array<RetainedVitestPackage>;
+): Array<RetainedImportPackage>;
 
 /** Read the same `VP_PACKAGE_MANAGER` override used by `vp install`. */
 export declare function getPackageManagerOverride(): PackageManagerOverride | null;
@@ -4455,6 +4515,25 @@ export interface HooksArgs {
   replaceHusky: boolean;
 }
 
+/** A `node <entry> ...` command that the launcher runs in its own process. */
+export interface InProcessCommand {
+  /** The JavaScript entry point to import. */
+  entry: string;
+  /** The arguments after the entry point. */
+  args: Array<string>;
+  /** The working directory. */
+  cwd: string;
+  /** Environment variables that differ from the launcher's environment. */
+  env: Record<string, string>;
+  /**
+   * Whether pipe writes queue instead of block. Only servers use this: a
+   * command that exits after it reports an error would lose queued output.
+   */
+  queueOutput: boolean;
+  /** Diagnostic to print before starting the tool. */
+  note?: string;
+}
+
 /** Check inherited `.gitignore` rules without requiring the directory to exist. */
 export declare function isDirectoryGitignored(root: string, directory: string): boolean;
 
@@ -4467,6 +4546,11 @@ export interface JsCheckConfigContext {
 export interface JsCommandContext {
   cwd: string;
   args: Array<string>;
+  /**
+   * Whether the command's environment sets `VP_USE_PROJECT_VITE=1`. A task
+   * can set it with a prefix, which is not in the environment of `vp run`.
+   */
+  useProjectVite: boolean;
 }
 
 /** Result returned by JavaScript resolver functions. */
@@ -4475,6 +4559,9 @@ export interface JsCommandResolvedResult {
   envs: Record<string, string>;
   skipVitestRunPrefix?: boolean;
 }
+
+/** Whether a script has a command that `rewrite_prettier` leaves on Prettier. */
+export declare function keepsPrettier(script: string): boolean;
 
 /**
  * List the simple commands in shell text at any depth, in source order, to find the
@@ -4656,9 +4743,18 @@ export declare function resolveNpmAuthorization(cwd: string, url: string): strin
 /** Resolve the npm registry for packages in `scope` (without `@`) from the npm config at `cwd`. */
 export declare function resolveNpmRegistry(cwd: string, scope?: string | undefined | null): string;
 
-export interface RetainedVitestPackage {
+export interface RetainedImportPackage {
   packageDir: string;
   dependencies: Array<string>;
+}
+
+export interface RetainedOxcImports {
+  packages: Array<RetainedImportPackage>;
+  /**
+   * Paths outside the import rewrite that could not be read. `packages` counts both tools
+   * for them.
+   */
+  unreadablePaths: Array<string>;
 }
 
 /**
@@ -4844,10 +4940,10 @@ export interface RunCommandResult {
 
 /** The result of [`run`]. */
 export interface RunResult {
-  /** The exit code. It is 0 when `devCommand` is set. */
+  /** The exit code. It is 0 when `inProcessCommand` is set. */
   exitCode: number;
-  /** The `vp dev` command for the launcher to run in its own process. */
-  devCommand?: DevCommand;
+  /** The command for the launcher to run in its own process. */
+  inProcessCommand?: InProcessCommand;
 }
 
 /**
@@ -4972,6 +5068,22 @@ export declare function wrapLazyPlugins(viteConfigPath: string): MergeJsonConfig
 export declare function yarnMayDelegate(cwd: string): boolean;
 
 export declare namespace oxcNode {
+  /**
+   * Tests files and folders by the rules the transform listed the files of a `WatchGlob`
+   * with. Paths are absolute, with `/` on every platform.
+   */
+  export class GlobMatcher {
+    constructor(
+      include: Array<string>,
+      exclude?: Array<string> | undefined | null,
+      dot?: boolean | undefined | null,
+      nocase?: boolean | undefined | null,
+    );
+    /** Whether `file` counts for the glob. */
+    matches(file: string): boolean;
+    /** Whether a file below the folder `dir` may count for the glob. */
+    mayEnter(dir: string): boolean;
+  }
   export class OxcTransformer {
     constructor(cwd?: string | undefined | null, helperModuleName?: string | undefined | null);
     transform(path: string, source: string | Uint8Array): oxcNode.TransformOutput;
@@ -5002,9 +5114,16 @@ export declare namespace oxcNode {
     ) => LoadFnOutput | Promise<LoadFnOutput>,
     helperModuleName?: string | undefined | null,
   ): LoadFnOutput | Promise<LoadFnOutput>;
+  /**
+   * Turn the expansion of `import.meta.glob` on or off for this thread; oxc-node's default
+   * is off.
+   */
+  export function setImportGlob(enabled: boolean): void;
   export function setTransformDeps(mode?: string | undefined | null): void;
   export function setTsconfigPath(path?: string | undefined | null): void;
   export function takeWatchDependencies(): Array<string>;
+  /** The `import.meta.glob` calls expanded since the last call, while the report is on. */
+  export function takeWatchGlobs(): Array<WatchGlob>;
   /** A file transformed for the CommonJS loader. */
   export interface TransformOutput {
     source: string;
@@ -5012,4 +5131,13 @@ export declare namespace oxcNode {
     sourceMap?: string;
   }
   export function transformsDep(path: string): boolean;
+  /**
+   * The files a bare `specifier` may name through the tsconfig `paths` and `baseUrl` that
+   * apply to `parent`, for the CommonJS resolver.
+   */
+  export function tsconfigPathCandidates(
+    cwd: string,
+    parent: string,
+    specifier: string,
+  ): Array<string>;
 }

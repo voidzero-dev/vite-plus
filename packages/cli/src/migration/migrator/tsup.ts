@@ -3,7 +3,7 @@ import path from 'node:path';
 import { styleText } from 'node:util';
 
 import { log as promptLog } from '@voidzero-dev/vite-plus-prompts';
-import corePkg from 'vite/package.json' with { type: 'json' };
+import tsdownPkg from 'tsdown/package.json' with { type: 'json' };
 
 import type { PackageManager } from '../../types/index.ts';
 import type { WorkspacePackage } from '../../types/index.ts';
@@ -485,7 +485,7 @@ export async function migrateTsupToTsdown(
     spinner.start('Migrating tsup config to tsdown...');
     const migratePackage = await resolveMigrationToolSpec(
       'tsdown-migrate',
-      { bundled: corePkg.bundledVersions.tsdown, oldest: '0.23.0' },
+      { bundled: tsdownPkg.version, oldest: '0.23.0' },
       rootPath,
     );
     for (const target of tsupTargets) {

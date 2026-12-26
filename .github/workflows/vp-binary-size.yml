@@ -213,7 +213,7 @@ jobs:
         if: matrix.settings.builder == 'upstream'
         run: rustup target add ${{ matrix.settings.target }}
 
-      - uses: oxc-project/setup-node@1f1a5b4450c8905bd1830c3a908d22b960c4559a # main (Node before pnpm; unreleased)
+      - uses: ./.github/actions/setup-ci-node
         if: matrix.settings.builder == 'upstream'
 
       - name: Build final artifacts

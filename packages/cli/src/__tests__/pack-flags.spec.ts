@@ -1,5 +1,5 @@
-import type { InlineConfig } from 'vite/pack';
-import { camelizeFlags } from 'vite/pack/internal';
+import type { InlineConfig } from '#tsdown';
+import { camelizeFlags } from '#tsdown/internal';
 import { describe, expect, it } from 'vitest';
 
 import { mergeFlags } from '../pack-flags.js';

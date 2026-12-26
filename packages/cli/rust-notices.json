@@ -27,8 +27,8 @@
     "musl libc": [
       "https://github.com/ziglang/zig/blob/0.15.2/lib/libc/musl/COPYRIGHT"
     ],
-    "napi 3.17.0": [
-      "https://github.com/napi-rs/napi-rs/blob/3aec61ffbbb72d9da45dbd2a7b84dfb8aef3836b/LICENSE"
+    "napi 3.18.0": [
+      "https://github.com/napi-rs/napi-rs/blob/9536901304ccc7bbaa9f5efb6dd68072edf8aeb0/LICENSE"
     ],
     "napi-sys 3.4.1": [
       "https://github.com/napi-rs/napi-rs/blob/d9cb526c15e63ba30e06b4d169068c9854180595/LICENSE",
@@ -55,122 +55,122 @@
     "omnipath 0.1.6": [
       "https://github.com/ChrisDenton/omnipath/blob/0d316e93dc522093d5686c44686fdf7afa272f56/LICENSE-MIT"
     ],
-    "oxc 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_allocator 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_allocator 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_ast 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_ast 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_ast_visit 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_ast_visit 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_cfg 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_cfg 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_codegen 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_codegen 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_compat 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_compat 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_data_structures 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_data_structures 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_diagnostics 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_diagnostics 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_ecmascript 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_ecmascript 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_estree 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_estree 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_isolated_declarations 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_isolated_declarations 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_mangler 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_mangler 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_minifier 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_minifier 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_minify_napi 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_minify_napi 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_napi 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_napi 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_parser 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_parser 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_parser_napi 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_parser_napi 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_regular_expression 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_regular_expression 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_resolver 11.25.0": [
-      "https://github.com/oxc-project/oxc-resolver/blob/f8a70f4fa90140a65fc8bd2aa11cea3a31a406f9/LICENSE"
+    "oxc_resolver 11.25.1": [
+      "https://github.com/oxc-project/oxc-resolver/blob/7869b9f8d74e505ad432a066694feb05866bc9de/LICENSE"
     ],
-    "oxc_resolver_napi 11.25.0": [
-      "https://github.com/oxc-project/oxc-resolver/blob/f8a70f4fa90140a65fc8bd2aa11cea3a31a406f9/LICENSE"
+    "oxc_resolver_napi 11.25.1": [
+      "https://github.com/oxc-project/oxc-resolver/blob/7869b9f8d74e505ad432a066694feb05866bc9de/LICENSE"
     ],
-    "oxc_semantic 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_semantic 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_span 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_span 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_str 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_str 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_syntax 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_syntax 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_transform_napi 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_transform_napi 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_transformer 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_transformer 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_transformer_plugins 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_transformer_plugins 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc_traverse 0.163.0": [
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE",
-      "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+    "oxc_traverse 0.164.0": [
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE",
+      "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
     ],
-    "oxc-browserslist 5.0.1": [
-      "https://github.com/oxc-project/oxc-browserslist/blob/a9b49a18042671c91811dc1074e01b9c08331327/LICENSE"
+    "oxc-browserslist 5.0.2": [
+      "https://github.com/oxc-project/oxc-browserslist/blob/f38f12f6aa84260428d6e8579054d8d7a7ab51b6/LICENSE"
     ],
     "oxc-node 0.0.0": [
       "https://github.com/oxc-project/oxc-node/blob/2792491121db09ba654cfa9b764eeb640e00826a/Cargo.toml"
@@ -551,7 +551,7 @@
     },
     {
       "sources": [
-        "https://github.com/napi-rs/napi-rs/blob/3aec61ffbbb72d9da45dbd2a7b84dfb8aef3836b/LICENSE",
+        "https://github.com/napi-rs/napi-rs/blob/9536901304ccc7bbaa9f5efb6dd68072edf8aeb0/LICENSE",
         "https://github.com/napi-rs/napi-rs/blob/d9cb526c15e63ba30e06b4d169068c9854180595/LICENSE"
       ],
       "text": [
@@ -958,7 +958,7 @@
     },
     {
       "sources": [
-        "https://github.com/oxc-project/oxc-browserslist/blob/a9b49a18042671c91811dc1074e01b9c08331327/LICENSE"
+        "https://github.com/oxc-project/oxc-browserslist/blob/f38f12f6aa84260428d6e8579054d8d7a7ab51b6/LICENSE"
       ],
       "text": [
         "MIT License",
@@ -995,8 +995,8 @@
     },
     {
       "sources": [
-        "https://github.com/oxc-project/oxc-resolver/blob/f8a70f4fa90140a65fc8bd2aa11cea3a31a406f9/LICENSE",
-        "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/LICENSE"
+        "https://github.com/oxc-project/oxc-resolver/blob/7869b9f8d74e505ad432a066694feb05866bc9de/LICENSE",
+        "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/LICENSE"
       ],
       "text": [
         "MIT License",
@@ -1025,7 +1025,7 @@
     },
     {
       "sources": [
-        "https://github.com/oxc-project/oxc/blob/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/THIRD-PARTY-LICENSE"
+        "https://github.com/oxc-project/oxc/blob/949033f39bff1314a434fd988df05c039f16fd1a/THIRD-PARTY-LICENSE"
       ],
       "text": [
         "* TypeScript",

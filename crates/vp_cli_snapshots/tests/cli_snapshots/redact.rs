@@ -182,10 +182,11 @@ static COMMAND_NOT_FOUND_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 // context while leaving other dep versions (core-js, typescript, ...)
 // assertable. The `vite-plus` key form requires a line-leading key so package
 // NAME values like `"vite-plus-application"` are untouched, and it needs a
-// digit after the separator so `vite-plus: catalog:` stays verbatim.
+// digit after the separator so `vite-plus: catalog:` stays verbatim. The `-- `
+// form is a row of the `npm ls` tree.
 static VP_VERSION_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r#"(?m)(^\s*"?vite-plus"?\s*:\s*"?|@voidzero-dev/vite-plus-core@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
+        r#"(?m)(^\s*"?vite-plus"?\s*:\s*"?|-- vite-plus@|@voidzero-dev/vite-plus-core@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"#,
     )
     .unwrap()
 });
@@ -305,6 +306,16 @@ static VITEST_API_PORT_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 static NPM_LOG_NAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}_\d{3}Z(-debug-\d+\.log)").unwrap()
 });
+// npm prints the cutoff of `min-release-age`, which is relative to the current time.
+static NPM_BEFORE_DATE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"( with a date before )[^\n]+?(\.\s)").unwrap());
+// pnpm prints the cutoff of `minimumReleaseAge`.
+static PNPM_CUTOFF_DATE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(within the minimumReleaseAge cutoff \()[^)\n]+").unwrap()
+});
+// `vite-plus` pins `yuku`, so an upgrade changes its version.
+static YUKU_VERSION_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\b(yuku@=?)\d+\.\d+\.\d+").unwrap());
 // A live spinner's captured frame is whichever glyph was on screen when the
 // step ended; normalize all Braille frames to one glyph.
 static SPINNER_FRAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -768,6 +779,9 @@ pub fn redact_output(
     output = LOCAL_REGISTRY_URL_RE.replace_all(&output, "http://127.0.0.1:<port>").into_owned();
     output = VITEST_API_PORT_RE.replace_all(&output, "${1}<port>").into_owned();
     output = NPM_LOG_NAME_RE.replace_all(&output, "<timestamp>${1}").into_owned();
+    output = NPM_BEFORE_DATE_RE.replace_all(&output, "${1}<date>${2}").into_owned();
+    output = PNPM_CUTOFF_DATE_RE.replace_all(&output, "${1}<date>").into_owned();
+    output = YUKU_VERSION_RE.replace_all(&output, "${1}<version>").into_owned();
     output = SPINNER_FRAME_RE.replace_all(&output, "\u{283F}").into_owned();
     output = PNPM_PROGRESS_RE.replace_all(&output, "").into_owned();
     output = PNPM_SLOW_REQUEST_RE.replace_all(&output, "").into_owned();

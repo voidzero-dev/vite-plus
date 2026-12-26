@@ -20,6 +20,14 @@ vpx --watch restarted after a tsconfig paths edit
 vpx --watch restarted after the file an import looked for was created
 ```
 
+## `node verify-watch.mjs created-required --watch`
+
+The same for a file that a failed require() looked for
+
+```
+vpx --watch restarted after the file a require() looked for was created
+```
+
 ## `node verify-watch.mjs pinned --tsconfig tsconfig.b.json --watch`
 
 --tsconfig as a vpx option

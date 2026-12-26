@@ -11,6 +11,7 @@ import { cancelAndExit, confirm, select } from './cli-prompts.ts';
 import { getVpCommand, runCommandSilently } from './command.ts';
 import { SKIP_LIFECYCLE_CONFIG_ENV } from './constants.ts';
 import { reconcilePreviewBridgeRegistry } from './preview-registry.ts';
+import { describeReleaseAgeBlock } from './release-age.ts';
 import { getSilentSpinner, getSpinner } from './spinner.ts';
 import { accent } from './terminal.ts';
 
@@ -24,6 +25,8 @@ export interface CommandRunSummary {
    * See {@link runViteInstall}.
    */
   pendingBuilds?: Array<string>;
+  /** What to do when a release-age policy blocked the install. */
+  releaseAgeBlock?: string;
 }
 
 // npm comes before yarn: it ships with Node.js, while a yarn on PATH is often Yarn Classic.
@@ -170,6 +173,7 @@ export async function runViteInstall(
       durationMs: Date.now() - startTime,
       exitCode,
       status: 'failed',
+      releaseAgeBlock: describeReleaseAgeBlock(combinedOutput),
     } satisfies CommandRunSummary;
   }
 }

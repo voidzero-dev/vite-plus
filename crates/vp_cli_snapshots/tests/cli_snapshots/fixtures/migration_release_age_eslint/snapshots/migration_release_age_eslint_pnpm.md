@@ -21,7 +21,6 @@ VITE+ - The Unified Toolchain for the Web
 the converted rules are in the lint config
 
 ```
-// vp migrate: merged .oxlintrc.json (41212182491f911917a3f6cb50ff5ca0).
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({

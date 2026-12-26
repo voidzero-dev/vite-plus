@@ -26,7 +26,9 @@ runs:
   steps:
     - uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
       with:
-        cache: true
+        # A fresh install takes less time than a restore of the pnpm store, and the
+        # store would use a large part of the repository's cache limit.
+        cache: false
         working-directory: docs
 
     # Vite Task shares the docs build through the remote cache. Uploads

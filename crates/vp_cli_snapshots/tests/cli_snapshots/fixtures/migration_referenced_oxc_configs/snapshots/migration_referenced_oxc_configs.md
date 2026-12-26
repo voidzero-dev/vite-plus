@@ -40,6 +40,7 @@ Only the script of the removed config changes
 ## `vpt print-file vite.config.ts`
 
 ```
+// vp migrate: merged .oxlintrc.json (909786d3a515c2c1fd40291aa4e18aa5).
 import { defineConfig } from 'vite-plus'
 
 export default defineConfig({

@@ -469,7 +469,7 @@ export function rewritePnpmWorkspaceYaml(
     setPeerDependencyRulesField(doc, 'allowedVersions', allowedVersions);
 
     // minimumReleaseAgeExclude: exempt the Vite+-managed packages (vite-plus,
-    // @voidzero-dev/*, the ox* family, and the vitest family) from the age gate.
+    // @voidzero-dev/*, the Oxc family, and the vitest family) from the age gate.
     if (releaseAgeEnabled(doc.get('minimumReleaseAge'))) {
       const existingExclude = doc.getIn(['minimumReleaseAgeExclude']);
       if (existingExclude && !isSeq(existingExclude)) {
