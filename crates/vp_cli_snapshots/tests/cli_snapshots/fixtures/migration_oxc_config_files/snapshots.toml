@@ -96,3 +96,28 @@ steps = [
   ["vp", "check", "vite.config.ts"],
   ["vp", "run", "format"],
 ]
+
+[[case]]
+name = "migration_oxc_config_files_typed_factory"
+vp = "global"
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+comment = "The function of a preset always returns `fmt`, and it returns `lint` and `staged` only in CI. Its types require all keys, so a default block before the spread fails the type check."
+steps = [
+  { argv = ["vpt", "rm", "oxfmt.config.ts", "oxlint.config.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "preset/package.json", "{ \"name\": \"@app/config\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": { \"types\": \"./index.d.ts\", \"default\": \"./index.js\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "preset/index.js", "const ci = { lint: {}, staged: { '*.ts': 'vp check' } }\nexport default () => ({ ...(process.env.CI ? ci : {}), fmt: { semi: false, singleQuote: true } })\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "preset/index.d.ts", "export default function shared(): { fmt: { semi: boolean; singleQuote: boolean }; lint: {}; staged: Record<string, string> }\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts", "{}"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "devDependencies", "{ \"@app/config\": \"link:./preset\", \"vite\": \"latest\" }"], snapshot = false },
+  { argv = ["vpt", "write-file", "vite.config.ts", "import shared from '@app/config'\nimport { defineConfig } from 'vite'\n\nexport default defineConfig(() => ({ ...shared(), server: { port: 3000 } }))\n"], snapshot = false },
+  { argv = ["git", "init"], snapshot = false, continue-on-failure = true },
+  ["vp", "migrate", "--full", "--no-interactive", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "vite.config.ts"],
+  ["vpt", "stat-file", ".vite-hooks/pre-commit", "--assert", "missing"],
+  ["vp", "lint", "--type-aware", "--type-check", "vite.config.ts"],
+  # The warning asks for these steps.
+  { argv = ["vpt", "replace-file-content", "vite.config.ts", "...shared(),", "...shared(), staged: { '*': 'vp check --fix' },"], snapshot = false },
+  ["vp", "migrate", "--hooks", "--no-interactive", "--no-agent", "--no-editor"],
+  ["vpt", "stat-file", ".vite-hooks/pre-commit", "--assert", "file"],
+]

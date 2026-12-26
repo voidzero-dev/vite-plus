@@ -24,7 +24,7 @@ VITE+ - The Unified Toolchain for the Web
 • Package manager settings configured
 ! Warnings:
   - Kept Prettier because another object in vite.config.ts can replace the fmt config. Move the Prettier options into it manually, then remove Prettier.
-  - Skipped the pre-commit hook because another object in vite.config.ts can turn off lint, and `vp check --fix --no-fmt` fails without lint. Add a staged config to vite.config.ts, then run `vp migrate --full` again.
+  - Skipped the pre-commit hook because another object in vite.config.ts can turn off lint, and `vp check --fix --no-fmt` fails without lint. Add a staged config to vite.config.ts, then run `vp migrate --hooks`.
 ```
 
 ## `vpt print-file package.json vite.config.ts`

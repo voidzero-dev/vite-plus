@@ -49,7 +49,7 @@ export type ApplyToolInitResult =
   | { handled: true; action: 'no-generated-config'; configKey: 'lint' | 'fmt' }
   | {
       handled: true;
-      action: 'added' | 'skipped-existing';
+      action: 'added' | 'skipped-existing' | 'skipped-conflict';
       configKey: 'lint' | 'fmt';
       viteConfigPath: string;
     };
@@ -169,6 +169,18 @@ export async function applyToolInitConfigToViteConfig(
     return { handled: true, action: 'skipped-existing', configKey, viteConfigPath };
   }
 
+  // A shared object can replace the default settings of `--init`, but not migrated settings.
+  const canBeReplaced = configKeyOverride(viteConfigPath, configKey) === 'possible';
+  if (
+    canBeReplaced &&
+    !isMigration &&
+    !mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey).updated &&
+    mergeJsonConfig(viteConfigPath, generatedConfigPath, configKey, true).updated
+  ) {
+    fs.rmSync(generatedConfigPath, { force: true });
+    return { handled: true, action: 'skipped-conflict', configKey, viteConfigPath };
+  }
+
   if (configKey === 'lint') {
     fs.unlinkSync(generatedConfigPath);
     const { fixBaseUrlInTsconfig, hasBaseUrlInTsconfig } = await import('./utils/tsconfig.ts');
@@ -184,8 +196,6 @@ export async function applyToolInitConfigToViteConfig(
     fs.writeFileSync(generatedConfigPath, JSON.stringify(initConfig), { flag: 'wx' });
   }
 
-  // A shared object can replace the default settings of `--init`, but not migrated settings.
-  const canBeReplaced = configKeyOverride(viteConfigPath, configKey) === 'possible';
   const mergeResult = mergeJsonConfig(
     viteConfigPath,
     generatedConfigPath,

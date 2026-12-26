@@ -15,8 +15,8 @@ mod config_objects;
 mod key_override;
 
 use config_objects::{ConfigObjects, find_config_objects};
-use key_override::block_applies;
 pub use key_override::{KeyOverride, config_key_override};
+use key_override::{block_applies, block_can_be_type_error};
 
 /// Result of merging JSON config into vite config
 #[derive(Debug)]
@@ -48,7 +48,8 @@ pub struct MergeResult {
 ///
 /// Returns a `MergeResult` containing:
 /// - `content`: The updated vite config content
-/// - `updated`: Whether any changes were made. A block that always has no effect is not a change.
+/// - `updated`: Whether any changes were made. The merge does not add a block that another object
+///   always replaces, or that TypeScript can reject because the type of a later spread has the key.
 ///
 /// # Example
 ///
@@ -97,7 +98,12 @@ pub fn merge_json_config(
         position,
     )?;
     // Another value can replace the whole object with the block, such as in a function around it.
-    if result.updated && !block_applies(vite_config_path, &result.content, config_key)? {
+    if result.updated
+        && (!block_applies(vite_config_path, &result.content, config_key)?
+            || (!after_spreads
+                && config_key_override(vite_config_path, config_key)? == KeyOverride::Possible
+                && block_can_be_type_error(vite_config_path, &result.content, config_key)?))
+    {
         return Ok(MergeResult { content: vite_config_content, updated: false });
     }
     Ok(result)
@@ -2947,7 +2953,7 @@ export const create = () => shared;
             ("const shared = require('@app/config/cjs');", "shared", KeyOverride::Always),
             ("import { base } from '@app/config';", "base", KeyOverride::Possible),
             ("import { inCi } from '@app/config';", "inCi", KeyOverride::Possible),
-            ("import { create } from '@app/config';", "create()", KeyOverride::Possible),
+            ("import { create } from '@app/config';", "create()", KeyOverride::Always),
             ("import shared from '@app/missing';", "shared", KeyOverride::Possible),
         ] {
             let source = format!("{declaration}\nexport default defineConfig({{ ...{value} }});\n");
@@ -2976,6 +2982,445 @@ export const create = () => shared;
             );
             let vite_config = write("vite.config.ts", &source);
             assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+    }
+
+    /// Write an installed package with these files.
+    fn write_package(root: &Path, name: &str, files: &[(&str, &str)]) {
+        let directory = root.join("node_modules").join(name);
+        std::fs::create_dir_all(&directory).unwrap();
+        for (file, content) in files {
+            std::fs::write(directory.join(file), content).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_selects_the_loaded_package_entry() {
+        let with_fmt =
+            "export const fmt = {};\nexport const shared = { fmt };\nexport default shared;\n";
+        let without_fmt = "export const shared = { base: '/' };\nexport default shared;\n";
+        let common_with_fmt = "module.exports = { fmt: {} };\n";
+        let common_without_fmt = "module.exports = { base: '/' };\n";
+        let exports = r#"{ "exports": { "import": "./index.mjs", "require": "./index.cjs" } }"#;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for (name, module, common) in [
+            ("esm-fmt", with_fmt, common_without_fmt),
+            ("cjs-fmt", without_fmt, common_with_fmt),
+            ("both-fmt", with_fmt, common_with_fmt),
+        ] {
+            write_package(
+                root,
+                name,
+                &[("package.json", exports), ("index.mjs", module), ("index.cjs", common)],
+            );
+        }
+        write_package(
+            root,
+            "esm-only",
+            &[
+                ("package.json", r#"{ "exports": { "import": "./index.mjs" } }"#),
+                ("index.mjs", with_fmt),
+            ],
+        );
+        // A package loads another package without the bundler.
+        write_package(
+            root,
+            "nested",
+            &[
+                ("package.json", exports),
+                ("index.mjs", "export { default } from 'esm-fmt';\n"),
+                ("index.cjs", "module.exports = require('cjs-fmt');\n"),
+            ],
+        );
+
+        let import = |name: &str| format!("import shared from '{name}';");
+        let require = |name: &str| format!("const shared = require('{name}');");
+        let dynamic = |name: &str| format!("const shared = await import('{name}');");
+        for (file, package_type, declaration, expected) in [
+            // `require` loads another file than `import`.
+            ("vite.config.cjs", "", require("esm-fmt"), KeyOverride::Possible),
+            ("vite.config.cjs", "", require("cjs-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "module", require("esm-fmt"), KeyOverride::Possible),
+            ("vite.config.ts", "module", require("cjs-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "", dynamic("esm-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "", dynamic("cjs-fmt"), KeyOverride::Possible),
+            // Vite changes `import` to `require` in a config that is not an ES module.
+            ("vite.config.mts", "", import("esm-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "module", import("esm-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "module", import("cjs-fmt"), KeyOverride::Possible),
+            ("vite.config.ts", "commonjs", import("esm-fmt"), KeyOverride::Possible),
+            ("vite.config.ts", "", import("cjs-fmt"), KeyOverride::Possible),
+            ("vite.config.cts", "module", import("esm-fmt"), KeyOverride::Possible),
+            ("vite.config.ts", "", import("both-fmt"), KeyOverride::Always),
+            ("vite.config.ts", "", import("esm-only"), KeyOverride::Always),
+            ("vite.config.ts", "module", import("nested"), KeyOverride::Always),
+            ("vite.config.cjs", "", require("nested"), KeyOverride::Always),
+        ] {
+            let manifest = if package_type.is_empty() {
+                "{}".to_owned()
+            } else {
+                format!(r#"{{ "type": "{package_type}" }}"#)
+            };
+            std::fs::write(root.join("package.json"), manifest).unwrap();
+            let vite_config = root.join(file);
+            let source = format!("{declaration}\nexport default defineConfig({{ ...shared }});\n");
+            std::fs::write(&vite_config, &source).unwrap();
+            let actual = config_key_override(&vite_config, "fmt").unwrap();
+            assert_eq!(actual, expected, "{file} {package_type} {source}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_with_an_uncertain_package_entry() {
+        let with_fmt = "module.exports = { fmt: {} };\n";
+        let without_fmt = "module.exports = { base: '/' };\n";
+        let esm_with_fmt = "export default { fmt: {} };\n";
+        let conditional = r#"{ "exports": { "import": "./index.mjs", "require": "./index.cjs" } }"#;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        // Vite tries `.mjs` before `.js`, and Node.js does not.
+        write_package(
+            root,
+            "extensions",
+            &[
+                ("package.json", r#"{ "main": "index" }"#),
+                ("index.mjs", "export default { base: '/' };\n"),
+                ("index.js", with_fmt),
+                ("shared.mjs", esm_with_fmt),
+                ("shared.js", with_fmt),
+            ],
+        );
+        write_package(
+            root,
+            "dual",
+            &[("package.json", conditional), ("index.mjs", esm_with_fmt), ("index.cjs", with_fmt)],
+        );
+        write_package(
+            root,
+            "esm-fmt",
+            &[
+                ("package.json", conditional),
+                ("index.mjs", esm_with_fmt),
+                ("index.cjs", without_fmt),
+            ],
+        );
+        write_package(
+            root,
+            "esm-only",
+            &[
+                ("package.json", r#"{ "type": "module", "exports": "./index.js" }"#),
+                ("index.js", esm_with_fmt),
+            ],
+        );
+        for (file, content) in [
+            ("package.json", r##"{ "imports": { "#shared": "./shared.ts" } }"##),
+            ("shared.ts", "export { default } from 'esm-fmt';\n"),
+            ("helper.ts", "import shared from 'esm-only';\nexport default shared;\n"),
+            ("helper.mts", "import shared from 'esm-only';\nexport default shared;\n"),
+            ("common.cjs", with_fmt),
+        ] {
+            std::fs::write(root.join(file), content).unwrap();
+        }
+
+        let create_require = |base: &str| {
+            format!(
+                "import {{ createRequire }} from 'node:module';\nconst require = createRequire({base});\nconst shared = require('dual');"
+            )
+        };
+        for (file, declaration, expected) in [
+            ("vite.config.mts", "import shared from 'extensions';", KeyOverride::Possible),
+            ("vite.config.cjs", "const shared = require('extensions');", KeyOverride::Possible),
+            ("vite.config.mts", "import shared from 'extensions/shared';", KeyOverride::Always),
+            // `require` does not return `module.exports` as `default`.
+            ("vite.config.cjs", "const shared = require('dual');", KeyOverride::Always),
+            (
+                "vite.config.cjs",
+                "const { default: shared } = require('dual');",
+                KeyOverride::Possible,
+            ),
+            ("vite.config.cjs", "const shared = require('dual').default;", KeyOverride::Possible),
+            ("vite.config.cjs", "const shared = require('./common.cjs');", KeyOverride::Always),
+            (
+                "vite.config.cjs",
+                "const shared = require('./common.cjs').default;",
+                KeyOverride::Possible,
+            ),
+            ("vite.config.cjs", "const shared = require('esm-only').default;", KeyOverride::Always),
+            // In a CommonJS config, an ES module file imports the exports of an ES module as
+            // `default`.
+            ("vite.config.ts", "import shared from './helper';", KeyOverride::Always),
+            ("vite.config.ts", "import shared from './helper.mts';", KeyOverride::Possible),
+            ("vite.config.mts", "import shared from './helper.mts';", KeyOverride::Always),
+            // Vite bundles the file of a subpath import.
+            ("vite.config.ts", "import shared from '#shared';", KeyOverride::Possible),
+            ("vite.config.mts", "import shared from '#shared';", KeyOverride::Always),
+            ("vite.config.mts", &create_require("import.meta.url"), KeyOverride::Always),
+            ("vite.config.cts", &create_require("__filename"), KeyOverride::Always),
+            (
+                "vite.config.mts",
+                &create_require("new URL('../package.json', import.meta.url)"),
+                KeyOverride::Possible,
+            ),
+        ] {
+            let vite_config = root.join(file);
+            let source = format!("{declaration}\nexport default defineConfig({{ ...shared }});\n");
+            std::fs::write(&vite_config, &source).unwrap();
+            let actual = config_key_override(&vite_config, "fmt").unwrap();
+            assert_eq!(actual, expected, "{file} {source}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_finds_a_key_next_to_unknown_values() {
+        let import = "import missing from 'missing';\n";
+        for config in [
+            "const shared = { fmt: {}, ...missing };\nexport default { ...shared };",
+            "export default { ...{ fmt: {}, ...missing } };",
+            "export default { ...missing, ...{ fmt: {}, ...missing() } };",
+            "const shared = { fmt: {} };\nshared.fmt = missing();\nexport default { ...shared };",
+        ] {
+            let actual = key_override(&format!("{import}{config}\n"), "fmt");
+            assert_eq!(actual, KeyOverride::Always, "{config}");
+        }
+    }
+
+    #[test]
+    fn test_config_key_override_follows_the_functions_of_a_package() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_package(
+            root,
+            "@app/config",
+            &[
+                ("package.json", r#"{ "type": "module", "exports": "./index.js" }"#),
+                (
+                    "index.js",
+                    "import { create } from './create.js';
+import { load } from 'missing';
+const defaults = { fmt: { printWidth: 120 } };
+export default function shared() { return defaults; }
+export const withOptions = (options = {}) => ({ base: '/', ...options, ...create() });
+export const inCi = () => process.env.CI ? defaults : {};
+export const mixed = { ...load(), ...defaults, ...load() };
+export const withoutFmt = (options) => ({ base: '/', ...options });
+export const unknown = () => load();
+export const withPreset = (config) => ({ ...config, ...defaults });
+export const withBase = (config) => ({ ...config, base: '/' });
+export const withMerge = (config) => ({ ...config, fmt: { ...defaults.fmt, ...config.fmt } });
+export const withoutKey = (options) => { const config = { fmt: {} }; if (options) delete config.fmt; return config; };
+export const omit = (...keys) => { const config = { fmt: {} }; for (const key of keys) delete config[key]; return config; };
+export const otherKey = () => { const config = { fmt: {}, base: '/' }; delete config.base; return config; };
+export function recursive(depth) { return depth ? { ...recursive(depth - 1) } : defaults; }
+",
+                ),
+                (
+                    "create.js",
+                    "export function create() { const config = {}; config.fmt = {}; return { fmt: config.fmt }; }\n",
+                ),
+            ],
+        );
+        // A chain of functions that is too long to follow, and a file that is too large
+        let mut chain = String::from("export const f0 = () => ({ fmt: {} });\n");
+        for index in 1..=100 {
+            chain.push_str(&format!("export const f{index} = () => f{}();\n", index - 1));
+        }
+        write_package(
+            root,
+            "chain",
+            &[("package.json", r#"{ "main": "index.js" }"#), ("index.js", &chain)],
+        );
+        let large = format!(
+            "export const value = {{ fmt: {{}} }};\nexport const create = () => value;\n// {}\n",
+            "a".repeat(8 * 1024)
+        );
+        write_package(
+            root,
+            "large",
+            &[("package.json", r#"{ "main": "index.js" }"#), ("index.js", &large)],
+        );
+
+        let vite_config = root.join("vite.config.mts");
+        for (import, config, expected) in [
+            ("shared from '@app/config'", "defineConfig({ ...shared() })", KeyOverride::Always),
+            (
+                "{ withOptions } from '@app/config'",
+                "defineConfig({ ...withOptions({ build: {} }) })",
+                KeyOverride::Always,
+            ),
+            (
+                "* as app from '@app/config'",
+                "defineConfig({ ...app.default() })",
+                KeyOverride::Always,
+            ),
+            ("{ inCi } from '@app/config'", "defineConfig({ ...inCi() })", KeyOverride::Possible),
+            ("{ mixed } from '@app/config'", "defineConfig({ ...mixed })", KeyOverride::Always),
+            (
+                "{ recursive } from '@app/config'",
+                "defineConfig({ ...recursive(2) })",
+                KeyOverride::Always,
+            ),
+            // Another version of the package can set the key.
+            (
+                "{ withoutFmt } from '@app/config'",
+                "defineConfig({ ...withoutFmt() })",
+                KeyOverride::Possible,
+            ),
+            (
+                "{ unknown } from '@app/config'",
+                "defineConfig({ ...unknown() })",
+                KeyOverride::Possible,
+            ),
+            // The function can use the settings of the block in another way.
+            (
+                "{ withPreset } from '@app/config'",
+                "withPreset(defineConfig({}))",
+                KeyOverride::Possible,
+            ),
+            (
+                "{ withMerge } from '@app/config'",
+                "withMerge(defineConfig({}))",
+                KeyOverride::Possible,
+            ),
+            (
+                "{ withoutKey } from '@app/config'",
+                "defineConfig({ ...withoutKey({}) })",
+                KeyOverride::Possible,
+            ),
+            (
+                "{ omit } from '@app/config'",
+                "defineConfig({ ...omit('fmt') })",
+                KeyOverride::Possible,
+            ),
+            (
+                "{ otherKey } from '@app/config'",
+                "defineConfig({ ...otherKey() })",
+                KeyOverride::Always,
+            ),
+            (
+                "{ withBase } from '@app/config'",
+                "withBase(defineConfig({}))",
+                KeyOverride::Possible,
+            ),
+            ("{ f3 } from 'chain'", "defineConfig({ ...f3() })", KeyOverride::Always),
+            ("{ f100 } from 'chain'", "defineConfig({ ...f100() })", KeyOverride::Possible),
+            ("{ create } from 'large'", "defineConfig({ ...create() })", KeyOverride::Possible),
+            ("{ value } from 'large'", "defineConfig({ ...value })", KeyOverride::Always),
+        ] {
+            let source = format!("import {import};\nexport default {config};\n");
+            std::fs::write(&vite_config, &source).unwrap();
+            assert_eq!(config_key_override(&vite_config, "fmt").unwrap(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_merge_json_config_skips_a_default_that_a_later_value_can_set() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_package(
+            root,
+            "@app/config",
+            &[
+                (
+                    "package.json",
+                    r#"{ "exports": { "import": "./index.mjs", "require": "./index.cjs" } }"#,
+                ),
+                (
+                    "index.mjs",
+                    "import { load } from 'missing';
+const defaults = { fmt: {} };
+export const base = { base: '/' };
+export const createBase = (options) => ({ ...options, base: '/' });
+export const loaded = load();
+export const createLoaded = () => ({ base: '/', ...load() });
+export const inCi = process.env.CI ? defaults : {};
+export const createInCi = () => process.env.CI ? defaults : {};
+export const createFmt = () => defaults;
+export const withLoaded = (config) => ({ ...load(), ...config });
+",
+                ),
+                ("index.cjs", "module.exports = { base: '/' };\n"),
+            ],
+        );
+        let json_config = root.join(".oxfmtrc.json");
+        std::fs::write(&json_config, "{}").unwrap();
+        for (config, expected) in [
+            // The spread has no `fmt`.
+            ("defineConfig({ base: '/' })", true),
+            ("defineConfig({ ...app.base })", true),
+            ("defineConfig({ ...app.createBase({ build: {} }) })", true),
+            ("defineConfig({ ...require('@app/config') })", true),
+            // Only the function around the block can replace it, which is not a type error.
+            ("app.withLoaded(defineConfig({ base: '/' }))", true),
+            ("missing(defineConfig({ base: '/' }))", true),
+            ("mergeConfig(missing, defineConfig({ base: '/' }))", true),
+            ("defineConfig({ base: '/', build: { ...missing } })", true),
+            // The type of the spread can require `fmt`, although the code sets it only in one mode.
+            ("defineConfig({ ...inCi })", false),
+            ("defineConfig({ ...(inCi as { fmt: object }) })", false),
+            ("defineConfig({ ...(local ?? {}) })", false),
+            (
+                "defineConfig(() => { const config = find(); if (config) return { ...config }; return {}; })",
+                false,
+            ),
+            ("defineConfig(({ command }) => ({ ...select(command) }))", false),
+            ("defineConfig({ ...Object.assign({}, find()) })", false),
+            ("defineConfig({ ...typed })", false),
+            // The call shows which keys the parameter has.
+            ("((extra) => defineConfig({ ...extra }))({ base: '/' })", true),
+            ("createApp({ base: '/' })", true),
+            ("createApp(missing)", false),
+            ("defineConfig({ ...app.inCi })", false),
+            ("defineConfig({ ...app.createInCi() })", false),
+            // The migration cannot find out what these set.
+            ("defineConfig({ ...app.loaded })", false),
+            ("defineConfig({ base: '/', ...app.createLoaded() })", false),
+            ("defineConfig({ ...missing })", false),
+            ("defineConfig({ ...missing(), base: '/' })", false),
+            ("defineConfig(async () => { const config = await missing(); return config; })", false),
+            // One of two results always replaces the block.
+            (
+                "defineConfig(({ mode }) => { if (mode === 'test') return { ...local }; return {}; })",
+                false,
+            ),
+            (
+                "defineConfig(({ mode }) => { if (mode === 'test') return { ...app.createFmt() }; return {}; })",
+                false,
+            ),
+        ] {
+            let source = format!(
+                "import * as app from '@app/config';\nimport missing from 'missing';\nconst local = {{ fmt: {{ semi: false }} }};\nconst inCi = process.env.CI ? local : {{}};\nconst find = () => process.env.CI ? local : undefined;\nfunction select(command) {{ switch (command) {{ case 'serve': return local; case 'build': return local; }} }}\nconst typed = {{}} as Shared;\nObject.assign(typed, inCi);\nconst createApp = (extra) => defineConfig({{ ...extra }});\nexport default {config};\n"
+            );
+            let vite_config = root.join("vite.config.mts");
+            std::fs::write(&vite_config, &source).unwrap();
+            let result = merge_json_config(&vite_config, &json_config, "fmt", false).unwrap();
+            assert_eq!(result.updated, expected, "{source}");
+            assert_eq!(result.content != source, expected, "{source}");
+            // A block after the spread is no type error.
+            let result = merge_json_config(&vite_config, &json_config, "fmt", true).unwrap();
+            assert!(result.updated, "{source}");
+        }
+
+        // TypeScript checks a JavaScript config only if the project asks for it.
+        let source = "import { inCi } from '@app/config';\nexport default { ...inCi };\n";
+        for (file, tsconfig, comment, expected) in [
+            ("vite.config.js", None, "", true),
+            ("vite.config.mjs", Some("{ \"compilerOptions\": { \"allowJs\": true } }"), "", true),
+            ("vite.config.mjs", Some("{ \"compilerOptions\": { \"checkJs\": true } }"), "", false),
+            ("vite.config.js", None, "// @ts-check\n", false),
+            ("vite.config.mts", None, "", false),
+        ] {
+            let tsconfig_path = root.join("tsconfig.json");
+            if let Some(tsconfig) = tsconfig {
+                std::fs::write(&tsconfig_path, tsconfig).unwrap();
+            }
+            let vite_config = root.join(file);
+            std::fs::write(&vite_config, format!("{comment}{source}")).unwrap();
+            let result = merge_json_config(&vite_config, &json_config, "fmt", false).unwrap();
+            assert_eq!(result.updated, expected, "{file} {tsconfig:?} {comment}");
+            if tsconfig.is_some() {
+                std::fs::remove_file(&tsconfig_path).unwrap();
+            }
         }
     }
 

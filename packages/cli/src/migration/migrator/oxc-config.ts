@@ -49,6 +49,7 @@ import {
   defaultFmtIgnorePatterns,
   ensureViteConfig,
   mergeConfigExpression,
+  removeSkippedDefaultWarning,
   prependConfigLines,
   readInjectedDefaults,
   tryConfigImports,
@@ -427,6 +428,7 @@ function connectOxcConfig(
   }
   fs.writeFileSync(viteConfigPath, content);
   fs.writeFileSync(file, config.content);
+  removeSkippedDefaultWarning(viteConfigPath, tool.configKey, report);
   if (configKeyOverride(viteConfigPath, tool.configKey) !== 'never') {
     warnMigration(
       `Another object in ${viteConfig} can replace the ${tool.configKey} config that migration added. Check that \`vp ${tool.configKey}\` uses the settings of ${path.basename(file)}.`,
