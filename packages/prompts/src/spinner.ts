@@ -68,14 +68,8 @@ const endBySignal = (signal: ProcessSignal, pid: number): void => {
   }
 };
 
-let inputBlocked = false;
-
 // clack's block() exits with 0 on Ctrl+C. This copy reports Ctrl+C and ignores other keys.
-const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
-  if (inputBlocked) {
-    return () => {};
-  }
-  inputBlocked = true;
+const holdInput = (output: Writable, onInterrupt: () => void): (() => void) => {
   const input = process.stdin;
   const rl = readline.createInterface({ input, output, prompt: '', tabSize: 1 });
   readline.emitKeypressEvents(input, rl);
@@ -95,7 +89,6 @@ const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => 
   output.write(cursor.hide);
   input.on('keypress', onKeypress);
   return () => {
-    inputBlocked = false;
     input.off('keypress', onKeypress);
     output.write(cursor.show);
     // Windows keeps raw mode: https://github.com/bombshell-dev/clack/issues/176
@@ -105,6 +98,25 @@ const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => 
     // @ts-expect-error https://github.com/nodejs/node/issues/31762#issuecomment-1441223907
     rl.terminal = false;
     rl.close();
+  };
+};
+
+// Active spinners in start order. Only the first one holds the input, so that
+// each Ctrl+C is reported once. The next one takes over when it stops.
+const inputHolds: Array<() => () => void> = [];
+let releaseInput: (() => void) | undefined;
+
+const blockInput = (output: Writable, onInterrupt: () => void): (() => void) => {
+  const hold = () => holdInput(output, onInterrupt);
+  inputHolds.push(hold);
+  releaseInput ??= hold();
+  return () => {
+    const isHolder = inputHolds[0] === hold;
+    inputHolds.splice(inputHolds.indexOf(hold), 1);
+    if (isHolder) {
+      releaseInput?.();
+      releaseInput = inputHolds[0]?.();
+    }
   };
 };
 
@@ -256,9 +268,13 @@ export const spinner = ({
       if (isCI && _prevMessage !== undefined) {
         return;
       }
+      const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
+      // `styleFrame` can stop the spinner, for example when it aborts the signal.
+      if (!isSpinnerActive) {
+        return;
+      }
       clearPrevMessage();
 
-      const frame = styleFn(frames[frameIndex] ?? (unicode ? '◒' : 'o'));
       let outputMessage: string;
 
       if (isCI) {
@@ -287,7 +303,7 @@ export const spinner = ({
     // operation that would otherwise starve the interval. The interval then
     // drives the ongoing animation.
     renderFrame();
-    if (!isCI) {
+    if (!isCI && isSpinnerActive) {
       loop = setInterval(renderFrame, delay);
     }
     if (signal?.aborted) {
