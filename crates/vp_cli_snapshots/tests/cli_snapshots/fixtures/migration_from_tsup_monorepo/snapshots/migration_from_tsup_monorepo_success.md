@@ -42,6 +42,7 @@ export default defineConfig({ deps: {
   format: 'cjs',
   clean: false,
   target: false,
+  fixedExtension: false,
 });
 ```
 
@@ -88,6 +89,7 @@ export default defineConfig({ deps: {
   format: 'cjs',
   clean: false,
   target: false,
+  fixedExtension: false,
 });
 ```
 
