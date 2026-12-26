@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { posix } from 'node:path';
 
-for (const thread of ['main', 'worker']) {
+async function report(thread) {
   const child = spawn(
     process.execPath,
     ['--import=vite-plus/register', 'src/watch-config/main.ts', thread],
@@ -27,7 +27,11 @@ for (const thread of ['main', 'worker']) {
   });
   // The channel closes after the last report.
   const [[code]] = await Promise.all([once(child, 'close'), once(child, 'disconnect')]);
-  const text = `${output}reported ${[...files].sort().join(', ')}\n`;
-  process.stdout.write(text.replaceAll(/timestamp-\d+-[\da-f]+/g, 'timestamp-<ms>-<hex>'));
   process.exitCode ||= code;
+  return `${output}reported ${[...files].sort().join(', ')}\n`;
 }
+
+const reports = await Promise.all(['main', 'worker'].map(report));
+process.stdout.write(
+  reports.join('').replaceAll(/timestamp-\d+-[\da-f]+/g, 'timestamp-<ms>-<hex>'),
+);

@@ -58,18 +58,8 @@ const SCENARIOS = {
     second: 'later found',
     done: 'restarted after the file an import looked for was created',
   },
-  // An imported .ts file does not compile when the script starts, and is corrected.
-  'broken-ts': {
-    cwd: '.',
-    setup: () => writeFile('dep.ts', 'export const value: string = ;\n'),
-    first: 'waiting for changes',
-    file: 'dep.ts',
-    edit: "export const value: string = 'second';\n",
-    restore: "export const value: string = 'first';\n",
-    second: 'value second',
-    done: 'restarted after an imported .ts file that did not compile was corrected',
-  },
-  // The same with a JSON file, which Node.js parses after the load hook returned it.
+  // An imported JSON file has a syntax error when the script starts, and is corrected. Node.js
+  // parses it after the load hook returned it.
   'broken-json': {
     cwd: 'json',
     setup: () => writeFile('data.json', '{ "value": }\n'),
@@ -189,10 +179,17 @@ SCENARIOS['pinned-config'] = {
   ],
 };
 
+// The .ts file does not compile when the script starts, and is corrected.
+SCENARIOS['broken-ts'] = {
+  ...SCENARIOS.dependency,
+  setup: () => writeFile('dep.ts', 'export const value: string = ;\n'),
+  first: 'waiting for changes',
+  done: 'restarted after an imported .ts file that did not compile was corrected',
+};
+
 // A worker thread imports the .ts file, which is valid or does not compile at first.
 SCENARIOS.worker = {
   ...SCENARIOS.dependency,
-  cwd: 'indirect',
   entry: './worker.ts',
   first: 'worker first',
   second: 'worker second',
@@ -200,7 +197,6 @@ SCENARIOS.worker = {
 };
 SCENARIOS['broken-worker'] = {
   ...SCENARIOS['broken-ts'],
-  cwd: 'indirect',
   entry: './worker.ts',
   second: 'worker second',
   done: 'restarted after a file that a worker imports and that did not compile was corrected',
@@ -209,7 +205,6 @@ SCENARIOS['broken-worker'] = {
 // A `require()`d ES module imports the .ts file that does not compile.
 SCENARIOS['broken-required'] = {
   ...SCENARIOS['broken-ts'],
-  cwd: 'indirect',
   entry: './required.cts',
   second: 'required second',
   done: 'restarted after a file that a required ES module imports and that did not compile was corrected',
