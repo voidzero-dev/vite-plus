@@ -448,6 +448,13 @@ pub fn npm_registry_for_scope(cwd: &AbsolutePath, scope: Option<&str>) -> String
     NpmConfig::load_for_cwd(cwd).registry_for_scope(scope)
 }
 
+/// Resolve npm's global `prefix` from environment and user config (ignoring project `.npmrc`).
+#[must_use]
+pub fn npm_global_prefix(cwd: &AbsolutePath) -> Option<PathBuf> {
+    let config = NpmConfig::load_for_project_with_cwd(None, Some(cwd));
+    config.values.get("prefix").filter(|v| !v.is_empty()).map(|v| config_path(v, Some(cwd)))
+}
+
 /// Identify the registry and script settings for `npm install -g`. Global
 /// installs ignore project npmrc files. Registry URLs can contain credentials,
 /// so only the digest may be stored alongside the installed package.
@@ -577,6 +584,43 @@ mod tests {
                 ],
                 |_| f(&config),
             );
+        });
+    }
+
+    #[test]
+    fn global_prefix_reads_env_and_user_config_and_ignores_project_npmrc() {
+        let home = TempDir::new().unwrap();
+        let project = project_with_npmrc("prefix=/from-project\nuserconfig=project-user.npmrc\n");
+        fs::write(project.path().join("project-user.npmrc"), "prefix=/from-project-user\n")
+            .unwrap();
+        let cwd = AbsolutePath::new(project.path()).unwrap();
+        let base_vars = [
+            ("HOME", Some(home.path().as_os_str())),
+            ("USERPROFILE", Some(home.path().as_os_str())),
+            ("npm_config_prefix", None),
+            ("NPM_CONFIG_PREFIX", None),
+            ("npm_config_userconfig", None),
+            ("NPM_CONFIG_USERCONFIG", None),
+            ("npm_config_globalconfig", None),
+            ("NPM_CONFIG_GLOBALCONFIG", None),
+        ];
+        EnvConfig::with_vars(base_vars, |_| {
+            assert_eq!(npm_global_prefix(cwd), None);
+
+            fs::write(home.path().join(".npmrc"), "prefix=~/${TEST_NPM_PREFIX_DIR}\n").unwrap();
+            EnvConfig::with_vars([("TEST_NPM_PREFIX_DIR", "user-prefix")], |_| {
+                assert_eq!(npm_global_prefix(cwd), Some(home.path().join("user-prefix")));
+            });
+
+            fs::write(home.path().join(".npmrc"), "prefix=rel-user\n").unwrap();
+            assert_eq!(npm_global_prefix(cwd), Some(project.path().join("rel-user")));
+
+            EnvConfig::with_vars([("NPM_CONFIG_PREFIX", "~/env-prefix")], |_| {
+                assert_eq!(npm_global_prefix(cwd), Some(home.path().join("env-prefix")));
+            });
+            EnvConfig::with_vars([("Npm_Config_Prefix", "rel-env")], |_| {
+                assert_eq!(npm_global_prefix(cwd), Some(project.path().join("rel-env")));
+            });
         });
     }
 

@@ -10,6 +10,9 @@ source the env file so the output has no platform-specific IDE guidance
 ## `vp install -g testnpm2@1.0.0`
 
 
+## `vpt json-edit $VP_HOME/packages/testnpm2.json versionSpec null`
+
+
 ## `npm install -g testnpm2@1.0.1`
 
 
@@ -43,7 +46,7 @@ Node.js Resolution
 
 Global Packages
   ⚠ Vite+ has testnpm2 1.0.0, but npm installed 1.0.1
-  note: Run 'vp update -g --latest testnpm2' to update the copy of Vite+.
+  note: Run 'vp update -g --latest testnpm2' to update Vite+'s copy.
 
 ⚠ Some warnings found.
 ```
