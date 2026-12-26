@@ -1,6 +1,6 @@
 # create_subdirectory_existing_hooks
 
-## `cd repo && git init --quiet`
+## `git init --quiet repo`
 
 
 ## `vpt write-file repo/.git/hooks/pre-commit '#'\!'/bin/sh

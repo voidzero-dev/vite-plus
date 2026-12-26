@@ -19,6 +19,7 @@ import {
   disableLifecycleHooksSetup,
   installGitHooks,
   isViteHooksSetupComplete,
+  keepRepositoryHooks,
 } from '../migrator.ts';
 import type { MigrationSetupPlan } from '../setup-plan.ts';
 import { collectMigrationSetupPlan } from '../setup-plan.ts';
@@ -464,6 +465,52 @@ describe('collectMigrationSetupPlan existing Vite+ hooks', () => {
         postinstall: expected,
         hooks: script,
       });
+    });
+
+    it.each([
+      ['no active hooks', 'vp config', () => {}],
+      ['its own hooks', 'vp config --no-hooks', () => writeGitHook('pre-commit')],
+      ['Vite+ hooks', 'vp config', () => installDispatcher(tmpDir, ['pre-commit'])],
+    ])('handles a repository root with %s', (_, expected, setUpHooks) => {
+      git(tmpDir, 'init', '-q', '--template=');
+      setUpHooks();
+      writePackageJson(tmpDir, { scripts: { prepare: 'vp config' } });
+
+      keepRepositoryHooks(tmpDir);
+
+      expect(readPackageJson(tmpDir).scripts?.prepare).toBe(expected);
+    });
+
+    it.each([
+      ['a new project', undefined, 'vp config --no-hooks', 'vp config --no-hooks'],
+      ['an existing project', {}, 'vp config --no-hooks', 'vp config'],
+      [
+        'an existing project with hooks',
+        { prepare: 'vp config --no-agent' },
+        'vp config',
+        'vp config',
+      ],
+      [
+        'an existing project without hooks',
+        { prepare: 'vp config --no-hooks' },
+        'vp config --no-hooks',
+        'vp config',
+      ],
+    ])('keeps the hooks of a repository above %s', (_, userScripts, project, workspacePackage) => {
+      git(tmpDir, 'init', '-q', '--template=');
+      const projectDir = path.join(tmpDir, 'web');
+      const packageDir = path.join(projectDir, 'packages/ui');
+      fs.mkdirSync(packageDir, { recursive: true });
+      writePackageJson(projectDir, { scripts: { prepare: 'vp config' } });
+      writePackageJson(packageDir, { scripts: { prepare: 'vp config' } });
+
+      keepRepositoryHooks(projectDir, {
+        packages: [{ name: 'ui', path: 'packages/ui' }],
+        userScripts,
+      });
+
+      expect(readPackageJson(projectDir).scripts?.prepare).toBe(project);
+      expect(readPackageJson(packageDir).scripts?.prepare).toBe(workspacePackage);
     });
 
     it('prepends vp config to an existing prepare script', () => {

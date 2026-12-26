@@ -1,0 +1,120 @@
+# Git uses one hooks directory for the whole repository, so a new project in it must not select another one.
+# The templates have `prepare: vp config`, which an install runs.
+[[case]]
+name = "create_subdirectory_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "web"], cwd = "repo", comment = "hook setup is skipped in a subdirectory of the repository", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/web/package.json", "vp config --no-hooks"], comment = "the prepare script of the template no longer sets up hooks", continue-on-failure = true },
+  { argv = ["vpt", "rm", "-r", "repo/web/node_modules"], snapshot = false },
+  { argv = ["vp", "install", "--silent"], cwd = "repo/web", comment = "another install runs the prepare script", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "repo", comment = "the original pre-commit hook still runs after another install", continue-on-failure = true },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "nested", "--git"], cwd = "repo", comment = "a project with its own repository gets the hooks", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo/nested", comment = "the new repository runs the Vite+ hooks", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/nested/package.json", "\"prepare\": \"vp config\""], comment = "the prepare script of the template is unchanged", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_monorepo_package_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["vpt", "write-file", "monorepo/package.json", "{ \"name\": \"monorepo\", \"private\": true, \"packageManager\": \"pnpm@12.11.2\", \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "monorepo/pnpm-workspace.yaml", "packages:\n  - packages/*\n"], snapshot = false },
+  { argv = ["git", "init", "--quiet"], cwd = "monorepo", snapshot = false },
+  { argv = ["vpt", "write-file", "monorepo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "monorepo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--directory", "packages/app"], cwd = "monorepo", comment = "the install at the workspace root runs the prepare script of the new package", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "monorepo", comment = "the prepare script does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "monorepo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "monorepo/packages/app/package.json", "vp config --no-hooks"], comment = "the prepare script of the template no longer sets up hooks", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_monorepo_template_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+local-registry = true
+unset-env = ["VP_SKIP_INSTALL"]
+steps = [
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--directory", "mono"], cwd = "repo", comment = "the install runs the prepare scripts of the root and of packages/ui", continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo", comment = "the prepare scripts do not redirect Git hooks", continue-on-failure = true },
+  { argv = ["git", "hook", "run", "pre-commit"], cwd = "repo", comment = "the original pre-commit hook still runs", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/mono/packages/ui/package.json", "vp config --no-hooks"], comment = "the prepare script of the workspace package no longer sets up hooks", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "repo/kept/README.md", "# Existing\n"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:workspace", "--no-interactive", "--no-agent", "--no-editor", "--keep-existing", "--directory", "kept"], cwd = "repo", envs = [["VP_SKIP_INSTALL", "1"]], comment = "a monorepo around existing files", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/kept/packages/ui/package.json", "vp config --no-hooks"], comment = "the prepare script of the workspace package no longer sets up hooks", continue-on-failure = true },
+]
+
+# `create-vp-test-hooks <dir>` runs the prepare script of the new project itself, as an install by the CLI does.
+# With `--add [dir]`, it adds a script to an existing project.
+[[case]]
+name = "create_cli_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "web"], cwd = "repo", snapshot = false, continue-on-failure = true },
+  { argv = ["git", "config", "--local", "--get", "core.hooksPath"], cwd = "repo", comment = "the install by the CLI does not redirect Git hooks", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/web/package.json", "vp config --no-hooks"], comment = "the prepare script of the new project no longer sets up hooks", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "repo/site/package.json", "{ \"name\": \"site\", \"private\": true, \"scripts\": { \"prepare\": \"vp config\" }, \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "--add"], cwd = "repo/site", snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "print-file", "repo/site/package.json"], comment = "the existing project gets the new script and keeps its own prepare script", continue-on-failure = true },
+  { argv = ["vpt", "write-file", "repo/docs/package.json", "{ \"name\": \"docs\", \"private\": true, \"scripts\": { \"prepare\": \"vp config\" }, \"devDependencies\": { \"vite-plus\": \"latest\" } }\n"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "--add", "docs"], cwd = "repo", snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/docs/package.json", "\"prepare\": \"vp config\""], comment = "the same for a project in another directory", continue-on-failure = true },
+]
+
+# A directory that contains only `.git` counts as empty.
+[[case]]
+name = "create_existing_repository_root_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "@your-org:app", "--no-interactive", "--no-agent", "--no-editor", "--no-hooks", "--directory", "."], cwd = "repo", snapshot = false, continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/package.json", "vp config --no-hooks"], comment = "the prepare script leaves the original pre-commit hook active", continue-on-failure = true },
+  { argv = ["git", "init", "--quiet", "lefthook"], snapshot = false },
+  { argv = ["vpt", "write-file", "lefthook/lefthook.yml", "pre-commit:\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "lefthook/.git/hooks/pre-commit", "#!/bin/sh\necho lefthook pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "lefthook/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["vp", "create", "vp-test-hooks", "--no-interactive", "--no-agent", "--no-editor", "--", "."], cwd = "lefthook", comment = "`vp create` finds Lefthook and refuses the hook setup", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "lefthook/package.json", "vp config --no-hooks"], comment = "the prepare script leaves the Lefthook hook active", continue-on-failure = true },
+]
+
+[[case]]
+name = "create_transition_existing_hooks"
+vp = "local"
+skip-platforms = ["windows", { os = "linux", libc = "musl" }]
+steps = [
+  { argv = ["vpt", "write-file", "repo/package.json", "{ \"name\": \"repo\", \"private\": true, \"packageManager\": \"pnpm@12.11.2\" }\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/pnpm-workspace.yaml", "packages:\n  - packages/*\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.gitignore", "node_modules\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/packages/web/package.json", "{\n  \"name\": \"web\",\n  \"private\": true,\n  \"scripts\": {\n    \"prepare\": \"vp config --no-hooks\"\n  }\n}\n"], snapshot = false },
+  { argv = ["vpt", "mkdir", "-p", "repo/node_modules/@acme"], snapshot = false },
+  { argv = ["vpt", "cp", "-r", "generators/acme-hooks-generator", "repo/node_modules/@acme/hooks-generator"], snapshot = false },
+  { argv = ["git", "init", "--quiet", "repo"], snapshot = false },
+  { argv = ["vpt", "write-file", "repo/.git/hooks/pre-commit", "#!/bin/sh\necho original pre-commit hook\n"], snapshot = false },
+  { argv = ["vpt", "chmod", "+x", "repo/.git/hooks/pre-commit"], snapshot = false },
+  { argv = ["git", "add", "-A"], cwd = "repo", snapshot = false },
+  { argv = ["git", "-c", "user.name=vp", "-c", "user.email=vp@example.com", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-qm", "init"], cwd = "repo", snapshot = false },
+  { argv = ["vp", "create", "@acme/hooks-generator", "--transition", "--no-interactive", "--directory", "packages/web"], cwd = "repo", comment = "the generator writes `vp config`, and the package keeps `vp config --no-hooks`", continue-on-failure = true },
+  { argv = ["vpt", "grep-file", "repo/packages/web/package.json", "vp config --no-hooks"], continue-on-failure = true },
+]

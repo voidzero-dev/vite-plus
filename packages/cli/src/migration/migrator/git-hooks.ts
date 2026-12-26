@@ -266,17 +266,27 @@ function enableVpConfigHooks(script: string): string | null {
   return script;
 }
 
+const HOOK_LIFECYCLE_SCRIPTS = ['prepare', 'postinstall'];
+
 /**
  * Add `--no-hooks` to each `vp config` that an install runs, so that later
- * installs also leave the current Git hooks active.
+ * installs also leave the current Git hooks active. When a script in
+ * `userScripts` already sets up hooks, the user chose it, and it stays unchanged.
  */
-export function disableLifecycleHooksSetup(projectPath: string): void {
+export function disableLifecycleHooksSetup(
+  projectPath: string,
+  userScripts: Record<string, string> = {},
+): void {
   editJsonFile<{ scripts?: Record<string, string> }>(
     path.join(projectPath, 'package.json'),
     (pkg) => {
       const { scripts = {} } = pkg;
       let changed = false;
-      for (const name of ['prepare', 'postinstall']) {
+      for (const name of HOOK_LIFECYCLE_SCRIPTS) {
+        const userCommands = vpConfigHookCommands(userScripts[name], { anyHooksDir: true });
+        if (userCommands.some(({ hooksEnabled }) => hooksEnabled)) {
+          continue;
+        }
         // The last command comes first, so that the positions of the others stay correct.
         for (const command of vpConfigHookCommands(scripts[name], {
           anyHooksDir: true,
@@ -292,6 +302,44 @@ export function disableLifecycleHooksSetup(projectPath: string): void {
       return changed ? pkg : undefined;
     },
   );
+}
+
+/**
+ * Keep the hooks of an existing repository when a template adds the project at
+ * `projectPath` to it and hooks are not set up. Git uses one hooks directory for the
+ * whole repository, and `prepare: vp config` from the template would replace it. Call
+ * this before the first install, which runs the script.
+ */
+export function keepRepositoryHooks(
+  projectPath: string,
+  {
+    packages = [],
+    userScripts,
+  }: {
+    /** The workspace packages of a new project. An install runs their scripts too. */
+    packages?: ReadonlyArray<WorkspacePackage>;
+    /** The scripts of an existing project before the template ran in it. */
+    userScripts?: Record<string, string>;
+  } = {},
+): void {
+  const gitRoot = findGitRoot(projectPath);
+  if (!gitRoot) {
+    return;
+  }
+  // Below the root, `vp config` would select another directory also for Vite+ hooks.
+  if (path.resolve(gitRoot) === path.resolve(projectPath)) {
+    const hooksPath = normalizeGitHooksPath(getConfiguredHooksPath(projectPath));
+    if (hooksPath === '.vite-hooks/_' || findActiveGitHooks(projectPath).length === 0) {
+      return;
+    }
+  }
+  // The user owns the packages of an existing project.
+  for (const { path: dir } of [{ path: '' }, ...(userScripts ? [] : packages)]) {
+    const packagePath = path.join(projectPath, dir);
+    if (fs.existsSync(path.join(packagePath, 'package.json'))) {
+      disableLifecycleHooksSetup(packagePath, userScripts);
+    }
+  }
 }
 
 function findNonRegularViteHookPath(projectPath: string): string | null {

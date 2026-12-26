@@ -17,6 +17,8 @@ import {
   ignoreTanStackRouteTrees,
   disableLifecycleHooksSetup,
   installGitHooks,
+  keepRepositoryHooks,
+  preflightGitHooksSetup,
   promptEslintMigration,
   promptPrettierMigration,
   promptTsupMigration,
@@ -41,7 +43,11 @@ import type { TemplateBuildPolicy } from '../utils/approve-builds.ts';
 import { approveInstallBuilds } from '../utils/approve-builds.ts';
 import { unwrapCliParseOutcome } from '../utils/cli-parse.ts';
 import { cancelAndExit, multiselect, select, text } from '../utils/cli-prompts.ts';
-import { isForceOverrideMode, VITE_CONFIG_FILES } from '../utils/constants.ts';
+import {
+  isForceOverrideMode,
+  SKIP_LIFECYCLE_CONFIG_ENV,
+  VITE_CONFIG_FILES,
+} from '../utils/constants.ts';
 import { documentationUrl } from '../utils/documentation.ts';
 import { detectExistingEditors, selectEditors, writeEditorConfigs } from '../utils/editor.ts';
 import { errorMessage } from '../utils/error.ts';
@@ -104,7 +110,7 @@ import {
   shouldGenerateTanStackRoutes,
 } from './templates/index.ts';
 import { BuiltinTemplate, TemplateType } from './templates/types.ts';
-import { runTransition } from './transition.ts';
+import { readPackageManifest, runTransition } from './transition.ts';
 import {
   deriveDefaultPackageName,
   detectLauncherPackageManager,
@@ -1012,11 +1018,17 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       isNewPin,
       templateNode,
       hookPackages,
+      packages = hookPackages,
+      userScripts,
     }: {
       /** Whether `vp create` declared the package manager, not the template. */
       isNewPin: boolean;
       templateNode?: ProjectNode;
+      /** Workspace packages whose hook setup can prevent the setup at the root. */
       hookPackages?: Array<WorkspacePackage>;
+      packages?: Array<WorkspacePackage>;
+      /** The scripts of an existing project before a `create-xxx` CLI changed it. */
+      userScripts?: Record<string, string>;
     },
   ) => {
     let merged: MergeResult | undefined;
@@ -1040,9 +1052,18 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
       shouldSetupHooks &&
       canSetUpHooks(merged) &&
       installGitHooks(fullPath, compactOutput, undefined, workspaceInfo, hookPackages);
+    if (!hooksSetUp && !merged) {
+      keepRepositoryHooks(fullPath, { packages, userScripts });
+    }
     // `skipLifecycleSetup` covers only the install below. The user owns a kept manifest.
-    if (!hooksSetUp && merged?.written.includes('package.json')) {
-      disableLifecycleHooksSetup(fullPath);
+    if (!hooksSetUp && merged) {
+      const { written } = merged;
+      for (const dir of ['', ...(packages ?? []).map((pkg) => pkg.path)]) {
+        const manifest = path.posix.join(dir, 'package.json');
+        if (written.some((entry) => manifest === entry || manifest.startsWith(`${entry}/`))) {
+          disableLifecycleHooksSetup(path.join(fullPath, dir));
+        }
+      }
     }
     updateCreateProgress('Installing dependencies');
     const installSummary = await runViteInstall(
@@ -1154,7 +1175,6 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
     if (!staging) {
       await setUpRepository(fullPath, false);
-      keepRepositoryHooks(fullPath);
       await writeAgentGuidance(fullPath);
       await writeEditorSetup(fullPath, options.interactive);
       trackVsCodeConfigs(fullPath);
@@ -1205,6 +1225,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
   let result: ExecutionWithProjectDir;
   let staging: StagingArea | undefined;
+  const userScripts = new Map<string, Record<string, string>>();
   if (templateInfo.type === TemplateType.bundled) {
     const keepExisting = await checkScaffoldDir(targetDir);
     updateCreateProgress('Copying template files');
@@ -1239,6 +1260,25 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     }
   } else {
     updateCreateProgress('Generating project');
+    // A `create-xxx` CLI can also add files to an existing project. With `parentDir`,
+    // a package is the project only when it is new or replaced.
+    const templateCwd = path.join(workspaceInfo.rootDir, templateInfo.parentDir ?? '');
+    const possibleDirs = [
+      templateCwd,
+      ...(templateInfo.parentDir
+        ? []
+        : selectedTemplateArgs.map((arg) => path.resolve(templateCwd, arg))),
+    ];
+    for (const dir of possibleDirs) {
+      const pkg = readPackageManifest(dir);
+      if (pkg) {
+        userScripts.set(dir, pkg.scripts ?? {});
+      }
+    }
+    // Hook setup comes later, so an install by the CLI must not replace the repository hooks.
+    if (possibleDirs.some((dir) => findGitRoot(dir))) {
+      templateInfo.envs[SKIP_LIFECYCLE_CONFIG_ENV] = '1';
+    }
     result = await executeRemoteTemplate(workspaceInfo, templateInfo, { silent: compactOutput });
   }
 
@@ -1455,7 +1495,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ) {
       templateBuildPolicy = removeStandalonePnpmConfig(workspaceInfo.rootDir, projectDir);
     }
-    keepRepositoryHooks(fullPath);
+    keepRepositoryHooks(fullPath, { userScripts: userScripts.get(fullPath) });
     if (shouldMigrateLintFmtTools) {
       await installAndMigrate(workspaceInfo.rootDir);
     }
@@ -1524,9 +1564,16 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
   } else {
     if (!staging) {
       await setUpRepository(fullPath, false);
-      keepRepositoryHooks(fullPath);
     }
+    const hookScripts = {
+      packages: await findWorkspacePackages(workPath),
+      userScripts: userScripts.get(fullPath),
+    };
     if (shouldMigrateLintFmtTools) {
+      // This install runs before `finishProject` sets up the hooks.
+      if (!shouldSetupHooks || preflightGitHooksSetup(fullPath) !== null) {
+        keepRepositoryHooks(fullPath, hookScripts);
+      }
       await installAndMigrate(fullPath);
     }
     updateCreateProgress('Applying Vite+ project setup');
@@ -1550,6 +1597,7 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
     ({ node, installSummary, fmtSummary, formatPaths } = await finishProject(staging, fullPath, {
       isNewPin,
       templateNode: node,
+      ...hookScripts,
     }));
   }
 
@@ -1572,20 +1620,13 @@ Use \`vp create --list\` to list all available templates, or run \`vp create --h
 
 const MAX_LISTED_PATHS = 10;
 
-/**
- * Keep the hooks of a repository whose root is above `projectPath`. Git uses one
- * hooks directory for the whole repository, and `prepare: vp config` from the
- * template would replace it. Call this before the first install, which runs the script.
- */
-function keepRepositoryHooks(projectPath: string): void {
-  const gitRoot = findGitRoot(projectPath);
-  if (
-    gitRoot &&
-    path.resolve(gitRoot) !== path.resolve(projectPath) &&
-    fs.existsSync(path.join(projectPath, 'package.json'))
-  ) {
-    disableLifecycleHooksSetup(projectPath);
-  }
+/** The workspace packages of a project, or none when the project is not a workspace root. */
+async function findWorkspacePackages(projectPath: string): Promise<Array<WorkspacePackage>> {
+  // Detection rejects an inexact package manager, which `VP_PACKAGE_MANAGER` can override.
+  const workspace = await detectWorkspace(projectPath).catch(() => undefined);
+  return workspace && path.relative(workspace.rootDir, projectPath) === ''
+    ? workspace.packages
+    : [];
 }
 
 /** Whether the project at `projectPath` or one of its `packages` depends on ESLint, Prettier, or tsup. */
