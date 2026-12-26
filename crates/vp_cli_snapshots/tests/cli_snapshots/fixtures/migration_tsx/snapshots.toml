@@ -33,6 +33,20 @@ steps = [
 ]
 
 [[case]]
+name = "migration_tsx_only_kept"
+vp = "local"
+comment = "No script can move to vpx, but the reasons are still reported."
+steps = [
+  { argv = ["vpt", "rm", "scripts/release.ts"], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/package.json", '{ "type": "commonjs" }'], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/config.js", "module.exports = { port: 3000, host: 'x' };\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "lib/names.ts", "import { host } from './config';\nconsole.log(host);\n"], snapshot = false },
+  { argv = ["vpt", "json-edit", "package.json", "scripts", '{ "names": "tsx lib/names.ts" }'], snapshot = false },
+  { argv = ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor", "--strict"], comment = "--strict fails on the warning", continue-on-failure = true },
+  { argv = ["vpt", "print-file", "package.json"], comment = "the script and the tsx devDependency stay", continue-on-failure = true },
+]
+
+[[case]]
 name = "migration_tsx_already_vite_plus"
 vp = "local"
 comment = "On a project already using Vite+, the tsx migration belongs to `vp migrate --full`."

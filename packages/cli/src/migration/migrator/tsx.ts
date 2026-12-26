@@ -1262,15 +1262,14 @@ function addDeclaredNames(node: Node, types: Set<string>, values: Set<string>): 
       isType = node.importKind === 'type';
       break;
     case 'ImportDeclaration':
-      // The other imports are values here: the check of this file finds a type among them.
-      names = node.specifiers
-        .filter(
-          (specifier) =>
-            node.importKind === 'type' ||
-            (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type'),
-        )
-        .map(({ local }) => local.name);
-      isType = true;
+      // An import without `type` counts as a value, also next to a local type with its name.
+      // The check of this file finds a type among these imports.
+      for (const specifier of node.specifiers) {
+        const isTypeImport =
+          node.importKind === 'type' ||
+          (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type');
+        (isTypeImport ? types : values).add(specifier.local.name);
+      }
       break;
     case 'ClassDeclaration':
     case 'FunctionDeclaration':

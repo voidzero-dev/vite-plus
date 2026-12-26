@@ -97,7 +97,10 @@ export interface ScriptRunnerMigration {
     /** Options to add before the existing arguments, without changing their source ranges. */
     prependArgs?: ReadonlyArray<string>;
   };
-  /** Report unsupported uses even when no command can be converted. */
+  /**
+   * Also detect a project where only source, configuration, or a runtime dependency
+   * uses the runner. Without it, only a command or shebang that is kept counts.
+   */
   detectKeptUses?: boolean;
 }
 
@@ -189,6 +192,10 @@ interface Rewrite {
   checkingScripts: ReadonlySet<string>;
 }
 
+function unknownUseReason(runner: ScriptRunnerMigration): string {
+  return `vp migrate does not rewrite this use of ${runner.name}`;
+}
+
 /**
  * Rewrite supported runner and Node.js loader invocations while preserving shell
  * syntax and arguments. Unsupported forms remain, with their reasons in `kept`.
@@ -220,7 +227,7 @@ export function rewriteScriptRunnerCommand(
   }
   const rewritten = applyEdits(command, rewrite.edits);
   if (!rewrite.kept.length && runner.commandPattern.test(rewritten)) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   }
   return { command: rewritten, kept: rewrite.kept };
 }
@@ -318,7 +325,7 @@ function rewriteSegment(
       );
     }
   } else if (values.slice(start).some((value) => runner.commandPattern.test(value))) {
-    rewrite.kept.push(`vp migrate does not rewrite this use of ${runner.name}`);
+    rewrite.kept.push(unknownUseReason(runner));
   } else if (environment.replacements.length && runner.registerEnvRequiresNode) {
     rewrite.kept.push(
       `vp migrate only replaces ${runner.name} in NODE_OPTIONS for a literal node command`,
@@ -1050,14 +1057,14 @@ function packageDirs(rootDir: string, packages?: ReadonlyArray<WorkspacePackage>
 
 export interface ScriptRunnerDetectionOptions {
   /**
-   * Count uses that migration keeps with a warning, when the profile reports them.
+   * Count uses that migration keeps with a warning.
    * Turn it off to ask only whether migration would change something.
    */
   includeKeptUses?: boolean;
 }
 
 /**
- * Detect supported invocations, or retained uses when the profile requests warnings.
+ * Detect uses that migration changes, or that it keeps and reports with a warning.
  */
 export function detectScriptRunnerProject(
   runner: ScriptRunnerMigration,
@@ -1065,10 +1072,20 @@ export function detectScriptRunnerProject(
   packages?: ReadonlyArray<WorkspacePackage>,
   { includeKeptUses = true }: ScriptRunnerDetectionOptions = {},
 ): boolean {
-  const countKeptUses = includeKeptUses && runner.detectKeptUses === true;
-  return packageDirs(rootDir, packages).some((dir) => {
+  const countAllUses = includeKeptUses && runner.detectKeptUses === true;
+  const dirs = packageDirs(rootDir, packages);
+  const isInstalled = dirs.some((dir) => {
+    const devDependencies = readPackageJsonIfExists(
+      path.join(dir, 'package.json'),
+    )?.devDependencies;
+    return runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined);
+  });
+  // These reasons do not prove that the command runs the runner: `esbuild --loader:.js=tsx`.
+  const isReported = (reason: string) =>
+    isInstalled || (reason !== KEEP_SHELL && reason !== unknownUseReason(runner));
+  return dirs.some((dir) => {
     const pkg = readPackageJsonIfExists(path.join(dir, 'package.json'));
-    if (!pkg || (!countKeptUses && ownsRunnerAtRuntime(runner, pkg))) {
+    if (!pkg || (!countAllUses && ownsRunnerAtRuntime(runner, pkg))) {
       return false;
     }
     const commands = [
@@ -1076,12 +1093,14 @@ export function detectScriptRunnerProject(
       ...lintStagedJsonFiles(dir).flatMap((file) => recordCommands(readJsonValue(file))),
     ];
     return (
-      commands.some((command) =>
-        countKeptUses
-          ? runner.commandPattern.test(command)
-          : rewriteScriptRunnerCommand(runner, command, dir).command !== command,
-      ) ||
-      (countKeptUses &&
+      commands.some((command) => {
+        if (countAllUses) {
+          return runner.commandPattern.test(command);
+        }
+        const result = rewriteScriptRunnerCommand(runner, command, dir);
+        return result.command !== command || (includeKeptUses && result.kept.some(isReported));
+      }) ||
+      (countAllUses &&
         findRunnerUse(runner, dir, {
           retainUnverified:
             ownsRunnerAtRuntime(runner, pkg) ||
@@ -1094,7 +1113,7 @@ export function detectScriptRunnerProject(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
-          return result !== undefined && 'content' in result;
+          return result !== undefined && (includeKeptUses || 'content' in result);
         },
         shebangScanOptions(runner),
       )

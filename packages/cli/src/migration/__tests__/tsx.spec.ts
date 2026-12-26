@@ -1238,6 +1238,15 @@ describe('rewriteTsxCommand', () => {
         ["export * from './exports-value';", true],
         ["export * from 'missing';", true],
         ["module.exports = require('./dist/missing');", true],
+        [
+          "import { value } from './value';\nexport type value = typeof value;\nexport { value };",
+          true,
+        ],
+        ["import * as value from './value';\ntype value = typeof value;\nexport { value };", true],
+        [
+          "import value from './config';\ninterface value {}\nexport default value;\nexport { value };",
+          true,
+        ],
         ['exports.value = 1;', true],
         ['const value = 1;\nmodule.exports = { value };', true],
         ["module.exports = require('./exports-value');", true],
@@ -1770,6 +1779,68 @@ describe('migrateTsxToVpx', () => {
       changed: false,
       dependencyRemoved: false,
     });
+  });
+
+  it.each([
+    ['a script with a name that Node.js does not find', { seed: 'tsx seed.ts' }],
+    ['an unsupported command', { calc: "tsx -e 'console.log(1)'" }],
+  ])('detects and reports a project with only %s', (_, scripts) => {
+    write('config.js', "module.exports = { port: 3000, host: 'x' };\n");
+    write('seed.ts', "import { host } from './config';\nconsole.log(host);\n");
+    write('package.json', { scripts, devDependencies: { tsx: '^4.20.0' } });
+    const report = createMigrationReport();
+
+    expect(detectTsxProject(root)).toBe(true);
+    expect(detectTsxProject(root, undefined, { includeKeptUses: false })).toBe(false);
+    expect(migrateTsxToVpx(root, undefined, report).changed).toBe(false);
+    expect(readJson('package.json').scripts).toEqual(scripts);
+    expect(report.tsxMigrated).toBe(false);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('Kept tsx in package.json scripts'),
+      expect.stringContaining('Kept the tsx devDependency in package.json'),
+    ]);
+  });
+
+  it('detects and reports a project with only a kept lint-staged task or shebang', () => {
+    write('config.js', "module.exports = { port: 3000, host: 'x' };\n");
+    const source = "import { host } from './config';\nconsole.log(host);\n";
+    write('seed.ts', source);
+    write('package.json', { devDependencies: {} });
+    expect(detectTsxProject(root)).toBe(false);
+
+    write('.lintstagedrc.json', { '*.ts': 'tsx seed.ts' });
+    expect(detectTsxProject(root)).toBe(true);
+    expect(detectTsxProject(root, undefined, { includeKeptUses: false })).toBe(false);
+
+    write('.lintstagedrc.json', {});
+    write('seed.ts', `#!/usr/bin/env tsx\n${source}`);
+    const report = createMigrationReport();
+    expect(detectTsxProject(root)).toBe(true);
+    expect(detectTsxProject(root, undefined, { includeKeptUses: false })).toBe(false);
+    expect(migrateTsxToVpx(root, undefined, report).changed).toBe(false);
+    expect(report.warnings).toEqual([
+      expect.stringContaining('Kept tsx in the shebang of seed.ts: `./seed.ts` imports `host`'),
+    ]);
+  });
+
+  it('reports a use that it cannot confirm only when tsx is installed', () => {
+    write('src/api.ts', "import { tsImport } from 'tsx/esm/api';\n");
+    write('package.json', { devDependencies: { tsx: '^4.20.0' } });
+    expect(detectTsxProject(root)).toBe(false);
+
+    for (const build of ['esbuild a.js --loader:.js=tsx', 'esbuild $FILE --loader:.js=tsx']) {
+      write('package.json', { scripts: { build } });
+      expect(detectTsxProject(root)).toBe(false);
+    }
+
+    const scripts = { seed: 'tsx seed.ts | cat' };
+    write('package.json', { scripts, devDependencies: { tsx: '^4.20.0' } });
+    expect(detectTsxProject(root)).toBe(true);
+    expect(detectTsxProject(root, undefined, { includeKeptUses: false })).toBe(false);
+
+    write('package.json', { devDependencies: { tsx: '^4.20.0' } });
+    write('packages/a/package.json', { scripts });
+    expect(detectTsxProject(root, [{ name: 'a', path: 'packages/a' }])).toBe(true);
   });
 
   it('leaves tsx shebangs in Git-ignored directories unchanged', () => {
@@ -2477,7 +2548,8 @@ describe('migrateTsxToVpx', () => {
     );
     const report = createMigrationReport();
 
-    expect(detectTsxProject(root)).toBe(false);
+    expect(detectTsxProject(root)).toBe(true);
+    expect(detectTsxProject(root, undefined, { includeKeptUses: false })).toBe(false);
     migrateTsxToVpx(root, undefined, report);
 
     expect(readJson('package.json')).toHaveProperty(['scripts', 'build'], 'tsx scripts/build.ts');
