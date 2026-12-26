@@ -42,6 +42,10 @@ function pluginName(p: unknown): string | undefined {
   return undefined;
 }
 
+function injectedPluginNames(plugins: ReadonlyArray<Plugin>): Array<string> {
+  return plugins.flatMap(({ name }) => (name.startsWith('vite-plus:') ? [name] : []));
+}
+
 describe('defineConfig project plugin injection', () => {
   it('injects resolver + auto-inline plugins at the root plugins array', () => {
     const existing: Plugin = { name: 'user-existing-root-plugin' };
@@ -56,25 +60,58 @@ describe('defineConfig project plugin injection', () => {
     expect(result.plugins![1]).toHaveProperty('enforce', 'pre');
   });
 
+  // This test process has VITEST set, which must not make an application's server one of Vitest's.
   it.each([
-    [
-      'serve',
-      [
-        RESOLVER_PLUGIN_NAME,
-        AUTO_INLINE_PLUGIN_NAME,
-        COVERAGE_GUARD_PLUGIN_NAME,
-        CACHE_PATHS_PLUGIN_NAME,
-      ],
-    ],
-    ['build', []],
-  ] as const)('applies its plugins during %s: %j', async (command, expected) => {
-    const config = defineConfig({ plugins: [{ name: 'user-plugin' }] });
-    const { plugins } = await resolveConfig({ ...config, configFile: false }, command);
-    const names = plugins.map(({ name }) => name);
+    ['serve', 'development'],
+    ['serve', 'test'],
+    ['build', 'production'],
+    ['build', 'test'],
+  ] as const)('skips its plugins in an application %s in %s mode', async (command, mode) => {
+    const config = defineConfig({
+      plugins: [{ name: 'user-plugin' }],
+      test: { browser: { enabled: true } },
+    });
+    const { plugins } = await resolveConfig({ ...config, configFile: false, mode }, command);
 
-    expect(names.filter((name) => name.startsWith('vite-plus:'))).toEqual(expected);
-    expect(names).toContain('user-plugin');
+    expect(injectedPluginNames(plugins)).toEqual([]);
+    expect(plugins.map(pluginName)).toContain('user-plugin');
   });
+
+  // Runs the real Vitest, because the plugins look for the name of one of its internal plugins.
+  it.each([undefined, 'custom'])(
+    'applies its plugins in the servers of Vitest and its projects (mode: %s)',
+    async (mode) => {
+      const vitest = await createVitest(
+        { config: false, watch: false, mode },
+        defineConfig({
+          test: {
+            projects: [
+              { extends: true, test: { name: 'inherited' } },
+              { extends: false, test: { name: 'independent' } },
+            ],
+          },
+        }),
+      );
+      try {
+        const servers = [vitest.vite, ...vitest.projects.map((project) => project.vite)];
+        expect(vitest.projects.map((project) => project.name)).toEqual([
+          'inherited',
+          'independent',
+        ]);
+        expect(vitest.vite.config.mode).toBe(mode ?? 'test');
+        for (const { config } of servers) {
+          expect(injectedPluginNames(config.plugins)).toEqual([
+            RESOLVER_PLUGIN_NAME,
+            AUTO_INLINE_PLUGIN_NAME,
+            COVERAGE_GUARD_PLUGIN_NAME,
+            CACHE_PATHS_PLUGIN_NAME,
+          ]);
+        }
+      } finally {
+        await vitest.close();
+      }
+    },
+  );
 
   it('injects resolver + auto-inline plugins into an inline-object project entry, preserving existing plugins', () => {
     const existing: Plugin = { name: 'user-unit-project-plugin' };
