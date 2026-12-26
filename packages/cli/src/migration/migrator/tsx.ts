@@ -183,9 +183,10 @@ const RESOLUTION = {
     extensions: ['.js', '.json', '.node', '.jsx', '.ts', '.tsx', '.mjs', '.mts', '.cts', '.cjs'],
   },
 };
-// Modules that add a `.cjs` handler to Node.js. `@swc-node/register/esm-register` adds none.
+// Modules that add a `.cjs` handler to Node.js: every entry of `@babel/register` and
+// `esbuild-runner`, but not `@swc-node/register/esm-register` or `@oxc-node/core/esm`.
 const CJS_HANDLER_MODULE =
-  /^(?:@babel\/register|@oxc-node\/core\/register|@swc-node\/register(?:\/register)?|esbuild-runner(?:\/register)?)(?:\.m?js)?$/;
+  /^(?:(?:@babel\/register|esbuild-runner)(?:\/.+)?|@swc-node\/register(?:\/register)?|@oxc-node\/core\/register(?:\.mjs)?)$/;
 // The mark that tsc, Babel, and esbuild set on `exports` when they compile an ES module.
 const COMPILED_MODULE = /\bexports\.__esModule\s*=[^=]|,\s*['"]__esModule['"]\s*,/;
 // The tsconfig `module` values that oxc-node's `is_es_module_setting()` accepts.

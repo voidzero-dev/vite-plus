@@ -1307,19 +1307,24 @@ describe('rewriteTsxCommand', () => {
           write('impl.cjs', 'exports.value = 1;\n');
           write('babel.cjs', "require('@babel/register').default({ presets: [] });\n");
           write('hooks.js', "require('./babel.cjs');\n");
+          write('worker.cjs', "require('@babel/register/experimental-worker');\n");
           write('setup.mjs', "import './babel.cjs';\n");
           write('plain.cjs', "require('dotenv').config();\n");
         });
 
         it.each([
           'tsx -r @babel/register main.ts',
+          'tsx -r @babel/register/experimental-worker main.ts',
+          'tsx -r @babel/register/experimental-worker.js main.ts',
           'tsx --require=@swc-node/register main.ts',
           'tsx -r esbuild-runner/register main.ts',
           'tsx --import @oxc-node/core/register main.ts',
           'tsx -r ./babel.cjs main.ts',
           'tsx -r ./hooks main.ts',
+          'tsx -r ./worker.cjs main.ts',
           'tsx --import ./setup.mjs main.ts',
           'node --require @babel/register --import tsx main.ts',
+          'node --require @babel/register/experimental-worker --import tsx main.ts',
           'NODE_OPTIONS="--require @babel/register" tsx main.ts',
           'NODE_OPTIONS="--require @babel/register" node --import tsx main.ts',
           'NODE_OPTIONS="--require @babel/register --import tsx" node main.ts',
