@@ -7,7 +7,13 @@ import { STEP_DEADLINE_MS, failAndStopGroup, linesWithin, parseListening } from 
 
 // A process manager signals only the launch PID, so nothing else in the
 // process group gets the signal.
-const commandArgs = { dev: [], preview: ['--outDir', 'preview-output'] };
+const commands = {
+  dev: { extraArgs: [], page: '<h1>Project-local Vite</h1>' },
+  preview: {
+    extraArgs: ['--outDir', 'preview-output'],
+    page: '<h1>Project-local Vite preview</h1>',
+  },
+};
 const signals = [
   // Vite closes the server on SIGTERM and exits by itself.
   { name: 'SIGTERM', status: [143, null] },
@@ -29,7 +35,8 @@ async function listenerInfo(stdout) {
 
 /** Start the server on `port`, stop it with the signal, and return the port that it used. */
 async function run(command, { name, status }, port) {
-  const args = [command, ...commandArgs[command], '--host', '127.0.0.1'];
+  const { extraArgs, page } = commands[command];
+  const args = [command, ...extraArgs, '--host', '127.0.0.1'];
   args.push('--port', String(port), '--strictPort');
   const child = spawn('vp', args, { stdio: ['ignore', 'pipe', 'inherit'] });
   const listener = await listenerInfo(child.stdout);
@@ -38,7 +45,8 @@ async function run(command, { name, status }, port) {
     signal: AbortSignal.timeout(STEP_DEADLINE_MS),
   });
   assert.equal(response.status, 200);
-  assert.match(await response.text(), /Project-local Vite/);
+  const html = await response.text();
+  assert.ok(html.includes(page), `vp ${command} served another page: ${html}`);
 
   child.kill(name);
   const exit = await once(child, 'exit', { signal: AbortSignal.timeout(STEP_DEADLINE_MS) });

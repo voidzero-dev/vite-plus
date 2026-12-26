@@ -375,6 +375,10 @@ struct Case {
     /// when a tool is unavailable, while invalid explicit overrides still fail.
     #[serde(default)]
     requires: Vec<RequiredTool>,
+    /// Ignore this case when `packages/cli/dist` is not built. Set for a
+    /// global case that runs the JS CLI.
+    #[serde(default, rename = "requires-js-build")]
+    requires_js_build: bool,
     /// Marks the trial `#[ignore]` (runnable with `cargo test -- --ignored`).
     #[serde(default)]
     ignore: bool,
@@ -2057,10 +2061,10 @@ fn main() {
     let timings: Arc<Mutex<Vec<(String, Duration)>>> = Arc::new(Mutex::new(Vec::new()));
 
     // local-registry cases pack the checkout, which needs the built JS packages
-    // (`packages/cli/dist`). On a Rust-only checkout, such as
-    // `snapshot-test-global` without a prior `pnpm build`, that build is absent,
-    // so ignore those cases instead of failing the run; the full-build legs
-    // cover them.
+    // (`packages/cli/dist`), and `requires-js-build` cases run the JS CLI. On a
+    // Rust-only checkout, such as `snapshot-test-global` without a prior
+    // `pnpm build`, that build is absent, so ignore those cases instead of
+    // failing the run; the full-build legs cover them.
     let local_build_present = flavor::repo_root().join("packages/cli/dist/bin.js").is_file();
 
     let mut tests: Vec<libtest_mimic::Trial> = Vec::new();
@@ -2103,7 +2107,7 @@ fn main() {
                 let case = Arc::clone(&case);
                 let ignored = case.ignore
                     || required_tool_missing
-                    || (case.local_registry && !local_build_present);
+                    || ((case.local_registry || case.requires_js_build) && !local_build_present);
                 if prewarm_manifest.is_some() && !ignored && case.prewarm_package_managers {
                     archives
                         .env(case.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));

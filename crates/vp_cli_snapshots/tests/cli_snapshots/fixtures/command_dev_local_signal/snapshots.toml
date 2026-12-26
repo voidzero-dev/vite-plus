@@ -56,6 +56,7 @@ steps = [{ argv = ["node", "probe-watch.mjs", "pack"], tty = false, timeout = 80
 [[case]]
 name = "command_dev_preview_global_signal"
 vp = "global"
+requires-js-build = true
 skip-platforms = ["windows"]
 comment = "Global vp dev and vp preview hand their PID to the server, so a signal to that PID stops it and frees the port."
 steps = [{ argv = ["node", "probe-signals.mjs", "dev", "preview"], tty = false, timeout = 90000 }]
