@@ -1843,6 +1843,126 @@ describe('migrateTsxToVpx', () => {
     expect(detectTsxProject(root, [{ name: 'a', path: 'packages/a' }])).toBe(true);
   });
 
+  it('does not take an esbuild loader value for tsx', () => {
+    const packages = [
+      { name: 'transform', path: 'packages/transform' },
+      { name: 'tools', path: 'packages/tools' },
+    ];
+    write('package.json', { private: true });
+    write('packages/tools/package.json', { devDependencies: { tsx: '^4.20.0' } });
+    write('packages/tools/api.ts', "import { tsImport } from 'tsx/esm/api';\n");
+    for (const build of [
+      'esbuild a.js --loader:.js=tsx',
+      'esbuild a.js --bundle --loader:.js=tsx --loader:.ts=tsx --outfile=b.js',
+      'esbuild $FILE --loader:.js=tsx',
+      'esbuild --loader=tsx < a.js',
+      'tsup a.js --loader ".js=tsx"',
+    ]) {
+      expect(rewriteTsxCommand(build)).toEqual({ command: build, kept: [] });
+      write('packages/transform/package.json', { scripts: { build } });
+      expect(detectTsxProject(root, packages)).toBe(false);
+    }
+    write('packages/transform/package.json', { scripts: { seed: 'tsx seed.ts | cat' } });
+    expect(detectTsxProject(root, packages)).toBe(true);
+  });
+
+  it('removes a tsx dependency that only an esbuild loader value names', () => {
+    write('seed.ts', 'export {};\n');
+    write('package.json', {
+      scripts: {
+        build: 'esbuild a.js --loader:.js=tsx',
+        seed: 'tsx seed.ts && esbuild b.js --loader:.js=tsx',
+      },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    const report = createMigrationReport();
+    expect(migrateTsxToVpx(root, undefined, report).dependencyRemoved).toBe(true);
+    expect(readJson('package.json').scripts).toEqual({
+      build: 'esbuild a.js --loader:.js=tsx',
+      seed: 'vpx seed.ts && esbuild b.js --loader:.js=tsx',
+    });
+    expect(report.warnings).toEqual([]);
+  });
+
+  it.each([
+    'pnpm --filter app exec tsx seed.ts',
+    'pnpm --filter=app exec tsx seed.ts',
+    'pnpm -F app exec tsx seed.ts',
+    'pnpm -C packages/app exec tsx seed.ts',
+    'pnpm -r exec tsx seed.ts',
+    'npm -w app exec tsx seed.ts',
+    'npm --prefix packages/app exec tsx seed.ts',
+    'yarn workspace app exec tsx seed.ts',
+    'yarn workspaces foreach exec tsx seed.ts',
+    'bun --cwd packages/app tsx seed.ts',
+    'vp -C packages/app exec tsx seed.ts',
+    "cd packages/app && tsx -e 'run()'",
+    '(cd packages/app && tsx seed.ts)',
+    'concurrently "pnpm --filter app exec tsx seed.ts" "vp dev"',
+  ])('keeps the tsx dependency of the package in which %j runs', (seed) => {
+    const packages = [{ name: 'app', path: 'packages/app' }];
+    write('package.json', { private: true, scripts: { seed } });
+    write('packages/app/package.json', { name: 'app', devDependencies: { tsx: '^4.20.0' } });
+    write('packages/app/seed.ts', 'console.log(1);\n');
+    const kept = `Kept the tsx devDependency in packages/app/package.json: \`${seed}\` in package.json can run tsx there.`;
+    let report = createMigrationReport();
+
+    expect(migrateTsxToVpx(root, packages, report)).toEqual({
+      changed: false,
+      dependencyRemoved: false,
+    });
+    expect(readJson('package.json').scripts).toEqual({ seed });
+    expect(readJson('packages/app/package.json').devDependencies).toEqual({ tsx: '^4.20.0' });
+    expect(report.warnings).toContain(kept);
+
+    write('packages/app/package.json', {
+      name: 'app',
+      scripts: { gen: 'tsx seed.ts' },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    report = createMigrationReport();
+    expect(migrateTsxToVpx(root, packages, report)).toEqual({
+      changed: true,
+      dependencyRemoved: false,
+    });
+    expect(readJson('packages/app/package.json')).toMatchObject({
+      scripts: { gen: 'vpx seed.ts' },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    expect(report.warnings).toContain(kept);
+  });
+
+  it('removes the tsx dependency of a package when the kept commands run elsewhere', () => {
+    write('package.json', {
+      private: true,
+      scripts: { calc: "tsx -e 'run()'", seed: 'tsx seed.ts -w | cat' },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    write('packages/app/gen.ts', 'export {};\n');
+    write('packages/app/package.json', {
+      scripts: { gen: 'tsx gen.ts' },
+      devDependencies: { tsx: '^4.20.0' },
+    });
+    expect(migrateTsxToVpx(root, [{ name: 'app', path: 'packages/app' }])).toEqual({
+      changed: true,
+      dependencyRemoved: true,
+    });
+    expect(readJson('package.json').devDependencies).toEqual({ tsx: '^4.20.0' });
+    expect(readJson('packages/app/package.json').devDependencies).toEqual({});
+  });
+
+  it('changes no dependency when it only reports kept scripts', () => {
+    write('package.json', { private: true, scripts: { calc: "npx tsx -e 'run()'" } });
+    write('packages/app/package.json', { devDependencies: { tsx: '^4.20.0' } });
+    const report = createMigrationReport();
+    expect(migrateTsxToVpx(root, [{ name: 'app', path: 'packages/app' }], report)).toEqual({
+      changed: false,
+      dependencyRemoved: false,
+    });
+    expect(readJson('packages/app/package.json').devDependencies).toEqual({ tsx: '^4.20.0' });
+    expect(report.warnings).toEqual([expect.stringContaining('scripts "calc"')]);
+  });
+
   it('leaves tsx shebangs in Git-ignored directories unchanged', () => {
     const tool = 'bower_components/some-lib/bin/tool.ts';
     const source = '#!/usr/bin/env tsx\nexport {};\n';

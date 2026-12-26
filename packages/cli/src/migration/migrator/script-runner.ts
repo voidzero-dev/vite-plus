@@ -104,6 +104,16 @@ export interface ScriptRunnerMigration {
   detectKeptUses?: boolean;
 }
 
+// How a command runs a program in another package: from another directory, or with a package
+// manager that selects a package or directory.
+const RUNS_ELSEWHERE = new RegExp(
+  [
+    /(?:^|[\s;&|("'`])(?:cd|chdir|pushd|lerna)\s/.source,
+    /(?:^|[\s;&|("'`/\\])(?:pnpm|npm|npx|yarn|bun|bunx|vp|env)(?:\.\w+)?\s(?:[^;&|]*\s)?(?:-[CFrw]\S*|--(?:chdir|cwd|dir|filter|filter-prod|prefix|recursive|workspaces?)(?=[\s=])|recursive\s|workspaces?\s)/
+      .source,
+  ].join('|'),
+);
+
 const LOADER_OPTIONS = new Set([
   '--import',
   '--loader',
@@ -1113,7 +1123,10 @@ export function detectScriptRunnerProject(
         dir,
         (content, file) => {
           const result = rewriteRunnerShebang(runner, content, file, dir);
-          return result !== undefined && (includeKeptUses || 'content' in result);
+          return (
+            result !== undefined &&
+            ('content' in result || (includeKeptUses && isReported(result.reason)))
+          );
         },
         shebangScanOptions(runner),
       )
@@ -1167,6 +1180,10 @@ function rewriteRunnerShebang(
     return undefined;
   }
   const [line, prefix, command] = match;
+  // The pattern also accepts a plain `node`, and the file can have the name of the runner.
+  if (!runner.commandPattern.test(command)) {
+    return undefined;
+  }
   // The kernel runs the shebang's command with the file appended.
   const entry = quoteArgument(`./${path.basename(file)}`);
   if (entry === undefined) {
@@ -1453,6 +1470,40 @@ function jsonUsesRunner(runner: ScriptRunnerMigration, value: unknown, commands:
   );
 }
 
+/** The command of another package that can run the runner in `dir`, or undefined. */
+function findCommandFromElsewhere(
+  runner: ScriptRunnerMigration,
+  dirs: ReadonlyArray<string>,
+  dir: string,
+): string | undefined {
+  const pattern = new RegExp(runner.commandPattern, `${runner.commandPattern.flags}g`);
+  for (const other of dirs) {
+    const packageJsonPath = path.join(other, 'package.json');
+    const pkg = other === dir ? undefined : readPackageJsonIfExists(packageJsonPath);
+    if (!pkg) {
+      continue;
+    }
+    const sources: Array<[string, Array<string>]> = [
+      [packageJsonPath, packageCommands(pkg)],
+      ...lintStagedJsonFiles(other).map((file): [string, Array<string>] => [
+        file,
+        recordCommands(readJsonValue(file)),
+      ]),
+    ];
+    for (const [file, commands] of sources) {
+      const command = commands.find((text) => {
+        const last = [...text.matchAll(pattern)].at(-1);
+        // The arguments after the runner do not select a package.
+        return last !== undefined && RUNS_ELSEWHERE.test(text.slice(0, last.index + 1));
+      });
+      if (command !== undefined) {
+        return `\`${command}\` in ${displayRelative(file)} can run ${runner.name} there`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Rewrite known command surfaces, then remove dependencies with no remaining uses. */
 export function migrateScriptRunnerToVpx(
   runner: ScriptRunnerMigration,
@@ -1462,7 +1513,8 @@ export function migrateScriptRunnerToVpx(
 ) {
   let changed = false;
   const migrated: Array<string> = [];
-  for (const dir of packageDirs(rootDir, packages)) {
+  const dirs = packageDirs(rootDir, packages);
+  for (const dir of dirs) {
     const packageJsonPath = path.join(dir, 'package.json');
     const pkg = readPackageJsonIfExists(packageJsonPath);
     if (!pkg) {
@@ -1522,12 +1574,16 @@ export function migrateScriptRunnerToVpx(
     if (!runner.dependencies.some((dependency) => devDependencies?.[dependency] !== undefined)) {
       continue;
     }
-    const use = findRunnerUse(runner, dir);
+    const use = findRunnerUse(runner, dir) ?? findCommandFromElsewhere(runner, dirs, dir);
     if (use) {
       warnMigration(
         `Kept the ${runner.dependencies.join(' / ')} devDependency in ${displayRelative(packageJsonPath)}: ${use}.`,
         report,
       );
+      continue;
+    }
+    if (!changed) {
+      // This run only reports the uses that it keeps.
       continue;
     }
     editJsonFile<DependencyBag>(packageJsonPath, (json) => {

@@ -43,9 +43,17 @@ import { MODULE_REFERENCE_START } from './shared.ts';
 
 // tsx in command position: `tsx a.ts`, `npx tsx`, `--import tsx`, `--import=tsx`,
 // `-r tsx/cjs`, `node_modules\.bin\tsx.cmd`, or inside a quoted command, in any case, as
-// Windows finds `TSX`. Not `.tsx` files or packages such as `tsx-foo`.
-const TSX_COMMAND =
-  /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?(?=$|[\s;&|)"'`])/i;
+// Windows finds `TSX`. Not `.tsx` files or packages such as `tsx-foo`, and not a loader of
+// esbuild or tsup, as in `--loader:.js=tsx`, `--loader .js=tsx`, or `esbuild --loader=tsx`.
+const TSX_NAME = /tsx(?<!(?:^|[\s:"'])\.[\w.]+=tsx)(?<!\besbuild\b[^;&|\n]*\s--loader=tsx)/.source;
+const TSX_COMMAND = new RegExp(
+  [
+    /(?:^|[\s;&|("'=/\\`])/.source,
+    TSX_NAME,
+    /(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?(?=$|[\s;&|)"'`])/.source,
+  ].join(''),
+  'i',
+);
 
 const TSX_LOADER = /^tsx(?:\/(?:esm|cjs))?$/;
 const KEEP_EVAL = '`vpx` does not run TypeScript passed to --eval or --print';
@@ -78,8 +86,14 @@ const TSX_ENV_SHEBANG = /^(#!\s*\S*\benv\s+(?:-S\s+)?)(tsx(?=[ \t\r\n]|$)[^\r\n]
 const TSX_SHEBANG = /^#![^\n]*[\s/]tsx(?=\s|$)/;
 // tsx loaded into Node.js by a flag, as in `--import=tsx` or `-r tsx/cjs`, or by Mocha's
 // dashless `node-option` value `import=tsx`.
-const TSX_LOADER_FLAG =
-  /(?:(?:--import|--loader|--experimental-loader|--require|-r)[= \t]+|(?<![\w-])(?:import|loader|experimental-loader|require)=)['"]?tsx(?:\/(?:esm|cjs))?(?![\w./-])/;
+const TSX_LOADER_FLAG = new RegExp(
+  [
+    /(?:(?:--import|--loader|--experimental-loader|--require|-r)[= \t]+|(?<![\w-])(?:import|loader|experimental-loader|require)=)['"]?/
+      .source,
+    TSX_NAME,
+    /(?:\/(?:esm|cjs))?(?![\w./-])/.source,
+  ].join(''),
+);
 // In code: an import of tsx or a subpath such as `tsx/esm/api`, also after a comment as in
 // `import(/* @vite-ignore */ 'tsx/esm/api')`, a string that starts a tsx command, tsx as
 // the program of a process call, as in `spawn('tsx')` or `Bun.spawn(['tsx', ...])`, or a
@@ -107,8 +121,9 @@ const TSX_JSDOC_IMPORT =
 // without arguments, or a loader flag.
 const TSX_TEXT_REFERENCE = new RegExp(
   [
-    /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?['"]?(?:[ \t]+\S|[ \t]*$)/
-      .source,
+    /(?:^|[\s;&|("'=/\\`])/.source +
+      TSX_NAME +
+      /(?:\.(?:cmd|exe|ps1))?(?:\/(?:esm|cjs))?['"]?(?:[ \t]+\S|[ \t]*$)/.source,
     TSX_LOADER_FLAG.source,
   ].join('|'),
   'm',
@@ -116,7 +131,7 @@ const TSX_TEXT_REFERENCE = new RegExp(
 // A config string that runs or loads tsx; see `jsonUsesTsx`.
 const TSX_CONFIG_VALUE = new RegExp(
   [
-    /(?:^|[\s;&|("'=/\\`])tsx(?:\.(?:cmd|exe|ps1))?[ \t]+\S/.source,
+    /(?:^|[\s;&|("'=/\\`])/.source + TSX_NAME + /(?:\.(?:cmd|exe|ps1))?[ \t]+\S/.source,
     TSX_LOADER_FLAG.source,
     /^tsx\//.source,
   ].join('|'),
