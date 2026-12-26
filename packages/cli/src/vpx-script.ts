@@ -19,6 +19,12 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '-r',
   '--allow-fs-read',
   '--allow-fs-write',
+  '--bench-isolation',
+  '--bench-name-pattern',
+  '--bench-reporter',
+  '--bench-reporter-destination',
+  '--bench-samples',
+  '--bench-warmup',
   '--build-sea',
   '--build-snapshot-config',
   '--conditions',
@@ -57,6 +63,7 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--network-family-autoselection-attempt-timeout',
   '--openssl-config',
   '--print',
+  '--process-timeout',
   '--redirect-warnings',
   '--report-dir',
   '--report-directory',
@@ -66,6 +73,8 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--run',
   '--secure-heap',
   '--secure-heap-min',
+  '--security-revert',
+  '--security-reverts',
   '--snapshot-blob',
   '--test-concurrency',
   '--test-coverage-branches',
@@ -92,14 +101,15 @@ export const NODE_OPTIONS_WITH_VALUE = new Set([
   '--unhandled-rejections',
   '--use-largepages',
   '--v8-pool-size',
+  '--vfs-load',
   '--watch-kill-signal',
   '--watch-path',
 ]);
 
 /**
  * Node.js options after which positionals are not an entry file: the code of `--eval` /
- * `--print` or the package script of `--run` runs instead, and `--test` takes test files
- * and globs.
+ * `--print`, the package script of `--run`, or the mount of `--vfs-load` runs instead, and
+ * `--test` and `--bench` take files and globs.
  */
 export const NODE_OPTIONS_WITHOUT_ENTRY = new Set([
   '-e',
@@ -109,6 +119,8 @@ export const NODE_OPTIONS_WITHOUT_ENTRY = new Set([
   '--print',
   '--run',
   '--test',
+  '--bench',
+  '--vfs-load',
 ]);
 
 /**

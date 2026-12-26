@@ -34,8 +34,10 @@ const SCRIPT_EXTENSIONS: &[&str] = &[".ts", ".mts", ".cts", ".tsx", ".js", ".mjs
 const TS_EXTENSIONS: &[&str] = &[".ts", ".mts", ".cts", ".tsx"];
 
 /// Node.js options that take a required value, which may come as the next argument:
-/// those `node --help` lists as `--option=...` on Node.js 22, 24, and 26. Best effort:
-/// a missing entry only moves the missing-file check for the script to Node.js.
+/// those `node --help` lists as `--option=...` on Node.js 22, 24, and 26, and the hidden
+/// `--security-revert`. `--config-file` is left out: it takes a path only after `=`.
+/// Best effort: with a missing entry, the value is taken for the script, so a later
+/// `--watch` or `--tsconfig` goes to Node.js.
 const NODE_OPTIONS_WITH_VALUE: &[&str] = &[
     "-C",
     "-e",
@@ -44,6 +46,12 @@ const NODE_OPTIONS_WITH_VALUE: &[&str] = &[
     "-r",
     "--allow-fs-read",
     "--allow-fs-write",
+    "--bench-isolation",
+    "--bench-name-pattern",
+    "--bench-reporter",
+    "--bench-reporter-destination",
+    "--bench-samples",
+    "--bench-warmup",
     "--build-sea",
     "--build-snapshot-config",
     "--conditions",
@@ -82,6 +90,7 @@ const NODE_OPTIONS_WITH_VALUE: &[&str] = &[
     "--network-family-autoselection-attempt-timeout",
     "--openssl-config",
     "--print",
+    "--process-timeout",
     "--redirect-warnings",
     "--report-dir",
     "--report-directory",
@@ -91,6 +100,8 @@ const NODE_OPTIONS_WITH_VALUE: &[&str] = &[
     "--run",
     "--secure-heap",
     "--secure-heap-min",
+    "--security-revert",
+    "--security-reverts",
     "--snapshot-blob",
     "--test-concurrency",
     "--test-coverage-branches",
@@ -117,15 +128,16 @@ const NODE_OPTIONS_WITH_VALUE: &[&str] = &[
     "--unhandled-rejections",
     "--use-largepages",
     "--v8-pool-size",
+    "--vfs-load",
     "--watch-kill-signal",
     "--watch-path",
 ];
 
 /// Node.js options after which positionals are not an entry file: the code of `--eval` /
-/// `--print` or the package script of `--run` runs instead, and `--test` takes test files
-/// and globs.
+/// `--print`, the package script of `--run`, or the mount of `--vfs-load` runs instead, and
+/// `--test` and `--bench` take files and globs.
 const NODE_OPTIONS_WITHOUT_ENTRY: &[&str] =
-    &["-e", "--eval", "-p", "-pe", "--print", "--run", "--test"];
+    &["-e", "--eval", "-p", "-pe", "--print", "--run", "--test", "--bench", "--vfs-load"];
 
 /// The watcher's options that take a value, which may come as the next argument, so that
 /// value is not taken for the script.

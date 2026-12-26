@@ -69,12 +69,14 @@ if T starts with '-':                      # Node.js invocation; a leading optio
     script = first token after the Node.js options (the token after `--`, or `-` for stdin),
              skipping the value of options that take one (every `--option=...` that
              `node --help` lists on 22, 24, and 26: --import, --require, --env-file, -r, …,
-             and the watcher's --include, --exclude, --ignore, --kill-signal, --kill-timeout)
+             the hidden --security-revert, and the watcher's --include, --exclude, --ignore,
+             --kill-signal, --kill-timeout; not --config-file, which takes a path only after `=`)
     a bare --experimental-config-file takes the next token only when it ends in .json:
              older releases take a separate config path, and 24.19, 26.1, and later read
              the bare flag as node.config.json; a .json file cannot be the script
-    after -e, --eval, -p, -pe, --print, --run, or --test, no token is a script: Node.js
-             runs that code or package script, or takes test files and globs
+    after -e, --eval, -p, -pe, --print, --run, --test, --bench, or --vfs-load, no token
+             is a script: Node.js runs that code, package script, or mount, or takes test
+             or benchmark files and globs
     option names match with `_` for `-` (--redirect_warnings), as Node.js accepts
     script is a missing explicit path with a script extension → error
     --watch or --watch-path among the options → the watcher (--watch removed)
