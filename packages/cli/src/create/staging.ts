@@ -86,6 +86,11 @@ export interface MergeResult {
   written: Array<string>;
   /** Template paths that the merge did not copy because the target has them. */
   skipped: Array<string>;
+  /**
+   * Existing Vite configs that the merge kept in use, and the path that it gave
+   * the template's config in the same directory. `written` lists that path too.
+   */
+  viteConfigs: Array<{ kept: string; template: string }>;
   /** Patterns appended to each existing `.gitignore`, keyed by its path. */
   gitignorePatterns: Array<{ path: string; patterns: Array<string> }>;
 }
@@ -95,18 +100,28 @@ export interface MergeResult {
  * an entry that `targetDir` already has. Directories on both sides are merged.
  * An existing `.gitignore` gets the template patterns that it does not have,
  * except negations that would re-include an entry that the target already had.
- * Symbolic links in the target are not followed.
+ * Next to an existing Vite config, the template's config gets a name that Vite
+ * does not load. Symbolic links in the target are not followed.
  */
 export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResult {
-  const result: MergeResult = { written: [], skipped: [], gitignorePatterns: [] };
+  const result: MergeResult = { written: [], skipped: [], viteConfigs: [], gitignorePatterns: [] };
   const pendingGitignores: Array<{ displayPath: string; isNew: boolean }> = [];
   const createdExamples: Array<string> = [];
   const mergeDir = (relativeDir: string) => {
     const entries = fs.readdirSync(path.join(sourceDir, relativeDir), { withFileTypes: true });
+    // Vite loads one config per directory, and the extension decides which one.
+    const keptViteConfig = findViteConfigEntry(path.join(targetDir, relativeDir));
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-      const relativePath = path.join(relativeDir, entry.name);
+      const isUnusedViteConfig =
+        keptViteConfig !== undefined && VITE_CONFIG_FILES.some((name) => name === entry.name);
+      const relativePath = path.join(
+        relativeDir,
+        isUnusedViteConfig
+          ? entry.name.replace('vite.config.', 'vite.config.template.')
+          : entry.name,
+      );
       const displayPath = relativePath.replaceAll(path.sep, '/');
-      const sourcePath = path.join(sourceDir, relativePath);
+      const sourcePath = path.join(sourceDir, relativeDir, entry.name);
       const targetPath = path.join(targetDir, relativePath);
       const targetStats = fs.lstatSync(targetPath, { throwIfNoEntry: false });
       if (entry.name === '.gitignore' && entry.isFile() && (!targetStats || targetStats.isFile())) {
@@ -118,6 +133,10 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
       } else if (!targetStats) {
         copyNewEntry(sourcePath, targetPath, createdExamples);
         result.written.push(displayPath);
+        if (isUnusedViteConfig) {
+          const kept = path.posix.join(path.posix.dirname(displayPath), keptViteConfig);
+          result.viteConfigs.push({ kept, template: displayPath });
+        }
       } else if (entry.isDirectory() && targetStats.isDirectory()) {
         mergeDir(relativePath);
       } else {
@@ -191,14 +210,18 @@ export function mergeIntoTarget(sourceDir: string, targetDir: string): MergeResu
 
 /**
  * Return the Vite config that Vite and the hook setup select in `targetDir`,
- * when that file is the user's and not one that the merge created. It can have
- * another extension than the template's config, so `skipped` may not list it.
+ * when that file is the user's and not one that the merge created.
  */
 export function findKeptViteConfig(targetDir: string, merged: MergeResult): string | undefined {
-  const selected = VITE_CONFIG_FILES.find(
-    (name) => fs.lstatSync(path.join(targetDir, name), { throwIfNoEntry: false }) !== undefined,
-  );
+  const selected = findViteConfigEntry(targetDir);
   return selected && !merged.written.includes(selected) ? selected : undefined;
+}
+
+/** Like `findViteConfig`, but it also finds a dangling symlink, which a write would follow. */
+function findViteConfigEntry(dir: string): string | undefined {
+  return VITE_CONFIG_FILES.find(
+    (name) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }) !== undefined,
+  );
 }
 
 /**

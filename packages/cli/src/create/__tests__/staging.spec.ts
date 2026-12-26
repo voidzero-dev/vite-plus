@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { VITE_CONFIG_FILES } from '../../utils/constants.ts';
 import { findViteConfig } from '../../utils/vite-config-lookup.ts';
 import {
   createStagingArea,
@@ -117,6 +118,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['package.json', 'src'],
       skipped: [],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'package.json')).toBe('{}');
@@ -132,6 +134,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['package.json'],
       skipped: ['README.md'],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'README.md')).toBe('mine');
@@ -147,6 +150,7 @@ describe('mergeIntoTarget', () => {
     expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
       written: ['public', 'src/style.css'],
       skipped: ['src/main.ts'],
+      viteConfigs: [],
       gitignorePatterns: [],
     });
     expect(read(targetDir, 'src/main.ts')).toBe('mine');
@@ -331,6 +335,88 @@ describe('mergeIntoTarget', () => {
 
     expect(fs.statSync(path.join(targetDir, 'bin/run.sh')).mode & 0o777).toBe(0o755);
   });
+
+  it.each(VITE_CONFIG_FILES)('keeps an existing %s as the config that Vite loads', (name) => {
+    write(sourceDir, 'package.json', '{}');
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, name, 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['package.json', 'vite.config.template.ts'],
+      skipped: [],
+      viteConfigs: [{ kept: name, template: 'vite.config.template.ts' }],
+      gitignorePatterns: [],
+    });
+    expect(findViteConfig(targetDir)).toBe(path.join(targetDir, name));
+    expect(read(targetDir, name)).toBe('mine');
+    expect(read(targetDir, 'vite.config.template.ts')).toBe('template');
+  });
+
+  it('keeps the extension of the template config', () => {
+    write(sourceDir, 'vite.config.mts', 'template');
+    write(targetDir, 'vite.config.ts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.ts', template: 'vite.config.template.mts' },
+    ]);
+  });
+
+  it('checks the Vite config of each directory on its own', () => {
+    write(sourceDir, 'vite.config.ts', 'root');
+    write(sourceDir, 'apps/admin/vite.config.ts', 'admin');
+    write(sourceDir, 'apps/website/vite.config.ts', 'website');
+    write(targetDir, 'apps/website/vite.config.mts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: ['apps/admin', 'apps/website/vite.config.template.ts', 'vite.config.ts'],
+      skipped: [],
+      viteConfigs: [
+        {
+          kept: 'apps/website/vite.config.mts',
+          template: 'apps/website/vite.config.template.ts',
+        },
+      ],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'vite.config.ts')).toBe('root');
+    expect(read(targetDir, 'apps/admin/vite.config.ts')).toBe('admin');
+    expect(read(targetDir, 'apps/website/vite.config.mts')).toBe('mine');
+  });
+
+  it('reports the first of several existing Vite configs', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.mts', 'mine');
+    write(targetDir, 'vite.config.js', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.js', template: 'vite.config.template.ts' },
+    ]);
+  });
+
+  it('does not replace an existing vite.config.template.ts', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    write(targetDir, 'vite.config.js', 'mine');
+    write(targetDir, 'vite.config.template.ts', 'mine');
+
+    expect(mergeIntoTarget(sourceDir, targetDir)).toEqual({
+      written: [],
+      skipped: ['vite.config.template.ts'],
+      viteConfigs: [],
+      gitignorePatterns: [],
+    });
+    expect(read(targetDir, 'vite.config.template.ts')).toBe('mine');
+  });
+
+  it('keeps a dangling vite.config.ts symlink', () => {
+    write(sourceDir, 'vite.config.ts', 'template');
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(path.join(rootDir, 'missing.ts'), path.join(targetDir, 'vite.config.ts'));
+
+    expect(mergeIntoTarget(sourceDir, targetDir).viteConfigs).toEqual([
+      { kept: 'vite.config.ts', template: 'vite.config.template.ts' },
+    ]);
+    expect(fs.existsSync(path.join(rootDir, 'missing.ts'))).toBe(false);
+  });
 });
 
 describe('findKeptViteConfig', () => {
@@ -343,25 +429,11 @@ describe('findKeptViteConfig', () => {
     write(sourceDir, 'vite.config.ts', 'template');
   });
 
-  it.each(['vite.config.js', 'vite.config.mjs', 'vite.config.ts'])(
-    'finds an existing %s that wins over the config of the template',
-    (name) => {
-      write(targetDir, name, 'mine');
+  it.each(VITE_CONFIG_FILES)('finds an existing %s', (name) => {
+    write(targetDir, name, 'mine');
 
-      expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
-    },
-  );
-
-  it.each(['vite.config.cjs', 'vite.config.mts', 'vite.config.cts'])(
-    'ignores an existing %s that loses to the config of the template',
-    (name) => {
-      write(targetDir, name, 'mine');
-
-      const merged = mergeIntoTarget(sourceDir, targetDir);
-      expect(findKeptViteConfig(targetDir, merged)).toBeUndefined();
-      expect(findViteConfig(targetDir)).toBe(path.join(targetDir, 'vite.config.ts'));
-    },
-  );
+    expect(findKeptViteConfig(targetDir, mergeIntoTarget(sourceDir, targetDir))).toBe(name);
+  });
 
   it('finds an existing config when the template has none', () => {
     fs.rmSync(path.join(sourceDir, 'vite.config.ts'));

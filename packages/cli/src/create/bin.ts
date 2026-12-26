@@ -1656,6 +1656,11 @@ function reportMergedProject(merged: MergeResult) {
         : '';
     promptLog.info(`Kept existing files instead of the template versions: ${listed}${more}`);
   }
+  for (const { kept, template } of merged.viteConfigs) {
+    promptLog.warn(
+      `Kept your ${kept}. The template's Vite config is saved as ${template}, which Vite does not load. Copy the settings that you need, then delete it`,
+    );
+  }
   for (const { path: gitignorePath, patterns } of merged.gitignorePatterns) {
     promptLog.info(
       `Added ${patterns.length} template ${patterns.length === 1 ? 'pattern' : 'patterns'} to ${gitignorePath}`,
