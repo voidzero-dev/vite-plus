@@ -6,6 +6,7 @@ import type { LoadHook, LoadHookSync, LoadFnOutput } from 'node:module';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import util from 'node:util';
 
 import type {
   CjsResolveBinding,
@@ -256,4 +257,59 @@ export function resolveWithOxcNode<Context extends { importAttributes?: unknown 
     return nextResolve(helper, { ...context, parentURL: HELPERS_PARENT_URL });
   }
   return oxcNode.createResolve(specifier, context, nextResolve);
+}
+
+// The mark of oxc-node's `register.mjs`: each copy of the loader hides its own handler.
+const CJS_HANDLER: unique symbol = Symbol.for('@oxc-node/core:cjsHandler');
+
+type CommonJsHandler = ((module: NodeJS.Module, filename: string) => void) & {
+  [CJS_HANDLER]?: boolean;
+};
+
+/** The part of Node.js' `Module` that finds the file and the handler for a `require()`. */
+export interface CommonJsLookup {
+  _extensions: Partial<Record<string, CommonJsHandler>>;
+  _resolveFilename: ResolveFilename;
+}
+
+/**
+ * Hide the `.cjs` handler that `pirates` added to `Module._extensions` from Node.js, and from
+ * nothing else, as oxc-node's `register.mjs` does.
+ *
+ * To link `import { x } from './lib.cjs'`, Node.js reads the export names of `lib.cjs`. It
+ * follows `module.exports = require('./impl.cjs')` only to a file that the `.js` handler
+ * loads, which includes each file whose extension has no handler. A `.cjs` file still gets
+ * transformed, because `pirates` hooks the `.js` handler too.
+ *
+ * Other code needs the key and a function under it. Node.js and tsconfig-paths complete
+ * `require('./impl')` with the keys, in their order. proxyquire wraps each handler and calls
+ * the one it found, and Node.js must call the handler that it sets.
+ *
+ * The TypeScript and JSX handlers are not hidden, so Node.js does not follow a re-export of
+ * such a file.
+ *
+ * `earlier` is the handler from before `pirates` added one. The handler of another tool stays
+ * visible: `pirates` wrapped it, and the one for `.js` does not call it.
+ */
+export function hideCjsHandler(
+  { _extensions: extensions }: Pick<CommonJsLookup, '_extensions'>,
+  earlier: CommonJsHandler | undefined,
+): void {
+  let handler = extensions['.cjs'];
+  if (!handler || (earlier && !earlier[CJS_HANDLER])) {
+    return;
+  }
+  handler[CJS_HANDLER] = true;
+  Object.defineProperty(extensions, '.cjs', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return handler?.[CJS_HANDLER] && util.getCallSites(2)[1]?.scriptName.startsWith('node:')
+        ? undefined
+        : handler;
+    },
+    set(value: CommonJsHandler | undefined) {
+      handler = value;
+    },
+  });
 }
