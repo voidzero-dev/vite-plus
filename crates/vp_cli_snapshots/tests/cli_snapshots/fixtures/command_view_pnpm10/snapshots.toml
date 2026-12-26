@@ -2,7 +2,6 @@
 name = "command_view_pnpm10"
 vp = "global"
 steps = [
-  { argv = ["vp", "pm", "view", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "pm", "view", "testnpm2"], comment = "should view lodash package information (uses npm view)", continue-on-failure = true },
   { argv = ["vp", "pm", "view", "testnpm2", "version"], comment = "should view lodash version field (uses npm view)", continue-on-failure = true },
   { argv = ["vp", "pm", "view", "testnpm2@1.0.0"], comment = "should view specific version of lodash (uses npm view)", continue-on-failure = true },

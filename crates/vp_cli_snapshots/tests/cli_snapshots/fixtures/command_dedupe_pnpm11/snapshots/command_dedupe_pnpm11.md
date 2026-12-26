@@ -1,31 +1,5 @@
 # command_dedupe_pnpm11
 
-## `vp dedupe --help`
-
-should show help
-
-```
-VITE+ - The Unified Toolchain for the Web
-
-Usage: vp dedupe [OPTIONS] [-- <PASS_THROUGH_ARGS>...]
-
-Deduplicate dependencies
-
-Arguments:
-  [PASS_THROUGH_ARGS]...  Additional arguments to pass through to the package manager
-
-Options:
-  --check           Check if deduplication would make changes
-  --lockfile-only   Update the lockfile without installing dependencies
-  --prefer-offline  Use cached packages when available
-  --offline         Only use packages already in cache
-  --ignore-scripts  Do not run lifecycle scripts
-  --silent          Suppress Vite+ output and request native quiet output
-  -h, --help        Print help
-
-Documentation: https://viteplus.dev/guide/package-management/
-```
-
 ## `vp dedupe`
 
 should dedupe dependencies

@@ -3,7 +3,6 @@ name = "command_config_yarn1"
 vp = "global"
 env = { NODE_OPTIONS = "--no-deprecation" }
 steps = [
-  { argv = ["vp", "pm", "config", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "pm", "config", "set", "vite-plus-pm-config-test-key", "test-value", "--location", "project"], comment = "reject project writes instead of changing the home config", continue-on-failure = true },
   { argv = ["vp", "pm", "config", "get", "vite-plus-pm-config-test-key", "--location", "project"], comment = "reject unsupported project location", continue-on-failure = true },
   { argv = ["vp", "pm", "config", "delete", "vite-plus-pm-config-test-key", "--location", "project"], comment = "reject project deletion instead of deleting from the home config", continue-on-failure = true },

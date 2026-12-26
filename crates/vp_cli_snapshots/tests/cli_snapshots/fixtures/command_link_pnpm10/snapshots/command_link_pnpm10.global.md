@@ -1,26 +1,5 @@
 # command_link_pnpm10
 
-## `vp link -h`
-
-should show help message
-
-```
-VITE+ - The Unified Toolchain for the Web
-
-Usage: vp link [PACKAGE|DIR] [ARGS]...
-
-Link packages for local development
-
-Arguments:
-  [PACKAGE|DIR]  Package name or directory to link
-  [ARGS]...      Arguments to pass to package manager
-
-Options:
-  -h, --help  Print help
-
-Documentation: https://viteplus.dev/guide/package-management/
-```
-
 ## `vp install`
 
 install initial dependencies

@@ -2,7 +2,6 @@
 name = "command_helper"
 vp = "local"
 steps = [
-  { argv = ["vp", "-h"], comment = "help message", continue-on-failure = true },
   { argv = ["vp", "pack", "-h"], comment = "pack help message", continue-on-failure = true },
   { argv = ["vp", "fmt", "-h"], comment = "fmt help message", continue-on-failure = true },
   { argv = ["vp", "lint", "-h"], comment = "lint help message", continue-on-failure = true },

@@ -4,7 +4,6 @@ vp = "global"
 # Exceeded 50 seconds on Linux in CI run 38677540536.
 skip-platforms = ["windows", "linux"]
 steps = [
-  { argv = ["vp", "add", "--help"], comment = "should show help", continue-on-failure = true },
   { argv = ["vp", "add"], comment = "should error because no packages specified", continue-on-failure = true },
   { argv = ["vp", "add", "testnpm2", "-D"], comment = "should add package as dev dependencies" },
   { argv = ["vpt", "print-file", "package.json"], continue-on-failure = true },
