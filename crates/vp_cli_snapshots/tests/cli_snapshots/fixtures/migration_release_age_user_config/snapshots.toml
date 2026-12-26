@@ -21,3 +21,15 @@ steps = [
   ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
   ["vpt", "print-file", "bunfig.toml"],
 ]
+
+[[case]]
+name = "migration_release_age_user_pnpm"
+vp = "local"
+comment = "Same as migration_release_age_user_npmrc, for pnpm 10."
+steps = [
+  { argv = ["vpt", "json-edit", "package.json", "packageManager", "pnpm@10.33.2"], snapshot = false },
+  { argv = ["vpt", "write-file", "pnpm-workspace.yaml", "minimumReleaseAge: 10080\n"], snapshot = false },
+  { argv = ["vpt", "write-file", "$VP_HOME/../.npmrc", "minimum-release-age-exclude[]=@acme/*\n"], snapshot = false },
+  ["vp", "migrate", "--no-interactive", "--no-hooks", "--no-agent", "--no-editor"],
+  ["vpt", "print-file", "pnpm-workspace.yaml"],
+]
