@@ -19,7 +19,7 @@ pub(crate) fn move_vite_command(script: &str) -> String {
         return script.to_owned();
     };
     let mut moves = Vec::new();
-    visit_simple_commands(&mut program, &mut |command| {
+    visit_simple_commands(&mut program, &mut |command, _| {
         let args: Vec<&Word> = command
             .suffix
             .iter()
