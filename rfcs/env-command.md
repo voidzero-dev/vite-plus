@@ -575,19 +575,17 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
   The process ID does not tell them apart: `process.execve` keeps it, and a
   manager can start a new process. The file does not either, because the shim of a
   manager can be a script, a link, or a copy. The Vite+ shim therefore runs that
-  tool once with `--version --version` and `VP_SYSTEM_TOOL_QUERY`. If the manager
-  comes back again, the shim that it runs prints a fixed answer, and the first
-  shim skips the manager. A version means that the tool itself ran. The second
-  flag marks the question, because a manager can run `node --version` to select a
-  version.
+  tool once with `--version` and `VP_SYSTEM_TOOL_QUERY`. If the manager comes back
+  again, the shim that it runs prints a fixed answer, and the first shim skips the
+  manager. A version means that the tool itself ran.
 - If that tool is no longer on PATH, and both answers lead to the same next tool,
   the shim does not run this check. Volta, for example, removes its directory from
   PATH before it comes back.
 - The manager can also run other commands while the shim asks it, such as
-  `node --version`. The shims of the asked tool then skip the directory of the
-  manager. The shims of other tools search all of PATH, because `npm` can need the
-  `node` beside it. No shim asks a tool during a question, or the questions could
-  start each other without end.
+  `node -p process.version`. The shims of the asked tool then skip the directory of
+  the manager. The shims of other tools search all of PATH, because `npm` can need
+  the `node` beside it. No shim asks a tool during a question, or the questions
+  could start each other without end.
 - If the tool gives no answer, the shim skips the directory only in the same
   process. The shim asks only Node.js and the package managers. The binary of a
   global package can ignore `--version` and start its normal work, so the same rule
@@ -600,7 +598,9 @@ in `VP_BYPASS_HANDOFF`, and the next shim reads the record:
 The limit counts nested runs. A manager without a version that runs several
 different `node` commands for each call can therefore still start many processes.
 The shim cannot stop a manager that clears the environment, because the record is
-lost.
+lost. A manager that reads `node --version` from the next `node` to select a
+version gets the fixed answer while the shim asks it. The shim can then skip the
+manager although it selects a version.
 
 ## Design Decisions
 

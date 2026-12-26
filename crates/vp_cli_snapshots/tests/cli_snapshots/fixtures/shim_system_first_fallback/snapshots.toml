@@ -74,7 +74,7 @@ steps = [
   { argv = ["node", "setup-system-node.cjs"], snapshot = false },
   { argv = ["node", "setup-directory-manager.cjs"], snapshot = false },
   { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/once-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager adds an option if the call does not have it.", continue-on-failure = true },
-  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager runs `node --version` before each call.", continue-on-failure = true },
+  { argv = ["node", "report-node-selection.cjs"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "This manager runs another `node` command before each call.", continue-on-failure = true },
 ]
 
 [[case]]
@@ -105,7 +105,6 @@ steps = [
   { argv = ["node", "restart-node.cjs", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "The only system Node.js runs both times.", continue-on-failure = true },
   { argv = ["node", "restart-node.cjs", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "The restart does not switch to a later Node.js on PATH." },
   { argv = ["node", "../restart-node.cjs", "execve"], cwd = "selected", envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/../exec-manager${PATH_SEPARATOR}${workspace}/../later-bin"], ["VP_BYPASS", "1"]], comment = "The restart keeps the Node.js that a manager selects." },
-  { argv = ["node", "restart-node.cjs", "spawn"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/reading-manager${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "This manager reads `node --version` to select a Node.js. The question of the shim must not change what it reads.", continue-on-failure = true },
   { argv = ["npm", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin${PATH_SEPARATOR}${workspace}/later-bin"], ["VP_BYPASS", "1"]], comment = "An npm that replaces itself does not switch to a later npm on PATH.", continue-on-failure = true },
   { argv = ["npm", "execve"], envs = [["PATH", "${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/system-bin"], ["VP_BYPASS", "1"]], comment = "npm needs the `node` beside it, also while the shim asks npm.", continue-on-failure = true },
   { argv = ["node", "setup-package-binary.cjs"], snapshot = false },

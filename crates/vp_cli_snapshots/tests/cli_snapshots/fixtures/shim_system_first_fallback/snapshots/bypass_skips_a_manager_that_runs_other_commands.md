@@ -19,7 +19,7 @@ child: system Node.js, selected by the manager
 
 ## `PATH=${VP_HOME}/bin${PATH_SEPARATOR}${workspace}/helper-manager${PATH_SEPARATOR}${workspace}/system-bin VP_BYPASS=1 node report-node-selection.cjs`
 
-This manager runs `node --version` before each call.
+This manager runs another `node` command before each call.
 
 ```
 parent: system Node.js, from PATH

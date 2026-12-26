@@ -30,18 +30,9 @@ const managers = {
     : ['[ "$1" = --conditions ] || set -- --conditions development "$@"', `${shim} "$@"`],
   // Runs another command with the next `node` before the call.
   'helper-manager': windows
-    ? [`${shim} --version >nul || exit /b 1`, `${shim} %*`]
-    : [`${shim} --version > /dev/null || exit 1`, `${shim} "$@"`],
+    ? [`${shim} -p process.version >nul || exit /b 1`, `${shim} %*`]
+    : [`${shim} -p process.version > /dev/null || exit 1`, `${shim} "$@"`],
 };
-if (!windows) {
-  // Selects system-bin/node if the next `node` prints a version.
-  managers['reading-manager'] = [
-    `case "$(PATH="$VP_HOME/bin:${system}" node --version)" in`,
-    `  v*) "${system}/node" "$@" ;;`,
-    `  *) ${shim} "$@" ;;`,
-    'esac',
-  ];
-}
 
 function writeManager(directory, tool, systemTool, fallback) {
   // Stop a loop that the shim does not stop. The runs can double on each level, so

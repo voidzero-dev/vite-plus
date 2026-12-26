@@ -25,9 +25,8 @@ const MAX_DEPTH: u32 = 50;
 /// again, so a server can restart itself without a limit.
 const MAX_PAUSE_SECONDS: u64 = 10;
 
-/// The arguments that ask a tool for its version. The second flag marks the
-/// question, because a manager can run `node --version` to select a version.
-const QUERY: [&str; 2] = ["--version", "--version"];
+/// The argument that asks a tool for its version.
+const QUERY: &str = "--version";
 
 /// The answer of the shim to a [`QUERY`], which is not a version.
 const SHIM_ANSWER: &str = "vite-plus-shim";
@@ -194,7 +193,7 @@ pub(super) fn bypass_to_system(tool: &str, args: &[String], env: ToolPathEnv) ->
 /// a script can also start a fixed version.
 fn ask(path: &str, question: &Question, cwd: &AbsolutePath, env: &ToolPathEnv) -> Option<bool> {
     let output = Command::new(path)
-        .args(QUERY)
+        .arg(QUERY)
         .current_dir(cwd.as_path())
         .envs(env.clone().into_envs())
         // User preloads belong to the actual command, not to this question.
@@ -207,8 +206,8 @@ fn ask(path: &str, question: &Question, cwd: &AbsolutePath, env: &ToolPathEnv) -
 }
 
 /// Read the output of a tool that ran a [`QUERY`]: `Some(true)` if it ran the
-/// shim, `Some(false)` if it printed a version, `None` if it gave no answer. Yarn 4,
-/// for example, rejects the second flag.
+/// shim, `Some(false)` if it printed a version, `None` if it gave no answer. `pnpx`,
+/// for example, has no version.
 fn came_back(output: &Output) -> Option<bool> {
     // A manager can print other lines before and after the answer.
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -233,8 +232,7 @@ pub(super) fn answer_query(tool: &str, args: &[String]) -> Option<i32> {
 
 /// A manager can add options to the question, also with a value, as `-r hook.js`.
 fn is_query(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg.starts_with('-'))
-        && args.windows(2).any(|pair| pair == QUERY)
+    args.first().is_some_and(|arg| arg.starts_with('-')) && args.iter().any(|arg| arg == QUERY)
 }
 
 /// Identify a call. The arguments can carry tokens, so the environment gets
@@ -336,13 +334,12 @@ mod tests {
     fn a_question_can_have_more_options() {
         let is_query =
             |args: &[&str]| is_query(&args.iter().map(|&a| a.into()).collect::<Vec<_>>());
-        assert!(is_query(&QUERY));
-        assert!(is_query(&["--no-warnings", "--version", "--version", "--verbose"]));
-        assert!(is_query(&["-r", "hook.js", "--version", "--version"]));
+        assert!(is_query(&[QUERY]));
+        assert!(is_query(&["--no-warnings", "--version", "--verbose"]));
+        assert!(is_query(&["-r", "hook.js", "--version"]));
         // A manager can pass the arguments to its own script.
-        assert!(!is_query(&["select.js", "--version", "--version"]));
-        // A manager can run this itself.
-        assert!(!is_query(&["--version"]));
+        assert!(!is_query(&["select.js", "--version"]));
+        assert!(!is_query(&["-p", "process.execPath"]));
     }
 
     #[test]
